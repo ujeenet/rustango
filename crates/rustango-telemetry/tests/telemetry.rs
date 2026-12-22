@@ -1,0 +1,585 @@
+//! What reaches the collector, and what must not. No database server: the app
+//! runs on one file.
+
+#![cfg(all(unix, feature = "sqlite", feature = "tenancy"))]
+
+mod common;
+
+use std::time::Duration;
+
+use axum::extract::Path;
+use axum::http::HeaderMap;
+use axum::routing::{any, get};
+use axum::Router;
+use common::{attribute, text, Answer, App, Collector};
+use opentelemetry_proto::tonic::trace::v1::status::StatusCode;
+use rustango::manage::Cli;
+use rustango_telemetry::{Setup, TenantField};
+use tracing::Instrument as _;
+
+const OUTSIDE: &str = "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const OUTSIDE_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+/// What a database says when a unique key refuses a row.
+const UNIQUE: &str = "duplicate key: Key (email)=(eve@example.com) already exists.";
+
+fn api() -> Router {
+    Router::new()
+        .route("/posts/{id}", any(post))
+        .route("/sign-up", get(sign_up))
+        .route("/slow", get(slow))
+        .route("/boom", get(boom))
+        .route("/spawn", get(spawn))
+        .route("/calls", get(calls))
+}
+
+async fn post(Path(_): Path<u32>) -> &'static str {
+    async { tokio::time::sleep(Duration::from_millis(2)).await }
+        .instrument(tracing::info_span!("load_post"))
+        .await;
+    "ok"
+}
+
+/// The row was refused; the app says so in every way a span can hold.
+async fn sign_up() -> &'static str {
+    let span = tracing::info_span!("insert_user", error = tracing::field::Empty);
+    span.in_scope(|| {
+        let refused = std::io::Error::other(UNIQUE);
+        tracing::error!(
+            error = &refused as &(dyn std::error::Error + 'static),
+            "insert failed"
+        );
+        tracing::error!("{UNIQUE}");
+        tracing::Span::current().record("error", tracing::field::display(&refused));
+    });
+    "ok"
+}
+
+async fn slow() -> &'static str {
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    "ok"
+}
+
+#[allow(clippy::unused_async)]
+async fn boom() -> &'static str {
+    assert!(std::env::var_os("TEL_CHILD").is_none(), "boom");
+    "ok"
+}
+
+/// Leaves a task behind that holds on to the request's span.
+async fn spawn() -> &'static str {
+    let task = tokio::time::sleep(Duration::from_millis(800));
+    tokio::spawn(task.instrument(tracing::info_span!("after_the_answer")));
+    "ok"
+}
+
+/// The trace header a call to another service would carry.
+async fn calls() -> String {
+    let mut headers = HeaderMap::new();
+    rustango_telemetry::inject(&mut headers);
+    let header = headers.get("traceparent").map(|v| v.to_str().unwrap());
+    header.unwrap_or("none").to_owned()
+}
+
+/// The app. `TEL_CHILD` is its command line, `TEL_SETUP` its options.
+#[test]
+#[ignore = "the cases below start it as a child process"]
+fn child() {
+    let Ok(args) = std::env::var("TEL_CHILD") else {
+        return;
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Err(e) = runtime.block_on(run(&args)) {
+        eprintln!("Error: {e:?}");
+        std::process::exit(3);
+    }
+}
+
+async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let options = std::env::var("TEL_SETUP").unwrap_or_default();
+    let has = |option: &str| options.split_whitespace().any(|o| o == option);
+    if has("logs-first") {
+        rustango::logging::setup();
+    }
+    let mut setup = Setup::new()
+        .raw_path(has("raw-path"))
+        .span_events(has("span-events"))
+        .logs(has("logs"));
+    if has("trust") {
+        setup = setup.trust_callers(["127.0.0.0/8"]);
+    }
+    if has("trust-nonsense") {
+        setup = setup.trust_callers(["the office"]);
+    }
+    if has("no-tenant") {
+        setup = setup.tenant(TenantField::Off);
+    }
+    if has("spans-off") {
+        setup = setup.spans("off");
+    }
+    let telemetry = setup.init()?;
+    println!("{telemetry:?}");
+    if has("twice") {
+        let _second = rustango_telemetry::init()?;
+    }
+    let mut kept = Some(telemetry);
+    if has("dropped") {
+        kept = None;
+    }
+    let mut cli = Cli::new().migrate_on_boot(false).with_settings_from_env();
+    if has("tenants") {
+        cli = cli.tenancy();
+    }
+    let done = cli
+        .command("count", "Print a number", |_, _| async {
+            tracing::info_span!("counting").in_scope(|| tracing::warn!("a log line"));
+            println!("42");
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .api(rustango_telemetry::trace(api()))
+        .run_with_args(args.split_whitespace().map(str::to_owned).collect())
+        .await;
+    drop(kept);
+    done
+}
+
+/// SIGTERM sends what is left; the log level `warn` does not silence the spans.
+#[test]
+fn a_request_becomes_a_span_and_a_number() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/posts/7?page=2", &["User-Agent: test"]);
+    let ended = server.stop();
+    assert!(ended.ok, "{}", ended.err);
+
+    let request = collector.span("GET /posts/{id}");
+    assert_eq!(attribute(&request, "http.route").unwrap(), "/posts/{id}");
+    assert_eq!(
+        attribute(&request, "http.response.status_code").unwrap(),
+        "200"
+    );
+    let child = collector.span("load_post");
+    assert_eq!(child.trace_id, request.trace_id);
+    assert_eq!(child.parent_span_id, request.span_id);
+    // rustango's own request span would double it.
+    assert_eq!(collector.spans().len(), 2);
+    assert!(collector.has("shop"), "the service name");
+
+    let requests = collector.metric("http.server.request.duration");
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0].0.contains("http.route=/posts/{id}"),
+        "{requests:?}"
+    );
+    assert_eq!(requests[0].1, 1);
+    assert!(collector.logs().is_empty());
+}
+
+/// Route, not path; no secret from the address; no made-up method.
+#[test]
+fn an_address_leaves_without_what_the_visitor_typed() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get(
+        "/posts/7?token=zzleak1&t=zzleak2&X-Api-Key=zzleak3&IBAN=zzleak4&pass%77ord=zzleak5&page=2",
+        &[],
+    );
+    server.get("/zzleak6/reset", &[]);
+    server.send("ZZLEAK7", "/posts/8", &[], Duration::from_secs(5));
+    server.stop();
+    assert!(!collector.has("zzleak") && !collector.has("ZZLEAK"));
+    assert!(!collector.has("/posts/7"));
+    let query = attribute(&collector.span("GET /posts/{id}"), "url.query").unwrap();
+    assert_eq!(
+        query,
+        "token=[redacted]&t=[redacted]&X-Api-Key=[redacted]&IBAN=[redacted]\
+         &pass%77ord=[redacted]&page=2"
+    );
+    let made_up = collector.span("HTTP /posts/{id}");
+    assert_eq!(
+        attribute(&made_up, "http.request.method").unwrap(),
+        "_OTHER"
+    );
+}
+
+#[test]
+fn the_real_path_leaves_when_asked() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url)
+        .with("TEL_SETUP", "raw-path")
+        .serve();
+    server.get("/posts/7?token=zzleak", &[]);
+    server.stop();
+    let request = collector.span("GET /posts/{id}");
+    assert_eq!(attribute(&request, "url.path").unwrap(), "/posts/7");
+    assert!(!collector.has("zzleak"));
+}
+
+/// A database error quotes the value it refused. A stand-in text, because the
+/// one database these tests run on does not quote it.
+#[test]
+fn an_error_text_leaves_only_when_asked() {
+    for (options, sent) in [("", false), ("span-events", true), ("logs", true)] {
+        let collector = Collector::start();
+        let server = App::new(&collector.url).with("TEL_SETUP", options).serve();
+        server.get("/sign-up", &[]);
+        let ended = server.stop();
+        assert!(ended.err.contains("eve@example.com"), "the log has it");
+        collector.span("insert_user");
+        assert_eq!(collector.has("eve@example.com"), sent, "{options:?}");
+        assert_eq!(collector.has("insert failed"), sent, "{options:?}");
+    }
+}
+
+/// With the logs on, a log line belongs to its request's trace.
+#[test]
+fn the_logs_carry_their_trace() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("OTEL_LOGS_EXPORTER", "otlp");
+    let server = app.serve();
+    server.get("/sign-up", &[]);
+    server.stop();
+    let logs = collector.logs();
+    let line = logs
+        .iter()
+        .find(|l| text(l.body.as_ref().and_then(|b| b.value.as_ref())) == "insert failed")
+        .expect("the log line");
+    assert_eq!(line.trace_id, collector.span("GET /sign-up").trace_id);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// An outsider's id is a link, and does not name our trace.
+#[test]
+fn an_outside_trace_is_linked_and_not_joined() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/posts/7", &[OUTSIDE]);
+    server.stop();
+    let request = collector.span("GET /posts/{id}");
+    assert_ne!(hex(&request.trace_id), OUTSIDE_TRACE);
+    assert!(request.parent_span_id.is_empty());
+    let links: Vec<_> = request.links.iter().map(|l| hex(&l.trace_id)).collect();
+    assert_eq!(links, [OUTSIDE_TRACE]);
+}
+
+/// The outsider sets "record this"; nothing is recorded.
+#[test]
+fn an_outsider_cannot_switch_recording_on() {
+    for sampler in ["traceidratio", "parentbased_traceidratio"] {
+        let app = |setup| {
+            let collector = Collector::start();
+            let app = App::new(&collector.url)
+                .with("OTEL_TRACES_SAMPLER", sampler)
+                .with("OTEL_TRACES_SAMPLER_ARG", "0")
+                .with("TEL_SETUP", setup);
+            let server = app.serve();
+            server.get("/posts/7", &[OUTSIDE]);
+            server.stop();
+            collector.spans().len()
+        };
+        assert_eq!(app(""), 0, "{sampler}");
+        // The other half of the proof: a trusted caller's choice counts.
+        if sampler.starts_with("parentbased") {
+            assert_eq!(app("trust"), 2);
+        }
+    }
+}
+
+/// A trusted caller's trace goes on, but not through a proxy nobody checked.
+#[test]
+fn a_trusted_caller_is_joined() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).with("TEL_SETUP", "trust").serve();
+    server.get("/posts/7", &[OUTSIDE]);
+    server.get("/calls", &[OUTSIDE, "X-Forwarded-For: 203.0.113.9"]);
+    server.stop();
+    let joined = collector.span("GET /posts/{id}");
+    assert_eq!(hex(&joined.trace_id), OUTSIDE_TRACE);
+    assert_eq!(hex(&joined.parent_span_id), "00f067aa0ba902b7");
+    assert!(joined.links.is_empty());
+    let forwarded = collector.span("GET /calls");
+    assert_ne!(hex(&forwarded.trace_id), OUTSIDE_TRACE);
+    assert_eq!(forwarded.links.len(), 1);
+}
+
+#[test]
+fn a_call_carries_the_trace_when_asked() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    let header = server.get("/calls", &[]);
+    server.stop();
+    let request = collector.span("GET /calls");
+    let want = format!("00-{}-{}-01", hex(&request.trace_id), hex(&request.span_id));
+    assert_eq!(header, want);
+}
+
+/// Requests that end badly end all the same: the count of open ones is zero.
+#[test]
+fn a_cut_or_broken_request_is_not_open_for_ever() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/posts/7", &[]);
+    server.get("/boom", &[]);
+    // The visitor hangs up, then the server's own time limit of one second.
+    server.send("GET", "/slow", &[], Duration::from_millis(100));
+    server.get("/slow", &[]);
+    server.stop();
+    let open = collector.metric("http.server.active_requests");
+    assert!(!open.is_empty());
+    assert!(open.iter().all(|(_, n)| *n == 0), "{open:?}");
+    let broken = collector.span("GET /boom");
+    assert_eq!(attribute(&broken, "error.type").unwrap(), "panic");
+    assert_eq!(broken.status.unwrap().code, StatusCode::Error as i32);
+    let spans = collector.spans();
+    let cut: Vec<_> = spans.iter().filter(|s| s.name == "GET /slow").collect();
+    assert_eq!(cut.len(), 2);
+    for span in cut {
+        assert_eq!(attribute(span, "error.type").unwrap(), "cancelled");
+    }
+}
+
+/// The request's time is not the time of the task it left behind.
+#[test]
+fn a_request_ends_before_the_task_it_started() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/spawn", &[]);
+    std::thread::sleep(Duration::from_secs(1));
+    server.stop();
+    let took = |name| {
+        let span = collector.span(name);
+        Duration::from_nanos(span.end_time_unix_nano - span.start_time_unix_nano)
+    };
+    assert!(took("after_the_answer") >= Duration::from_millis(800));
+    assert!(took("GET /spawn") < Duration::from_millis(500));
+}
+
+/// The end of a command sends too, and its stdout stays its own.
+#[test]
+fn a_command_sends_and_keeps_its_output_clean() {
+    let collector = Collector::start();
+    let ended = App::new(&collector.url)
+        .with("RUST_LOG", "info")
+        .run("count");
+    assert!(ended.ok, "{}", ended.err);
+    collector.span("counting");
+    assert!(ended.out.contains("42\n"), "{}", ended.out);
+    assert!(!ended.out.contains("a log line"), "{}", ended.out);
+    assert!(ended.err.contains("a log line"), "{}", ended.err);
+    let start = format!("traces=to {}/v1/traces", collector.url);
+    assert!(ended.err.contains(&start), "{}", ended.err);
+}
+
+/// A collector that never answers costs a stop three seconds, a request nothing.
+#[test]
+fn a_dead_collector_holds_nobody_up() {
+    let collector = Collector::answering(Answer::Hang);
+    let app = App::new(&collector.url).with("TEL_SETUP", "logs");
+    let server = app.serve();
+    let start = std::time::Instant::now();
+    assert_eq!(server.get("/posts/7", &[]), "ok");
+    assert!(start.elapsed() < Duration::from_secs(1));
+    let ended = server.stop();
+    assert!(ended.ok, "{}", ended.err);
+    // Three seconds for all three signals, and room for a slow machine.
+    assert!(ended.took < Duration::from_secs(5), "{:?}", ended.took);
+    assert!(
+        ended.err.contains("the last telemetry was not sent"),
+        "{}",
+        ended.err
+    );
+}
+
+/// Many failed batches, one line for each signal.
+#[test]
+fn a_failing_export_is_said_once() {
+    let app = App::new("http://127.0.0.1:1")
+        .with("OTEL_BSP_SCHEDULE_DELAY", "50")
+        .with("OTEL_METRICS_EXPORTER", "none");
+    let server = app.serve();
+    for _ in 0..4 {
+        server.get("/posts/7", &[]);
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    let ended = server.stop();
+    let said = ended.err.matches("telemetry export failed").count();
+    assert_eq!(said, 1, "{}", ended.err);
+    assert!(!ended.err.contains("Export.Failed"), "{}", ended.err);
+}
+
+/// A key goes to the collector, and into no log line, error or debug text.
+#[test]
+fn a_key_reaches_the_collector_only() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url)
+        .with("OTEL_EXPORTER_OTLP_HEADERS", "x-key=zzleak")
+        .with("RUST_LOG", "debug");
+    let ended = app.run("count");
+    assert!(ended.ok, "{}", ended.err);
+    let heads = collector.heads();
+    assert!(!heads.is_empty());
+    assert!(
+        heads.iter().all(|h| h.contains("x-key: zzleak")),
+        "{heads:?}"
+    );
+    assert!(ended.out.contains("Telemetry {"), "{}", ended.out);
+    assert!(!ended.out.contains("zzleak"), "{}", ended.out);
+    assert!(!ended.err.contains("zzleak"), "{}", ended.err);
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    let other = Collector::start();
+    let collector = Collector::answering(Answer::RedirectTo(other.url.clone()));
+    let app = App::new(&collector.url).with("OTEL_EXPORTER_OTLP_HEADERS", "x-key=k");
+    app.run("count");
+    assert!(!collector.heads().is_empty());
+    assert!(other.heads().is_empty());
+}
+
+/// Without an address the app is as before.
+#[test]
+fn no_address_means_no_export() {
+    let app = App::new("").with("RUST_LOG", "info");
+    let server = app.serve();
+    assert_eq!(server.get("/posts/7", &[OUTSIDE]), "ok");
+    assert_eq!(server.get("/calls", &[OUTSIDE]), "none");
+    let ended = server.stop();
+    let why = "traces=off (OTEL_EXPORTER_OTLP_ENDPOINT is not set)";
+    assert!(ended.err.contains(why), "{}", ended.err);
+
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("OTEL_SDK_DISABLED", "true");
+    assert!(app.run("count").ok);
+    assert!(collector.heads().is_empty());
+}
+
+#[test]
+fn a_span_filter_chooses_only_your_own_spans() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "spans-off");
+    let server = app.serve();
+    server.get("/posts/7", &[]);
+    server.stop();
+    assert_eq!(collector.spans().len(), 1);
+    collector.span("GET /posts/{id}");
+}
+
+/// The span names the tenant, a metric never does.
+#[test]
+fn a_tenants_request_names_it() {
+    for (options, named) in [("tenants", true), ("tenants no-tenant", false)] {
+        let collector = Collector::start();
+        let app = App::new(&collector.url).with("TEL_SETUP", options);
+        let registry = app.run("dbmigrate apply");
+        assert!(registry.ok, "{}", registry.err);
+        let tenant = format!(
+            "create-tenant acme --mode database --database-url {}",
+            app.database("acme")
+        );
+        let tenant = app.run(&tenant);
+        assert!(tenant.ok, "{}", tenant.err);
+        let server = app.serve();
+        assert_eq!(server.get("/posts/7", &["Host: acme.localhost"]), "ok");
+        server.get("/boom", &["Host: acme.localhost"]);
+        server.stop();
+        for name in ["GET /posts/{id}", "GET /boom"] {
+            let tenant = attribute(&collector.span(name), "tenant");
+            assert_eq!(tenant.as_deref(), named.then_some("acme"), "{name}");
+        }
+        let requests = collector.metric("http.server.request.duration");
+        assert!(!requests.is_empty());
+        assert!(!format!("{requests:?}").contains("acme"), "{requests:?}");
+        // rustango's own spans name the tenant too, and stay out.
+        assert_eq!(collector.has("acme"), named);
+    }
+}
+
+/// Every mistake stops the start with a sentence that says what to do.
+#[test]
+fn a_mistake_is_named_at_the_start() {
+    let address = "https://collector.example.com:4318";
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (
+            &[("TEL_SETUP", "logs-first")],
+            "#[rustango::main(logging = false)]",
+        ),
+        (&[("TEL_SETUP", "twice")], "`init` was called twice"),
+        (
+            &[("TEL_SETUP", "trust-nonsense")],
+            "`the office` is not an address",
+        ),
+        (&[("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")], "usually 4318"),
+        (
+            &[("OTEL_TRACES_EXPORTER", "zipkin")],
+            "it can be `otlp` or `none`",
+        ),
+        (
+            &[("OTEL_TRACES_SAMPLER", "sometimes")],
+            "is `sometimes`; use always_on",
+        ),
+        (
+            &[("OTEL_TRACES_SAMPLER", "traceidratio")],
+            "a number from 0 to 1",
+        ),
+        (
+            &[("OTEL_EXPORTER_OTLP_TIMEOUT", "10s")],
+            "write milliseconds",
+        ),
+        (
+            &[("OTEL_EXPORTER_OTLP_ENDPOINT", "localhost:4318")],
+            "is not an address like",
+        ),
+        (
+            &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://me:zzleak@host:4318")],
+            "put a key in",
+        ),
+        (
+            &[("OTEL_EXPORTER_OTLP_HEADERS", "a=1,zzleak")],
+            "at entry 2",
+        ),
+        (
+            &[("OTEL_EXPORTER_OTLP_CERTIFICATE", "nowhere.pem")],
+            "could not be read",
+        ),
+        (
+            &[
+                (
+                    "OTEL_EXPORTER_OTLP_ENDPOINT",
+                    "http://collector.example.com:4318",
+                ),
+                ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=zzleak"),
+                ("RUSTANGO_ENV", "staging"),
+            ],
+            "OTEL_EXPORTER_OTLP_HEADERS holds a key",
+        ),
+    ];
+    for (env, want) in cases {
+        let app = env.iter().fold(App::new(address), |app, (name, value)| {
+            app.with(name, value)
+        });
+        let ended = app.run("count");
+        assert!(!ended.ok, "{env:?} started");
+        assert!(ended.err.contains(want), "{env:?}: {}", ended.err);
+        assert!(!ended.err.contains("zzleak"), "{env:?}: {}", ended.err);
+    }
+}
+
+/// `let _ = init()?` ends the export before the server starts.
+#[test]
+fn a_lost_value_is_said() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "dropped");
+    let ended = app.run("count");
+    assert!(ended.ok);
+    assert!(ended.err.contains("let _telemetry = "), "{}", ended.err);
+}

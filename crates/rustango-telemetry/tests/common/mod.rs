@@ -1,0 +1,383 @@
+//! A collector in this process, and the app under test as a child process:
+//! the logs and the exporters are global, so each case needs its own process.
+
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use opentelemetry_proto::tonic::common::v1::any_value::Value;
+use opentelemetry_proto::tonic::common::v1::KeyValue;
+use opentelemetry_proto::tonic::logs::v1::LogRecord;
+use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+use opentelemetry_proto::tonic::trace::v1::Span;
+use prost::Message as _;
+
+/// One request the collector got.
+pub struct Received {
+    pub path: String,
+    /// The request line and headers, lowercase.
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+/// How the collector answers.
+#[derive(Clone)]
+pub enum Answer {
+    Ok,
+    /// Takes the connection and never says a word.
+    Hang,
+    RedirectTo(String),
+}
+
+pub struct Collector {
+    pub url: String,
+    received: Arc<Mutex<Vec<Received>>>,
+}
+
+impl Collector {
+    pub fn start() -> Self {
+        Self::answering(Answer::Ok)
+    }
+
+    pub fn answering(answer: Answer) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let store = Arc::clone(&received);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (store, answer) = (Arc::clone(&store), answer.clone());
+                std::thread::spawn(move || serve(stream.unwrap(), &answer, &store));
+            }
+        });
+        Self { url, received }
+    }
+
+    fn bodies<T>(&self, path: &str, read: impl Fn(&[u8]) -> T) -> Vec<T> {
+        let received = self.received.lock().unwrap();
+        received
+            .iter()
+            .filter(|r| r.path == path)
+            .map(|r| read(&r.body))
+            .collect()
+    }
+
+    pub fn spans(&self) -> Vec<Span> {
+        self.bodies("/v1/traces", |b| {
+            ExportTraceServiceRequest::decode(b).unwrap()
+        })
+        .into_iter()
+        .flat_map(|r| r.resource_spans)
+        .flat_map(|r| r.scope_spans)
+        .flat_map(|s| s.spans)
+        .collect()
+    }
+
+    /// The one span named `name`.
+    pub fn span(&self, name: &str) -> Span {
+        let spans = self.spans();
+        let names: Vec<_> = spans.iter().map(|s| s.name.clone()).collect();
+        let mut found = spans.into_iter().filter(|s| s.name == name);
+        let span = found
+            .next()
+            .unwrap_or_else(|| panic!("no {name}: {names:?}"));
+        assert!(found.next().is_none(), "two of {name}: {names:?}");
+        span
+    }
+
+    pub fn logs(&self) -> Vec<LogRecord> {
+        self.bodies("/v1/logs", |b| ExportLogsServiceRequest::decode(b).unwrap())
+            .into_iter()
+            .flat_map(|r| r.resource_logs)
+            .flat_map(|r| r.scope_logs)
+            .flat_map(|s| s.log_records)
+            .collect()
+    }
+
+    /// The last values of a metric: its labels, and its sum or its count.
+    pub fn metric(&self, name: &str) -> Vec<(String, i64)> {
+        use opentelemetry_proto::tonic::metrics::v1::number_data_point::Value as Number;
+        let mut last = Vec::new();
+        let batches = self.bodies("/v1/metrics", |b| {
+            ExportMetricsServiceRequest::decode(b).unwrap()
+        });
+        for batch in batches {
+            let metrics = batch
+                .resource_metrics
+                .into_iter()
+                .flat_map(|r| r.scope_metrics)
+                .flat_map(|s| s.metrics)
+                .filter(|m| m.name == name);
+            for metric in metrics {
+                last = match metric.data {
+                    Some(Data::Sum(s)) => s
+                        .data_points
+                        .iter()
+                        .map(|p| match p.value {
+                            Some(Number::AsInt(n)) => (labels(&p.attributes), n),
+                            _ => panic!("{name} is not a whole number"),
+                        })
+                        .collect(),
+                    Some(Data::Histogram(h)) => h
+                        .data_points
+                        .iter()
+                        .map(|p| (labels(&p.attributes), i64::try_from(p.count).unwrap()))
+                        .collect(),
+                    other => panic!("{name}: {other:?}"),
+                };
+            }
+        }
+        last
+    }
+
+    /// `true` when `text` is anywhere in what the collector got.
+    pub fn has(&self, text: &str) -> bool {
+        let received = self.received.lock().unwrap();
+        received.iter().any(|r| {
+            r.body
+                .windows(text.len())
+                .any(|bytes| bytes == text.as_bytes())
+        })
+    }
+
+    pub fn heads(&self) -> Vec<String> {
+        let received = self.received.lock().unwrap();
+        received.iter().map(|r| r.head.clone()).collect()
+    }
+}
+
+fn serve(mut stream: TcpStream, answer: &Answer, store: &Mutex<Vec<Received>>) {
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let read = stream.read(&mut chunk).unwrap_or(0);
+        if read == 0 {
+            return;
+        }
+        buf.extend(&chunk[..read]);
+        while let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .map_or(0, |n| n.trim().parse().unwrap());
+            if buf.len() < end + 4 + length {
+                break;
+            }
+            let body = buf[end + 4..end + 4 + length].to_vec();
+            buf.drain(..end + 4 + length);
+            let path = head.split(' ').nth(1).unwrap().to_owned();
+            store.lock().unwrap().push(Received { path, head, body });
+            let _ = match answer {
+                Answer::Ok => stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"),
+                Answer::Hang => Ok(()),
+                Answer::RedirectTo(url) => write!(
+                    stream,
+                    "HTTP/1.1 307 Temporary Redirect\r\nlocation: {url}/v1/traces\r\ncontent-length: 0\r\n\r\n"
+                ),
+            };
+        }
+    }
+}
+
+/// The attributes as `key=value` words, sorted.
+pub fn labels(attributes: &[KeyValue]) -> String {
+    let mut out: Vec<_> = attributes
+        .iter()
+        .map(|a| {
+            format!(
+                "{}={}",
+                a.key,
+                text(a.value.as_ref().and_then(|v| v.value.as_ref()))
+            )
+        })
+        .collect();
+    out.sort();
+    out.join(" ")
+}
+
+pub fn text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::StringValue(s)) => s.clone(),
+        Some(Value::IntValue(n)) => n.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+pub fn attribute(span: &Span, key: &str) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| text(a.value.as_ref().and_then(|v| v.value.as_ref())))
+}
+
+/// The app, in a folder of its own.
+pub struct App {
+    dir: tempfile::TempDir,
+    port: u16,
+    env: Vec<(String, String)>,
+}
+
+impl App {
+    /// It exports to `endpoint` and logs at `warn`.
+    pub fn new(endpoint: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("config")).unwrap();
+        std::fs::create_dir(dir.path().join("migrations")).unwrap();
+        std::fs::write(
+            dir.path().join("config/default.toml"),
+            "[server]\nrequest_timeout_secs = 1\n[audit]\nredact_query_params = [\"iban\"]\n",
+        )
+        .unwrap();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let app = Self {
+            dir,
+            port,
+            env: Vec::new(),
+        };
+        let db = app.database("app");
+        app.with("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+            .with("DATABASE_URL", &db)
+            .with("OTEL_SERVICE_NAME", "shop")
+            .with("RUST_LOG", "warn")
+    }
+
+    pub fn with(mut self, name: &str, value: &str) -> Self {
+        self.env.retain(|(n, _)| n != name);
+        self.env.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    pub fn database(&self, name: &str) -> String {
+        let path: PathBuf = self.dir.path().join(format!("{name}.db"));
+        format!("sqlite://{}?mode=rwc", path.display())
+    }
+
+    fn command(&self, args: &str) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["child", "--exact", "--ignored", "--nocapture"])
+            .current_dir(self.dir.path())
+            .env("TEL_CHILD", args)
+            .env("RUSTANGO_BIND", format!("127.0.0.1:{}", self.port))
+            .env("RUSTANGO_APEX_DOMAIN", "localhost")
+            .env("NO_COLOR", "1")
+            .env_remove("RUSTANGO_ENV")
+            .envs(self.env.iter().map(|(n, v)| (n, v)));
+        cmd
+    }
+
+    /// Run a management command to its end.
+    pub fn run(&self, args: &str) -> Ended {
+        let out = self.command(args).output().unwrap();
+        Ended {
+            ok: out.status.success(),
+            out: String::from_utf8_lossy(&out.stdout).into_owned(),
+            err: String::from_utf8_lossy(&out.stderr).into_owned(),
+            took: Duration::ZERO,
+        }
+    }
+
+    pub fn serve(&self) -> Server {
+        let err = self.dir.path().join("stderr");
+        let mut child = self
+            .command("runserver")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&err).unwrap())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
+            let ended = child.try_wait().unwrap();
+            assert!(
+                ended.is_none() && start.elapsed() < Duration::from_secs(60),
+                "the server did not start: {ended:?}\n{}",
+                std::fs::read_to_string(&err).unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Server {
+            child,
+            port: self.port,
+            err,
+        }
+    }
+}
+
+pub struct Ended {
+    pub ok: bool,
+    pub out: String,
+    pub err: String,
+    pub took: Duration,
+}
+
+pub struct Server {
+    child: Child,
+    port: u16,
+    err: PathBuf,
+}
+
+impl Server {
+    /// The response's body.
+    pub fn get(&self, path: &str, headers: &[&str]) -> String {
+        self.send("GET", path, headers, Duration::from_secs(30))
+    }
+
+    /// Hang up after `wait` when there is no answer; `""` then.
+    pub fn send(&self, method: &str, path: &str, headers: &[&str], wait: Duration) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.set_read_timeout(Some(wait)).unwrap();
+        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+        if !headers.iter().any(|h| h.starts_with("Host:")) {
+            request.push_str("Host: localhost\r\n");
+        }
+        for header in headers {
+            request.push_str(header);
+            request.push_str("\r\n");
+        }
+        request.push_str("\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+            .split_once("\r\n\r\n")
+            .map_or_else(String::new, |(_, body)| body.to_owned())
+    }
+
+    pub fn stderr(&self) -> String {
+        std::fs::read_to_string(&self.err).unwrap()
+    }
+
+    /// Stop it as a server manager does, with SIGTERM.
+    pub fn stop(mut self) -> Ended {
+        let start = Instant::now();
+        Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        let ok = self.child.wait().unwrap().success();
+        Ended {
+            ok,
+            out: String::new(),
+            err: self.stderr(),
+            took: start.elapsed(),
+        }
+    }
+}
+
+/// A test that failed must not leave its server running.
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

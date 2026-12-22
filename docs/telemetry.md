@@ -1,0 +1,485 @@
+# Telemetry
+
+A user writes: "The page was slow this morning." Which page? Slow where, in your code, in the database or in another
+service? **Telemetry** is data your app sends out about itself, so you can answer such questions without guessing. The
+add-on crate `rustango-telemetry` sends it to a program that stores it and draws it.
+
+Think of a parcel with a tracking number. You see every stop it made and how long it waited there. This crate gives each
+request a tracking number. (Unlike some parcels, the request really does arrive.)
+
+> **New to a term here?** *trace*, *span*, *metric*, *collector*, *tenant*, *middleware* — see the
+> [glossary](glossary.md).
+
+> **Source:** the crate [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry)
+> (`init`, `trace`, `inject`, `Setup`, `Telemetry`, `Error`).
+>
+> **Runnable version:** the
+> [example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app). It needs no
+> database server: it makes one SQLite file.
+
+## Table of contents
+
+- [Four words first](#four-words-first)
+- [When to use it, and when not](#when-to-use-it-and-when-not)
+- [Set it up](#set-it-up)
+- [Try the example app](#try-the-example-app)
+- [What is sent](#what-is-sent)
+- [Your own spans](#your-own-spans)
+- [Calls to other services](#calls-to-other-services)
+- [Calls from other services](#calls-from-other-services)
+- [Send only a part](#send-only-a-part)
+- [Private data](#private-data)
+- [Several tenants](#several-tenants)
+- [The logs](#the-logs)
+- [When the app stops](#when-the-app-stops)
+- [When the collector is down](#when-the-collector-is-down)
+- [Options](#options)
+- [Variables](#variables)
+- [Errors and what to do](#errors-and-what-to-do)
+- [It does not work](#it-does-not-work)
+- [Limits](#limits)
+
+---
+
+## Four words first
+
+- **Span** — one piece of work with a start and an end: "answer `GET /posts/{id}`, 24 ms". It has a name and some facts,
+  such as the status code.
+- **Trace** — all spans of one request, as a tree. The request is the trunk. The work inside it is the branches.
+- **Metric** — a number that is counted all the time: how many requests, how long they take, how many are open now.
+- **Collector** — the program that receives all this. It speaks **OpenTelemetry**, a common language for telemetry. You
+  can run a collector yourself, and many monitoring services have one for you.
+
+---
+
+## When to use it, and when not
+
+**Use it when**
+
+- you want to see where the time of a slow request goes;
+- a request passes through several services and you want one picture of it;
+- your company has a monitoring service that understands OpenTelemetry (most do).
+
+**Use something else when**
+
+| You want | Use |
+|---|---|
+| To read what happened, line by line | The [logs](logging.md). You have them already |
+| Numbers for Prometheus, and nothing else | The [`/metrics` page](logging.md) |
+| A list of who changed what | The audit log of the [admin](admin.md) |
+
+---
+
+## Set it up
+
+### 1. Add the crate
+
+```toml
+[dependencies]
+rustango-telemetry = "0.1"
+```
+
+It needs rustango 0.98. It has no features you must choose.
+
+### 2. Change `main`
+
+```rust
+#[rustango::main(logging = false)]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _telemetry = rustango_telemetry::init()?;
+    rustango::manage::Cli::new()
+        .with_settings_from_env()
+        .api(rustango_telemetry::trace(my_app::urls::api()))
+        .run()
+        .await
+}
+```
+
+There are three changes. Each one matters:
+
+1. **`logging = false`**. Only one part of a program can set up the logs. `init()` does it now, from the same `[logging]`
+   settings as before, so your logs look the same.
+2. **`let _telemetry = rustango_telemetry::init()?;`** as the first line; only `dotenvy::dotenv()` comes before it. Keep
+   the name. The value sends what is left when `main` ends. With `let _ = ...` Rust throws the value away at once, and
+   nothing is sent.
+3. **`rustango_telemetry::trace(...)`** around your routes. It makes a span and the numbers for each request.
+
+If you had `.with_logging()` or `logging::setup()`, remove it.
+
+### 3. Say where to send it
+
+```bash
+export OTEL_SERVICE_NAME=shop
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+These names are the same in every OpenTelemetry program, so the page of your monitoring service shows them too. Without an
+address nothing is sent, and the app works as always. So you can leave the code in and set the address only in production.
+
+A monitoring service usually wants a key. It goes into a header:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
+export OTEL_EXPORTER_OTLP_HEADERS="x-api-key=your-key"
+```
+
+Outside development a key needs an `https` address. The key is never written to a log or an error.
+
+### 4. Look at the first line
+
+The app says what it does when it starts:
+
+```text
+INFO rustango_telemetry: telemetry export service="shop" traces=to http://localhost:4318/v1/traces metrics=to http://localhost:4318/v1/metrics logs=off (not switched on)
+```
+
+Is something off? The reason is in the same line, for example `traces=off (OTEL_EXPORTER_OTLP_ENDPOINT is not set)`. The
+line has the level `info`: with `level = "warn"` you do not see it.
+
+---
+
+## Try the example app
+
+First start something that shows traces. [Jaeger](https://www.jaegertracing.io) is free and fits in one container:
+
+```bash
+docker run --rm -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:2.23.0
+```
+
+Then get the rustango source, and in a second terminal:
+
+```bash
+cd crates/rustango-telemetry
+export OTEL_SERVICE_NAME=demo
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_METRICS_EXPORTER=none    # Jaeger stores traces only
+cargo run --example app --features sqlite
+```
+
+Ask for a page, twice:
+
+```bash
+curl http://localhost:8080/posts/7
+curl http://localhost:8080/broken
+```
+
+Wait five seconds: spans leave in groups. Open <http://localhost:16686>, choose the service `demo` and press
+**Find Traces**. You see `GET /posts/{id}`, and inside it `load_title` with its 20 milliseconds. `GET /broken` is red.
+
+---
+
+## What is sent
+
+**For each request, one span.** Its name is the method and the route, such as `GET /posts/{id}`. It holds the method, the
+route, the status code, the query, the browser's name and, with [tenants](#several-tenants), the tenant. A status of 500
+or more marks it as an error. A handler that panicked has `error.type=panic`. A request that was cut off, by the visitor
+or by your time limit, has `error.type=cancelled`.
+
+**For each of your own spans, one more**, inside the request it belongs to.
+
+**Four metrics**, every 60 seconds:
+
+| Metric | What it tells you |
+|---|---|
+| `http.server.request.duration` | How many requests, and how long they took |
+| `http.server.active_requests` | How many are open right now |
+| `http.server.request.body.size` | How big the requests are |
+| `http.server.response.body.size` | How big the answers are |
+
+The numbers are split by method, route and status code.
+
+---
+
+## Your own spans
+
+A request span tells you *that* a page is slow. Your own spans tell you *why*. Use the `tracing` crate, as for logs:
+
+```rust
+async fn show_post(Path(id): Path<u32>) -> String {
+    let title = load_title(id)
+        .instrument(tracing::info_span!("load_title", post = id))
+        .await;
+    format!("{title}\n")
+}
+```
+
+`post = id` is a fact about the span. You see it next to the span, and you can search for it. Do not put personal data in
+there.
+
+`.instrument(...)` is for async code. It needs `use tracing::Instrument;`. For normal code write
+`info_span!("resize").in_scope(|| ...)`.
+
+Spans of level `info` and above are sent. The log level does not change that: with `level = "warn"` your logs are quiet and
+the traces are complete. Choose other spans with the option [`spans`](#options).
+
+---
+
+## Calls to other services
+
+Your app calls the price service. To see both in one trace, the call must carry the trace's id. `inject` writes it into the
+headers:
+
+```rust
+async fn price(client: &reqwest::Client, product: u32) -> Result<String, reqwest::Error> {
+    let mut headers = HeaderMap::new();
+    rustango_telemetry::inject(&mut headers);
+    let url = format!("http://prices.internal/{product}");
+    client.get(url).headers(headers).send().await?.text().await
+}
+```
+
+`HeaderMap` is `axum::http::HeaderMap`. Any HTTP client that takes such a map works.
+
+This never happens on its own. A trace id tells a stranger a little about your system, so you say which calls carry it. Do
+not use `inject` for an address that a user typed in.
+
+---
+
+## Calls from other services
+
+Another service can send its trace id to you, in the header `traceparent`. But everybody on the internet can send that
+header too. So there are two cases:
+
+| The caller is | What happens |
+|---|---|
+| Not on your list (the default) | Your app starts a new trace. The new trace has a **link** to the caller's trace |
+| On your list | Your span joins the caller's trace |
+
+A stranger can therefore not mix his requests into your traces, and cannot decide that a request is recorded.
+
+You make the list with addresses or networks:
+
+```rust
+let _telemetry = Setup::new()
+    .trust_callers(["10.20.0.0/16", "192.168.1.7"])
+    .init()?;
+```
+
+**Is there a proxy in front of your app?** Then every request comes from the proxy's address. Tell rustango about it with
+`[server] trusted_proxies`, so it knows the real caller. If you forget it, a request that came through a proxy is not
+trusted, whatever your list says. That is the safe side.
+
+---
+
+## Send only a part
+
+A busy app makes a lot of traces, and many services take money for each one. Keep one in ten:
+
+```bash
+export OTEL_TRACES_SAMPLER=parentbased_traceidratio
+export OTEL_TRACES_SAMPLER_ARG=0.1
+```
+
+`0.1` means 10 percent. A trace is kept as a whole or not at all. With `parentbased_`, a trusted caller's decision counts
+for your part too, so you never get half a trace. The metrics still count every request.
+
+---
+
+## Private data
+
+Traces leave your server. So the crate sends little by default:
+
+| | By default | To change it |
+|---|---|---|
+| The path | The route: `/posts/{id}`, not `/posts/7` | `raw_path(true)` |
+| The query | Sent, but the value of a secret word is `[redacted]` | Add words with `[audit] redact_query_params` |
+| An address that no route fits | The path is left out | `raw_path(true)` |
+| Log lines and error texts | Not sent | `span_events(true)` |
+| The logs | Not sent | `logs(true)` |
+| The body, cookies and other headers | Never sent | |
+| rustango's own spans | Never sent: some hold the name of an operator | |
+
+**Why error texts stay home.** A database error can quote the value it refused:
+`Key (email)=(eve@example.com) already exists`. Think about it before you switch on `span_events` or `logs`. You cannot
+call the data back.
+
+Secret words are `password`, `token`, `key`, `session`, `code` and more. The word may be a part of the name, so
+`reset_token` is hidden, and so is `monkey`. A bit too much is better than too little.
+
+A fact you put on your own span is sent as you wrote it, except `error`, `err` and `exception.*`.
+
+---
+
+## Several tenants
+
+With [tenancy](tenancy.md) each request span has the fact `tenant`, such as `tenant=acme`. So you can ask your monitoring
+service for one customer's slow requests.
+
+The name of a tenant is often a customer's name. Send its number instead, or nothing:
+
+```rust
+let _telemetry = Setup::new().tenant(TenantField::Id).init()?;
+```
+
+`TenantField` can be `Slug` (the default), `Id`, `Both` or `Off`. Metrics never name a tenant: a thousand tenants would make
+a thousand copies of every number.
+
+The tenant comes from the access log's memory. With `[logging] access_log = false` the spans have no tenant.
+
+---
+
+## The logs
+
+`init()` sets up the logs from `[logging]` and `RUST_LOG`, with every option from the [logging guide](logging.md): level,
+format, colours, file. In a server they go to stdout. In a command, such as `dumpdata`, they go to stderr, so
+`cargo run -- dumpdata > data.json` stays clean.
+
+The logs can go to the collector too:
+
+```bash
+export OTEL_LOGS_EXPORTER=otlp
+```
+
+or `.logs(true)` in code. Then every log line that you see is also sent, and a line that was written inside a request knows
+its trace. This includes the access log with the visitor's address and the real path. Read
+[Private data](#private-data) first.
+
+---
+
+## When the app stops
+
+Spans wait a few seconds before they leave, so that many go together. When `main` ends, the value of `init()` sends the
+rest. This works
+
+- when the server gets SIGTERM or Ctrl-C and stops in the normal way;
+- when a command is done;
+- when `main` returns an error.
+
+It takes three seconds at most. In Kubernetes, `terminationGracePeriodSeconds` must have room for that.
+
+It does **not** work when the process ends without leaving `main`: `std::process::exit`, `panic = "abort"`, `kill -9`, the
+command `dbshell` (it turns into the database's own program), and SIGTERM during a command that does not listen for it.
+
+---
+
+## When the collector is down
+
+Your app does not wait for it. A request is as fast as always, and the data is thrown away. You get one line at the first
+failure, not one for each:
+
+```text
+WARN rustango_telemetry: telemetry export failed; the app keeps working, the data is lost until the collector answers to=http://localhost:4318/v1/traces error=Operation failed: HTTP export failed: network error
+```
+
+and `telemetry export works again` when it is back.
+
+---
+
+## Options
+
+`init()` is short for `Setup::new().init()`. All options together:
+
+```rust
+let settings = rustango::config::Settings::load_from_env()?;
+let _telemetry = Setup::new()
+    .settings(&settings)
+    .service_name("shop")
+    .tenant(TenantField::Id)
+    .trust_callers(["10.20.0.0/16"])
+    .spans("info,my_app=debug")
+    .raw_path(true)
+    .span_events(true)
+    .logs(true)
+    .init()?;
+```
+
+| Option | Default | What it does |
+|---|---|---|
+| `settings(&settings)` | loads them | Uses settings you have already |
+| `service_name("shop")` | none | The app's name. `OTEL_SERVICE_NAME` wins over it. With neither, it is `unknown_service:` and the program's name |
+| `tenant(TenantField::Id)` | `Slug` | How a span names the tenant |
+| `trust_callers([..])` | nobody | Whose traces a request may join |
+| `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. The request span is always sent |
+| `raw_path(true)` | off | Sends `/posts/7` as well as the route |
+| `span_events(true)` | off | Sends the log lines inside your own spans, and error texts |
+| `logs(true)` | off | Sends the logs |
+
+---
+
+## Variables
+
+The crate uses the standard OpenTelemetry variables. These are the useful ones:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none: nothing is sent | The collector's address. The crate adds `/v1/traces` and so on |
+| `OTEL_EXPORTER_OTLP_HEADERS` | none | Keys: `name=value,other=value`. Write a comma in a value as `%2C` |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Milliseconds to wait for the collector |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | none | `gzip` sends less |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | public ones | A PEM file with your company's own certificate |
+| `OTEL_SERVICE_NAME` | see [Options](#options) | The app's name |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | More facts about the app: `deployment.environment.name=staging` |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | everything | See [Send only a part](#send-only-a-part) |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp` | `none` switches one kind off |
+| `OTEL_LOGS_EXPORTER` | off | `otlp` sends the logs, `none` keeps them home |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between two reports of the metrics |
+| `OTEL_BSP_SCHEDULE_DELAY` | `5000` | Milliseconds that spans wait before they leave |
+| `OTEL_SDK_DISABLED` | `false` | `true` switches everything off |
+
+One kind of data can go to its own place: put `TRACES`, `METRICS` or `LOGS` in the middle of the name, as in
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Such an address is used as it is, so write the whole path, with `/v1/traces`.
+
+Do you keep them in a `.env` file? Then load the file before `init()`: in a generated project that is the line
+`dotenvy::dotenv()`, and it stays the first line of `main`.
+
+---
+
+## Errors and what to do
+
+`init()` refuses to start with a wrong setting, instead of running without telemetry. The message starts with `telemetry:`.
+
+| Error | You see | What to do |
+|---|---|---|
+| `LogsAlreadySetUp` | the logs are already set up | Write `#[rustango::main(logging = false)]`. Call `init()` first in `main`. Remove `logging::setup()` |
+| `CalledTwice` | `init` was called twice | Call it once |
+| `Settings` | the settings could not be read | The message names the file and the place in it. Correct it |
+| `Variable` | the name of a variable and what is wrong with it | Correct the variable. A list is below |
+| `KeyOverHttp` | OTEL_EXPORTER_OTLP_HEADERS holds a key, but … is plain http | Use an `https` address. Plain `http` is allowed when `RUSTANGO_ENV` is not set, `dev`, `development`, `local` or `test`, and for a collector on the same machine |
+| `Network` | trust_callers: `…` is not an address or a network | Write `10.20.0.0/16` or `10.20.0.7`, not a name |
+| `SpanFilter` | spans: `…` is not a filter | Write it like `RUST_LOG`: `info,my_app=debug` |
+| `Export` | the export could not be set up | The message says why. Often it is a certificate file with no certificate in it, or a compression other than `gzip` |
+
+The usual `Variable` messages:
+
+| You see | What to do |
+|---|---|
+| ``OTEL_EXPORTER_OTLP_PROTOCOL is `grpc`; this crate speaks only `http/protobuf` `` | Remove the variable. Use the collector's HTTP port, usually 4318, not 4317 |
+| `is not an address like http://localhost:4318` | Add `http://` or `https://` in front |
+| ``holds a user, a password or a `?` part`` | Move the key to `OTEL_EXPORTER_OTLP_HEADERS` |
+| `could not be read at entry 2` | The second entry of the headers has no `=`. Write a comma inside a value as `%2C` |
+| `must be a number from 0 to 1 when OTEL_TRACES_SAMPLER is …` | `OTEL_TRACES_SAMPLER_ARG` is missing, or it is a percentage. Write `0.1`, not `10` |
+| `write milliseconds, like 10000` | A time has no unit: not `10s` |
+
+---
+
+## It does not work
+
+| What you see | Why, and what to do |
+|---|---|
+| The start line says `off` | The reason is in the line. Often the address is not set in *this* terminal, or `.env` is loaded after `init()` |
+| No start line | Your log level is `warn`. Set `RUST_LOG=info` once |
+| ``nothing is traced: the value of `init()` is gone already`` | You wrote `let _ = rustango_telemetry::init()?;`. Write `let _telemetry = ...` |
+| ``nothing is traced: call `rustango_telemetry::init()` before `trace()` `` | `init()` must come first in `main` |
+| `logging setup ignored: a tracing subscriber is already installed` | `.with_logging()` or `logging::setup()` is still there. Remove it |
+| `the collector's port 4317 speaks gRPC` | Use port 4318 |
+| `telemetry export failed … network error` | The collector is not there. Check the address. In a container `localhost` is the container itself |
+| `… failed with status code: 401` or `403` | The key is missing or wrong |
+| `… failed with status code: 404` | The address already has a path like `/v1/traces`, or this collector does not take metrics. For the second, set `OTEL_METRICS_EXPORTER=none` |
+| `the last telemetry was not sent` | The collector did not answer while the app stopped. The last seconds are lost |
+| Metrics come, traces do not | Look at `OTEL_TRACES_SAMPLER`. `always_off` and a ratio of `0` keep nothing |
+| My spans are there, but not inside a request | The work runs in `tokio::spawn`. Make the span in the handler and hand it over: `tokio::spawn(work().instrument(info_span!("work")))` |
+| I see nothing for ten seconds | That is normal. Spans leave every 5 seconds, metrics every 60 |
+
+---
+
+## Limits
+
+- Only the routes you give to `trace()` are traced. The admin, the operator console, routes from `nest_with`, health checks
+  and static files are not.
+- A page that does not exist may be missing, and a wrong method (the answer 405) always is: both are answered outside
+  your routes.
+- An error that is made outside your routes is not in the metrics: the 500 after a panic, a refused form token (CSRF), the
+  504 of a time limit.
+- `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
+- Background jobs, database queries and the connection pool have no spans of their own yet. Your own spans work in a job.
+- It speaks HTTP, not gRPC.

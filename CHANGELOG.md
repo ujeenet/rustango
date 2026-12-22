@@ -4,6 +4,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.0] — unreleased
+
+### Added
+
+- New workspace crate `rustango-telemetry` 0.1.0: sends one span for each request, your own spans, request metrics and, when asked, the logs to an OpenTelemetry collector. Error texts, real paths and secret query values stay out by default, and an outside caller's trace is linked, not joined. Guide: `docs/telemetry.md`.
+
+### Fixed
+
+- The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
+
 ## [0.98.0] — 2026-12-21
 
 ### Breaking changes
