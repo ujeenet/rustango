@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::core::{inventory, FieldSchema, Join, ModelEntry, ModelSchema, Relation};
-pub(crate) use crate::core::{is_secret_field, label_field};
+pub(crate) use crate::core::{is_secret_field, label_field, SECRET_SET};
 #[allow(unused_imports)]
 use crate::sql::sqlx;
 
@@ -500,11 +500,26 @@ pub(crate) fn render_secret_value(value: Option<&serde_json::Value>) -> String {
         .and_then(serde_json::Value::as_str)
         .is_some_and(|v| !v.is_empty());
     if set {
-        "<em>set</em>"
+        format!("<em>{SECRET_SET}</em>")
     } else {
-        "<em>not set</em>"
+        "<em>not set</em>".to_owned()
     }
-    .to_owned()
+}
+
+/// Whether `field` is an FK that stores a secret of its target, such as a
+/// session's token: the stored value is then no text to show.
+pub(crate) fn stores_secret_key(field: &FieldSchema) -> bool {
+    let Some(Relation::Fk { to, on } | Relation::O2O { to, on }) = field.relation else {
+        return false;
+    };
+    ModelEntry::for_table(to)
+        .and_then(|e| {
+            Some((
+                admin_config_or_default(e.schema),
+                e.schema.field_by_column(on)?,
+            ))
+        })
+        .is_some_and(|(cfg, key)| is_secret_field(&cfg, key))
 }
 
 /// Resolve the model's primary-key `FieldSchema`, mapping the
@@ -782,6 +797,9 @@ pub(crate) fn render_cell_json(
                 pk = url_encode(pk),
             ),
             Some(FkName { display, pk: None }) => display.clone(),
+            None if stores_secret_key(field) => {
+                render_secret_value(Some(&serde_json::Value::String(raw_value)))
+            }
             None => render::escape(&raw_value),
         };
     }

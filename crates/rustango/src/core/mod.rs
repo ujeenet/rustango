@@ -60,8 +60,6 @@ pub(crate) use queue::{ClaimQuery, RowChange};
 pub(crate) use schema::is_framework_table;
 #[cfg(feature = "admin")]
 pub(crate) use schema::is_secret_field;
-#[cfg(any(feature = "admin", feature = "template_views"))]
-pub(crate) use schema::label_field;
 pub(crate) use schema::{framework_table, is_temp_table_name};
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,
@@ -70,6 +68,8 @@ pub use schema::{
     Model, ModelEntry, ModelSchema, ModelScope, OnDeleteAction, PrepopulatedField, Relation,
     ReverseRelation, TableAccess, WriteKind,
 };
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) use schema::{label_field, SECRET_SET};
 #[doc(hidden)]
 pub use schema::{
     m2m_through, str_eq, AdminConfigParts, FieldSchemaParts, GenericM2MEntry, ModelSchemaParts,

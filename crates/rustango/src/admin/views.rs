@@ -881,7 +881,11 @@ pub(crate) async fn table_view(
             let name = k.split("__").next().unwrap_or(k);
             let field = model.field(name);
             let label = field.map_or_else(|| render::humanize(name), render::caption);
-            let shown = field.map_or_else(|| v.clone(), |f| filter_value_label(f, v));
+            // `?fk__isnull=1` holds no key.
+            let flag = k.ends_with("__isnull") || k.ends_with("__isempty");
+            let shown = field
+                .filter(|f| !flag || f.relation.is_none())
+                .map_or_else(|| v.clone(), |f| filter_value_label(f, v));
             serde_json::json!({
                 "key": k,
                 "value": shown,
@@ -2175,7 +2179,7 @@ pub(crate) fn post_save_redirect(
 }
 
 /// A filter value as people read it: a choice's label, Yes / No for a
-/// bool, else the stored text.
+/// bool, a mask for a secret key, else the stored text.
 fn filter_value_label(field: &FieldSchema, raw: &str) -> String {
     if let Some((_, label)) = field
         .choices
@@ -2189,6 +2193,9 @@ fn filter_value_label(field: &FieldSchema, raw: &str) -> String {
             "false" | "0" | "f" => return "No".to_owned(),
             _ => {}
         }
+    }
+    if super::helpers::stores_secret_key(field) {
+        return super::helpers::SECRET_SET.to_owned();
     }
     raw.to_owned()
 }
@@ -2291,12 +2298,18 @@ pub(crate) async fn autocomplete_view(
             return Ok(axum::Json(serde_json::json!({ "results": [] })));
         }
     };
-    let display_field = label_field(model).unwrap_or(pk_field);
     // The column the asking FK stores (`on = "code"`), else the pk.
     let key_field = match params.get("from") {
         Some(from) => autocomplete_key(model, from)
             .ok_or_else(|| AdminError::BadRequest("`from` is not an FK to this model".into()))?,
         None => pk_field,
+    };
+
+    // Rows that only a secret could name are not suggested.
+    let Some(display_field) = label_field(model)
+        .or_else(|| (!is_secret_field(&admin_cfg, key_field)).then_some(key_field))
+    else {
+        return Ok(axum::Json(serde_json::json!({ "results": [] })));
     };
 
     // With no search column, a query matches nothing (#2391).

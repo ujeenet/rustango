@@ -795,7 +795,7 @@ fn resolve_render_fields(
 /// so the operator at least sees something instead of a blank cell.
 /// One read-only cell: a secret shows only whether it is set (#1861).
 fn render_cell(cfg: &crate::core::AdminConfig, f: &FieldSchema, raw: &serde_json::Value) -> String {
-    if is_secret_field(cfg, f) {
+    if is_secret_field(cfg, f) || (!raw.is_null() && super::helpers::stores_secret_key(f)) {
         super::helpers::render_secret_value(Some(raw))
     } else {
         render_cell_text(raw)
@@ -1234,7 +1234,7 @@ fn render_prefixed_input(
 ) -> String {
     // A locked, auto or generated column is shown, never input; a secret only as set or not.
     if locked || !field.accepts_input(kind) {
-        let shown = if is_secret_field(cfg, field) {
+        let shown = if is_secret_field(cfg, field) || super::helpers::stores_secret_key(field) {
             super::helpers::render_secret_value(Some(&serde_json::Value::String(value.to_owned())))
         } else {
             html_escape(value)

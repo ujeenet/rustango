@@ -2812,8 +2812,13 @@ pub(crate) fn is_secret_field(admin_cfg: &AdminConfig, field: &FieldSchema) -> b
             .any(|(f, w)| *f == field.name && *w == "password")
 }
 
+/// What a user reads in place of a secret that has a value.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) const SECRET_SET: &str = "set";
+
 /// The field that names a row of `target` to a user, in the admin and in
-/// template views: its `display` field, or the primary key when that one is a secret.
+/// template views: its `display` field, or the primary key when that one is a
+/// secret. `None` when both are: show [`SECRET_SET`], never the key.
 #[cfg(any(feature = "admin", feature = "template_views"))]
 #[must_use]
 pub(crate) fn label_field(target: &ModelSchema) -> Option<&'static FieldSchema> {
