@@ -1260,6 +1260,7 @@ impl LoginAdmin {
     /// # Errors
     /// [`LoginError::Protected`], [`LoginError::DefinerRemains`],
     /// [`LoginError::OwnsDatabase`], [`LoginError::OwnsData`],
+    /// [`LoginError::GrantedByOthers`] for rights this admin may not revoke,
     /// [`LoginError::CannotSetRole`] when the admin may not act for it, or
     /// a failed step.
     pub(crate) async fn drop(&self, login: &OwnLogin, data: DropData) -> Result<(), LoginError> {
@@ -1350,17 +1351,21 @@ impl LoginAdmin {
                 other => other,
             };
             if data == DropData::Keep {
-                let held = e.held_grants_sql(&self.caps, l);
-                let rows: Vec<Row> = locked.query(&held, LoginStep::ReadCatalog).await?;
-                for sql in drop_revokes(e, &self.caps, l, rows) {
-                    locked.exec(&sql, LoginStep::Revoke).await?;
-                }
+                let mut kept = self.take_back(&mut On::Locked(locked), l).await?;
                 for db in &elsewhere {
-                    let pool = &inside[db.as_str()];
-                    let rows: Vec<Row> = query(pool, &held, LoginStep::ReadCatalog).await?;
-                    for sql in drop_revokes(e, &self.caps, l, rows) {
-                        exec(pool, &sql, LoginStep::Revoke).await?;
-                    }
+                    let on = &mut On::Pool(&inside[db.as_str()]);
+                    let there = self.take_back(on, l).await?;
+                    kept.extend(
+                        there
+                            .into_iter()
+                            .map(|sql| format!("{sql} (in database `{}`)", db.as_str())),
+                    );
+                }
+                if !kept.is_empty() {
+                    return Err(LoginError::GrantedByOthers {
+                        login: l.name().clone(),
+                        fix_sql: kept,
+                    });
                 }
             } else {
                 // Here too: grants on shared objects (databases) go with any one.
@@ -1392,6 +1397,26 @@ impl LoginAdmin {
                 objects: after.defines,
             })
         }
+    }
+
+    /// Revoke what `l` holds where `on` runs. Returns the revokes that did
+    /// not take: only the login that made a grant, or whose default
+    /// privileges name `l`, may take it back.
+    async fn take_back(&self, on: &mut On<'_>, l: &Login) -> Result<Vec<String>, LoginError> {
+        let held = self.emitter.held_grants_sql(&self.caps, l);
+        let rows: Vec<Row> = on.query(&held, LoginStep::ReadCatalog).await?;
+        let revokes = drop_revokes(self.emitter, &self.caps, l, rows);
+        if revokes.is_empty() {
+            return Ok(revokes);
+        }
+        for sql in &revokes {
+            // Go on past a refusal; the second read has the last word.
+            if let Err(e) = on.exec(sql, LoginStep::Revoke).await {
+                tracing::debug!(target: "rustango::tenancy", login = %l.name(), error = %e, "revoke refused");
+            }
+        }
+        let rows: Vec<Row> = on.query(&held, LoginStep::ReadCatalog).await?;
+        Ok(drop_revokes(self.emitter, &self.caps, l, rows))
     }
 
     /// Read-only: what `login` holds and reaches against `plan`, then a log

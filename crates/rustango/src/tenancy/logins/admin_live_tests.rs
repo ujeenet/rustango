@@ -703,7 +703,49 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         raw_query_pool(&read("theirs"), Vec::new(), &tenant).await;
     assert!(refused.is_err(), "another login's table without its grant");
     tenant.close().await;
-    a.drop(&OwnLogin(login.login().clone()), DropData::Keep)
+    // A type under the registry's default privileges is taken back too; what
+    // `other` granted only it can, so the drop names those revokes.
+    let mood = format!("CREATE TYPE {}.mood AS ENUM ('ok')", q(&schema));
+    raw_execute_pool(&mood, Vec::new(), &registry)
+        .await
+        .unwrap();
+    let as_other = |stmts: Vec<String>| {
+        let (root, other) = (&root, q(&other));
+        async move {
+            let mut conn = root.acquire().await.unwrap();
+            for sql in std::iter::once(format!("SET ROLE {other}"))
+                .chain(stmts)
+                .chain(["RESET ROLE".to_owned()])
+            {
+                crate::sql::raw_execute_on(&sql, Vec::new(), &mut conn)
+                    .await
+                    .unwrap_or_else(|e| panic!("{sql}: {e}"));
+            }
+        }
+    };
+    let (s, t) = (q(&schema), q(login.name()));
+    as_other(vec![
+        format!("GRANT SELECT ON {s}.theirs TO {t}"),
+        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT SELECT ON TABLES TO {t}"),
+    ])
+    .await;
+    let own = OwnLogin(login.login().clone());
+    let Err(LoginError::GrantedByOthers { fix_sql, .. }) = a.drop(&own, DropData::Keep).await
+    else {
+        panic!("a role other logins granted to was dropped");
+    };
+    assert_eq!(
+        fix_sql,
+        [
+            format!(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {s} REVOKE SELECT ON TABLES FROM {t}",
+                q(&other)
+            ),
+            format!(r#"REVOKE SELECT ON TABLE {s}."theirs" FROM {t}"#),
+        ]
+    );
+    as_other(fix_sql).await;
+    a.drop(&own, DropData::Keep)
         .await
         .expect("a kept drop needs no membership in the role");
     let gone: Vec<(i64,)> = raw_query_pool(

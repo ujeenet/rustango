@@ -13,6 +13,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - A comment, a line break or a new compiler no longer makes an applied data step look changed.
+- After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` holds the SQL to run.
+- Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
 
 ## [0.98.0] — 2026-12-21
 

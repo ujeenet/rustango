@@ -347,9 +347,24 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     .await?;
 
     writeln!(writer, "  Org row updated")?;
-    // The old copy stays for the operator; its login must not.
+    // The old copy stays for the operator; its login must not, unless
+    // another tenant on the same schema logs in with it.
     if let Some(s) = &source_schema {
-        if let Err(e) = pools.drop_tenant_role(s.as_str()).await {
+        let registry = pools.registry_pool();
+        let claimed =
+            crate::tenancy::org_host::schema_claimed(&registry, s.as_str(), Some(id)).await;
+        let dropped = match claimed {
+            Ok(true) => {
+                writeln!(
+                    writer,
+                    "  the old schema's login role stays: another tenant uses schema `{s}` too"
+                )?;
+                Ok(())
+            }
+            Ok(false) => pools.drop_tenant_role(s.as_str()).await,
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = dropped {
             writeln!(
                 writer,
                 "  ! could not drop the old schema's login role: {e}"

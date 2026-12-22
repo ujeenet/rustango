@@ -1423,6 +1423,8 @@ cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_U
 
 The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
 
+The old schema's login role is dropped after the move, because nobody logs in with it any more. The command first takes back the rights the role holds, then drops it; it never deletes data to do so. It leaves the role and prints why when another tenant still uses the schema, or when another login gave the role rights that the registry's login may not take back. In that case the message holds the SQL to run, as the login that gave them or as a superuser with `SET ROLE`.
+
 ### Database servers
 
 Save a database server's admin login once, so tenant databases can be

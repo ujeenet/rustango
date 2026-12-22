@@ -183,6 +183,19 @@ pub enum LoginError {
         objects: Vec<String>,
     },
 
+    /// Rights other logins gave the login, which this admin may not revoke;
+    /// Postgres keeps a role while any grant names it.
+    #[error(
+        "login `{login}` was not dropped: it holds rights that only the logins that gave them \
+         can take back. As each of those logins (a superuser can `SET ROLE` to it) run {}; \
+         then run `DROP ROLE \"{login}\"` as the admin",
+        .fix_sql.join("; ")
+    )]
+    GrantedByOthers {
+        login: LoginName,
+        fix_sql: Vec<String>,
+    },
+
     /// Databases the login owns, which Postgres will not orphan.
     #[error(
         "login `{login}` owns database(s) {}: give them to the admin with `ALTER DATABASE … \
@@ -447,6 +460,10 @@ mod tests {
             LoginError::OwnsData {
                 login: LoginName::new("rgo_t_x").unwrap(),
                 objects: vec!["relation acme.t".into()],
+            },
+            LoginError::GrantedByOthers {
+                login: LoginName::new("rgo_t_x").unwrap(),
+                fix_sql: vec!["REVOKE …".into()],
             },
             LoginError::OwnsDatabase {
                 login: LoginName::new("rgo_t_x").unwrap(),

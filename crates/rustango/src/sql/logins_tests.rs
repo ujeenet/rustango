@@ -759,6 +759,10 @@ fn a_held_row_has_one_revoke() {
         [r#"REVOKE TEMPORARY ON DATABASE "acme" FROM "u""#]
     );
     assert_eq!(
+        pg("type", "acme.mood", "USAGE"),
+        [r#"REVOKE USAGE ON TYPE "acme"."mood" FROM "u""#]
+    );
+    assert_eq!(
         pg("sequence", "acme.s", "USAGE"),
         [r#"REVOKE USAGE ON SEQUENCE "acme"."s" FROM "u""#]
     );

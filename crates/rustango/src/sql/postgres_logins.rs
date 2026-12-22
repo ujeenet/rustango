@@ -303,6 +303,7 @@ impl LoginEmitter for Postgres {
             out.push(Allowed::new(&["default"], inside(), or_any(later)));
             if own {
                 out.push(Allowed::new(&["routine"], inside(), or_any(&["EXECUTE"])));
+                out.push(Allowed::new(&["type"], inside(), or_any(&["USAGE"])));
             }
             out
         };
@@ -384,6 +385,7 @@ impl LoginEmitter for Postgres {
                 one(match kind {
                     "database" => Some(format!("REVOKE {p} ON DATABASE {} FROM {g}", q(o))),
                     "schema" => Some(format!("REVOKE {p} ON SCHEMA {} FROM {g}", q(o))),
+                    "type" => in_schema(o).map(|t| format!("REVOKE {p} ON TYPE {t} FROM {g}")),
                     "table" => in_schema(o).map(|t| format!("REVOKE {p} ON TABLE {t} FROM {g}")),
                     "sequence" => {
                         in_schema(o).map(|t| format!("REVOKE {p} ON SEQUENCE {t} FROM {g}"))
@@ -686,6 +688,11 @@ impl LoginEmitter for Postgres {
                    FROM pg_catalog.pg_proc p \
                    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
                    CROSS JOIN LATERAL aclexplode(p.proacl) a \
+                   WHERE a.grantee = (SELECT oid FROM r) \
+                 UNION ALL SELECT 'type', n.nspname || '.' || t.typname, a.privilege_type::text \
+                   FROM pg_catalog.pg_type t \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+                   CROSS JOIN LATERAL aclexplode(t.typacl) a \
                    WHERE a.grantee = (SELECT oid FROM r) \
                  UNION ALL SELECT 'default', {DEFAULT_NAME}, a.privilege_type::text \
                    FROM pg_catalog.pg_default_acl d \

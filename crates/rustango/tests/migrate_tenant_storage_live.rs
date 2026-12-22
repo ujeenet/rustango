@@ -702,6 +702,128 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     );
 }
 
+/// The old schema stays after a move, so rights in it still name its login
+/// role: on types, and in another login's grants and default privileges. The
+/// role goes all the same, but not while another tenant uses the schema.
+#[tokio::test]
+async fn a_move_drops_the_old_schemas_role() {
+    let _g = live_lock().lock().await;
+    let Some(shared) = pool().await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    if std::process::Command::new("pg_dump")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        assert!(std::env::var("CI").is_err(), "CI needs pg_dump and psql");
+        eprintln!("skipping: pg_dump not on PATH");
+        return;
+    }
+    let base_url = std::env::var("DATABASE_URL").unwrap();
+    let (registry, pool) = private_registry("rustango_trole_reg").await;
+    let registry_url = registry.url().to_owned();
+    for stmt in [
+        "CREATE SCHEMA trole_src",
+        "CREATE TABLE trole_src.rustango_users (id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL)",
+    ] {
+        sqlx_exec(&pool, stmt).await;
+    }
+    for slug in ["trole-a", "trole-b"] {
+        let mut org = rustango::testkit::org_with(|o| {
+            o.id = Auto::default();
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = StorageMode::Schema;
+            o.schema_name = Some("trole_src".into());
+        });
+        org.insert(&pool.clone().into()).await.unwrap();
+    }
+    let pools = TenantPools::new(pool.clone());
+    let run = |list: Vec<String>| {
+        let (pools, registry_url) = (&pools, &registry_url);
+        async move {
+            let mut out = Vec::<u8>::new();
+            run_with_writer(
+                pools,
+                registry_url,
+                std::path::Path::new("."),
+                list,
+                &mut out,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+            String::from_utf8(out).unwrap()
+        }
+    };
+    run(args(&["ensure-tenant-roles"])).await;
+    let role: String = rustango::sql::sqlx::query_scalar(
+        "SELECT rolname::text FROM pg_roles WHERE rolname LIKE 'rgo\\_t\\_%' \
+         AND has_schema_privilege(rolname, 'trole_src', 'USAGE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let other = format!("rustango_trole_{}", std::process::id());
+    let mut conn = pool.acquire().await.unwrap();
+    for stmt in [
+        // Under the registry login's default privileges for the role.
+        "CREATE TYPE trole_src.mood AS ENUM ('ok')".to_owned(),
+        format!("CREATE ROLE {other}"),
+        format!("GRANT USAGE, CREATE ON SCHEMA trole_src TO {other}"),
+        format!("SET ROLE {other}"),
+        format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA trole_src GRANT SELECT ON TABLES TO \"{role}\""
+        ),
+        "CREATE TABLE trole_src.theirs (id INT)".to_owned(),
+        "RESET ROLE".to_owned(),
+    ] {
+        rustango::testkit::sql::query(&stmt)
+            .execute(&mut *conn)
+            .await
+            .unwrap_or_else(|e| panic!("{stmt}: {e}"));
+    }
+    drop(conn);
+    let role_exists = || async {
+        let n: i64 = rustango::sql::sqlx::query_scalar(
+            "SELECT count(*) FROM pg_roles WHERE rolname::text = $1",
+        )
+        .bind(&role)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        n == 1
+    };
+    let mut targets = Vec::new();
+    for (slug, kept) in [("trole-a", true), ("trole-b", false)] {
+        let dst = ScratchDb::create(&base_url, "rustango_trole_dst").await;
+        let out = run(args(&[
+            "migrate-tenant-storage",
+            slug,
+            "--to",
+            "database",
+            "--database-url",
+            dst.url(),
+            "--drain-secs",
+            "0",
+        ]))
+        .await;
+        assert!(!out.contains("could not drop"), "{out}");
+        assert_eq!(out.contains("login role stays"), kept, "{out}");
+        assert_eq!(role_exists().await, kept, "{slug}: {out}");
+        targets.push(dst);
+    }
+    let rows: i64 = rustango::sql::sqlx::query_scalar("SELECT count(*) FROM trole_src.theirs")
+        .fetch_one(&pool)
+        .await
+        .expect("the old copy is untouched");
+    assert_eq!(rows, 0);
+    pool.close().await;
+    drop((targets, registry));
+    sqlx_exec(&shared, &format!("DROP ROLE {other}")).await;
+}
+
 async fn set_active(pool: &PgPool, slug: &str, active: bool) {
     Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
