@@ -993,6 +993,7 @@ mod tests {
         run.ended(RunOutcome::Failed, at, Duration::from_micros(5), Some("no"))
     }
 
+    #[cfg(any(feature = "mysql", feature = "sqlite"))]
     fn table(d: &dyn crate::sql::Dialect) -> Vec<String> {
         crate::migrate::ensure::idempotent_ddl(&bootstrap_snapshot(), d).expect("renders")
     }
