@@ -1019,7 +1019,7 @@ caller can tell "not there" from "not allowed" from "try later":
 These refuse the unsafe choice unless you opt out, so you do not have to remember them.
 
 - **`HeaderResolver` on prod.** With `RUSTANGO_ENV=prod`, a `HeaderResolver` with neither `.allow_only([..])` nor `.allow_any_tenant("reason")` stops the boot (`TenancyError::OpenHeaderResolver`). `ChainResolver::push` and `TenantAdminBuilder::build` panic for it too. A resolver that wraps another should forward `OrgResolver::check_boot`.
-- **Cookies.** Login, CSRF and single sign-on cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`. An unset variable is not development. See [Secure cookies](#secure-cookies).
+- **Cookies.** Login, CSRF and single sign-on cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`. An unset variable is not development, but it does load `config/dev_settings.toml`, which may turn `Secure` off. See [Secure cookies](#secure-cookies).
 - **Tenant admin login.** `TenantAdminBuilder::build()` compiles only after `.with_session(secret)` or `.without_auth("reason")`; the reason is logged at boot. A non-superuser enters only with `auth.access_admin` (`ConsoleAccess`); a sign-in that lands on the admin without it gets no session. See [admin](admin.md).
 - **ViewSet bodies.** A create or update reads only `application/json`; anything else is a 415. `accept_forms()` reads urlencoded again, and then you add a CSRF layer for cookie or Basic auth. See [ViewSets](viewsets.md).
 - **Grant tables.** `rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles` and `rustango_user_permissions`, and the four agent skill tables, are admin-only: a ViewSet or template view panics at mount on them.
@@ -1044,6 +1044,10 @@ A `Secure` cookie travels over HTTPS only, so nobody on the network can read you
 ```rust
 rustango::auth::signed_cookie::set_secure_cookies(false); // local work only
 ```
+
+**Set `RUSTANGO_ENV` on every machine.** With no value, an app that loads settings reads `config/dev_settings.toml`, and in a new project that file says `secure_cookies = false`. So a server where you forgot the variable sends plain login cookies. The server warns about it at start. Use `RUSTANGO_ENV=prod` on a server and `RUSTANGO_ENV=dev` on your laptop.
+
+The admin can have its own answer: `admin::Builder::secure_cookies(..)` and `admin::Builder::from_settings` win over these rules for the admin's cookies.
 
 Some browsers accept `Secure` cookies on `http://localhost` and others do not, so do not count on it. Never use these fixes on a public server.
 

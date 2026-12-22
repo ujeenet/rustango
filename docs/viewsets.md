@@ -1207,6 +1207,10 @@ of a library card: it is yours in every branch. Everybody else counts by IP addr
   the ViewSet, as you do for permissions.
 - Each tenant counts on its own. User 7 of `acme` and user 7 of `other` are two people.
 - An agent token counts as the user who owns it.
+- Your build decides which logins are known. With the `tenancy` feature, all logins of the
+  framework count as users. Without it, only a `SessionLayer` login does (feature
+  `sessions`, see [sessions](auth-sessions.md)). Any other login, such as your own token
+  check, then counts by IP.
 - Can anyone sign up? Then one person can make many accounts. Limit the sign-up route
   too, or count by IP only:
 
@@ -1221,7 +1225,16 @@ limit: `[cache] backend = "redis"`, or any shared cache you give to
 `cache::configure_shared`, such as the database cache ([caching](caching.md)). Each
 request with a limit then costs one more cache call. Without a shared cache, or while it
 is down, each process counts alone, and boot logs a warning. A bulk create or a bulk delete
-spends one unit per row there too.
+spends one unit per row there too, all or none.
+
+- You need no extra feature for this. Only Redis needs one: `cache-redis`.
+- Do you use the database cache and [`atomic_requests`](transactions.md)? Give the cache
+  **its own pool**. A count must stay even when the request fails and its transaction is
+  undone, so the cache refuses to count inside that transaction. Each process then counts
+  writes alone, and the log says so once.
+
+**One limit per place.** Each mount has its own limit, by its full path. `/v1/posts` and
+`/v2/posts` count apart, also when you nest the same router twice.
 
 ---
 

@@ -1749,6 +1749,25 @@ impl Cli {
         } else {
             None
         };
+        // After logging, so the warning is seen.
+        #[cfg(all(
+            feature = "config",
+            any(feature = "admin", feature = "tenancy", feature = "csrf")
+        ))]
+        if crate::logging::is_server_verb(verb) {
+            let off = self
+                .settings_for_layers
+                .as_ref()
+                .is_some_and(|s| s.security.secure_cookies == Some(false));
+            let env = std::env::var("RUSTANGO_ENV").ok();
+            // An earlier `set_secure_cookies(true)` beats the setting.
+            match plain_cookies_warning(off, env.as_deref()) {
+                Some(warning) if !crate::auth::signed_cookie::secure_cookies() => {
+                    tracing::warn!(target: "rustango::manage", "{warning}");
+                }
+                _ => {}
+            }
+        }
         let run = async move {
             let verb = args.first().map_or("", String::as_str);
             match verb {
@@ -3692,6 +3711,21 @@ fn with_trailing_slash_redirect(api: Router, path: &str) -> Router {
     )
 }
 
+/// What to say when settings turn `Secure` off and nobody named the tier: an
+/// unset `RUSTANGO_ENV` loads `dev_settings.toml`, on a server too.
+#[cfg(all(
+    feature = "config",
+    any(feature = "admin", feature = "tenancy", feature = "csrf")
+))]
+fn plain_cookies_warning(turned_off: bool, env: Option<&str>) -> Option<&'static str> {
+    let unset = env.is_none_or(|raw| raw.trim().is_empty());
+    (turned_off && unset).then_some(
+        "RUSTANGO_ENV is unset, so the dev settings are loaded, and [security] secure_cookies = \
+         false sends login cookies over plain HTTP. On a server set RUSTANGO_ENV=prod; for \
+         local work set RUSTANGO_ENV=dev",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5182,6 +5216,20 @@ mod tests {
 
         let cli_no_settings = Cli::new();
         assert!(cli_no_settings.settings_for_layers.is_none());
+    }
+
+    /// Plain cookies are named only where nobody said this is a dev machine.
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
+    #[test]
+    fn plain_cookies_without_a_tier_are_warned_about() {
+        for env in [None, Some(""), Some("  ")] {
+            let warning = plain_cookies_warning(true, env).expect("warned");
+            assert!(warning.contains("RUSTANGO_ENV=prod"), "{warning}");
+            assert_eq!(plain_cookies_warning(false, env), None);
+        }
+        for env in ["dev", "test", "prod", "staging"] {
+            assert_eq!(plain_cookies_warning(true, Some(env)), None, "{env}");
+        }
     }
 
     /// `apply_settings_layers` runs to completion on default

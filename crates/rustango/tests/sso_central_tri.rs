@@ -238,9 +238,11 @@ async fn a_hand_back_needs_its_browser<DB: TenantDb>(tt: &TwoTenants<DB>) {
         !signed_in(&get(&app, a, &handoff, "").await),
         "no bind cookie"
     );
-    let other = "rustango_sso_bind=another-browser";
+    // The real cookie's name: under `Secure` it has a `__Host-` prefix.
+    let (name, _) = at.bind.split_once('=').expect("a bind cookie");
+    let other = format!("{name}=another-browser");
     assert!(
-        !signed_in(&get(&app, a, &handoff, other).await),
+        !signed_in(&get(&app, a, &handoff, &other).await),
         "another browser"
     );
     let r = get(&app, a, &handoff, &at.bind).await;

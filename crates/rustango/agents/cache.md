@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Options
 
 - `[cache] backend`: `memory` (default), `redis` with `redis_url`, `file`, `null`. `DatabaseCache::new(pool, "rustango_cache")` is built in code.
-- `get_json` / `set_json` for your own types, `incr`, `add` (only if absent), `delete_prefix`, `touch`.
+- `get_json` / `set_json` for your own types, `incr`, `incr_within` (only up to a maximum), `add` (only if absent), `delete_prefix`, `touch`.
 - Whole pages: `CachePageLayer::new(cache).timeout(..)`. Switches: `cache::feature_flags::FeatureFlags`.
 
 ## Errors

@@ -566,7 +566,6 @@ impl ViewSet {
     }
 
     /// Whether any action has a throttle.
-    #[cfg(all(feature = "admin", feature = "cache"))]
     pub(super) fn throttles(&self) -> bool {
         let t = &self.throttle;
         [t.list, t.retrieve, t.create, t.update, t.destroy, t.actions]

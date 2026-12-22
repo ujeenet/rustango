@@ -218,8 +218,8 @@ impl CacheRateLimitLayer {
         self.try_spend(bucket, 1).await
     }
 
-    /// [`Self::try_take`] of `cost` slots at once. When they do not fit they
-    /// are given back, so the slots that are left stay usable.
+    /// [`Self::try_take`] of `cost` slots at once, all or none: a spend that
+    /// does not fit counts nothing.
     pub(crate) async fn try_spend(
         &self,
         bucket: &Bucket,
@@ -227,23 +227,21 @@ impl CacheRateLimitLayer {
     ) -> Result<Result<(u32, u64), (u64, u64)>, crate::cache::CacheError> {
         let (now, window_start) = self.window_now();
         let cache_key = self.bucket_cache_key(bucket, window_start);
-        let count = self
-            .cache
-            .incr(
-                &cache_key,
-                i64::from(cost),
-                Some(Duration::from_secs(self.window_secs())),
-            )
-            .await?;
-        Ok(if count > i64::from(self.capacity) {
+        let ttl = Some(Duration::from_secs(self.window_secs()));
+        let capacity = i64::from(self.capacity);
+        let count = if cost == 1 {
             // One slot that does not fit means the window is full anyway.
-            if cost > 1 {
-                self.refund(&cache_key, cost).await;
-            }
-            Err((self.retry_after(now, window_start), window_start))
+            let count = self.cache.incr(&cache_key, 1, ttl).await?;
+            (count <= capacity).then_some(count)
         } else {
-            // Fits in u32: capacity is u32 and the check above passed.
-            Ok((u32::try_from(count).unwrap_or(u32::MAX), window_start))
+            self.cache
+                .incr_within(&cache_key, cost, capacity, ttl)
+                .await?
+        };
+        Ok(match count {
+            // Fits in u32: it is at most the capacity.
+            Some(count) => Ok((u32::try_from(count).unwrap_or(u32::MAX), window_start)),
+            None => Err((self.retry_after(now, window_start), window_start)),
         })
     }
 
@@ -279,17 +277,11 @@ impl CacheRateLimitLayer {
         if !matches!(&current, Ok(Some(v)) if v.parse::<i64>().is_ok_and(|n| n > 0)) {
             return;
         }
-        self.refund(&cache_key, 1).await;
-    }
-
-    /// Take `n` off the counter at `cache_key`, never below 0.
-    async fn refund(&self, cache_key: &str, n: u32) {
         let ttl = Some(Duration::from_secs(self.window_secs()));
-        let n = i64::from(n);
-        match self.cache.decr(cache_key, n, ttl).await {
-            // Evicted since it was counted: undo it.
-            Ok(left) if left < 0 => {
-                let _ = self.cache.incr(cache_key, n, ttl).await;
+        match self.cache.decr(&cache_key, 1, ttl).await {
+            // Evicted between the read and the decr: undo it.
+            Ok(n) if n < 0 => {
+                let _ = self.cache.incr(&cache_key, 1, ttl).await;
             }
             Ok(_) => {}
             Err(e) => {

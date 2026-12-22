@@ -313,19 +313,20 @@ fn resolve_secure_cookies(override_flag: Option<bool>, env: Option<&str>) -> boo
 }
 
 /// What to log when cookies are `Secure` only because nobody chose: a login
-/// over plain HTTP then does not stick. `None` on prod and staging.
-fn plain_http_hint(env: Option<&str>) -> Option<String> {
-    let raw = env.map(str::trim).filter(|raw| !raw.is_empty());
-    let why = match raw.map(crate::env::canonical_tier).as_deref() {
-        Some("prod" | "staging") => return None,
-        Some(tier) => format!("RUSTANGO_ENV is `{tier}`, not a development tier"),
+/// over plain HTTP then does not stick, on any tier.
+fn plain_http_hint(env: Option<&str>) -> String {
+    let why = match env.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => format!(
+            "RUSTANGO_ENV is `{}`, not a development tier",
+            crate::env::canonical_tier(raw)
+        ),
         None => "RUSTANGO_ENV is unset".to_owned(),
     };
-    Some(format!(
+    format!(
         "{why}, so login and CSRF cookies are `Secure` and a browser may drop them over plain \
-         HTTP. For local work set RUSTANGO_ENV=dev, or call \
+         HTTP. With HTTPS all is well. For local work set RUSTANGO_ENV=dev, or call \
          rustango::auth::signed_cookie::set_secure_cookies(false) first in `main`"
-    ))
+    )
 }
 
 /// Whether the operator and tenant console cookies get the `Secure`
@@ -343,7 +344,11 @@ pub fn secure_cookies() -> bool {
     let secure = resolve_secure_cookies(policy, env.as_deref());
     if secure && policy.is_none() {
         HINTED.call_once(|| {
-            if let Some(hint) = plain_http_hint(env.as_deref()) {
+            let hint = plain_http_hint(env.as_deref());
+            // Prod is meant to be on HTTPS, so there it is a note.
+            if env.as_deref().is_some_and(is_prod_tier) {
+                tracing::info!(target: "rustango::session", "{hint}");
+            } else {
                 tracing::warn!(target: "rustango::session", "{hint}");
             }
         });
@@ -789,18 +794,24 @@ mod tests {
         }
     }
 
-    /// The hint names the fix where nobody chose; prod and staging stay quiet.
+    /// The hint names the fix on every tier where nobody chose.
     #[test]
     fn the_plain_http_hint_names_the_fix() {
-        for env in [None, Some(""), Some("local")] {
-            let hint = plain_http_hint(env).expect("hinted");
+        for (env, why) in [
+            (None, "is unset"),
+            (Some(""), "is unset"),
+            (Some("local"), "`local`"),
+            (Some("staging"), "`staging`"),
+            (Some("Production"), "`prod`"),
+        ] {
+            let hint = plain_http_hint(env);
             assert!(
-                hint.contains("RUSTANGO_ENV=dev") && hint.contains("set_secure_cookies(false)"),
-                "{hint}"
+                hint.contains(why)
+                    && hint.contains("RUSTANGO_ENV=dev")
+                    && hint.contains("set_secure_cookies(false)"),
+                "{env:?}: {hint}"
             );
         }
-        assert_eq!(plain_http_hint(Some("Production")), None);
-        assert_eq!(plain_http_hint(Some("staging")), None);
     }
 
     #[test]

@@ -247,15 +247,22 @@ pub(crate) struct Config {
     /// behind a valid signed-cookie session. Set it with
     /// [`Builder::with_session_auth`]. `None` means no session auth.
     pub(crate) session_secret: Option<crate::auth::signed_cookie::SessionSecret>,
-    /// When true the admin session cookie carries `Secure`, so it is
-    /// sent over HTTPS only. `Builder::new` follows
-    /// [`crate::auth::signed_cookie::secure_cookies`]; `Builder::from_settings`
-    /// defaults to `true`. Set it with [`Builder::secure_cookies`].
-    pub(crate) secure_cookies: bool,
+    /// The app's own choice, set with [`Builder::secure_cookies`]. `None`
+    /// follows the process policy; read it through [`Config::secure_cookies`].
+    secure_cookies: Option<bool>,
     /// Hosts the admin builds absolute URLs for (the SSO `redirect_uri`).
     /// `None`: the request's Host. Set it with [`Builder::allowed_hosts`].
     #[cfg_attr(not(feature = "admin-sso"), allow(dead_code))]
     pub(crate) allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
+}
+
+impl Config {
+    /// Whether the admin cookies carry `Secure`. Asked per request, because
+    /// `[security] secure_cookies` may be read after the admin was built.
+    pub(crate) fn secure_cookies(&self) -> bool {
+        self.secure_cookies
+            .unwrap_or_else(crate::auth::signed_cookie::secure_cookies)
+    }
 }
 
 impl Builder {
@@ -270,8 +277,6 @@ impl Builder {
         config.static_url = "/__static__".to_owned();
         config.access =
             super::access::AdminAccess::Rule(super::access::ConsoleAccess::SuperusersOnly);
-        // The process policy: `[security].secure_cookies`, else secure off dev.
-        config.secure_cookies = crate::auth::signed_cookie::secure_cookies();
         let b = Self { pool, config };
         #[cfg(feature = "sso")]
         let b = crate::auth::sso::policy::admin::register_link_actions(b);
@@ -378,7 +383,7 @@ impl Builder {
     /// cookie over HTTP.
     #[must_use]
     pub fn secure_cookies(mut self, secure: bool) -> Self {
-        self.config.secure_cookies = secure;
+        self.config.secure_cookies = Some(secure);
         self
     }
 
@@ -1845,11 +1850,11 @@ mod scope_filter_tests {
         // process; if something set it first, only assert on a secure policy.
         let ours = crate::auth::signed_cookie::set_secure_cookies(true);
         if ours || crate::auth::signed_cookie::secure_cookies() {
-            assert!(Builder::new(lazy_pg_pool()).config.secure_cookies);
+            assert!(Builder::new(lazy_pg_pool()).config.secure_cookies());
         }
         // An explicit call still wins.
         let b = Builder::new(lazy_pg_pool()).secure_cookies(false);
-        assert!(!b.config.secure_cookies);
+        assert!(!b.config.secure_cookies());
     }
 
     #[cfg(feature = "config")]
@@ -1861,12 +1866,15 @@ mod scope_filter_tests {
         let settings = Settings::default();
         assert!(settings.security.secure_cookies.is_none());
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
-        assert!(b.config.secure_cookies, "secure by default on config path");
+        assert!(
+            b.config.secure_cookies(),
+            "secure by default on config path"
+        );
 
         let mut insecure = Settings::default();
         insecure.security.secure_cookies = Some(false);
         let b = Builder::from_settings(lazy_pg_pool(), &insecure);
-        assert!(!b.config.secure_cookies, "explicit opt-out honored");
+        assert!(!b.config.secure_cookies(), "explicit opt-out honored");
     }
 
     #[cfg(feature = "config")]

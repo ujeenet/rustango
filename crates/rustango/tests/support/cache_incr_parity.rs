@@ -46,6 +46,8 @@ pub async fn assert_incr_rules(cache: &dyn Cache, name: &str) {
         );
     }
 
+    assert_incr_within_rules(cache, name).await;
+
     // A NUL is refused by every text writer, and nothing is stored.
     let nul = "a\0b";
     assert!(
@@ -70,6 +72,35 @@ pub async fn assert_incr_rules(cache: &dyn Cache, name: &str) {
         "{name}: set_forever with NUL"
     );
     assert_eq!(cache.get("parity:nul").await.expect("get"), None, "{name}");
+}
+
+/// `Cache::incr_within` adds all of `by` or nothing.
+async fn assert_incr_within_rules(cache: &dyn Cache, name: &str) {
+    // (stored, by, max, result)
+    let highest = i64::MAX.to_string();
+    let cases: [(Option<&str>, u32, i64, Option<i64>); 8] = [
+        (None, 3, 3, Some(3)),
+        (None, 4, 3, None),
+        (Some("1"), 2, 3, Some(3)),
+        (Some("2"), 2, 3, None),
+        (Some("9"), 1, 3, None),
+        (Some("abc"), 3, 3, Some(3)),
+        (Some("abc"), 4, 3, None),
+        (Some(&highest), 1, i64::MAX, None),
+    ];
+    for (i, (stored, by, max, want)) in cases.into_iter().enumerate() {
+        let key = format!("parity:within:{i}");
+        if let Some(stored) = stored {
+            cache.set(&key, stored, None).await.expect("set");
+        }
+        let got = cache.incr_within(&key, by, max, None).await;
+        assert_eq!(got.expect(name), want, "{name}: {stored:?} + {by} <= {max}");
+        assert_eq!(
+            cache.get(&key).await.expect("get"),
+            want.map(|n| n.to_string()).or(stored.map(str::to_owned)),
+            "{name}: stored after {stored:?} + {by} <= {max}"
+        );
+    }
 }
 
 /// `Cache::replace` writes a live key only: never an absent or expired one.

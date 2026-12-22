@@ -203,7 +203,8 @@ one matched route pattern) and `KeyBy::custom(name, |parts| ..)` for your own
 key. `User`, `ApiKey` and `UserRoute` need the limiter **inside** the auth
 layer (`.rate_limit(..)` before `.require_auth()`), and fall back to the client
 IP when no user or key is present, as does a custom closure that returns
-`None`. Without `tenancy` there is no built-in user, so `User` is `Ip`.
+`None`. A `SessionLayer` login (feature `sessions`) is a user too. Without `tenancy`
+it is the only one, so other logins count by IP.
 Give each distinct custom closure its own `name`: limiters on a shared cache
 tell each other apart by it. With `tenancy`, `Header`, custom and the user and
 key buckets count per tenant: the tenant the credential is bound to, else the

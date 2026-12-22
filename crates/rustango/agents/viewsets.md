@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - `.serializer::<S>()`: shape and validate the JSON, see [serializers](serializers.md).
 - `.permissions_for_model::<Post>()` with `.tenant_router("/api/posts")`: needs `posts.view`, `posts.add`, `posts.change`, `posts.delete`.
-- `.read_only()`, `.without(WriteAction::Destroy)`, `.cursor_pagination("id")`, `.ordering(&[("id", true)])` (true = newest first), `.throttle_all(60, 60)` (per signed-in user, else per IP; `ViewSetThrottle::with_key(ThrottleKey::Ip)` for IP only).
+- `.read_only()`, `.without(WriteAction::Destroy)`, `.cursor_pagination("id")`, `.ordering(&[("id", true)])` (true = newest first), `.throttle_all(60, 60)` (per mount path and signed-in user, else per IP; without `tenancy` only a `SessionLayer` login is a user; `ViewSetThrottle::with_key(ThrottleKey::Ip)` for IP only).
 - `.strict_bodies(true)`: an unknown key is a 400. `.filter_json_paths(..)`: filter inside a JSON column. `.filter_backend(..)`: your own `WHERE`.
 
 ## Errors

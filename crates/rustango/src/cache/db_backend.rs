@@ -437,6 +437,178 @@ impl DatabaseCache {
     }
 }
 
+impl DatabaseCache {
+    /// One upsert, so parallel callers never lose a count (#1871). The TTL
+    /// is set on insert only; an expired or non-i64 value restarts at `by`.
+    /// Overflow is an error, not a saturation: PG and MySQL raise it.
+    /// `None`, and no change, when the result would pass `max`.
+    async fn add_within(
+        &self,
+        key: &str,
+        by: i64,
+        max: Option<i64>,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        self.refuse_in_block("DatabaseCache::incr")?;
+        // A new row starts at `by`.
+        if max.is_some_and(|max| by > max) {
+            return Ok(None);
+        }
+        let dialect = self.pool.dialect();
+        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let (p1, p2, p3, p4, p5, p6, p7) = (
+            dialect.placeholder(1),
+            dialect.placeholder(2),
+            dialect.placeholder(3),
+            dialect.placeholder(4),
+            dialect.placeholder(5),
+            dialect.placeholder(6),
+            dialect.placeholder(7),
+        );
+        let now = Self::now_unix_ms();
+        // Binds in text order: MySQL and SQLite are positional.
+        let mut binds = vec![
+            StoredKey::new(key).into_value(),
+            SqlValue::String(by.to_string()),
+            SqlValue::I64(Self::expires_for(ttl)),
+            SqlValue::I64(now),
+            SqlValue::I64(now),
+        ];
+        let err = |e: crate::sql::ExecError| {
+            if is_out_of_range(&e) {
+                return super::incr_overflow();
+            }
+            CacheError::Connection(format!("incr: {e}"))
+        };
+        let mysql = dialect.kind() == DialectKind::Mysql;
+        let excluded = |col: &str| {
+            if mysql {
+                format!("VALUES({col})")
+            } else {
+                format!("EXCLUDED.{col}")
+            }
+        };
+        let (new_value, new_expires) = (excluded("value"), excluded("expires"));
+        let expired = |p: &str| format!("{table}.expires <> 0 AND {table}.expires < {p}");
+        // A strict-mode MySQL CAST of a non-integer is an error, not 0, so
+        // only text inside the i64 range is cast; CASE fixes the order.
+        // Only the exact `i64` text counts, as `counter_value` and SQLite's
+        // round-trip check below.
+        // MySQL's `$` also matches before a final line break, so its last
+        // character must be a digit too.
+        let in_i64 = |matches: &str, wide: &str| {
+            let last_digit = if mysql {
+                format!(" AND RIGHT({table}.value, 1) REGEXP '[0-9]'")
+            } else {
+                String::new()
+            };
+            format!(
+                "NOT (CASE WHEN {table}.value {matches} '^(0|-?[1-9][0-9]{{0,18}})$'{last_digit} \
+                 THEN CAST({table}.value AS {wide}) BETWEEN {} AND {} ELSE FALSE END)",
+                i64::MIN,
+                i64::MAX
+            )
+        };
+        let (not_int, int) = match dialect.kind() {
+            DialectKind::Mysql => (in_i64("REGEXP", "DECIMAL(20,0)"), "SIGNED"),
+            DialectKind::Postgres => (in_i64("~", "NUMERIC"), "BIGINT"),
+            DialectKind::Sqlite => (
+                format!("CAST(CAST({table}.value AS INTEGER) AS TEXT) <> {table}.value"),
+                "INTEGER",
+            ),
+        };
+        let text = if mysql { "CHAR" } else { "TEXT" };
+        // MySQL applies the assignments left to right, so `value` goes
+        // first while `expires` still holds the old row's value.
+        let set = format!(
+            "value = CASE WHEN ({}) OR {not_int} THEN {new_value} \
+             ELSE CAST(CAST({table}.value AS {int}) + CAST({new_value} AS {int}) AS {text}) END, \
+             expires = CASE WHEN {} THEN {new_expires} ELSE {table}.expires END",
+            expired(&p4),
+            expired(&p5),
+        );
+        let insert =
+            format!("INSERT INTO {table} (cache_key, value, expires) VALUES ({p1}, {p2}, {p3})");
+        self.after_write().await;
+        let value: String = if dialect.kind() == DialectKind::Mysql {
+            // No RETURNING: read back in the same transaction, which still
+            // holds the row lock the upsert took.
+            // The cache's own transaction: it never rolls back with a caller.
+            let mut tx = crate::sql::own_transaction(&self.pool).await.map_err(err)?;
+            let done = crate::sql::raw_execute_tx(
+                &format!("{insert} ON DUPLICATE KEY UPDATE {set}"),
+                binds,
+                &mut tx,
+            )
+            .await;
+            match done {
+                // A sum past i64 is past any `max` too.
+                Err(e) if max.is_some() && is_out_of_range(&e) => return Ok(None),
+                done => done.map_err(err)?,
+            };
+            let rows: Vec<(String,)> = crate::sql::raw_query_tx(
+                &format!("SELECT value FROM {table} WHERE cache_key = {p1}"),
+                vec![StoredKey::new(key).into_value()],
+                &mut tx,
+            )
+            .await
+            .map_err(err)?;
+            let value = rows.into_iter().next().map(|(v,)| v).unwrap_or_default();
+            // The upsert's row lock hides the higher count until the rollback.
+            if max.is_some_and(|max| value.parse::<i64>().is_ok_and(|v| v > max)) {
+                tx.rollback().await.map_err(|e| err(e.into()))?;
+                return Ok(None);
+            }
+            tx.commit().await.map_err(|e| err(e.into()))?;
+            value
+        } else {
+            // SQLite turns an overflowing sum into a REAL; skip that update
+            // instead, and report it as PG and MySQL do.
+            let guard = if let Some(max) = max {
+                // The highest value `by` still fits on; the sum could overflow.
+                let room = max.saturating_sub(by);
+                binds.extend([SqlValue::I64(now), SqlValue::I64(room)]);
+                // CASE fixes the order: PG may run the CAST of an OR first.
+                format!(
+                    " WHERE CASE WHEN ({}) OR {not_int} THEN 1 = 1 ELSE \
+                     CAST({table}.value AS {int}) <= {p7} END",
+                    expired(&p6)
+                )
+            } else if dialect.kind() == DialectKind::Sqlite {
+                binds.push(SqlValue::I64(now));
+                format!(
+                    " WHERE ({}) OR {not_int} OR typeof(CAST({table}.value AS INTEGER) + \
+                     CAST({new_value} AS INTEGER)) = 'integer'",
+                    expired(&p6)
+                )
+            } else {
+                String::new()
+            };
+            let rows: Vec<(String,)> = crate::sql::raw_query_pool(
+                &format!(
+                    "{insert} ON CONFLICT (cache_key) DO UPDATE SET {set}{guard} RETURNING value"
+                ),
+                binds,
+                &self.pool,
+            )
+            .await
+            .map_err(err)?;
+            let Some((v,)) = rows.into_iter().next() else {
+                return if max.is_some() {
+                    Ok(None)
+                } else {
+                    Err(super::incr_overflow())
+                };
+            };
+            v
+        };
+        value
+            .parse()
+            .map(Some)
+            .map_err(|_| CacheError::Connection(format!("incr: non-integer result {value:?}")))
+    }
+}
+
 #[async_trait]
 impl Cache for DatabaseCache {
     fn as_database(&self) -> Option<&DatabaseCache> {
@@ -635,137 +807,20 @@ impl Cache for DatabaseCache {
         Ok(took == 1)
     }
 
-    /// One upsert, so parallel callers never lose a count (#1871). The TTL
-    /// is set on insert only; an expired or non-i64 value restarts at `by`.
-    /// Overflow is an error, not a saturation: PG and MySQL raise it.
     async fn incr(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
-        self.refuse_in_block("DatabaseCache::incr")?;
-        let dialect = self.pool.dialect();
-        let table = crate::sql::quote_qualified(dialect, &self.table);
-        let (p1, p2, p3, p4, p5, p6) = (
-            dialect.placeholder(1),
-            dialect.placeholder(2),
-            dialect.placeholder(3),
-            dialect.placeholder(4),
-            dialect.placeholder(5),
-            dialect.placeholder(6),
-        );
-        let now = Self::now_unix_ms();
-        // Binds in text order: MySQL and SQLite are positional.
-        let mut binds = vec![
-            StoredKey::new(key).into_value(),
-            SqlValue::String(by.to_string()),
-            SqlValue::I64(Self::expires_for(ttl)),
-            SqlValue::I64(now),
-            SqlValue::I64(now),
-        ];
-        let err = |e: crate::sql::ExecError| {
-            if is_out_of_range(&e) {
-                return super::incr_overflow();
-            }
-            CacheError::Connection(format!("incr: {e}"))
-        };
-        let mysql = dialect.kind() == DialectKind::Mysql;
-        let excluded = |col: &str| {
-            if mysql {
-                format!("VALUES({col})")
-            } else {
-                format!("EXCLUDED.{col}")
-            }
-        };
-        let (new_value, new_expires) = (excluded("value"), excluded("expires"));
-        let expired = |p: &str| format!("{table}.expires <> 0 AND {table}.expires < {p}");
-        // A strict-mode MySQL CAST of a non-integer is an error, not 0, so
-        // only text inside the i64 range is cast; CASE fixes the order.
-        // Only the exact `i64` text counts, as `counter_value` and SQLite's
-        // round-trip check below.
-        // MySQL's `$` also matches before a final line break, so its last
-        // character must be a digit too.
-        let in_i64 = |matches: &str, wide: &str| {
-            let last_digit = if mysql {
-                format!(" AND RIGHT({table}.value, 1) REGEXP '[0-9]'")
-            } else {
-                String::new()
-            };
-            format!(
-                "NOT (CASE WHEN {table}.value {matches} '^(0|-?[1-9][0-9]{{0,18}})$'{last_digit} \
-                 THEN CAST({table}.value AS {wide}) BETWEEN {} AND {} ELSE FALSE END)",
-                i64::MIN,
-                i64::MAX
-            )
-        };
-        let (not_int, int) = match dialect.kind() {
-            DialectKind::Mysql => (in_i64("REGEXP", "DECIMAL(20,0)"), "SIGNED"),
-            DialectKind::Postgres => (in_i64("~", "NUMERIC"), "BIGINT"),
-            DialectKind::Sqlite => (
-                format!("CAST(CAST({table}.value AS INTEGER) AS TEXT) <> {table}.value"),
-                "INTEGER",
-            ),
-        };
-        let text = if mysql { "CHAR" } else { "TEXT" };
-        // MySQL applies the assignments left to right, so `value` goes
-        // first while `expires` still holds the old row's value.
-        let set = format!(
-            "value = CASE WHEN ({}) OR {not_int} THEN {new_value} \
-             ELSE CAST(CAST({table}.value AS {int}) + CAST({new_value} AS {int}) AS {text}) END, \
-             expires = CASE WHEN {} THEN {new_expires} ELSE {table}.expires END",
-            expired(&p4),
-            expired(&p5),
-        );
-        let insert =
-            format!("INSERT INTO {table} (cache_key, value, expires) VALUES ({p1}, {p2}, {p3})");
-        self.after_write().await;
-        let value: String = if dialect.kind() == DialectKind::Mysql {
-            // No RETURNING: read back in the same transaction, which still
-            // holds the row lock the upsert took.
-            // The cache's own transaction: it never rolls back with a caller.
-            let mut tx = crate::sql::own_transaction(&self.pool).await.map_err(err)?;
-            crate::sql::raw_execute_tx(
-                &format!("{insert} ON DUPLICATE KEY UPDATE {set}"),
-                binds,
-                &mut tx,
-            )
-            .await
-            .map_err(err)?;
-            let rows: Vec<(String,)> = crate::sql::raw_query_tx(
-                &format!("SELECT value FROM {table} WHERE cache_key = {p1}"),
-                vec![StoredKey::new(key).into_value()],
-                &mut tx,
-            )
-            .await
-            .map_err(err)?;
-            tx.commit().await.map_err(|e| err(e.into()))?;
-            rows.into_iter().next().map(|(v,)| v).unwrap_or_default()
-        } else {
-            // SQLite turns an overflowing sum into a REAL; skip that update
-            // instead, and report it as PG and MySQL do.
-            let guard = if dialect.kind() == DialectKind::Sqlite {
-                binds.push(SqlValue::I64(now));
-                format!(
-                    " WHERE ({}) OR {not_int} OR typeof(CAST({table}.value AS INTEGER) + \
-                     CAST({new_value} AS INTEGER)) = 'integer'",
-                    expired(&p6)
-                )
-            } else {
-                String::new()
-            };
-            let rows: Vec<(String,)> = crate::sql::raw_query_pool(
-                &format!(
-                    "{insert} ON CONFLICT (cache_key) DO UPDATE SET {set}{guard} RETURNING value"
-                ),
-                binds,
-                &self.pool,
-            )
-            .await
-            .map_err(err)?;
-            let Some((v,)) = rows.into_iter().next() else {
-                return Err(super::incr_overflow());
-            };
-            v
-        };
-        value
-            .parse()
-            .map_err(|_| CacheError::Connection(format!("incr: non-integer result {value:?}")))
+        self.add_within(key, by, None, ttl)
+            .await?
+            .ok_or_else(super::incr_overflow)
+    }
+
+    async fn incr_within(
+        &self,
+        key: &str,
+        by: u32,
+        max: i64,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        self.add_within(key, i64::from(by), Some(max), ttl).await
     }
 
     /// One `UPDATE` of a live row, so a racing `delete` stays deleted (#2300).
