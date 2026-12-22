@@ -920,7 +920,7 @@ async fn migrate_project(
         .collect();
     super::data::refuse_misses(&misses, "plan")?;
     refuse_binlog_routines(pool, pending()).await?;
-    let mut warnings =
+    let (mut warnings, old_hashes) =
         crate::migrate::boxed(|| step_changes(pool, &ledger, project, &rows, opts)).await?;
     warnings.extend(crate::migrate::library::stale_warnings(&project.libraries));
     // Before the system chain and the ledger: a refused switch leaves the
@@ -966,6 +966,7 @@ async fn migrate_project(
                         if let Some(role) = &opts.revoke_from {
                             ledger.revoke(pool, role).await?;
                         }
+                        renew_step_hashes(pool, &ledger, &old_hashes, &run_id).await?;
                     }
                     let (mut applied, mut planned, mut warnings) =
                         (Vec::new(), Vec::new(), Vec::new());
@@ -1792,16 +1793,19 @@ async fn rollback(
 
 /// Data steps whose code hash changed since the ledger recorded it: a
 /// warning for an applied migration; for a partial or failed one, a
-/// refusal unless `--accept-step-change` names the step (5.2).
+/// refusal unless `--accept-step-change` names the step (5.2). Also the
+/// hashes recorded in the old form, for [`renew_step_hashes`].
 async fn step_changes(
     pool: &Pool,
     ledger: &Ledger,
     project: &Project,
     rows: &[Row],
     opts: &Options,
-) -> Result<Vec<String>, RunError> {
+) -> Result<(Vec<String>, OldHashes), RunError> {
+    use super::step::CodeMatch;
     let recorded = ledger.step_hashes(pool).await?;
     let mut warnings = Vec::new();
+    let mut old = OldHashes::new();
     let mut accepted: Vec<(String, String, String, String, String)> = Vec::new();
     for f in &project.files {
         let Some(row) = rows
@@ -1815,23 +1819,37 @@ async fn step_changes(
                 continue;
             };
             let key = (f.file.app.clone(), id.clone());
-            let (Some(was), Some(now)) = (
+            let (Some(was), Some(step)) = (
                 recorded.get(&key),
-                super::step::registered(&f.file.app, id)
-                    .first()
-                    .map(|s| s.code_hash()),
+                super::step::registered(&f.file.app, id).into_iter().next(),
             ) else {
                 continue;
             };
-            if *was == now {
+            let now = step.code_hash();
+            let found = step.matches(was);
+            // A row this run never resumes: a warning, not a refusal.
+            let settled =
+                row.state == RowState::Applied || matches!(row.state, ReadState::Newer(_));
+            if found == CodeMatch::SameOld || (found == CodeMatch::Unclear && settled) {
+                old.insert(
+                    key,
+                    OldHash {
+                        mig: f.file.id.clone(),
+                        was: was.clone(),
+                        now: now.clone(),
+                    },
+                );
+            }
+            if matches!(found, CodeMatch::Same | CodeMatch::SameOld) {
                 continue;
             }
             let what = format!(
-                "data step `{}:{id}` changed since it ran in `{}`",
-                f.file.app, f.file.id
+                "data step `{}:{id}` changed since it ran in `{}`{}",
+                f.file.app,
+                f.file.id,
+                found.note()
             );
-            // A row this run never resumes: a warning, not a refusal.
-            if row.state == RowState::Applied || matches!(row.state, ReadState::Newer(_)) {
+            if settled {
                 tracing::warn!(target: "rustango::migrate", "{what}");
                 warnings.push(what);
                 continue;
@@ -1883,7 +1901,42 @@ async fn step_changes(
                 .await?;
         }
     }
-    Ok(warnings)
+    Ok((warnings, old))
+}
+
+/// Hashes recorded in the form of 0.98 and older, by `(app, step id)`.
+type OldHashes = std::collections::BTreeMap<(String, String), OldHash>;
+
+struct OldHash {
+    mig: String,
+    was: String,
+    now: String,
+}
+
+/// Record each old hash again in the fixed form. Under the migrate lock and
+/// only while it is still the last one, so servers starting together write it once.
+async fn renew_step_hashes(
+    pool: &Pool,
+    ledger: &Ledger,
+    old: &OldHashes,
+    run_id: &str,
+) -> Result<(), RunError> {
+    if old.is_empty() {
+        return Ok(());
+    }
+    let recorded = ledger.step_hashes(pool).await?;
+    for (key, h) in old {
+        if recorded.get(key) == Some(&h.was) {
+            let (k, detail) = (
+                (key.0.as_str(), h.mig.as_str()),
+                format!("{} {}", key.1, h.now),
+            );
+            ledger
+                .event(pool, STEP_HASH, k, None, run_id, Some(&detail))
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// The ledger event that records a data step's code hash: `"<id> <hash>"`.

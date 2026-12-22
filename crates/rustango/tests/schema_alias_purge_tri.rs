@@ -826,3 +826,101 @@ async fn mysql_purge_drops_only_the_tenants_claimed_siblings() {
 
     my_reset(&root, &all).await;
 }
+
+/// A lock on the sibling stops the purge after the tenant's own database
+/// went: the error says so, and the next purge finishes.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_a_locked_sibling_names_what_is_gone_and_purges_again() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) =
+        Backend::MySql.admin_url("mysql_a_locked_sibling_names_what_is_gone_and_purges_again")
+    else {
+        return;
+    };
+    let _rule = install().await;
+    let (db, reg, root, pools) = my_registry(&admin).await;
+    let all = [own('l'), dw('l'), shared()];
+    my_reset(&root, &all).await;
+    for n in [dw('l'), shared()] {
+        exec(&root, &format!("CREATE DATABASE `{n}`")).await;
+    }
+    my_tenant(&pools, db.url(), &admin, &root, 'l')
+        .await
+        .unwrap_or_else(|e| panic!("create l: {e}"));
+    // Keys both ways: no drop order passes the checks.
+    let (o, d) = (own('l'), dw('l'));
+    for sql in [
+        format!("CREATE TABLE `{o}`.parent (id BIGINT PRIMARY KEY)"),
+        format!(
+            "CREATE TABLE `{d}`.facts (id BIGINT PRIMARY KEY, p BIGINT, \
+             FOREIGN KEY (p) REFERENCES `{o}`.parent (id))"
+        ),
+        format!(
+            "CREATE TABLE `{o}`.child (id BIGINT PRIMARY KEY, f BIGINT, \
+             FOREIGN KEY (f) REFERENCES `{d}`.facts (id))"
+        ),
+        // Not reached by the keys, so the own database still drops.
+        format!("CREATE TABLE `{d}`.held (id BIGINT PRIMARY KEY)"),
+    ] {
+        exec(&root, &sql).await;
+    }
+    let Pool::Mysql(my) = &root else {
+        unreachable!()
+    };
+    let mut held = my.begin().await.unwrap();
+    rustango::testkit::sql::query(&format!("SELECT * FROM `{d}`.held"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let err = purge(&pools, db.url(), &o).await.unwrap_err();
+    assert!(err.contains("is in use"), "{err}");
+    let gone = err.split("Already gone: ").nth(1).expect("what is gone");
+    assert!(gone.contains(&o) && !gone.contains(&d), "{err}");
+    assert!(!my_database_exists(&root, &o).await);
+    assert!(my_database_exists(&root, &d).await);
+    assert!(org(&reg, &o).await.is_some_and(|row| !row.active));
+    assert!(claims(&reg).await.iter().any(|(_, n)| *n == d));
+    held.rollback().await.unwrap();
+
+    purge(&pools, db.url(), &o).await.expect("purge again");
+    assert!(!my_database_exists(&root, &d).await);
+    assert!(org(&reg, &o).await.is_none());
+    my_reset(&root, &all).await;
+}
+
+/// Postgres drops the schema and its siblings in one transaction: a lock on
+/// one keeps them all.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_a_locked_sibling_keeps_every_schema() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) = Backend::Postgres.admin_url("pg_a_locked_sibling_keeps_every_schema") else {
+        return;
+    };
+    let _rule = install().await;
+    let (db, reg, pools) = pg_registry(&admin, false).await;
+    pg_tenant(&reg, 'l').await;
+    let Pool::Postgres(pg) = &reg else {
+        unreachable!()
+    };
+    let mut held = pg.begin().await.unwrap();
+    rustango::testkit::sql::query(&format!("SELECT * FROM \"{}\".facts", dw('l')))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let err = purge(&pools, db.url(), &own('l')).await.unwrap_err();
+    assert!(err.contains("is in use"), "{err}");
+    assert!(!err.contains("Already gone"), "{err}");
+    for kept in [own('l'), dw('l')] {
+        assert!(pg_schema_exists(&reg, &kept).await, "{kept}");
+    }
+    held.rollback().await.unwrap();
+
+    purge(&pools, db.url(), &own('l'))
+        .await
+        .expect("purge again");
+    for gone in [own('l'), dw('l')] {
+        assert!(!pg_schema_exists(&reg, &gone).await, "{gone}");
+    }
+}

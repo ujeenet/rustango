@@ -1356,8 +1356,11 @@ cargo run -- purge-tenant beta --confirm beta --purge-database   # database-mode
 Each step prints as it ends and the purge is recorded as a run of kind
 `purge` (`list-runs --kind purge`). A database rustango made on a saved
 server is dropped by that server's admin, with its login and record; every
-refusal runs before anything changes. See
-[Tenant databases on a saved server](tenant-databases.md).
+refusal runs before anything changes. When another session holds a lock on the
+schema or database, the purge stops after a short wait and says it is in use:
+end that session and run it again. If something is gone by then, the message
+says what. Media files are deleted only after the database or schema is dropped. See
+[Tenant databases on a saved server](tenant-databases.md#6-purge-a-tenant).
 
 With several servers, deactivate first (`drop-tenant`) and wait 30 s. A
 server whose tenant cache still holds a schema-mode tenant keeps
@@ -1423,6 +1426,12 @@ cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_U
 | `--dry-run` | Check everything and print the plan. Nothing changes |
 
 The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
+
+The old schema's login role is dropped after the move, because nobody logs in with it any more. The command first takes back the rights the role holds, then drops it; it never deletes data to do so. Sometimes the role stays, and the command prints why:
+
+- Another tenant still uses the schema, and so the role. It keeps working for that tenant.
+- Another login gave the role rights that the registry's login may not take back. The role can no longer log in, so its old password is worth nothing. The message lists each right with its database, who gave it, and the SQL to paste. Paste it as a superuser, or as the login that gave the right, connected to that database. The `SET ROLE` it needs is already in it. Then drop the role.
+- The role owns a database or data elsewhere. Another app may use it, so it stays on, and the message says so. If nothing uses it, run the SQL from the message to turn it off.
 
 ### Database servers
 

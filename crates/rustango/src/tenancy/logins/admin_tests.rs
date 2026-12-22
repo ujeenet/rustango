@@ -46,6 +46,7 @@ fn a_login_holding_its_plan_is_isolated() {
         row("sequence", "acme.posts_id_seq", "USAGE"),
         row("default", "acme:r:mig", "SELECT"),
         row("routine", "acme.f(integer)", "EXECUTE"),
+        row("type", "acme.mood", "USAGE"),
         row("table", &format!("acme.{ledger}"), "SELECT"),
         row("schema", "geo", "USAGE"),
         row("table", "geo.places", "SELECT"),

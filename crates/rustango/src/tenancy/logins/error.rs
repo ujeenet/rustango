@@ -4,6 +4,36 @@ use crate::sql::server::{InvalidName, LoginName};
 
 use super::SecretError;
 
+/// A right another login gave a tenant's login; only that one takes it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeptGrant {
+    /// The database to connect to for `sql`.
+    pub database: String,
+    /// The login that gave the right.
+    pub grantor: String,
+    /// Ready to paste as a superuser: it acts as `grantor` and back.
+    pub sql: String,
+}
+
+fn kept_grants(grants: &[KeptGrant]) -> String {
+    let one = |g: &KeptGrant| format!("`{}` in database `{}`", g.sql, g.database);
+    grants.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
+fn kept_login(login: &LoginName, off: bool, off_sql: &str, why: &LoginError) -> String {
+    if off {
+        format!("Until then `{login}` can no longer log in")
+    } else if why.may_serve_others() {
+        format!(
+            "`{login}` can still log in, because something else may use it; if nothing does, run \
+             `{off_sql};`"
+        )
+    } else {
+        format!("Until then `{login}` can still log in with its old password: run `{off_sql};`")
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LoginError {
@@ -183,6 +213,31 @@ pub enum LoginError {
         objects: Vec<String>,
     },
 
+    /// Rights other logins gave the login, which this admin may not revoke;
+    /// Postgres keeps a role while any grant names it.
+    #[error(
+        "login `{login}` was not dropped: it holds rights that only the logins that gave them \
+         can take back. As a superuser run {}; then run `DROP ROLE \"{login}\";`",
+        kept_grants(.grants)
+    )]
+    #[non_exhaustive]
+    GrantedByOthers {
+        login: LoginName,
+        grants: Vec<KeptGrant>,
+    },
+
+    /// A login nobody uses any more that could not be dropped. `off`: it
+    /// can no longer log in; else `off_sql`, run as the admin, turns it off.
+    /// One that owns a database or data is left on.
+    #[error("{source}. {}", kept_login(.login, *.off, .off_sql, .source))]
+    #[non_exhaustive]
+    Kept {
+        login: LoginName,
+        off: bool,
+        off_sql: String,
+        source: Box<LoginError>,
+    },
+
     /// Databases the login owns, which Postgres will not orphan.
     #[error(
         "login `{login}` owns database(s) {}: give them to the admin with `ALTER DATABASE … \
@@ -334,6 +389,8 @@ pub enum LoginStep {
     ReadCatalog,
     DropOwned,
     DropLogin,
+    /// Refuse new sessions of a login that has to stay.
+    DisableLogin,
     DiscardOldPassword,
     Harden,
     /// Hand a login's objects to another.
@@ -353,6 +410,7 @@ impl std::fmt::Display for LoginStep {
             Self::ReadCatalog => "read the grant catalogs",
             Self::DropOwned => "drop what the login owns",
             Self::DropLogin => "drop the login",
+            Self::DisableLogin => "turn the login off",
             Self::DiscardOldPassword => "discard the old password",
             Self::Harden => "lock the login down",
             Self::Reown => "hand the objects to the tenant login",
@@ -361,6 +419,12 @@ impl std::fmt::Display for LoginStep {
 }
 
 impl LoginError {
+    /// The login owns something that is not this tenant's storage, so an app
+    /// may still log in as it.
+    pub(crate) fn may_serve_others(&self) -> bool {
+        matches!(self, Self::OwnsDatabase { .. } | Self::OwnsData { .. })
+    }
+
     /// `e` at `step`, keeping only the driver's code.
     pub(crate) fn at(step: LoginStep, e: &crate::sql::ExecError) -> Self {
         Self::Step {
@@ -385,6 +449,33 @@ fn driver_code(e: &crate::sql::ExecError) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kept login that owns something is left on, and the text says why.
+    #[test]
+    fn a_kept_owner_is_said_to_be_on_for_others() {
+        let login = LoginName::new("rgo_t_x").unwrap();
+        for source in [
+            LoginError::OwnsData {
+                login: login.clone(),
+                objects: vec!["relation acme.t".into()],
+            },
+            LoginError::OwnsDatabase {
+                login: login.clone(),
+                databases: vec!["other".into()],
+            },
+        ] {
+            assert!(source.may_serve_others());
+            let kept = LoginError::Kept {
+                login: login.clone(),
+                off: false,
+                off_sql: "ALTER ROLE x NOLOGIN".into(),
+                source: Box::new(source),
+            };
+            let text = kept.to_string();
+            assert!(text.contains("something else may use it"), "{text}");
+            assert!(text.contains("ALTER ROLE x NOLOGIN"), "{text}");
+        }
+    }
 
     #[test]
     fn every_refusal_names_its_fix() {
@@ -431,7 +522,7 @@ mod tests {
                 original_sql: "CREATE VIEW secret_body".into(),
             },
             LoginError::DefinerRemains {
-                login,
+                login: login.clone(),
                 objects: vec!["v".into()],
             },
             LoginError::UntrustedFunctionCreators,
@@ -447,6 +538,20 @@ mod tests {
             LoginError::OwnsData {
                 login: LoginName::new("rgo_t_x").unwrap(),
                 objects: vec!["relation acme.t".into()],
+            },
+            LoginError::GrantedByOthers {
+                login: login.clone(),
+                grants: vec![KeptGrant {
+                    database: "app".into(),
+                    grantor: "other".into(),
+                    sql: "REVOKE …".into(),
+                }],
+            },
+            LoginError::Kept {
+                login: login.clone(),
+                off: false,
+                off_sql: "ALTER ROLE …".into(),
+                source: Box::new(LoginError::NoAdmin { slug: "a".into() }),
             },
             LoginError::OwnsDatabase {
                 login: LoginName::new("rgo_t_x").unwrap(),

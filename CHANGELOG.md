@@ -15,6 +15,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ThrottleRule` is `#[non_exhaustive]`: build it with `ThrottleRule::new(max, window_secs)`.
 - `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
 - A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
+- The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count, and so does a comma after a closure's last parameter. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
 
 ### Changed
 
@@ -36,12 +37,25 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
 - Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
 
+### Changed
+
+- A purge no longer waits without end for another session's lock. After about 15 seconds it fails with the new `TenancyError::InUse`, on PostgreSQL, MySQL and MariaDB; nothing is dropped then, and running it again finishes the job.
+- A purge deletes the tenant's media files only after its database or schema is dropped. It writes the list of files down first, so a purge that died in between still finds them when you run it again. Files of a database the tenant no longer has are never deleted, because another tenant may use them. A disk that fails five times in a row is not asked again; what is left is reported.
+- A purge that stops after something is gone fails with the new `TenancyError::PurgeStopped`, which names what is gone and holds the report. PostgreSQL drops a tenant's schema and its sibling schemas together or not at all; MySQL drops the tenant's own database before the siblings.
+- `decommission` records a purge as a run, as the command and the console do.
+- A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
+- A purge or password change refused because another one runs says when that one was last seen and when to try again.
+
 ### Fixed
 
 - The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
 - A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.
 - `union`, `union_all`, `intersection` and `difference` no longer panic on a branch that does not compile: the combined query returns the branch's error.
 - Switching a tenant to a derived login reports an aborted transaction as itself, not as "changed meanwhile".
+- A comment, a line break, a trailing comma or a new compiler no longer makes an applied data step look changed.
+- A purge that stopped after it dropped the database can be run again on MySQL and MariaDB, and for a tenant on its own login.
+- After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` lists each right with its database, who gave it, and SQL ready to paste.
+- Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
 
 ## [0.98.0] — 2026-12-21
 

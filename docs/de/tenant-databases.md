@@ -315,7 +315,7 @@ ihnen beansprucht hat, wenn ein Claim einen geteilten oder den Registry-Namen
 nennt oder wenn die Regel inzwischen einen anderen Namen als den beanspruchten
 ergibt; im Schema-Modus bekommt jedes Geschwister-Schema dieselben Prüfungen wie
 das eigene Schema des Tenants (Schema eines anderen Tenants, Objekte außerhalb).
-Eine mitgebrachte MySQL-Datenbank bleibt bestehen, ihre Geschwister aber werden
+Die Geschwister einer mitgebrachten MySQL-Datenbank werden
 über den eigenen Login des Tenants gelöscht. Die Geschwister einer erfassten
 MySQL-Datenbank löscht der Admin des Servers. MySQL löscht sie auf einer
 Verbindung mit `FOREIGN_KEY_CHECKS = 0`: FKs zwischen der Datenbank des Tenants

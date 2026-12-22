@@ -1105,6 +1105,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// Turns this session's foreign key checks off, for a drop of databases
+    /// whose tables point at each other. `None` where a drop needs no such step.
+    #[doc(hidden)]
+    fn ignore_foreign_keys_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Rows of one text column: every schema a connection reads by default,
     /// and every extension's schema. Names a tenant must not take.
     #[doc(hidden)]

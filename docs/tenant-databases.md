@@ -263,6 +263,16 @@ database**). CLI:
 cargo run -- purge-tenant acme --confirm acme --purge-database
 ```
 
+**Take a backup first.** A purge has no undo and makes no copy. It deletes:
+
+- the tenant's schema or database, **also a database you made yourself** and
+  only gave rustango the URL of;
+- its sibling databases or schemas, if you use them (see below);
+- its media files, when the app set `TenantPoolsConfig::with_media_storage`.
+  Without it the files stay, and the command lists them.
+
+To keep the data, use `drop-tenant`: it only switches the tenant off.
+
 With a provisioning console the purge is a recorded run, followed live on its
 run page; the CLI prints the same steps. Every refusal comes first, in
 `check`, so a refused purge changes nothing:
@@ -282,11 +292,59 @@ run page; the CLI prints the same steps. Every refusal comes first, in
 - a session not opened by this tenant's pools is open in the database (an
   operator, a backup).
 
-Then: `deactivate`, `purge_media`, `drop_database` (on Postgres refusing new
-connections, then ending this tenant's own sessions on every pod; a failed
-drop sets the database back as it was, and a crash in between leaves it
-refusing connections until the purge runs again), `drop_login`, `remove_org`,
-`delete_record`. A retry after a failed step skips what is already gone. SQLite deletes the tenant's file and its `-wal`, `-shm` and
+Then, in this order:
+
+1. `deactivate`: the tenant is switched off.
+2. `list_media`: the purge writes down which media files the tenant has. The
+   list is kept with the run, because the rows that name the files go next.
+3. `drop_database`, or `drop_schema` in schema mode: the tenant's own storage
+   and its siblings. On Postgres the database first refuses new connections,
+   then this tenant's own sessions on every pod are ended. A failed drop sets
+   it back as it was; a crash in between leaves it refusing connections until
+   the purge runs again.
+4. `drop_login`: the database's own login.
+5. `purge_media`: the files on the list are deleted. Only now, so a drop that
+   fails never costs you a file. A long delete shows how far it is on the run
+   page. When a disk fails five times in a row, or gives no answer, the purge
+   does not try its other files and reports them.
+6. `remove_org` and `delete_record`: the tenant's row and the database's record.
+
+A retry after a failed step skips what is already gone. It also finds the media
+list of the earlier run, so no file is forgotten when the process dies after
+the drop. If the process was killed, its run still looks alive: a new purge is
+refused until that run counts as dead, an hour after its last step. The refusal
+tells you the time of that step and when to try again.
+
+A media list belongs to one database or schema. Say a purge stopped with "in
+use", and you then gave the tenant another database and its old one to somebody
+else. A later purge does not touch the files of the old database: they are the
+new owner's now. If an earlier purge did drop the old database, its files are
+still not deleted, but reported, because you may have restored it from a backup
+for another tenant.
+
+**"… is in use".** Another session may hold a lock on the storage: an open
+transaction, a backup, a migration. The purge waits for it about 15 seconds
+(5 more than the servers need to notice that the tenant is off), then fails with
+`… is in use: another session holds it open or locked`. Think of a meeting room:
+you knock, wait a moment, and come back later. The thing it names is still
+complete, and the tenant stays switched off. End the other session and run the same
+purge again; it finishes the job.
+
+What is gone at that moment? In code, the error tells you:
+
+- `TenancyError::InUse`: nothing is gone. The database or schema, its siblings
+  and the media files are all still there.
+- `TenancyError::PurgeStopped`: something is gone already. The text names
+  it, such as ``Already gone: database `acme` on server `main` ``, and
+  `report` holds the same as fields: the siblings dropped, the files deleted,
+  the files left. This happens on MySQL when a sibling is locked, and on every
+  database when a step after the drop fails.
+
+To find the session, look at `pg_stat_activity` and `pg_locks` on PostgreSQL, or
+at `SHOW PROCESSLIST` on MySQL and MariaDB. The wait is only for the purge:
+other connections keep their own setting.
+
+SQLite deletes the tenant's file and its `-wal`, `-shm` and
 `-journal` files.
 
 A database the operator brought has no record. It is dropped through its own
@@ -307,9 +365,11 @@ sibling is never claimed and never dropped. `check` refuses when another
 tenant claimed one of them, when a claim names a shared or registry name,
 or when the rule now gives another name than the one claimed; in schema
 mode each sibling schema gets the same checks as the tenant's own (another
-tenant's schema, objects outside it). The claims go with the tenant row. A brought
-MySQL database is still left in place, but its siblings are dropped through
-the tenant's own login. A recorded MySQL database's siblings are dropped by
+tenant's schema, objects outside it). Postgres drops the tenant's schema and
+its siblings in one transaction: all of them go, or none. MySQL cannot do that. It drops
+the tenant's own database first, then the siblings one by one. The
+siblings of a brought MySQL database are dropped through the tenant's own
+login. A recorded MySQL database's siblings are dropped by
 the server's admin. MySQL drops them on one connection with
 `FOREIGN_KEY_CHECKS = 0`: FKs between the tenant's database and its
 siblings point both ways, so no drop order would pass the checks. The
@@ -320,6 +380,12 @@ them.
 `migrate-tenant-storage` away from a recorded database deletes its record
 with the move. The old database and its login stay on the server; the command
 names both, to drop by hand once the new location is healthy.
+
+**PgBouncer.** The admin login of a saved server, and the URL of a database you
+brought, must reach PostgreSQL directly or through a pooler in session mode.
+`DROP DATABASE` cannot run in a transaction, so its short `lock_timeout` is set
+for the session. In transaction mode the pooler would hand that session, with
+the setting, to somebody else.
 
 ## The secret key: backup and rotation
 
