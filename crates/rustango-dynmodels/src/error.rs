@@ -4,7 +4,7 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DynModelError {
-    /// Not a plain identifier of at most 63 bytes, or it holds `__`.
+    /// Not a plain identifier of at most 63 bytes, or a column with `__`.
     #[error("invalid {what} name `{name}`")]
     #[non_exhaustive]
     InvalidName { what: &'static str, name: String },
@@ -24,7 +24,8 @@ pub enum DynModelError {
     #[error("column `{column}` has type `{raw_type}`, which no field type carries")]
     #[non_exhaustive]
     UnsupportedType { column: String, raw_type: String },
-    /// None or more than one primary key column.
+    /// The primary key is missing or has more than one column, so no call
+    /// can name one row.
     #[error("table `{table}` has no single-column primary key")]
     #[non_exhaustive]
     NoSinglePrimaryKey { table: String },

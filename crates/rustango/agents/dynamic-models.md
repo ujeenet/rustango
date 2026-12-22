@@ -53,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Errors
 
-- `DynModelError`: a wrong name, an unknown column, a table without a usable primary key. In a handler `?` turns it into an `ApiError`.
+- `DynModelError`: a wrong name, an unknown column, a call by key on a table with a composite key or none (such a table takes `objects()` queries only). In a handler `?` turns it into an `ApiError`.
 
 ## Traps
 

@@ -84,7 +84,8 @@ async fn refused_and_unknown_tables_are_one_plain_404() {
         for uri in [
             "/api/rustango_users",
             "/api/RUSTANGO_USERS",
-            "/api/a__b",
+            "/api/a`b",
+            "/api/dyn_7__deal",
             "/api/dyn_unlisted",
             "/api/dyn_unlisted/1",
             "/api/dyn_missing",

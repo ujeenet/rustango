@@ -40,7 +40,7 @@ impl DynTables {
         for (table, cols) in tables {
             DynIdent::parse("table", (*table).to_owned())?;
             for c in *cols {
-                DynIdent::parse("column", (*c).to_owned())?;
+                DynIdent::column(*c)?;
             }
             let cols = cols.iter().map(|&c| c.to_owned()).collect();
             out.tables

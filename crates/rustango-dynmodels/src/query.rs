@@ -223,7 +223,8 @@ impl DynQuerySet {
         rows.into_iter().map(DynRow::from_value).collect()
     }
 
-    /// The first row by the queryset's order, else by primary key.
+    /// The first row by the queryset's order, else by primary key. With
+    /// neither, any one row.
     ///
     /// # Errors
     /// As [`Self::fetch`].

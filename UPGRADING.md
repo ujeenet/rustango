@@ -155,7 +155,7 @@ untouched.
 
 ## 0.99.0
 
-- **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and every name stays the same.
+- **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
 
   1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:
 
@@ -174,7 +174,9 @@ untouched.
      use rustango_dynmodels::DynModel;
      ```
 
-  3. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
+  3. `DynModel::pk()` returns an `Option` now: `None` for a table with a composite key or none, which used to be an error at `reflect`. If your table has one key column, add `.unwrap()` or handle `None`.
+  4. A table name with `__` is no longer refused. If you relied on that rule, check the name yourself.
+  5. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
 
   If you had the feature through `batteries`, no feature name is wrong, so the build stops at the import:
 

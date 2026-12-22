@@ -9,8 +9,10 @@ impl DynModel {
     ///
     /// # Errors
     /// [`DynModelError::UnknownField`] or [`DynModelError::CredentialField`]
-    /// for a name in `fields`.
+    /// for a name in `fields`; [`DynModelError::NoSinglePrimaryKey`] for a
+    /// table without one.
     pub fn viewset(&self, fields: &[&str]) -> Result<ViewSet, DynModelError> {
+        self.key()?;
         self.check_fields(fields)?;
         Ok(rustango::__dynmodels::viewset(
             self.schema,

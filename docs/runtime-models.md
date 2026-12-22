@@ -148,7 +148,8 @@ A `DynModel` is cheap to clone. Keep one per table, for example in an axum
 A model is built in this order, and stops at the first refusal:
 
 1. **Names, no SQL.** Table and column names must be plain identifiers of at
-   most 63 bytes without `__` (`DynIdent`). Framework (`rustango_*`),
+   most 63 bytes (`DynIdent`). A column name must not hold `__`, because a filter
+   reads `__` as a lookup; a table name may. Framework (`rustango_*`),
    temporary (`tmp_*`), SQLite and junction tables, and tables a derived
    model owns, are refused (ASCII case-insensitive).
 2. **The live catalog.** Each column type maps to a field type, the same
@@ -157,7 +158,9 @@ A model is built in this order, and stops at the first refusal:
    `UnsupportedType` unless you `skip` the column. PostgreSQL `timestamp`
    reads as UTC and is read-only; MySQL unsigned integers read in the next
    wider signed type.
-3. **One primary key column**, else `NoSinglePrimaryKey`.
+3. **The primary key.** A table with one key column can do everything on this
+   page. A table with a key of two or more columns, or with no key, is
+   [query-only](#tables-without-a-single-key-column).
 4. **Interning.** Each distinct shape becomes one `&'static ModelSchema`,
    shared by every pool with the same shape. New shapes stop at a 16 MiB
    budget (`InternLimit`); known shapes keep serving.
@@ -196,12 +199,13 @@ use rustango_dynmodels::DynIdent;
 use rustango::sql::raw_execute_pool;
 
 let table = DynIdent::new("ud_notes")?;           // refuses `x"; DROP TABLE users; --`
+let body = DynIdent::column("body")?;             // also refuses `__`
 let d = pool.dialect();
 let sql = format!(
     "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {} TEXT NULL)",
     d.quote_ident(table.as_str()),
     d.quote_ident("id"),
-    d.quote_ident("body"),
+    d.quote_ident(body.as_str()),
 );
 raw_execute_pool(&sql, vec![], &pool).await?;
 ```
@@ -258,6 +262,8 @@ async fn work(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
   (`WrongTarget`), before any SQL. The `_on` forms take a pool transaction
   or a tenant connection.
 
+- Writes also work inside `tokio::spawn` and in a background job.
+
 To read your own struct from a row, use serde:
 
 ```rust
@@ -309,6 +315,19 @@ async fn open_orders(
     Ok(Json(rows.into_iter().map(Value::from).collect()))
 }
 ```
+
+### Tables without a single key column
+
+Some tables have a key made of several columns, such as `(owner_id, name)`. Some
+have no key, for example a table made with `CREATE TABLE … AS SELECT`. Such a
+model is **query-only**. `orders.pk()` is then `None`.
+
+| Works | Gives `NoSinglePrimaryKey` |
+|---|---|
+| `objects()` with every filter and order, then `fetch`, `first`, `count`, `exists`, and `delete` of the matching rows | `get`, `insert`, `update` and `delete` by key, `viewset`, `DynView::new` |
+
+Without an order, `first` gives any one row. So name an order:
+`orders.objects().order_by_asc("name").first(&pool)`.
 
 ## REST endpoints
 
@@ -432,7 +451,7 @@ layer and say `.allow_anonymous()` ([ViewSet permissions](viewsets.md#permission
   this for you.
 
 **Limits.** A runtime model has no migrations, no admin pages, no signals, no
-audit trail and no OpenAPI entry. It does not take views, composite keys,
+audit trail and no OpenAPI entry. It does not take database views or
 relation spans (`author__name`), `select_related` or `prefetch_related`. A
 foreign key is served as its id. Aggregates and an update of many rows at once
 are not there either: use [raw SQL](orm.md#raw-sql-escape-hatch).
@@ -491,11 +510,11 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 
 | Variant | When |
 |---|---|
-| `InvalidName` | A table, column or prefix that is not a plain identifier. |
+| `InvalidName` | A table, column or prefix that is not a plain identifier, or a column with `__`. |
 | `NotFound` | No such table on this pool. |
 | `RegisteredTable` / `ReservedTable` | A table a derived model owns, or a framework, temporary or SQLite table. |
 | `UnsupportedType` | A column type no field type carries; `skip` it. |
-| `NoSinglePrimaryKey` | No single-column primary key. |
+| `NoSinglePrimaryKey` | A call by key, a view or a spec on a table without a single key column. |
 | `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`, `KeyType`). |
 | `UnknownField` | A field the model does not have. |
 | `InternLimit` | The 16 MiB budget for new shapes is spent. |

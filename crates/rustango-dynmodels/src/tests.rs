@@ -37,7 +37,7 @@ fn cols(pool: &Pool, defs: &[(&str, &str)]) -> Vec<String> {
 
 #[test]
 fn idents_refuse_what_quoting_or_lookups_could_misread() {
-    for bad in ["a\"b", "a`b", "a__b", "", "1a", "a b", "a-b", "é"] {
+    for bad in ["a\"b", "a`b", "", "1a", "a b", "a-b", "é"] {
         assert!(
             matches!(DynIdent::new(bad), Err(DynModelError::InvalidName { .. })),
             "{bad:?}"
@@ -45,7 +45,13 @@ fn idents_refuse_what_quoting_or_lookups_could_misread() {
     }
     assert!(DynIdent::new("a".repeat(63)).is_ok());
     assert!(DynIdent::new("a".repeat(64)).is_err());
-    assert!(serde_json::from_str::<DynIdent>("\"a__b\"").is_err());
+    assert!(serde_json::from_str::<DynIdent>("\"a`b\"").is_err());
+    // `__` is a lookup in a column name and plain text in a table name.
+    assert!(DynIdent::new("crm_7__deal").is_ok());
+    assert!(matches!(
+        DynIdent::column("a__b"),
+        Err(DynModelError::InvalidName { what: "column", .. })
+    ));
     assert_eq!(
         serde_json::from_str::<DynIdent>("\"Notes\"").unwrap(),
         id("Notes")
@@ -166,7 +172,7 @@ async fn reflect_reads_every_portable_type_and_the_key() {
         ));
         create(&pool, "dyn_all", &defs).await;
         let m = DynModel::reflect(&id("dyn_all"), &pool).await.unwrap();
-        assert_eq!((m.table(), m.pk().column), ("dyn_all", "id"));
+        assert_eq!((m.table(), m.pk().unwrap().column), ("dyn_all", "id"));
         assert!(m
             .schema()
             .fields
@@ -206,7 +212,7 @@ async fn sqlite_rowid_and_text_keys() {
     )
     .await;
     let m = DynModel::reflect(&id("dyn_rowid"), &pool).await.unwrap();
-    assert!(m.pk().auto);
+    assert!(m.pk().unwrap().auto);
     create(
         &pool,
         "dyn_code",
@@ -214,14 +220,16 @@ async fn sqlite_rowid_and_text_keys() {
     )
     .await;
     let m = DynModel::reflect(&id("dyn_code"), &pool).await.unwrap();
-    assert_eq!(
-        (m.pk().column, m.pk().auto, m.pk().ty),
-        ("code", false, F::String)
-    );
-    create(&pool, "dyn_nokey", &cols(&pool, &[("x", "TEXT")])).await;
-    let e = DynModel::reflect(&id("dyn_nokey"), &pool)
-        .await
-        .unwrap_err();
+    let pk = m.pk().unwrap();
+    assert_eq!((pk.column, pk.auto, pk.ty), ("code", false, F::String));
+    // Leaving the one key out is a mistake, not a query-only table.
+    let e = DynModel::reflect_with(
+        &id("dyn_code"),
+        ReflectOptions::default().skip(&["code"]),
+        &pool,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(e, DynModelError::NoSinglePrimaryKey { .. }),
         "{e:?}"
@@ -347,7 +355,8 @@ fn spec_json_refuses_unknown_keys() {
     for bad in [
         r#"{"table":"t","schema":"public","columns":[]}"#,
         r#"{"table":"t","columns":[{"name":"id","ty":"i64","nullable":false,"primary_key":true,"not_secret":true}]}"#,
-        r#"{"table":"a__b","columns":[]}"#,
+        r#"{"table":"a b","columns":[]}"#,
+        r#"{"table":"t","columns":[{"name":"a__b","ty":"i64","nullable":false,"primary_key":true}]}"#,
     ] {
         assert!(serde_json::from_str::<DynModelSpec>(bad).is_err(), "{bad}");
     }
@@ -402,7 +411,7 @@ async fn spec_is_checked_against_the_live_table() {
         let m = DynModel::from_spec(&alt, ReflectOptions::default(), &pool)
             .await
             .unwrap();
-        assert_eq!(m.pk().column, "code");
+        assert_eq!(m.pk().unwrap().column, "code");
         let why = |s: DynModelSpec| {
             let pool = pool.clone();
             async move {
@@ -549,4 +558,25 @@ async fn one_table_name_reflects_per_pool() {
             drop_table(pool, "dyn_pair").await;
         }
     }
+}
+
+/// A spec built in code meets the same column rule as one read from JSON.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_spec_column_with_a_lookup_separator_is_refused_without_sql() {
+    let pool = Backend::Sqlite.pool().await.unwrap();
+    let spec = DynModelSpec::new(
+        id("dyn_absent"),
+        vec![DynColumn::new(id("a__b"), DynType::I64).primary_key()],
+    );
+    let (res, n) = QueryCounter::scope(async {
+        let r = DynModel::from_spec(&spec, ReflectOptions::default(), &pool).await;
+        (r, QueryCounter::current())
+    })
+    .await;
+    assert!(
+        matches!(res, Err(DynModelError::InvalidName { what: "column", .. })),
+        "{res:?}"
+    );
+    assert_eq!(n, 0);
 }

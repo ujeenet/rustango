@@ -843,3 +843,131 @@ async fn soft_delete_needs_a_writable_timestamp() {
         drop_table(&pool, "dyn_sd").await;
     }
 }
+
+/// Writes run inside a spawned task, on a pool and in a transaction, and on a
+/// table with `__` in its name.
+#[tokio::test]
+async fn writes_run_in_a_spawned_task() {
+    use serde_json::json;
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("writes_run_in_a_spawned_task");
+            continue;
+        };
+        let d = pool.dialect();
+        let table = "dyn_7__deal";
+        drop_table(&pool, table).await;
+        let ddl = format!(
+            "CREATE TABLE {} ({}, {} INTEGER NOT NULL)",
+            d.quote_ident(table),
+            auto_pk(d),
+            d.quote_ident("n"),
+        );
+        exec(&pool, &ddl, Vec::new()).await;
+        let m = DynModel::reflect(&id(table), &pool).await.unwrap();
+
+        let (model, on) = (m.clone(), pool.clone());
+        let left = tokio::spawn(async move {
+            let row = model.insert(&obj(json!({"n": 1})), &on).await?;
+            let pk = row.get("id").and_then(serde_json::Value::as_i64).unwrap();
+            let up = model.update(pk, &obj(json!({"n": 2})), &on).await?;
+            assert_eq!(up.unwrap().get("n").unwrap(), 2);
+            assert!(model.delete(pk, &on).await?);
+            model.objects().count(&on).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(left.unwrap(), 0, "{b:?}");
+
+        let (model, on) = (m.clone(), pool.clone());
+        let kept = tokio::spawn(async move {
+            let mut tx = rustango::sql::transaction_pool(&on).await?;
+            let mut keys = Vec::new();
+            for n in [1, 2] {
+                let row = model.insert_on(&obj(json!({"n": n})), &mut tx).await?;
+                keys.push(row.get("id").and_then(serde_json::Value::as_i64).unwrap());
+            }
+            model
+                .update_on(keys[0], &obj(json!({"n": 9})), &mut tx)
+                .await?;
+            assert!(model.delete_on(keys[1], &mut tx).await?);
+            tx.commit().await?;
+            model.objects().fetch(&on).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(kept.len(), 1, "{b:?}");
+        assert_eq!(kept[0].get("n").unwrap(), 9, "{b:?}");
+        drop_table(&pool, table).await;
+    }
+}
+
+/// A table with a composite key or none takes queries and filtered deletes;
+/// a call that needs one key is refused before any SQL.
+#[tokio::test]
+async fn a_table_without_a_single_key_is_query_only() {
+    use serde_json::json;
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("a_table_without_a_single_key_is_query_only");
+            continue;
+        };
+        let d = pool.dialect();
+        let q = |s: &str| d.quote_ident(s);
+        let composite = format!(", PRIMARY KEY ({}, {})", q("owner_id"), q("name"));
+        for (table, key) in [("dyn_pair", composite.as_str()), ("dyn_loose", "")] {
+            drop_table(&pool, table).await;
+            let ddl = format!(
+                "CREATE TABLE {} ({} INTEGER NOT NULL, {} VARCHAR(20) NOT NULL{key})",
+                q(table),
+                q("owner_id"),
+                q("name"),
+            );
+            exec(&pool, &ddl, Vec::new()).await;
+            for (owner, name) in [(1_i32, "a"), (1, "b"), (2, "a")] {
+                let binds = vec![owner.into(), name.into()];
+                insert(&pool, table, &["owner_id", "name"], binds).await;
+            }
+            let m = DynModel::reflect(&id(table), &pool).await.unwrap();
+            assert!(m.pk().is_none(), "{b:?} {table}");
+
+            let one = || m.objects().filter("owner_id", 1_i32);
+            assert_eq!(one().fetch(&pool).await.unwrap().len(), 2, "{b:?} {table}");
+            assert_eq!(one().count(&pool).await.unwrap(), 2, "{b:?} {table}");
+            assert!(one().exists(&pool).await.unwrap(), "{b:?} {table}");
+            let last = one().order_by_desc("name").first(&pool).await.unwrap();
+            assert_eq!(last.unwrap().get("name").unwrap(), "b", "{b:?} {table}");
+            assert!(m.objects().first(&pool).await.unwrap().is_some());
+
+            let (refused, n) = QueryCounter::scope(async {
+                let body = obj(json!({"owner_id": 3, "name": "c"}));
+                let refused = [
+                    m.get(1_i64, &pool).await.err(),
+                    m.insert(&body, &pool).await.err(),
+                    m.update(1_i64, &body, &pool).await.err(),
+                    m.delete(1_i64, &pool).await.err(),
+                    #[cfg(any(feature = "admin", feature = "tenancy"))]
+                    m.viewset(&["name"]).err(),
+                    #[cfg(any(feature = "admin", feature = "tenancy"))]
+                    DynView::new(&m, &["name"]).err(),
+                ];
+                (refused, QueryCounter::current())
+            })
+            .await;
+            for (i, e) in refused.iter().enumerate() {
+                assert!(
+                    matches!(e, Some(DynModelError::NoSinglePrimaryKey { .. })),
+                    "{b:?} {table} call {i}: {e:?}"
+                );
+            }
+            assert_eq!(n, 0, "{b:?} {table}");
+
+            assert_eq!(one().delete(&pool).await.unwrap(), 2, "{b:?} {table}");
+            assert_eq!(m.objects().count(&pool).await.unwrap(), 1, "{b:?} {table}");
+            drop_table(&pool, table).await;
+        }
+    }
+}

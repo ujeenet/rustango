@@ -82,8 +82,10 @@ fn owned(names: &[&str]) -> Vec<String> {
 
 impl DynView {
     /// # Errors
-    /// [`DynModelError::UnknownField`] or [`DynModelError::CredentialField`].
+    /// [`DynModelError::UnknownField`], [`DynModelError::CredentialField`], or
+    /// [`DynModelError::NoSinglePrimaryKey`] for a table without one.
     pub fn new(model: &DynModel, fields: &[&str]) -> Result<Self, DynModelError> {
+        model.key()?;
         model.check_fields(fields)?;
         Ok(Self {
             model: model.clone(),

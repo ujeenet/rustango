@@ -7,7 +7,16 @@ All notable changes to `rustango-dynmodels`. The format follows
 
 The first version as a crate of its own. It needs rustango 0.99.
 
+### Added
+
+- `insert`, `update`, `delete` and their `_on` forms work in a spawned task and in a job: their futures are `Send`.
+- A table name may hold `__`. A column name still may not; `DynIdent::column` checks one.
+- A table with a composite key or no key gives a query-only model: queries, counts and filtered deletes work, and a call
+  by key is `NoSinglePrimaryKey`.
+
 ### Changed
 
-- The code moved here from `rustango::dynmodel` (feature `dyn_models`). Names and behaviour are the same.
+- The code moved here from `rustango::dynmodel` (feature `dyn_models`). Names stay the same.
+- `DynModel::pk` returns an `Option`: `None` for a query-only model. The reflection of such a table was an error.
+- `insert_on`, `update_on` and `delete_on` return a boxed future.
 - The log target is `rustango_dynmodels`. It was `rustango::dyn_models`.

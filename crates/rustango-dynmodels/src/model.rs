@@ -16,10 +16,13 @@ use rustango::sql::{DialectKind, Pool, SqlExecutor};
 static DYN: Interner = Interner::new("dynmodels", 16 << 20);
 
 /// A model for a table known only at runtime, bound to the pool it was read from.
+///
+/// A table with a composite key or none is query-only: [`Self::objects`] works,
+/// and a call that names one row by its key is `NoSinglePrimaryKey`.
 #[derive(Clone)]
 pub struct DynModel {
     pub(super) schema: &'static ModelSchema,
-    pub(super) pk: &'static FieldSchema,
+    pub(super) pk: Option<&'static FieldSchema>,
     pub(super) pin: TenantPin,
 }
 
@@ -27,7 +30,7 @@ impl std::fmt::Debug for DynModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DynModel")
             .field("table", &self.schema.table)
-            .field("pk", &self.pk.column)
+            .field("pk", &self.pk.map(|f| f.column))
             .finish_non_exhaustive()
     }
 }
@@ -36,8 +39,8 @@ impl DynModel {
     /// Reflect `table`'s live columns.
     ///
     /// # Errors
-    /// A refused or missing table, an unsupported column type, no single
-    /// primary key, or a catalog failure.
+    /// A refused or missing table, an unsupported column type, or a catalog
+    /// failure.
     pub async fn reflect(table: &DynIdent, pool: &Pool) -> Result<Self, DynModelError> {
         Self::reflect_with(table, ReflectOptions::default(), pool).await
     }
@@ -88,11 +91,7 @@ impl DynModel {
         let (schema, pin) = place
             .model(&DYN, &key, |id, leak| shape.build(id, leak))
             .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
-        let pk = schema
-            .fields
-            .iter()
-            .find(|f| f.primary_key)
-            .expect("a shape has one key");
+        let pk = schema.primary_key();
         Ok(Self { schema, pk, pin })
     }
 
@@ -106,9 +105,17 @@ impl DynModel {
         self.schema.table
     }
 
+    /// The primary key; `None` for a table with a composite key or none.
     #[must_use]
-    pub fn pk(&self) -> &'static FieldSchema {
+    pub fn pk(&self) -> Option<&'static FieldSchema> {
         self.pk
+    }
+
+    /// The key a call on one row needs.
+    pub(crate) fn key(&self) -> Result<&'static FieldSchema, DynModelError> {
+        self.pk.ok_or_else(|| DynModelError::NoSinglePrimaryKey {
+            table: self.table().to_owned(),
+        })
     }
 
     pub fn columns(&self) -> impl Iterator<Item = &'static FieldSchema> {
@@ -337,16 +344,17 @@ impl Shape {
         schema
     }
 
-    /// One key column a lookup can match, and a writable soft-delete column.
-    fn finish(self, kind: DialectKind, table: &str) -> Result<Self, DynModelError> {
-        let mut keys = self.columns.iter().filter(|c| c.primary_key);
-        let (Some(key), None) = (keys.next(), keys.next()) else {
+    /// One key column a lookup can match when `keyed`, and a writable
+    /// soft-delete column.
+    fn finish(self, kind: DialectKind, table: &str, keyed: bool) -> Result<Self, DynModelError> {
+        let key = self.columns.iter().find(|c| c.primary_key);
+        if keyed && key.is_none() {
             return Err(DynModelError::NoSinglePrimaryKey {
                 table: table.to_owned(),
             });
-        };
+        }
         // A key no `WHERE` can match would let a write commit, then fail to read back.
-        if not_filterable(kind, key.field_type) {
+        if let Some(key) = key.filter(|k| not_filterable(kind, k.field_type)) {
             return Err(DynModelError::SpecMismatch {
                 column: key.column.clone(),
                 why: SpecMismatchKind::KeyType,
@@ -420,23 +428,22 @@ fn reflect_shape(
     check_named(&live.name, opts, |n| {
         live.columns.iter().any(|c| c.name == n)
     })?;
-    if live.columns.iter().filter(|c| c.pk > 0).count() != 1 {
-        return Err(DynModelError::NoSinglePrimaryKey {
-            table: live.name.clone(),
-        });
-    }
+    // Part of a composite key finds no single row: such a table is query-only.
+    let keyed = live.columns.iter().filter(|c| c.pk > 0).count() == 1;
     let mut columns = Vec::with_capacity(live.columns.len());
     for c in live.columns.iter().filter(|c| !opts.skip.contains(&c.name)) {
-        DynIdent::parse("column", c.name.clone())?;
+        DynIdent::column(c.name.as_str())?;
         let m = mapped_as(c, opts.ty.get(&c.name).copied())?;
-        columns.push(Col::new(c, m, opts));
+        let mut col = Col::new(c, m, opts);
+        col.primary_key &= keyed;
+        columns.push(col);
     }
     Shape {
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
     }
-    .finish(kind, &live.name)
+    .finish(kind, &live.name, keyed)
 }
 
 /// Spec checks that need no SQL: one key, no repeats, options name spec columns.
@@ -444,6 +451,7 @@ fn precheck(spec: &DynModelSpec, opts: &ReflectOptions) -> Result<(), DynModelEr
     let table = spec.table.as_str();
     let mut seen = std::collections::BTreeSet::new();
     for c in &spec.columns {
+        c.name.as_column()?;
         if !seen.insert(c.name.as_str()) {
             return Err(DynModelError::SpecMismatch {
                 column: c.name.to_string(),
@@ -518,7 +526,7 @@ fn spec_shape(
         soft_delete: opts.soft_delete.clone(),
         columns,
     }
-    .finish(kind, &live.name)
+    .finish(kind, &live.name, true)
 }
 
 /// A model over a derived schema, for parity tests.
@@ -526,7 +534,7 @@ fn spec_shape(
 pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
     DynModel {
         schema,
-        pk: schema.primary_key().expect("a key"),
+        pk: schema.primary_key(),
         pin: TenantPin::of(pool),
     }
 }

@@ -73,7 +73,7 @@ async fn the_complete_example_runs() {
     assert_eq!(app.oneshot(req).await.unwrap().status(), 405);
 
     // The page's spelling of a refused name.
-    for bad in ["x\"; DROP TABLE users; --", "a__b"] {
-        assert!(rustango_dynmodels::DynIdent::new(bad).is_err(), "{bad}");
-    }
+    let evil = "x\"; DROP TABLE users; --";
+    assert!(rustango_dynmodels::DynIdent::new(evil).is_err());
+    assert!(rustango_dynmodels::DynIdent::column("a__b").is_err());
 }

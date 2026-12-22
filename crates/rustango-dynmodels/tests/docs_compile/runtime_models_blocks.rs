@@ -98,7 +98,7 @@ mod b_b534bc06 {
 }
 
 // use rustango_dynmodels::DynIdent;
-mod b_b6b7958a {
+mod b_76563bab {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
@@ -106,12 +106,13 @@ mod b_b6b7958a {
             use rustango::sql::raw_execute_pool;
 
             let table = DynIdent::new("ud_notes")?;           // refuses `x"; DROP TABLE users; --`
+            let body = DynIdent::column("body")?;             // also refuses `__`
             let d = pool.dialect();
             let sql = format!(
                 "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {} TEXT NULL)",
                 d.quote_ident(table.as_str()),
                 d.quote_ident("id"),
-                d.quote_ident("body"),
+                d.quote_ident(body.as_str()),
             );
             raw_execute_pool(&sql, vec![], &pool).await?;
         };

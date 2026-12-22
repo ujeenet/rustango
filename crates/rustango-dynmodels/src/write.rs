@@ -1,6 +1,9 @@
 //! Single-row writes on a [`DynModel`], from JSON objects read as a JSON
 //! write body: typed per field, no form-string coercion.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use serde_json::{Map, Value};
 
 use super::{DynModel, DynModelError, DynRow};
@@ -9,6 +12,10 @@ use rustango::core::{
     Assignment, DeleteQuery, FieldSchema, InsertQuery, SqlValue, UpdateQuery, WhereExpr,
 };
 use rustango::sql::{Pool, ReusableExecutor};
+
+/// A write. Boxed as `Send` here, for any executor: a caller's own future then
+/// needs no proof about the executor, and it can be spawned.
+type Write<'a, T> = Pin<Box<dyn Future<Output = Result<T, DynModelError>> + Send + 'a>>;
 
 /// A parsed JSON fraction went through an f64: a decimal takes it as text.
 fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), rustango::forms::FormError> {
@@ -62,7 +69,7 @@ impl DynModel {
     fn by_pk(&self, pk: SqlValue) -> Result<WhereExpr, DynModelError> {
         Ok(self
             .objects()
-            .filter(self.pk.name, pk)
+            .filter(self.key()?.name, pk)
             .compile()?
             .where_clause)
     }
@@ -70,13 +77,17 @@ impl DynModel {
     /// The live row with this key.
     ///
     /// # Errors
-    /// As [`super::DynQuerySet::fetch`].
+    /// As [`super::DynQuerySet::fetch`], and
+    /// [`DynModelError::NoSinglePrimaryKey`] for a table without one.
     pub async fn get(
         &self,
         pk: impl Into<SqlValue>,
         pool: &Pool,
     ) -> Result<Option<DynRow>, DynModelError> {
-        self.objects().filter(self.pk.name, pk).first(pool).await
+        self.objects()
+            .filter(self.key()?.name, pk)
+            .first(pool)
+            .await
     }
 
     /// Insert one row and read it back.
@@ -84,7 +95,8 @@ impl DynModel {
     /// # Errors
     /// [`DynModelError::UnknownField`] for a key that is no writable column,
     /// [`DynModelError::CredentialField`] for a credential,
-    /// [`DynModelError::Form`] for a missing or mistyped value, else as
+    /// [`DynModelError::Form`] for a missing or mistyped value,
+    /// [`DynModelError::NoSinglePrimaryKey`] for a table without one, else as
     /// [`super::DynQuerySet::fetch`].
     pub async fn insert(
         &self,
@@ -98,37 +110,40 @@ impl DynModel {
     ///
     /// # Errors
     /// As [`Self::insert`].
-    pub async fn insert_on<E: ReusableExecutor>(
-        &self,
-        values: &Map<String, Value>,
+    pub fn insert_on<'a, E: ReusableExecutor + 'a>(
+        &'a self,
+        values: &'a Map<String, Value>,
         mut exec: E,
-    ) -> Result<DynRow, DynModelError> {
-        self.on(exec.again())?;
-        let members = self.members(values)?;
-        // MySQL returns only an auto key: any other must be sent, or the row
-        // would commit and then not be found.
-        if self.pin.kind() == rustango::sql::DialectKind::Mysql
-            && !self.pk.auto
-            && !members.has(self.pk)
-        {
-            return Err(rustango::forms::FormError::Missing {
-                field: self.pk.name.to_owned(),
+    ) -> Write<'a, DynRow> {
+        Box::pin(async move {
+            let key = self.key()?;
+            self.on(exec.again())?;
+            let members = self.members(values)?;
+            // MySQL returns only an auto key: any other must be sent, or the row
+            // would commit and then not be found.
+            if self.pin.kind() == rustango::sql::DialectKind::Mysql
+                && !key.auto
+                && !members.has(key)
+            {
+                return Err(rustango::forms::FormError::Missing {
+                    field: key.name.to_owned(),
+                }
+                .into());
             }
-            .into());
-        }
-        let (columns, values): (Vec<_>, Vec<_>) = members
-            .insert_values(self.schema, Self::writable)?
-            .into_iter()
-            .unzip();
-        let q = InsertQuery::new(self.schema, columns, values);
-        let pk = self.on(exec.again())?.insert(q, self.pk).await?;
-        self.objects()
-            .filter(self.pk.name, pk)
-            .first_on(exec.again())
-            .await?
-            .ok_or_else(|| DynModelError::NotFound {
-                table: self.table().to_owned(),
-            })
+            let (columns, values): (Vec<_>, Vec<_>) = members
+                .insert_values(self.schema, Self::writable)?
+                .into_iter()
+                .unzip();
+            let q = InsertQuery::new(self.schema, columns, values);
+            let pk = self.on(exec.again())?.insert(q, key).await?;
+            self.objects()
+                .filter(key.name, pk)
+                .first_on(exec.again())
+                .await?
+                .ok_or_else(|| DynModelError::NotFound {
+                    table: self.table().to_owned(),
+                })
+        })
     }
 
     /// Set the patch's columns on the live row with this key; `None` when
@@ -149,40 +164,44 @@ impl DynModel {
     ///
     /// # Errors
     /// As [`Self::insert`].
-    pub async fn update_on<E: ReusableExecutor>(
-        &self,
+    pub fn update_on<'a, E: ReusableExecutor + 'a>(
+        &'a self,
         pk: impl Into<SqlValue>,
-        patch: &Map<String, Value>,
+        patch: &'a Map<String, Value>,
         mut exec: E,
-    ) -> Result<Option<DynRow>, DynModelError> {
-        self.on(exec.again())?;
+    ) -> Write<'a, Option<DynRow>> {
         let pk = pk.into();
-        let members = self.members(patch)?;
-        let mut set = Vec::with_capacity(patch.len());
-        for f in self.columns() {
-            if let Some(v) = members.read(f)? {
-                set.push(Assignment::new(f.column, v));
+        Box::pin(async move {
+            let key = self.key()?;
+            self.on(exec.again())?;
+            let members = self.members(patch)?;
+            let mut set = Vec::with_capacity(patch.len());
+            for f in self.columns() {
+                if let Some(v) = members.read(f)? {
+                    set.push(Assignment::new(f.column, v));
+                }
             }
-        }
-        let where_clause = self.by_pk(pk.clone())?;
-        // A patch that moves the key reads the row back by its new one.
-        let read_pk = members.read(self.pk)?.unwrap_or(pk);
-        if !set.is_empty() {
-            let q = UpdateQuery::new(self.schema, set, where_clause);
-            self.on(exec.again())?.update(&q).await?;
-        }
-        Ok(self
-            .objects()
-            .filter(self.pk.name, read_pk)
-            .first_on(exec.again())
-            .await?)
+            let where_clause = self.by_pk(pk.clone())?;
+            // A patch that moves the key reads the row back by its new one.
+            let read_pk = members.read(key)?.unwrap_or(pk);
+            if !set.is_empty() {
+                let q = UpdateQuery::new(self.schema, set, where_clause);
+                self.on(exec.again())?.update(&q).await?;
+            }
+            Ok(self
+                .objects()
+                .filter(key.name, read_pk)
+                .first_on(exec.again())
+                .await?)
+        })
     }
 
     /// Delete the live row with this key: a soft-delete model stamps its
     /// column. `false` when there is none.
     ///
     /// # Errors
-    /// As [`super::DynQuerySet::delete`].
+    /// As [`super::DynQuerySet::delete`], and
+    /// [`DynModelError::NoSinglePrimaryKey`] for a table without one.
     pub async fn delete(
         &self,
         pk: impl Into<SqlValue>,
@@ -195,24 +214,27 @@ impl DynModel {
     ///
     /// # Errors
     /// As [`Self::delete`].
-    pub async fn delete_on<E: ReusableExecutor>(
-        &self,
+    pub fn delete_on<'a, E: ReusableExecutor + 'a>(
+        &'a self,
         pk: impl Into<SqlValue>,
         mut exec: E,
-    ) -> Result<bool, DynModelError> {
-        self.on(exec.again())?;
-        let where_clause = self.by_pk(pk.into())?;
-        let n = match self.schema.soft_delete_column {
-            Some(col) => {
-                let stamp = Assignment::new(col, SqlValue::DateTime(chrono::Utc::now()));
-                let q = UpdateQuery::new(self.schema, vec![stamp], where_clause);
-                self.on(exec.again())?.update(&q).await?
-            }
-            None => {
-                let q = DeleteQuery::new(self.schema, where_clause);
-                self.on(exec.again())?.delete(&q).await?
-            }
-        };
-        Ok(n > 0)
+    ) -> Write<'a, bool> {
+        let pk = pk.into();
+        Box::pin(async move {
+            self.on(exec.again())?;
+            let where_clause = self.by_pk(pk)?;
+            let n = match self.schema.soft_delete_column {
+                Some(col) => {
+                    let stamp = Assignment::new(col, SqlValue::DateTime(chrono::Utc::now()));
+                    let q = UpdateQuery::new(self.schema, vec![stamp], where_clause);
+                    self.on(exec.again())?.update(&q).await?
+                }
+                None => {
+                    let q = DeleteQuery::new(self.schema, where_clause);
+                    self.on(exec.again())?.delete(&q).await?
+                }
+            };
+            Ok(n > 0)
+        })
     }
 }
