@@ -247,42 +247,75 @@ async fn claims_take_no_gap_locks_on_mysql() {
     let q = PgJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(5));
     q.register::<MysqlClaimNoop>().await;
     q.start().await;
+    // Connections of their own: a claim sleeping on a pooled one must not
+    // count as a wait of the insert.
+    use sqlx::Connection as _;
+    let options = my.connect_options();
+    let connect = || sqlx::MySqlConnection::connect_with(&options);
+    let mut writer = connect().await.expect("a writer's connection");
+    let mut watcher = connect().await.expect("a watcher's connection");
+    let (writer_id,): (u64,) = sqlx::query_as("SELECT CONNECTION_ID()")
+        .fetch_one(&mut writer)
+        .await
+        .expect("connection id");
     let mut levels = std::collections::BTreeSet::new();
-    let mut slowest = Duration::ZERO;
-    let started = std::time::Instant::now();
-    while started.elapsed() < Duration::from_secs(2) {
-        // Claims only: a finish's `DELETE` or this test's inserts run
-        // autocommit at the session's own level.
-        let seen: Vec<String> = sqlx::query_scalar(
-            "SELECT t.trx_isolation_level FROM information_schema.innodb_trx t \
-             JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id \
-             WHERE p.db = DATABASE() AND p.id <> CONNECTION_ID() \
-             AND (t.trx_query LIKE '%SLEEP(0.25)%' \
-                  OR t.trx_query LIKE '%attempt = attempt + 1%')",
-        )
-        .fetch_all(my)
-        .await
-        .expect("innodb_trx");
-        levels.extend(seen);
-        // InnoDB refreshes `innodb_trx` only when it was last read 0.1 s ago.
-        tokio::time::sleep(Duration::from_millis(110)).await;
-        let t = std::time::Instant::now();
-        sqlx::query("INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('later', '{}', 5, ?)")
-            .bind(chrono::Utc::now() + chrono::Duration::hours(1))
-            .execute(my)
+    let mut waited = Vec::new();
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    let insert = async {
+        while std::time::Instant::now() < until {
+            // The second is due: a claim that locks a row is one InnoDB lists.
+            for (name, payload, run_at) in [
+                ("later", "{}", chrono::Duration::hours(1)),
+                (
+                    "mysql_live:claim_noop",
+                    "null",
+                    -chrono::Duration::seconds(1),
+                ),
+            ] {
+                sqlx::query(
+                    "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) \
+                     VALUES (?, ?, 5, ?)",
+                )
+                .bind(name)
+                .bind(payload)
+                .bind(chrono::Utc::now() + run_at)
+                .execute(&mut writer)
+                .await
+                .expect("insert");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let watch = async {
+        while std::time::Instant::now() < until {
+            // InnoDB refreshes `innodb_trx` only when it was last read 0.1 s
+            // ago; a gap lock would hold the insert for a claim's 0.25 s.
+            tokio::time::sleep(Duration::from_millis(110)).await;
+            let seen: Vec<(u64, String, String, Option<String>)> = sqlx::query_as(
+                "SELECT t.trx_mysql_thread_id, t.trx_state, t.trx_isolation_level, t.trx_query \
+                 FROM information_schema.innodb_trx t \
+                 JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id \
+                 WHERE p.db = DATABASE() AND p.id <> CONNECTION_ID()",
+            )
+            .fetch_all(&mut watcher)
             .await
-            .expect("insert");
-        slowest = slowest.max(t.elapsed());
-        // A due row to claim: a claim that locks a row is one InnoDB lists.
-        sqlx::query(
-            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) \
-             VALUES ('mysql_live:claim_noop', 'null', 5, ?)",
-        )
-        .bind(chrono::Utc::now() - chrono::Duration::seconds(1))
-        .execute(my)
-        .await
-        .expect("a due row");
-    }
+            .expect("innodb_trx");
+            for (id, state, level, query) in seen {
+                let query = query.unwrap_or_default();
+                if id == writer_id && state == "LOCK WAIT" {
+                    waited.push(query);
+                    continue;
+                }
+                // Claims only: a finish's `DELETE` runs autocommit at the
+                // session's own level.
+                let text = query.replace('`', "");
+                if text.contains("SLEEP(0.25)") || text.contains("attempt = (attempt + ") {
+                    levels.insert(level);
+                }
+            }
+        }
+    };
+    tokio::join!(insert, watch);
     q.shutdown().await;
     assert!(!levels.is_empty(), "no claim was seen in flight");
     assert_eq!(
@@ -290,8 +323,5 @@ async fn claims_take_no_gap_locks_on_mysql() {
         ["READ COMMITTED"],
         "a claim ran at another level"
     );
-    assert!(
-        slowest < Duration::from_millis(200),
-        "an insert waited {slowest:?}"
-    );
+    assert!(waited.is_empty(), "an insert waited for a lock: {waited:?}");
 }
