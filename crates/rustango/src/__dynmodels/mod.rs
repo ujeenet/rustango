@@ -10,8 +10,9 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::core::{
-    intern, CountQuery, DecimalSpec, DeleteQuery, FieldSchema, FieldType, GenericM2MEntry,
-    InsertQuery, Model, ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery,
+    intern, is_framework_table, is_temp_table_name, CountQuery, DecimalSpec, DeleteQuery,
+    FieldSchema, FieldType, GenericM2MEntry, InsertQuery, Model, ModelEntry, ModelSchema,
+    SelectQuery, SqlValue, UpdateQuery,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding, FormError};
@@ -269,7 +270,8 @@ impl Interner {
         self.0.used()
     }
 
-    /// Set the cap; returns the old one.
+    /// Set the cap for a test; returns the old one.
+    #[cfg(feature = "testkit")]
     pub fn set_cap(&self, cap: usize) -> usize {
         self.0.set_cap(cap)
     }
@@ -375,10 +377,15 @@ impl LiveColumn {
     }
 }
 
-/// A many-to-many relation of a derived model writes `table` (ASCII
-/// case-insensitive): an auto junction, a through model's or a generic one.
+/// No model from outside may serve `table` (ASCII case-insensitive): a
+/// framework, temporary or SQLite table, or one that a many-to-many relation
+/// of a derived model writes (an auto junction, a through model's, a generic one).
 #[must_use]
-pub fn is_junction(table: &str) -> bool {
+pub fn is_reserved_table(table: &str) -> bool {
+    let lower = table.to_ascii_lowercase();
+    if is_framework_table(&lower) || is_temp_table_name(&lower) || lower.starts_with("sqlite_") {
+        return true;
+    }
     let plain = inventory::iter::<ModelEntry>
         .into_iter()
         .flat_map(|e| e.schema.m2m.iter().map(|m| m.through));

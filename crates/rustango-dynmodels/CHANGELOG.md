@@ -13,6 +13,9 @@ The first version as a crate of its own. It needs rustango 0.99.
 - `DynView::customize` sets the page size and its cap, the deepest offset, the count, cursor pages and the
   default order of a view. It also sets throttles, drops single write routes, caps a bulk create and adds row filters.
   It cannot change the codenames.
+- A `POST`, `PUT` or `PATCH` that would leave a row outside a filter backend answers 403 and saves nothing. On any other
+  `ViewSet` this stays as it was.
+- The framework's own tables are refused after any leading underscores too, such as `__rustango_migrations__`.
 - A table name may hold `__`. A column name still may not; `DynIdent::column` checks one.
 - A table with a composite key or no key gives a query-only model: queries, counts and filtered deletes work, and a call
   by key is `NoSinglePrimaryKey`.

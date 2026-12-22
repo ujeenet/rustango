@@ -151,7 +151,10 @@ A model is built in this order, and stops at the first refusal:
    most 63 bytes (`DynIdent`). A column name must not hold `__`, because a filter
    reads `__` as a lookup; a table name may. Framework (`rustango_*`),
    temporary (`tmp_*`), SQLite and junction tables, and tables a derived
-   model owns, are refused (ASCII case-insensitive).
+   model owns, are refused (ASCII case-insensitive). Leading underscores do not
+   matter: `__rustango_migrations__`, where the framework notes which
+   migrations ran, is refused too. If you gave the migrations table or the
+   cache table a name of your own, the crate cannot know it: do not allow it.
 2. **The live catalog.** Each column type maps to a field type, the same
    map `inspectdb` uses. Types the ORM cannot carry (PostgreSQL enums,
    domains, `inet`, MySQL `SET`, an untyped SQLite column) are
@@ -420,7 +423,9 @@ layer and say `.allow_anonymous()` ([ViewSet permissions](viewsets.md#permission
 ### Pages, order and limits
 
 `DynView::customize` sets how one view works. It cannot change the codenames or
-the tenant, so a mistake here never opens a table:
+the tenant, so a mistake here never opens a table. With a row rule from
+`filter_backend`, a write that would put a row outside the rule answers 403 and
+saves nothing:
 
 ```rust
 use rustango::api::viewset::WriteAction;
@@ -539,7 +544,7 @@ tenant data):
 | `throttle(ViewSetThrottle)`, `throttle_all(max, seconds)` | no limit | Requests per client, tenant and action. Counted in each process. Too many answer 429. |
 | `without(WriteAction)` | all writes | No route for this action: it answers 405. |
 | `max_bulk_create(n)` | 1000 | Most rows in one `POST` of a list. More answer 413. |
-| `filter_backend(filter)` | none | Your own row rule: other rows answer 404. It adds to `owned_by`. A `POST` may still write such a row; a filter with `write_pins` prevents this. |
+| `filter_backend(filter)` | none | Your own row rule: other rows answer 404. It adds to `owned_by`. A `POST`, `PUT` or `PATCH` that would leave a row outside the rule answers 403 and saves nothing. Return the rule even with no query parameters: writes are checked without them. |
 
 **`DynRouter`**: `new(resolver)`, `access(DynAccess)` (default `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (default 1024 views, least
 recently used goes), `invalidate(&pool, table)`, `router(prefix, pool)`,
@@ -555,7 +560,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 |---|---|
 | `InvalidName` | A table, column or prefix that is not a plain identifier, or a column with `__`. |
 | `NotFound` | No such table on this pool. |
-| `RegisteredTable` / `ReservedTable` | A table a derived model owns, or a framework, temporary or SQLite table. |
+| `RegisteredTable` / `ReservedTable` | A table a derived model owns, or a framework (`rustango_*`, `__rustango_*`), temporary, junction or SQLite table. |
 | `UnsupportedType` | A column type no field type carries; `skip` it. |
 | `NoSinglePrimaryKey` | A call by key, a view or a spec on a table without a single key column. |
 | `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`, `KeyType`). |

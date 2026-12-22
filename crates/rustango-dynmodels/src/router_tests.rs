@@ -1036,13 +1036,15 @@ async fn customize_sets_writes_filters_and_throttles() {
     use rustango::core::{Filter, Op, SqlValue, WhereExpr};
     use serde_json::json;
 
+    fn one_team(
+        _: &std::collections::HashMap<String, String>,
+        _: &'static rustango::core::ModelSchema,
+    ) -> Vec<WhereExpr> {
+        let mine = Filter::new("team", Op::Eq, SqlValue::I64(7));
+        vec![WhereExpr::Predicate(mine)]
+    }
     fn tuned(v: DynView) -> Result<DynView, DynModelError> {
         v.customize(|t| {
-            let one_team = |_: &std::collections::HashMap<String, String>,
-                            _: &'static rustango::core::ModelSchema| {
-                let mine = Filter::new("team", Op::Eq, SqlValue::I64(7));
-                vec![WhereExpr::Predicate(mine)]
-            };
             t.without(WriteAction::Destroy)
                 .max_bulk_create(2)
                 .filter_backend(one_team)
@@ -1069,16 +1071,58 @@ async fn customize_sets_writes_filters_and_throttles() {
         let (anonymous, _) = send(&app, "/api/dyn_tune").await;
         assert_eq!(anonymous, StatusCode::UNAUTHORIZED, "{b:?}");
         let post = |body| call(&app, "POST", "/api/dyn_tune", Some(body));
-        for (id, team) in [(1, 7), (2, 8)] {
-            let (s, body) = post(json!({"id": id, "team": team})).await;
-            assert_eq!(s, StatusCode::CREATED, "{b:?}: {body}");
+        let (s, body) = post(json!({"id": 1, "team": 7})).await;
+        assert_eq!(s, StatusCode::CREATED, "{b:?}: {body}");
+        // No write may put a row outside the filter, and a refused one is undone.
+        for (method, uri, body) in [
+            ("POST", "/api/dyn_tune", json!({"id": 2, "team": 8})),
+            (
+                "POST",
+                "/api/dyn_tune",
+                json!([{"id": 2, "team": 7}, {"id": 3, "team": 8}]),
+            ),
+            ("PATCH", "/api/dyn_tune/1", json!({"team": 8})),
+            ("PUT", "/api/dyn_tune/1", json!({"team": 8})),
+        ] {
+            let sent = format!("{b:?} {method} {body}");
+            let (s, body) = call(&app, method, uri, Some(body)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{sent}: {body}");
         }
+        let model = DynModel::reflect(&DynIdent::new("dyn_tune").unwrap(), &pool)
+            .await
+            .unwrap();
+        let count = || async { model.objects().fetch(&pool).await.unwrap().len() };
+        assert_eq!(count().await, 1, "{b:?}: a refused write left a row");
+        let (s, body) = call(&app, "PATCH", "/api/dyn_tune/1", Some(json!({"team": 7}))).await;
+        assert_eq!(s, StatusCode::OK, "{b:?}: {body}");
+
+        // A PUT that creates the row, on a view mounted by hand.
+        let upsert = model
+            .viewset(&["id", "team"])
+            .unwrap()
+            .filter_backend(one_team)
+            .upsert_on_put()
+            .allow_anonymous()
+            .router("/up", pool.clone());
+        for (team, want, left) in [(8, StatusCode::FORBIDDEN, 1), (7, StatusCode::CREATED, 2)] {
+            let (s, body) = call(&upsert, "PUT", "/up/9", Some(json!({"team": team}))).await;
+            assert_eq!(s, want, "{b:?} team {team}: {body}");
+            assert_eq!(count().await, left, "{b:?} team {team}");
+        }
+        exec(
+            &pool,
+            &format!(
+                "INSERT INTO {} VALUES (2, 8)",
+                pool.dialect().quote_ident("dyn_tune")
+            ),
+        )
+        .await;
         let three: Vec<_> = (3..6).map(|i| json!({"id": i, "team": 7})).collect();
         let (s, _) = post(json!(three)).await;
         assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b:?}");
 
         let (_, body) = call(&app, "GET", "/api/dyn_tune", None).await;
-        assert_eq!(rows(body.to_string().as_bytes()).len(), 1, "{b:?}: {body}");
+        assert_eq!(rows(body.to_string().as_bytes()).len(), 2, "{b:?}: {body}");
         let (s, _) = call(&app, "DELETE", "/api/dyn_tune/1", None).await;
         assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{b:?}");
         for (uri, want) in [
@@ -1455,6 +1499,51 @@ mod tenants {
         drop_table(&tt.pools().ddl_pool(a).await.unwrap(), "dyn_own").await;
     }
 
+    /// Two tenants own a table of one name with other columns. One router,
+    /// asked in turn, gives each its own columns and row, also from its cache.
+    async fn one_table_name_in_two_tenants_never_crosses<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    ) {
+        use rustango::testkit::two_tenants::Side;
+        let sides = [
+            (Side::A, "only_a", "only_b", 1),
+            (Side::B, "only_b", "only_a", 2),
+        ];
+        let mut ids = Vec::new();
+        for (side, col, _, n) in sides {
+            let defs = [("id", "BIGINT PRIMARY KEY"), (col, "BIGINT NULL")];
+            ids.push(table_and_user(tt, side, "dyn_ab", &defs, &["dyn_ab.view"]).await);
+            let pool = tt.pool(side).await.unwrap();
+            let t = pool.dialect().quote_ident("dyn_ab");
+            exec(&pool, &format!("INSERT INTO {t} VALUES ({n}, {n})")).await;
+        }
+        let tables = DynTables::allow(&[])
+            .unwrap()
+            .all_columns(&["dyn_ab"])
+            .unwrap();
+        let router = DynRouter::new(tables);
+        let app = tenant_app(tt, &router);
+        for round in 1..=2 {
+            for ((side, col, other, n), id) in sides.into_iter().zip(&ids) {
+                let org = tt.org(side);
+                let who = Some((*id, org, false));
+                let (s, body) = as_user(&app, "GET", "/api/dyn_ab", org, who, None).await;
+                assert_eq!(s, StatusCode::OK, "{side:?} round {round}: {body}");
+                let got = rows(body.to_string().as_bytes());
+                assert_eq!(got.len(), 1, "{side:?} round {round}: {body}");
+                assert_eq!(got[0][col].as_i64(), Some(n), "{side:?} round {round}");
+                assert!(
+                    got[0].get(other).is_none(),
+                    "{side:?} round {round}: {body}"
+                );
+            }
+        }
+        assert_eq!(router.cached(), 2, "one view per tenant");
+        for side in [Side::A, Side::B] {
+            drop_table(&tt.pools().ddl_pool(tt.org(side)).await.unwrap(), "dyn_ab").await;
+        }
+    }
+
     /// Removes the alias rule when a test ends, even on a panic.
     struct AliasRule;
 
@@ -1574,6 +1663,7 @@ mod tenants {
             tenant_router_checks_the_callers_tenant,
             access_is_checked_before_resolving,
             owned_by_scopes_rows_to_the_caller,
+            one_table_name_in_two_tenants_never_crosses,
             aliases_resolve_per_tenant,
         ],
     }

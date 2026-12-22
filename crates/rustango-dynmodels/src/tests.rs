@@ -99,7 +99,18 @@ async fn reserved_registered_and_junction_tables_are_refused_without_sql() {
     let cases = [
         ("rustango_x", "reserved"),
         ("RUSTANGO_USERS", "reserved"),
+        // What the framework keeps without a model: ledgers, the fleet's
+        // runs, a dropped column's values, a table in the middle of a rebuild.
+        ("__rustango_migrations__", "reserved"),
+        ("__Rustango_System_Migrations__", "reserved"),
+        ("__rustango_migrations_v2", "reserved"),
+        ("__rustango_tenant_migrations__", "reserved"),
+        ("__rustango_fleet_runs__", "reserved"),
+        ("__rustango_archive_0123456789abcdef", "reserved"),
+        ("_rustango_rebuild_orders", "reserved"),
+        ("rustango_events", "reserved"),
         ("tmp_scratch", "reserved"),
+        ("TMP_scratch", "reserved"),
         ("sqlite_master", "reserved"),
         // A through model's own table: a junction first.
         ("mt_post_tag", "reserved"),

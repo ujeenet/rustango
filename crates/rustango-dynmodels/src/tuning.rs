@@ -164,8 +164,7 @@ impl DynTuning {
     }
 
     /// Serve only the rows this filter allows. It adds to `owned_by` and to
-    /// earlier filters. A create may still write another row, unless the
-    /// filter sets [`ViewSetFilter::write_pins`].
+    /// earlier filters. A write that would leave a row outside it answers 403.
     pub fn filter_backend(&mut self, backend: impl ViewSetFilter + Clone) -> &mut Self {
         self.step(move |vs| vs.filter_backend(backend.clone()))
     }

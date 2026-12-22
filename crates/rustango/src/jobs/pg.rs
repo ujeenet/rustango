@@ -393,7 +393,7 @@ struct LeaseColumns {
 }
 
 /// The table a limited claim locks one row of.
-const GATE_TABLE: &str = "rustango_job_gate";
+const GATE_TABLE: &str = crate::core::framework_table("rustango_job_gate");
 
 /// The table a limit needs and this database lacks: migrate adds the
 /// columns and the gate together.

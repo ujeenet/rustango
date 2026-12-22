@@ -52,7 +52,9 @@ pub use query::{
     OrderClause, OrderItem, RelAggKind, RelCorrelation, SearchClause, SelectQuery, SetOp,
     SubqueryJoin, UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CLAUSE,
 };
-pub(crate) use schema::is_temp_table_name;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use schema::is_framework_table;
+pub(crate) use schema::{framework_table, is_temp_table_name};
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,
     DecimalSpec, ExclusionConstraint, FieldCast, FieldSchema, Fieldset, GenericRelation,

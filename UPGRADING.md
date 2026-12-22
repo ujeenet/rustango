@@ -177,6 +177,7 @@ untouched.
   3. `DynModel::pk()` returns an `Option` now: `None` for a table with a composite key or none, which used to be an error at `reflect`. If your table has one key column, add `.unwrap()` or handle `None`.
   4. A table name with `__` is no longer refused. If you relied on that rule, check the name yourself.
   5. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
+  6. A `ViewSet` over a runtime model checks its filter backends on writes too. A `POST`, `PUT` or `PATCH` that would leave a row outside a filter answered 201 or 204 before; now it answers 403 and saves nothing. Other `ViewSet`s do not change.
 
   If you had the feature through `batteries`, no feature name is wrong, so the build stops at the import:
 

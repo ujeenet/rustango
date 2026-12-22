@@ -1972,11 +1972,18 @@ impl ViewSet {
 
     /// Strict cells for a runtime model.
     fn cells(&self) -> crate::sql::CellDecode {
-        #[cfg(feature = "_dynmodels")]
-        if self.pinned.is_some() {
+        if self.is_runtime() {
             return crate::sql::CellDecode::STRICT;
         }
         crate::sql::CellDecode::LENIENT
+    }
+
+    /// Whether it serves a runtime model.
+    fn is_runtime(&self) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        return self.pinned.is_some();
+        #[cfg(not(feature = "_dynmodels"))]
+        false
     }
 
     /// Build a router that resolves the database connection per
@@ -5089,7 +5096,7 @@ fn create_hooks<'a>(
     let kind = crate::core::WriteKind::Insert;
     let app = AppCode::of(state, acq, parts, (Some(write_set), kind));
     let add_hooks = match WrittenRow::created(state, parts)? {
-        h if app.as_ref().is_some_and(AppCode::has_hooks) => h.after_hooks(state, parts),
+        h if app.as_ref().is_some_and(AppCode::has_hooks) => h.inside_filters(state, parts),
         h => h,
     };
     Ok((app, add_hooks))
@@ -5173,19 +5180,23 @@ impl WrittenRow {
         let (table, hooks) = (state.vs.schema.table, state.vs.hooks);
         // The queryset scopes alone, which every write must stay inside.
         let scope = hooks.scope_where(table, parts);
-        Self {
+        let row = Self {
             hooks,
             parts: hooks
                 .checks_written(table, &scope, action)
                 .then(|| parts.clone()),
             scope,
             action,
+        };
+        if state.vs.is_runtime() {
+            return row.inside_filters(state, parts);
         }
+        row
     }
 
-    /// With hooks, the written row must also stay inside every filter
-    /// backend: app code may have moved it.
-    fn after_hooks(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
+    /// The written row must also stay inside every filter backend: with
+    /// hooks, as app code may have moved it, and always on a runtime model.
+    fn inside_filters(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
         let no_params = HashMap::new();
         for backend in &state.vs.filter_backends {
             self.scope
@@ -6204,7 +6215,7 @@ impl Edit<'_> {
             app.hook(Event::AfterSave, budget, on, row, &mut written)
                 .await?;
             // Last, so nothing the app did can move the row out of reach.
-            written_row = written_row.after_hooks(state, self.parts);
+            written_row = written_row.inside_filters(state, self.parts);
             admit(tx, &written_row).await?;
         }
         Ok(edited)

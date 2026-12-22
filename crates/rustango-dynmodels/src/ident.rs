@@ -101,18 +101,10 @@ impl std::fmt::Display for DynIdent {
 pub(crate) fn guard_table(table: &DynIdent) -> Result<(), DynModelError> {
     use rustango::core::ModelEntry;
     let name = table.as_str();
-    let lower = name.to_ascii_lowercase();
-    let reserved = || DynModelError::ReservedTable {
-        table: name.to_owned(),
-    };
-    if ["rustango_", "tmp_", "sqlite_"]
-        .iter()
-        .any(|p| lower.starts_with(p))
-    {
-        return Err(reserved());
-    }
-    if rustango::__dynmodels::is_junction(name) {
-        return Err(reserved());
+    if rustango::__dynmodels::is_reserved_table(name) {
+        return Err(DynModelError::ReservedTable {
+            table: name.to_owned(),
+        });
     }
     let mut models = rustango::inventory::iter::<ModelEntry>.into_iter();
     if models.any(|e| e.schema.table.eq_ignore_ascii_case(name)) {
