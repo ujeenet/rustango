@@ -60,8 +60,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Options
 
-- `atomic_with(&pool, AtomicOptions::new().isolation(Isolation::Serializable), ..)`.
-- `RetryOptions::new(n)` (1 to 20), `.backoff(first, max)`; the default pause is about 50 ms, doubled up to 2 s.
+- `atomic_with(&pool, AtomicOptions::new().isolation(Isolation::Serializable), ..)`. `RetryOptions::new(n)` (1 to 20), `.backoff(first, max)`; the default pause is about 50 ms, doubled up to 2 s.
+- The block can end with your own error, any `E: From<ExecError>`; `atomic_retry` also needs `impl RetryError`: `exec_error()` gives the `ExecError` inside, or `None` (never retried). On "type annotations needed" end the block with `Ok::<_, ExecError>(())`.
 - A nested `atomic` is a savepoint. `on_commit` runs work after the commit, such as an email.
 
 ## Errors

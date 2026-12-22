@@ -17,7 +17,7 @@ use crate::core::{
     Column as _, DeleteQuery, FieldSchema, FieldType, Filter, InsertQuery, Model as _, ModelSchema,
     Op, OrderClause, SelectQuery, SqlValue, WhereExpr,
 };
-use crate::sql::{Auto, CounterPool as _, DialectKind, ExecError, Pool};
+use crate::sql::{Auto, Cancel, CounterPool as _, DialectKind, ExecError, Pool};
 use crate::Model;
 
 /// The history's table.
@@ -474,6 +474,8 @@ async fn in_one_transaction(
             insert.table_lock_wait(HISTORY_LIMIT)
         }
     });
+    /// Another worker took the job between two statements.
+    struct Lost;
     let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let at = std::sync::Arc::clone(&in_history);
     let done = crate::sql::atomic(pool, move |tx| {
@@ -492,7 +494,7 @@ async fn in_one_transaction(
                     return if n == 0 {
                         Ok(false)
                     } else {
-                        Err(ExecError::AtomicAborted)
+                        Err(Cancel::With(Lost))
                     };
                 }
             }
@@ -506,8 +508,9 @@ async fn in_one_transaction(
     })
     .await;
     match done {
-        Err(ExecError::AtomicAborted) => Ok(false),
-        done => done.map_err(|e| (e, in_history.load(std::sync::atomic::Ordering::Relaxed))),
+        Ok(changed) => Ok(changed),
+        Err(Cancel::With(Lost)) => Ok(false),
+        Err(Cancel::Db(e)) => Err((e, in_history.load(std::sync::atomic::Ordering::Relaxed))),
     }
 }
 
@@ -1021,6 +1024,44 @@ mod tests {
             assert!(ddl[0].contains(&typed), "{typed}: {}", ddl[0]);
         }
         assert_eq!(ddl.len(), 3, "the table and two indexes: {ddl:#?}");
+    }
+
+    /// A transaction the database ended is an error, not a job another
+    /// worker took.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_aborted_block_is_not_a_lost_job() {
+        use crate::sql::{sqlx, TxConn};
+        let sqlite = crate::sql::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        let pool = Pool::Sqlite(sqlite);
+        let p = pool.clone();
+        let block: Result<(), ExecError> = crate::sql::atomic(&pool, move |tx| {
+            Box::pin(async move {
+                let mut guard = tx.lock().await?;
+                #[allow(irrefutable_let_patterns)] // SQLite-only builds
+                if let TxConn::Sqlite(t) = guard.conn() {
+                    // Stands in for SQLite rolling back on its own (a full disk).
+                    sqlx::raw_sql("ROLLBACK").execute(&mut **t).await?;
+                }
+                drop(guard);
+                let change = Change {
+                    sql: "SELECT 1".into(),
+                    binds: Vec::new(),
+                };
+                let ended = in_one_transaction(&p, &[change], None).await;
+                assert!(
+                    matches!(ended, Err((ExecError::AtomicAborted, false))),
+                    "{ended:?}"
+                );
+                Ok(())
+            })
+        })
+        .await;
+        assert!(matches!(block, Err(ExecError::AtomicAborted)), "{block:?}");
     }
 
     #[cfg(feature = "sqlite")]

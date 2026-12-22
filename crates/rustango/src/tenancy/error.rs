@@ -180,6 +180,7 @@ pub enum TenancyError {
     PermissionSource(#[from] crate::auth::permissions::PermissionSourceError),
 }
 crate::sql::from_driver!(TenancyError, Driver);
+crate::sql::retry_error!(TenancyError, [Exec, Migrate], driver Driver);
 
 /// A storage mode or backend name that names no variant.
 impl From<crate::core::UnknownVariant> for TenancyError {

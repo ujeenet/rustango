@@ -205,6 +205,7 @@ pub enum StaffError {
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
 }
+crate::sql::retry_error!(StaffError, [Exec]);
 
 /// The managed role named exactly `name`: names compare exactly, and a
 /// role staff could have made is refused, not used.

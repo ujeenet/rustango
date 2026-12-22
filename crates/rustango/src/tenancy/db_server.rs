@@ -315,6 +315,7 @@ pub enum DbServerError {
     #[error(transparent)]
     Admin(#[from] TenantDbError),
 }
+crate::sql::retry_error!(DbServerError, [Exec, Admin]);
 
 impl From<DbServerError> for super::TenancyError {
     fn from(e: DbServerError) -> Self {

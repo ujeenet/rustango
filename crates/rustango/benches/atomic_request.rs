@@ -241,7 +241,7 @@ async fn sqlite_begin_rows(url: &str) {
                             let _ = Row::objects().filter("id", 0_i64).fetch(&q).await?;
                             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                             Row { id, n: id }.insert(&q).await?;
-                            Ok(())
+                            Ok::<_, rustango::sql::ExecError>(())
                         })
                     })
                     .await;

@@ -8,7 +8,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
+- A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
 - The hash of a data step has a new form that no longer depends on the Rust compiler or on formatting. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
+
+### Added
+
+- New workspace crate `rustango-telemetry` 0.1.0: sends one span for each request, your own spans, request metrics and, when asked, the logs to an OpenTelemetry collector. A span never holds the real path or the query, and error texts only when asked, and an outside caller's trace is linked, not joined. Guide: `docs/telemetry.md`.
+- `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
+- Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
 
 ### Changed
 
@@ -16,6 +24,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
+- A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.
+- `union`, `union_all`, `intersection` and `difference` no longer panic on a branch that does not compile: the combined query returns the branch's error.
+- Switching a tenant to a derived login reports an aborted transaction as itself, not as "changed meanwhile".
 - A comment, a line break or a new compiler no longer makes an applied data step look changed.
 - A purge that stopped after it dropped the database can be run again on MySQL and MariaDB, and for a tenant on its own login.
 - After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` holds the SQL to run.

@@ -700,7 +700,7 @@ mod ctx_jobs {
                         flag.store(true, std::sync::atomic::Ordering::SeqCst);
                     });
                     assert_eq!(rustango::sql::on_commit_pending(), outer + 1);
-                    Ok(outer)
+                    Ok::<_, rustango::sql::ExecError>(outer)
                 })
             })
             .await;
@@ -774,7 +774,7 @@ async fn job_dispatched_in_atomic_does_not_join_it(pool: &Pool) {
                     .dispatch(&ProbeAtomic { key: k.clone() })
                     .await
                     .unwrap();
-                Ok(())
+                Ok::<_, rustango::sql::ExecError>(())
             })
         })
         .await
@@ -920,7 +920,7 @@ async fn audited_writes_join_an_atomic_block(pool: &Pool) {
     rustango::atomic!(pool, |_tx| {
         inner.title = "kept".into();
         inner.save(&q).await?;
-        Ok(())
+        Ok::<_, rustango::sql::ExecError>(())
     })
     .await
     .expect("atomic");

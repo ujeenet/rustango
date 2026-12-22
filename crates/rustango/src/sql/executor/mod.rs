@@ -762,9 +762,11 @@ pub(crate) use atomic::lock_on;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use atomic::refuse_in_block;
 pub(crate) use atomic::rolled_back;
+#[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+pub(crate) use atomic::Cancel;
 pub use atomic::{
     atomic, atomic_retry, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic,
-    AtomicOptions, AtomicTx, Isolation, RetryOptions, TxGuard, TxSetting,
+    AtomicOptions, AtomicTx, Isolation, RetryError, RetryOptions, TxGuard, TxSetting,
 };
 pub(crate) use atomic::{caught, in_block};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -3745,7 +3747,7 @@ mod ddl_in_block_tests {
                 let r = refuse_ddl_in_block(&p, Ddl::NonTransactional);
                 assert!(matches!(r, Err(ExecError::InAtomic { .. })), "got {r:?}");
                 assert!(refuse_ddl_in_block(&p, Ddl::Transactional).is_ok());
-                Ok(())
+                Ok::<_, ExecError>(())
             })
         })
         .await

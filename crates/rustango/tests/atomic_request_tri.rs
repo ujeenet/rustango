@@ -696,7 +696,7 @@ async fn deferred_still_sets_the_level(pool: &Pool) {
             let sql = match q.dialect().kind() {
                 DialectKind::Postgres => "SHOW transaction_isolation",
                 DialectKind::Mysql => "SELECT @@transaction_isolation",
-                _ => return Ok(String::new()),
+                _ => return Ok::<_, ExecError>(String::new()),
             };
             let rows: Vec<(String,)> = rustango::sql::raw_query_pool(sql, vec![], &q).await?;
             Ok(rows[0].0.to_lowercase())
@@ -971,7 +971,7 @@ mod sqlite_only {
             atomic(&p, move |_| {
                 Box::pin(async move {
                     on_commit(move || *slot.lock().unwrap() = Some(current_source()));
-                    Ok(())
+                    Ok::<_, ExecError>(())
                 })
             })
             .await
@@ -999,7 +999,7 @@ mod sqlite_only {
         let read = |opts: AtomicOptions| {
             let q = ro.clone();
             atomic_with(&ro, opts, move |_tx| {
-                Box::pin(async move { Ok(Item::objects().fetch(&q).await?.len()) })
+                Box::pin(async move { Ok::<_, ExecError>(Item::objects().fetch(&q).await?.len()) })
             })
         };
         assert_eq!(read(AtomicOptions::new().deferred()).await.unwrap(), 0);

@@ -18,7 +18,7 @@ use rustango::sql::model_shortcuts::increment_one_on;
 use rustango::sql::{
     atomic, atomic_with, bulk_update_on, get_or_create_tx, in_atomic, on_commit,
     run_ddl_idempotent, transaction_pool, update_or_create_tx, AtomicOptions, Auto, ExecError,
-    Isolation, Pool, SqlError, TxSetting,
+    Isolation, Pool, RetryError, SqlError, TxSetting,
 };
 use rustango::Model;
 
@@ -119,11 +119,109 @@ async fn a_nested_block_is_a_savepoint() -> Result<(), BoxError> {
             })
             .await;
             assert!(inner.is_err_and(|e| e.is_not_found())); // b@ is rolled back, a@ is kept
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     })
     .await?;
     assert_eq!(emails(pool).await, vec![("a@example.com".into(), 0)]);
+    Ok(())
+}
+
+// The page's "Your own error" and its retry.
+#[derive(Debug)]
+enum PayError {
+    NotEnoughMoney,
+    Db(ExecError),
+}
+
+impl From<ExecError> for PayError {
+    fn from(e: ExecError) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl RetryError for PayError {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::Db(e) => Some(e),       // a deadlock in here: run again
+            Self::NotEnoughMoney => None, // our own "no": return at once
+        }
+    }
+}
+
+/// The page's error that wraps a framework error: a bare driver error inside
+/// it is no `ExecError`, so only `is_transient` can tell.
+#[cfg(feature = "tenancy")]
+#[test]
+fn a_wrapped_framework_error_answers_is_transient() {
+    use rustango::tenancy::TenancyError;
+
+    enum SignupError {
+        NameTaken,
+        Tenant(TenancyError),
+    }
+
+    impl From<ExecError> for SignupError {
+        fn from(e: ExecError) -> Self {
+            Self::Tenant(e.into())
+        }
+    }
+
+    impl RetryError for SignupError {
+        fn exec_error(&self) -> Option<&ExecError> {
+            match self {
+                Self::Tenant(e) => e.exec_error(),
+                Self::NameTaken => None,
+            }
+        }
+
+        fn is_transient(&self) -> bool {
+            match self {
+                Self::Tenant(e) => e.is_transient(),
+                Self::NameTaken => false,
+            }
+        }
+    }
+
+    let busy = || rustango::sql::sqlx::Error::PoolTimedOut;
+    let wrapped = SignupError::from(ExecError::Driver(busy()));
+    assert!(wrapped.exec_error().is_some() && wrapped.is_transient());
+    let bare = SignupError::Tenant(TenancyError::Driver(busy()));
+    assert!(bare.exec_error().is_none() && bare.is_transient());
+    assert!(!SignupError::NameTaken.is_transient());
+}
+
+async fn withdraw(pool: &Pool, id: i64, amount: i64) -> Result<(), PayError> {
+    let p = pool.clone();
+    atomic(pool, move |_tx| {
+        Box::pin(async move {
+            let mut acc = Account::find_or_fail(id, &p).await?; // ExecError becomes PayError
+            acc.balance -= amount;
+            acc.save(&p).await?;
+            if acc.balance < 0 {
+                return Err(PayError::NotEnoughMoney); // undoes the save
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_block_ends_with_your_own_error() -> Result<(), BoxError> {
+    let (_d, pool) = pool().await;
+    account("a@example.com", 10).insert(&pool).await?;
+    let id: i64 = Account::objects()
+        .value("id", &pool)
+        .await?
+        .expect("the account");
+    withdraw(&pool, id, 4).await.expect("enough money");
+    let no = withdraw(&pool, id, 7).await.unwrap_err();
+    assert!(matches!(no, PayError::NotEnoughMoney), "{no:?}");
+    assert!(no.exec_error().is_none());
+    let gone = withdraw(&pool, id + 1, 1).await.unwrap_err();
+    assert!(gone.exec_error().is_some_and(ExecError::is_not_found));
+    assert_eq!(emails(&pool).await, vec![("a@example.com".into(), 6)]);
     Ok(())
 }
 
@@ -142,7 +240,7 @@ async fn on_commit_runs_after_the_outermost_commit_only() -> Result<(), BoxError
                 log.lock().unwrap().push("welcome");
                 tokio::spawn(async move { /* send the welcome email */ });
             });
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     })
     .await?;
@@ -186,7 +284,7 @@ async fn a_failed_step_in_a_nested_block_keeps_the_outer_one() -> Result<(), Box
                 Err(_) => { /* row busy: the outer block goes on */ }
             }
             account("b@example.com", 0).insert(&p).await?;
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     })
     .await?;
@@ -218,7 +316,10 @@ async fn atomic_with_on_sqlite() -> Result<(), BoxError> {
     let pool = &pool;
     // Any level is accepted: SQLite is always serializable.
     let opts = AtomicOptions::new().isolation(Isolation::RepeatableRead);
-    atomic_with(pool, opts, |_tx| Box::pin(async move { Ok(()) })).await?;
+    atomic_with(pool, opts, |_tx| {
+        Box::pin(async move { Ok::<_, ExecError>(()) })
+    })
+    .await?;
 
     // Settings are PostgreSQL-only: refused before the block begins.
     let opts = AtomicOptions::new().setting(TxSetting::new("app.account_id", "42")?);
@@ -253,7 +354,7 @@ async fn atomic_with_on_sqlite() -> Result<(), BoxError> {
     let nested = atomic(pool, move |_tx| {
         Box::pin(async move {
             let opts = AtomicOptions::new().isolation(Isolation::Serializable);
-            Ok(atomic_with(&p, opts, |_sp| Box::pin(async move { Ok(()) })).await)
+            Ok::<_, ExecError>(atomic_with(&p, opts, |_sp| Box::pin(async move { Ok(()) })).await)
         })
     })
     .await?;
@@ -268,7 +369,7 @@ async fn in_atomic_names_the_pool() -> Result<(), BoxError> {
     assert!(!in_atomic(&pool));
     let p = pool.clone();
     let (mine, theirs) = atomic(&pool, move |_tx| {
-        Box::pin(async move { Ok((in_atomic(&p), in_atomic(&other))) })
+        Box::pin(async move { Ok::<_, ExecError>((in_atomic(&p), in_atomic(&other))) })
     })
     .await?;
     assert!(mine && !theirs);
@@ -459,7 +560,7 @@ async fn iterator_in_a_block_pages_by_primary_key() -> Result<(), BoxError> {
                     acc.save(&p).await?;
                 }
             }
-            Ok(seen)
+            Ok::<_, ExecError>(seen)
         })
     })
     .await?;
@@ -471,7 +572,7 @@ async fn iterator_in_a_block_pages_by_primary_key() -> Result<(), BoxError> {
             let mut it = Account::objects()
                 .order_by(&[("email", false)])
                 .iterator(2)?;
-            Ok(it.next_chunk(&p).await.map(|c| c.map(|v| v.len())))
+            Ok::<_, ExecError>(it.next_chunk(&p).await.map(|c| c.map(|v| v.len())))
         })
     })
     .await?;
@@ -503,7 +604,7 @@ async fn a_sqlite_block_takes_the_write_lock_at_begin() {
         Box::pin(async move {
             let started = t0.elapsed();
             account("second@example.com", 0).insert(&p).await?;
-            Ok(started)
+            Ok::<_, ExecError>(started)
         })
     })
     .await
@@ -549,7 +650,7 @@ async fn a_dropped_block_rolls_back_and_the_pool_goes_on() -> Result<(), BoxErro
             .insert(&p)
             .await?;
             tokio::time::sleep(Duration::from_secs(5)).await; // stands in for slow work
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     });
     // Dropping the block (here on timeout) rolls it back.

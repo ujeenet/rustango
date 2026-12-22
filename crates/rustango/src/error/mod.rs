@@ -350,6 +350,33 @@ impl From<crate::sql::ExecError> for RustangoError {
     }
 }
 
+/// [`Self::Other`] and the kinds that hold no [`ExecError`] are never retried.
+///
+/// [`ExecError`]: crate::sql::ExecError
+impl crate::sql::RetryError for RustangoError {
+    fn exec_error(&self) -> Option<&crate::sql::ExecError> {
+        match self {
+            Self::Sql(e) => Some(e),
+            Self::Migrate(e) => crate::sql::RetryError::exec_error(e),
+            #[cfg(feature = "tenancy")]
+            Self::Auth(e) => crate::sql::RetryError::exec_error(e),
+            #[cfg(feature = "jobs")]
+            Self::Job(crate::jobs::JobError::Store(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    fn is_transient(&self) -> bool {
+        match self {
+            Self::Migrate(e) => crate::sql::RetryError::is_transient(e),
+            #[cfg(feature = "tenancy")]
+            Self::Auth(e) => crate::sql::RetryError::is_transient(e),
+            _ => crate::sql::RetryError::exec_error(self)
+                .is_some_and(crate::sql::ExecError::is_transient),
+        }
+    }
+}
+
 impl From<crate::migrate::MigrateError> for RustangoError {
     fn from(e: crate::migrate::MigrateError) -> Self {
         Self::Migrate(e)

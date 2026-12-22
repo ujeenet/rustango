@@ -155,6 +155,52 @@ untouched.
 
 ## 0.99.0
 
+- **A transaction can end with your own error.** `atomic`, `atomic_with` and `atomic_retry` have a third type parameter, the error: any `E: From<ExecError>`. Most code compiles as it is. Two kinds of calls need one small change:
+
+  1. The compiler says "type annotations needed". This happens when the block ends in `Ok(..)` and its result goes into `?`, `.unwrap()` or `let _ =`, so nothing names the error. Name it in the last line of the block. The same goes for the `atomic!` macro:
+
+     ```rust
+     // before
+     atomic(&pool, move |_tx| Box::pin(async move {
+         post.save(&p).await?;
+         Ok(())
+     })).await?;
+     // after
+     atomic(&pool, move |_tx| Box::pin(async move {
+         post.save(&p).await?;
+         Ok::<_, ExecError>(())
+     })).await?;
+     ```
+
+  2. Types written out on the call get one more: `atomic::<_, ()>(..)` becomes `atomic::<_, (), ExecError>(..)`.
+
+  You no longer need a made-up database error to cancel a block:
+
+  ```rust
+  // before
+  let r = atomic(&pool, move |_tx| Box::pin(async move {
+      if left == 0 { return Err(ExecError::Driver(sqlx::Error::RowNotFound)); }
+      Ok(())
+  })).await;
+  // after: ShopError is From<ExecError>
+  let r = atomic(&pool, move |_tx| Box::pin(async move {
+      if left == 0 { return Err(ShopError::OutOfStock); }
+      Ok(())
+  })).await;
+  ```
+
+  To use your own error with `atomic_retry`, implement `RetryError` for it: return the `ExecError` inside, or `None` when there is none. The framework's errors that hold an `ExecError` have it; `Box<dyn Error>` does not, because it can hide a deadlock.
+- **A negative `limit` or `offset` is refused** with `QueryError::NegativeSlice`, also through `paginate`, `for_page`, `take` and `chunk`. If you used `limit(-1)` on SQLite for "no limit", leave the call out:
+
+  ```rust
+  // before
+  Post::objects().limit(-1).fetch(&pool).await?;
+  // after
+  Post::objects().fetch(&pool).await?;
+  ```
+
+- **A union with a bad branch returns an error** from `compile()` and every terminal. `union`, `union_all`, `intersection` and `difference` used to panic.
+- **A misspelled column in an aggregate or in `having` is `ExecError::Query(QueryError::UnknownField)`**, no longer a driver error, and it comes before the query runs. Change code that matched the driver error.
 - **Data steps of engine v2 get a new hash.** Run `apply` once with 0.99.0 before you change the Rust compiler, or change or reformat a step. That run knows the old hashes and writes the new ones; no step runs again. It is safe when several servers start at once. An applied step whose old hash it cannot read any more gives one warning and gets the new hash. A partial or failed one is refused with `MV2-E032`, as for changed code: check the step, then use `--accept-step-change`. A server still on 0.98 may warn that an applied step changed until you deploy it too.
 - **A purge can end with "in use".** `purge-tenant`, the console and `decommission` waited for another session's lock for as long as it was held. Now they stop after about 15 seconds with `TenancyError::InUse`. The tenant is then switched off but not gone: end the other session and purge again. `TenantDbError::InUse` covers locks too, its text changed, and it becomes `TenancyError::InUse`.
 - **`LoginError` has the new variant `GrantedByOthers`.** A login's drop returns it when rights stay that your admin login may not take back. Its text holds the SQL to run, as the logins that gave them.

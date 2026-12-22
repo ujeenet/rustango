@@ -357,6 +357,7 @@ pub enum MigrateError {
     },
 }
 crate::sql::from_driver!(MigrateError, Driver);
+crate::sql::retry_error!(MigrateError, [Exec], driver Driver);
 
 /// A logical schema as [`MigrateError::MovedTable`] prints it.
 fn place(schema: &Option<String>) -> String {

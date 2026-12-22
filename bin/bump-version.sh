@@ -276,7 +276,7 @@ stale_series=$(perl -ne '
   if ($ARGV eq "docs/index.toml") {
     print "$ARGV:$.: publishes under $1, expected $s\n" if /^version\s*=\s*"([^"]*)"/ && $1 ne $s;
   # Add-on crates have versions of their own: `ADDON_CRATES` in `docs_versions`.
-  } elsif (/rustango/ && !/^\s*rustango-(?:oidc-provider|schedules|cms)\s*=/) {
+  } elsif (/rustango/ && !/^\s*rustango-(?:oidc-provider|schedules|telemetry|cms)\s*=/) {
     my ($v) = /version = "([^"]*)"/;
     ($v) = /(?:rustango-macros|cargo-rustango|rustango) = "([^"]*)"/ unless defined $v;
     print "$ARGV:$.: pins $v, expected $s\n" if defined $v && $v =~ /^\d+\.\d+$/ && $v ne $s;
