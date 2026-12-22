@@ -26,7 +26,9 @@ use rustango::tenancy::{
     session::SessionSecret, AuthBackend, AuthError, BoxedBackend, ChainResolver, HeaderResolver,
     TenantDb, TenantPools, TenantPoolsConfig,
 };
-use rustango::testkit::matrix::{drop_table, fresh_table, live_lock, Backend};
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+use rustango::testkit::matrix::Backend;
+use rustango::testkit::matrix::{drop_table, fresh_table, live_lock};
 use rustango::Model;
 use tower::ServiceExt as _;
 

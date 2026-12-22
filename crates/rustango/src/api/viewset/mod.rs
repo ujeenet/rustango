@@ -7171,7 +7171,13 @@ mod throttle_store_tests {
 }
 
 /// Replicas count in the app's shared cache, and in process while it is down.
-#[cfg(all(test, feature = "admin", feature = "cache", feature = "sqlite"))]
+#[cfg(all(
+    test,
+    feature = "admin",
+    feature = "cache",
+    feature = "sqlite",
+    feature = "tenancy"
+))]
 mod shared_throttle_tests {
     use super::*;
     use crate::cache::{testing, with_test_shared, BoxedCache};
