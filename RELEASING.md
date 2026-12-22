@@ -136,8 +136,8 @@ The order:
 
 `rustango-renamed-smoke` is `publish = false` and never ships.
 
-`rustango-schedules` has its own version and is `publish = false` for now.
-Once it ships, publish it after `rustango`, on its own day; the bump script
+`rustango-schedules` has its own version and changelog. Publish it after
+`rustango`; each rustango minor needs a new release of it. The bump script
 moves only its `rustango` pin.
 
 `cargo publish` waits for the index to catch up before it returns, so

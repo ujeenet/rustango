@@ -5,7 +5,9 @@ All notable changes to `rustango-schedules`. The format follows
 
 ## [Unreleased]
 
-The first version, 0.1.0.
+## [0.1.0] — 2026-12-22
+
+The first version. It needs rustango 0.98.
 
 ### Added
 

@@ -414,11 +414,16 @@ async fn a_commit_cut_off_mid_exchange_discards_the_connection(pool: &Pool) {
     typed!(pool, |p, _slow| {
         let small = one_conn!(p);
         sqlx::query(MARK).execute(&small).await.unwrap();
-        let tx = small.begin().await.unwrap();
-        assert!(
-            tx.commit().now_or_never().is_none(),
-            "the commit finished on its first poll"
-        );
+        // SQLite's worker thread can finish a commit within its first poll.
+        let mut cut_off = false;
+        for _ in 0..100 {
+            let tx = small.begin().await.unwrap();
+            cut_off = tx.commit().now_or_never().is_none();
+            if cut_off {
+                break;
+            }
+        }
+        assert!(cut_off, "every commit finished on its first poll");
         assert!(
             sqlx::query(SAME_CONN).fetch_all(&small).await.is_err(),
             "the connection of a cut-off commit was reused"
