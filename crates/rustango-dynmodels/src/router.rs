@@ -13,7 +13,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 
-use super::{DynModel, DynModelError};
+use super::tuning::Step;
+use super::{DynModel, DynModelError, DynTuning};
 use rustango::__dynmodels::{self as seam, CallerNeed, RequestPin, Throttle};
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
 use rustango::core::JsonAs;
@@ -51,6 +52,8 @@ pub struct DynView {
     read_only: bool,
     #[cfg(feature = "tenancy")]
     owned_by: Option<rustango::api::viewset::OwnedBy>,
+    /// What `customize` set, run on each `ViewSet` this builds.
+    tuning: Vec<Step>,
     version: i64,
 }
 
@@ -98,6 +101,7 @@ impl DynView {
             read_only: false,
             #[cfg(feature = "tenancy")]
             owned_by: None,
+            tuning: Vec::new(),
             version: 0,
         })
     }
@@ -107,10 +111,7 @@ impl DynView {
     /// # Errors
     /// An unknown, credential or not filterable field.
     pub fn filter_fields(mut self, fields: &[&str]) -> Result<Self, DynModelError> {
-        self.model.check_fields(fields)?;
-        for f in fields {
-            self.model.check_plain(f)?;
-        }
+        self.model.check_sortable(fields)?;
         self.filter = owned(fields);
         Ok(self)
     }
@@ -133,10 +134,7 @@ impl DynView {
     /// # Errors
     /// An unknown, credential or not orderable field.
     pub fn ordering_fields(mut self, fields: &[&str]) -> Result<Self, DynModelError> {
-        self.model.check_fields(fields)?;
-        for f in fields {
-            self.model.check_plain(f)?;
-        }
+        self.model.check_sortable(fields)?;
         self.ordering = Some(owned(fields));
         Ok(self)
     }
@@ -192,6 +190,28 @@ impl DynView {
     pub fn owned_by(mut self, by: rustango::api::viewset::OwnedBy) -> Result<Self, DynModelError> {
         self.model.field_named(seam::owner_column(&by))?;
         self.owned_by = Some(by);
+        Ok(self)
+    }
+
+    /// Set how the view pages, and more: see [`DynTuning`]. Call it again to
+    /// add to what an earlier call set.
+    ///
+    /// ```no_run
+    /// # use rustango_dynmodels::{DynModelError, DynView};
+    /// fn events(view: DynView) -> Result<DynView, DynModelError> {
+    ///     view.customize(|t| t.cursor_pagination_desc("id").page_size(50))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// The first wrong field name in the hook.
+    pub fn customize(
+        mut self,
+        hook: impl FnOnce(&mut DynTuning) -> &mut DynTuning,
+    ) -> Result<Self, DynModelError> {
+        let mut tuning = DynTuning::new(&self.model, &self.fields);
+        hook(&mut tuning);
+        self.tuning.extend(tuning.finish()?);
         Ok(self)
     }
 
@@ -277,7 +297,7 @@ impl DynView {
         if let Some(by) = self.owned_by {
             vs = vs.filter_backend(by);
         }
-        vs
+        self.tuning.iter().fold(vs, |vs, step| step(vs))
     }
 }
 

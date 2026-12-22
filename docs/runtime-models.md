@@ -417,6 +417,30 @@ let api = DynRouter::new(tables).access(DynAccess::Public).router("/api/data", p
 For writes in such an app, use `DynModel::viewset(..)` behind your own login
 layer and say `.allow_anonymous()` ([ViewSet permissions](viewsets.md#permissions-and-throttling)).
 
+### Pages, order and limits
+
+`DynView::customize` sets how one view works. It cannot change the codenames or
+the tenant, so a mistake here never opens a table:
+
+```rust
+use rustango_dynmodels::{DynModelError, DynTables, DynView};
+
+fn events(view: DynView) -> Result<DynView, DynModelError> {
+    view.customize(|t| {
+        t.cursor_pagination_desc("id") // newest first, fast on every page
+            .page_size(50)
+    })
+}
+
+fn tables() -> Result<DynTables, DynModelError> {
+    Ok(DynTables::allow(&[("events", &["id", "status"])])?.view(events))
+}
+```
+
+A wrong column name is an error from `customize`, and the table then answers 500
+with the reason in the log. Everything you can set is in
+[the reference](#reference).
+
 ### How the router behaves
 
 - A refused, unknown or missing table answers the same 404 as a path
@@ -496,7 +520,19 @@ tenant data):
 | `read_only()` | writes allowed | GET only. |
 | `public_reads()` | reads need `view` | Reads with no codename. A view with no codename on an action fails to mount (`Undecided`) unless it is `read_only()` with `public_reads()`. |
 | `owned_by(OwnedBy)` | none | Scope rows to their owner (`tenancy`). |
+| `customize(\|t\| ..)` | | Pages, order and more, see the next table. |
 | `with_version(n)` | `0` | A new version remounts the view. |
+
+**`DynView::customize(|t| ..)`** (`t` is a `DynTuning`):
+
+| Method | Default | What it does |
+|---|---|---|
+| `page_size(n)`, `max_page_size(n)` | 20, 100 | Rows per page, and the most a client may ask for. |
+| `max_offset(n)` | 10 000 | The deepest row `?page=` may skip to. Deeper answers 400. `0` means no limit. |
+| `count(false)` | `true` | Do not count the table for each list. `count` is then `null`. |
+| `limit_offset_pagination()` | page numbers | `?limit=&offset=` in place of `?page=`. |
+| `cursor_pagination(field)`, `cursor_pagination_desc(field)` | page numbers | `?cursor=` pages, for big tables. `field` must be NOT NULL, and the view must serve it and the primary key. |
+| `ordering(&[(field, desc)])` | the primary key | The order when the request names none. |
 
 **`DynRouter`**: `new(resolver)`, `access(DynAccess)` (default `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (default 1024 views, least
 recently used goes), `invalidate(&pool, table)`, `router(prefix, pool)`,
@@ -524,6 +560,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `CredentialField` | A view or write that names a credential column. |
 | `SharedSchemaWrite` | A writable model in a shared schema alias. |
 | `JsonPath` | A bad JSON key path. |
+| `Cursor` | A column a view cannot page by with a cursor. |
 | `Undecided` | A view with an action that has no codename and is not public. |
 | `SearchOnDelete` | `delete` on a query set that uses `search`. |
 | `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |

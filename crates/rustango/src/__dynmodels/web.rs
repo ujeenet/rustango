@@ -215,3 +215,11 @@ pub fn not_found() -> Response {
 pub fn owner_column(by: &crate::api::viewset::OwnedBy) -> &'static str {
     by.column_name()
 }
+
+/// A list of this schema can be paged by a cursor on `field`.
+///
+/// # Errors
+/// Why not.
+pub fn check_cursor_field(schema: &'static ModelSchema, field: &str) -> Result<(), String> {
+    crate::api::viewset::check_cursor_field(schema, field)
+}

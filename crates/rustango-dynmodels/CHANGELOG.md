@@ -10,6 +10,8 @@ The first version as a crate of its own. It needs rustango 0.99.
 ### Added
 
 - `insert`, `update`, `delete` and their `_on` forms work in a spawned task and in a job: their futures are `Send`.
+- `DynView::customize` sets the page size and its cap, the deepest offset, the count, cursor pages and the
+  default order of a view.
 - A table name may hold `__`. A column name still may not; `DynIdent::column` checks one.
 - A table with a composite key or no key gives a query-only model: queries, counts and filtered deletes work, and a call
   by key is `NoSinglePrimaryKey`.

@@ -7,6 +7,7 @@ use super::*;
 const NAMES: &[&str] = &[
     "enum CallerNeed",
     "enum RequestRefused",
+    "fn check_cursor_field",
     "fn check_json_path",
     "fn is_junction",
     "fn is_lookup",

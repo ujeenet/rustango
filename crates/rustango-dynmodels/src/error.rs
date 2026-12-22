@@ -77,6 +77,10 @@ pub enum DynModelError {
     #[error("JSON path `{path}`: {why}")]
     #[non_exhaustive]
     JsonPath { path: String, why: String },
+    /// A column a view cannot page by with a cursor.
+    #[error("cursor pages by `{field}`: {why}")]
+    #[non_exhaustive]
+    Cursor { field: String, why: String },
     /// A view whose access nobody decided, or that this build cannot check.
     #[error("{why}")]
     #[non_exhaustive]

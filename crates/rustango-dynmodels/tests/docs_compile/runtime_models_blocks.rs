@@ -258,3 +258,20 @@ mod b_b15f05dd {
         Ok(())
     }
 }
+
+// use rustango_dynmodels::{DynModelError, DynTables, DynView};
+mod b_46be9dbb {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynModelError, DynTables, DynView};
+
+    fn events(view: DynView) -> Result<DynView, DynModelError> {
+        view.customize(|t| {
+            t.cursor_pagination_desc("id") // newest first, fast on every page
+                .page_size(50)
+        })
+    }
+
+    fn tables() -> Result<DynTables, DynModelError> {
+        Ok(DynTables::allow(&[("events", &["id", "status"])])?.view(events))
+    }
+}

@@ -1402,33 +1402,9 @@ impl ViewSet {
 
     /// Fail where the mistake is, not once per request.
     fn assert_cursor_field(&self, field: &'static str) {
-        let table = self.schema.table;
-        let Some(f) = self.schema.field(field) else {
-            let known: Vec<&str> = self
-                .schema
-                .fields
-                .iter()
-                .filter(|f| cursor_field_supported(f.ty) && !f.nullable)
-                .map(|f| f.name)
-                .collect();
-            panic!(
-                "cursor_pagination(\"{field}\"): `{table}` has no field `{field}`. \
-                 Usable cursor fields on this model: {known:?}"
-            );
-        };
-        assert!(
-            cursor_field_supported(f.ty),
-            "cursor_pagination(\"{field}\"): `{table}.{field}` is {:?}, which cannot \
-             be a cursor — the value has to round-trip through a token and order \
-             totally. Use an integer, timestamp, date, uuid or string column.",
-            f.ty
-        );
-        // NULL has no place in `col > v`: rows go missing, or the token fails.
-        assert!(
-            !f.nullable,
-            "cursor_pagination(\"{field}\"): `{table}.{field}` is nullable; NULL rows \
-             are skipped or fail the page. Use a NOT NULL column."
-        );
+        if let Err(why) = check_cursor_field(self.schema, field) {
+            panic!("cursor_pagination(\"{field}\"): {why}");
+        }
     }
 
     /// Refuse a name the model lacks: a typo would silently drop a field
@@ -4736,6 +4712,38 @@ async fn cursor_page_admitted(
         }),
         results,
     )
+}
+
+/// Why `field` cannot be a cursor of `schema`, if it cannot.
+pub(crate) fn check_cursor_field(schema: &ModelSchema, field: &str) -> Result<(), String> {
+    let table = schema.table;
+    let Some(f) = schema.field(field) else {
+        let known: Vec<&str> = schema
+            .fields
+            .iter()
+            .filter(|f| cursor_field_supported(f.ty) && !f.nullable)
+            .map(|f| f.name)
+            .collect();
+        return Err(format!(
+            "`{table}` has no field `{field}`. Usable cursor fields on this model: {known:?}"
+        ));
+    };
+    if !cursor_field_supported(f.ty) {
+        return Err(format!(
+            "`{table}.{field}` is {:?}, which cannot be a cursor — the value has to round-trip \
+             through a token and order totally. Use an integer, timestamp, date, uuid or string \
+             column.",
+            f.ty
+        ));
+    }
+    // NULL has no place in `col > v`: rows go missing, or the token fails.
+    if f.nullable {
+        return Err(format!(
+            "`{table}.{field}` is nullable; NULL rows are skipped or fail the page. Use a NOT \
+             NULL column."
+        ));
+    }
+    Ok(())
 }
 
 /// Can this column be a cursor?

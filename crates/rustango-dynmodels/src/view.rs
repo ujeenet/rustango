@@ -21,6 +21,15 @@ impl DynModel {
         ))
     }
 
+    /// Every name is a column a list may be ordered by.
+    pub(crate) fn check_sortable(&self, fields: &[&str]) -> Result<(), DynModelError> {
+        self.check_fields(fields)?;
+        for f in fields {
+            self.check_plain(f)?;
+        }
+        Ok(())
+    }
+
     /// Every name is a column that is no credential.
     pub(crate) fn check_fields(&self, fields: &[&str]) -> Result<(), DynModelError> {
         let mut secret = Vec::new();

@@ -17,6 +17,8 @@ mod router;
 mod row;
 mod spec;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
+mod tuning;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
 mod view;
 mod write;
 
@@ -30,6 +32,8 @@ pub use resolvers::{DynSpecSource, DynSpecs, DynTables, ViewHook};
 pub use router::{DynAccess, DynResolve, DynRouter, DynView};
 pub use row::DynRow;
 pub use spec::{DynColumn, DynModelSpec, DynType, ReflectOptions};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub use tuning::DynTuning;
 
 #[cfg(test)]
 mod fixture;

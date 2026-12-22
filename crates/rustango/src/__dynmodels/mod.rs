@@ -28,8 +28,8 @@ mod web;
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use web::{
-    check_json_path, mount, not_found, viewset, CallerNeed, RequestPin, RequestRefused, Throttle,
-    WebAnswer,
+    check_cursor_field, check_json_path, mount, not_found, viewset, CallerNeed, RequestPin,
+    RequestRefused, Throttle, WebAnswer,
 };
 
 #[cfg(test)]

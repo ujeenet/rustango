@@ -522,6 +522,26 @@ async fn bad_view_config_is_an_error_not_a_panic() {
             Box::new(move || v().filter_json_paths(&[("n__a", rustango::core::JsonAs::Text)])),
         ),
         ("viewset", Box::new(|| m.viewset(&["nope"]).map(|_| v()))),
+        (
+            "unknown order",
+            Box::new(move || v().customize(|t| t.ordering(&[("nope", true)]).page_size(5))),
+        ),
+        (
+            "order by a credential",
+            Box::new(move || v().customize(|t| t.ordering(&[("password_hash", false)]))),
+        ),
+        (
+            "unknown cursor",
+            Box::new(move || v().customize(|t| t.cursor_pagination("nope"))),
+        ),
+        (
+            "nullable cursor",
+            Box::new(|| DynView::new(&m, &["id", "n"])?.customize(|t| t.cursor_pagination("n"))),
+        ),
+        (
+            "cursor without the key",
+            Box::new(|| DynView::new(&m, &["n"])?.customize(|t| t.cursor_pagination("id"))),
+        ),
     ];
     for (what, case) in cases {
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case()));
@@ -530,6 +550,96 @@ async fn bad_view_config_is_an_error_not_a_panic() {
             "{what}: {:?}",
             got.map(|r| r.map(|_| ()))
         );
+    }
+}
+
+/// `customize` sets the page size, its cap, the order, the count and cursor
+/// pages of one table, and leaves the codenames in place.
+#[tokio::test]
+async fn customize_sets_pages_and_order() {
+    fn newest(v: DynView) -> Result<DynView, DynModelError> {
+        public(v)?.customize(|t| {
+            t.page_size(2)
+                .max_page_size(3)
+                .max_offset(3)
+                .count(false)
+                .ordering(&[("n", true)])
+        })
+    }
+    fn cursor(v: DynView) -> Result<DynView, DynModelError> {
+        public(v)?.customize(|t| t.cursor_pagination_desc("id").page_size(2))
+    }
+    fn closed(v: DynView) -> Result<DynView, DynModelError> {
+        v.customize(|t| t.page_size(2))
+    }
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("customize_sets_pages_and_order");
+            continue;
+        };
+        create(
+            &pool,
+            "dyn_pages",
+            &[("id", "BIGINT PRIMARY KEY"), ("n", "BIGINT NULL")],
+        )
+        .await;
+        let d = pool.dialect();
+        for id in 1..=5 {
+            let sql = format!(
+                "INSERT INTO {} VALUES ({id}, {})",
+                d.quote_ident("dyn_pages"),
+                id * 10
+            );
+            exec(&pool, &sql).await;
+        }
+        let app = |hook: ViewHook| {
+            let tables = DynTables::allow(&[("dyn_pages", &["id", "n"])]).unwrap();
+            open_router(tables.view(hook)).router("/api", pool.clone())
+        };
+        let ids = |body: &[u8]| -> Vec<i64> {
+            rows(body)
+                .iter()
+                .map(|r| r["id"].as_i64().unwrap())
+                .collect()
+        };
+
+        let pages = app(newest);
+        for (query, want) in [
+            ("", vec![5, 4]),
+            ("?page=2", vec![3, 2]),
+            ("?page_size=50", vec![5, 4, 3]),
+        ] {
+            let (status, body) = send(&pages, &format!("/api/dyn_pages{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{b:?} {query}");
+            assert_eq!(ids(&body), want, "{b:?} {query}");
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(v["count"].is_null(), "{b:?} {query}: {v}");
+        }
+        let (status, _) = send(&pages, "/api/dyn_pages?page=3").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{b:?}: past max_offset");
+
+        let walk = app(cursor);
+        let mut seen = Vec::new();
+        let mut uri = "/api/dyn_pages".to_owned();
+        for _ in 0..5 {
+            let (status, body) = send(&walk, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{b:?} {uri}");
+            seen.extend(ids(&body));
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let Some(next) = v["next"].as_str() else {
+                break;
+            };
+            uri = format!("/api/dyn_pages?cursor={next}");
+        }
+        assert_eq!(seen, [5, 4, 3, 2, 1], "{b:?}");
+
+        let (status, _) = send(&app(closed), "/api/dyn_pages").await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "{b:?}: customize dropped the codenames: {status}"
+        );
+        drop_table(&pool, "dyn_pages").await;
     }
 }
 
