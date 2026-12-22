@@ -1291,7 +1291,12 @@ jobs:
               cargo check -p rustango-telemetry --features sqlite --all-targets &&
               cargo check -p rustango-telemetry --features postgres --all-targets &&
               cargo check -p rustango-telemetry --features mysql --all-targets &&
-              cargo test -p rustango-telemetry --features sqlite,tenancy
+              cargo check -p rustango-telemetry --features sqlite,jobs --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,cache --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,storage --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,email --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,login --all-targets &&
+              cargo test -p rustango-telemetry --features sqlite,tenancy,jobs,cache,storage,email,login
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94

@@ -51,7 +51,10 @@ async fn main() {
 
 - Variables: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` switches it on; `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_HEADERS` (keys), `OTEL_TRACES_SAMPLER`, `OTEL_LOGS_EXPORTER=otlp` (sends the logs too).
 - `Setup::new()`: `.trust_callers(["10.0.0.0/8"])`, `.tenant(TenantField::Id)`, `.spans("info,my_app=debug")`, `.span_events(true)`, then `.init()?`.
-- Calls to other services: `rustango_telemetry::inject(&mut headers)`, never automatic.
+- Calls to other services: `inject(&mut headers)`, never automatic. With rustango's `HttpClient`: `send(&client, Method::GET, url, "prices", with_trace).await?` makes a span and sends the trace id; `Ok` in place of `with_trace` sends none.
+- Work outside a request: `task("import", work()).await`, or `tokio::spawn(task("import", work()))`.
+- Wrap once where you build it, with the crate's feature of that name: `jobs`: `traced_queue(queue)`, `cache`: `traced_cache(Arc::new(cache))`, `storage`: `traced_storage(..)`, `email`: `traced_mailer(..)`, `login`: `trace_logins()` after `init()`. For the cache also `postgres`, `mysql` or `sqlite`.
+- Tenants: `traced_queue(jobs.clone()).register::<J>().await`, then `traced_queue(jobs.on(&tenant)).dispatch(&job).await?`.
 
 ## Errors
 
@@ -62,6 +65,8 @@ async fn main() {
 - `span_events` and the logs send error texts, and a database error can quote an email address.
 - Never list a network with your proxy or load balancer in `trust_callers`: every visitor would be trusted.
 - Only routes given to `trace()` are traced, not the admin or `nest_with`.
+- After `traced_queue` handlers take `Extension<Arc<TracedQueue<DatabaseJobQueue>>>`; the old type compiles and answers 500.
+- Register and send jobs through the wrapper, and update workers before senders: the payload gets a key `_trace`.
 
 ## Full guide
 

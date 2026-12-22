@@ -11,7 +11,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 > [glossary](glossary.md).
 
 > **Source:** the crate [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry)
-> (`init`, `trace`, `inject`, `Setup`, `Telemetry`, `Error`).
+> (`init`, `trace`, `inject`, `send`, `task`, `traced_queue`, `Setup`, `Telemetry`, `Error`).
 >
 > **Runnable version:** the
 > [example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app). It needs no
@@ -27,6 +27,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 - [Your own spans](#your-own-spans)
 - [Calls to other services](#calls-to-other-services)
 - [Calls from other services](#calls-from-other-services)
+- [Jobs, cache, files, mail and sign-ins](#jobs-cache-files-mail-and-sign-ins)
 - [Send only a part](#send-only-a-part)
 - [Private data](#private-data)
 - [Several tenants](#several-tenants)
@@ -79,7 +80,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 rustango-telemetry = "0.1"
 ```
 
-It needs rustango 0.98. It has no features you must choose.
+It needs rustango 0.98. It has no features you must choose. Some add [more spans](#jobs-cache-files-mail-and-sign-ins).
 
 ### 2. Change `main`
 
@@ -250,6 +251,8 @@ async fn price(client: &reqwest::Client, product: u32) -> Result<String, reqwest
 This never happens on its own. A trace id tells a stranger a little about your system, so you say which calls carry it. Do
 not use `inject` for an address that a user typed in.
 
+Do you call with rustango's own `HttpClient`? Then [`send`](#a-call-to-another-service) is shorter, and it also makes a span.
+
 ---
 
 ## Calls from other services
@@ -282,6 +285,210 @@ rules:
 There is a safety net. When a request carries a sign of a proxy (`Forwarded`, `Via`, `X-Real-IP` or any `X-Forwarded-...`
 header) and rustango does not know the proxy, the request is not trusted. But a proxy that adds no such header cannot be
 seen. The net has a hole there; the first rule has not.
+
+---
+
+## Jobs, cache, files, mail and sign-ins
+
+A request often waits for something else: a file, a mail server, another service. Each of these can have its own span. You
+wrap the thing once, where you make it. Like a sticker on a suitcase: put it on at home, and every airport can read it.
+
+Switch on what you use:
+
+```toml
+[dependencies]
+rustango-telemetry = { version = "0.1", features = ["postgres", "jobs", "cache", "storage", "email", "login"] }
+```
+
+`postgres` is the database your app uses. It can be `mysql` or `sqlite` too.
+
+| You write | Feature | You get | Holds | You forget it |
+|---|---|---|---|---|
+| `task("import", work)` | | A span around any work, also outside a request | The type of the error | The work is in no trace, or its spans have no common parent |
+| `send(&client, ..)` | | `GET prices` | Method, host, port, status | The call works, but its time is a gap in the trace |
+| `traced_queue(queue)` | `jobs` | `process send_welcome` for each try of a job | The job's name | A job is in no trace. Nothing warns you |
+| `traced_cache(cache)` | `cache` | `cache.get` and the others | `cache.hit`, `cache.bytes` | A gap in the trace |
+| `traced_storage(disk)` | `storage` | `storage.save` and the others | `storage.hit`, `storage.bytes` | A gap in the trace |
+| `traced_mailer(mailer)` | `email` | `email.send` | `email.bytes` | A gap in the trace |
+| `trace_logins()` | `login` | `login` | `login.result`, `login.reason`, `login.source` | You see `POST /login`, but not why it was refused |
+
+When something fails, the span is red and has `error.type`: one word such as `transport`, never the text of the error. A
+key, a file's name, a mail address, a user's name or what is in a job is **never** in a span.
+
+**Try all of them.** This example needs no server. Start Jaeger as in [Try the example app](#try-the-example-app), then:
+
+```bash
+cd crates/rustango-telemetry
+export OTEL_SERVICE_NAME=tour
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_METRICS_EXPORTER=none
+cargo run --example wrappers --features sqlite,jobs,cache,storage,email,login
+```
+
+You find one trace, `tour`, with everything inside, and a second one, `process send_welcome`.
+
+### A task
+
+A **task** is work without a request: a command, a clean-up at night, something you start with `tokio::spawn`.
+
+```rust
+async fn in_the_background() {
+    tokio::spawn(task("resize_all", resize_all()));
+}
+```
+
+Called inside a request, its span is in that request's trace. Called outside, it starts a trace of its own. The work gives
+back nothing or a `Result`. An `Err` makes the span red.
+
+Write `tokio::spawn(task(..))`, not `tokio::spawn(async { task(..).await })`: `task` looks for its parent when you call it,
+and a spawned block has already forgotten the request.
+
+### A background job
+
+Wrap the queue. Then register and send through the wrapped one:
+
+```rust
+Cli::new().jobs(|init| async move {
+    DatabaseJobQueue::ensure_table(init.pool()).await?;
+    let queue = traced_queue(DatabaseJobQueue::new(init.pool().clone()));
+    queue.register::<SendWelcome>().await;
+    Ok(queue)
+})
+```
+
+The queue has a new type now, so your handlers ask for that one:
+
+```rust
+async fn sign_up(
+    Extension(queue): Extension<Arc<TracedQueue<DatabaseJobQueue>>>,
+) -> Result<(), JobError> {
+    queue.dispatch(&SendWelcome { user: 7 }).await
+}
+```
+
+A handler that still asks for `Extension<Arc<DatabaseJobQueue>>` compiles, but answers with status 500 (missing extension).
+
+With [tenants](tenancy.md) wrap twice: once to register, once to send. `Cli::tenant_jobs` gets the `TenantJobs` without a
+wrapper.
+
+```rust
+async fn register_for_tenants(jobs: &TenantJobs) {
+    traced_queue(jobs.clone()).register::<SendWelcome>().await;
+}
+```
+
+```rust
+traced_queue(jobs.on(&tenant))
+    .dispatch(&SendWelcome { user: 7 })
+    .await
+```
+
+**Each run is a trace of its own with a link to the request.** Not one shared trace, because a job can run hours later, and
+more than once. When you [keep one trace in ten](#send-only-a-part), the job is kept when its request was kept. That needs a
+sampler that starts with `parentbased_`.
+
+**How does the job know?** The wrapper adds one key to the stored payload, `_trace`, with the ids. The worker takes it out
+before your job sees it. A sealed job stays sealed, and the key is sealed with it. Three things to know:
+
+- **Give all workers this version first**, then send through the wrapper. A worker without the wrapper sees the key. Most
+  jobs ignore it. A job with `deny_unknown_fields`, an enum and a map do not.
+- A payload that is not an object, such as `struct Resize(i64)`, has no place for the key. The run has a span, but no link.
+- A payload that has a key `_trace` of its own keeps it, and has no link.
+
+`register_email_job`, `dispatch_email` and webhooks take the wrapped queue as well. The warning about two mailers on one job
+table does not see through the wrapper. For what only the inner queue can do, write `queue.inner()`, for example
+`queue.inner().on_dead_letter(..)`.
+
+### A call to another service
+
+`send` makes the call and the span. The word `"prices"` is your name for the call. You see it as `GET prices`.
+
+```rust
+async fn order(client: &HttpClient, base: &str, product: u32) -> Result<(), HttpError> {
+    let url = format!("{base}/orders");
+    let body = serde_json::json!({ "product": product });
+    send(client, reqwest::Method::POST, url, "orders", |request| {
+        request.json(&body)
+    })
+    .await?;
+    Ok(())
+}
+```
+
+The last part finishes the request. Nothing to add? Write `Ok`.
+
+This sends **no** trace id. For a service of your own, whose spans should be in the same trace, say so with `with_trace`:
+
+```rust
+async fn price(client: &HttpClient, base: &str, product: u32) -> Result<String, HttpError> {
+    let url = format!("{base}/prices/{product}");
+    let answer = send(client, reqwest::Method::GET, url, "prices", with_trace).await?;
+    let text = answer.text().await;
+    Ok(text.unwrap_or_default())
+}
+```
+
+To do both, write `|request| with_trace(request.json(&body)?)`. If you forget `with_trace`, the other service starts a trace
+of its own, and you see two halves. Never use it for an address that a user typed in.
+
+### The cache
+
+```rust
+async fn cache() -> Result<(), CacheError> {
+    let cache = traced_cache(Arc::new(InMemoryCache::new()));
+    cache.set("greeting", "hello", None).await?;
+    cache.get("greeting").await?;
+    Ok(())
+}
+```
+
+- Only calls inside a request, a job or a task make a span. Rate limits and locks use a cache all day long.
+- A cache that rustango builds from `[cache]` in the settings has no spans. Build it in your code and wrap it.
+- Switch on this crate's feature for your database (`postgres`, `mysql` or `sqlite`). rustango checks that workers do not use
+  the cache of the main database, and with the wrong feature that check cannot look through the wrapper. With none of the
+  three, `cargo build` stops and says so.
+
+### Files
+
+```rust
+async fn files() -> Result<(), StorageError> {
+    let disk = traced_storage(Arc::new(InMemoryStorage::new()));
+    disk.save("avatars/7.png", b"not really a picture").await?;
+    disk.load("avatars/7.png").await?;
+    Ok(())
+}
+```
+
+A file that is not there is `storage.hit=false`, and the span is not red.
+
+### Mail
+
+```rust
+Cli::new().mailer(traced_mailer(Arc::new(mailer)))
+```
+
+`mailer` is the one you made, such as an `SmtpMailer`. A mailer that rustango builds from `[mail]` in the settings has no
+spans.
+
+### Sign-ins
+
+```rust
+let _telemetry = rustango_telemetry::init()?;
+trace_logins();
+```
+
+Now each sign-in on a page of rustango, good or refused, makes a short span `login`. `login.reason` is `invalid_credentials`,
+`inactive`, `locked`, `no_access` or `other`. `login.source` says which page: `admin`, `jwt` and so on. If you check
+passwords in your own code, call `send_user_logged_in` and `send_user_login_failed` from
+`rustango::orm::signals::auth` there too.
+
+### Too many spans?
+
+Switch one part off with the option [`spans`](#options): `spans("info,rustango_telemetry::cache=off")`. The parts are
+`task`, `send`, `jobs`, `cache`, `storage`, `email` and `login`. If your filter does not start with `info`, add
+`rustango_telemetry=info`, or all of them are off.
+
+Your own logs show the span as well: a line that a job writes starts with `jobs{otel.name="process send_welcome" ...}`.
 
 ---
 
@@ -507,5 +714,10 @@ The usual `Variable` messages:
 - An error that is made outside your routes is not in the metrics: the 500 after a panic, a refused form token (CSRF), the
   504 of a time limit.
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
-- Background jobs, database queries and the connection pool have no spans of their own yet. Your own spans work in a job.
+- Database queries and the connection pool have no spans of their own yet.
+- A job that another job queues with `ctx.enqueue`, and one that the schedules crate starts, has a span but no link.
+- One `send` is one span, also when the client tried three times. The standard would like one for each try, but the client
+  does not say when it tries again.
+- `send` ends when the headers of the answer are there, and `load_stream` when the file opens. Reading the rest is not in
+  the time.
 - It speaks HTTP, not gRPC.

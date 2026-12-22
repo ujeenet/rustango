@@ -9,6 +9,7 @@ goes. This crate sends traces, metrics and, if you want, logs to any collector t
 - Private by default: no error texts, no log lines, no real paths, no queries
 - A dead collector never slows a request, and holds up a stop for three seconds at most
 - The tenant on each request span, in an app with tenants
+- With one line each: spans for background jobs, calls to other services, the cache, files, mail and sign-ins
 
 ## Start
 

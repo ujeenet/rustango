@@ -2498,6 +2498,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "axum-otel-metrics",
+ "bytes",
+ "chrono",
  "ipnet",
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -2509,6 +2511,8 @@ dependencies = [
  "prost",
  "reqwest",
  "rustango",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

@@ -89,6 +89,8 @@ fn lines(code: &str) -> Vec<&str> {
 fn every_rust_block_is_code_that_compiles() {
     let sources = [
         read("crates/rustango-telemetry/examples/app/main.rs"),
+        read("crates/rustango-telemetry/examples/wrappers/main.rs"),
+        read("crates/rustango-telemetry/tests/wrappers_doc.rs"),
         read("crates/rustango-telemetry/tests/telemetry_doc.rs"),
     ];
     let sources: Vec<Vec<&str>> = sources.iter().map(|s| lines(s)).collect();
