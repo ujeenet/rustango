@@ -495,7 +495,7 @@ impl Reader<'_, '_> {
 }
 
 /// The light read of the list: own id, time, type, queue and a run's outcome,
-/// in index order.
+/// in index order. Raw for the history too: one text serves every view.
 fn window_sql(
     d: &dyn crate::sql::Dialect,
     shape: &Shape,
@@ -612,6 +612,7 @@ async fn list_on(
             .collect()
     };
     let mut counts = Vec::with_capacity(JobsView::ALL.len());
+    // Raw for the history too: one text serves every view.
     for v in shape.views() {
         let sql = format!(
             "{select} COUNT(*) FROM (SELECT 1 AS one FROM {table} WHERE {state} LIMIT {probe}) counted",
@@ -1325,6 +1326,7 @@ mod tests {
             .unwrap();
         let mut holder = pool.acquire().await.unwrap();
         holder.close_on_drop();
+        #[allow(irrefutable_let_patterns)] // MySQL-only builds
         if let crate::sql::PooledConn::Mysql(c) = holder.conn() {
             // Unprepared: MySQL refuses it as a prepared statement.
             sqlx::raw_sql("LOCK TABLES rustango_job_runs WRITE")
