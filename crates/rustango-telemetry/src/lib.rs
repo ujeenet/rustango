@@ -24,13 +24,16 @@ mod console;
 mod error;
 mod export;
 mod layer;
+mod queries;
 mod request;
 mod resource;
 mod setup;
+mod statement;
 mod target;
 
 pub use error::Error;
 pub use layer::trace;
+pub use queries::{in_request, record_db_error};
 pub use rustango::middleware::access_log::TenantField;
 pub use setup::{Setup, Telemetry};
 

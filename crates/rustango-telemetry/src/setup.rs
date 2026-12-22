@@ -22,6 +22,7 @@ use tracing_subscriber::{EnvFilter, Layer as _};
 use crate::console;
 use crate::export;
 use crate::layer;
+use crate::queries::{self, Queries};
 use crate::request::{is_the_request, Numbers, Pages, Requests, Rules};
 use crate::resource;
 use crate::target::{self, Plan, Signal};
@@ -40,6 +41,7 @@ pub struct Setup {
     spans: Option<String>,
     span_events: bool,
     body_sizes: bool,
+    queries: queries::Options,
     resource: Vec<KeyValue>,
 }
 
@@ -78,6 +80,10 @@ impl Setup {
 
     /// Which of your own spans leave, as a log filter. The default is `info`.
     /// It does not touch the log level.
+    ///
+    /// The crate's own spans, such as those of jobs, the cache and sign-ins, pass
+    /// this filter too: one that does not start with `info` hides them. Requests
+    /// and queries do not.
     pub fn spans(mut self, filter: impl Into<String>) -> Self {
         self.spans = Some(filter.into());
         self
@@ -94,6 +100,35 @@ impl Setup {
     /// number of series a copy of the app makes in Prometheus.
     pub fn body_sizes(mut self, on: bool) -> Self {
         self.body_sizes = on;
+        self
+    }
+
+    /// One span for each database query, inside the request, job or span it runs
+    /// in. On by default. The SQL is never sent.
+    pub fn query_spans(mut self, on: bool) -> Self {
+        self.queries.spans = on;
+        self
+    }
+
+    /// Count how long queries take, `db.client.operation.duration`. Off, because
+    /// it looks at every query, also of a request that is not recorded.
+    pub fn query_metrics(mut self, on: bool) -> Self {
+        self.queries.metrics = on;
+        self
+    }
+
+    /// How many query spans one request sends at most: 200 when you do not say.
+    /// The request's span says how many were left out.
+    pub fn max_queries(mut self, most: u32) -> Self {
+        self.queries.most = most;
+        self
+    }
+
+    /// The name of the database program: `postgresql`, `mysql`, `mariadb`,
+    /// `sqlite`. The crate reads it from the app's database address, and that
+    /// says `mysql` for a `MariaDB` server too.
+    pub fn database_system(mut self, name: impl Into<String>) -> Self {
+        self.queries.system = Some(name.into());
         self
     }
 
@@ -153,6 +188,15 @@ impl Setup {
         let senders = Senders::build(&plans, events, &resource)?;
 
         let tracer = |name| senders.traces.as_ref().map(|t| t.tracer(name));
+        let queries = Queries::new(
+            self.queries,
+            tracer("rustango_telemetry"),
+            senders
+                .metrics
+                .as_ref()
+                .map(|m| m.meter("rustango_telemetry")),
+        );
+        let queries = queries.map(Arc::new);
         let rules = Arc::new(Rules {
             tracer: tracer("rustango_telemetry"),
             numbers: senders
@@ -162,6 +206,7 @@ impl Setup {
             trusted,
             tenant: self.tenant,
             pages: Pages::new(&settings.routes),
+            queries: queries.clone(),
         });
 
         let mut console = console::layers(&settings.logging);
@@ -169,6 +214,9 @@ impl Setup {
             let only = filter_fn(is_the_request).with_max_level_hint(LevelFilter::INFO);
             let requests = Requests(Arc::clone(&rules));
             console.layers.push(requests.with_filter(only).boxed());
+        }
+        if let Some(queries) = queries {
+            console.layers.push(queries::layer(queries));
         }
         if let Some(traces) = &senders.traces {
             // Whatever the filter says: rustango's own spans name operators and
@@ -201,15 +249,10 @@ impl Setup {
             .try_init()
             .map_err(|_| Error::LogsAlreadySetUp)?;
 
-        opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
-        if let Some(traces) = &senders.traces {
-            opentelemetry::global::set_tracer_provider(traces.clone());
-        }
-        if let Some(metrics) = &senders.metrics {
-            opentelemetry::global::set_meter_provider(metrics.clone());
-        }
+        senders.set_global();
         layer::set_up(rules);
-        for warning in console.warnings.iter().chain(&shared_id) {
+        let headers = target::other_propagators();
+        for warning in console.warnings.iter().chain(&shared_id).chain(&headers) {
             tracing::warn!(target: "rustango_telemetry", "{warning}");
         }
         plans.announce(&resource);
@@ -282,6 +325,17 @@ impl Senders {
             out.logs = Some(provider.build());
         }
         Ok(out)
+    }
+
+    /// For code that asks OpenTelemetry itself.
+    fn set_global(&self) {
+        opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
+        if let Some(traces) = &self.traces {
+            opentelemetry::global::set_tracer_provider(traces.clone());
+        }
+        if let Some(metrics) = &self.metrics {
+            opentelemetry::global::set_meter_provider(metrics.clone());
+        }
     }
 }
 

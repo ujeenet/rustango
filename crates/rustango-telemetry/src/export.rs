@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use opentelemetry::trace::Status;
+use opentelemetry::trace::{SpanId, SpanKind, Status};
 use opentelemetry::Context;
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -17,6 +17,7 @@ use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::trace::{BatchSpanProcessor, Span, SpanData, SpanExporter, SpanProcessor};
 use opentelemetry_sdk::Resource;
 
+use crate::queries;
 use crate::target::Target;
 use crate::Error;
 
@@ -28,6 +29,8 @@ pub(crate) struct Watched<E> {
     failing: Arc<AtomicBool>,
     /// Spans keep their events and error text.
     events: bool,
+    /// Queries are among these spans: one may be marked as failed.
+    queries: bool,
 }
 
 impl<E> Watched<E> {
@@ -37,6 +40,7 @@ impl<E> Watched<E> {
             url: target.url.clone(),
             failing: Arc::default(),
             events: false,
+            queries: false,
         }
     }
 
@@ -60,6 +64,9 @@ impl<E> Watched<E> {
 
 impl SpanExporter for Watched<opentelemetry_otlp::SpanExporter> {
     async fn export(&self, mut batch: Vec<SpanData>) -> OTelSdkResult {
+        if self.queries {
+            queries::mark_failed(&mut batch);
+        }
         for span in &mut batch {
             scrub(span, self.events);
         }
@@ -126,30 +133,31 @@ macro_rules! exporter {
     };
 }
 
-/// The name of the tracer whose spans are queries.
-pub(crate) const QUERIES: &str = "rustango_telemetry.sql";
-
-/// A full queue drops the newest span, and a request's comes last. So the many
-/// queries wait in a queue of their own and cannot push a request out.
+/// A full queue drops the newest span, and a request's comes last. So what is
+/// inside a request waits in a queue of its own and cannot push a request out.
 #[derive(Debug)]
 pub(crate) struct Queues {
-    queries: BatchSpanProcessor,
-    rest: BatchSpanProcessor,
+    /// Requests, jobs, and whatever else starts a trace here.
+    whole: BatchSpanProcessor,
+    /// Queries and the app's own spans.
+    parts: BatchSpanProcessor,
 }
 
 pub(crate) fn spans(target: &Target, events: bool) -> Result<Queues, Error> {
-    let rest = Watched {
+    let whole = Watched {
         events,
         ..exporter!(SpanExporter, target)?
     };
     // One collector, so one line when it is down.
-    let queries = Watched {
-        failing: Arc::clone(&rest.failing),
+    let parts = Watched {
+        failing: Arc::clone(&whole.failing),
+        events,
+        queries: true,
         ..exporter!(SpanExporter, target)?
     };
     Ok(Queues {
-        queries: BatchSpanProcessor::builder(queries).build(),
-        rest: BatchSpanProcessor::builder(rest).build(),
+        whole: BatchSpanProcessor::builder(whole).build(),
+        parts: BatchSpanProcessor::builder(parts).build(),
     })
 }
 
@@ -157,27 +165,29 @@ impl SpanProcessor for Queues {
     fn on_start(&self, _: &mut Span, _: &Context) {}
 
     fn on_end(&self, span: SpanData) {
-        if span.instrumentation_scope.name() == QUERIES {
-            self.queries.on_end(span);
+        let is_whole = span.parent_span_id == SpanId::INVALID
+            || matches!(span.span_kind, SpanKind::Server | SpanKind::Consumer);
+        if is_whole {
+            self.whole.on_end(span);
         } else {
-            self.rest.on_end(span);
+            self.parts.on_end(span);
         }
     }
 
     fn force_flush(&self) -> OTelSdkResult {
-        self.rest.force_flush().and(self.queries.force_flush())
+        self.whole.force_flush().and(self.parts.force_flush())
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         let start = Instant::now();
-        let rest = self.rest.shutdown_with_timeout(timeout);
+        let whole = self.whole.shutdown_with_timeout(timeout);
         let left = timeout.saturating_sub(start.elapsed());
-        rest.and(self.queries.shutdown_with_timeout(left))
+        whole.and(self.parts.shutdown_with_timeout(left))
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        self.rest.set_resource(resource);
-        self.queries.set_resource(resource);
+        self.whole.set_resource(resource);
+        self.parts.set_resource(resource);
     }
 }
 

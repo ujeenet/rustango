@@ -7,7 +7,10 @@ use std::path::Path;
 /// The pages' blocks that the example app does not have.
 #[allow(dead_code)]
 mod blocks {
+    use axum::body::Body;
     use axum::http::HeaderMap;
+    use futures_util::{stream, StreamExt as _};
+    use rustango::sql::{ExecError, Pool};
     use rustango_telemetry::{Setup, TenantField};
 
     mod my_app {
@@ -45,6 +48,27 @@ mod blocks {
         client.get(url).headers(headers).send().await?.text().await
     }
 
+    #[derive(rustango::Model)]
+    #[rustango(table = "tel_doc_posts")]
+    pub struct Post {
+        #[rustango(primary_key)]
+        id: rustango::sql::Auto<i64>,
+    }
+
+    async fn save(post: &mut Post, pool: &Pool) -> Result<(), ExecError> {
+        let saved = post.insert(pool).await;
+        if let Err(e) = &saved {
+            rustango_telemetry::record_db_error(e);
+        }
+        saved
+    }
+
+    #[allow(clippy::unused_async)]
+    async fn export() -> Body {
+        let lines = stream::iter(["1\n", "2\n"]).map(Ok::<_, std::io::Error>);
+        Body::from_stream(rustango_telemetry::in_request(lines))
+    }
+
     fn trusted() -> Result<(), rustango_telemetry::Error> {
         let _telemetry = Setup::new()
             .trust_callers(["10.20.0.0/16", "192.168.1.7"])
@@ -73,6 +97,10 @@ mod blocks {
             .spans("info,my_app=debug")
             .span_events(true)
             .body_sizes(true)
+            .query_spans(true)
+            .query_metrics(true)
+            .max_queries(500)
+            .database_system("mariadb")
             .resource([("deployment.environment.name", "staging")])
             .init()?;
         Ok(())
@@ -153,7 +181,7 @@ fn every_option_is_on_the_page() {
         .filter(|l| l.contains("(mut self"))
         .map(|l| l.split(['(', '<']).next().unwrap())
         .collect();
-    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(names.len(), 11, "{names:?}");
     let page = read("docs/telemetry.md");
     for name in names {
         assert!(has_row(&page, &format!("{name}("), 3), "no row for {name}");

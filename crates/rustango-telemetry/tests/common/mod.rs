@@ -32,6 +32,8 @@ pub enum Answer {
     Ok,
     /// Takes the connection and never says a word.
     Hang,
+    /// Says yes after a while.
+    Slow(Duration),
     RedirectTo(String),
 }
 
@@ -204,6 +206,10 @@ fn serve(mut stream: TcpStream, answer: &Answer, store: &Mutex<Vec<Received>>) {
             let _ = match answer {
                 Answer::Ok => stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"),
                 Answer::Hang => Ok(()),
+                Answer::Slow(wait) => {
+                    std::thread::sleep(*wait);
+                    stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                }
                 Answer::RedirectTo(url) => write!(
                     stream,
                     "HTTP/1.1 307 Temporary Redirect\r\nlocation: {url}/v1/traces\r\ncontent-length: 0\r\n\r\n"

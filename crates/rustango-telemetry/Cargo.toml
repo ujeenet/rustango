@@ -29,6 +29,7 @@ tenancy = ["rustango/tenancy"]
 [dependencies]
 rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["config", "http-client", "manage"] }
 axum = { workspace = true, features = ["matched-path"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 ipnet = "2"
 opentelemetry = "0.33.1"
 opentelemetry-appender-tracing = "0.33.1"
@@ -44,6 +45,7 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json"] }
 
 [dev-dependencies]
+log = "0.4"
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
 prost = "0.14"
 rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
@@ -54,4 +56,9 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 # `docs/telemetry.md` quotes it. Add a database feature to run it.
 [[example]]
 name = "app"
+required-features = ["sqlite"]
+
+[[bench]]
+name = "query_spans"
+harness = false
 required-features = ["sqlite"]

@@ -251,6 +251,64 @@ and the traces are complete. Choose other spans with the option [`spans`](#optio
 
 ---
 
+## Database queries
+
+You do nothing for this. Each query your app makes is a span inside the request, or inside your own span:
+
+```
+GET /posts/{id}                 31 ms
+├── SELECT posts                 4 ms   1 row
+└── load_author                 22 ms
+    └── SELECT authors          21 ms   1 row
+```
+
+The name says what the query does and with which tables. The SQL itself is never sent, and no value from it. Only tables of
+your models and of rustango get a name; for any other table you see just `SELECT`.
+
+Think of a phone bill: it lists whom you called and for how long, not what you said.
+
+**A query failed.** The database driver does not say so in its log. Tell the crate where you get the error:
+
+```rust
+async fn save(post: &mut Post, pool: &Pool) -> Result<(), ExecError> {
+    let saved = post.insert(pool).await;
+    if let Err(e) = &saved {
+        rustango_telemetry::record_db_error(e);
+    }
+    saved
+}
+```
+
+The span of that query then turns red and holds the database's error code, such as `23505`. The error's text stays home.
+Call it right after the query. If you call it later, or your database is SQLite, the span *around* the query gets the code.
+A request that ends with a 500 shows the code as well.
+
+**A streamed answer** runs its queries after your handler has ended. Wrap the stream, and they stay in the request:
+
+```rust
+async fn export() -> Body {
+    let lines = stream::iter(["1\n", "2\n"]).map(Ok::<_, std::io::Error>);
+    Body::from_stream(rustango_telemetry::in_request(lines))
+}
+```
+
+**A page with very many queries.** One request sends 200 query spans at most, and the whole app 2,000 in a second. What is
+over that is left out. The request's span then says how many, in `rustango.queries_left_out`, and the log says it once.
+Such a page mostly has a query in a loop: that is worth a look.
+
+| On the span | Example | |
+|---|---|---|
+| `db.system.name` | `postgresql` | Also `mysql`, `sqlite`. For `mariadb` use the option [`database_system`](#options) |
+| `db.query.summary` | `SELECT posts` | The same as the name |
+| `db.response.returned_rows` | `20` | |
+| `server.address`, `server.port`, `db.namespace` | `db.internal`, `shop` | Only in a request without a tenant, because a tenant can have a database of its own |
+| `error.type`, `db.response.status_code` | `23505` | With `record_db_error` |
+
+**What it costs:** a few millionths of a second for each query, and almost nothing for a request that is
+[not kept](#send-only-a-part).
+
+---
+
 ## Calls to other services
 
 Your app calls the price service. To see both in one trace, the call must carry the trace's id. `inject` writes it into
@@ -522,6 +580,10 @@ let _telemetry = Setup::new()
     .spans("info,my_app=debug")
     .span_events(true)
     .body_sizes(true)
+    .query_spans(true)
+    .query_metrics(true)
+    .max_queries(500)
+    .database_system("mariadb")
     .resource([("deployment.environment.name", "staging")])
     .init()?;
 ```
@@ -531,9 +593,13 @@ let _telemetry = Setup::new()
 | `settings(&settings)` | loads them | Uses settings you have already |
 | `tenant(TenantField::Id)` | `Slug` | How a span names the tenant |
 | `trust_callers([..])` | nobody | Whose traces a request may join. Never a network with [your proxy](#calls-from-other-services) |
-| `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. The request span is always sent |
+| `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. Start it with `info`: without that, the crate's own spans (jobs, cache, files, mail, sign-ins and so on) are hidden too. Requests and database queries are always sent |
 | `span_events(true)` | off | Sends the log lines inside your own spans, and error texts |
 | `body_sizes(true)` | off | Two more metrics: how big the requests and the answers are |
+| `query_spans(false)` | on | One span for each [database query](#database-queries) |
+| `query_metrics(true)` | off | The metric `db.client.operation.duration`: how long queries take, by database, words and tables |
+| `max_queries(500)` | `200` | How many query spans one request sends at most |
+| `database_system("mariadb")` | from the database address | The name of your database program. Say it for a MariaDB server, whose address starts with `mysql://` too, or when the app uses PostgreSQL and MySQL side by side |
 | `resource([("zone", "b")])` | none | Facts that go with everything the app sends. See [Where the app runs](#where-the-app-runs) |
 
 ---
@@ -616,6 +682,9 @@ The usual `Variable` messages:
 | `the last telemetry was not sent` | The collector did not answer while the app stopped. The last seconds are lost |
 | Metrics come, traces do not | Look at `OTEL_TRACES_SAMPLER`. `always_off` and a ratio of `0` keep nothing |
 | My spans are there, but not inside a request | The work runs in `tokio::spawn`. Make the span in the handler and hand it over: `tokio::spawn(work().instrument(info_span!("work")))` |
+| A request has no query spans | Its queries run in `tokio::spawn`, or in a [streamed answer](#database-queries) |
+| `some query spans are not sent` | A page makes more than 200 queries, or the app more than 2,000 in a second. See [Database queries](#database-queries) |
+| `OTEL_PROPAGATORS asks for another header` | This crate knows `traceparent` only, which nearly every tool speaks. Set `OTEL_PROPAGATORS=tracecontext` or remove it |
 | I see nothing for ten seconds | That is normal. Spans leave every 5 seconds, metrics every 60 |
 
 ---
@@ -628,5 +697,9 @@ The usual `Variable` messages:
   `nest_with(trace(shop()))`. Without that its requests are counted, but without a route.
 - A wrong method (the answer 405) and a refused form token (CSRF) are counted, and have no span of your route.
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
-- Background jobs, database queries and the connection pool have no spans of their own yet. Your own spans work in a job.
+- Background jobs and the connection pool have no spans of their own yet. Your own spans work in a job, and the queries
+  inside them are sent.
+- The time a query waits for a free connection is not in its span. Look for a gap before it.
+- The start of a transaction (`BEGIN`) has no span on PostgreSQL. On SQLite its end has none either.
+- A query in `tokio::spawn` has a span only when you hand the span over, see [It does not work](#it-does-not-work).
 - It speaks HTTP, not gRPC.

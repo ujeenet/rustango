@@ -2476,7 +2476,9 @@ name = "rustango-telemetry"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "ipnet",
+ "log",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-http",

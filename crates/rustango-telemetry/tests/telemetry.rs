@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use axum::extract::Path;
 use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::routing::{any, get};
 use axum::Router;
 use common::{attribute, text, Answer, App, Collector};
-use opentelemetry_proto::tonic::trace::v1::status::StatusCode;
+use opentelemetry_proto::tonic::trace::v1::{status::StatusCode, Span};
 use rustango::manage::Cli;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{raw_execute_pool, Auto, Pool};
 use rustango_telemetry::{Setup, TenantField};
 use tracing::Instrument as _;
 
@@ -32,6 +33,53 @@ fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/calls", get(calls))
         .route("/only-get", get(calls))
         .route("/audit/mine", get(calls))
+        .route("/queries/{n}", get(queries))
+        .route("/stream", get(stream))
+        .route("/refused", get(refused))
+}
+
+async fn count() {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    raw_execute_pool("SELECT 'zzsql' AS n", Vec::new(), &pool)
+        .await
+        .unwrap();
+}
+
+/// As many queries as the visitor wants.
+async fn queries(Path(n): Path<u32>) -> &'static str {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    for _ in 0..n {
+        raw_execute_pool("SELECT 'zzsql' AS n", Vec::new(), &pool)
+            .instrument(tracing::info_span!("shelf"))
+            .await
+            .unwrap();
+    }
+    "ok"
+}
+
+/// The query runs when the handler is over.
+async fn stream() -> Response {
+    let rows = futures_util::stream::once(async {
+        count().await;
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"ok"))
+    });
+    let body = axum::body::Body::from_stream(rustango_telemetry::in_request(rows));
+    Response::new(body)
+}
+
+/// A refused row that ends in a 500, and one the app can live with.
+async fn refused() -> Result<&'static str, axum::http::StatusCode> {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let ask = |sql: &'static str| raw_execute_pool(sql, Vec::new(), &pool);
+    async {
+        let err = ask("SELECT zzsql FROM zzsql").await.unwrap_err();
+        rustango_telemetry::record_db_error(&err);
+    }
+    .instrument(tracing::info_span!("try"))
+    .await;
+    let err = ask("SELECT zzsql FROM zzsql").await.unwrap_err();
+    rustango_telemetry::record_db_error(&err);
+    Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn post(Path(_): Path<u32>) -> &'static str {
@@ -163,6 +211,15 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     if has("body-sizes") {
         setup = setup.body_sizes(true);
     }
+    if has("three-queries") {
+        setup = setup.max_queries(3);
+    }
+    if has("no-query-spans") {
+        setup = setup.query_spans(false);
+    }
+    if has("query-metrics") {
+        setup = setup.query_metrics(true);
+    }
     if has("no-tenant") {
         setup = setup.tenant(TenantField::Off);
     }
@@ -198,7 +255,13 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
             println!("42");
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
-        .api(if has("twice-traced") {
+        .api(if has("asks-early") {
+            let ask = |req: axum::extract::Request, next: axum::middleware::Next| async {
+                count().await;
+                next.run(req).await
+            };
+            rustango_telemetry::trace(api()).layer(axum::middleware::from_fn(ask))
+        } else if has("twice-traced") {
             rustango_telemetry::trace(rustango_telemetry::trace(api()))
         } else {
             rustango_telemetry::trace(api())
@@ -263,6 +326,131 @@ fn an_address_leaves_without_what_the_visitor_typed() {
     );
     assert!(!collector.has("zzleak") && !collector.has("ZZLEAK"));
     assert!(!collector.has("/posts/7"));
+}
+
+/// A query is a span inside the span that asked, by its words and tables.
+#[test]
+fn a_query_is_a_span_without_its_text() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/sign-up", &[]);
+    server.get("/queries/2", &[]);
+    server.stop();
+    let request = collector.span("GET /sign-up");
+    let create = collector.span("CREATE tel_users");
+    assert_eq!(create.trace_id, request.trace_id);
+    assert_eq!(create.parent_span_id, request.span_id);
+    assert_eq!(create.kind, 3, "a client");
+    assert!(create.start_time_unix_nano >= request.start_time_unix_nano);
+    assert!(create.end_time_unix_nano <= request.end_time_unix_nano);
+    assert_eq!(attribute(&create, "db.system.name").unwrap(), "sqlite");
+    // The refused row too: sqlx says it is over like any other.
+    assert_eq!(names(&collector, "INSERT tel_users").len(), 2);
+    let spans = collector.spans();
+    let shelves: Vec<_> = spans.iter().filter(|s| s.name == "shelf").collect();
+    let asked: Vec<_> = spans.iter().filter(|s| s.name == "SELECT").collect();
+    assert_eq!((shelves.len(), asked.len()), (2, 2));
+    for query in asked {
+        assert!(shelves.iter().any(|s| s.span_id == query.parent_span_id));
+        let rows = attribute(query, "db.response.returned_rows");
+        assert_eq!(rows.unwrap(), "1");
+    }
+    // Making a connection ready is not the app's work.
+    for word in ["zzsql", "eve@", "PRAGMA", "app.db", "CREATE TABLE"] {
+        assert!(!collector.has(word), "{word}");
+    }
+}
+
+/// Before `trace` knows the route, after the handler has ended.
+#[test]
+fn a_query_at_the_edges_belongs_to_its_request() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "asks-early");
+    let server = app.serve();
+    server.get("/queries/1", &[]);
+    assert!(server.get("/stream", &[]).contains("ok"));
+    // Nobody serves it, so nobody sees its queries.
+    server.get("/zzleak", &[]);
+    server.stop();
+    let early = collector.span("GET /queries/{n}");
+    let spans = collector.spans();
+    let of = |parent: &Span| {
+        let of = |s: &&Span| s.trace_id == parent.trace_id && s.name == "SELECT";
+        spans.iter().filter(of).count()
+    };
+    // One of the layer around `trace`, one inside it.
+    assert_eq!(of(&early), 2);
+    assert_eq!(of(&collector.span("GET /stream")), 2);
+    assert_eq!(names(&collector, "SELECT").len(), 4);
+}
+
+#[test]
+fn a_page_with_many_queries_says_how_many_are_missing() {
+    for (option, sent, missing) in [("three-queries", 3, Some("7")), ("no-query-spans", 0, None)] {
+        let collector = Collector::start();
+        let app = App::new(&collector.url).with("TEL_SETUP", option);
+        let server = app.serve();
+        server.get("/queries/10", &[]);
+        let ended = server.stop();
+        assert_eq!(names(&collector, "SELECT").len(), sent);
+        let request = collector.span("GET /queries/{n}");
+        let left_out = attribute(&request, "rustango.queries_left_out");
+        assert_eq!(left_out.as_deref(), missing);
+        let said = ended.err.matches("some query spans are not sent").count();
+        assert_eq!(said, usize::from(missing.is_some()), "{}", ended.err);
+    }
+}
+
+/// Also when no request is recorded.
+#[test]
+fn queries_are_counted_when_asked() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url)
+        .with("TEL_SETUP", "query-metrics")
+        .with("OTEL_TRACES_SAMPLER", "always_off");
+    let server = app.serve();
+    server.get("/queries/5", &[]);
+    server.stop();
+    let counted = collector.metric("db.client.operation.duration");
+    let labels = "db.query.summary=SELECT db.system.name=sqlite";
+    assert_eq!(counted, [(labels.to_owned(), 5)]);
+    assert!(collector.spans().is_empty());
+}
+
+/// `SQLite` works on a thread of its own, so the span around the query has it.
+#[test]
+fn a_failed_query_says_its_code() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/refused", &[]);
+    server.stop();
+    let tried = collector.span("try");
+    assert_eq!(attribute(&tried, "error.type").unwrap(), "1");
+    assert_eq!(attribute(&tried, "db.response.status_code").unwrap(), "1");
+    let request = collector.span("GET /refused");
+    assert_eq!(attribute(&request, "error.type").unwrap(), "1");
+    let counted = collector.metric("http.server.request.duration");
+    assert!(counted[0].0.contains("error.type=500"), "{counted:?}");
+    assert!(!collector.has("zzsql"));
+}
+
+/// A slow collector and pages full of queries: the queue of the queries runs
+/// over, and still no request is missing.
+#[test]
+fn a_full_queue_costs_queries_and_no_request() {
+    let collector = Collector::answering(Answer::Slow(Duration::from_millis(700)));
+    let app = App::new(&collector.url)
+        .with("OTEL_BSP_MAX_QUEUE_SIZE", "256")
+        .with("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "128");
+    let server = app.serve();
+    let (pages, queries) = (60, 200);
+    for _ in 0..pages {
+        assert_eq!(server.get(&format!("/queries/{queries}"), &[]), "ok");
+    }
+    server.stop();
+    let sent = names(&collector, "SELECT").len();
+    assert!(sent > 0 && sent < pages * queries, "{sent} queries");
+    assert_eq!(names(&collector, "GET ").len(), pages);
 }
 
 /// The names of the spans that start with `start`.

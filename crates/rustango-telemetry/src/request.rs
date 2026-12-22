@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::fmt::Debug;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,6 +25,8 @@ use tracing_subscriber::layer::Context as Scope;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
+use crate::queries::{Finished, Queries};
+
 /// What a request needs from [`Setup`](crate::Setup).
 pub(crate) struct Rules {
     pub(crate) tracer: Option<SdkTracer>,
@@ -31,6 +34,7 @@ pub(crate) struct Rules {
     pub(crate) trusted: Vec<IpNet>,
     pub(crate) tenant: TenantField,
     pub(crate) pages: Pages,
+    pub(crate) queries: Option<Arc<Queries>>,
 }
 
 /// The metrics of the requests.
@@ -160,14 +164,25 @@ pub(crate) enum Caller {
 struct Current(Weak<Request>);
 
 pub(crate) fn current() -> Option<Arc<Request>> {
-    Context::map_current(|cx| cx.get::<Current>().and_then(|c| c.0.upgrade()))
+    Context::map_current(of)
 }
+
+/// The request `cx` belongs to.
+pub(crate) fn of(cx: &Context) -> Option<Arc<Request>> {
+    cx.get::<Current>().and_then(|c| c.0.upgrade())
+}
+
+/// Queries before `trace` said whether there is a span for them.
+const WAITING: usize = 32;
 
 pub(crate) struct Request {
     rules: Arc<Rules>,
     started: SystemTime,
     clock: Instant,
     facts: Facts,
+    /// Query spans sent, and those a limit kept back.
+    queries: AtomicU32,
+    left_out: AtomicU32,
     state: Mutex<State>,
 }
 
@@ -185,6 +200,9 @@ struct State {
     error: Option<&'static str>,
     /// When it was cut off. A time limit may still give it an answer.
     cut: Option<Duration>,
+    waiting: Vec<Finished>,
+    /// The last error of a query, told by the app.
+    db_error: Option<String>,
     done: bool,
 }
 
@@ -199,6 +217,8 @@ impl Request {
             started: SystemTime::now(),
             clock: Instant::now(),
             facts,
+            queries: AtomicU32::new(0),
+            left_out: AtomicU32::new(0),
             state: Mutex::new(State {
                 context: Context::new().with_value(Current(this.clone())),
                 claimed: false,
@@ -212,6 +232,8 @@ impl Request {
                 sizes: [None; 2],
                 error: None,
                 cut: None,
+                waiting: Vec::new(),
+                db_error: None,
                 done: false,
             }),
         });
@@ -258,7 +280,52 @@ impl Request {
                 self.open_span(&mut state, caller);
             }
         }
-        Some(state.context.clone())
+        let (context, waiting) = (state.context.clone(), std::mem::take(&mut state.waiting));
+        drop(state);
+        if let Some(queries) = &self.rules.queries {
+            for query in waiting {
+                queries.send(query, &context, Some(self));
+            }
+        }
+        Some(context)
+    }
+
+    /// Now, by the clock of this request: the computer's may jump meanwhile.
+    pub(crate) fn now(&self) -> SystemTime {
+        self.started + self.clock.elapsed()
+    }
+
+    /// Nobody knows yet if this request has a span.
+    pub(crate) fn is_undecided(&self) -> bool {
+        let state = self.state();
+        !state.claimed && !state.done
+    }
+
+    pub(crate) fn keep(&self, query: Finished) {
+        let mut state = self.state();
+        if state.waiting.len() < WAITING {
+            state.waiting.push(query);
+        } else {
+            self.leave_out();
+        }
+    }
+
+    /// One more query span; `false` when the request has `most` already.
+    pub(crate) fn count_query(&self, most: u32) -> bool {
+        self.queries.fetch_add(1, Ordering::Relaxed) < most
+    }
+
+    pub(crate) fn leave_out(&self) {
+        self.left_out.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `false` when `cx` is in a span of the app, inside this request.
+    pub(crate) fn is_span_of(&self, cx: &Context) -> bool {
+        self.state().context.span().span_context() == cx.span().span_context()
+    }
+
+    pub(crate) fn db_error(&self, what: String) {
+        self.state().db_error = Some(what);
     }
 
     fn name(&self, route: &str) -> String {
@@ -339,16 +406,28 @@ impl Request {
                 i64::from(status),
             ));
         }
-        if let Some(error) = error {
-            found.push(KeyValue::new("error.type", error));
-        }
+        let is_a_status = state.error.is_none() && state.status.is_some();
         let tenant = self.tenant_name(&state.tenant);
         let (context, route, sizes) = (state.context.clone(), state.route.take(), state.sizes);
-        let own = state.own;
+        let (own, db_error) = (state.own, state.db_error.take());
         drop(state);
 
         let span = context.span();
         span.set_attributes(found.iter().cloned());
+        if let Some(error) = &error {
+            // `23505` says more than `500`; the numbers keep the status.
+            let error = db_error
+                .filter(|_| is_a_status)
+                .unwrap_or_else(|| error.clone());
+            span.set_attribute(KeyValue::new("error.type", error));
+        }
+        let left_out = self.left_out.load(Ordering::Relaxed);
+        if left_out > 0 {
+            span.set_attribute(KeyValue::new(
+                "rustango.queries_left_out",
+                i64::from(left_out),
+            ));
+        }
         let version = self.facts.protocol.strip_prefix("HTTP/");
         // rustango's own pages are the operators': their browsers stay out.
         let agent = Some(&self.facts.agent).filter(|a| own && !a.is_empty());
@@ -374,6 +453,7 @@ impl Request {
         };
         numbers.open.add(-1, &self.labels());
         found.extend(self.labels());
+        found.extend(error.map(|e| KeyValue::new("error.type", e)));
         found.extend(route.map(|r| KeyValue::new("http.route", r)));
         numbers.duration.record(took.as_secs_f64(), &found);
         if let Some(histograms) = &numbers.sizes {
