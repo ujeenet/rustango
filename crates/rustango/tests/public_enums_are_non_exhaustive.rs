@@ -19,6 +19,14 @@ const CLOSED: &[(&str, &str)] = &[
     ),
     ("src/core/column.rs:Pk", "uninhabited marker type"),
     (
+        "src/__dynmodels/web.rs:CallerNeed",
+        "hidden, for one crate; a new access need must be handled there",
+    ),
+    (
+        "src/__dynmodels/web.rs:RequestRefused",
+        "hidden, for one crate; a new refusal must be handled there",
+    ),
+    (
         "src/orm/casts/encrypted.rs:EncryptedString",
         "uninhabited marker type",
     ),

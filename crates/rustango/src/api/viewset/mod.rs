@@ -930,7 +930,7 @@ impl OwnedBy {
     }
 }
 
-#[cfg(all(feature = "tenancy", feature = "dyn_models"))]
+#[cfg(all(feature = "tenancy", feature = "_dynmodels"))]
 impl OwnedBy {
     /// The owner column.
     pub(crate) fn column_name(&self) -> &'static str {
@@ -1137,7 +1137,7 @@ pub struct ViewSet {
     prefetch: Vec<Prefetch>,
     /// A runtime model's pool, the only one it serves, and its tenant
     /// schema; its rows decode strictly.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pinned: Option<(crate::sql::PoolRef, Option<Arc<str>>)>,
 }
 
@@ -1259,7 +1259,7 @@ impl ViewSet {
             strict_bodies: false,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             pinned: None,
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
@@ -1402,33 +1402,9 @@ impl ViewSet {
 
     /// Fail where the mistake is, not once per request.
     fn assert_cursor_field(&self, field: &'static str) {
-        let table = self.schema.table;
-        let Some(f) = self.schema.field(field) else {
-            let known: Vec<&str> = self
-                .schema
-                .fields
-                .iter()
-                .filter(|f| cursor_field_supported(f.ty) && !f.nullable)
-                .map(|f| f.name)
-                .collect();
-            panic!(
-                "cursor_pagination(\"{field}\"): `{table}` has no field `{field}`. \
-                 Usable cursor fields on this model: {known:?}"
-            );
-        };
-        assert!(
-            cursor_field_supported(f.ty),
-            "cursor_pagination(\"{field}\"): `{table}.{field}` is {:?}, which cannot \
-             be a cursor — the value has to round-trip through a token and order \
-             totally. Use an integer, timestamp, date, uuid or string column.",
-            f.ty
-        );
-        // NULL has no place in `col > v`: rows go missing, or the token fails.
-        assert!(
-            !f.nullable,
-            "cursor_pagination(\"{field}\"): `{table}.{field}` is nullable; NULL rows \
-             are skipped or fail the page. Use a NOT NULL column."
-        );
+        if let Err(why) = check_cursor_field(self.schema, field) {
+            panic!("cursor_pagination(\"{field}\"): {why}");
+        }
     }
 
     /// Refuse a name the model lacks: a typo would silently drop a field
@@ -1884,12 +1860,6 @@ impl ViewSet {
         self
     }
 
-    /// [`Self::action_gates`] for a runtime model's mount.
-    #[cfg(feature = "dyn_models")]
-    pub(crate) fn gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
-        self.action_gates()
-    }
-
     /// Each mounted action's rule. Reads without codenames are public; a
     /// write without them is undecided unless acknowledged.
     fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
@@ -1955,7 +1925,7 @@ impl ViewSet {
     /// nor [`Self::allow_anonymous`] is set; [`Self::tenant_router`] too.
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
         let pool = pool.into();
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         if let Some((pin, _)) = &self.pinned {
             assert!(
                 pin.is(&pool),
@@ -1968,30 +1938,52 @@ impl ViewSet {
     }
 
     /// A ViewSet over a runtime model, bound to its pool.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn pinned(mut self, pool: crate::sql::PoolRef, schema: Option<Arc<str>>) -> Self {
         self.pinned = Some((pool, schema));
         self
     }
 
     /// Mount a pinned ViewSet that takes each request's pool and tenant
-    /// from [`PinnedRequest`], so the mount holds no pool.
-    #[cfg(feature = "dyn_models")]
-    pub(crate) fn router_pinned(self, prefix: &str, throttle: Arc<ThrottleStore>) -> Router {
+    /// from [`PinnedRequest`], so the mount holds no pool. It mounts while the
+    /// app serves, so an undecided route is an `Err`, not a panic; `fix` says
+    /// what to call.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn router_pinned(
+        self,
+        prefix: &str,
+        throttle: Arc<ThrottleStore>,
+        fix: &str,
+    ) -> Result<Router, String> {
         assert!(
             self.pinned.is_some(),
             "router_pinned on an unpinned ViewSet"
         );
-        Self::router_with_source(self, prefix, PoolSource::Pinned, throttle)
+        let gates = self.action_gates();
+        let routes: Vec<_> = gates.iter().map(|(a, g)| (*a, g)).collect();
+        crate::auth::access::decided("DynRouter", self.schema.table, &routes, fix)?;
+        Ok(Self::router_with_source(
+            self,
+            prefix,
+            PoolSource::Pinned,
+            throttle,
+        ))
     }
 
     /// Strict cells for a runtime model.
     fn cells(&self) -> crate::sql::CellDecode {
-        #[cfg(feature = "dyn_models")]
-        if self.pinned.is_some() {
+        if self.is_runtime() {
             return crate::sql::CellDecode::STRICT;
         }
         crate::sql::CellDecode::LENIENT
+    }
+
+    /// Whether it serves a runtime model.
+    fn is_runtime(&self) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        return self.pinned.is_some();
+        #[cfg(not(feature = "_dynmodels"))]
+        false
     }
 
     /// Build a router that resolves the database connection per
@@ -2030,7 +2022,7 @@ impl ViewSet {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn tenant_router(self, prefix: &str) -> Router {
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         assert!(
             self.pinned.is_none(),
             "ViewSet `{}`: a runtime model is read per tenant; mount it with `DynRouter::tenant_router`",
@@ -2119,7 +2111,7 @@ impl ViewSet {
         let router = router.with_state(state);
         // A schema-mode tenant's runtime model names its schema in every
         // statement; an error from a moved table marks the response.
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         if let Some((_, schema)) = self.pinned {
             return router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
@@ -2154,17 +2146,17 @@ enum PoolSource {
     #[cfg(feature = "tenancy")]
     Tenant,
     /// A runtime model's pool and tenant, from [`PinnedRequest`].
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     Pinned,
 }
 
 /// On a response whose request met a table that moved under its model.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 #[derive(Clone, Copy)]
 pub(crate) struct StaleSchema;
 
 /// The pool, and tenant, `DynRouter` resolved for one request.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 #[derive(Clone)]
 pub(crate) struct PinnedRequest {
     pub(crate) pool: crate::sql::Pool,
@@ -2216,7 +2208,7 @@ pub(crate) struct ThrottleStore {
 
 impl ThrottleStore {
     /// The store one `DynRouter` shares across its mounts.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn shared() -> Arc<Self> {
         Arc::new(Self::new(MAX_THROTTLE_KEYS))
     }
@@ -2514,7 +2506,7 @@ impl ViewSetState {
     async fn resolve(&self, parts: &axum::http::request::Parts) -> Result<Scope, Response> {
         match &self.pool_source {
             PoolSource::StaticPool(_) => Ok(Scope::Static),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             PoolSource::Pinned => match parts.extensions.get::<PinnedRequest>() {
                 #[cfg(feature = "tenancy")]
                 Some(PinnedRequest { org: Some(org), .. }) => Ok(Scope::Tenant(org.clone())),
@@ -2547,7 +2539,7 @@ impl ViewSetState {
     ) -> Result<AcquiredConn, Response> {
         let pool = match (&self.pool_source, &scope) {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             (PoolSource::Pinned, _) => {
                 let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
                 match parts.extensions.get::<PinnedRequest>() {
@@ -4729,6 +4721,38 @@ async fn cursor_page_admitted(
     )
 }
 
+/// Why `field` cannot be a cursor of `schema`, if it cannot.
+pub(crate) fn check_cursor_field(schema: &ModelSchema, field: &str) -> Result<(), String> {
+    let table = schema.table;
+    let Some(f) = schema.field(field) else {
+        let known: Vec<&str> = schema
+            .fields
+            .iter()
+            .filter(|f| cursor_field_supported(f.ty) && !f.nullable)
+            .map(|f| f.name)
+            .collect();
+        return Err(format!(
+            "`{table}` has no field `{field}`. Usable cursor fields on this model: {known:?}"
+        ));
+    };
+    if !cursor_field_supported(f.ty) {
+        return Err(format!(
+            "`{table}.{field}` is {:?}, which cannot be a cursor — the value has to round-trip \
+             through a token and order totally. Use an integer, timestamp, date, uuid or string \
+             column.",
+            f.ty
+        ));
+    }
+    // NULL has no place in `col > v`: rows go missing, or the token fails.
+    if f.nullable {
+        return Err(format!(
+            "`{table}.{field}` is nullable; NULL rows are skipped or fail the page. Use a NOT \
+             NULL column."
+        ));
+    }
+    Ok(())
+}
+
 /// Can this column be a cursor?
 ///
 /// Cursor pagination needs a **totally ordered** column whose value
@@ -5072,7 +5096,7 @@ fn create_hooks<'a>(
     let kind = crate::core::WriteKind::Insert;
     let app = AppCode::of(state, acq, parts, (Some(write_set), kind));
     let add_hooks = match WrittenRow::created(state, parts)? {
-        h if app.as_ref().is_some_and(AppCode::has_hooks) => h.after_hooks(state, parts),
+        h if app.as_ref().is_some_and(AppCode::has_hooks) => h.inside_filters(state, parts),
         h => h,
     };
     Ok((app, add_hooks))
@@ -5156,19 +5180,23 @@ impl WrittenRow {
         let (table, hooks) = (state.vs.schema.table, state.vs.hooks);
         // The queryset scopes alone, which every write must stay inside.
         let scope = hooks.scope_where(table, parts);
-        Self {
+        let row = Self {
             hooks,
             parts: hooks
                 .checks_written(table, &scope, action)
                 .then(|| parts.clone()),
             scope,
             action,
+        };
+        if state.vs.is_runtime() {
+            return row.inside_filters(state, parts);
         }
+        row
     }
 
-    /// With hooks, the written row must also stay inside every filter
-    /// backend: app code may have moved it.
-    fn after_hooks(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
+    /// The written row must also stay inside every filter backend: with
+    /// hooks, as app code may have moved it, and always on a runtime model.
+    fn inside_filters(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
         let no_params = HashMap::new();
         for backend in &state.vs.filter_backends {
             self.scope
@@ -6187,7 +6215,7 @@ impl Edit<'_> {
             app.hook(Event::AfterSave, budget, on, row, &mut written)
                 .await?;
             // Last, so nothing the app did can move the row out of reach.
-            written_row = written_row.after_hooks(state, self.parts);
+            written_row = written_row.inside_filters(state, self.parts);
             admit(tx, &written_row).await?;
         }
         Ok(edited)

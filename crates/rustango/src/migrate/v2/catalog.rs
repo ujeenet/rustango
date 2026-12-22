@@ -36,16 +36,16 @@ pub struct LiveColumn {
     /// Identity, serial, AUTO_INCREMENT or a ROWID alias.
     pub auto: bool,
     /// 1-based position in the primary key; `0` when not in it.
-    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
     pub pk: u32,
     /// What the type map reads.
-    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
     pub facts: TypeFacts,
 }
 
 impl LiveColumn {
     /// This column as the ORM sees it; `None` when it cannot carry it.
-    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
     pub(crate) fn mapped(&self, kind: DialectKind) -> Option<typemap::Mapped> {
         typemap::field_type_of(kind, &self.raw_type, &self.facts)
     }

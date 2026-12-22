@@ -304,6 +304,7 @@ Some features live in their own crate, so your app carries only what it uses. Ad
 | Crate | What it adds | Works with rustango | Guide |
 |---|---|---|---|
 | [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database and changed in the admin | 0.98 | [schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) |
+| [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Dynamic (runtime) models: query, write and serve tables your code does not know in advance | 0.99 | [runtime models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md) |
 | [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector. Not released yet | 0.98 | [telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md) |
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": your other apps use this app's accounts | 0.97 | [guide](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md) |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.69 | [cms.rustango.com](https://cms.rustango.com) |
@@ -354,7 +355,6 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | Feature | |
 |---|---|
 | `casts` | Typed field conversions. |
-| `dyn_models` | [Dynamic (runtime) models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): query, write and serve tables your code does not know in advance. |
 | `media` | Media library with collections and tags. |
 | `storage` | File storage abstraction. |
 | `storage-s3` | S3-compatible backend. |

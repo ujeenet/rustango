@@ -1,10 +1,10 @@
 //! Queries, strict rows and the target check, on every backend here.
 
 use super::*;
-use crate::core::{FieldType as F, SqlValue};
-use crate::sql::query_counter::QueryCounter;
-use crate::sql::{raw_execute_pool, Dialect, Pool};
-use crate::testkit::matrix::{drop_table, live_lock, Backend};
+use rustango::core::{FieldType as F, SqlValue};
+use rustango::sql::query_counter::QueryCounter;
+use rustango::sql::{raw_execute_pool, Dialect, Pool};
+use rustango::testkit::matrix::{drop_table, live_lock, Backend};
 
 const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 
@@ -21,8 +21,8 @@ async fn exec(pool: &Pool, sql: &str, binds: Vec<SqlValue>) {
 /// The live type `ty` reflects as; SQLite reads declared names.
 fn live_type(d: &dyn Dialect, ty: F) -> String {
     match (d.kind(), ty) {
-        (crate::sql::DialectKind::Sqlite, F::Json) => "JSON".into(),
-        (crate::sql::DialectKind::Sqlite, F::DateTime) => "DATETIME".into(),
+        (rustango::sql::DialectKind::Sqlite, F::Json) => "JSON".into(),
+        (rustango::sql::DialectKind::Sqlite, F::DateTime) => "DATETIME".into(),
         _ => d.column_type(ty, None),
     }
 }
@@ -42,7 +42,7 @@ async fn insert(pool: &Pool, table: &str, cols: &[&str], binds: Vec<SqlValue>) {
 }
 
 #[allow(dead_code)]
-#[derive(crate::Model, Debug, Clone)]
+#[derive(rustango::Model, Debug, Clone)]
 #[rustango(table = "dyn_golden")]
 pub struct Golden {
     #[rustango(primary_key)]
@@ -61,17 +61,17 @@ pub struct Golden {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn golden_chains_compile_alike() {
-    use crate::core::Model as _;
+    use rustango::core::Model as _;
     let pool = Backend::Sqlite.pool().await.unwrap();
     let dm = super::model::over(Golden::SCHEMA, &pool);
     let dialects: [&dyn Dialect; 3] = [
-        &crate::sql::Postgres,
-        &crate::sql::MySql,
-        &crate::sql::Sqlite,
+        &rustango::sql::Postgres,
+        &rustango::sql::MySql,
+        &rustango::sql::Sqlite,
     ];
     macro_rules! same {
         ($($chain:tt)*) => {{
-            let mut a = crate::query::QuerySet::<Golden>::new()$($chain)*.compile().unwrap();
+            let mut a = rustango::query::QuerySet::<Golden>::new()$($chain)*.compile().unwrap();
             let b = dm.objects()$($chain)*.compile().unwrap();
             a.projection = b.projection.clone();
             for d in dialects {
@@ -105,17 +105,17 @@ async fn golden_chains_compile_alike() {
     same!(.filter("data__a__b__gt", 3_i64));
     same!(.filter("data__flag", true));
     same!(.filter("data__a__isnull", true));
-    same!(.filter_op("views", crate::core::Op::Lte, 4_i32));
+    same!(.filter_op("views", rustango::core::Op::Lte, 4_i32));
     same!(.order_by_asc("title").order_by_desc("views"));
     same!(.limit(10).offset(20));
     same!(.filter("views__gt", 1_i32).order_by_desc("created").limit(5));
-    same!(.where_raw(crate::core::WhereExpr::And(vec![])));
+    same!(.where_raw(rustango::core::WhereExpr::And(vec![])));
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn plain_filters_on_json_and_binary_are_refused() {
-    use crate::core::Model as _;
+    use rustango::core::Model as _;
     let pool = Backend::Sqlite.pool().await.unwrap();
     let dm = super::model::over(Golden::SCHEMA, &pool);
     for qs in [
@@ -255,7 +255,7 @@ async fn reflected_tables_query_like_derived_ones() {
                 matches!(
                     got,
                     Err(DynModelError::Query(
-                        crate::core::QueryError::NegativeSlice { value: -1, .. }
+                        rustango::core::QueryError::NegativeSlice { value: -1, .. }
                     ))
                 ),
                 "{b:?}: {got:?}"
@@ -396,8 +396,8 @@ async fn a_model_runs_only_on_its_own_pool() {
 fn auto_pk(d: &dyn Dialect) -> String {
     let id = d.quote_ident("id");
     match d.kind() {
-        crate::sql::DialectKind::Postgres => format!("{id} BIGSERIAL PRIMARY KEY"),
-        crate::sql::DialectKind::Mysql => format!("{id} BIGINT AUTO_INCREMENT PRIMARY KEY"),
+        rustango::sql::DialectKind::Postgres => format!("{id} BIGSERIAL PRIMARY KEY"),
+        rustango::sql::DialectKind::Mysql => format!("{id} BIGINT AUTO_INCREMENT PRIMARY KEY"),
         _ => format!("{id} INTEGER PRIMARY KEY"),
     }
 }
@@ -546,8 +546,8 @@ async fn writes_run_only_on_the_models_pool() {
 async fn viewset_is_pinned_and_strict() {
     use tower::ServiceExt as _;
     let (pool, other) = (
-        crate::testkit::matrix::sqlite_file_pool().await,
-        crate::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
     );
     exec(
         &pool,
@@ -605,7 +605,7 @@ async fn values_round_trip_through_strict_reads() {
             continue;
         };
         let d = pool.dialect();
-        let lite = d.kind() == crate::sql::DialectKind::Sqlite;
+        let lite = d.kind() == rustango::sql::DialectKind::Sqlite;
         let ty = |t: F| match (lite, t) {
             (true, F::Date) => "DATE".to_owned(),
             (true, F::Time) => "TIME".to_owned(),
@@ -722,7 +722,7 @@ async fn decimals_take_exact_text() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn credentials_are_not_matched_without_secrets() {
-    use crate::core::{Filter, Op, WhereExpr};
+    use rustango::core::{Filter, Op, WhereExpr};
     let pool = Backend::Sqlite.pool().await.unwrap();
     drop_table(&pool, "dyn_cred").await;
     exec(
@@ -808,7 +808,7 @@ async fn soft_delete_needs_a_writable_timestamp() {
         };
         let d = pool.dialect();
         let naive = match d.kind() {
-            crate::sql::DialectKind::Postgres => Some("TIMESTAMP NULL"),
+            rustango::sql::DialectKind::Postgres => Some("TIMESTAMP NULL"),
             _ => None,
         };
         drop_table(&pool, "dyn_sd").await;
@@ -853,5 +853,133 @@ async fn soft_delete_needs_a_writable_timestamp() {
             "{b:?}"
         );
         drop_table(&pool, "dyn_sd").await;
+    }
+}
+
+/// Writes run inside a spawned task, on a pool and in a transaction, and on a
+/// table with `__` in its name.
+#[tokio::test]
+async fn writes_run_in_a_spawned_task() {
+    use serde_json::json;
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("writes_run_in_a_spawned_task");
+            continue;
+        };
+        let d = pool.dialect();
+        let table = "dyn_7__deal";
+        drop_table(&pool, table).await;
+        let ddl = format!(
+            "CREATE TABLE {} ({}, {} INTEGER NOT NULL)",
+            d.quote_ident(table),
+            auto_pk(d),
+            d.quote_ident("n"),
+        );
+        exec(&pool, &ddl, Vec::new()).await;
+        let m = DynModel::reflect(&id(table), &pool).await.unwrap();
+
+        let (model, on) = (m.clone(), pool.clone());
+        let left = tokio::spawn(async move {
+            let row = model.insert(&obj(json!({"n": 1})), &on).await?;
+            let pk = row.get("id").and_then(serde_json::Value::as_i64).unwrap();
+            let up = model.update(pk, &obj(json!({"n": 2})), &on).await?;
+            assert_eq!(up.unwrap().get("n").unwrap(), 2);
+            assert!(model.delete(pk, &on).await?);
+            model.objects().count(&on).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(left.unwrap(), 0, "{b:?}");
+
+        let (model, on) = (m.clone(), pool.clone());
+        let kept = tokio::spawn(async move {
+            let mut tx = rustango::sql::transaction_pool(&on).await?;
+            let mut keys = Vec::new();
+            for n in [1, 2] {
+                let row = model.insert_on(&obj(json!({"n": n})), &mut tx).await?;
+                keys.push(row.get("id").and_then(serde_json::Value::as_i64).unwrap());
+            }
+            model
+                .update_on(keys[0], &obj(json!({"n": 9})), &mut tx)
+                .await?;
+            assert!(model.delete_on(keys[1], &mut tx).await?);
+            tx.commit().await?;
+            model.objects().fetch(&on).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(kept.len(), 1, "{b:?}");
+        assert_eq!(kept[0].get("n").unwrap(), 9, "{b:?}");
+        drop_table(&pool, table).await;
+    }
+}
+
+/// A table with a composite key or none takes queries and filtered deletes;
+/// a call that needs one key is refused before any SQL.
+#[tokio::test]
+async fn a_table_without_a_single_key_is_query_only() {
+    use serde_json::json;
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("a_table_without_a_single_key_is_query_only");
+            continue;
+        };
+        let d = pool.dialect();
+        let q = |s: &str| d.quote_ident(s);
+        let composite = format!(", PRIMARY KEY ({}, {})", q("owner_id"), q("name"));
+        for (table, key) in [("dyn_pair", composite.as_str()), ("dyn_loose", "")] {
+            drop_table(&pool, table).await;
+            let ddl = format!(
+                "CREATE TABLE {} ({} INTEGER NOT NULL, {} VARCHAR(20) NOT NULL{key})",
+                q(table),
+                q("owner_id"),
+                q("name"),
+            );
+            exec(&pool, &ddl, Vec::new()).await;
+            for (owner, name) in [(1_i32, "a"), (1, "b"), (2, "a")] {
+                let binds = vec![owner.into(), name.into()];
+                insert(&pool, table, &["owner_id", "name"], binds).await;
+            }
+            let m = DynModel::reflect(&id(table), &pool).await.unwrap();
+            assert!(m.pk().is_none(), "{b:?} {table}");
+
+            let one = || m.objects().filter("owner_id", 1_i32);
+            assert_eq!(one().fetch(&pool).await.unwrap().len(), 2, "{b:?} {table}");
+            assert_eq!(one().count(&pool).await.unwrap(), 2, "{b:?} {table}");
+            assert!(one().exists(&pool).await.unwrap(), "{b:?} {table}");
+            let last = one().order_by_desc("name").first(&pool).await.unwrap();
+            assert_eq!(last.unwrap().get("name").unwrap(), "b", "{b:?} {table}");
+            assert!(m.objects().first(&pool).await.unwrap().is_some());
+
+            let (refused, n) = QueryCounter::scope(async {
+                let body = obj(json!({"owner_id": 3, "name": "c"}));
+                let refused = [
+                    m.get(1_i64, &pool).await.err(),
+                    m.insert(&body, &pool).await.err(),
+                    m.update(1_i64, &body, &pool).await.err(),
+                    m.delete(1_i64, &pool).await.err(),
+                    #[cfg(any(feature = "admin", feature = "tenancy"))]
+                    m.viewset(&["name"]).err(),
+                    #[cfg(any(feature = "admin", feature = "tenancy"))]
+                    DynView::new(&m, &["name"]).err(),
+                ];
+                (refused, QueryCounter::current())
+            })
+            .await;
+            for (i, e) in refused.iter().enumerate() {
+                assert!(
+                    matches!(e, Some(DynModelError::NoSinglePrimaryKey { .. })),
+                    "{b:?} {table} call {i}: {e:?}"
+                );
+            }
+            assert_eq!(n, 0, "{b:?} {table}");
+
+            assert_eq!(one().delete(&pool).await.unwrap(), 2, "{b:?} {table}");
+            assert_eq!(m.objects().count(&pool).await.unwrap(), 1, "{b:?} {table}");
+            drop_table(&pool, table).await;
+        }
     }
 }

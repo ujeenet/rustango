@@ -2971,8 +2971,8 @@ chain to one line.
 ### 14.1 `manage inspectdb` — adopt rustango against an existing DB
 
 > Does the table change, or is it made by your users at run time? Then skip the
-> generated structs and use a **dynamic model** (`DynModel::reflect`, feature
-> `dyn_models`): see [Runtime models](../../../../docs/runtime-models.md).
+> generated structs and use a **dynamic model** (`DynModel::reflect`, in the
+> crate `rustango-dynmodels`): see [Runtime models](../../../../docs/runtime-models.md).
 
 **What**: Connects to `DATABASE_URL`, walks `information_schema`,
 emits `#[derive(Model)]` source for every base table. Pipes to a

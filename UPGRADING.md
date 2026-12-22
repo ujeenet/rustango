@@ -155,6 +155,47 @@ untouched.
 
 ## 0.99.0
 
+- **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
+
+  1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:
+
+     ```toml
+     [dependencies]
+     rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy"] }
+     ```
+
+  2. Change the path from `rustango::dynmodel` to `rustango_dynmodels`. Look at grouped imports too, a plain search does not find them:
+
+     ```rust
+     // before
+     use rustango::{dynmodel::DynModel, sql::Pool};
+     // after
+     use rustango::sql::Pool;
+     use rustango_dynmodels::DynModel;
+     ```
+
+  3. `DynModel::pk()` returns an `Option` now: `None` for a table with a composite key or none, which used to be an error at `reflect`. If your table has one key column, add `.unwrap()` or handle `None`.
+  4. A table name with `__` is no longer refused. If you relied on that rule, check the name yourself.
+  5. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
+  6. A `ViewSet` over a runtime model checks its filter backends on writes too. A `POST`, `PUT` or `PATCH` that would leave a row outside a filter answered 201 or 204 before; now it answers 403 and saves nothing. Other `ViewSet`s do not change.
+
+  If you had the feature through `batteries`, no feature name is wrong, so the build stops at the import:
+
+  ```text
+  error[E0432]: unresolved import `rustango::dynmodel`
+    |
+  1 | use rustango::dynmodel::DynModel;
+    |               ^^^^^^^^ could not find `dynmodel` in `rustango`
+  ```
+
+  If you named `dyn_models` yourself, Cargo stops first:
+
+  ```text
+  package `app` depends on `rustango` with feature `dyn_models` but `rustango` does not have that feature.
+  help: there is a feature `_dynmodels` with a similar name
+  ```
+
+  Do not follow that help line: `_dynmodels` is internal and gives you no models. Remove the feature and add the crate.
 - **A transaction can end with your own error.** `atomic`, `atomic_with` and `atomic_retry` have a third type parameter, the error: any `E: From<ExecError>`. Most code compiles as it is. Two kinds of calls need one small change:
 
   1. The compiler says "type annotations needed". This happens when the block ends in `Ok(..)` and its result goes into `?`, `.unwrap()` or `let _ =`, so nothing names the error. Name it in the last line of the block. The same goes for the `atomic!` macro:

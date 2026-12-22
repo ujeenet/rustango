@@ -4,7 +4,7 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DynModelError {
-    /// Not a plain identifier of at most 63 bytes, or it holds `__`.
+    /// Not a plain identifier of at most 63 bytes, or a column with `__`.
     #[error("invalid {what} name `{name}`")]
     #[non_exhaustive]
     InvalidName { what: &'static str, name: String },
@@ -24,7 +24,8 @@ pub enum DynModelError {
     #[error("column `{column}` has type `{raw_type}`, which no field type carries")]
     #[non_exhaustive]
     UnsupportedType { column: String, raw_type: String },
-    /// None or more than one primary key column.
+    /// The primary key is missing or has more than one column, so no call
+    /// can name one row.
     #[error("table `{table}` has no single-column primary key")]
     #[non_exhaustive]
     NoSinglePrimaryKey { table: String },
@@ -64,18 +65,22 @@ pub enum DynModelError {
     CredentialField { table: String, fields: Vec<String> },
     /// A value is missing or does not fit its column.
     #[error(transparent)]
-    Form(#[from] crate::forms::FormError),
+    Form(#[from] rustango::forms::FormError),
     /// A shared alias schema is read-only: mark every column read-only.
     #[error("schema `{logical}` is shared; a model in it must be read-only")]
     #[non_exhaustive]
     SharedSchemaWrite { logical: String },
     /// The schema alias cannot be resolved here.
     #[error(transparent)]
-    SchemaAlias(#[from] crate::sql::SchemaAliasError),
+    SchemaAlias(#[from] rustango::sql::SchemaAliasError),
     /// A JSON key path a view would refuse.
     #[error("JSON path `{path}`: {why}")]
     #[non_exhaustive]
     JsonPath { path: String, why: String },
+    /// A column a view cannot page by with a cursor.
+    #[error("cursor pages by `{field}`: {why}")]
+    #[non_exhaustive]
+    Cursor { field: String, why: String },
     /// A view whose access nobody decided, or that this build cannot check.
     #[error("{why}")]
     #[non_exhaustive]
@@ -85,12 +90,21 @@ pub enum DynModelError {
     SearchOnDelete,
     /// Building the query failed.
     #[error(transparent)]
-    Query(#[from] crate::core::QueryError),
+    Query(#[from] rustango::core::QueryError),
     /// Running it failed.
     #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+    Exec(#[from] rustango::sql::ExecError),
 }
-crate::sql::retry_error!(DynModelError, [Exec]);
+
+/// `atomic_retry` sees a conflict inside it.
+impl rustango::sql::RetryError for DynModelError {
+    fn exec_error(&self) -> Option<&rustango::sql::ExecError> {
+        match self {
+            Self::Exec(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl DynModelError {
     /// A name no runtime model may serve, or no such table: over HTTP, one 404.
@@ -147,8 +161,8 @@ pub enum SpecMismatchKind {
 #[error("catalog read: {0}")]
 pub struct CatalogFailure(String);
 
-impl From<crate::migrate::v2::catalog::CatalogError> for DynModelError {
-    fn from(e: crate::migrate::v2::catalog::CatalogError) -> Self {
+impl From<rustango::__dynmodels::CatalogError> for DynModelError {
+    fn from(e: rustango::__dynmodels::CatalogError) -> Self {
         Self::Catalog(CatalogFailure(e.0))
     }
 }

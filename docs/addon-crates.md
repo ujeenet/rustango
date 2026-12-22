@@ -13,6 +13,7 @@ waffles, in the way if you don't.
 |---|---|---|---|
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": other apps use your app's accounts | 0.1 | 0.97 |
 | [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database, with admin pages to see and change them | 0.1 | 0.98 |
+| [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Dynamic models: query, write and serve tables your code does not know when it is compiled | 0.1 | 0.99 |
 | [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector | 0.1, not released yet | 0.98 |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.5 | 0.69 |
 
@@ -51,6 +52,20 @@ rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
 
 Follow the guide: [Schedules](schedules.md). **Do you need a job only once**, now or tomorrow? You need no add-on: see
 [Background jobs](jobs.md).
+
+## rustango-dynmodels
+
+**Use it when** your customers make their own tables or fields ("custom objects"), or your app must work with a table of
+another program. It reads the columns from the database while the app runs. Then you filter, write and serve the table as
+JSON, with no struct and no SQL.
+
+```toml
+[dependencies]
+rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
+```
+
+Follow the guide: [Runtime models](runtime-models.md). **Do you know the columns when you write the code?** You need no
+add-on: write a normal [model](models.md).
 
 ## rustango-telemetry
 

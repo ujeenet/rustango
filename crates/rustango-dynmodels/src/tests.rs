@@ -5,10 +5,10 @@
 
 use super::model;
 use super::*;
-use crate::core::FieldType as F;
-use crate::sql::query_counter::QueryCounter;
-use crate::sql::{raw_execute_pool, DialectKind, Pool};
-use crate::testkit::matrix::{drop_table, live_lock, Backend};
+use rustango::core::FieldType as F;
+use rustango::sql::query_counter::QueryCounter;
+use rustango::sql::{raw_execute_pool, DialectKind, Pool};
+use rustango::testkit::matrix::{drop_table, live_lock, Backend};
 
 const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 
@@ -37,7 +37,7 @@ fn cols(pool: &Pool, defs: &[(&str, &str)]) -> Vec<String> {
 
 #[test]
 fn idents_refuse_what_quoting_or_lookups_could_misread() {
-    for bad in ["a\"b", "a`b", "a__b", "", "1a", "a b", "a-b", "é"] {
+    for bad in ["a\"b", "a`b", "", "1a", "a b", "a-b", "é"] {
         assert!(
             matches!(DynIdent::new(bad), Err(DynModelError::InvalidName { .. })),
             "{bad:?}"
@@ -45,11 +45,50 @@ fn idents_refuse_what_quoting_or_lookups_could_misread() {
     }
     assert!(DynIdent::new("a".repeat(63)).is_ok());
     assert!(DynIdent::new("a".repeat(64)).is_err());
-    assert!(serde_json::from_str::<DynIdent>("\"a__b\"").is_err());
+    assert!(serde_json::from_str::<DynIdent>("\"a`b\"").is_err());
+    // `__` is a lookup in a column name and plain text in a table name.
+    assert!(DynIdent::new("crm_7__deal").is_ok());
+    assert!(matches!(
+        DynIdent::column("a__b"),
+        Err(DynModelError::InvalidName { what: "column", .. })
+    ));
     assert_eq!(
         serde_json::from_str::<DynIdent>("\"Notes\"").unwrap(),
         id("Notes")
     );
+}
+
+/// Both kinds of junction: a through model's own table, and a bare one.
+#[allow(dead_code)]
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(
+    table = "mt_post",
+    m2m(name = "tags", to = "mt_tag", through = MtPostTag, src = "post_id", dst = "tag_id"),
+    m2m(name = "marks", to = "mt_tag", through = "dl1399_post_tags", src = "post_id", dst = "tag_id")
+)]
+pub struct MtPost {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+}
+
+#[allow(dead_code)]
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "mt_tag")]
+pub struct MtTag {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+}
+
+#[allow(dead_code)]
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "mt_post_tag", unique_together = "post_id, tag_id")]
+pub struct MtPostTag {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+    #[rustango(fk = "mt_post", on = "id", on_delete = "cascade")]
+    pub post_id: i64,
+    #[rustango(fk = "mt_tag", on = "id", on_delete = "cascade")]
+    pub tag_id: i64,
 }
 
 /// Every refusal comes from the name alone: no SQL runs.
@@ -57,19 +96,28 @@ fn idents_refuse_what_quoting_or_lookups_could_misread() {
 #[tokio::test]
 async fn reserved_registered_and_junction_tables_are_refused_without_sql() {
     let pool = Backend::Sqlite.pool().await.unwrap();
-    let mut cases = vec![
+    let cases = [
         ("rustango_x", "reserved"),
         ("RUSTANGO_USERS", "reserved"),
+        // What the framework keeps without a model: ledgers, the fleet's
+        // runs, a dropped column's values, a table in the middle of a rebuild.
+        ("__rustango_migrations__", "reserved"),
+        ("__Rustango_System_Migrations__", "reserved"),
+        ("__rustango_migrations_v2", "reserved"),
+        ("__rustango_tenant_migrations__", "reserved"),
+        ("__rustango_fleet_runs__", "reserved"),
+        ("__rustango_archive_0123456789abcdef", "reserved"),
+        ("_rustango_rebuild_orders", "reserved"),
+        ("rustango_events", "reserved"),
         ("tmp_scratch", "reserved"),
+        ("TMP_scratch", "reserved"),
         ("sqlite_master", "reserved"),
         // A through model's own table: a junction first.
         ("mt_post_tag", "reserved"),
         ("mt_post", "registered"),
         ("MT_Post", "registered"),
+        ("dl1399_post_tags", "reserved"),
     ];
-    if cfg!(feature = "manage") {
-        cases.push(("dl1399_post_tags", "reserved"));
-    }
     for (table, want) in cases {
         let (res, n) = QueryCounter::scope(async {
             let r = DynModel::reflect(&id(table), &pool).await;
@@ -135,7 +183,7 @@ async fn reflect_reads_every_portable_type_and_the_key() {
         ));
         create(&pool, "dyn_all", &defs).await;
         let m = DynModel::reflect(&id("dyn_all"), &pool).await.unwrap();
-        assert_eq!((m.table(), m.pk().column), ("dyn_all", "id"));
+        assert_eq!((m.table(), m.pk().unwrap().column), ("dyn_all", "id"));
         assert!(m
             .schema()
             .fields
@@ -175,7 +223,7 @@ async fn sqlite_rowid_and_text_keys() {
     )
     .await;
     let m = DynModel::reflect(&id("dyn_rowid"), &pool).await.unwrap();
-    assert!(m.pk().auto);
+    assert!(m.pk().unwrap().auto);
     create(
         &pool,
         "dyn_code",
@@ -183,14 +231,16 @@ async fn sqlite_rowid_and_text_keys() {
     )
     .await;
     let m = DynModel::reflect(&id("dyn_code"), &pool).await.unwrap();
-    assert_eq!(
-        (m.pk().column, m.pk().auto, m.pk().ty),
-        ("code", false, F::String)
-    );
-    create(&pool, "dyn_nokey", &cols(&pool, &[("x", "TEXT")])).await;
-    let e = DynModel::reflect(&id("dyn_nokey"), &pool)
-        .await
-        .unwrap_err();
+    let pk = m.pk().unwrap();
+    assert_eq!((pk.column, pk.auto, pk.ty), ("code", false, F::String));
+    // Leaving the one key out is a mistake, not a query-only table.
+    let e = DynModel::reflect_with(
+        &id("dyn_code"),
+        ReflectOptions::default().skip(&["code"]),
+        &pool,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(e, DynModelError::NoSinglePrimaryKey { .. }),
         "{e:?}"
@@ -316,7 +366,8 @@ fn spec_json_refuses_unknown_keys() {
     for bad in [
         r#"{"table":"t","schema":"public","columns":[]}"#,
         r#"{"table":"t","columns":[{"name":"id","ty":"i64","nullable":false,"primary_key":true,"not_secret":true}]}"#,
-        r#"{"table":"a__b","columns":[]}"#,
+        r#"{"table":"a b","columns":[]}"#,
+        r#"{"table":"t","columns":[{"name":"a__b","ty":"i64","nullable":false,"primary_key":true}]}"#,
     ] {
         assert!(serde_json::from_str::<DynModelSpec>(bad).is_err(), "{bad}");
     }
@@ -371,7 +422,7 @@ async fn spec_is_checked_against_the_live_table() {
         let m = DynModel::from_spec(&alt, ReflectOptions::default(), &pool)
             .await
             .unwrap();
-        assert_eq!(m.pk().column, "code");
+        assert_eq!(m.pk().unwrap().column, "code");
         let why = |s: DynModelSpec| {
             let pool = pool.clone();
             async move {
@@ -458,8 +509,8 @@ async fn spec_shape_errors_need_no_sql() {
 async fn shapes_intern_by_content() {
     let _g = live_lock().lock().await;
     let (a, b) = (
-        crate::testkit::matrix::sqlite_file_pool().await,
-        crate::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
     );
     for p in [&a, &b] {
         create(
@@ -469,7 +520,6 @@ async fn shapes_intern_by_content() {
         )
         .await;
     }
-    let hist = crate::migrate::v2::leaked_bytes();
     let used = model::interner().used();
     let ma = DynModel::reflect(&id("dyn_same"), &a).await.unwrap();
     let mb = DynModel::reflect(&id("dyn_same"), &b).await.unwrap();
@@ -483,11 +533,6 @@ async fn shapes_intern_by_content() {
         "secret is part of the key"
     );
     assert!(model::interner().used() > used);
-    assert_eq!(
-        crate::migrate::v2::leaked_bytes(),
-        hist,
-        "migrations keep their own budget"
-    );
 
     // Full: known shapes serve, new ones are refused.
     let old = model::interner().set_cap(model::interner().used());
@@ -524,4 +569,25 @@ async fn one_table_name_reflects_per_pool() {
             drop_table(pool, "dyn_pair").await;
         }
     }
+}
+
+/// A spec built in code meets the same column rule as one read from JSON.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_spec_column_with_a_lookup_separator_is_refused_without_sql() {
+    let pool = Backend::Sqlite.pool().await.unwrap();
+    let spec = DynModelSpec::new(
+        id("dyn_absent"),
+        vec![DynColumn::new(id("a__b"), DynType::I64).primary_key()],
+    );
+    let (res, n) = QueryCounter::scope(async {
+        let r = DynModel::from_spec(&spec, ReflectOptions::default(), &pool).await;
+        (r, QueryCounter::current())
+    })
+    .await;
+    assert!(
+        matches!(res, Err(DynModelError::InvalidName { what: "column", .. })),
+        "{res:?}"
+    );
+    assert_eq!(n, 0);
 }

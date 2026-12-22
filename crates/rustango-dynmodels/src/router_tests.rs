@@ -6,9 +6,9 @@ use axum::Router;
 use tower::ServiceExt as _;
 
 use super::*;
-use crate::sql::query_counter::QueryCounter;
-use crate::sql::{raw_execute_pool, Pool};
-use crate::testkit::matrix::{drop_table, live_lock, Backend};
+use rustango::sql::query_counter::QueryCounter;
+use rustango::sql::{raw_execute_pool, Pool};
+use rustango::testkit::matrix::{drop_table, live_lock, Backend};
 
 const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 
@@ -84,7 +84,8 @@ async fn refused_and_unknown_tables_are_one_plain_404() {
         for uri in [
             "/api/rustango_users",
             "/api/RUSTANGO_USERS",
-            "/api/a__b",
+            "/api/a`b",
+            "/api/dyn_7__deal",
             "/api/dyn_unlisted",
             "/api/dyn_unlisted/1",
             "/api/dyn_missing",
@@ -202,7 +203,7 @@ async fn listed_columns_and_invalidate() {
 }
 
 #[allow(dead_code)]
-#[derive(crate::Model, Debug, Clone)]
+#[derive(rustango::Model, Debug, Clone)]
 #[rustango(table = "dyn_spec_rows")]
 pub struct SpecRow {
     #[rustango(primary_key)]
@@ -388,14 +389,17 @@ async fn one_router_per_pool_never_crosses() {
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 #[tokio::test]
 async fn schema_mode_always_names_the_tenant_schema() {
-    use crate::sql::Dialect as _;
-    use crate::testkit::two_tenants::{Side, TwoTenants};
+    use rustango::sql::Dialect as _;
+    use rustango::testkit::two_tenants::{Side, TwoTenants};
     let _g = live_lock().lock().await;
     for roles in [true, false] {
         let tt = if roles {
-            TwoTenants::<sqlx::Postgres>::schema("schema_mode_always_names").await
+            TwoTenants::<rustango::sql::sqlx::Postgres>::schema("schema_mode_always_names").await
         } else {
-            TwoTenants::<sqlx::Postgres>::schema_without_roles("schema_mode_always_names").await
+            TwoTenants::<rustango::sql::sqlx::Postgres>::schema_without_roles(
+                "schema_mode_always_names",
+            )
+            .await
         };
         let Some(tt) = tt.unwrap() else {
             Backend::Postgres.skip_arm("schema_mode_always_names_the_tenant_schema");
@@ -424,13 +428,8 @@ async fn schema_mode_always_names_the_tenant_schema() {
             .await
             .unwrap();
         let q = m.objects().compile().unwrap();
-        let sql = crate::sql::schema_alias::in_tenant_schema(Some(schema.as_str().into()), async {
-            crate::sql::Postgres.compile_select(&q).unwrap().sql
-        })
-        .await;
-        assert!(sql.contains(&format!(r#""{schema}"."dyn_s""#)), "{sql}");
         assert!(
-            crate::sql::Postgres.compile_select(&q).is_err(),
+            rustango::sql::Postgres.compile_select(&q).is_err(),
             "bare outside a tenant scope"
         );
 
@@ -464,7 +463,7 @@ async fn sqlite_aliases_are_refused_without_sql() {
         matches!(
             res,
             Err(DynModelError::SchemaAlias(
-                crate::sql::SchemaAliasError::Unsupported { .. }
+                rustango::sql::SchemaAliasError::Unsupported { .. }
             ))
         ),
         "{res:?}"
@@ -520,9 +519,29 @@ async fn bad_view_config_is_an_error_not_a_panic() {
         ),
         (
             "bad json path",
-            Box::new(move || v().filter_json_paths(&[("n__a", crate::core::JsonAs::Text)])),
+            Box::new(move || v().filter_json_paths(&[("n__a", rustango::core::JsonAs::Text)])),
         ),
         ("viewset", Box::new(|| m.viewset(&["nope"]).map(|_| v()))),
+        (
+            "unknown order",
+            Box::new(move || v().customize(|t| t.ordering(&[("nope", true)]).page_size(5))),
+        ),
+        (
+            "order by a credential",
+            Box::new(move || v().customize(|t| t.ordering(&[("password_hash", false)]))),
+        ),
+        (
+            "unknown cursor",
+            Box::new(move || v().customize(|t| t.cursor_pagination("nope"))),
+        ),
+        (
+            "nullable cursor",
+            Box::new(|| DynView::new(&m, &["id", "n"])?.customize(|t| t.cursor_pagination("n"))),
+        ),
+        (
+            "cursor without the key",
+            Box::new(|| DynView::new(&m, &["n"])?.customize(|t| t.cursor_pagination("id"))),
+        ),
     ];
     for (what, case) in cases {
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case()));
@@ -531,6 +550,96 @@ async fn bad_view_config_is_an_error_not_a_panic() {
             "{what}: {:?}",
             got.map(|r| r.map(|_| ()))
         );
+    }
+}
+
+/// `customize` sets the page size, its cap, the order, the count and cursor
+/// pages of one table, and leaves the codenames in place.
+#[tokio::test]
+async fn customize_sets_pages_and_order() {
+    fn newest(v: DynView) -> Result<DynView, DynModelError> {
+        public(v)?.customize(|t| {
+            t.page_size(2)
+                .max_page_size(3)
+                .max_offset(3)
+                .count(false)
+                .ordering(&[("n", true)])
+        })
+    }
+    fn cursor(v: DynView) -> Result<DynView, DynModelError> {
+        public(v)?.customize(|t| t.cursor_pagination_desc("id").page_size(2))
+    }
+    fn closed(v: DynView) -> Result<DynView, DynModelError> {
+        v.customize(|t| t.page_size(2))
+    }
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("customize_sets_pages_and_order");
+            continue;
+        };
+        create(
+            &pool,
+            "dyn_pages",
+            &[("id", "BIGINT PRIMARY KEY"), ("n", "BIGINT NULL")],
+        )
+        .await;
+        let d = pool.dialect();
+        for id in 1..=5 {
+            let sql = format!(
+                "INSERT INTO {} VALUES ({id}, {})",
+                d.quote_ident("dyn_pages"),
+                id * 10
+            );
+            exec(&pool, &sql).await;
+        }
+        let app = |hook: ViewHook| {
+            let tables = DynTables::allow(&[("dyn_pages", &["id", "n"])]).unwrap();
+            open_router(tables.view(hook)).router("/api", pool.clone())
+        };
+        let ids = |body: &[u8]| -> Vec<i64> {
+            rows(body)
+                .iter()
+                .map(|r| r["id"].as_i64().unwrap())
+                .collect()
+        };
+
+        let pages = app(newest);
+        for (query, want) in [
+            ("", vec![5, 4]),
+            ("?page=2", vec![3, 2]),
+            ("?page_size=50", vec![5, 4, 3]),
+        ] {
+            let (status, body) = send(&pages, &format!("/api/dyn_pages{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{b:?} {query}");
+            assert_eq!(ids(&body), want, "{b:?} {query}");
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(v["count"].is_null(), "{b:?} {query}: {v}");
+        }
+        let (status, _) = send(&pages, "/api/dyn_pages?page=3").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{b:?}: past max_offset");
+
+        let walk = app(cursor);
+        let mut seen = Vec::new();
+        let mut uri = "/api/dyn_pages".to_owned();
+        for _ in 0..5 {
+            let (status, body) = send(&walk, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{b:?} {uri}");
+            seen.extend(ids(&body));
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let Some(next) = v["next"].as_str() else {
+                break;
+            };
+            uri = format!("/api/dyn_pages?cursor={next}");
+        }
+        assert_eq!(seen, [5, 4, 3, 2, 1], "{b:?}");
+
+        let (status, _) = send(&app(closed), "/api/dyn_pages").await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "{b:?}: customize dropped the codenames: {status}"
+        );
+        drop_table(&pool, "dyn_pages").await;
     }
 }
 
@@ -550,7 +659,8 @@ async fn call(
         .unwrap();
     let mut req = req;
     req.extensions_mut().insert(
-        crate::auth::AuthenticatedUser::new(crate::auth::UserId::new(1), "root").superuser(true),
+        rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root")
+            .superuser(true),
     );
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
@@ -567,7 +677,7 @@ async fn call(
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn the_view_cache_does_not_keep_a_pool_open() {
-    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     create(&pool, "dyn_ev", &[("id", "INTEGER PRIMARY KEY")]).await;
     let tables = DynTables::allow(&[])
         .unwrap()
@@ -578,7 +688,7 @@ async fn the_view_cache_does_not_keep_a_pool_open() {
     let app = router.router("/api", pool.clone());
     assert_eq!(send(&app, "/api/dyn_ev").await.0, StatusCode::OK);
     assert_eq!(router.cached(), 1);
-    let weak = crate::sql::PoolRef::of(&pool);
+    let weak = rustango::__dynmodels::TenantPin::of(&pool);
     drop(app);
     drop(pool);
     assert!(weak.is_closed(), "the view cache kept a dropped pool open");
@@ -634,7 +744,7 @@ impl DynResolve for Counted {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_resolve_that_raced_invalidate_is_not_cached() {
-    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     create(&pool, "dyn_rc", &[("id", "INTEGER PRIMARY KEY")]).await;
     let (entered, go) = (std::sync::Arc::default(), std::sync::Arc::default());
     let held = Held {
@@ -693,7 +803,7 @@ impl DynResolve for Late {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_miss_that_raced_invalidate_is_not_cached() {
-    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     drop_table(&pool, "dyn_late").await;
     let (entered, go) = (std::sync::Arc::default(), std::sync::Arc::default());
     let late = Late {
@@ -738,7 +848,7 @@ impl DynResolve for SignedOnly {
     ) -> Result<Option<DynView>, DynModelError> {
         if req
             .extensions
-            .get::<crate::auth::AuthenticatedUser>()
+            .get::<rustango::auth::AuthenticatedUser>()
             .is_none()
         {
             return Ok(None);
@@ -751,7 +861,7 @@ impl DynResolve for SignedOnly {
 #[cfg(all(feature = "sqlite", feature = "tenancy"))]
 #[tokio::test]
 async fn a_refusal_for_one_caller_is_not_cached() {
-    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
     create(&pool, "dyn_so", &[("id", "INTEGER PRIMARY KEY")]).await;
     let tables = DynTables::allow(&[("dyn_so", &["id"])])
         .unwrap()
@@ -774,7 +884,7 @@ async fn an_unknown_field_names_no_table() {
         table: "secret_tbl".to_owned(),
         field: "x".to_owned(),
     };
-    let res = crate::http::api_errors::ApiError::from(e).into_response();
+    let res = rustango::http::api_errors::ApiError::from(e).into_response();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(res.into_body(), 1 << 16).await.unwrap();
     assert!(!String::from_utf8_lossy(&body).contains("secret_tbl"));
@@ -821,9 +931,9 @@ async fn http_writes_soft_delete_and_a_moved_column() {
         };
         let d = pool.dialect();
         let ts = match d.kind() {
-            crate::sql::DialectKind::Postgres => "TIMESTAMPTZ NULL",
-            crate::sql::DialectKind::Mysql => "DATETIME(6) NULL",
-            crate::sql::DialectKind::Sqlite => "DATETIME NULL",
+            rustango::sql::DialectKind::Postgres => "TIMESTAMPTZ NULL",
+            rustango::sql::DialectKind::Mysql => "DATETIME(6) NULL",
+            _ => "DATETIME NULL",
         };
         create(
             &pool,
@@ -882,7 +992,7 @@ async fn http_writes_soft_delete_and_a_moved_column() {
             .body(Body::from("x"))
             .unwrap();
         req.extensions_mut().insert(
-            crate::auth::AuthenticatedUser::new(crate::auth::UserId::new(1), "root")
+            rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root")
                 .superuser(true),
         );
         let s = app.clone().oneshot(req).await.unwrap().status();
@@ -917,6 +1027,116 @@ async fn http_writes_soft_delete_and_a_moved_column() {
     }
 }
 
+/// `customize` drops one write route, caps a bulk create, narrows the rows and
+/// limits the requests of one table, and leaves the codenames in place.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn customize_sets_writes_filters_and_throttles() {
+    use rustango::api::viewset::{ThrottleRule, ViewSetThrottle, WriteAction};
+    use rustango::core::{Filter, Op, SqlValue, WhereExpr};
+    use serde_json::json;
+
+    fn one_team(
+        _: &std::collections::HashMap<String, String>,
+        _: &'static rustango::core::ModelSchema,
+    ) -> Vec<WhereExpr> {
+        let mine = Filter::new("team", Op::Eq, SqlValue::I64(7));
+        vec![WhereExpr::Predicate(mine)]
+    }
+    fn tuned(v: DynView) -> Result<DynView, DynModelError> {
+        v.customize(|t| {
+            t.without(WriteAction::Destroy)
+                .max_bulk_create(2)
+                .filter_backend(one_team)
+                .throttle(
+                    ViewSetThrottle::default().with_retrieve(Some(ThrottleRule::new(2, 3600))),
+                )
+        })
+    }
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("customize_sets_writes_filters_and_throttles");
+            continue;
+        };
+        create(
+            &pool,
+            "dyn_tune",
+            &[("id", "BIGINT PRIMARY KEY"), ("team", "BIGINT NOT NULL")],
+        )
+        .await;
+        let tables = DynTables::allow(&[("dyn_tune", &["id", "team"])]).unwrap();
+        let app = DynRouter::new(tables.view(tuned)).router("/api", pool.clone());
+
+        let (anonymous, _) = send(&app, "/api/dyn_tune").await;
+        assert_eq!(anonymous, StatusCode::UNAUTHORIZED, "{b:?}");
+        let post = |body| call(&app, "POST", "/api/dyn_tune", Some(body));
+        let (s, body) = post(json!({"id": 1, "team": 7})).await;
+        assert_eq!(s, StatusCode::CREATED, "{b:?}: {body}");
+        // No write may put a row outside the filter, and a refused one is undone.
+        for (method, uri, body) in [
+            ("POST", "/api/dyn_tune", json!({"id": 2, "team": 8})),
+            (
+                "POST",
+                "/api/dyn_tune",
+                json!([{"id": 2, "team": 7}, {"id": 3, "team": 8}]),
+            ),
+            ("PATCH", "/api/dyn_tune/1", json!({"team": 8})),
+            ("PUT", "/api/dyn_tune/1", json!({"team": 8})),
+        ] {
+            let sent = format!("{b:?} {method} {body}");
+            let (s, body) = call(&app, method, uri, Some(body)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{sent}: {body}");
+        }
+        let model = DynModel::reflect(&DynIdent::new("dyn_tune").unwrap(), &pool)
+            .await
+            .unwrap();
+        let count = || async { model.objects().fetch(&pool).await.unwrap().len() };
+        assert_eq!(count().await, 1, "{b:?}: a refused write left a row");
+        let (s, body) = call(&app, "PATCH", "/api/dyn_tune/1", Some(json!({"team": 7}))).await;
+        assert_eq!(s, StatusCode::OK, "{b:?}: {body}");
+
+        // A PUT that creates the row, on a view mounted by hand.
+        let upsert = model
+            .viewset(&["id", "team"])
+            .unwrap()
+            .filter_backend(one_team)
+            .upsert_on_put()
+            .allow_anonymous()
+            .router("/up", pool.clone());
+        for (team, want, left) in [(8, StatusCode::FORBIDDEN, 1), (7, StatusCode::CREATED, 2)] {
+            let (s, body) = call(&upsert, "PUT", "/up/9", Some(json!({"team": team}))).await;
+            assert_eq!(s, want, "{b:?} team {team}: {body}");
+            assert_eq!(count().await, left, "{b:?} team {team}");
+        }
+        exec(
+            &pool,
+            &format!(
+                "INSERT INTO {} VALUES (2, 8)",
+                pool.dialect().quote_ident("dyn_tune")
+            ),
+        )
+        .await;
+        let three: Vec<_> = (3..6).map(|i| json!({"id": i, "team": 7})).collect();
+        let (s, _) = post(json!(three)).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b:?}");
+
+        let (_, body) = call(&app, "GET", "/api/dyn_tune", None).await;
+        assert_eq!(rows(body.to_string().as_bytes()).len(), 2, "{b:?}: {body}");
+        let (s, _) = call(&app, "DELETE", "/api/dyn_tune/1", None).await;
+        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{b:?}");
+        for (uri, want) in [
+            ("/api/dyn_tune/2", StatusCode::NOT_FOUND),
+            ("/api/dyn_tune/1", StatusCode::OK),
+            ("/api/dyn_tune/1", StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            let (s, body) = call(&app, "GET", uri, None).await;
+            assert_eq!(s, want, "{b:?} {uri}: {body}");
+        }
+        drop_table(&pool, "dyn_tune").await;
+    }
+}
+
 // The fixture macro's arms import `super::*` for scenarios that need it.
 #[cfg(feature = "tenancy")]
 #[allow(unused_imports)]
@@ -925,13 +1145,13 @@ mod tenants {
 
     /// Behind `tenant_router` a signed-in user of the request's tenant is
     /// served under its codenames; a credential bound to the other tenant is refused.
-    async fn tenant_router_checks_the_callers_tenant<DB: crate::tenancy::TenantDb>(
-        tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+    async fn tenant_router_checks_the_callers_tenant<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
     ) {
-        use crate::auth::permissions::{set_user_perm, Grantor};
-        use crate::core::tenant::TenantSlug;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
-        use crate::testkit::two_tenants::Side;
+        use rustango::auth::permissions::{set_user_perm, Grantor};
+        use rustango::core::tenant::TenantSlug;
+        use rustango::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
+        use rustango::testkit::two_tenants::Side;
         let mut users = Vec::new();
         for side in [Side::A, Side::B] {
             let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
@@ -954,7 +1174,7 @@ mod tenants {
                 .seed_users(
                     side,
                     &["dyn-owner"],
-                    &crate::testkit::secrets::password("user"),
+                    &rustango::testkit::secrets::password("user"),
                 )
                 .await
                 .unwrap()
@@ -962,7 +1182,7 @@ mod tenants {
             let id = *u.id.get().unwrap();
             set_user_perm(
                 Grantor::System,
-                crate::auth::UserId::new(id),
+                rustango::auth::UserId::new(id),
                 "dyn_tt.view",
                 true,
                 &pool,
@@ -971,7 +1191,7 @@ mod tenants {
             .unwrap();
             users.push((side, id));
         }
-        let ctx = std::sync::Arc::new(crate::tenancy::extractors::TenantContext::new(
+        let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
             std::sync::Arc::clone(tt.pools()),
             ChainResolver::new().push(HeaderResolver::default()),
             SessionSecret::from_bytes(vec![3; 32]),
@@ -990,8 +1210,8 @@ mod tenants {
                     .body(Body::empty())
                     .unwrap();
                 req.extensions_mut()
-                    .insert(crate::auth::AuthenticatedUser::new(
-                        crate::auth::UserId::new(id),
+                    .insert(rustango::auth::AuthenticatedUser::new(
+                        rustango::auth::UserId::new(id),
                         "dyn-owner".to_owned(),
                     ));
                 req.extensions_mut()
@@ -1022,8 +1242,8 @@ mod tenants {
         app: &Router,
         method: &str,
         uri: &str,
-        host: &crate::core::tenant::Org,
-        who: Option<(i64, &crate::core::tenant::Org, bool)>,
+        host: &rustango::core::tenant::Org,
+        who: Option<(i64, &rustango::core::tenant::Org, bool)>,
         body: Option<serde_json::Value>,
     ) -> (StatusCode, serde_json::Value) {
         let mut req = Request::builder()
@@ -1035,14 +1255,14 @@ mod tenants {
             .unwrap();
         if let Some((id, bound, superuser)) = who {
             req.extensions_mut().insert(
-                crate::auth::AuthenticatedUser::new(
-                    crate::auth::UserId::new(id),
+                rustango::auth::AuthenticatedUser::new(
+                    rustango::auth::UserId::new(id),
                     "dyn-owner".to_owned(),
                 )
                 .superuser(superuser),
             );
             req.extensions_mut()
-                .insert(crate::core::tenant::TenantSlug::of(bound).expect("saved org"));
+                .insert(rustango::core::tenant::TenantSlug::of(bound).expect("saved org"));
         }
         let res = app.clone().oneshot(req).await.unwrap();
         let status = res.status();
@@ -1054,12 +1274,12 @@ mod tenants {
     }
 
     /// `tt`'s routes for `resolver`, resolving tenants by the `x-org` header.
-    fn tenant_app<DB: crate::tenancy::TenantDb>(
-        tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+    fn tenant_app<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
         router: &DynRouter,
     ) -> Router {
-        use crate::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
-        let ctx = std::sync::Arc::new(crate::tenancy::extractors::TenantContext::new(
+        use rustango::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
+        let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
             std::sync::Arc::clone(tt.pools()),
             ChainResolver::new().push(HeaderResolver::default()),
             SessionSecret::from_bytes(vec![3; 32]),
@@ -1069,14 +1289,14 @@ mod tenants {
     }
 
     /// `table` with `defs` on side A, and a user there holding `codenames`.
-    async fn table_and_user<DB: crate::tenancy::TenantDb>(
-        tt: &crate::testkit::two_tenants::TwoTenants<DB>,
-        side: crate::testkit::two_tenants::Side,
+    async fn table_and_user<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+        side: rustango::testkit::two_tenants::Side,
         table: &str,
         defs: &[(&str, &str)],
         codenames: &[&str],
     ) -> i64 {
-        use crate::auth::permissions::{set_user_perm, Grantor};
+        use rustango::auth::permissions::{set_user_perm, Grantor};
         let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
         create(&ddl, table, defs).await;
         let pool = tt.pool(side).await.unwrap();
@@ -1085,7 +1305,7 @@ mod tenants {
             .seed_users(
                 side,
                 &[name.as_str()],
-                &crate::testkit::secrets::password("user"),
+                &rustango::testkit::secrets::password("user"),
             )
             .await
             .unwrap()
@@ -1094,7 +1314,7 @@ mod tenants {
         for c in codenames {
             set_user_perm(
                 Grantor::System,
-                crate::auth::UserId::new(id),
+                rustango::auth::UserId::new(id),
                 c,
                 true,
                 &pool,
@@ -1108,10 +1328,10 @@ mod tenants {
     /// Anonymous callers, callers without the action's codename and foreign
     /// tokens are refused before the resolver runs; the codenames are read
     /// once per request, shared by the router and the view.
-    async fn access_is_checked_before_resolving<DB: crate::tenancy::TenantDb>(
-        tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+    async fn access_is_checked_before_resolving<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
     ) {
-        use crate::testkit::two_tenants::Side;
+        use rustango::testkit::two_tenants::Side;
         use std::sync::atomic::Ordering;
         let defs = [("id", "BIGINT PRIMARY KEY"), ("n", "BIGINT NULL")];
         let id = table_and_user(tt, Side::A, "dyn_ac", &defs, &["dyn_ac.view"]).await;
@@ -1121,7 +1341,7 @@ mod tenants {
             .seed_users(
                 Side::A,
                 &["dyn-a-none"],
-                &crate::testkit::secrets::password("user"),
+                &rustango::testkit::secrets::password("user"),
             )
             .await
             .unwrap()
@@ -1185,13 +1405,9 @@ mod tenants {
         // A superuser reads no codenames; a user reads them once.
         let pool = tt.pool(Side::A).await.unwrap();
         let (_, read) = QueryCounter::scope(async {
-            let perms = crate::auth::access::RequestPerms::default();
-            let r = perms
-                .get(
-                    crate::auth::grants::Holder::TenantUser(crate::auth::UserId::new(id)),
-                    &pool,
-                )
-                .await;
+            let mut ext = axum::http::Extensions::new();
+            let uid = rustango::auth::UserId::new(id);
+            let r = rustango::auth::permissions::CallerPerms::read(&mut ext, uid, &pool).await;
             (r.unwrap(), QueryCounter::current())
         })
         .await;
@@ -1218,14 +1434,14 @@ mod tenants {
     }
 
     fn owned(v: DynView) -> Result<DynView, DynModelError> {
-        v.owned_by(crate::api::viewset::OwnedBy::column("owner_id"))
+        v.owned_by(rustango::api::viewset::OwnedBy::column("owner_id"))
     }
 
     /// `owned_by` scopes reads to the caller's rows and pins the owner on create.
-    async fn owned_by_scopes_rows_to_the_caller<DB: crate::tenancy::TenantDb>(
-        tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+    async fn owned_by_scopes_rows_to_the_caller<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
     ) {
-        use crate::testkit::two_tenants::Side;
+        use rustango::testkit::two_tenants::Side;
         let defs = [
             ("id", "BIGINT PRIMARY KEY"),
             ("owner_id", "BIGINT NULL"),
@@ -1283,22 +1499,81 @@ mod tenants {
         drop_table(&tt.pools().ddl_pool(a).await.unwrap(), "dyn_own").await;
     }
 
+    /// Two tenants own a table of one name with other columns. One router,
+    /// asked in turn, gives each its own columns and row, also from its cache.
+    async fn one_table_name_in_two_tenants_never_crosses<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    ) {
+        use rustango::testkit::two_tenants::Side;
+        let sides = [
+            (Side::A, "only_a", "only_b", 1),
+            (Side::B, "only_b", "only_a", 2),
+        ];
+        let mut ids = Vec::new();
+        for (side, col, _, n) in sides {
+            let defs = [("id", "BIGINT PRIMARY KEY"), (col, "BIGINT NULL")];
+            ids.push(table_and_user(tt, side, "dyn_ab", &defs, &["dyn_ab.view"]).await);
+            let pool = tt.pool(side).await.unwrap();
+            let t = pool.dialect().quote_ident("dyn_ab");
+            exec(&pool, &format!("INSERT INTO {t} VALUES ({n}, {n})")).await;
+        }
+        let tables = DynTables::allow(&[])
+            .unwrap()
+            .all_columns(&["dyn_ab"])
+            .unwrap();
+        let router = DynRouter::new(tables);
+        let app = tenant_app(tt, &router);
+        for round in 1..=2 {
+            for ((side, col, other, n), id) in sides.into_iter().zip(&ids) {
+                let org = tt.org(side);
+                let who = Some((*id, org, false));
+                let (s, body) = as_user(&app, "GET", "/api/dyn_ab", org, who, None).await;
+                assert_eq!(s, StatusCode::OK, "{side:?} round {round}: {body}");
+                let got = rows(body.to_string().as_bytes());
+                assert_eq!(got.len(), 1, "{side:?} round {round}: {body}");
+                assert_eq!(got[0][col].as_i64(), Some(n), "{side:?} round {round}");
+                assert!(
+                    got[0].get(other).is_none(),
+                    "{side:?} round {round}: {body}"
+                );
+            }
+        }
+        assert_eq!(router.cached(), 2, "one view per tenant");
+        for side in [Side::A, Side::B] {
+            drop_table(&tt.pools().ddl_pool(tt.org(side)).await.unwrap(), "dyn_ab").await;
+        }
+    }
+
     /// Removes the alias rule when a test ends, even on a panic.
     struct AliasRule;
 
     impl Drop for AliasRule {
         fn drop(&mut self) {
-            crate::sql::schema_alias::uninstall_for_tests();
+            rustango::testkit::reset_schema_aliases();
         }
+    }
+
+    /// The tenant's schema, or in database mode its database.
+    async fn own_name(org: &rustango::core::tenant::Org, pool: &Pool) -> String {
+        use rustango::sql::DialectKind;
+        let sql = match (org.storage_mode, pool.dialect().kind()) {
+            (rustango::core::tenant::StorageMode::Schema, _) => "SELECT current_schema()::text",
+            (_, DialectKind::Postgres) => "SELECT current_database()::text",
+            _ => "SELECT DATABASE()",
+        };
+        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+            .await
+            .unwrap();
+        rows[0].0.clone()
     }
 
     /// One alias names each tenant's own sibling: a model reflected through a
     /// tenant's pool reads that tenant's columns and rows.
-    async fn aliases_resolve_per_tenant<DB: crate::tenancy::TenantDb>(
-        tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+    async fn aliases_resolve_per_tenant<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
     ) {
-        use crate::sql::DialectKind;
-        use crate::testkit::two_tenants::Side;
+        use rustango::sql::DialectKind;
+        use rustango::testkit::two_tenants::Side;
         let pools = [
             tt.pool(Side::A).await.unwrap(),
             tt.pool(Side::B).await.unwrap(),
@@ -1306,18 +1581,18 @@ mod tenants {
         if pools[0].dialect().kind() == DialectKind::Sqlite {
             return; // No aliases; `sqlite_aliases_are_refused_without_sql`.
         }
-        let names: Vec<String> = pools
-            .iter()
-            .map(|p| crate::sql::schema_alias::pool_target_name(p).expect("a tenant's place"))
-            .collect();
-        let rule = crate::tenancy::SchemaAliasRule::new(
+        let mut names = Vec::new();
+        for (side, pool) in [Side::A, Side::B].into_iter().zip(&pools) {
+            names.push(own_name(tt.org(side), pool).await);
+        }
+        let rule = rustango::tenancy::SchemaAliasRule::new(
             &format!("(?P<prefix>{}|{})", names[0], names[1]),
-            crate::tenancy::NoTenant::Logical,
+            rustango::tenancy::NoTenant::Logical,
             [("dw", "{prefix}_dw")],
         )
         .unwrap();
-        crate::sql::schema_alias::uninstall_for_tests();
-        crate::tenancy::install_schema_aliases(rule).unwrap();
+        rustango::testkit::reset_schema_aliases();
+        rustango::tenancy::install_schema_aliases(rule).unwrap();
         let _rule = AliasRule;
         for (side, name, col) in [
             (Side::A, &names[0], "only_a"),
@@ -1383,11 +1658,12 @@ mod tenants {
         }
     }
 
-    crate::two_tenants_test! {
+    rustango::two_tenants_test! {
         scenarios: [
             tenant_router_checks_the_callers_tenant,
             access_is_checked_before_resolving,
             owned_by_scopes_rows_to_the_caller,
+            one_table_name_in_two_tenants_never_crosses,
             aliases_resolve_per_tenant,
         ],
     }

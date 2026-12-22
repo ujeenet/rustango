@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- Runtime models moved to the new crate `rustango-dynmodels`. `rustango::dynmodel` and the feature `dyn_models` are gone, also from `batteries`. The log target is now `rustango_dynmodels`, and `DynModel::pk` returns an `Option`. See UPGRADING.md.
 - `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
 - A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
 
@@ -10404,8 +10405,7 @@ flow. Was the second-most-requested roadmap item after
 $ cargo run -- wizard
 
 rustango wizard — interactive setup
-===================================
-Press Enter to accept the default, or type your own value. Each
+============================Press Enter to accept the default, or type your own value. Each
 step asks before running; type `n` to skip.
 
 Scaffold a new app? [Y/n]

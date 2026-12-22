@@ -1,7 +1,7 @@
 //! A [`ViewSet`] over a [`DynModel`], for a table code names.
 
 use super::{DynModel, DynModelError};
-use crate::api::viewset::ViewSet;
+use rustango::api::viewset::ViewSet;
 
 impl DynModel {
     /// The REST endpoints for `fields`, mountable only on this model's
@@ -9,12 +9,25 @@ impl DynModel {
     ///
     /// # Errors
     /// [`DynModelError::UnknownField`] or [`DynModelError::CredentialField`]
-    /// for a name in `fields`.
+    /// for a name in `fields`; [`DynModelError::NoSinglePrimaryKey`] for a
+    /// table without one.
     pub fn viewset(&self, fields: &[&str]) -> Result<ViewSet, DynModelError> {
+        self.key()?;
         self.check_fields(fields)?;
-        Ok(ViewSet::for_model(self.schema, fields)
-            .pinned(self.target.clone(), self.own.clone())
-            .strict_bodies(true))
+        Ok(rustango::__dynmodels::viewset(
+            self.schema,
+            fields,
+            &self.pin,
+        ))
+    }
+
+    /// Every name is a column a list may be ordered by.
+    pub(crate) fn check_sortable(&self, fields: &[&str]) -> Result<(), DynModelError> {
+        self.check_fields(fields)?;
+        for f in fields {
+            self.check_plain(f)?;
+        }
+        Ok(())
     }
 
     /// Every name is a column that is no credential.

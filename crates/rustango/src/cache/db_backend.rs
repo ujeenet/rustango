@@ -131,7 +131,7 @@ fn head(s: &str) -> &str {
 }
 
 /// The table `migrate` creates, and the CLI verbs' default.
-pub(crate) const DEFAULT_TABLE: &str = "rustango_cache";
+pub(crate) const DEFAULT_TABLE: &str = crate::core::framework_table("rustango_cache");
 
 /// The `expires` index of [`DEFAULT_TABLE`].
 const DEFAULT_INDEXES: &[crate::sql::BootIndex] = &[crate::sql::BootIndex {

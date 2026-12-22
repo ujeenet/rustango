@@ -180,7 +180,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::cache` | Backends de cache |
 | `rustango::cache_page` | Middleware de cache de page |
 | `rustango::cors` | Décisions de politique CORS |
-| `rustango::dyn_models` | Modèles à l'exécution : une vue avec ses propres codenames que le contrôle de codenames du routeur bloque encore |
+| `rustango_dynmodels` | Modèles à l'exécution : une vue avec ses propres codenames que le contrôle de codenames du routeur bloque encore |
 | `rustango::email::smtp` | Transport SMTP |
 | `rustango::email_jobs` | Deux files sur une table de jobs avec des mailers différents |
 | `rustango::error` | La cause d'une 5xx, que le corps de la réponse ne divulgue pas |

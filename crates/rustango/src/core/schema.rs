@@ -1630,6 +1630,34 @@ pub(crate) const fn is_temp_table_name(table: &str) -> bool {
     t.len() >= p.len() && t[0] == p[0] && t[1] == p[1] && t[2] == p[2] && t[3] == p[3]
 }
 
+/// Whether `table` is one of the framework's own: `rustango_` after any
+/// leading underscores, in any ASCII case.
+pub(crate) const fn is_framework_table(table: &str) -> bool {
+    let (t, p) = (table.as_bytes(), b"rustango_");
+    let mut at = 0;
+    while at < t.len() && t[at] == b'_' {
+        at += 1;
+    }
+    let mut i = 0;
+    while i < p.len() {
+        if at + i >= t.len() || t[at + i].to_ascii_lowercase() != p[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `name`, which must be an [`is_framework_table`]: a table the framework
+/// creates without a model takes its name through here, or is not protected.
+pub(crate) const fn framework_table(name: &'static str) -> &'static str {
+    assert!(
+        is_framework_table(name),
+        "a framework table starts with `rustango_`, after any underscores"
+    );
+    name
+}
+
 /// One auto-applied query filter, from
 /// `#[rustango(global_scope(name = "...", apply = fn))]` on the model
 /// struct. It is folded into every [`crate::query::QuerySet`] for
@@ -3196,6 +3224,14 @@ mod tests {
         use super::is_temp_table_name as temp;
         assert!(temp("tmp_x") && temp("tmp_"));
         assert!(!temp("tmp") && !temp("tmpx") && !temp("item_tmp_") && !temp(""));
+    }
+
+    #[test]
+    fn a_framework_table_is_known_after_any_underscores() {
+        use super::is_framework_table as ours;
+        assert!(ours("rustango_jobs") && ours("__RUSTANGO_migrations__"));
+        assert!(ours("_rustango_rebuild_t"));
+        assert!(!ours("rustango") && !ours("__") && !ours("") && !ours("my_rustango_t"));
     }
 
     #[test]

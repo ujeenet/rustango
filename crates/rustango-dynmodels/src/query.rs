@@ -3,11 +3,13 @@
 
 use super::model::Refused;
 use super::{DynModel, DynModelError, DynRow};
-use crate::core::{
-    FieldSchema, FieldType, Model, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, WhereExpr,
+use rustango::__dynmodels as seam;
+use rustango::core::{
+    CountQuery, FieldSchema, FieldType, Model, ModelSchema, Op, SearchClause, SelectQuery,
+    SqlValue, WhereExpr,
 };
-use crate::query::QuerySet;
-use crate::sql::{DialectKind, Pool, SqlExecutor};
+use rustango::query::QuerySet;
+use rustango::sql::{DialectKind, Pool, SqlExecutor};
 
 /// The `T` of a runtime queryset; the schema comes from the model.
 pub(crate) struct Unbound;
@@ -43,7 +45,7 @@ impl std::fmt::Debug for DynQuerySet {
 impl DynQuerySet {
     pub(crate) fn new(model: DynModel) -> Self {
         Self {
-            qs: QuerySet::for_schema(model.schema()),
+            qs: seam::queryset(model.schema()),
             model,
             search: None,
             secrets: false,
@@ -213,17 +215,16 @@ impl DynQuerySet {
         self,
         exec: E,
     ) -> Result<Vec<DynRow>, DynModelError> {
-        self.model.check_target(&exec)?;
+        let run = self.model.on(exec)?;
         let secrets = self.secrets;
         let (select, model) = self.compile_parts()?;
         let fields: Vec<_> = model.read_fields(secrets).collect();
-        let rows = model
-            .scoped(crate::sql::rows_as_json_strict_on(exec, &select, &fields))
-            .await?;
+        let rows = run.rows(&select, &fields).await?;
         rows.into_iter().map(DynRow::from_value).collect()
     }
 
-    /// The first row by the queryset's order, else by primary key.
+    /// The first row by the queryset's order, else by primary key. With
+    /// neither, any one row.
     ///
     /// # Errors
     /// As [`Self::fetch`].
@@ -239,7 +240,7 @@ impl DynQuerySet {
         mut self,
         exec: E,
     ) -> Result<Option<DynRow>, DynModelError> {
-        self.qs = self.qs.ordered_or_by_pk().limit(1);
+        self.qs = seam::ordered_or_by_pk(self.qs).limit(1);
         Ok(self.fetch_on(exec).await?.into_iter().next())
     }
 
@@ -252,12 +253,9 @@ impl DynQuerySet {
     /// # Errors
     /// As [`Self::count`].
     pub async fn count_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<i64, DynModelError> {
-        self.model.check_target(&exec)?;
-        let (select, model) = self.compile_parts()?;
-        let count = crate::core::CountQuery::from_select(select);
-        Ok(model
-            .scoped(crate::sql::count_rows_on(exec, &count))
-            .await?)
+        let run = self.model.on(exec)?;
+        let (select, _) = self.compile_parts()?;
+        Ok(run.count(&CountQuery::from_select(select)).await?)
     }
 
     /// # Errors
@@ -269,13 +267,9 @@ impl DynQuerySet {
     /// # Errors
     /// As [`Self::count`].
     pub async fn exists_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<bool, DynModelError> {
-        self.model.check_target(&exec)?;
-        let (select, model) = self.compile_parts()?;
-        let exists = crate::core::CountQuery::exists(select);
-        let n = model
-            .scoped(crate::sql::count_rows_on(exec, &exists))
-            .await?;
-        Ok(n > 0)
+        let run = self.model.on(exec)?;
+        let (select, _) = self.compile_parts()?;
+        Ok(run.count(&CountQuery::exists(select)).await? > 0)
     }
 
     /// Delete every matching row; returns how many went. A soft-delete
@@ -290,7 +284,7 @@ impl DynQuerySet {
     /// # Errors
     /// As [`Self::count`].
     pub async fn delete_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<u64, DynModelError> {
-        self.model.check_target(&exec)?;
+        let run = self.model.on(exec)?;
         if let Some(e) = self.error {
             return Err(e.into());
         }
@@ -305,8 +299,7 @@ impl DynQuerySet {
             return Err(DynModelError::SearchOnDelete);
         }
         let delete = self.qs.compile_delete()?;
-        let run = crate::sql::executor::delete_on(&delete, exec);
-        Ok(self.model.scoped(run).await?)
+        Ok(run.delete(&delete).await?)
     }
 }
 
