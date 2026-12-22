@@ -212,6 +212,38 @@ pub struct Faded {
     pub label: String,
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "oqe_basket",
+    app = "oqe",
+    m2m(
+        name = "items",
+        to = "oqe_item",
+        through = "oqe_basket_item",
+        src = "basket_id",
+        dst = "item_id"
+    ),
+    m2m(
+        name = "parts",
+        to = "oqe_part",
+        through = "oqe_basket_part",
+        src = "basket_id",
+        dst = "part_id"
+    )
+)]
+pub struct Basket {
+    #[rustango(primary_key)]
+    pub id: i64,
+}
+
+/// Another app's table, of which this one declares the key only.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "oqe_part", app = "oqe", managed = false)]
+pub struct Part {
+    #[rustango(primary_key)]
+    pub id: i64,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     for t in [
@@ -1447,6 +1479,347 @@ async fn last_of_a_slice(pool: &Pool) {
     assert_eq!(id(by_id().last(pool).await.expect("whole")), Some(5));
 }
 
+/// `Err(UnknownField)` for `field`, so no database guessed at the name.
+fn assert_unknown<T: std::fmt::Debug>(got: Result<T, ExecError>, field: &str) {
+    assert!(
+        matches!(&got, Err(ExecError::Query(QueryError::UnknownField { field: f, .. })) if f == field),
+        "{field}: {got:?}"
+    );
+}
+
+/// A typo in any aggregate fails before the database sees it.
+async fn a_misspelled_aggregate_column_is_refused(pool: &Pool) {
+    use rustango::core::{aggregates as agg, AggregateExpr as A, Expr, TypedExpr};
+    seed_scores(pool).await;
+    let flat: Vec<A> = vec![
+        agg::sum("scroe").into(),
+        agg::avg("scroe").into(),
+        agg::min("scroe").into(),
+        agg::max("scroe").into(),
+        agg::count("scroe").into(),
+        agg::count_distinct("scroe").into(),
+        agg::any_value("scroe").into(),
+        agg::stddev("scroe").into(),
+        agg::stddev_pop("scroe").into(),
+        agg::variance("scroe").into(),
+        agg::variance_pop("scroe").into(),
+        agg::sum("scroe").default(0_i64).into(),
+        agg::sum("scroe").filter(Item::id.gt(0_i64)).into(),
+        A::array_agg("scroe"),
+        A::jsonb_agg("scroe"),
+        A::string_agg("scroe", ","),
+        A::string_agg_ordered("title", ",", &[("scroe", false)]),
+    ];
+    for expr in flat {
+        // One summary row, a grouped query, and one over a derived table.
+        let whole = Item::objects().aggregate().annotate("v", expr.clone());
+        assert_unknown(whole.fetch(pool).await, "scroe");
+        let grouped = Item::objects()
+            .values(&["category"])
+            .annotate("v", expr.clone());
+        assert_unknown(grouped.fetch(pool).await, "scroe");
+        let derived = Item::objects()
+            .distinct()
+            .aggregate()
+            .annotate("v", expr.clone());
+        assert_unknown(derived.fetch(pool).await, "scroe");
+        let hidden = Item::objects()
+            .aggregate()
+            .group_by("category")
+            .alias("v", expr.clone())
+            .order_by(&[("v", true)]);
+        assert_unknown(hidden.fetch(pool).await, "scroe");
+        let having = TypedExpr::from_where_expr(WhereExpr::Not(Box::new(WhereExpr::ExprCompare {
+            lhs: Expr::Aggregate(Box::new(expr)),
+            op: Op::Gt,
+            rhs: Expr::Literal(0_i64.into()),
+        })));
+        let having = Item::objects()
+            .values(&["category"])
+            .annotate("n", A::Count(None))
+            .having(having);
+        assert_unknown(having.fetch(pool).await, "scroe");
+    }
+    assert_unknown(Item::objects().sum::<f64>("scroe", pool).await, "scroe");
+}
+
+/// The relation's own model names the column, for a many-to-many too.
+async fn a_misspelled_relation_aggregate_column_is_refused(pool: &Pool) {
+    let q = Basket::objects().annotate_sum("items", "scroe").compile();
+    assert_unknown(q.map_err(ExecError::from), "scroe");
+    let q = Basket::objects().annotate_sum("items", "score").compile();
+    assert!(q.is_ok(), "{q:?}");
+    // A partial, unmanaged model does not know the table's other columns.
+    let q = Basket::objects().annotate_sum("parts", "weight").compile();
+    assert!(q.is_ok(), "{q:?}");
+    let _ = pool;
+}
+
+/// A bare column in `having` is checked; a column and an alias still work.
+async fn a_misspelled_having_column_is_refused(pool: &Pool) {
+    use rustango::core::{AggregateExpr as A, ColumnFilter, Expr, Filter, TypedExpr};
+    seed_scores(pool).await;
+    let having = |w: WhereExpr| {
+        Item::objects()
+            .values(&["category"])
+            .annotate("n", A::Count(None))
+            .having(TypedExpr::from_where_expr(w))
+    };
+    let compare = |lhs, rhs| WhereExpr::ExprCompare {
+        lhs,
+        op: Op::Eq,
+        rhs,
+    };
+    let bad = [
+        WhereExpr::Predicate(Filter::new("categroy", Op::Eq, "a")),
+        WhereExpr::ColumnCompare(ColumnFilter::new(
+            "categroy",
+            Op::Eq,
+            Expr::Column("category"),
+        )),
+        WhereExpr::ColumnCompare(ColumnFilter::new(
+            "category",
+            Op::Eq,
+            Expr::Column("categroy"),
+        )),
+        compare(Expr::Column("categroy"), Expr::Literal("a".into())),
+        WhereExpr::Not(Box::new(WhereExpr::Predicate(Filter::new(
+            "categroy",
+            Op::Eq,
+            "a",
+        )))),
+        WhereExpr::InSubquery {
+            column: "categroy",
+            negated: false,
+            subquery: Box::new(Item::objects().compile().unwrap()),
+        },
+    ];
+    for w in bad {
+        assert_unknown(having(w).fetch(pool).await, "categroy");
+    }
+    // A joined column, on the joined rows and on the ones DISTINCT derives.
+    let on = || WhereExpr::ExprCompare {
+        lhs: aliased("c", "num"),
+        op: Op::Eq,
+        rhs: aliased("oqe_city", "country"),
+    };
+    for (alias, distinct) in [("c", false), ("c", true), ("oqe_city", false)] {
+        let mut qs = City::objects().join(Join::inner(Country::SCHEMA, "c", on()));
+        if distinct {
+            qs = qs.distinct();
+        }
+        let q =
+            qs.values(&["c.num"])
+                .annotate("n", A::Count(None))
+                .having(TypedExpr::from_where_expr(compare(
+                    aliased(alias, "nmu"),
+                    Expr::Literal(1_i64.into()),
+                )));
+        assert_unknown(q.fetch(pool).await, "nmu");
+    }
+    for w in [
+        WhereExpr::Predicate(Filter::new("category", Op::Eq, "a")),
+        compare(Expr::Column("category"), Expr::Literal("a".into())),
+    ] {
+        let rows = having(w).fetch(pool).await.expect("a grouped column");
+        assert_eq!((rows.len(), &rows[0]["n"]), (1, &2_i64.into()));
+    }
+    for w in [
+        WhereExpr::Predicate(Filter::new("n", Op::Gt, 1_i64)),
+        WhereExpr::ColumnCompare(ColumnFilter::new("n", Op::Gt, Expr::Literal(1_i64.into()))),
+        WhereExpr::ExprCompare {
+            lhs: Expr::Column("n"),
+            op: Op::Gt,
+            rhs: Expr::Literal(1_i64.into()),
+        },
+    ] {
+        let q = having(w);
+        if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+            // PostgreSQL knows no alias in HAVING; the check lets it through.
+            assert!(q.compile().is_ok());
+            continue;
+        }
+        let rows = q.fetch(pool).await.expect("an alias");
+        assert_eq!((rows.len(), &rows[0]["n"]), (1, &2_i64.into()));
+    }
+}
+
+async fn seed_scores(pool: &Pool) {
+    for (id, category, score) in [(1, "a", 1.5), (2, "a", 2.0), (3, "b", 4.0)] {
+        Item {
+            id,
+            category: category.into(),
+            title: format!("t{id}"),
+            middle: None,
+            out: None,
+            score,
+            created_at: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
+        }
+        .insert(pool)
+        .await
+        .expect("item");
+    }
+}
+
+/// Columns, field names and a joined model's columns still aggregate.
+async fn good_aggregate_columns_still_work(pool: &Pool) {
+    use rustango::core::aggregates::{count, max, sum};
+    for (id, num) in [(1, 100), (2, 200)] {
+        Country { id, num }.insert(pool).await.expect("country");
+        City {
+            id,
+            country: ForeignKey::new(num),
+        }
+        .insert(pool)
+        .await
+        .expect("city");
+    }
+    let join = || {
+        Join::inner(
+            Country::SCHEMA,
+            "c",
+            WhereExpr::ExprCompare {
+                lhs: aliased("c", "num"),
+                op: Op::Eq,
+                rhs: aliased("oqe_city", "country"),
+            },
+        )
+        .with_project(vec!["num"])
+    };
+    // A column only the joined model has, bare.
+    let rows = City::objects()
+        .join(join())
+        .aggregate()
+        .annotate("top", max("num").into())
+        .fetch(pool)
+        .await
+        .expect("joined column");
+    assert_eq!(rows[0]["top"], 200_i64.into());
+    // The same one out of the derived table a DISTINCT needs.
+    let rows = City::objects()
+        .join(join())
+        .distinct()
+        .aggregate()
+        .annotate("top", max("c__num").into())
+        .fetch(pool)
+        .await
+        .expect("derived column");
+    assert_eq!(rows[0]["top"], 200_i64.into());
+
+    for n in [5, 7] {
+        Renamed {
+            id: rustango::sql::Auto::Unset,
+            n,
+        }
+        .insert(pool)
+        .await
+        .expect("renamed");
+    }
+    // By column, by field name, and by typed column; the lifted HAVING too.
+    for expr in [count("renamed_id"), count("id"), count(Renamed::id)] {
+        let rows = Renamed::objects()
+            .aggregate()
+            .annotate("v", expr.into())
+            .annotate("s", sum(Renamed::n).into())
+            .filter("v", Op::Gt, 1_i64)
+            .fetch(pool)
+            .await
+            .expect("renamed key");
+        assert_eq!(
+            (&rows[0]["v"], &rows[0]["s"]),
+            (&2_i64.into(), &12_i64.into())
+        );
+    }
+}
+
+/// SQLite reads `LIMIT -1` as "no limit"; the others refused at run time.
+async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
+    fn refused<T: std::fmt::Debug>(got: Result<T, ExecError>, clause: &str, value: i64) {
+        assert!(
+            matches!(
+                &got,
+                Err(ExecError::Query(QueryError::NegativeSlice { clause: c, value: v, .. }))
+                    if *c == clause && *v == value
+            ),
+            "{clause} {value}: {got:?}"
+        );
+    }
+    seed_scores(pool).await;
+    let items = Item::objects;
+    refused(items().limit(-1).fetch(pool).await, "limit", -1);
+    refused(items().offset(-2).fetch(pool).await, "offset", -2);
+    refused(items().limit(5).offset(-1).fetch(pool).await, "offset", -1);
+    refused(items().limit(-1).count(pool).await, "limit", -1);
+    refused(items().offset(-1).last(pool).await, "offset", -1);
+    refused(
+        items().limit(-1).sum::<f64>("score", pool).await,
+        "limit",
+        -1,
+    );
+    refused(items().none().limit(-1).fetch(pool).await, "limit", -1);
+    refused(
+        items().limit(-1).values_dict(&["id"]).fetch(pool).await,
+        "limit",
+        -1,
+    );
+    // The first branch of a union, and the merged result.
+    refused(
+        items().limit(-1).union(items()).fetch(pool).await,
+        "limit",
+        -1,
+    );
+    refused(
+        items().union(items()).offset(-1).fetch(pool).await,
+        "offset",
+        -1,
+    );
+    // The other branch: kept for the terminal, and never a panic.
+    let bad = || items().limit(-1);
+    refused(items().union(bad()).fetch(pool).await, "limit", -1);
+    refused(items().union_all(bad()).fetch(pool).await, "limit", -1);
+    refused(items().intersection(bad()).fetch(pool).await, "limit", -1);
+    refused(items().difference(bad()).fetch(pool).await, "limit", -1);
+    refused(items().union(bad()).count(pool).await, "limit", -1);
+    let two = items().union(bad()).union(items().offset(-2));
+    refused(two.fetch(pool).await, "limit", -1);
+    let summed = items().union(bad()).aggregate();
+    let summed = summed.annotate("n", rustango::core::AggregateExpr::Count(None));
+    refused(summed.fetch(pool).await, "limit", -1);
+    // A write must not lose the branch and reach every row.
+    let gone = items().union(bad()).compile_delete();
+    refused(gone.map_err(ExecError::from), "limit", -1);
+    assert_eq!(items().count(pool).await.unwrap(), 3);
+    let grouped = || {
+        items()
+            .values(&["category"])
+            .annotate("n", rustango::core::AggregateExpr::Count(None))
+    };
+    refused(grouped().limit(-1).fetch(pool).await, "limit", -1);
+    refused(grouped().offset(-3).fetch(pool).await, "offset", -3);
+    // The pagers hand the page size on as it is.
+    refused(Item::take(-1, pool).await, "limit", -1);
+    refused(Item::for_page(1, -10, pool).await, "limit", -10);
+    refused(items().paginate(1, -10, pool).await, "limit", -10);
+    refused(
+        Item::chunk(-1, pool, |_| async { Ok(()) }).await,
+        "limit",
+        -1,
+    );
+
+    // A corrected call wins, zero is fine, and a huge page is just empty.
+    assert_eq!(
+        items().limit(-1).limit(2).fetch(pool).await.unwrap().len(),
+        2
+    );
+    assert_eq!(items().limit(0).fetch(pool).await.unwrap().len(), 0);
+    assert_eq!(items().offset(0).fetch(pool).await.unwrap().len(), 3);
+    let far = items()
+        .paginate(i64::MAX, 10, pool)
+        .await
+        .expect("far page");
+    assert_eq!((far.0.len(), far.1), (0, 3));
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -1487,5 +1860,10 @@ tri_dialect_test! {
         latest_and_earliest_skip_nulls,
         last_of_a_slice,
         a_dropped_column_is_an_error,
+        a_misspelled_aggregate_column_is_refused,
+        a_misspelled_relation_aggregate_column_is_refused,
+        a_misspelled_having_column_is_refused,
+        good_aggregate_columns_still_work,
+        a_negative_limit_or_offset_is_refused,
     ],
 }

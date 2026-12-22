@@ -249,6 +249,18 @@ async fn reflected_tables_query_like_derived_ones() {
             .await
             .unwrap();
         assert_eq!(ids(page), [1], "{b:?}");
+        for sliced in [m.objects().limit(-1), m.objects().offset(-1)] {
+            let got = sliced.fetch(&pool).await;
+            assert!(
+                matches!(
+                    got,
+                    Err(DynModelError::Query(
+                        crate::core::QueryError::NegativeSlice { value: -1, .. }
+                    ))
+                ),
+                "{b:?}: {got:?}"
+            );
+        }
         let path = m
             .objects()
             .filter("data__a__gt", 3_i64)

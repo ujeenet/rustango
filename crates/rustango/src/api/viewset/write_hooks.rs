@@ -131,6 +131,7 @@ pub enum HookError {
     /// A column a hook may not read or set: a bug in the hook, a logged `500`.
     Column(String),
 }
+crate::sql::retry_error!(HookError, [Db]);
 
 impl std::fmt::Display for HookError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

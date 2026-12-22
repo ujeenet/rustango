@@ -76,7 +76,7 @@ async fn sees_a_concurrent_commit(
             let before = Note::objects().fetch(&q).await?.len();
             Note { id }.insert(&other).await?;
             let after = Note::objects().fetch(&q).await?.len();
-            Ok((before, after))
+            Ok::<_, ExecError>((before, after))
         })
     })
     .await
@@ -91,7 +91,7 @@ async fn isolation_level_is_read_back_in_the_block(pool: &Pool) {
             let q = p.clone();
             let opts = AtomicOptions::new().isolation(Isolation::Serializable);
             let inside = atomic_with(&p, opts, |_tx| {
-                Box::pin(async move { Ok(pg_level(&q).await) })
+                Box::pin(async move { Ok::<_, ExecError>(pg_level(&q).await) })
             })
             .await
             .unwrap();
@@ -114,9 +114,11 @@ async fn isolation_level_is_read_back_in_the_block(pool: &Pool) {
         // SQLite is always serializable: any level is accepted.
         rustango::sql::DialectKind::Sqlite => {
             let opts = AtomicOptions::new().isolation(Isolation::ReadCommitted);
-            atomic_with(&p, opts, |_tx| Box::pin(async move { Ok(()) }))
-                .await
-                .unwrap();
+            atomic_with(&p, opts, |_tx| {
+                Box::pin(async move { Ok::<_, ExecError>(()) })
+            })
+            .await
+            .unwrap();
         }
         _ => unreachable!("unhandled variant"),
     }
@@ -208,8 +210,11 @@ async fn nested_options_are_refused(pool: &Pool) {
             "got {nested:?}"
         );
         let opts = AtomicOptions::new();
-        atomic_with(&r, opts, |_sp| Box::pin(async move { Ok(()) })).await?;
-        Ok(())
+        atomic_with(&r, opts, |_sp| {
+            Box::pin(async move { Ok::<_, ExecError>(()) })
+        })
+        .await?;
+        Ok::<_, ExecError>(())
     })
     .await
     .unwrap();

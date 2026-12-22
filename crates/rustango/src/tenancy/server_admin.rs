@@ -73,6 +73,7 @@ pub enum TenantDbError {
         leftover: String,
     },
 }
+crate::sql::retry_error!(TenantDbError, [Exec]);
 
 impl From<TenantDbError> for TenancyError {
     fn from(e: TenantDbError) -> Self {

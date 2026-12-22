@@ -110,7 +110,7 @@ async fn read_sees_uncommitted_write(pool: &Pool) {
         let values = Note::objects().values_list(&["id"]).fetch(&q).await?.len();
         let raw: Vec<(i64,)> =
             raw_query_pool("SELECT id FROM ajr_note ORDER BY id", vec![], &q).await?;
-        Ok((
+        Ok::<_, ExecError>((
             rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
             count,
             exists,
@@ -205,7 +205,7 @@ async fn cancelled_joined_writes_leave_the_block_usable(pool: &Pool) {
         }
         put(tx, 1).await?;
         Note::objects().count(&q).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .expect("the block stays usable");
@@ -238,7 +238,7 @@ async fn concurrent_reads_are_refused(pool: &Pool) {
             }
         }
         assert!(seen, "two reads at once were never refused");
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -254,7 +254,7 @@ async fn read_with_guard_held_is_refused(pool: &Pool) {
         assert!(matches!(r, Err(ExecError::NestedAtomic)), "got {r:?}");
         drop(guard);
         Note::objects().fetch(&q).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -401,7 +401,7 @@ async fn iterator_updating_rows_out_of_filter_visits_all(pool: &Pool) {
                 n.save(&q).await?;
             }
         }
-        Ok(visited)
+        Ok::<_, ExecError>(visited)
     }))
     .await
     .unwrap();
@@ -416,7 +416,7 @@ async fn iterator_with_other_order_is_refused(pool: &Pool) {
         let mut it = Note::objects().order_by(&[("label", false)]).iterator(1)?;
         let r = it.next_chunk(&q).await;
         assert!(matches!(r, Err(ExecError::InAtomic { .. })), "got {r:?}");
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -468,7 +468,7 @@ async fn sqlite_atomic_begins_immediate() {
     within(rustango::atomic!(&pool, |_tx| {
         let r = note(9, "theirs").insert(&other).await;
         assert!(r.is_err(), "another writer got in before the block wrote");
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();

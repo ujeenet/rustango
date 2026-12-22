@@ -12,6 +12,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A ViewSet throttle counts per signed-in user inside their tenant, else per IP. Without the `tenancy` feature only a `SessionLayer` login (feature `sessions`) counts as a user. `ThrottleKey::Ip` keeps the old count per IP. See UPGRADING.md.
 - `KeyBy::User` and `KeyBy::UserRoute` count a `SessionLayer` login as one user too. Before, such a request counted by IP.
 - `ThrottleRule` is `#[non_exhaustive]`: build it with `ThrottleRule::new(max, window_secs)`.
+- `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
+- A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
 
 ### Changed
 
@@ -29,6 +31,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `[tenancy]` settings `max_cached_database_pools`, `database_pool_max_connections`, `max_cached_scoped_pools` and `scoped_pool_max_connections` size the tenant pools without a new build. Unset keeps the defaults, `0` stops the start, and a number set in code wins. New projects have them in `config/default.toml`, commented out.
 - `Cache::incr_within(key, by, max, ttl)` adds to a counter only when the result is at most `max`. A cache of your own needs no change, but a wrapper around another cache should forward it.
 - `check --deploy` warns when a tenant pool cap is smaller than the number of active tenants.
+- New workspace crate `rustango-telemetry` 0.1.0: sends one span for each request, your own spans, request metrics and, when asked, the logs to an OpenTelemetry collector. A span never holds the real path or the query, and error texts only when asked, and an outside caller's trace is linked, not joined. Guide: `docs/telemetry.md`.
+- `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
+- Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
+
+### Fixed
+
+- The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
+- A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.
+- `union`, `union_all`, `intersection` and `difference` no longer panic on a branch that does not compile: the combined query returns the branch's error.
+- Switching a tenant to a derived login reports an aborted transaction as itself, not as "changed meanwhile".
 
 ## [0.98.0] — 2026-12-21
 

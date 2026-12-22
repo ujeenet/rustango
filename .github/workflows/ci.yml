@@ -1271,6 +1271,12 @@ jobs:
               cargo check -p rustango-schedules --features sqlite,admin --all-targets &&
               cargo check -p rustango-schedules --features sqlite,tenancy,admin-staff --all-targets &&
               cargo test -p rustango-schedules --features sqlite,tenancy,admin-staff --lib --test schedules_doc
+          - name: telemetry
+            run: >-
+              cargo check -p rustango-telemetry --features sqlite --all-targets &&
+              cargo check -p rustango-telemetry --features postgres --all-targets &&
+              cargo check -p rustango-telemetry --features mysql --all-targets &&
+              cargo test -p rustango-telemetry --features sqlite,tenancy
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94

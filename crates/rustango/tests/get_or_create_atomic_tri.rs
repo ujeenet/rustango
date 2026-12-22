@@ -142,7 +142,7 @@ async fn lost_race_through_the_pool(pool: &Pool) {
         }
         .insert(&q)
         .await?;
-        Ok(got)
+        Ok::<_, ExecError>(got)
     }))
     .await
     .expect("the block commits");
@@ -180,7 +180,7 @@ async fn lost_race_through_the_guard(pool: &Pool) {
             )
             .await?;
         put(tx, 6).await?;
-        Ok(got)
+        Ok::<_, ExecError>(got)
     }))
     .await
     .expect("the block commits");
@@ -223,7 +223,7 @@ async fn update_or_create_lost_race_through_the_guard(pool: &Pool) {
             )
             .await?;
         put(tx, 6).await?;
-        Ok(got)
+        Ok::<_, ExecError>(got)
     }))
     .await
     .expect("the block commits");
@@ -256,7 +256,7 @@ async fn created_inside_the_block_commits(pool: &Pool) {
             )
             .await?;
         put(tx, 6).await?;
-        Ok(got)
+        Ok::<_, ExecError>(got)
     }))
     .await
     .expect("the block commits");
@@ -285,7 +285,7 @@ async fn refused_with_the_guard_held(pool: &Pool) {
         assert!(matches!(got, Err(ExecError::NestedAtomic)), "got {got:?}");
         drop(g);
         put(tx, 6).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .expect("the block commits");
@@ -314,7 +314,7 @@ async fn cancelled_create_rolls_back(pool: &Pool) {
         .await;
         assert!(cancelled.is_err(), "create_fn should still be pending");
         put(tx, 6).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .expect("the block commits");

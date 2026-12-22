@@ -90,6 +90,7 @@ pub enum DynModelError {
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
 }
+crate::sql::retry_error!(DynModelError, [Exec]);
 
 impl DynModelError {
     /// A name no runtime model may serve, or no such table: over HTTP, one 404.

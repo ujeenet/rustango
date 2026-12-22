@@ -14,7 +14,7 @@ use super::run_list::{self, JobRun, RunFilter, RunSummary};
 use super::runs::{RunOutcome, RunRow, RUNS};
 use super::JobId;
 use crate::core::{FieldType, SelectQuery, SqlValue};
-use crate::sql::{DialectKind, ExecError, Pool};
+use crate::sql::{Cancel, DialectKind, ExecError, Pool};
 
 /// The live table: waiting and running jobs.
 pub(crate) const LIVE: &str = "rustango_jobs";
@@ -1014,10 +1014,6 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
         "SELECT pg_sequence_last_value(pg_get_serial_sequence(\
          quote_ident(current_schema()) || '.rustango_jobs', 'id')::regclass)",
     );
-    // A refused insert rolls back; this carries the dead row's unique key out.
-    type Refused = Option<(String, Option<String>)>;
-    let taken: std::sync::Arc<std::sync::Mutex<Refused>> = std::sync::Arc::default();
-    let slot = std::sync::Arc::clone(&taken);
     // No gap locks on MySQL, so a retry never holds up a `bury`.
     let opts = crate::sql::AtomicOptions::new().isolation(crate::sql::Isolation::ReadCommitted);
     let outcome = crate::sql::atomic_with(pool, opts, move |tx| {
@@ -1071,10 +1067,8 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
             binds.push(SqlValue::I64(dead_id));
             match crate::sql::raw_execute_tx(&insert, binds, &mut tx).await {
                 Err(e) if e.is_unique_violation() => {
-                    *slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((name, unique));
-                    return Err(ExecError::AtomicAborted);
+                    // Rolls back, and carries the dead row's unique key out.
+                    return Err(Cancel::With((name, unique)));
                 }
                 other => other?,
             };
@@ -1083,13 +1077,10 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
         })
     })
     .await;
-    let refused = taken
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    match (outcome, refused) {
-        (Err(ExecError::AtomicAborted), Some((name, unique))) => holder(pool, &name, unique).await,
-        (outcome, _) => outcome,
+    match outcome {
+        Ok(retried) => Ok(retried),
+        Err(Cancel::With((name, unique))) => holder(pool, &name, unique).await,
+        Err(Cancel::Db(e)) => Err(e),
     }
 }
 

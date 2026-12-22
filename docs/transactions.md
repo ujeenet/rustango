@@ -13,6 +13,7 @@ For a plain transaction handle (`transaction_pool`) and row locks, see the
 ## Table of contents
 
 - [A first block](#a-first-block)
+- [Your own error](#your-own-error)
 - [What runs in the block](#what-runs-in-the-block)
 - [Nested blocks](#nested-blocks)
 - [After the commit](#after-the-commit)
@@ -74,6 +75,66 @@ async fn transfer(pool: &Pool, from: i64, to: i64, amount: i64) -> Result<(), Ex
 The closure gets an owned clone of the pool, not a borrow: the block's future
 must not borrow the caller. `Pool` is cheap to clone. The
 `rustango::atomic!(&pool, |tx| { … })` macro writes the `Box::pin` for you.
+
+## Your own error
+
+A block can end with any error of yours. Sometimes the database is fine, but
+your rules say "no": the shop has nothing left to sell. Return your own error,
+and the block rolls back and hands you that same error.
+
+Your type needs one thing: a way to hold a database error
+(`From<ExecError>`), because the database can fail too.
+
+```rust
+use rustango::sql::{atomic, ExecError, Pool};
+
+#[derive(Debug)]
+enum PayError {
+    NotEnoughMoney,
+    Db(ExecError),
+}
+
+impl From<ExecError> for PayError {
+    fn from(e: ExecError) -> Self {
+        Self::Db(e)
+    }
+}
+
+async fn withdraw(pool: &Pool, id: i64, amount: i64) -> Result<(), PayError> {
+    let p = pool.clone();
+    atomic(pool, move |_tx| {
+        Box::pin(async move {
+            let mut acc = Account::find_or_fail(id, &p).await?; // ExecError becomes PayError
+            acc.balance -= amount;
+            acc.save(&p).await?;
+            if acc.balance < 0 {
+                return Err(PayError::NotEnoughMoney); // undoes the save
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+```
+
+`Box<dyn std::error::Error + Send + Sync>` works too, and so does plain
+`ExecError`.
+
+**"type annotations needed".** The compiler must know which error the block
+ends with. It knows when you return the block's result, as above. With
+`Ok(())` inside and `.await?` outside it cannot guess. Name the error in the
+last line of the block:
+
+```rust
+let p = pool.clone();
+atomic(pool, move |_tx| {
+    Box::pin(async move {
+        account("a@example.com", 0).insert(&p).await?;
+        Ok::<_, ExecError>(()) // the block ends with an ExecError
+    })
+})
+.await?;
+```
 
 ## What runs in the block
 
@@ -137,7 +198,7 @@ atomic(pool, move |_tx| {
         })
         .await;
         assert!(inner.is_err_and(|e| e.is_not_found())); // b@ is rolled back, a@ is kept
-        Ok(())
+        Ok::<_, ExecError>(())
     })
 })
 .await?;
@@ -168,7 +229,7 @@ atomic(pool, move |_tx| {
         on_commit(move || {
             tokio::spawn(async move { /* send the welcome email */ });
         });
-        Ok(())
+        Ok::<_, ExecError>(())
     })
 })
 .await?;
@@ -222,7 +283,7 @@ atomic(pool, move |_tx| {
             Ok(_rows) => { /* got the lock */ }
             Err(_) => { /* row busy: the outer block goes on */ }
         }
-        Ok(())
+        Ok::<_, ExecError>(())
     })
 })
 .await?;
@@ -254,6 +315,8 @@ atomic_retry(&pool, RetryOptions::new(3), |_tx| {
 - **What is retried:** a deadlock, a serialization failure, a MySQL lock-wait
   timeout, a busy SQLite file, no free connection. `ExecError::is_transient()`
   answers the same question in your own code. Every other error returns at once.
+- **Your own error:** show the retry where the database error is, with the
+  `RetryError` trait below. An error that holds none is never run again.
 - **How often:** `RetryOptions::new(3)` means three runs at most, the first one
   included (20 is the highest). When the last run loses too, you get its error.
 - **The pause:** about 50 ms, doubled each time up to 2 s, with a random part,
@@ -269,6 +332,68 @@ atomic_retry(&pool, RetryOptions::new(3), |_tx| {
   block.
 - **MySQL:** keep `CREATE TABLE` and other DDL out of the block. DDL commits, so
   a second run would repeat work that is already stored.
+
+`atomic_retry` cannot look inside your error by itself. You show it where the
+database error is. With `PayError` from [Your own error](#your-own-error):
+
+```rust
+use rustango::sql::RetryError;
+
+impl RetryError for PayError {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::Db(e) => Some(e),       // a deadlock in here: run again
+            Self::NotEnoughMoney => None, // our own "no": return at once
+        }
+    }
+}
+```
+
+`ExecError` has it already, and so do the framework's errors that hold one,
+such as `TenancyError` and `MigrateError`.
+
+The trait has a second method, `is_transient`: "can another try win?". You get
+it for free. It looks at what `exec_error` returned, so with `PayError` you
+write nothing more. Write it yourself in one case: a variant holds a database
+error that is **not** an `ExecError`. That is a bare `sqlx::Error`, or a
+framework error such as `TenancyError`, which can hold one inside. Hand the
+question on in both methods:
+
+```rust
+use rustango::tenancy::TenancyError;
+
+enum SignupError {
+    NameTaken,
+    Tenant(TenancyError),
+}
+
+impl From<ExecError> for SignupError {
+    fn from(e: ExecError) -> Self {
+        Self::Tenant(e.into())
+    }
+}
+
+impl RetryError for SignupError {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::Tenant(e) => e.exec_error(),
+            Self::NameTaken => None,
+        }
+    }
+
+    fn is_transient(&self) -> bool {
+        match self {
+            Self::Tenant(e) => e.is_transient(),
+            Self::NameTaken => false,
+        }
+    }
+}
+```
+
+`Box<dyn std::error::Error + Send + Sync>` does not have it. A box can hide the
+database error, and then a deadlock would not be retried and nobody would tell
+you. Use an enum like the one above with `atomic_retry`; the box is fine with
+plain `atomic`.
 
 ## SQLite takes the write lock at BEGIN
 
@@ -499,7 +624,7 @@ atomic(pool, move |_tx| {
                 acc.save(&p).await?;
             }
         }
-        Ok(())
+        Ok::<_, ExecError>(())
     })
 })
 .await?;
@@ -524,7 +649,7 @@ let slow = atomic(pool, move |_tx| {
             .insert(&p)
             .await?;
         tokio::time::sleep(Duration::from_secs(5)).await; // stands in for slow work
-        Ok(())
+        Ok::<_, ExecError>(())
     })
 });
 // Dropping the block (here on timeout) rolls it back.
@@ -637,6 +762,9 @@ and a savepoint around each ORM write. On a local PostgreSQL a one-write POST
 adds about 1 ms at p99 alone, more under load.
 
 ## Errors
+
+A block returns your own error as it is. What the block itself reports is an
+`ExecError`, turned into your type with `From`:
 
 | Error | Meaning |
 |---|---|
