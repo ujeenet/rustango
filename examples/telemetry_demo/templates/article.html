@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>by {{ author }}</p>
+<p>{{ body }}</p>
+<h2>Comments</h2>
+<ul>{% for c in comments %}<li>{{ c }}</li>{% endfor %}</ul>
+<h2>Newest articles</h2>
+<ul>{% for n in newest %}<li>{{ n }}</li>{% endfor %}</ul>
+{% endblock %}

@@ -835,6 +835,7 @@ jobs:
         manifest:
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
+          - examples/telemetry_demo/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -868,6 +869,7 @@ jobs:
           - Cargo.toml
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
+          - examples/telemetry_demo/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -940,6 +942,11 @@ jobs:
           # The page promises a build without axum.
           tree="$(cargo tree --locked --no-default-features --features ${{ matrix.backend }})"
           ! grep axum <<< "$tree"
+      # PostgreSQL only: its compose file starts no other database.
+      - name: telemetry_demo
+        if: matrix.backend == 'postgres'
+        working-directory: examples/telemetry_demo
+        run: cargo check --locked --all-targets
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce
         # `--lib --bins`, not `--bins`. Every test in these examples lives

@@ -19,6 +19,7 @@ updates:
   - package-ecosystem: cargo
     directories:
       - /examples/showcase
+      - /examples/telemetry_demo
       - /crates/rustango/examples/admin_demo
       - /crates/rustango/examples/auth_demo
       - /crates/rustango/examples/cookbook_blog

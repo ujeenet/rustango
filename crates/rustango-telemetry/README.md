@@ -54,6 +54,8 @@ Without an address nothing is sent, and the app works as before.
   what to do when nothing arrives
 - [The example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app): runs with one
   SQLite file
+- [The telemetry demo](https://github.com/ujeenet/rustango/tree/main/examples/telemetry_demo): a site with Jaeger,
+  Prometheus and Grafana, started with one command
 - [Changelog](https://github.com/ujeenet/rustango/blob/main/crates/rustango-telemetry/CHANGELOG.md)
 
 ## License

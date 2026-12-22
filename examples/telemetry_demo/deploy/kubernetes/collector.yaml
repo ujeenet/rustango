@@ -1,0 +1,25 @@
+# The same settings as in Docker Compose: ../collector.yaml.
+apiVersion: v1
+kind: Service
+metadata: { name: collector }
+spec:
+  selector: { app: collector }
+  ports: [{ name: p4318, port: 4318 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: collector }
+spec:
+  selector: { matchLabels: { app: collector } }
+  template:
+    metadata: { labels: { app: collector } }
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: collector
+          image: otel/opentelemetry-collector-contrib:0.167.0
+          args: ["--config=/etc/otel/collector.yaml"]
+          volumeMounts:
+            - { name: config, mountPath: /etc/otel }
+      volumes:
+        - { name: config, configMap: { name: collector } }

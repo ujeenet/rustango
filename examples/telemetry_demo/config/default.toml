@@ -1,0 +1,7 @@
+# telemetry_demo — shared defaults across every tier.
+# `config/<RUSTANGO_ENV>_settings.toml` overrides on top.
+
+[logging]
+# `rustango_telemetry::init()` reads this section.
+level = "info,sqlx=warn"
+format = "compact"
