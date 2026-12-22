@@ -815,7 +815,7 @@ impl Parts {
         if self.is_sqlite() {
             return lacks(&[Part::Name]);
         }
-        let mut missing = if url.starts_with("postgres://") {
+        let mut missing = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             lacks(&[Part::Host, Part::User, Part::Name])
         } else {
             lacks(&[Part::Driver, Part::Host, Part::User, Part::Name])
@@ -1258,10 +1258,18 @@ impl Vars<'_> {
                 parts: process,
                 url,
                 by_process: true,
+                needs_dotenv: false,
                 unused,
             };
         }
         let by_process = process.names_address();
+        // Beside a URL the parts must be complete; alone they may leave the
+        // host out, as `choose` and `assemble` have it.
+        let own_address = match &url {
+            Some(url) => process.missing_beside(url).is_empty(),
+            None => process.has(Part::Name) && (process.is_sqlite() || process.has(Part::User)),
+        };
+        let needs_dotenv = !own_address && (url.is_some() || !dotenv.is_empty());
         let parts = if by_process && process.is_other_kind(&dotenv) {
             process
         } else {
@@ -1271,6 +1279,7 @@ impl Vars<'_> {
             parts,
             url,
             by_process,
+            needs_dotenv,
             unused: None,
         }
     }
@@ -1282,6 +1291,8 @@ struct Given {
     url: Option<String>,
     /// The process environment names a whole address by itself.
     by_process: bool,
+    /// The address is not whole without the `.env` file.
+    needs_dotenv: bool,
     /// The parts of a whole address in `.env` that a URL from the process
     /// environment left out.
     unused: Option<String>,
@@ -1420,8 +1431,9 @@ fn resolve_with(vars: &Vars<'_>, file: &FileDatabase) -> Result<ResolvedDatabase
     if whole {
         over.parts = merged.clone();
     }
-    // The process environment ranks above `.env` here too.
-    let over_first = over_names && over.by_process && !plain.by_process;
+    // The process environment ranks above `.env` here too. An address the
+    // plain variables of the process make alone still comes first.
+    let over_first = over_names && over.by_process && plain.needs_dotenv;
     let plain_names = plain.parts.names_address() || plain.url.is_some();
     let plain_set = Place::Env("").list(plain.parts.set());
     let plain_url = plain.url.is_some();
@@ -2227,6 +2239,20 @@ mod tests {
             assert_eq!(r.url, over[0].1);
             let msg = r.warning.expect("a warning");
             assert!(!msg.contains("s3cret") && !msg.contains("devpw"), "{msg}");
+        }
+
+        // The plain variables of the process still rank above an override.
+        for own in [
+            &[("DB_USER", "u"), ("DB_NAME", "d")][..],
+            &[("DB_DRIVER", "sqlite"), ("DB_NAME", "x.db")],
+            &[("DATABASE_URL", "postgres://u@h/d")],
+        ] {
+            let mut process = over.to_vec();
+            process.extend_from_slice(own);
+            for dotenv in [&[][..], &DOTENV] {
+                let r = levels(&process, dotenv).ok().unwrap();
+                assert!(matches!(r.source, SettingSource::Env(_)), "{own:?}");
+            }
         }
 
         // Complete parts from the process win over a URL in the file.

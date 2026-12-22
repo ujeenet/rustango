@@ -38,6 +38,28 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Calls that only look like a raw read, with the reason: file, call.
+const NOT_A_READ: &[(&str, &str, &str)] = &[
+    (
+        "examples/cookbook_blog/tests/cookbook_chapter01_manage.rs",
+        ".env_remove(\"DATABASE_URL\")",
+        "takes the variable away from a child process",
+    ),
+    (
+        "examples/cookbook_blog/tests/cookbook_chapter21_secrets.rs",
+        "secrets.get(\"DB_PASSWORD\")",
+        "the store adds its prefix: it reads COOKBOOK21_DB_PASSWORD",
+    ),
+];
+
+/// `line` of `file` without the calls [`NOT_A_READ`] lists for it.
+fn without_known_calls(file: &str, line: &str) -> String {
+    NOT_A_READ
+        .iter()
+        .filter(|(f, _, _)| *f == file)
+        .fold(line.to_owned(), |l, (_, call, _)| l.replace(call, ""))
+}
+
 fn crate_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
@@ -148,7 +170,8 @@ fn production_code_resolves_the_database_url_in_one_place() {
             if t.starts_with("//") || t.starts_with('*') {
                 continue;
             }
-            if RAW.iter().any(|raw| line.contains(raw)) {
+            let checked = without_known_calls(&rel, line);
+            if RAW.iter().any(|raw| checked.contains(raw)) {
                 problems.push(format!("{rel}:{}: {}", idx + 1, line.trim()));
             }
         }
@@ -168,6 +191,20 @@ fn every_allowed_path_still_exists() {
     for (rel, _why) in ALLOWED {
         assert!(root.join(rel).is_file(), "ALLOWED names missing `{rel}`");
     }
+    for (rel, call, _why) in NOT_A_READ {
+        let text = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
+        assert!(text.contains(call), "`{rel}` has no `{call}` any more");
+    }
+}
+
+/// A listed call hides only itself, and only in its own file.
+#[test]
+fn a_known_call_does_not_hide_a_read_beside_it() {
+    let (file, call, _) = NOT_A_READ[0];
+    let read = "std::env::var(\"DATABASE_URL\")";
+    let line = format!("{call}; {read}");
+    assert!(without_known_calls(file, &line).contains(read));
+    assert_eq!(without_known_calls("src/other.rs", call), call);
 }
 
 #[test]

@@ -29,7 +29,7 @@ votre `src/main.rs` le branche ainsi :
 ```rust
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new().api(urls::api()).run().await
 }
 ```

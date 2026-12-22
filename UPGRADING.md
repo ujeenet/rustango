@@ -222,6 +222,7 @@ untouched.
   |---|---|---|
   | A browser that opens a page or sends a form | JSON, text or an empty body | a styled page, never stored in a cache |
   | `fetch`, htmx, API clients, `HEAD`, images | as the app sent it | the same |
+  | A browser, and a handler returned JSON without a `Message`, such as a plain `ApiError` | that JSON | the same |
   | A browser, and the app sent its own HTML error page | that page | the same |
 
   The status stays the same. If `templates/errors/404.html` exists it is used. If you set `enabled = true`, nothing changes. To turn the pages off:
