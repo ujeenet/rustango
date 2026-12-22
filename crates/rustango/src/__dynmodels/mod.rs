@@ -1,8 +1,8 @@
 //! What the `rustango-dynmodels` crate uses from core. No other crate may
 //! use it, and it has no stability promise: only a new minor version changes it.
 //!
-//! It keeps the tenant rules here. A [`TenantPin`] comes only from a pool, the
-//! schema a statement names is never handed out, and only [`TenantPin::on`]
+//! It keeps the tenant rules here. A `TenantPin` comes only from a pool, the
+//! schema a statement names is never handed out, and only `TenantPin::on`
 //! gives a way to run one.
 
 use std::sync::Arc;
