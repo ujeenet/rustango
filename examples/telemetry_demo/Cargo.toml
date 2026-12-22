@@ -1,0 +1,23 @@
+[package]
+name = "telemetry_demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Shows rustango-telemetry with Jaeger, Prometheus and Grafana."
+
+# Empty `[workspace]` table: a project of its own, outside the repo's workspace.
+[workspace]
+
+[dependencies]
+rustango = { path = "../../crates/rustango", default-features = false, features = ["batteries", "tenancy", "postgres"] }
+rustango-telemetry = { path = "../../crates/rustango-telemetry" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1"
+
+# `#[derive(Model)]` expands `inventory`, whose 0.3.26 names `target_os = "qnx"`,
+# a value older rustc (1.94, 1.96) does not know.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }

@@ -2,6 +2,9 @@
 
 Two pages whose requests go to a collector. The guide in `docs/telemetry.md` quotes `main.rs`.
 
+This is the small example, to read. To see Jaeger, Prometheus and Grafana at work, start the big one:
+[`examples/telemetry_demo`](../../../../examples/telemetry_demo).
+
 Start something that shows traces, for example Jaeger:
 
 ```bash

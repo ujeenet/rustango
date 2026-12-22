@@ -16,6 +16,10 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 > **Runnable version:** the
 > [example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app). It needs no
 > database server: it makes one SQLite file.
+>
+> **See it in the tools:** the
+> [telemetry demo](https://github.com/ujeenet/rustango/tree/main/examples/telemetry_demo) starts a site with Jaeger,
+> Prometheus and Grafana, with one command.
 
 ## Table of contents
 
@@ -30,6 +34,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 - [Send only a part](#send-only-a-part)
 - [Private data](#private-data)
 - [Several tenants](#several-tenants)
+- [Where the app runs](#where-the-app-runs)
 - [The logs](#the-logs)
 - [When the app stops](#when-the-app-stops)
 - [When the collector is down](#when-the-collector-is-down)
@@ -339,6 +344,91 @@ The tenant comes from the access log's memory. With `[logging] access_log = fals
 
 ---
 
+## Where the app runs
+
+An app often runs more than once: three copies of the site and one for the [jobs](jobs.md). They all have the same
+`OTEL_SERVICE_NAME`, because they are one service. So each copy needs something that is only its own:
+`service.instance.id`.
+
+Think of shop tills. Every till counts its own money. If two tills write their total on the same line of the same sheet,
+the sheet is wrong. **Without this id the copies do exactly that**, and your numbers jump up and down. Traces do not have
+this problem: each trace has a random number of its own.
+
+Today you set the id yourself. Two rules:
+
+- **One id for one running process.** Never write a fixed id into a file that several copies read. Two processes in one
+  container need two ids as well.
+- **Do not put it in `.env`.** All copies read the same file.
+
+The settings below also tell your monitoring service where a copy runs. Leave `service.name` out of
+`OTEL_RESOURCE_ATTRIBUTES`: it would win over `OTEL_SERVICE_NAME`.
+
+### On Kubernetes
+
+Kubernetes knows the names of the pod and the node. It gives them to the app when you ask in the YAML. The app needs no
+permission for that:
+
+```yaml
+env:
+  - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+  - { name: POD_UID, valueFrom: { fieldRef: { fieldPath: metadata.uid } } }
+  - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+  - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+  # Must come after the four above. `web` is the name of this container.
+  - name: OTEL_RESOURCE_ATTRIBUTES
+    value: "service.instance.id=$(POD_NAMESPACE).$(POD_NAME).web,\
+      k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),\
+      k8s.node.name=$(NODE_NAME),k8s.deployment.name=web,k8s.container.name=web"
+```
+
+- **Do you use the OpenTelemetry Operator?** The annotation `instrumentation.opentelemetry.io/inject-sdk` writes these
+  values for you, and the same id. Then leave the YAML out.
+- **Does your collector have the `k8sattributes` processor?** It adds the pod and the node by itself. It cannot make the
+  id and does not know the container, so keep those two. It does not change what the app has sent.
+- **Stopping.** Give the pod time: `terminationGracePeriodSeconds: 60`. See [When the app stops](#when-the-app-stops) and
+  [Deploying on Kubernetes](deploying-kubernetes.md#probes).
+
+A complete set of files, with two web pods, a worker and a collector, is in the
+[telemetry demo](https://github.com/ujeenet/rustango/tree/main/examples/telemetry_demo/deploy/kubernetes).
+
+### On one server
+
+systemd gives every start a new `INVOCATION_ID`, so use that. `%H` is the name of the server:
+
+```ini
+[Service]
+EnvironmentFile=/etc/shop.env
+ExecStart=/bin/sh -ec 'export OTEL_RESOURCE_ATTRIBUTES="service.instance.id=$$INVOCATION_ID,host.name=%H"; exec /opt/shop/shop'
+TimeoutStopSec=60
+```
+
+`EnvironmentFile` holds the address of the collector and `OTEL_SERVICE_NAME`. The site and the worker are two units, so
+each has its own id. Inside Docker leave `host.name` out: a container's name is not the name of a server. Docker without
+systemd can take the id from Linux: `$(cat /proc/sys/kernel/random/uuid)`.
+
+### The numbers of one pod in Prometheus
+
+Prometheus turns the id into the label `instance`, and `OTEL_SERVICE_NAME` into `job`. So a sum over all copies is:
+
+```text
+sum by (job) (rate(http_server_request_duration_seconds_count[5m]))
+```
+
+The pod's name is not on the numbers. It is on one extra line, `target_info`. To have it everywhere, tell Prometheus:
+
+```yaml
+otlp:
+  promote_resource_attributes: [k8s.namespace.name, k8s.pod.name]
+```
+
+Then you can write `sum by (k8s_pod_name) (...)`.
+
+**It costs space.** Each new id starts new lines in Prometheus, one set for each route and status. With a pod's name
+in the id that is once for each new pod. With `INVOCATION_ID` it is once for each start. The old lines go away when
+Prometheus deletes old data. Use `rate(...)` and not the bare number: a new copy starts to count at zero.
+
+---
+
 ## The logs
 
 `init()` sets up the logs from `[logging]` and `RUST_LOG`, with every option from the [logging guide](logging.md): level,
@@ -368,7 +458,8 @@ rest. This works
 - when a command is done;
 - when `run()` returns an error.
 
-It takes three seconds at most. In Kubernetes, `terminationGracePeriodSeconds` must have room for that.
+It takes three seconds at most, after open requests (20 seconds) and jobs (5 seconds) had their time. So the 30 seconds
+that Kubernetes gives a pod are too short. Use `terminationGracePeriodSeconds: 60`.
 
 It does **not** work when the process ends without leaving `run()`: `std::process::exit`, `panic = "abort"`, `kill -9`, the
 command `dbshell` (it turns into the database's own program), and SIGTERM during a command that does not listen for it.
