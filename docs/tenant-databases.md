@@ -263,6 +263,16 @@ database**). CLI:
 cargo run -- purge-tenant acme --confirm acme --purge-database
 ```
 
+**Take a backup first.** A purge has no undo and makes no copy. It deletes:
+
+- the tenant's schema or database, **also a database you made yourself** and
+  only gave rustango the URL of;
+- its sibling databases or schemas, if you use them (see below);
+- its media files, when the app set `TenantPoolsConfig::with_media_storage`.
+  Without it the files stay, and the command lists them.
+
+To keep the data, use `drop-tenant`: it only switches the tenant off.
+
 With a provisioning console the purge is a recorded run, followed live on its
 run page; the CLI prints the same steps. Every refusal comes first, in
 `check`, so a refused purge changes nothing:
@@ -320,9 +330,9 @@ sibling is never claimed and never dropped. `check` refuses when another
 tenant claimed one of them, when a claim names a shared or registry name,
 or when the rule now gives another name than the one claimed; in schema
 mode each sibling schema gets the same checks as the tenant's own (another
-tenant's schema, objects outside it). The claims go with the tenant row. A brought
-MySQL database is still left in place, but its siblings are dropped through
-the tenant's own login. A recorded MySQL database's siblings are dropped by
+tenant's schema, objects outside it). The claims go with the tenant row. The
+siblings of a brought MySQL database are dropped through the tenant's own
+login. A recorded MySQL database's siblings are dropped by
 the server's admin. MySQL drops them on one connection with
 `FOREIGN_KEY_CHECKS = 0`: FKs between the tenant's database and its
 siblings point both ways, so no drop order would pass the checks. The
