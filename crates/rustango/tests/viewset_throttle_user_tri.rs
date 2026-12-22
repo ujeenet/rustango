@@ -1,8 +1,10 @@
 //! A ViewSet throttle counts per signed-in user inside their tenant, else
 //! per IP, on every backend and in both tenant modes.
 //!
-//! Both tenants use the one database the URL names: only the throttle and
-//! the auth layer in front of it are under test, not the storage split.
+//! Both tenants use the registry's database: only the throttle and the auth
+//! layer in front of it are under test, not the storage split. On a server
+//! that is a scratch database: an extension another suite left in `public`
+//! puts the registry's tables on a schema tenant's path, which is refused.
 
 #![cfg(all(feature = "admin", feature = "tenancy"))]
 
@@ -26,9 +28,10 @@ use rustango::tenancy::{
     session::SessionSecret, AuthBackend, AuthError, BoxedBackend, ChainResolver, HeaderResolver,
     TenantDb, TenantPools, TenantPoolsConfig,
 };
-#[cfg(any(feature = "mysql", feature = "postgres"))]
-use rustango::testkit::matrix::Backend;
 use rustango::testkit::matrix::{drop_table, fresh_table, live_lock};
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+use rustango::testkit::matrix::{Backend, ScratchDb};
+use rustango::testkit::CaptureWriter;
 use rustango::Model;
 use tower::ServiceExt as _;
 
@@ -146,7 +149,8 @@ fn pinged() -> ViewSet {
         )
 }
 
-/// The status of `line` (`GET /items`) sent to tenant `org` from `ip`.
+/// The status of `line` (`GET /items`) sent to tenant `org` from `ip`. A 5xx
+/// panics with its body and what was logged.
 async fn hit(app: &Router, line: &str, org: &str, ip: &str, token: Option<&str>) -> u16 {
     let (method, uri) = line.split_once(' ').unwrap();
     let addr: SocketAddr = format!("{ip}:4000").parse().unwrap();
@@ -158,12 +162,24 @@ async fn hit(app: &Router, line: &str, org: &str, ip: &str, token: Option<&str>)
     if let Some(token) = token {
         req = req.header("authorization", format!("Bearer {token}"));
     }
+    let logs = CaptureWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(logs.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
     let resp = app
         .clone()
         .oneshot(req.body(Body::empty()).unwrap())
         .await
         .unwrap();
-    resp.status().as_u16()
+    let status = resp.status();
+    if status.is_server_error() {
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 16).await;
+        let body = String::from_utf8_lossy(&body.unwrap()).into_owned();
+        panic!("{line} for {org}: {status} {body}\n{}", logs.contents());
+    }
+    status.as_u16()
 }
 
 const PING: &str = "GET /items/ping";
@@ -268,7 +284,8 @@ async fn sqlite_database_mode() {
 #[tokio::test]
 async fn mysql_database_mode() {
     if let Some(url) = Backend::MySql.admin_url("mysql_database_mode") {
-        run::<rustango::sql::sqlx::MySql>(&url, StorageMode::Database).await;
+        let db = ScratchDb::create(&url, "vtu").await;
+        run::<rustango::sql::sqlx::MySql>(db.url(), StorageMode::Database).await;
     }
 }
 
@@ -277,7 +294,8 @@ async fn mysql_database_mode() {
 async fn postgres_both_modes() {
     if let Some(url) = Backend::Postgres.admin_url("postgres_both_modes") {
         for mode in [StorageMode::Database, StorageMode::Schema] {
-            run::<rustango::sql::sqlx::Postgres>(&url, mode).await;
+            let db = ScratchDb::create(&url, "vtu").await;
+            run::<rustango::sql::sqlx::Postgres>(db.url(), mode).await;
         }
     }
 }
