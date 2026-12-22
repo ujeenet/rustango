@@ -19,7 +19,7 @@ One `#[derive(Model)]` is the whole contract — from it Rustango emits typed qu
 🌍 **Also in:** [Deutsch](https://github.com/ujeenet/rustango/tree/main/docs/de/) · [Español](https://github.com/ujeenet/rustango/tree/main/docs/es/) · [Français](https://github.com/ujeenet/rustango/tree/main/docs/fr/) — every published guide, not a subset.
 🍳 **Cookbook:** [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a runnable, test-backed recipe for every feature below.
 🧱 **Rustango CMS:** [cms.rustango.com](https://cms.rustango.com) — the page-tree content management system built on Rustango: an editor-friendly admin with live preview, typed page types and a headless API ([GitHub](https://github.com/ujeenet/rustango-cms) · [crates.io](https://crates.io/crates/rustango-cms)).
-🧩 **Add-on crates:** [the recommended list](https://github.com/ujeenet/rustango/blob/main/docs/addon-crates.md), for example [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) — "Sign in with *Your App*" for your other apps, and [`rustango-schedules`](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) — jobs at set times, changed in the admin.
+🧩 **Add-on crates:** [crates that extend Rustango](#crates-that-extend-rustango) — schedules, sign-in for your other apps, and a CMS.
 
 ---
 
@@ -101,6 +101,7 @@ The **same code** boots on Postgres with `DATABASE_URL=postgres://…` or MySQL 
 - [Security middleware](#security-middleware)
 - [Caching, email, storage, jobs](#caching-email-storage-jobs)
 - [Signals, i18n, MCP](#signals-i18n-mcp)
+- [Crates that extend Rustango](#crates-that-extend-rustango)
 - [The `manage` CLI](#the-manage-cli)
 - [Configuration](#configuration)
 - [Testing](#testing)
@@ -295,6 +296,20 @@ One hardened middleware chain: request IDs, access logging, rate limiting (in-pr
 - **Signals** — model lifecycle (`pre_save` / `post_save` / `pre_delete` / `post_delete`) and request lifecycle (`request_started` / `request_finished` / `got_request_exception`).
 - **i18n** — `Translator` is a `gettext`-style translation API: per-locale catalogs, base-language fallback, `{name}` placeholders, CLDR pluralization, plus a DB-override layer and live admin translation editor. [i18n](https://github.com/ujeenet/rustango/blob/main/docs/i18n.md)
 - **MCP server** — the `mcp` feature turns an app into a Model Context Protocol server: AI agents authenticate as tenant-scoped identities and call your framework-exposed tools over JSON-RPC 2.0. [mcp](https://github.com/ujeenet/rustango/blob/main/docs/mcp.md)
+
+## Crates that extend Rustango
+
+Some features live in their own crate, so your app carries only what it uses. Add one line to `Cargo.toml`.
+
+| Crate | What it adds | Works with rustango | Guide |
+|---|---|---|---|
+| [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database and changed in the admin | 0.98 | [schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) |
+| [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": your other apps use this app's accounts | 0.97 | [guide](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md) |
+| [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.69 | [cms.rustango.com](https://cms.rustango.com) |
+
+**Check the "Works with" column first.** An add-on must be built for the rustango version your app uses.
+
+📖 [How to choose and add a crate](https://github.com/ujeenet/rustango/blob/main/docs/addon-crates.md)
 
 ## The `manage` CLI
 
