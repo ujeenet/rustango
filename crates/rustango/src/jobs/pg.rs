@@ -1472,8 +1472,7 @@ impl PgJobQueue {
         let Some(key) = id.row_key() else {
             return Ok(0);
         };
-        let Change { sql, binds } = run_list::forget(pool.dialect(), key);
-        crate::sql::raw_write(pool, &sql, binds)
+        crate::sql::update_pool(&run_list::forget(key), pool)
             .await
             .map_err(JobError::Store)
     }

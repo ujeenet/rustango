@@ -1,18 +1,19 @@
 //! What the admin's Jobs page reads and changes in one database's job tables.
 //!
-//! Raw SQL like the rest of `jobs/`: the tables have no model. The shape of
-//! the tables is read on every call, never cached: one tenant admin router
-//! serves every tenant.
+//! Raw SQL for the job tables, which have no model; the history alone is read
+//! through its own. The shape of the tables is read on every call, never
+//! cached: one tenant admin router serves every tenant.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
 use super::pg::{as_text, id_marks, local_now, whole_micros, Carried, CARRIED};
 use super::run_list::{self, JobRun, RunFilter, RunSummary};
-use super::runs::{Change, RunOutcome, RUNS};
+use super::runs::{RunOutcome, RunRow, RUNS};
 use super::JobId;
-use crate::core::{FieldType, SqlValue};
+use crate::core::{FieldType, SelectQuery, SqlValue};
 use crate::sql::{DialectKind, ExecError, Pool};
 
 /// The live table: waiting and running jobs.
@@ -31,7 +32,7 @@ pub(crate) const SUMMARY_RUNS: usize = 10_000;
 /// The most of a plain payload the detail page shows.
 pub(crate) const PAYLOAD_SHOWN: usize = 64 * 1024;
 /// A list statement's time limit, so a bad plan cannot hold up workers.
-const LIST_TIME_LIMIT_MS: u64 = 5_000;
+const LIST_TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// A codename of the Jobs page, under the table `rustango_jobs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,12 +200,9 @@ fn null_of(d: &dyn crate::sql::Dialect, ty: FieldType) -> String {
     format!("CAST(NULL AS {})", d.cast_type(ty).unwrap_or("TEXT"))
 }
 
-/// `SELECT`, with MySQL's per-statement time limit for a list read.
+/// `SELECT`, with MySQL's and MariaDB's time limit for a list read.
 fn select(d: &dyn crate::sql::Dialect) -> String {
-    match d.kind() {
-        DialectKind::Mysql => format!("SELECT /*+ MAX_EXECUTION_TIME({LIST_TIME_LIMIT_MS}) */"),
-        _ => "SELECT".to_owned(),
-    }
+    crate::sql::limited_select_keyword(d, LIST_TIME_LIMIT)
 }
 
 /// Where a job stands, each with its table and an index for its order.
@@ -426,8 +424,8 @@ pub(crate) async fn list(
     q: &ListQuery,
     cap: crate::sql::row_total::CountCap,
 ) -> Result<ListPage, ExecError> {
-    // PG: a read-only transaction with a statement limit. MySQL takes the
-    // limit as a hint in each statement; SQLite has none.
+    // PG: a read-only transaction with a statement limit. MySQL and MariaDB
+    // take the limit in each statement; SQLite has none.
     if pool.dialect().kind() == DialectKind::Postgres && !crate::sql::in_block(pool) {
         let (shape, q) = (shape.clone(), q.clone());
         return crate::sql::atomic(pool, move |tx| {
@@ -435,7 +433,8 @@ pub(crate) async fn list(
                 let mut tx = tx.lock().await?;
                 crate::sql::raw_execute_on("SET TRANSACTION READ ONLY", Vec::new(), &mut *tx)
                     .await?;
-                let limit = format!("SET LOCAL statement_timeout = {LIST_TIME_LIMIT_MS}");
+                let ms = LIST_TIME_LIMIT.as_millis();
+                let limit = format!("SET LOCAL statement_timeout = {ms}");
                 crate::sql::raw_execute_on(&limit, Vec::new(), &mut *tx).await?;
                 list_on(Reader::Tx(&mut tx), &shape, &q, cap).await
             })
@@ -471,6 +470,27 @@ impl Reader<'_, '_> {
             Self::Pool(pool) => crate::sql::raw_query_pool(sql, binds, pool).await,
             Self::Tx(tx) => crate::sql::raw_query_tx(sql, binds, tx).await,
         }
+    }
+
+    /// The runs `read` finds, under the list's time limit.
+    async fn runs(&mut self, mut read: SelectQuery) -> Result<Vec<JobRun>, ExecError> {
+        read.run_time_limit = Some(LIST_TIME_LIMIT);
+        let rows: Vec<RunRow> = match self {
+            Self::Pool(pool) => crate::sql::select_rows_on(&read, *pool).await?,
+            Self::Tx(tx) => crate::sql::select_rows_on(&read, &mut **tx).await?,
+        };
+        Ok(run_list::runs_of_rows(rows))
+    }
+
+    /// The summary per type of the runs `of`, under the same limit.
+    async fn summary(&mut self, mut of: SelectQuery) -> Result<Vec<RunSummary>, ExecError> {
+        of.run_time_limit = Some(LIST_TIME_LIMIT);
+        let query = run_list::summary_query(of);
+        let types: Vec<run_list::SummaryCells> = match self {
+            Self::Pool(pool) => crate::sql::fetch_aggregate_rows_on(&query, *pool).await?,
+            Self::Tx(tx) => crate::sql::fetch_aggregate_rows_on(&query, &mut **tx).await?,
+        };
+        Ok(types.into_iter().map(run_list::summary_of).collect())
     }
 }
 
@@ -541,8 +561,7 @@ async fn list_on(
     };
     let mut runs = Vec::new();
     if view == JobsView::History && !shown.is_empty() {
-        let (sql, binds) = run_list::by_id_sql(d, &select(d), &shown);
-        runs = run_list::runs_of_rows(on.rows(&sql, binds).await?);
+        runs = on.runs(run_list::by_ids(&shown)).await?;
     }
     let rows = if shown.is_empty() || view == JobsView::History {
         Vec::new()
@@ -624,12 +643,7 @@ async fn history_summary(
     on: &mut Reader<'_, '_>,
     select: &str,
 ) -> Result<HistorySummary, ExecError> {
-    let latest = format!(
-        "(SELECT name, outcome, duration_us, finished_at FROM {RUNS} \
-         ORDER BY id DESC LIMIT {SUMMARY_RUNS}) latest"
-    );
-    let sql = run_list::summary_sql(on.dialect(), select, &latest);
-    let types: Vec<run_list::SummaryCells> = on.rows(&sql, Vec::new()).await?;
+    let types = on.summary(run_list::latest(SUMMARY_RUNS)).await?;
     let waiting = JobsView::Waiting;
     let sql = format!(
         "{select} run_at FROM {LIVE} WHERE {} ORDER BY {} LIMIT 1",
@@ -638,7 +652,7 @@ async fn history_summary(
     );
     let oldest: Vec<(DateTime<Utc>,)> = on.rows(&sql, Vec::new()).await?;
     Ok(HistorySummary {
-        types: types.into_iter().map(run_list::summary_of).collect(),
+        types,
         oldest_due: oldest.first().map(|r| r.0),
     })
 }
@@ -889,15 +903,14 @@ pub(crate) async fn delete(
     if !shape.runs {
         return Ok(crate::sql::raw_write(pool, &sql, binds).await? > 0);
     }
-    let blank = run_list::forget(d, key);
+    let blank = run_list::forget(key);
     crate::sql::atomic(pool, move |tx| {
         Box::pin(async move {
             let mut tx = tx.lock().await?;
             if crate::sql::raw_execute_tx(&sql, binds, &mut tx).await? == 0 {
                 return Ok(false);
             }
-            let Change { sql, binds } = blank;
-            crate::sql::raw_execute_tx(&sql, binds, &mut tx).await?;
+            crate::sql::update_tx(&blank, &mut tx).await?;
             Ok(true)
         })
     })
@@ -1268,6 +1281,82 @@ mod tests {
         match PayloadView::of(&big, true) {
             PayloadView::Plain { json, cut } => assert!(cut && json.len() <= PAYLOAD_SHOWN),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Written by hand or compiled, a read carries one same limit; a derived
+    /// table hands its own on to the whole statement.
+    #[test]
+    fn every_history_read_carries_the_time_limit() {
+        let mut latest = run_list::latest(10);
+        latest.run_time_limit = Some(LIST_TIME_LIMIT);
+        let mut one = run_list::by_ids(&[1]);
+        one.run_time_limit = Some(Duration::from_micros(1_500));
+        for (name, d) in dialects() {
+            let lead = select(d);
+            let summary = d.compile_aggregate(&run_list::summary_query(latest.clone()));
+            let summary = summary.unwrap().sql;
+            assert!(summary.starts_with(&format!("{lead} ")), "{summary}");
+            let one = d.compile_select(&one).unwrap().sql;
+            if name == "mysql" {
+                assert_eq!(
+                    lead,
+                    "/*!80000  */ /*M! SET STATEMENT max_statement_time=5.000000 FOR */ \
+                     SELECT /*+ MAX_EXECUTION_TIME(5000) */"
+                );
+                assert!(one.contains(" max_statement_time=0.001500 FOR "), "{one}");
+                assert!(one.contains(" MAX_EXECUTION_TIME(2) "), "{one}");
+                assert_eq!(summary.matches("MAX_EXECUTION_TIME").count(), 1);
+            } else {
+                assert!(lead == "SELECT" && !one.contains("/*"), "{one}");
+            }
+        }
+    }
+
+    /// A list read gives up by itself when the history does not answer.
+    #[cfg(all(feature = "mysql", feature = "testkit"))]
+    #[tokio::test]
+    async fn a_history_read_stops_at_its_time_limit() {
+        let Some(pool) = crate::testkit::matrix::Backend::MySql.pool().await else {
+            return;
+        };
+        super::super::pg::PgJobQueue::ensure_table(&pool)
+            .await
+            .unwrap();
+        let mut holder = pool.acquire().await.unwrap();
+        holder.close_on_drop();
+        if let crate::sql::PooledConn::Mysql(c) = holder.conn() {
+            // Unprepared: MySQL refuses it as a prepared statement.
+            sqlx::raw_sql("LOCK TABLES rustango_job_runs WRITE")
+                .execute(&mut **c)
+                .await
+                .unwrap();
+        }
+        let q = ListQuery {
+            view: JobsView::History,
+            after: None,
+            name: None,
+            queue: None,
+            outcome: None,
+        };
+        let shape = shape();
+        let (mut one, mut two) = (Reader::Pool(&pool), Reader::Pool(&pool));
+        let reads = async {
+            tokio::join!(
+                async {
+                    let cap = crate::sql::row_total::CountCap::new(100);
+                    list(&pool, &shape, &q, cap).await.map(drop)
+                },
+                async { one.runs(run_list::by_ids(&[1])).await.map(drop) },
+                async { two.summary(run_list::latest(10)).await.map(drop) },
+            )
+        };
+        let done = tokio::time::timeout(LIST_TIME_LIMIT * 4, reads).await;
+        drop(holder);
+        let (list, runs, summary) = done.expect("each read stops by itself");
+        for stopped in [list, runs, summary] {
+            let e = stopped.expect_err("the table was locked").to_string();
+            assert!(e.contains("execution was interrupted"), "{e}");
         }
     }
 

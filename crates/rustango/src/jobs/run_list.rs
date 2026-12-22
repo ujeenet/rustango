@@ -1,16 +1,20 @@
 //! Reading the run history: a page of runs, a summary per type, the newest
-//! run of a job. Raw SQL like the rest of `jobs/`.
+//! run of a job.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use super::pg::{id_marks, own_table};
-use super::runs::{Change, RunOutcome, RUNS};
+use super::pg::own_table;
+use super::runs::{RunOutcome, RunRow, RUNS};
 use super::{JobError, JobId};
-use crate::core::{FieldType, SqlValue};
-use crate::sql::{Dialect, ExecError, Pool};
+use crate::core::aggregates::{count_all, max, sum};
+use crate::core::{
+    AggregateQuery, Assignment, DistinctMode, Filter, Model as _, Op, OrderClause, SelectQuery,
+    SqlValue, UpdateQuery, WhereExpr,
+};
+use crate::sql::{ExecError, Pool};
 
 /// Runs on a page when the filter does not say.
 const DEFAULT_LIMIT: usize = 50;
@@ -142,65 +146,65 @@ impl RunFilter {
         self
     }
 
-    /// Its condition, bound from placeholder 1 on; `None` when nothing matches.
-    fn condition(&self, d: &dyn Dialect) -> Option<(String, Vec<SqlValue>)> {
-        let mut binds = Vec::new();
+    /// Its condition; `None` when nothing matches.
+    fn condition(&self) -> Option<WhereExpr> {
         let mut and = Vec::new();
-        let mut bind = |value: SqlValue| {
-            binds.push(value);
-            d.placeholder(binds.len())
-        };
         if let Some(before) = self.before {
-            and.push(format!("id < {}", bind(SqlValue::I64(before))));
+            and.push(is("id", Op::Lt, SqlValue::I64(before)));
         }
         if let Some(jobs) = &self.jobs {
             let one = |id: &JobId| {
                 let (row, created) = id.row_key()?;
-                let row = format!("job_id = {}", bind(SqlValue::I64(row)));
+                let row = is("job_id", Op::Eq, SqlValue::I64(row));
                 Some(match created {
-                    Some(at) => {
-                        let at = bind(SqlValue::DateTime(at));
-                        format!("({row} AND job_created_at = {at})")
-                    }
+                    Some(at) => WhereExpr::And(vec![
+                        row,
+                        is("job_created_at", Op::Eq, SqlValue::DateTime(at)),
+                    ]),
                     None => row,
                 })
             };
-            let any: Vec<String> = jobs.iter().filter_map(one).collect();
+            let any: Vec<WhereExpr> = jobs.iter().filter_map(one).collect();
             if any.is_empty() {
                 return None;
             }
-            and.push(format!("({})", any.join(" OR ")));
+            and.push(WhereExpr::Or(any));
         }
         if let Some(name) = &self.name {
-            and.push(format!("name = {}", bind(SqlValue::String(name.clone()))));
+            and.push(is("name", Op::Eq, SqlValue::String(name.clone())));
         }
         match self.outcome {
-            Some(outcome) => and.push(format!("outcome = '{}'", outcome.as_str())),
+            Some(outcome) => and.push(ended(outcome)),
             // Names the index of the times.
             None if self.since.is_some() => and.push(any_outcome()),
             None => {}
         }
         if let Some(since) = self.since {
-            let at = bind(SqlValue::DateTime(since));
-            and.push(format!("finished_at >= {at}"));
+            and.push(is("finished_at", Op::Gte, SqlValue::DateTime(since)));
         }
         if let Some(until) = self.until {
-            let at = bind(SqlValue::DateTime(until));
-            and.push(format!("finished_at < {at}"));
+            and.push(is("finished_at", Op::Lt, SqlValue::DateTime(until)));
         }
-        let sql = if and.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", and.join(" AND "))
-        };
-        Some((sql, binds))
+        Some(WhereExpr::And(and))
     }
 }
 
+fn is(column: &'static str, op: Op, value: SqlValue) -> WhereExpr {
+    Filter::new(column, op, value).into()
+}
+
+fn ended(outcome: RunOutcome) -> WhereExpr {
+    is(
+        "outcome",
+        Op::Eq,
+        SqlValue::String(outcome.as_str().to_owned()),
+    )
+}
+
 /// Every outcome, spelled out so a time range can use `(outcome, finished_at)`.
-fn any_outcome() -> String {
-    let names = RunOutcome::ALL.map(|o| format!("'{}'", o.as_str()));
-    format!("outcome IN ({})", names.join(", "))
+/// Not `Op::In`: MySQL gets that list as one JSON value and leaves the index.
+fn any_outcome() -> WhereExpr {
+    WhereExpr::Or(RunOutcome::ALL.map(ended).to_vec())
 }
 
 /// A page of runs, newest first.
@@ -231,63 +235,44 @@ pub struct RunSummary {
     pub last_run: DateTime<Utc>,
 }
 
-type RunCells = (
-    i64,
-    i64,
-    Option<DateTime<Utc>>,
-    i32,
-    String,
-    Option<String>,
-    Option<String>,
-    String,
-    Option<DateTime<Utc>>,
-    DateTime<Utc>,
-    DateTime<Utc>,
-    i64,
-    Option<String>,
-    String,
-);
-
-const RUN_COLUMNS: &str = "id, job_id, job_created_at, attempt, name, queue_name, source, \
-                           outcome, due_at, started_at, finished_at, duration_us, error, worker";
-
 fn micros(us: i64) -> Duration {
     Duration::from_micros(u64::try_from(us).unwrap_or(0))
 }
 
 /// `None` for an outcome a later release wrote.
-fn run_of(cells: RunCells) -> Option<JobRun> {
-    let (id, row, created, attempt, name, queue, source, outcome, due_at, started_at, ..) = cells;
-    let (finished_at, us, error, worker) = (cells.10, cells.11, cells.12, cells.13);
+fn run_of(row: RunRow) -> Option<JobRun> {
     Some(JobRun {
-        id,
-        job: JobId::of_row(row, created),
-        attempt: u32::try_from(attempt).unwrap_or(0),
-        name,
-        queue,
-        source,
-        outcome: RunOutcome::from_name(&outcome)?,
-        due_at,
-        started_at,
-        finished_at,
-        duration: micros(us),
-        error,
-        worker,
+        id: row.id.into_inner()?,
+        job: JobId::of_row(row.job_id, row.job_created_at),
+        attempt: u32::try_from(row.attempt).unwrap_or(0),
+        name: row.name,
+        queue: row.queue_name,
+        source: row.source,
+        outcome: RunOutcome::from_name(&row.outcome)?,
+        due_at: row.due_at,
+        started_at: row.started_at,
+        finished_at: row.finished_at,
+        duration: micros(row.duration_us),
+        error: row.error,
+        worker: row.worker,
     })
 }
 
-/// The read of the runs with these history ids, newest first, with its binds;
-/// `select` as the caller starts its statements.
-#[cfg(feature = "admin")]
-pub(crate) fn by_id_sql(d: &dyn Dialect, select: &str, ids: &[i64]) -> (String, Vec<SqlValue>) {
-    let marks = id_marks(d, ids.len());
-    (
-        format!("{select} {RUN_COLUMNS} FROM {RUNS} WHERE id IN ({marks}) ORDER BY id DESC"),
-        ids.iter().copied().map(SqlValue::I64).collect(),
-    )
+/// The runs `matching`, newest first.
+fn newest(matching: WhereExpr) -> SelectQuery {
+    let mut read = SelectQuery::new(RunRow::SCHEMA).where_clause(matching);
+    read.order_by = vec![OrderClause::new("id", true).into()];
+    read
 }
 
-pub(crate) fn runs_of_rows(rows: Vec<RunCells>) -> Vec<JobRun> {
+/// The runs with these history ids, newest first.
+#[cfg(feature = "admin")]
+pub(crate) fn by_ids(ids: &[i64]) -> SelectQuery {
+    let ids = ids.iter().copied().map(SqlValue::I64).collect();
+    newest(is("id", Op::In, SqlValue::List(ids)))
+}
+
+pub(crate) fn runs_of_rows(rows: Vec<RunRow>) -> Vec<JobRun> {
     rows.into_iter().filter_map(run_of).collect()
 }
 
@@ -295,18 +280,19 @@ pub(crate) fn runs_of_rows(rows: Vec<RunCells>) -> Vec<JobRun> {
 ///
 /// [`DatabaseJobQueue::runs`]: super::DatabaseJobQueue::runs
 pub(crate) async fn page(pool: &Pool, filter: &RunFilter) -> Result<RunPage, ExecError> {
-    let Some((condition, binds)) = filter.condition(pool.dialect()) else {
+    let Some(condition) = filter.condition() else {
         return Ok(RunPage::default());
     };
     let limit = filter.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let sql = format!(
-        "SELECT {RUN_COLUMNS} FROM {RUNS}{condition} ORDER BY id DESC LIMIT {}",
-        limit + 1
-    );
-    let mut rows: Vec<RunCells> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+    let mut read = newest(condition);
+    read.limit = i64::try_from(limit + 1).ok();
+    let mut rows: Vec<RunRow> = crate::sql::select_rows_pool(&read, pool).await?;
     let more = rows.len() > limit;
     rows.truncate(limit);
-    let next = rows.last().filter(|_| more).map(|r| r.0);
+    let next = rows
+        .last()
+        .filter(|_| more)
+        .and_then(|r| r.id.get().copied());
     Ok(RunPage {
         runs: runs_of_rows(rows),
         next,
@@ -322,20 +308,14 @@ pub(super) async fn last_of(
 ) -> Result<HashMap<JobId, JobRun>, ExecError> {
     let mut found = HashMap::new();
     for batch in ids.chunks(MAX_LIMIT) {
-        let keys: Vec<i64> = batch
+        let keys: Vec<SqlValue> = batch
             .iter()
-            .filter_map(|id| Some(id.row_key()?.0))
+            .filter_map(|id| Some(SqlValue::I64(id.row_key()?.0)))
             .collect();
         if keys.is_empty() {
             continue;
         }
-        let sql = format!(
-            "SELECT {RUN_COLUMNS} FROM {RUNS} WHERE id IN (SELECT MAX(id) FROM {RUNS} \
-             WHERE job_id IN ({}) GROUP BY job_id, job_created_at)",
-            id_marks(pool.dialect(), keys.len())
-        );
-        let binds = keys.into_iter().map(SqlValue::I64).collect();
-        let rows: Vec<RunCells> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+        let rows = crate::sql::select_rows_pool(&last_per_job(keys), pool).await?;
         for run in runs_of_rows(rows) {
             // A recreated job table reuses row ids; the time tells them apart.
             if let Some(id) = batch.iter().find(|id| run.job == ***id) {
@@ -346,16 +326,48 @@ pub(super) async fn last_of(
     Ok(found)
 }
 
+/// The newest run of each job with one of these row ids.
+fn last_per_job(keys: Vec<SqlValue>) -> SelectQuery {
+    let mut last =
+        SelectQuery::new(RunRow::SCHEMA).where_clause(is("job_id", Op::In, SqlValue::List(keys)));
+    last.distinct = Some(DistinctMode::On(vec!["job_id", "job_created_at"]));
+    last.order_by = [("job_id", false), ("job_created_at", false), ("id", true)]
+        .map(|(column, desc)| OrderClause::new(column, desc).into())
+        .to_vec();
+    last
+}
+
 pub(crate) type SummaryCells = (String, i64, i64, i64, i64, DateTime<Utc>);
 
-/// The summary per type of the runs in `from`, by name.
-pub(crate) fn summary_sql(d: &dyn Dialect, select: &str, from: &str) -> String {
-    format!(
-        "{select} name, COUNT(CASE WHEN outcome = 'ok' THEN 1 END), COUNT(*), \
-         CAST(SUM(duration_us) AS {int}), MAX(duration_us), MAX(finished_at) \
-         FROM {from} GROUP BY name ORDER BY name",
-        int = d.cast_type(FieldType::I64).unwrap_or("BIGINT"),
-    )
+/// The summary per type of the runs `of`, by name.
+pub(crate) fn summary_query(of: SelectQuery) -> AggregateQuery {
+    let cells = vec![
+        (
+            "ok".into(),
+            count_all().filter(ended(RunOutcome::Ok)).build(),
+        ),
+        ("runs".into(), count_all().build()),
+        ("total_us".into(), sum(RunRow::duration_us).build()),
+        ("longest_us".into(), max(RunRow::duration_us).build()),
+        ("last_run".into(), max(RunRow::finished_at).build()),
+    ];
+    let mut query = AggregateQuery::over_select(of, cells);
+    query.group_by = vec!["name"];
+    query.order_by = vec![OrderClause::new("name", false).into()];
+    query
+}
+
+/// The newest `n` runs, with what [`summary_query`] reads of them.
+#[cfg(feature = "admin")]
+pub(crate) fn latest(n: usize) -> SelectQuery {
+    let mut latest = newest(WhereExpr::And(Vec::new())).projection(vec![
+        "name",
+        "outcome",
+        "duration_us",
+        "finished_at",
+    ]);
+    latest.limit = i64::try_from(n).ok();
+    latest
 }
 
 pub(crate) fn summary_of((name, ok, all, sum, longest, last_run): SummaryCells) -> RunSummary {
@@ -378,36 +390,118 @@ pub(super) async fn summary(
     since: DateTime<Utc>,
 ) -> Result<Vec<RunSummary>, JobError> {
     own_table(pool, RUNS).await?;
-    let d = pool.dialect();
-    let from = format!(
-        "{RUNS} WHERE {} AND finished_at >= {}",
+    let recent = WhereExpr::And(vec![
         any_outcome(),
-        d.placeholder(1)
-    );
-    let sql = summary_sql(d, "SELECT", &from);
-    let rows: Vec<SummaryCells> =
-        crate::sql::raw_query_pool(&sql, vec![SqlValue::DateTime(since)], pool)
-            .await
-            .map_err(JobError::Store)?;
+        is("finished_at", Op::Gte, SqlValue::DateTime(since)),
+    ]);
+    let of = SelectQuery::new(RunRow::SCHEMA).where_clause(recent);
+    let rows: Vec<SummaryCells> = crate::sql::fetch_aggregate_pool(&summary_query(of), pool)
+        .await
+        .map_err(JobError::Store)?;
     Ok(rows.into_iter().map(summary_of).collect())
 }
 
 /// Blanks the errors of the runs of the job `(row id, enqueue time)`.
-pub(crate) fn forget(d: &dyn Dialect, (row, created): (i64, Option<DateTime<Utc>>)) -> Change {
-    let mut binds = vec![SqlValue::I64(row)];
-    let at = match created {
-        Some(at) => {
-            binds.push(SqlValue::DateTime(at));
-            format!("= {}", d.placeholder(2))
-        }
-        None => "IS NULL".to_owned(),
+pub(crate) fn forget((row, created): (i64, Option<DateTime<Utc>>)) -> UpdateQuery {
+    let queued = match created {
+        Some(at) => is("job_created_at", Op::Eq, SqlValue::DateTime(at)),
+        None => is("job_created_at", Op::IsNull, SqlValue::Bool(true)),
     };
-    Change {
-        sql: format!(
-            "UPDATE {RUNS} SET error = NULL WHERE job_id = {} AND job_created_at {at} \
-             AND error IS NOT NULL",
-            d.placeholder(1)
-        ),
-        binds,
+    UpdateQuery::new(
+        RunRow::SCHEMA,
+        vec![Assignment::new("error", SqlValue::Null)],
+        WhereExpr::And(vec![
+            is("job_id", Op::Eq, SqlValue::I64(row)),
+            queued,
+            is("error", Op::IsNull, SqlValue::Bool(false)),
+        ]),
+    )
+}
+
+#[cfg(all(
+    test,
+    feature = "testkit",
+    any(feature = "postgres", feature = "mysql")
+))]
+mod tests {
+    use super::*;
+    use crate::testkit::matrix::Backend;
+
+    async fn plan(read: &SelectQuery, pool: &Pool) -> String {
+        crate::sql::explain_pool(read, crate::sql::ExplainOptions::default(), pool)
+            .await
+            .expect("plan")
+    }
+
+    /// Whether a plan reads `index`; MariaDB's also lists those it could use.
+    fn reads(plan: &str, index: &str) -> bool {
+        if plan.contains(r#""possible_keys""#) {
+            return plan.contains(&format!(r#""key": "{index}""#));
+        }
+        plan.contains(index)
+    }
+
+    /// A time range and the last run of a job read their index, not the table.
+    #[tokio::test]
+    async fn the_history_is_read_by_index() {
+        for backend in [Backend::Postgres, Backend::MySql] {
+            let Some(pool) = backend.pool().await else {
+                continue;
+            };
+            crate::testkit::matrix::drop_table(&pool, RUNS).await;
+            super::super::runs::ensure_runs_table(&pool).await.unwrap();
+            let start = DateTime::from_timestamp(1_766_000_000, 0).unwrap();
+            let at = |n: i64| SqlValue::DateTime(start + chrono::Duration::seconds(n));
+            for batch in 0..10_i64 {
+                let rows = (batch * 500..(batch + 1) * 500).map(|n| {
+                    vec![
+                        SqlValue::I64(n / 2),
+                        at(n / 2),
+                        SqlValue::I32(1),
+                        SqlValue::String("t".into()),
+                        SqlValue::String(RunOutcome::ALL[usize::from(n % 9 == 0)].as_str().into()),
+                        at(n),
+                        at(n),
+                        SqlValue::I64(1),
+                        SqlValue::String("w".into()),
+                    ]
+                });
+                let columns = vec![
+                    "job_id",
+                    "job_created_at",
+                    "attempt",
+                    "name",
+                    "outcome",
+                    "started_at",
+                    "finished_at",
+                    "duration_us",
+                    "worker",
+                ];
+                let rows =
+                    crate::core::BulkInsertQuery::new(RunRow::SCHEMA, columns, rows.collect());
+                crate::sql::bulk_insert_pool(&rows, &pool).await.unwrap();
+            }
+            let analyze = match backend {
+                Backend::Postgres => "ANALYZE rustango_job_runs",
+                _ => "ANALYZE TABLE rustango_job_runs",
+            };
+            crate::sql::raw_execute_pool(analyze, Vec::new(), &pool)
+                .await
+                .unwrap();
+
+            let since = RunFilter::new().since(start + chrono::Duration::seconds(4_950));
+            let recent = SelectQuery::new(RunRow::SCHEMA).where_clause(since.condition().unwrap());
+            let got = plan(&recent, &pool).await;
+            assert!(reads(&got, "rustango_job_runs_done_idx"), "{got}");
+            // The times bound the read too, not the outcome alone.
+            let ranged = match backend {
+                Backend::Postgres => got.contains("Index Cond: ") && !got.contains("Filter: "),
+                _ => got.contains("Index range scan") || got.contains(r#""access_type": "range""#),
+            };
+            assert!(ranged, "{got}");
+            let last = last_per_job(vec![SqlValue::I64(7), SqlValue::I64(9)]);
+            let got = plan(&last, &pool).await;
+            assert!(reads(&got, "rustango_job_runs_job_idx"), "{got}");
+        }
     }
 }
