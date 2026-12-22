@@ -572,6 +572,7 @@ async fn the_hand_off_value_stays_out_of_the_logs<DB: TenantDb>(tt: &TwoTenants<
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let host = tt.host(Side::A);
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
     let begun = get(&app, host, "/api/auth/sso/corp?next=/dash", "").await;
     let (_, start) = split_url(&location(&begun));
     get(&app, CENTRAL, &start, "").await;
