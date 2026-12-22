@@ -1,150 +1,22 @@
 {
-  "engine": 2,
-  "format": 1,
-  "kind": "checkpoint",
-  "id": "0016_adopt_state",
   "app": "project",
-  "target": "tenant",
-  "parents": [],
   "base": {
     "legacy": "0015_last_v1",
     "state_sha256": "bd266ee695784130dac0a74aea7558ea24d6a7b38b5bed3ef2891eab16717bbe"
   },
+  "engine": 2,
+  "format": 2,
+  "id": "0016_adopt_state",
+  "kind": "checkpoint",
+  "operations": [],
+  "parents": [],
   "state": {
-    "tables": {
-      "shop_order": {
-        "name": "shop_order",
-        "scope": "tenant",
-        "columns": [
-          {
-            "column": "id",
-            "ty": "i64",
-            "nullable": false,
-            "primary_key": true,
-            "auto": true
-          },
-          {
-            "column": "code",
-            "ty": "string",
-            "nullable": false,
-            "max_length": 40,
-            "case_insensitive": true,
-            "comment": "Shown to the \"buyer\""
-          },
-          {
-            "column": "total",
-            "ty": "i64",
-            "nullable": false,
-            "default": "0"
-          },
-          {
-            "column": "placed_at",
-            "ty": "datetime",
-            "nullable": false,
-            "portable_default": "now"
-          },
-          {
-            "column": "note",
-            "ty": "string",
-            "nullable": true,
-            "sealed": true
-          },
-          {
-            "column": "twice",
-            "ty": "i64",
-            "nullable": true,
-            "generated_as": "total * 2"
-          },
-          {
-            "column": "customer_id",
-            "ty": "i64",
-            "nullable": true
-          }
-        ],
-        "indexes": [
-          {
-            "name": "shop_order_code_key",
-            "columns": [
-              "code"
-            ],
-            "unique": true,
-            "constraint": true
-          },
-          {
-            "name": "shop_order_a_idx",
-            "columns": [
-              "placed_at",
-              "id"
-            ],
-            "method": "brin",
-            "where": "total > 0",
-            "include": [
-              "code"
-            ],
-            "skipped_on": [
-              "sqlite",
-              "mysql"
-            ]
-          }
-        ],
-        "checks": [
-          {
-            "name": "shop_order_total_range",
-            "column": "total",
-            "min": 0,
-            "max": 1000000
-          },
-          {
-            "name": "shop_order_note_check",
-            "expr": "note <> ''"
-          }
-        ],
-        "fks": [
-          {
-            "name": "shop_order_customer_fk",
-            "columns": [
-              "customer_id"
-            ],
-            "to": "shop_customer",
-            "on": [
-              "id"
-            ],
-            "on_delete": "set_null"
-          },
-          {
-            "name": "shop_order_audit_fk",
-            "columns": [
-              "customer_id"
-            ],
-            "to": "rustango_users",
-            "on": [
-              "id"
-            ],
-            "to_ty": "i64"
-          }
-        ],
-        "comment": "Orders",
-        "pg_pkey": "shop_order_pkey",
-        "pg_sequence": "shop_order_id_seq"
-      },
-      "shop_customer": {
-        "name": "shop_customer",
-        "scope": "registry",
-        "schema": "crm",
-        "columns": [
-          {
-            "column": "id",
-            "ty": "i64",
-            "nullable": false,
-            "primary_key": true
-          }
-        ]
-      }
-    },
+    "extensions": [
+      "hstore",
+      "citext"
+    ],
     "externs": {
       "legacy_rate": {
-        "table": "legacy_rate",
-        "schema": "crm",
         "columns": [
           {
             "name": "rate",
@@ -156,6 +28,9 @@
             "unique": true
           }
         ],
+        "owner": "unmanaged",
+        "schema": "crm",
+        "table": "legacy_rate",
         "unique_sets": [
           [
             "rate",
@@ -164,14 +39,139 @@
           [
             "code"
           ]
-        ],
-        "owner": "unmanaged"
+        ]
       }
     },
-    "extensions": [
-      "hstore",
-      "citext"
-    ]
+    "tables": {
+      "shop_customer": {
+        "columns": [
+          {
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          }
+        ],
+        "name": "shop_customer",
+        "schema": "crm",
+        "scope": "registry"
+      },
+      "shop_order": {
+        "checks": [
+          {
+            "column": "total",
+            "max": 1000000,
+            "min": 0,
+            "name": "shop_order_total_range"
+          },
+          {
+            "expr": "note <> ''",
+            "name": "shop_order_note_check"
+          }
+        ],
+        "columns": [
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "case_insensitive": true,
+            "column": "code",
+            "comment": "Shown to the \"buyer\"",
+            "max_length": 40,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "total",
+            "default": "0",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "placed_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "note",
+            "nullable": true,
+            "sealed": true,
+            "ty": "string"
+          },
+          {
+            "column": "twice",
+            "generated_as": "total * 2",
+            "nullable": true,
+            "ty": "i64"
+          },
+          {
+            "column": "customer_id",
+            "nullable": true,
+            "ty": "i64"
+          }
+        ],
+        "comment": "Orders",
+        "fks": [
+          {
+            "columns": [
+              "customer_id"
+            ],
+            "name": "shop_order_customer_fk",
+            "on": [
+              "id"
+            ],
+            "on_delete": "set_null",
+            "to": "shop_customer"
+          },
+          {
+            "columns": [
+              "customer_id"
+            ],
+            "name": "shop_order_audit_fk",
+            "on": [
+              "id"
+            ],
+            "to": "rustango_users",
+            "to_ty": "i64"
+          }
+        ],
+        "indexes": [
+          {
+            "columns": [
+              "code"
+            ],
+            "constraint": true,
+            "name": "shop_order_code_key",
+            "unique": true
+          },
+          {
+            "columns": [
+              "placed_at",
+              "id"
+            ],
+            "include": [
+              "code"
+            ],
+            "method": "brin",
+            "name": "shop_order_a_idx",
+            "skipped_on": [
+              "sqlite",
+              "mysql"
+            ],
+            "where": "total > 0"
+          }
+        ],
+        "name": "shop_order",
+        "pg_pkey": "shop_order_pkey",
+        "pg_sequence": "shop_order_id_seq",
+        "scope": "tenant"
+      }
+    }
   },
-  "operations": []
+  "target": "tenant"
 }

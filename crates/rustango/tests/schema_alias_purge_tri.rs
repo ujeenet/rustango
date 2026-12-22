@@ -876,6 +876,8 @@ async fn mysql_a_locked_sibling_names_what_is_gone_and_purges_again() {
     let err = purge(&pools, db.url(), &o).await.unwrap_err();
     assert!(err.contains("is in use"), "{err}");
     let gone = err.split("Already gone: ").nth(1).expect("what is gone");
+    // The steps printed after it name the sibling too.
+    let gone = gone.split(". The tenant").next().unwrap();
     assert!(gone.contains(&o) && !gone.contains(&d), "{err}");
     assert!(!my_database_exists(&root, &o).await);
     assert!(my_database_exists(&root, &d).await);
