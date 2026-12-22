@@ -359,7 +359,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 2. One pool for the whole app.
-    let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+    let pool = Pool::connect_from_env().await?;
     let cache = DatabaseCache::new(pool.clone(), "shop_cache");
     cache.ensure_table().await?; // creates the cache table if it is missing
     let state = web::Data::new(AppState { pool, cache });
@@ -387,7 +387,7 @@ async fn manage(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(done) = rustango::manage::migrate::run_pool_free(args, dir, &mut std::io::stdout()) {
         return Ok(done?);
     }
-    let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+    let pool = Pool::connect_from_env().await?;
     rustango::manage::migrate::run(&pool, dir, args.to_vec()).await?;
     Ok(())
 }
@@ -408,7 +408,7 @@ Start with SQLite, the easiest database to try. Switch the feature in
 `Cargo.toml` to `"sqlite"`, then:
 
 ```bash
-export DATABASE_URL="sqlite://shop.db?mode=rwc"
+export DB_DRIVER=sqlite DB_NAME=./shop.db DB_PARAMS=mode=rwc
 
 cargo run -- manage dbmigrate make     # writes the first migration from your model
 cargo run -- manage dbmigrate apply    # creates the products table

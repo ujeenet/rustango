@@ -1391,10 +1391,10 @@ jobs:
           $env:RUSTANGO_SESSION_SECRET = [Convert]::ToBase64String($bytes)
           cargo run -q -- dumpdata > dump.json
           if ($LASTEXITCODE -ne 0) { throw "dumpdata failed" }
-          $env:DATABASE_URL = "sqlite://./copy_dev.db?mode=rwc"
+          $env:DB_NAME = "./copy_dev.db"
           Run cargo run -q -- dbmigrate apply
           Run cargo run -q -- loaddata dump.json
-          Remove-Item Env:DATABASE_URL
+          Remove-Item Env:DB_NAME
           Set-Location "$env:RUNNER_TEMP\firsttenant"
           $bytes = New-Object byte[] 48
           [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)

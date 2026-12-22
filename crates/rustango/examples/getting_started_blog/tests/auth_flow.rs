@@ -1,7 +1,7 @@
 //! Backing test for `docs/getting-started.md` — Step 14: register, log in,
 //! and write posts with a Bearer token.
 //!
-//! Uses `DATABASE_URL` (migrated) when set. Without it, a SQLite build
+//! Uses the database of `DB_*` or `DATABASE_URL` (migrated) when set. Without it, a SQLite build
 //! uses a throwaway in-memory database; a Postgres build skips.
 //!
 //! Run: `cargo test --no-default-features --features sqlite --test auth_flow`
@@ -24,10 +24,10 @@ async fn pool() -> Option<Pool> {
     ENV.call_once(|| {
         // Ours wins over a developer's `.env`, so the tests can forge tokens.
         std::env::set_var("JWT_SECRET", SECRET);
-        let _ = dotenvy::dotenv();
+        rustango::env::load_dotenv();
     });
-    if let Ok(url) = std::env::var("DATABASE_URL") {
-        return Some(Pool::connect(&url).await.expect("connect DATABASE_URL"));
+    if let Ok(url) = rustango::env::database_url_from_env() {
+        return Some(Pool::connect(&url).await.expect("connect"));
     }
     #[cfg(feature = "sqlite")]
     {
@@ -42,7 +42,7 @@ async fn pool() -> Option<Pool> {
     }
     #[cfg(not(feature = "sqlite"))]
     {
-        eprintln!("skipped: set DATABASE_URL, or run with `--features sqlite`");
+        eprintln!("skipped: set DB_HOST, DB_USER and DB_NAME, or run with `--features sqlite`");
         None
     }
 }

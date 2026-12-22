@@ -50,7 +50,7 @@
 //! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //! // One connection type for every backend — the driver is chosen from the
 //! // URL scheme (postgres://…, mysql://…, sqlite://…).
-//! let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+//! let pool = Pool::connect_from_env().await?;
 //!
 //! // Chained queries, compiled to your dialect.
 //! let recent: Vec<Post> = Post::objects()

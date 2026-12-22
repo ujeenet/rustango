@@ -449,6 +449,9 @@ pub struct Cli {
     real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
     /// Set by [`Cli::error_format`]; wins over `[errors] format`.
     error_format: Option<crate::http::error_format::ErrorFormat>,
+    /// Set by [`Cli::error_pages`], `Some(None)` for off; wins over `[errors]`.
+    #[cfg(feature = "template_views")]
+    error_pages: Option<Option<crate::http::error_pages::ErrorPagesLayer>>,
     /// When `true`, mounts [`crate::server::welcome::welcome_router`] at `/`
     /// at runserver time. Default off — projects that already have a
     /// root handler (or want a 404 on `/`) shouldn't have their route
@@ -535,6 +538,8 @@ impl Cli {
             csrf: None,
             real_ip: None,
             error_format: None,
+            #[cfg(feature = "template_views")]
+            error_pages: None,
             welcome_page: false,
             #[cfg(all(feature = "config", feature = "runtime"))]
             install_logging: false,
@@ -688,6 +693,33 @@ impl Cli {
     pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
         self.error_format = Some(format);
         self
+    }
+
+    /// The pages for 4xx/5xx responses; `None` turns them off. Wins over the
+    /// `[errors]` settings. Not called and with no `[errors] enabled`, a page
+    /// load in a browser gets the built-in page and nothing else changes.
+    #[cfg(feature = "template_views")]
+    #[must_use]
+    pub fn error_pages(
+        mut self,
+        layer: impl Into<Option<crate::http::error_pages::ErrorPagesLayer>>,
+    ) -> Self {
+        self.error_pages = Some(layer.into());
+        self
+    }
+
+    /// [`Cli::error_pages`], else `[errors]`, else pages for browsers.
+    #[cfg(feature = "template_views")]
+    fn resolved_error_pages(&self) -> Option<crate::http::error_pages::ErrorPagesLayer> {
+        use crate::http::error_pages::ErrorPagesLayer;
+        if let Some(set) = &self.error_pages {
+            return set.clone();
+        }
+        #[cfg(feature = "config")]
+        if let Some(s) = &self.settings_for_layers {
+            return ErrorPagesLayer::from_settings(s);
+        }
+        Some(ErrorPagesLayer::new().navigation_only())
     }
 
     /// [`Cli::error_format`], else `[errors] format`, else the default.
@@ -1416,8 +1448,9 @@ impl Cli {
     ///   `RUSTANGO_APEX_DOMAIN` still wins.
     /// - The four pool caps of `Settings.tenancy` → the tenant pools, where
     ///   [`Cli::with_tenant_pools`] left the default.
-    /// - `Settings.database.url` → the database URL when no env var
-    ///   names one (`DATABASE_URL`, `DB_*`, `RUSTANGO__DATABASE__URL`).
+    /// - `Settings.database` (`host`, `user`, `name` and the like, or
+    ///   `url`) → the database when no env var names one (`DB_*`,
+    ///   `DATABASE_URL`, `RUSTANGO__DATABASE__*`).
     ///
     /// Future fields land here as the wiring catches up — the method
     /// is forward-compatible because every Settings field is
@@ -1448,9 +1481,7 @@ impl Cli {
         }
 
         // Below every env var in the one URL resolver; first call wins.
-        if let Some(url) = s.database.url.as_deref() {
-            crate::env::set_settings_database_url(url);
-        }
+        crate::env::set_settings_database(&s.database);
 
         // `[tenancy] apex_domain` was parsed and dropped.
         // Process-wide like the cookie policy below; env still wins.
@@ -2353,7 +2384,7 @@ impl Cli {
         #[cfg(not(feature = "config"))]
         let api = (api, None::<std::convert::Infallible>);
         #[cfg(feature = "config")]
-        let api = dress_errors(apply_settings_layers_or_warn(api, settings), settings, hp);
+        let api = exempt_probes_if(hp, apply_settings_layers_or_warn(api, settings));
         self.mount_observability(api)
     }
 
@@ -2440,13 +2471,9 @@ impl Cli {
         }) {
             builder = builder.request_timeout(layer);
         }
-        #[cfg(all(feature = "config", feature = "template_views"))]
-        if let Some(layer) = self
-            .settings_for_layers
-            .as_ref()
-            .and_then(crate::http::error_pages::ErrorPagesLayer::from_settings)
+        #[cfg(feature = "template_views")]
         {
-            builder = builder.error_pages(layer);
+            builder = builder.error_pages(self.resolved_error_pages());
         }
         match outer {
             Some(o) => o.apply_to(builder),
@@ -2498,7 +2525,8 @@ impl Cli {
     }
 
     /// The real-IP gate, the per-request span, the access log, the request
-    /// id, the error renderer and the `[security]` outer layers.
+    /// id, the error renderer, the `[security]` outer layers and the error
+    /// pages.
     ///
     /// Called from the `assemble_app` serving paths.
     /// `runserver_tenancy` does **not** call this: it hands
@@ -2538,6 +2566,12 @@ impl Cli {
         let outer = OuterLayers::stack(outer);
         #[cfg(not(feature = "config"))]
         let outer = outer.map_or(tower::layer::util::Identity::new(), |n| match n {});
+        #[cfg(feature = "template_views")]
+        let pages = self
+            .resolved_error_pages()
+            .map(crate::http::error_pages::layer::PagesStep::from);
+        #[cfg(not(feature = "template_views"))]
+        let pages = None::<tower::layer::util::Identity>;
         // One `Router::layer`, outermost first. The span stack itself lives in
         // one place, shared with `server::Builder`.
         let stack = tower::ServiceBuilder::new()
@@ -2554,7 +2588,10 @@ impl Cli {
             .layer(crate::http::error_format::RenderErrorsLayer::new(
                 self.resolved_error_format()?,
             ))
-            .layer(outer);
+            .layer(outer)
+            // Outside the timeout and the body limit, so their errors are
+            // dressed; inside the security headers, for the CSP nonce.
+            .option_layer(pages);
         Ok(api.layer(stack))
     }
 
@@ -3427,30 +3464,6 @@ fn exempt_probes_if(
             outer
         },
     )
-}
-
-/// The settings layers with the `[errors]` pages between them
-/// and the outer ones: outside the timeout and body limit so their
-/// 408/413 are dressed, inside the security headers so the page gets
-/// the CSP nonce.
-#[cfg(feature = "config")]
-fn dress_errors(
-    layered: (Router, Option<OuterLayers>),
-    settings: Option<&crate::config::Settings>,
-    probes: bool,
-) -> (Router, Option<OuterLayers>) {
-    let (app, outer) = exempt_probes_if(probes, layered);
-    #[cfg(feature = "template_views")]
-    let app = match settings.and_then(crate::http::error_pages::ErrorPagesLayer::from_settings) {
-        Some(layer) => {
-            use crate::http::error_pages::ErrorPagesRouterExt as _;
-            app.error_pages(layer)
-        }
-        None => app,
-    };
-    #[cfg(not(feature = "template_views"))]
-    let _ = settings;
-    (app, outer)
 }
 
 #[cfg(feature = "config")]
@@ -7273,6 +7286,47 @@ mod error_format_tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
         assert!(text.contains("csrf_failed"), "{text}");
+    }
+
+    /// Pages for page loads need no settings; `[errors] enabled = false` and
+    /// `error_pages(None)` turn them off, and the code wins over the settings.
+    #[cfg(feature = "template_views")]
+    #[tokio::test]
+    async fn error_pages_are_on_by_default_for_page_loads() {
+        use crate::http::error_pages::ErrorPagesLayer;
+        let _serial = serialized();
+        let enabled = |on: Option<bool>| {
+            let mut s = settings(None);
+            s.errors.enabled = on;
+            Some(s)
+        };
+        let cases = [
+            ("no settings", Cli::new(), None, true),
+            ("unset", Cli::new(), enabled(None), true),
+            ("true", Cli::new(), enabled(Some(true)), true),
+            ("false", Cli::new(), enabled(Some(false)), false),
+            ("off in code", Cli::new().error_pages(None), None, false),
+            (
+                "code wins",
+                Cli::new().error_pages(ErrorPagesLayer::new()),
+                enabled(Some(false)),
+                true,
+            ),
+        ];
+        for (name, cli, settings, page) in cases {
+            let pool = crate::sql::Pool::connect("sqlite::memory:")
+                .await
+                .expect("sqlite");
+            let mut cli = cli.api(routes());
+            cli.settings_for_layers = settings;
+            let app = cli.assemble_app(pool).expect("app");
+            for (accept, want) in [("text/html", page), ("application/json", false)] {
+                let req = Request::get("/nope").header(header::ACCEPT, accept);
+                let (status, _, text) = body_of(send(&app, req, Body::empty()).await).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+                assert_eq!(text.contains("<!doctype html>"), want, "{name}: {text}");
+            }
+        }
     }
 
     /// With error pages on, a browser still gets the page; an API client

@@ -263,7 +263,7 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 ```rust
 #[tokio::test]
 async fn down_restores_what_up_changed() {
-    let Ok(url) = std::env::var("DATABASE_URL") else { return };
+    let Ok(url) = rustango::env::database_url_from_env() else { return };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("./migrations");
     let step = rustango::migrate::v2::testing::at_url(&url, &dir, "customers", "split_full_name_v1")
         .await
@@ -272,8 +272,8 @@ async fn down_restores_what_up_changed() {
 }
 ```
 
-`testing::at_url` makes a scratch database of the test's own on `DATABASE_URL`'s server (a temporary file for
-SQLite; the login needs `CREATE DATABASE`), builds the tables as they are just before the step, also after a
+`testing::at_url` makes a scratch database of the test's own on the server that `DB_HOST` and the
+other `DB_*` variables, or `DATABASE_URL`, name (a temporary file for SQLite; the login needs `CREATE DATABASE`), builds the tables as they are just before the step, also after a
 squash, and binds the registered step. The database goes when the test ends, so several tests share one URL, in
 parallel too. `testing::at(&pool, ...)` does the same on a pool you give it, which must be an empty database.
 

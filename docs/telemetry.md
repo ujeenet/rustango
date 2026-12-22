@@ -94,7 +94,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let _telemetry = rustango_telemetry::init()?;
     rustango::manage::Cli::new()
         .api(rustango_telemetry::trace(my_app::urls::api()))
@@ -109,7 +109,7 @@ This is the `main.rs` of a generated project with three changes. Keep the other 
 change matters:
 
 1. **`logging = false`**. Only one part of a program can set up the logs. `init()` does it now.
-2. **`let _telemetry = rustango_telemetry::init()?;`** in `run()`, right after `dotenvy::dotenv()`. So your `.env` file is
+2. **`let _telemetry = rustango_telemetry::init()?;`** in `run()`, right after `rustango::env::load_dotenv()`. So your `.env` file is
    read first. Keep the name. The value sends what is left when `run()` ends. With `let _ = ...` Rust throws the value
    away at once, and nothing is sent.
 3. **`rustango_telemetry::trace(...)`** around your routes. It makes a span and the numbers for each request.
@@ -440,7 +440,7 @@ Three variables you may meet in other guides do not work here. `OTEL_EXPORTER_OT
 `OTEL_EXPORTER_OTLP_CLIENT_KEY` stop the start with an error. `OTEL_PROPAGATORS` is ignored: the crate always uses the
 header `traceparent`.
 
-Do you keep the variables in a `.env` file? Then load the file before `init()`, with `dotenvy::dotenv()` as in
+Do you keep the variables in a `.env` file? Then load the file before `init()`, with `rustango::env::load_dotenv()` as in
 [Set it up](#set-it-up).
 
 ---

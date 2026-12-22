@@ -325,8 +325,8 @@ pub(super) fn write_db_info<W: Write>(
             writeln!(w, "  resolved URL:       (none — {e})")?;
             writeln!(
                 w,
-                "  hint:               set DATABASE_URL or DB_USER+DB_NAME (+optional \
-                 DB_HOST/DB_PORT/DB_PASSWORD/DB_DRIVER/DB_PARAMS)"
+                "  hint:               set DB_HOST+DB_USER+DB_NAME (+optional \
+                 DB_PORT/DB_PASSWORD/DB_DRIVER/DB_PARAMS), or DATABASE_URL"
             )?;
         }
     }

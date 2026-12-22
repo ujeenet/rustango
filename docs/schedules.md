@@ -208,7 +208,7 @@ MariaDB server, writes no migration, and tells you to run these two commands. Th
 # 1. Still on MariaDB, with the app stopped: save the schedules and their runs to a file.
 cargo run -- dumpdata --model sched.ScheduleRow --model sched.ScheduleRun --output schedules.json
 
-# 2. Point DATABASE_URL at the new, empty database. Make the tables, load the rows.
+# 2. Point DB_* (or DATABASE_URL) at the new, empty database. Make the tables, load the rows.
 cargo run -- migrate
 cargo run -- loaddata schedules.json
 
@@ -239,10 +239,10 @@ Open <http://localhost:8080/admin>, sign in as `root` and click **Schedules**. P
 at the terminal: the job prints one line.
 `create-admin` asks for the password in a terminal. In a script, set `RUSTANGO_PASSWORD` instead.
 
-For PostgreSQL or MySQL, change the feature and set `DATABASE_URL`:
+For PostgreSQL or MySQL, change the feature and say where the database is:
 
 ```bash
-export DATABASE_URL=postgres://user:password@localhost:5432/demo
+export DB_HOST=localhost DB_USER=user DB_PASSWORD=password DB_NAME=demo
 cargo run --example app --features postgres,admin-staff -- dbmigrate apply
 ```
 

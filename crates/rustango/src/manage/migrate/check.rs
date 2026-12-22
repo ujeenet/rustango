@@ -390,7 +390,7 @@ where
         .await
         .is_err()
     {
-        errors.push("cannot connect to database — verify DATABASE_URL is reachable".into());
+        errors.push("cannot connect to database — verify that DB_HOST or DATABASE_URL is right and reachable".into());
     } else {
         info.push("database reachable".into());
     }

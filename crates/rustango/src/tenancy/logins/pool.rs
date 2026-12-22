@@ -9,11 +9,12 @@ use crate::sql::{sqlx, PoolError};
 use crate::tenancy::error::TenancyError;
 
 use super::auth::{AuthSource, LoginSupport, TenantAuth};
-use super::url::{query_pairs, url_parts};
+use super::url::url_parts;
 use super::{
     LoginDeriver, LoginError, LoginGeneration, LoginScope, OwnLogin, TenantLogin, TenantUrl,
     UrlProblem,
 };
+use crate::sql::connect_diagnosis::query_pairs;
 
 /// A database tenant's URL with its login filled in. `Debug` shows no password.
 #[derive(Debug, Clone)]

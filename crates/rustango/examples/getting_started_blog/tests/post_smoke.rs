@@ -5,13 +5,13 @@ use serde_json::json;
 
 async fn app() -> axum::Router {
     // An integration test is its own crate and never runs `main`, so
-    // nothing has loaded `.env` for it. Without this, `DATABASE_URL` is
+    // nothing has loaded `.env` for it. Without this, the database address is
     // unset and every test here panics before reaching the database.
     // CI exports it instead, which is why this gate stayed green while
     // the same code failed on a contributor's machine (#1299).
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
-    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+    let pool = Pool::connect_from_env()
         .await
         .unwrap();
     // The same `/api` routes `main.rs` mounts: posts plus register/login.

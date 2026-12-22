@@ -49,7 +49,7 @@ const USERNAME: &str = "alice";
 const PASSWORD: &str = "tenant-pw-Correct-7";
 
 fn url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    rustango::env::database_url_from_env().ok()
 }
 
 fn db_url() -> Option<String> {

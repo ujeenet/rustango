@@ -31,7 +31,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     // config/*.toml for the RUSTANGO_ENV tier (default `dev`), then
     // RUSTANGO__* env overrides; loaded once for the server and the admin.
     // No config/ dir: a warning, and both run on defaults.

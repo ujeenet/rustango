@@ -3,12 +3,31 @@
 //! A raw `std::env::var("DATABASE_URL")` ignores `DB_HOST`, `DB_USER`
 //! and the rest, so `manage`, `migrate` and the server each refused a
 //! deployment configured with the separate vars. Test modules are exempt:
-//! they read a test database's URL, not the app's configuration.
+//! they read a test database's URL, not the app's configuration. The tests
+//! of the examples are not.
 
 use std::path::{Path, PathBuf};
 
-/// Raw reads of the variable that bypass `env::database_url_from_env`.
-const RAW: &[&str] = &["var(\"DATABASE_URL\")", "var_os(\"DATABASE_URL\")"];
+/// Raw reads that bypass `env::database_url_from_env`: any call with only
+/// the name, such as `var("DATABASE_URL")` or `required::<String>(..)`.
+const RAW: &[&str] = &[
+    "(\"DATABASE_URL\")",
+    "(\"DB_HOST\")",
+    "(\"DB_USER\")",
+    "(\"DB_PASSWORD\")",
+    "(\"DB_NAME\")",
+];
+
+/// The other places with app or framework code, from this crate's root.
+const OTHER_ROOTS: &[&str] = &[
+    "../cargo-rustango/src",
+    "../rustango-dynmodels/src",
+    "../rustango-schedules/src",
+    "../rustango-schedules/examples",
+    "../rustango-telemetry/src",
+    "examples",
+    "../../examples",
+];
 
 /// Files allowed a raw read, with the reason.
 const ALLOWED: &[(&str, &str)] = &[
@@ -23,15 +42,21 @@ fn crate_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
-fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// `tests` is for the examples: people copy their tests, and those read the
+/// app's own database. This crate's tests read a test database's URL.
+fn source_files(dir: &Path, tests: bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            source_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
+            let skip = matches!(name.as_str(), "target" | "node_modules");
+            if !skip && (tests || name != "tests") {
+                source_files(&path, tests, out);
+            }
+        } else if name.ends_with(".rs") && (tests || !name.ends_with("tests.rs")) {
             out.push(path);
         }
     }
@@ -97,8 +122,13 @@ fn without_test_modules(src: &str) -> String {
 fn production_code_resolves_the_database_url_in_one_place() {
     let root = crate_root();
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    source_files(&root.join("src"), false, &mut files);
     assert!(!files.is_empty(), "found no source files to scan");
+    for other in OTHER_ROOTS {
+        let before = files.len();
+        source_files(&root.join(other), other.ends_with("examples"), &mut files);
+        assert!(files.len() > before, "no source files in `{other}`");
+    }
 
     let mut problems = Vec::new();
     for path in &files {

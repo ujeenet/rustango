@@ -155,6 +155,98 @@ untouched.
 
 ## 0.99.0
 
+- **Separate database variables win over `DATABASE_URL`.** This matters only if you set both. Read this before you migrate, because it decides which database is changed.
+
+  | You set | Before | After |
+  |---|---|---|
+  | only `DATABASE_URL`, or only `DB_*` | that one | that one |
+  | `DATABASE_URL`, and `DB_HOST` + `DB_USER` + `DB_NAME` | `DATABASE_URL` | `DB_*` |
+  | `DATABASE_URL`, and only some of the three | `DATABASE_URL` | `DATABASE_URL` |
+  | a MySQL or SQLite `DATABASE_URL`, and the three without `DB_DRIVER` | `DATABASE_URL` | `DATABASE_URL` |
+  | `DATABASE_URL`, `DB_DRIVER=sqlite` and `DB_NAME` | `DATABASE_URL` | the SQLite file |
+  | a `DATABASE_URL` with a password, and the three without `DB_PASSWORD` or `DB_PASSWORD_FILE` | `DATABASE_URL` | `DATABASE_URL` |
+  | a `DATABASE_URL` that requires TLS (`sslmode=require` or stricter, a certificate), and the three without TLS in `DB_PARAMS` | `DATABASE_URL` | `DATABASE_URL` |
+  | `DATABASE_URL` in the shell, and `DB_*` in `.env`, read by `load_dotenv()` | `DATABASE_URL` | `DATABASE_URL` |
+
+  Some hosting platforms set both for you. Look at your server's variables, then ask the new version before you migrate:
+
+  ```sh
+  myapp check --deploy   # warns when both are set, and names the one in use
+  myapp db:info          # shows the host and the database
+  ```
+
+  To keep the old address, remove the `DB_*` variables:
+
+  ```sh
+  # before: the app used "shop"
+  DATABASE_URL=postgres://app:pw@db1/shop
+  DB_HOST=db2
+  DB_USER=app
+  DB_NAME=other
+  # after: the same variables mean "other" on db2. For "shop", keep only this:
+  DATABASE_URL=postgres://app:pw@db1/shop
+  ```
+
+  A complete set with a mistake in it, such as a port that is no number or a password file that cannot be read, stops the start. It does not fall back to `DATABASE_URL`. The environment still wins over `[database]` in the settings files.
+- **Load `.env` with `rustango::env::load_dotenv()`.** Rustango then knows which values come from the file, so `DATABASE_URL=… myapp migrate` wins over `DB_*` in `.env`. With the old line it does not: a complete `DB_*` set in the file wins.
+
+  ```rust
+  // before
+  let _ = dotenvy::dotenv();
+  // after; the `dotenvy` line in Cargo.toml can go
+  rustango::env::load_dotenv();
+  ```
+- **SQLite with `DB_DRIVER=sqlite`: `DB_NAME` is the plain path.** A `?`, `%` or `#` in it is part of the file name. Move options out:
+
+  ```sh
+  # before
+  DB_NAME=app.db?mode=rwc
+  # after
+  DB_NAME=app.db
+  DB_PARAMS=mode=rwc
+  ```
+- **`DB_HOST` holds a host name only.** A value with a port or a login in it is an error. Use `DB_PORT` and `DB_USER`.
+- **Rust code that uses `rustango::env::DbDriver`:**
+
+  ```rust
+  // before
+  let port: u16 = DbDriver::Postgres.default_port();
+  // after: SQLite has no port
+  let port: Option<u16> = DbDriver::Postgres.default_port();
+  ```
+
+  A `match` on `DbDriver` meets the new `Sqlite` in its `_` arm.
+- **Browsers get HTML error pages by default.** Before, an app without `[errors] enabled = true` answered an unknown page with JSON or plain text, also in a browser. This needs the `template_views` feature.
+
+  | Who asks | Before | After |
+  |---|---|---|
+  | A browser that opens a page or sends a form | JSON, text or an empty body | a styled page, never stored in a cache |
+  | `fetch`, htmx, API clients, `HEAD`, images | as the app sent it | the same |
+  | A browser, and the app sent its own HTML error page | that page | the same |
+
+  The status stays the same. If `templates/errors/404.html` exists it is used. If you set `enabled = true`, nothing changes. To turn the pages off:
+
+  ```toml
+  [errors]
+  enabled = false
+  ```
+
+  ```rust
+  // the same in code, on server::Builder, AppBuilder and Cli
+  .error_pages(None)
+  ```
+
+  A test that sends `Accept: text/html` and reads a JSON error must ask with `Accept: application/json`, or turn the pages off.
+
+  `ErrorPagesLayer::from_settings` now returns a layer when `enabled` is not set. Give it to `.error_pages(..)` as it is:
+
+  ```rust
+  // before
+  if let Some(layer) = ErrorPagesLayer::from_settings(&s) { builder = builder.error_pages(layer); }
+  // after (the old code would leave the default on when the setting is `false`)
+  builder = builder.error_pages(ErrorPagesLayer::from_settings(&s));
+  ```
+- **Scripts that read the output of `about`:** the line `DATABASE_URL:` is now `database:`.
 - **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
 
   1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:

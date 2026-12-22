@@ -24,7 +24,7 @@ rustango-telemetry = "0.1"
 async fn main() -> ExitCode { /* as generated: run(), then manage::exit_code */ }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let _telemetry = rustango_telemetry::init()?;
     Cli::new().api(rustango_telemetry::trace(urls::api()))
         .with_settings_from_env().run().await

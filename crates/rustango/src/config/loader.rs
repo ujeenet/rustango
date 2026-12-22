@@ -289,18 +289,25 @@ fn load_report(
                 tiered_path.display(),
                 legacy_path.display(),
             );
-            merge(&mut tree, t);
+            merge_tier(&mut tree, t);
         }
         (Some(t), None) => {
             leaves(&t, "", &file(&tiered_path), &mut sources);
-            merge(&mut tree, t);
+            merge_tier(&mut tree, t);
         }
         (None, Some(l)) => {
             leaves(&l, "", &file(&legacy_path), &mut sources);
-            merge(&mut tree, l);
+            merge_tier(&mut tree, l);
         }
         (None, None) => {}
     }
+    // `merge_tier` may have dropped keys a lower file set.
+    sources.retain(|k, _| {
+        let part = k
+            .strip_prefix("database.")
+            .filter(|k| crate::env::is_database_part_key(k));
+        part.is_none_or(|k| tree["database"].get(k).is_some())
+    });
     let mut overrides = apply_env_overrides(&mut tree, env_vars)?;
     for o in &overrides {
         sources.retain(|k, _| !o.covers(k));
@@ -432,6 +439,19 @@ fn read_toml(path: &Path, required: bool) -> Result<Option<toml::Value>, ConfigE
             source: e,
         }),
     }
+}
+
+/// [`merge`] for a tier file. One that names its database by `url` alone
+/// replaces the separate keys below it: they would win over it, and the app
+/// would run on another tier's database.
+fn merge_tier(dst: &mut toml::Value, overlay: toml::Value) {
+    let by_url = overlay
+        .get("database")
+        .is_some_and(|d| d.get("url").is_some() && d.get("name").is_none());
+    if let Some(toml::Value::Table(below)) = dst.get_mut("database").filter(|_| by_url) {
+        below.retain(|k, _| !crate::env::is_database_part_key(k));
+    }
+    merge(dst, overlay);
 }
 
 /// Merge `overlay` onto `dst` in place. Tables merge key by key;
@@ -1071,6 +1091,59 @@ retention_days = 90
                 "security.allowed_host",
                 "top"
             ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The separate `[database]` keys load from a file and from overrides.
+    #[test]
+    fn database_parts_load_with_their_overrides() {
+        let root = fresh_root("db_parts");
+        write(
+            &root,
+            "default.toml",
+            "[database]\ndriver = \"mysql\"\nhost = \"h\"\nport = 3307\nuser = \"u\"\nname = \"n\"\n",
+        );
+        let env = vec![
+            ("RUSTANGO__DATABASE__HOST".to_owned(), "over".to_owned()),
+            // All digits still is a password.
+            (
+                "RUSTANGO__DATABASE__PASSWORD".to_owned(),
+                "123456".to_owned(),
+            ),
+        ];
+        let db = load_with_root_and_env(&root, "dev", env).unwrap().database;
+        assert_eq!(db.driver.as_deref(), Some("mysql"));
+        assert_eq!(db.host.as_deref(), Some("over"));
+        assert_eq!(db.port, Some(3307));
+        assert_eq!(db.password.as_deref(), Some("123456"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A tier's `url` replaces the separate keys of `default.toml`, or the
+    /// app would run on the default tier's database.
+    #[test]
+    fn a_tier_url_replaces_the_separate_keys_below_it() {
+        let root = fresh_root("db_tier_url");
+        write(
+            &root,
+            "default.toml",
+            "[database]\nhost = \"dev\"\nuser = \"u\"\nname = \"dev\"\npool_max_size = 5\n",
+        );
+        write(
+            &root,
+            "staging_settings.toml",
+            "[database]\nurl = \"postgres://staging/x\"\n",
+        );
+        let got = load_report(&root, "staging", Vec::new()).unwrap();
+        let db = &got.settings.database;
+        assert_eq!(db.url.as_deref(), Some("postgres://staging/x"));
+        assert_eq!((&db.host, &db.user, &db.name), (&None, &None, &None));
+        assert_eq!(db.pool_max_size, Some(5));
+        assert!(
+            !got.sources.contains_key("database.host"),
+            "{:?}",
+            got.sources
         );
         let _ = std::fs::remove_dir_all(&root);
     }

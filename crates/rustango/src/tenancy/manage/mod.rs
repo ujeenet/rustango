@@ -14,7 +14,7 @@
 //! ```ignore
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let registry_url = std::env::var("DATABASE_URL")?;
+//!     let registry_url = rustango::env::database_url_from_env()?;
 //!     let pool = rustango::sql::PgPool::connect(&registry_url).await?;
 //!     let pools = crate::tenancy::TenantPools::new(pool);
 //!     let dir = std::path::Path::new("./migrations");
@@ -336,7 +336,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
                 .ok_or_else(|| {
                     TenancyError::Validation(
                         "migrate-tenant-storage is Postgres-only (uses pg_dump | psql + \
-                         schema-mode dispatch). Re-run with a postgres:// DATABASE_URL."
+                         schema-mode dispatch). Re-run with a PostgreSQL database (DB_DRIVER=postgres, or a postgres:// DATABASE_URL)."
                             .into(),
                     )
                 })?;

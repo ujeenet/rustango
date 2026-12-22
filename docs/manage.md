@@ -27,7 +27,7 @@ your `src/main.rs` wires it up like this:
 ```rust
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new().api(urls::api()).run().await
 }
 ```
@@ -120,7 +120,7 @@ project and name the `dbmigrate` verb to use.
 | `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
 | `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Delete old rows; `--batch` does it N rows at a time, `--pretend` only counts. See [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
-| `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only `DATABASE_URL`, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
+| `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only the database address, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
 
 ### Scaffolders and generators
 
@@ -827,7 +827,7 @@ cargo run -- db:info
 
 ### `db:dump [--out <path>] [--data-only|--schema-only] [--no-owner]`
 
-Backs up a **PostgreSQL** database by running `pg_dump` against `DATABASE_URL`; there is no MySQL or SQLite form, so use that database's own dump tool. By default the SQL goes to stdout (so you
+Backs up a **PostgreSQL** database by running `pg_dump` against your app's database; there is no MySQL or SQLite form, so use that database's own dump tool. By default the SQL goes to stdout (so you
 can pipe it); pass `--out <path>` (`-o`) to write a file instead.
 `--data-only` and `--schema-only` map straight to `pg_dump`'s flags, and
 `--no-owner` drops the OWNER lines. You need `pg_dump` installed and on
@@ -845,7 +845,7 @@ sent it to stdout, which put it on the first line of the `.sql` file.
 ### `db:restore <path> [--clean --yes]`
 
 Loads a dump file back into your PostgreSQL database — the counterpart to
-`db:dump`. It runs the file through `psql` against `DATABASE_URL` with
+`db:dump`. It runs the file through `psql` against your app's database with
 `ON_ERROR_STOP=1` in one transaction, so it stops at the first error and
 loads nothing. Add `--clean --yes` to wipe the existing schema first (it
 prepends `DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;`) so
@@ -948,7 +948,7 @@ rustango
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
-  DATABASE_URL:   postgres://***@localhost:5433/myblog
+  database:       postgres://***@localhost:5433/myblog
   db_connect:     ok
 ```
 
@@ -968,9 +968,9 @@ production-readiness checks.
 - Tenancy: no `[tenancy]` pool cap is smaller than the number of active tenants ([Tenant-pool tuning](#tenant-pool-tuning))
 - `RUSTANGO_SESSION_SECRET` set and decoding to a ≥ 32-byte key, the same check the runtime applies (the HMAC key for
   cookies + JWTs; `SECRET_KEY` is never read by the framework)
-- `DATABASE_URL` set
+- A database address set: `DB_HOST` + `DB_USER` + `DB_NAME`, or `DATABASE_URL`. A warning when both are, naming the one in use
 - `RUSTANGO_APEX_DOMAIN` set — the warning fires for **every** project when unset or `localhost`, and says so; single-tenant projects can ignore it
-- `DATABASE_URL` pointing at `localhost` / `127.0.0.1` (warning — usually a managed hostname in production)
+- The database address pointing at `localhost` / `127.0.0.1` (warning — usually a managed hostname in production)
 - `RUSTANGO_BIND` starting `127.0.0.1` (warning — loopback-only won't accept external traffic)
 - A settings-tier audit over your TOML, flagging dev defaults left in a prod tier (needs the `config` feature)
 - `Meta.required_db_vendor` / `required_db_features` on every registered model, checked against the dialect you are actually connected to
@@ -983,7 +983,7 @@ running rustango system check (deploy mode)...
   [info]    4 migration(s) on disk
   [info]    RUSTANGO_ENV is set to a production value
   [info]    RUSTANGO_SESSION_SECRET decodes to a valid ≥32-byte key
-  [info]    DATABASE_URL set
+  [info]    database address set
   [info]    RUSTANGO_APEX_DOMAIN set to a non-localhost value
 all checks passed
 ```
@@ -994,7 +994,7 @@ cause a failure.
 `check --settings` needs no database. It prints every settings key with
 where its value comes from (a bare env var, `RUSTANGO__SECTION__KEY`, a
 settings file, or the default), the value unless it is a secret, keys
-nothing reads, and a missing or invalid database URL. It reads `config/`
+nothing reads, and a missing or invalid database address. It reads `config/`
 for the `RUSTANGO_ENV` tier, which can differ from the settings the app
 passes to `with_settings`.
 
@@ -2087,12 +2087,15 @@ A name that clashes with a built-in verb, or one registered twice, makes
 program name) instead of the process's, for example from a test.
 
 **Database connection.** Every verb, the server and custom commands read
-the database from `DATABASE_URL`, or from `DB_DRIVER`, `DB_HOST`,
-`DB_PORT`, `DB_USER`, `DB_PASSWORD` (or `DB_PASSWORD_FILE`, a file holding
-it), `DB_NAME` and `DB_PARAMS`. For SQLite set `DB_DRIVER=sqlite` and
+the database from `DB_DRIVER`, `DB_HOST`, `DB_PORT`, `DB_USER`,
+`DB_PASSWORD` (or `DB_PASSWORD_FILE`, a file holding it), `DB_NAME` and
+`DB_PARAMS`, or from one `DATABASE_URL`. For SQLite set `DB_DRIVER=sqlite` and
 `DB_NAME` to the file path. Setting both `DB_PASSWORD` and
-`DB_PASSWORD_FILE` is an error. When both styles are set, `DATABASE_URL` wins
-and one warning (password hidden) says so, and `check --deploy` lists it, so keep one style.
+`DB_PASSWORD_FILE` is an error. When both styles are set, a complete `DB_*`
+set wins, one warning (password hidden) says so, and `check --deploy` lists
+it, so keep one style. A `DATABASE_URL` you type before the command wins over
+everything in the `.env` file. The full rule is in
+[Where the database is](database-tuning.md#where-the-database-is).
 
 ---
 
@@ -2103,7 +2106,7 @@ and one warning (password hidden) says so, and `check --deploy` lists it, so kee
 ```bash
 cargo rustango new myapp
 cd myapp
-cp .env.example .env             # edit DATABASE_URL
+cp .env.example .env             # edit the DB_* lines
 docker compose up -d
 cargo run -- dbmigrate apply     # engine v1 (MariaDB): makemigrations, then migrate
 cargo run                        # serve at :8080
@@ -2114,7 +2117,7 @@ cargo run                        # serve at :8080
 ```bash
 cargo rustango new myapp --template tenant
 cd myapp
-cp .env.example .env             # edit DATABASE_URL + RUSTANGO_APEX_DOMAIN
+cp .env.example .env             # edit DB_* + RUSTANGO_APEX_DOMAIN
 docker compose up -d
 cargo run -- dbmigrate make                               # files for your models
 cargo run -- dbmigrate apply                              # registry + every tenant

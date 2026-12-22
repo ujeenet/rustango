@@ -875,7 +875,7 @@ pub(super) fn api_routes_template_pool(
 //! pool at mount time.
 //!
 //! The pool is `sql::Pool`, not a driver-typed one: it dispatches on
-//! the `DATABASE_URL` scheme, so this file compiles and runs on all
+//! the database the app connects to, so this file compiles and runs on all
 //! three backends. A `PgPool` here would pin the whole app to
 //! Postgres — `ViewSet::router_pool` takes exactly this type.
 //!
@@ -1133,8 +1133,8 @@ use {crate_root}::sql::Pool;
 #[{crate_root}::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     // A worker never runs main.rs, so it loads `.env` itself.
-    let _ = dotenvy::dotenv();
-    // DATABASE_URL, or DB_USER + DB_NAME; the error names both.
+    {crate_root}::env::load_dotenv();
+    // The DB_* variables, or DATABASE_URL; the error names both.
     let url = {crate_root}::env::database_url_from_env().map_err(|e| {{
         format!("{{e}}. Set it in your shell, or copy '.env.example' to '.env'.")
     }})?;
@@ -1294,10 +1294,10 @@ use axum::routing::get;
 
 fn app() -> Router {{
     // This test touches no database. As soon as it does — the moment
-    // `app()` opens a pool from `DATABASE_URL` — uncomment this. A test
+    // `app()` opens a pool from the environment — uncomment this. A test
     // in `tests/` is its own crate and never runs `main`, so nothing has
-    // loaded `.env` for it and the variable reads as unset (#1299).
-    // let _ = dotenvy::dotenv();
+    // loaded `.env` for it and the variables read as unset (#1299).
+    // {crate_root}::env::load_dotenv();
 
     Router::new().route("/hello", get(|| async {{ "hi" }}))
 }}

@@ -407,7 +407,7 @@ mod app_main {
     use rustango::jobs::{InMemoryJobQueue, JobQueue}; // NEW
 
     async fn run() -> Result<(), Box<dyn std::error::Error>> {
-        let _ = dotenvy::dotenv();
+        rustango::env::load_dotenv();
         let loaded = rustango::config::Settings::load_from_env();
         let settings = loaded.as_ref().cloned().unwrap_or_default();
         let admin_settings = settings.clone();
@@ -522,7 +522,7 @@ mod worker {
     #[rustango::main]
     async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // A worker never runs main.rs, so it loads `.env` and the settings itself.
-        let _ = dotenvy::dotenv();
+        rustango::env::load_dotenv();
         let settings = rustango::config::Settings::load_from_env()?;
         let mailer = rustango::email::from_settings(&settings.mail)?;
         let pool = Pool::connect_from_env().await?; // DATABASE_URL

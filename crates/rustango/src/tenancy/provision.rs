@@ -2116,15 +2116,19 @@ fn file_identity(path: &Path) -> std::path::PathBuf {
 /// password never reaches a page or a form post.
 ///
 /// Returns `None` when the registry URL has no database segment to
-/// replace; the operator should then supply a full URL.
+/// replace, or names its server in the query, as a MySQL socket does; the
+/// operator should then supply a full URL.
 #[must_use]
 pub fn tenant_url_on_registry_server(registry_url: &str, database: &str) -> Option<String> {
     // sqlite is a file path, not a server: "same server, other
     // database" means a sibling file.
-    if let Some(path) = registry_url.strip_prefix("sqlite://") {
-        let path = path.split('?').next().unwrap_or(path);
+    if let Some(rest) = registry_url.strip_prefix("sqlite:") {
+        let rest = rest.strip_prefix("//").unwrap_or(rest);
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         // An in-memory registry has no directory to put a sibling in.
-        if path.is_empty() || path.starts_with(":memory:") {
+        let in_memory =
+            path.starts_with(":memory:") || query.split('&').any(|q| q == "mode=memory");
+        if path.is_empty() || in_memory {
             return None;
         }
         // A bare filename is relative to the working directory, which
@@ -2155,6 +2159,14 @@ pub fn tenant_url_on_registry_server(registry_url: &str, database: &str) -> Opti
         Some((path, q)) => (path, Some(q)),
         None => (rest, None),
     };
+    // These take the place of the host in the URL, and a tenant's URL may
+    // not have them: what is left would point at another server.
+    let elsewhere = |key: &str| matches!(key, "socket" | "host" | "hostaddr" | "port");
+    if crate::sql::connect_diagnosis::query_pairs(query.unwrap_or_default())
+        .any(|(key, _)| elsewhere(&key))
+    {
+        return None;
+    }
     // Keep userinfo and authority; replace only the path segment.
     let (authority, _old_db) = rest.rsplit_once('/')?;
     if authority.is_empty() {
@@ -3907,7 +3919,7 @@ mod validation_tests {
                 "postgres://app@db:5432/tenant_acme?sslmode=require",
             ),
             (
-                "mysql://app@db:3306/reg?ssl-ca=/ca.pem&socket=/tmp/x",
+                "mysql://app@db:3306/reg?ssl-ca=/ca.pem&charset=utf8mb4",
                 "mysql://app@db:3306/tenant_acme?ssl-ca=/ca.pem",
             ),
         ] {
@@ -3953,6 +3965,16 @@ mod validation_tests {
             // This derived nothing at all before, so a registry
             // configured that way fell back to "type a URL yourself".
             ("sqlite://reg.db", "sqlite://./tenant_acme.db?mode=rwc"),
+            // What `DB_DRIVER=sqlite` and `DB_NAME` make.
+            (
+                "sqlite:./demo_dev.db?mode=rwc",
+                "sqlite://./tenant_acme.db?mode=rwc",
+            ),
+            (
+                "sqlite:/var/app/reg.db",
+                "sqlite:///var/app/tenant_acme.db?mode=rwc",
+            ),
+            ("sqlite:reg.db", "sqlite://./tenant_acme.db?mode=rwc"),
         ] {
             assert_eq!(
                 tenant_url_on_registry_server(registry, "tenant_acme").as_deref(),
@@ -3986,7 +4008,12 @@ mod validation_tests {
     #[test]
     fn a_url_with_no_database_to_replace_derives_nothing() {
         for undrivable in [
-            "sqlite://:memory:",    // no directory to be a sibling of
+            "sqlite://:memory:", // no directory to be a sibling of
+            "sqlite::memory:",
+            "sqlite:reg?mode=memory",
+            // The server is in the query: a socket, or another host.
+            "mysql://app@localhost:3306/reg?socket=%2Frun%2Fmysqld.sock",
+            "postgres://app@localhost/reg?host=/run/postgresql",
             "sqlite://",            // no path at all
             "postgres://localhost", // no database segment
             "not a url",            // no scheme
@@ -4006,6 +4033,7 @@ mod validation_tests {
         for registry in [
             "postgres://app:pw@db.internal:5432/orgdemo_dev",
             "sqlite://./demo_dev.db?mode=rwc",
+            "sqlite:./demo_dev.db?mode=rwc",
         ] {
             let derived =
                 tenant_url_on_registry_server(registry, "tenant_acme").expect("derivable registry");

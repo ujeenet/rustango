@@ -13,8 +13,8 @@ const PASSWORD: &str = "correct-Horse-battery-9";
 async fn client() -> Option<TestClient> {
     // No `.env` here: a developer's `JWT_SECRET` would hide the case under test.
     std::env::remove_var("JWT_SECRET");
-    let pool = if let Ok(url) = std::env::var("DATABASE_URL") {
-        Pool::connect(&url).await.expect("connect DATABASE_URL")
+    let pool = if let Ok(url) = rustango::env::database_url_from_env() {
+        Pool::connect(&url).await.expect("connect")
     } else {
         #[cfg(feature = "sqlite")]
         {
@@ -28,7 +28,7 @@ async fn client() -> Option<TestClient> {
         }
         #[cfg(not(feature = "sqlite"))]
         {
-            eprintln!("skipped: set DATABASE_URL, or run with `--features sqlite`");
+            eprintln!("skipped: set DB_HOST, DB_USER and DB_NAME, or run with `--features sqlite`");
             return None;
         }
     };

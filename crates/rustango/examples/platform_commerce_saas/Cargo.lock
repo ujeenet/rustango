@@ -1617,7 +1617,6 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
- "dotenvy",
  "mimalloc",
  "rustango",
  "serde",

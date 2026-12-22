@@ -13,7 +13,7 @@
 //!     // Bring user models into this binary so inventory sees them.
 //!     use my_app::models::*;
 //!
-//!     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+//!     let pool = PgPool::connect(&rustango::env::database_url_from_env()?).await?;
 //!     let dir: &std::path::Path = "./migrations".as_ref();
 //!     rustango::manage::migrate::run(&pool, dir, std::env::args().skip(1)).await?;
 //!     Ok(())
@@ -649,7 +649,7 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     )?;
     writeln!(
         w,
-        "      Run pg_dump against $DATABASE_URL. Default: prints SQL to"
+        "      Run pg_dump against the app's database. Default: prints SQL to"
     )?;
     writeln!(
         w,
@@ -662,7 +662,7 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(w, "  db:restore <file> [--clean --yes]")?;
     writeln!(
         w,
-        "      Run psql against $DATABASE_URL with `\\i <file>`, in one transaction. With"
+        "      Run psql against the app's database with `\\i <file>`, in one transaction. With"
     )?;
     writeln!(
         w,
@@ -682,7 +682,7 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(w, "  inspectdb [--schema <name>] [--table <name>]")?;
     writeln!(
         w,
-        "      Connect to DATABASE_URL and emit `#[derive(Model)]`"
+        "      Connect to the app's database and emit `#[derive(Model)]`"
     )?;
     writeln!(
         w,

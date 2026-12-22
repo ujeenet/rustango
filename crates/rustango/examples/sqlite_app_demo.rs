@@ -61,7 +61,7 @@ struct CreateUser {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `DATABASE_URL` decides the backend. SQLite default keeps the
     // demo runnable without any setup.
-    if std::env::var("DATABASE_URL").is_err() {
+    if rustango::env::database_url_from_env().is_err() {
         std::env::set_var("DATABASE_URL", "sqlite:./var/app.db?mode=rwc");
         std::fs::create_dir_all("./var").ok();
     }

@@ -1,21 +1,34 @@
 //! The error-pages layer itself; see [`super`] for the rules.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
+use std::task::{ready, Context as TaskContext, Poll};
 
 use axum::body::{Body, HttpBody as _};
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request};
-use axum::middleware::Next;
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use tera::{Context, Tera};
 
-use super::{accepts_html, error_words, KeepBody, Message, MAX_MESSAGE_BYTES};
+use super::{accept_mentions, accepts_html, error_words, KeepBody, Message, MAX_MESSAGE_BYTES};
+
+/// Whose errors the layer dresses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Scope {
+    /// Browsers and htmx, an unmarked HTML body too; an empty body for any
+    /// other client gets the [`Message`] as text.
+    Everyone,
+    /// Page loads in a browser; every other response stays as it is.
+    Navigation,
+}
 
 /// Configuration of the error-pages layer. Mount it with
 /// [`ErrorPagesRouterExt::error_pages`], or hand it to
 /// `server::Builder::error_pages` / `AppBuilder::error_pages`.
 #[derive(Clone)]
 pub struct ErrorPagesLayer {
+    scope: Scope,
     templates: Option<Arc<Tera>>,
     htmx_target: Option<String>,
     htmx_swap: String,
@@ -32,6 +45,7 @@ pub struct ErrorPagesLayer {
 impl Default for ErrorPagesLayer {
     fn default() -> Self {
         Self {
+            scope: Scope::Everyone,
             templates: None,
             htmx_target: Some("#flash".to_owned()),
             htmx_swap: "innerHTML show:window:top".to_owned(),
@@ -48,6 +62,7 @@ impl Default for ErrorPagesLayer {
 impl std::fmt::Debug for ErrorPagesLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ErrorPagesLayer")
+            .field("scope", &self.scope)
             .field("templates", &self.templates.is_some())
             .field("htmx_target", &self.htmx_target)
             .field("htmx_swap", &self.htmx_swap)
@@ -63,23 +78,35 @@ impl ErrorPagesLayer {
         Self::default()
     }
 
-    /// `[errors]` and `[brand]` from settings; `None` unless
-    /// `[errors] enabled = true`. A template dir that does not load is
-    /// logged and the built-in pages are used.
+    /// Only for a page load in a browser. htmx, `fetch` and API clients get
+    /// the response unchanged, and so does an app's own HTML error body.
+    /// The servers mount this one when nothing else is set.
+    #[must_use]
+    pub fn navigation_only(mut self) -> Self {
+        self.scope = Scope::Navigation;
+        self
+    }
+
+    /// `[errors]` and `[brand]` from settings. `[errors] enabled` unset is
+    /// [`Self::navigation_only`], `true` dresses htmx errors too, and
+    /// `false` is `None`. Templates that do not load are logged and the
+    /// built-in pages are used.
     #[cfg(feature = "config")]
     #[must_use]
     pub fn from_settings(settings: &crate::config::Settings) -> Option<Self> {
         let errors = &settings.errors;
-        if errors.enabled != Some(true) {
-            return None;
+        let mut layer = match errors.enabled {
+            Some(false) => return None,
+            Some(true) => Self::new(),
+            None => Self::new().navigation_only(),
         }
-        let mut layer = Self::new().brand(&settings.brand);
+        .brand(&settings.brand);
         if let Some(target) = &errors.htmx_target {
             layer = layer.htmx_target((!target.is_empty()).then_some(target.as_str()));
         }
         let dir = errors.templates.as_deref().unwrap_or("templates");
         let glob = format!("{}/**/*.html", dir.trim_end_matches('/'));
-        if std::path::Path::new(dir).is_dir() {
+        if std::path::Path::new(dir).join("errors").is_dir() {
             match crate::templates::extensions::html_tera_from_glob(&glob) {
                 Ok(tera) => layer = layer.templates(Arc::new(tera)),
                 Err(e) => tracing::warn!(
@@ -135,6 +162,66 @@ impl ErrorPagesLayer {
         }
         self
     }
+
+    /// The first of the app's `errors/*.html` for this answer.
+    fn app_template(&self, asker: Asker, status: StatusCode) -> Option<(&Tera, &str)> {
+        let tera = self.templates.as_deref()?;
+        let code = status.as_u16();
+        let names = match asker {
+            Asker::Browser => vec![
+                format!("errors/{code}.html"),
+                format!("errors/{}xx.html", code / 100),
+                "errors/default.html".to_owned(),
+            ],
+            Asker::Htmx => vec!["errors/partial.html".to_owned()],
+            Asker::Other => return None,
+        };
+        let name = names
+            .iter()
+            .find_map(|n| tera.get_template_names().find(|t| *t == n.as_str()))?;
+        Some((tera, name))
+    }
+
+    /// Whether any page of the app can show; the built-in ones read neither
+    /// the user nor the cookies.
+    fn has_app_templates(&self) -> bool {
+        self.templates
+            .as_ref()
+            .is_some_and(|t| t.get_template_names().any(|n| n.starts_with("errors/")))
+    }
+
+    /// Who asked, as far as this layer cares.
+    fn asker(&self, req: &Request<Body>) -> Asker {
+        // A HEAD answer has no body to dress.
+        if req.method() == Method::HEAD {
+            return Asker::Other;
+        }
+        match self.scope {
+            Scope::Navigation if is_page_load(req.headers()) => Asker::Browser,
+            Scope::Navigation => Asker::Other,
+            Scope::Everyone if req.headers().contains_key("hx-request") => Asker::Htmx,
+            Scope::Everyone if accepts_html(req.headers()) => Asker::Browser,
+            Scope::Everyone => Asker::Other,
+        }
+    }
+}
+
+/// Whether a browser loads this as a page: a link, the address bar, a form
+/// or a frame. Browsers say so in `Sec-Fetch-*`; without them (plain HTTP,
+/// old browsers) `Accept` has to do.
+fn is_page_load(headers: &HeaderMap) -> bool {
+    let is = |name: &str, wanted: &[&str]| {
+        headers.get(name).is_none_or(|v| {
+            v.to_str()
+                .is_ok_and(|v| wanted.iter().any(|w| v.eq_ignore_ascii_case(w)))
+        })
+    };
+    accepts_html(headers)
+        && !accept_mentions(headers, "json")
+        && !headers.contains_key("hx-request")
+        && !headers.contains_key("x-requested-with")
+        && is("sec-fetch-mode", &["navigate"])
+        && is("sec-fetch-dest", &["document", "iframe", "frame"])
 }
 
 /// Adds `.error_pages(layer)` to a router.
@@ -145,13 +232,128 @@ pub trait ErrorPagesRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> ErrorPagesRouterExt for Router<S> {
     fn error_pages(self, layer: ErrorPagesLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(&cfg, req, next).await }
-            },
-        ))
+        self.layer(PagesStep::from(layer))
+    }
+}
+
+/// The tower layer behind [`ErrorPagesRouterExt::error_pages`], to stack
+/// with others under one `Router::layer`. It boxes a future only for an
+/// error it dresses.
+#[derive(Clone)]
+pub(crate) struct PagesStep {
+    cfg: Arc<ErrorPagesLayer>,
+    keeps_request: bool,
+}
+
+impl From<ErrorPagesLayer> for PagesStep {
+    fn from(layer: ErrorPagesLayer) -> Self {
+        Self {
+            keeps_request: layer.has_app_templates(),
+            cfg: Arc::new(layer),
+        }
+    }
+}
+
+impl<S> tower::Layer<S> for PagesStep {
+    type Service = Pages<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        Pages {
+            inner,
+            step: self.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Pages<S> {
+    inner: S,
+    step: PagesStep,
+}
+
+impl<S> tower::Service<Request<Body>> for Pages<S>
+where
+    S: tower::Service<Request<Body>, Response = Response>,
+{
+    type Response = Response;
+    type Error = S::Error;
+    type Future = Dressing<S::Future>;
+
+    fn poll_ready(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        let PagesStep { cfg, keeps_request } = &self.step;
+        let asker = cfg.asker(&req);
+        // `Everyone` marks other clients' errors with `Vary` too.
+        let dresses =
+            req.method() != Method::HEAD && (asker != Asker::Other || cfg.scope == Scope::Everyone);
+        let seen = dresses.then(|| Seen {
+            cfg: cfg.clone(),
+            asker,
+            uri: req.uri().clone(),
+            #[cfg(feature = "admin")]
+            nonce: req.extensions().get().cloned(),
+            kept: (*keeps_request && asker != Asker::Other).then(|| Kept::of(&req, asker)),
+        });
+        Dressing {
+            inner: self.inner.call(req),
+            seen,
+            page: None,
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// The inner response, then the page when it is an error to dress.
+    pub(crate) struct Dressing<F> {
+        #[pin]
+        inner: F,
+        seen: Option<Seen>,
+        page: Option<Pin<Box<dyn Future<Output = Response> + Send>>>,
+    }
+}
+
+impl<F, E> Future for Dressing<F>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    type Output = Result<Response, E>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        if this.page.is_none() {
+            let res = ready!(this.inner.poll(cx))?;
+            let status = res.status();
+            let error = status.is_client_error() || status.is_server_error();
+            match this.seen.take() {
+                Some(seen) if error => *this.page = Some(Box::pin(dress(seen, res))),
+                _ => return Poll::Ready(Ok(res)),
+            }
+        }
+        let page = this.page.as_mut().expect("set above");
+        page.as_mut().poll(cx).map(Ok)
+    }
+}
+
+/// What the page needs of the request, read before the handler runs.
+struct Seen {
+    cfg: Arc<ErrorPagesLayer>,
+    asker: Asker,
+    uri: axum::http::Uri,
+    #[cfg(feature = "admin")]
+    nonce: Option<crate::middleware::csp_nonce::Nonce>,
+    /// Only when the app has pages of its own.
+    kept: Option<Kept>,
+}
+
+impl Seen {
+    fn nonce(&self) -> &str {
+        #[cfg(feature = "admin")]
+        let nonce = self.nonce.as_ref().map_or("", |n| n.value());
+        #[cfg(not(feature = "admin"))]
+        let nonce = "";
+        nonce
     }
 }
 
@@ -163,16 +365,14 @@ enum Asker {
     Other,
 }
 
-/// What a page needs from the request: path, cookies and a few `Arc`s,
+/// What an app's page needs from the request: cookies and a few `Arc`s,
 /// never the whole extension map. Kept only for HTML and htmx requests.
 /// `csrf` is the fallback when no CSRF layer runs inside.
 struct Kept {
-    path: String,
     /// The `Cookie` headers; every header and `uri` only when the page
     /// must resolve the tenant again, since a resolver may read any.
     headers: HeaderMap,
     csrf: crate::forms::csrf::CsrfCookieSpec,
-    nonce: String,
     #[cfg(feature = "tenancy")]
     uri: Option<axum::http::Uri>,
     #[cfg(feature = "tenancy")]
@@ -208,14 +408,12 @@ impl Kept {
             false
         };
         Self {
-            path: req.uri().path().to_owned(),
             headers: if resolves {
                 req.headers().clone()
             } else {
                 cookies_of(req.headers())
             },
             csrf: crate::forms::csrf::CsrfCookieSpec::active(req.extensions()),
-            nonce: request_nonce(req.extensions()),
             #[cfg(feature = "tenancy")]
             uri: resolves.then(|| req.uri().clone()),
             #[cfg(feature = "tenancy")]
@@ -234,26 +432,16 @@ fn cookies_of(headers: &HeaderMap) -> HeaderMap {
     out
 }
 
-async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Response {
-    if req.method() == Method::HEAD {
-        return next.run(req).await;
-    }
-    let asker = if req.headers().contains_key("hx-request") {
-        Asker::Htmx
-    } else if accepts_html(req.headers()) {
-        Asker::Browser
-    } else {
-        Asker::Other
-    };
-    let kept = (asker != Asker::Other).then(|| Kept::of(&req, asker));
-
-    let mut res = next.run(req).await;
+/// `res`, a 4xx or 5xx, as `seen` should get it.
+async fn dress(seen: Seen, mut res: Response) -> Response {
     let status = res.status();
-    if !(status.is_client_error() || status.is_server_error()) {
-        return res;
-    }
+    let cfg = &*seen.cfg;
+    let navigation = cfg.scope == Scope::Navigation;
     // Who asked picks the body, so caches must key on it, passthroughs too.
-    add_vary(res.headers_mut());
+    // A navigation's page is never cached and its passthroughs are untouched.
+    if !navigation {
+        add_vary(res.headers_mut());
+    }
     if res.extensions().get::<KeepBody>().is_some() {
         return res;
     }
@@ -264,12 +452,13 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
         .unwrap_or("")
         .to_ascii_lowercase();
     let plain = content_type.starts_with("text/plain");
-    let text = content_type.is_empty() || plain || content_type.starts_with("text/html");
+    let html = content_type.starts_with("text/html");
+    let text = content_type.is_empty() || plain || html;
     let has_message = res.extensions().get::<Message>().is_some();
     let disclose = crate::error::body::disclose_server_errors();
     let shows_message = status.is_client_error() || disclose;
 
-    let Some(kept) = kept else {
+    if seen.asker == Asker::Other {
         // Other clients keep the body; an empty one gets the message.
         if !(text && has_message && shows_message && res.body().size_hint().exact() == Some(0)) {
             return res;
@@ -280,7 +469,10 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
         };
         set_body_headers(&mut parts.headers, "text/plain; charset=utf-8");
         return Response::from_parts(parts, Body::from(message));
-    };
+    }
+    if navigation && !replaceable(&res, plain, html) {
+        return res;
+    }
     // A browser gets a page for JSON only when the handler gave words for it.
     if !(text || (content_type.contains("json") && has_message)) {
         return res;
@@ -313,8 +505,8 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
     ctx.insert("code", &status.as_u16());
     ctx.insert("title", title);
     ctx.insert("message", &message);
-    ctx.insert("path", &kept.path);
-    ctx.insert("csp_nonce", &kept.nonce);
+    ctx.insert("path", seen.uri.path());
+    ctx.insert("csp_nonce", seen.nonce());
     ctx.insert("brand_name", &cfg.brand_name);
     ctx.insert("brand_logo_url", &cfg.brand_logo_url);
     ctx.insert("brand_css", &cfg.brand_css);
@@ -322,25 +514,7 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
         ctx.insert(k, &v);
     }
     ctx.insert("theme_mode", cfg.theme_mode);
-    // The CSRF layer this response came through names the cookie; it ran
-    // after `Kept::of`, so the request could not say.
-    let csrf = crate::forms::csrf::CsrfCookieSpec::on_response(&parts.extensions)
-        .unwrap_or_else(|| kept.csrf.clone());
-    let response_headers = parts.headers.clone();
-    let mut stamp = |ctx: &mut Context| {
-        crate::forms::csrf::stamp_onto_response(&kept.headers, &response_headers, &csrf, ctx)
-    };
-    let (html, set_cookie) = if asker == Asker::Browser {
-        insert_user(cfg, &kept, &mut ctx).await;
-        let code = status.as_u16();
-        let names = [
-            format!("errors/{code}.html"),
-            format!("errors/{}xx.html", code / 100),
-            "errors/default.html".to_owned(),
-        ];
-        render(cfg, &names, "error.html", &ctx, &mut stamp)
-    } else {
-        insert_no_user(&mut ctx);
+    if seen.asker == Asker::Htmx {
         if let Some(target) = cfg
             .htmx_target
             .as_deref()
@@ -351,13 +525,21 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
                 parts.headers.insert("hx-reswap", swap);
             }
         }
-        render(
-            cfg,
-            &["errors/partial.html".to_owned()],
-            "partial.html",
-            &ctx,
-            &mut stamp,
-        )
+    }
+    let own = match (cfg.app_template(seen.asker, status), &seen.kept) {
+        (Some((tera, name)), Some(kept)) => {
+            if seen.asker == Asker::Browser {
+                insert_user(cfg, kept, &mut ctx).await;
+            } else {
+                insert_no_user(&mut ctx);
+            }
+            render_own(tera, name, kept, &parts, &mut ctx)
+        }
+        _ => None,
+    };
+    let (html, set_cookie) = match own {
+        Some((html, set_cookie)) => (Some(html), set_cookie),
+        None => (render_builtin(seen.asker, &ctx), None),
     };
     if let Some(c) = set_cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
         parts.headers.append(header::SET_COOKIE, c);
@@ -371,6 +553,22 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
     crate::http::vary::mark_no_store(&mut parts.headers);
     crate::http::vary::add_vary(&mut parts.headers, "Cookie");
     Response::from_parts(parts, Body::from(body))
+}
+
+/// Whether a page may take the place of this body when the app did not ask
+/// for pages: never of its own HTML, an encoded body, or text too long to
+/// be a message.
+fn replaceable(res: &Response, plain: bool, html: bool) -> bool {
+    let size = res.body().size_hint().upper();
+    let small = |max: usize| size.is_some_and(|n| n <= max as u64);
+    if html || res.headers().contains_key(header::CONTENT_ENCODING) {
+        return false;
+    }
+    match res.headers().contains_key(header::CONTENT_TYPE) {
+        false => small(0),
+        true if plain => small(MAX_MESSAGE_BYTES),
+        true => true,
+    }
 }
 
 /// The old body's length, encoding, validators and range go with it.
@@ -396,18 +594,6 @@ fn add_vary(headers: &mut HeaderMap) {
             headers.append(header::VARY, HeaderValue::from_static(name));
         }
     }
-}
-
-#[cfg(feature = "admin")]
-fn request_nonce(ext: &axum::http::Extensions) -> String {
-    ext.get::<crate::middleware::csp_nonce::Nonce>()
-        .map(|n| n.value().to_owned())
-        .unwrap_or_default()
-}
-
-#[cfg(not(feature = "admin"))]
-fn request_nonce(_ext: &axum::http::Extensions) -> String {
-    String::new()
 }
 
 fn insert_no_user(ctx: &mut Context) {
@@ -447,54 +633,57 @@ async fn insert_user(_cfg: &ErrorPagesLayer, _kept: &Kept, ctx: &mut Context) {
     insert_no_user(ctx);
 }
 
-/// The first app template in `names` that exists, else `builtin`, and
-/// the CSRF `Set-Cookie` it needs. `stamp` runs only for a template that
-/// names `csrf_token` / `csrf_input`, so a page with no form sets no
-/// cookie; the built-in pages have none. A failed app render falls back
-/// to the built-in one; `None` only when that fails too.
-fn render(
-    cfg: &ErrorPagesLayer,
-    names: &[String],
-    builtin: &str,
-    ctx: &Context,
-    stamp: &mut dyn FnMut(&mut Context) -> Option<String>,
-) -> (Option<String>, Option<String>) {
-    if let Some(tera) = &cfg.templates {
-        if let Some(name) = names
-            .iter()
-            .find(|n| tera.get_template_names().any(|t| t == n.as_str()))
-        {
-            // Tera 2's `safe` renders an undefined value as empty, so ask
-            // the template what it reads instead of retrying on an error.
-            let needs_csrf = tera
-                .get_template_variables(name)
-                .is_ok_and(|v| v.contains("csrf_token") || v.contains("csrf_input"));
-            let mut with_csrf;
-            let (ctx, set_cookie) = if needs_csrf {
-                with_csrf = ctx.clone();
-                let set_cookie = stamp(&mut with_csrf);
-                (&with_csrf, set_cookie)
-            } else {
-                (ctx, None)
-            };
-            match tera.render(name, ctx) {
-                Ok(html) => return (Some(html), set_cookie),
-                Err(e) => tracing::error!(
-                    target: "rustango::errors",
-                    template = %name,
-                    error = ?e,
-                    "error page failed to render; using the built-in page"
-                ),
-            }
+/// The app's template `name`, and the CSRF `Set-Cookie` it needs: only a
+/// template that names `csrf_token` / `csrf_input` sets one. `None` when it
+/// fails to render, for the built-in page to take over.
+fn render_own(
+    tera: &Tera,
+    name: &str,
+    kept: &Kept,
+    parts: &axum::http::response::Parts,
+    ctx: &mut Context,
+) -> Option<(String, Option<String>)> {
+    // Tera 2's `safe` renders an undefined value as empty, so ask
+    // the template what it reads instead of retrying on an error.
+    let needs_csrf = tera
+        .get_template_variables(name)
+        .is_ok_and(|v| v.contains("csrf_token") || v.contains("csrf_input"));
+    let mut set_cookie = None;
+    if needs_csrf {
+        // The CSRF layer this response came through names the cookie; it ran
+        // after `Kept::of`, so the request could not say.
+        let csrf = crate::forms::csrf::CsrfCookieSpec::on_response(&parts.extensions)
+            .unwrap_or_else(|| kept.csrf.clone());
+        set_cookie =
+            crate::forms::csrf::stamp_onto_response(&kept.headers, &parts.headers, &csrf, ctx);
+    }
+    match tera.render(name, ctx) {
+        Ok(html) => Some((html, set_cookie)),
+        Err(e) => {
+            tracing::error!(
+                target: "rustango::errors",
+                template = %name,
+                error = ?e,
+                "error page failed to render; using the built-in page"
+            );
+            None
         }
     }
-    let html = builtin_tera()
-        .render(builtin, ctx)
+}
+
+/// The built-in page or fragment; `None` only when it fails to render.
+fn render_builtin(asker: Asker, ctx: &Context) -> Option<String> {
+    let name = if asker == Asker::Htmx {
+        "partial.html"
+    } else {
+        "error.html"
+    };
+    builtin_tera()
+        .render(name, ctx)
         .map_err(|e| {
             tracing::error!(target: "rustango::errors", error = ?e, "built-in error page failed to render");
         })
-        .ok();
-    (html, None)
+        .ok()
 }
 
 /// The built-in error page templates, by name.
@@ -523,7 +712,7 @@ fn capitalize(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
+    use axum::response::IntoResponse as _;
     use axum::routing::get;
     use serde_json::json;
     use tower::ServiceExt as _;
@@ -710,6 +899,225 @@ mod tests {
 
         let json = call(app, get_req("/json", "text/html", false)).await;
         assert_eq!(json.body, r#"{"error":"x"}"#);
+    }
+
+    #[test]
+    fn accept_is_read_in_any_case() {
+        let accept = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT, HeaderValue::from_static(v));
+            h
+        };
+        assert!(is_page_load(&accept("Text/HTML, */*")));
+        assert!(!is_page_load(&accept("text/html, application/JSON")));
+        assert!(!is_page_load(&accept("text/ht")));
+        assert!(!is_page_load(&HeaderMap::new()));
+    }
+
+    /// What a browser sends for a link or the address bar.
+    const PAGE_LOAD: &[(&str, &str)] = &[
+        (
+            "accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,*/*;q=0.8",
+        ),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ];
+
+    async fn call_with(app: &Router, method: Method, path: &str, headers: &[(&str, &str)]) -> Got {
+        let mut req = Request::builder().method(method).uri(path);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        call(app.clone(), req.body(Body::empty()).unwrap()).await
+    }
+
+    /// Error bodies the servers' default layer has to judge.
+    fn mixed_errors() -> Router {
+        use crate::http::api_errors::ApiError;
+        let html = |keep: bool| {
+            let res = (
+                StatusCode::NOT_FOUND,
+                axum::response::Html("<p>the app's own</p>"),
+            );
+            if keep {
+                (KeepBody, res).into_response()
+            } else {
+                res.into_response()
+            }
+        };
+        Router::new()
+            .route("/empty", get(|| async { StatusCode::NOT_FOUND }))
+            .route(
+                "/text",
+                get(|| async { (StatusCode::BAD_REQUEST, "bad input") }),
+            )
+            .route(
+                "/api",
+                get(|| async { ApiError::not_found("no such post") }),
+            )
+            .route(
+                "/json",
+                get(|| async { (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "x"}))) }),
+            )
+            .route("/html", get(move || async move { html(false) }))
+            .route("/kept", get(move || async move { html(true) }))
+            .route(
+                "/long",
+                get(|| async { (StatusCode::BAD_REQUEST, "x".repeat(MAX_MESSAGE_BYTES + 1)) }),
+            )
+            .route(
+                "/stream",
+                get(|| async {
+                    let mut res = Body::from_stream(futures_util::stream::once(async {
+                        Ok::<_, std::io::Error>("partial")
+                    }))
+                    .into_response();
+                    *res.status_mut() = StatusCode::BAD_REQUEST;
+                    res
+                }),
+            )
+            .route(
+                "/gzip",
+                get(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        [("content-encoding", "gzip")],
+                        "packed",
+                    )
+                }),
+            )
+            .route(
+                "/image",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        [("content-type", "image/png")],
+                        "png",
+                    )
+                }),
+            )
+            .route(
+                "/broken",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "db: password=hunter2") }),
+            )
+            .route("/ok", get(|| async { "fine" }))
+    }
+
+    /// The default layer turns an error into a page only for a page load.
+    #[tokio::test]
+    async fn navigation_only_dresses_page_loads() {
+        let app = mixed_errors().error_pages(ErrorPagesLayer::new().navigation_only());
+        let words = [
+            ("/empty", "This page doesn't exist"),
+            ("/text", "Bad input"),
+            ("/api", "No such post"),
+        ];
+        // Over plain HTTP a browser sends no `Sec-Fetch-*`.
+        for headers in [PAGE_LOAD, &PAGE_LOAD[..1]] {
+            for (path, want) in words {
+                let got = call_with(&app, Method::GET, path, headers).await;
+                assert!(got.body.contains("<!doctype html>"), "{path}: {}", got.body);
+                let text = got.body.replace("&#x27;", "'").replace("&#39;", "'");
+                assert!(text.contains(want), "{path}: {text}");
+                assert!(got.headers[header::CACHE_CONTROL]
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store"));
+            }
+        }
+        // A posted form is a page load too.
+        let got = call_with(&app, Method::POST, "/ok", PAGE_LOAD).await;
+        assert_eq!(got.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert!(got.body.contains("Not supported"), "{}", got.body);
+
+        let got = call_with(&app, Method::GET, "/broken", PAGE_LOAD).await;
+        assert!(got.body.contains("Something went wrong"), "{}", got.body);
+        assert!(!got.body.contains("hunter2"), "the cause is not shown");
+    }
+
+    /// Everything else is byte for byte what the app sent, headers too.
+    #[tokio::test]
+    async fn navigation_only_leaves_the_rest_alone() {
+        let bare = mixed_errors();
+        let app = mixed_errors().error_pages(ErrorPagesLayer::new().navigation_only());
+        let same =
+            |method: Method, path: &'static str, headers: Vec<(&'static str, &'static str)>| {
+                let (bare, app) = (bare.clone(), app.clone());
+                async move {
+                    let want = call_with(&bare, method.clone(), path, &headers).await;
+                    let got = call_with(&app, method, path, &headers).await;
+                    assert_eq!(got.status, want.status, "{path} {headers:?}");
+                    assert_eq!(got.body, want.body, "{path} {headers:?}");
+                    assert_eq!(got.headers, want.headers, "{path} {headers:?}");
+                }
+            };
+        // The app's own answers, also to a page load.
+        for path in [
+            "/json", "/html", "/kept", "/long", "/stream", "/gzip", "/image", "/ok",
+        ] {
+            same(Method::GET, path, PAGE_LOAD.to_vec()).await;
+        }
+        let html = "text/html,application/xhtml+xml";
+        let others: [&[(&str, &str)]; 9] = [
+            &[],
+            &[("accept", "*/*")],
+            &[("accept", "application/json")],
+            &[("accept", "application/json, text/html;q=0.5")],
+            &[("accept", html), ("hx-request", "true")],
+            &[("accept", html), ("x-requested-with", "XMLHttpRequest")],
+            &[
+                ("accept", html),
+                ("sec-fetch-mode", "cors"),
+                ("sec-fetch-dest", "empty"),
+            ],
+            &[
+                ("accept", "image/avif,image/webp,*/*;q=0.8"),
+                ("sec-fetch-mode", "no-cors"),
+                ("sec-fetch-dest", "image"),
+            ],
+            &[
+                ("accept", html),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "object"),
+            ],
+        ];
+        for headers in others {
+            for path in ["/empty", "/text", "/api", "/broken"] {
+                same(Method::GET, path, headers.to_vec()).await;
+            }
+        }
+        for path in ["/empty", "/text", "/api"] {
+            same(Method::HEAD, path, PAGE_LOAD.to_vec()).await;
+        }
+    }
+
+    /// The app's `errors/*.html` are used without `enabled = true`.
+    #[tokio::test]
+    async fn navigation_only_uses_the_apps_templates() {
+        let layer = ErrorPagesLayer::new()
+            .navigation_only()
+            .templates(tera(&[("errors/404.html", "mine {{ code }}")]));
+        let app = mixed_errors().error_pages(layer);
+        let got = call_with(&app, Method::GET, "/empty", PAGE_LOAD).await;
+        assert_eq!(got.body, "mine 404");
+        let got = call_with(&app, Method::GET, "/text", PAGE_LOAD).await;
+        assert!(got.body.contains("<!doctype html>"), "no 400 template");
+    }
+
+    /// `[errors] enabled`: unset is page loads only, `true` everyone, `false` off.
+    #[cfg(feature = "config")]
+    #[test]
+    fn the_enabled_setting_picks_the_scope() {
+        let mut s = crate::config::Settings::default();
+        s.errors.templates = Some("no-such-dir".into());
+        let scope =
+            |s: &crate::config::Settings| ErrorPagesLayer::from_settings(s).map(|l| l.scope);
+        assert_eq!(scope(&s), Some(Scope::Navigation));
+        s.errors.enabled = Some(true);
+        assert_eq!(scope(&s), Some(Scope::Everyone));
+        s.errors.enabled = Some(false);
+        assert_eq!(scope(&s), None);
     }
 
     /// A dressed page can carry the user and a CSRF token: no shared cache keeps it.

@@ -119,7 +119,7 @@ cargo rustango new edge --backend sqlite
 cargo rustango new shop --backend mysql
 ```
 
-`--backend` decides what `cargo run` uses, and shapes the whole project to match — the `DATABASE_URL` in `.env.example`, the services in `docker-compose.yml`, the `url` in each settings tier, and the README's run instructions. Pick `sqlite` and there is no database service at all: it is a file beside the project, created by the first `cargo run -- dbmigrate apply`.
+`--backend` decides what `cargo run` uses, and shapes the whole project to match — the `DB_*` lines in `.env.example`, the services in `docker-compose.yml`, the `[database]` section in the dev tier, and the README's run instructions. Pick `sqlite` and there is no database service at all: it is a file beside the project, created by the first `cargo run -- dbmigrate apply`.
 
 All three backends stay wired up in the generated `[features]`, so the other two remain one flag away:
 
@@ -197,7 +197,7 @@ Every template writes a self-contained Cargo project:
 ```text
 <name>/
   Cargo.toml            # the rustango dependency + features for this template
-  .env.example          # copy to .env (DATABASE_URL, RUSTANGO_SESSION_SECRET, …)
+  .env.example          # copy to .env (DB_HOST, DB_USER, …, RUSTANGO_SESSION_SECRET, …)
   .gitignore
   rust-toolchain.toml   # selects the `stable` toolchain + rustfmt/clippy/rust-analyzer
   docker-compose.yml    # the database service (none for sqlite) + a cargo-watch dev container
@@ -229,7 +229,7 @@ use myapp::urls;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new()
         .api(urls::api())
         .with_health()   // /health + /ready endpoints (every template)
@@ -258,7 +258,7 @@ How the templates differ inside `main.rs` / `urls.rs`:
 
 Settings load `config/default.toml` first, then `config/<RUSTANGO_ENV>_settings.toml` on top. `RUSTANGO_ENV` defaults to `dev`, so a freshly scaffolded `cargo run` works with no edits; set `RUSTANGO_ENV=prod` in production to pick up `prod_settings.toml`.
 
-The environment always wins over the files. `RUSTANGO__SECTION__KEY` overrides `[section] key`, and a few keys also have a bare env var that wins over both: `DATABASE_URL` (or the `DB_*` vars) for `[database] url`, `RUSTANGO_BIND` for `[server] bind`, `RUSTANGO_APEX_DOMAIN` for `[tenancy] apex_domain`, `RUSTANGO_PROBE_ADDR` for `[workers] probe_addr`. So the database URL comes from `DATABASE_URL` / `DB_*`, then `RUSTANGO__DATABASE__URL`, then `[database] url`; the prod tier refuses a URL from a settings file. `cargo run -- check --settings` lists every key and where its value comes from, with secrets hidden.
+The environment always wins over the files. `RUSTANGO__SECTION__KEY` overrides `[section] key`, and a few keys also have a bare env var that wins over both: the `DB_*` vars (or `DATABASE_URL`) for `[database]`, `RUSTANGO_BIND` for `[server] bind`, `RUSTANGO_APEX_DOMAIN` for `[tenancy] apex_domain`, `RUSTANGO_PROBE_ADDR` for `[workers] probe_addr`. So the database address comes from `DB_*` / `DATABASE_URL`, then `RUSTANGO__DATABASE__*`, then `[database]`; the prod tier refuses an address from a settings file. See [Where the database is](database-tuning.md#where-the-database-is). `cargo run -- check --settings` lists every key and where its value comes from, with secrets hidden.
 
 A key that nothing reads, often a typo such as `[server] bnd`, is skipped with a warning on stderr, so an older binary can still read a newer file. To make it an error instead, start the app with `RUSTANGO_CONFIG_STRICT=1` (`true`, `yes` and `on` work too). A deploy script is a good place for it: a typo then stops the release instead of hiding in the logs.
 
@@ -277,7 +277,7 @@ Not every key is read by the framework. Keys that did nothing were removed in 0.
 
 ```sh
 cd <name>
-cp .env.example .env                     # then change `postgres` -> `localhost` in DATABASE_URL
+cp .env.example .env                     # then set DB_HOST=localhost in it
 docker compose up -d --no-deps postgres  # only the database: the rust service holds 8080
 cargo run -- dbmigrate make              # after a model change; 0001_initial already holds `item`
 cargo run -- dbmigrate apply             # apply pending migrations

@@ -67,21 +67,13 @@ fn dotenv_value(key: &str) -> Option<String> {
     }
 }
 
-/// First `key` in `text`. The error names the bad line by number: dotenvy's own
-/// message quotes the line, which may hold a password.
+/// First `key` in `text`.
 fn lookup_in(text: &str, key: &str) -> Result<Option<String>, String> {
     let mut found = None;
-    for item in dotenvy::from_read_iter(std::io::Cursor::new(text)) {
-        match item {
-            Ok((k, value)) if k == key && found.is_none() => found = Some(value),
-            Ok(_) => {}
-            Err(dotenvy::Error::LineParse(line, _)) => {
-                let at = text
-                    .find(&line)
-                    .map_or(0, |i| text[..i].matches('\n').count());
-                return Err(format!("cannot parse line {}", at + 1));
-            }
-            Err(_) => return Err("cannot read the file".to_owned()),
+    for item in crate::env::dotenv_items(text) {
+        let (name, value) = item?;
+        if name == key && found.is_none() {
+            found = Some(value);
         }
     }
     Ok(found)

@@ -45,8 +45,8 @@ pub struct AppBuilder {
 }
 
 impl AppBuilder {
-    /// Connect via [`Pool::connect`] using `DATABASE_URL`, or the `DB_*`
-    /// vars ([`crate::env::database_url_from_env`]). Recognized
+    /// Connect via [`Pool::connect`] using the `DB_*` vars, or
+    /// `DATABASE_URL` ([`crate::env::database_url_from_env`]). Recognized
     /// URL schemes (each gated on the matching feature):
     ///
     /// - `postgres://` / `postgresql://`  (feature `postgres`)
@@ -83,7 +83,7 @@ impl AppBuilder {
             api: None,
             schemas: Vec::new(),
             #[cfg(feature = "template_views")]
-            error_pages: None,
+            error_pages: Some(crate::http::error_pages::ErrorPagesLayer::new().navigation_only()),
             atomic_requests: None,
             error_format: crate::http::error_format::ErrorFormat::default(),
         }
@@ -181,12 +181,17 @@ impl AppBuilder {
         self
     }
 
-    /// Dress every 4xx/5xx, panics and unknown paths included, with an
-    /// error page. Off by default.
+    /// The pages for 4xx/5xx, panics and unknown paths included. By default
+    /// a page load in a browser gets the built-in page and nothing else
+    /// changes. `ErrorPagesLayer::new()` dresses htmx errors too; `None`
+    /// turns the pages off.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
-        self.error_pages = Some(layer);
+    pub fn error_pages(
+        mut self,
+        layer: impl Into<Option<crate::http::error_pages::ErrorPagesLayer>>,
+    ) -> Self {
+        self.error_pages = layer.into();
         self
     }
 
@@ -238,18 +243,22 @@ impl AppBuilder {
             None => app,
         };
         let app = app.layer(Extension(Arc::new(self.pool)));
-        let app = crate::panic_guard::catch_panics(app);
-        // Outside the panic guard, so its 500 is dressed too.
         #[cfg(feature = "template_views")]
-        let app = match self.error_pages {
-            Some(layer) => {
-                use crate::http::error_pages::ErrorPagesRouterExt as _;
-                app.error_pages(layer)
-            }
-            None => app,
-        };
-        // Outside every layer that answers an error.
-        crate::http::error_format::render_errors(app, self.error_format)
+        let pages = self
+            .error_pages
+            .map(crate::http::error_pages::layer::PagesStep::from);
+        #[cfg(not(feature = "template_views"))]
+        let pages = None::<tower::layer::util::Identity>;
+        // One `Router::layer`, outermost first. The format is outside every
+        // layer that answers an error; the pages dress the panic guard's 500.
+        app.layer(
+            tower::ServiceBuilder::new()
+                .layer(crate::http::error_format::RenderErrorsLayer::new(
+                    self.error_format,
+                ))
+                .option_layer(pages)
+                .layer(crate::panic_guard::CatchPanicsLayer),
+        )
     }
 }
 
@@ -278,6 +287,52 @@ mod tests {
             crate::sql::DialectKind::Sqlite
         );
         assert!(builder.pool().as_sqlite().is_some());
+    }
+
+    /// On by default for a page load: unknown paths and panics; `None` is off.
+    #[cfg(all(feature = "sqlite", feature = "template_views"))]
+    #[tokio::test]
+    async fn page_loads_get_error_pages_by_default() {
+        use tower::ServiceExt as _;
+        let build = |pool: Pool| {
+            AppBuilder::from_pool(pool).api(Router::new().route(
+                "/boom",
+                axum::routing::get(|| async {
+                    if std::hint::black_box(true) {
+                        panic!("boom password=hunter2");
+                    }
+                    "unreachable"
+                }),
+            ))
+        };
+        let get = |app: &Router, path: &str, accept: &str| {
+            let (app, req) = (
+                app.clone(),
+                axum::http::Request::get(path)
+                    .header("accept", accept)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            );
+            async move {
+                let res = app.oneshot(req).await.unwrap();
+                let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                String::from_utf8(body.to_vec()).unwrap()
+            }
+        };
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let app = build(pool.clone()).into_app();
+        let off = build(pool).error_pages(None).into_app();
+        for path in ["/nope", "/boom"] {
+            let page = get(&app, path, "text/html").await;
+            assert!(page.contains("<!doctype html>"), "{path}: {page}");
+            assert!(!page.contains("hunter2"), "{path}: {page}");
+            for (app, accept) in [(&app, "application/json"), (&off, "text/html")] {
+                let body = get(app, path, accept).await;
+                assert!(body.starts_with('{'), "{path} {accept}: {body}");
+            }
+        }
     }
 
     /// #2069 — a panicking handler is an opaque 500, not a dropped connection.

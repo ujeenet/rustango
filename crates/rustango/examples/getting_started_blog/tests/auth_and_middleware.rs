@@ -37,8 +37,8 @@ use rustango::sql::Pool;
 use rustango::testkit::client::TestClient;
 
 async fn secure_app() -> axum::Router {
-    let _ = dotenvy::dotenv();
-    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+    rustango::env::load_dotenv();
+    let pool = Pool::connect_from_env()
         .await
         .unwrap();
 

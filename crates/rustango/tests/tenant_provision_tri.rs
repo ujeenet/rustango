@@ -1403,7 +1403,7 @@ async fn a_registry_login_without_create_is_refused_for_schemas(pool: &Pool) {
     let restricted = Pool::connect(&url).await.expect("restricted registry");
     let want = [
         format!(
-            "The registry's login `{reg}` (DATABASE_URL) cannot create schemas in database `{db}` (CREATE)."
+            "The registry's login `{reg}` (DB_USER or DATABASE_URL) cannot create schemas in database `{db}` (CREATE)."
         ),
         format!("GRANT CREATE ON DATABASE \"{db}\" TO \"{reg}\";"),
     ];

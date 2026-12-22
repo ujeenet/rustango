@@ -28,7 +28,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let _telemetry = rustango_telemetry::init()?;
     rustango::manage::Cli::new()
         .api(rustango_telemetry::trace(my_app::urls::api()))

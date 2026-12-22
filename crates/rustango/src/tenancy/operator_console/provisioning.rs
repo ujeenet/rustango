@@ -586,7 +586,7 @@ pub(super) async fn test_connection(
         let rights = crate::tenancy::rights::RightsReport::for_new_schema(&state.registry).await;
         let probe = super::db_servers::ServerProbe::of(
             &rights,
-            "Schema mode uses the registry's login (DATABASE_URL).".to_owned(),
+            "Schema mode uses the registry's login (DB_USER or DATABASE_URL).".to_owned(),
         );
         return axum::Json(probe).into_response();
     }

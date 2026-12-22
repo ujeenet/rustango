@@ -53,11 +53,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
-    let url = std::env::var("DATABASE_URL").map_err(|_| {
-        "missing env var 'DATABASE_URL'. Set it in your shell, or copy '.env.example' to '.env'."
-    })?;
+    let url = rustango::env::database_url_from_env()
+        .map_err(|e| format!("{e}. Set it in your shell, or copy '.env.example' to '.env'."))?;
 
     // Management verbs (`migrate`, `create-tenant`, …) take the plain
     // path: no workers, nothing that reads a table that may not exist yet.

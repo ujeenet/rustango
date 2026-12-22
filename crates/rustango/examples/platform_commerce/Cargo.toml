@@ -31,7 +31,6 @@ tracing = "0.1"
 # The promotion pages build their own `Tera` (`template_views`).
 tera = { version = "2.4", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-dotenvy = "0.15"
 mimalloc = { version = "0.1", optional = true }
 
 [dev-dependencies]

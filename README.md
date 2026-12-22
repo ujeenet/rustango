@@ -60,7 +60,7 @@ pub struct User {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    AppBuilder::from_env().await?            // reads DATABASE_URL
+    AppBuilder::from_env().await?            // reads DB_* or DATABASE_URL
         .bootstrap(&[User::SCHEMA]).await?   // CREATE TABLE IF NOT EXISTS
         .api(Router::new().route("/users", get(list)))
         .serve("0.0.0.0:8080").await
@@ -74,10 +74,10 @@ async fn list(Extension(pool): Extension<Arc<Pool>>) -> Json<Vec<User>> {
 ```sh
 # Backend selection lives in your Cargo.toml — see Install above.
 # `cargo run --features sqlite` would name a feature of *your* crate, not rustango's.
-DATABASE_URL='sqlite:./app.db?mode=rwc' cargo run
+DB_DRIVER=sqlite DB_NAME=./app.db DB_PARAMS=mode=rwc cargo run
 ```
 
-The **same code** boots on Postgres with `DATABASE_URL=postgres://…` or MySQL with `DATABASE_URL=mysql://…` — no changes. Every SQLite connection turns on sensible defaults automatically (`PRAGMA foreign_keys = ON`, `journal_mode = WAL` for file-backed DBs, `busy_timeout = 5s`).
+The **same code** boots on Postgres or MySQL with `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, or with one `DATABASE_URL` — no changes. Every SQLite connection turns on sensible defaults automatically (`PRAGMA foreign_keys = ON`, `journal_mode = WAL` for file-backed DBs, `busy_timeout = 5s`).
 
 ## Why Rustango
 
@@ -122,7 +122,7 @@ cargo rustango new shop --template tenant    # multi-tenancy + operator console
 
 ```bash
 cd myblog
-cp .env.example .env                         # edit DATABASE_URL
+cp .env.example .env                         # edit the DB_* lines
 docker compose up -d postgres                # starts Postgres only
 cargo run -- dbmigrate apply                 # apply migrations (the project ships 0001_initial)
 cargo run -- create-admin admin --superuser  # your login for /admin; asks for a password

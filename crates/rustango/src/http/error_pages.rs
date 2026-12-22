@@ -144,11 +144,18 @@ pub(crate) fn keep_own_page(res: &mut Response) {
 /// Whether the client takes an HTML page (`Accept: text/html`).
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get_all(axum::http::header::ACCEPT)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|a| a.to_ascii_lowercase().contains("text/html"))
+    accept_mentions(headers, "text/html")
+}
+
+/// Whether an `Accept` header holds `text`, in any case. Runs on every
+/// request, so it copies nothing.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) fn accept_mentions(headers: &axum::http::HeaderMap, text: &str) -> bool {
+    headers.get_all(axum::http::header::ACCEPT).iter().any(|v| {
+        v.as_bytes()
+            .windows(text.len())
+            .any(|w| w.eq_ignore_ascii_case(text.as_bytes()))
+    })
 }
 
 /// A handler error for the error page: a 4xx carries its message, a

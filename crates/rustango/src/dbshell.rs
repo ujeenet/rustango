@@ -1,5 +1,5 @@
-//! `manage dbshell`: open the native CLI client for the current
-//! `DATABASE_URL`.
+//! `manage dbshell`: open the native CLI client for the app's
+//! database.
 //!
 //! The URL scheme picks the client, and the process is replaced with
 //! `exec()` on Unix so Ctrl-C reaches the child.
@@ -54,13 +54,16 @@ pub enum DbTarget {
 pub fn parse_target(url: &str) -> Result<DbTarget, String> {
     let url = url.trim();
     if url.is_empty() {
-        return Err("DATABASE_URL is empty".to_owned());
+        return Err(
+            "the database address is empty: set DB_HOST, DB_USER and DB_NAME, or DATABASE_URL"
+                .to_owned(),
+        );
     }
     // The scheme ends at the first `:`; a later `://` (say, in the query)
     // would put userinfo in it, and it is echoed below.
     let (scheme, after) = url
         .split_once(':')
-        .ok_or_else(|| "DATABASE_URL has no scheme".to_owned())?;
+        .ok_or_else(|| "the database URL has no scheme".to_owned())?;
     let rest = after.strip_prefix("//").unwrap_or(after);
 
     match scheme.to_ascii_lowercase().as_str() {
@@ -86,7 +89,7 @@ pub fn parse_target(url: &str) -> Result<DbTarget, String> {
             path: parse_sqlite_path(rest),
         }),
         other => Err(format!(
-            "unsupported DATABASE_URL scheme `{other}`; expected postgres / mysql / sqlite"
+            "unsupported database URL scheme `{other}`; expected postgres / mysql / sqlite"
         )),
     }
 }
@@ -149,6 +152,16 @@ fn parse_sqlite_path(rest: &str) -> String {
     crate::http::url_codec::percent_decode_path(path)
 }
 
+/// A URL's host as a client flag takes it: an IPv6 address without the
+/// brackets, its zone's `%25` read as `%`.
+fn client_host(host: &str) -> String {
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    bare.map_or_else(
+        || host.to_owned(),
+        crate::http::url_codec::percent_decode_path,
+    )
+}
+
 /// Build the call for `target` as `(program, args, env_vars)`.
 ///
 /// The password never goes in `args`, because argv is readable by any
@@ -169,7 +182,7 @@ pub fn command_for(target: &DbTarget) -> (&'static str, Vec<OsString>, Vec<(Stri
             let mut args: Vec<OsString> = Vec::new();
             if let Some(h) = host {
                 args.push("-h".into());
-                args.push(h.into());
+                args.push(client_host(h).into());
             }
             if let Some(p) = port {
                 args.push("-p".into());
@@ -199,7 +212,7 @@ pub fn command_for(target: &DbTarget) -> (&'static str, Vec<OsString>, Vec<(Stri
             let mut args: Vec<OsString> = Vec::new();
             if let Some(h) = host {
                 args.push("-h".into());
-                args.push(h.into());
+                args.push(client_host(h).into());
             }
             if let Some(p) = port {
                 args.push("-P".into());
@@ -300,7 +313,7 @@ fn mysql_option_flags(url: &str) -> Result<Vec<OsString>, String> {
     for kv in query.split('&').filter(|kv| !kv.is_empty()) {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         let (key, value) = (decode(k), decode(v));
-        let bad = |what: &str| format!("dbshell: DATABASE_URL option `{key}` {what}");
+        let bad = |what: &str| format!("dbshell: database option `{key}` {what}");
         match key.as_str() {
             "sslmode" | "ssl-mode" => {
                 let mode = value.to_ascii_uppercase();
@@ -830,5 +843,17 @@ mod tests {
         assert_eq!(prog, "sqlite3");
         assert_eq!(args, vec![OsString::from(":memory:")]);
         assert!(env.is_empty(), "sqlite has no auth, no env var");
+    }
+
+    /// The clients take an IPv6 address without the brackets of a URL.
+    #[test]
+    fn an_ipv6_host_goes_out_without_brackets() {
+        for scheme in ["postgres", "mysql"] {
+            for (host, want) in [("[::1]", "::1"), ("[fe80::1%25eth0]", "fe80::1%eth0")] {
+                let target = parse_target(&format!("{scheme}://u@{host}:5000/d")).unwrap();
+                let (_, args, _) = command_for(&target);
+                assert_eq!(args[..2], ["-h", want], "{scheme}");
+            }
+        }
     }
 }
