@@ -443,7 +443,11 @@ pub(crate) trait LoginEmitter: Send + Sync {
     /// Drop `login` if it exists.
     fn drop_login_sql(&self, login: &Login) -> String;
 
-    /// The account options every tenant login gets.
+    /// Refuse new sessions of `login`, whatever its password;
+    /// [`Self::login_options_sql`] lets them in again.
+    fn disable_login_sql(&self, login: &Login) -> String;
+
+    /// The account options every tenant login gets; it may log in.
     fn login_options_sql(&self, caps: &ServerCaps, login: &Login) -> Vec<String>;
 
     /// One row: may the current login drop `db`, alter and drop `login`,
@@ -544,6 +548,14 @@ pub(crate) trait LoginEmitter: Send + Sync {
     /// itself, role memberships and server-wide attributes included.
     /// Postgres reads the current database's catalogs.
     fn held_grants_sql(&self, caps: &ServerCaps, login: &Login) -> CompiledStatement;
+
+    /// [`Self::held_grants_sql`] with two more columns: who may take the
+    /// grant back, and the database read. `None` where any admin may (MySQL).
+    fn held_grantors_sql(&self, login: &Login) -> Option<CompiledStatement>;
+
+    /// `sql` as run by `role`, in one text to paste; `None` where no
+    /// session can act for another login.
+    fn as_role_sql(&self, role: &str, sql: &str) -> Option<String>;
 
     /// Rows of `(kind, object, privilege)`: what `login` reaches, through
     /// PUBLIC, wildcards and anonymous accounts too.

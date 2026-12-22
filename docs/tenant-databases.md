@@ -292,20 +292,45 @@ run page; the CLI prints the same steps. Every refusal comes first, in
 - a session not opened by this tenant's pools is open in the database (an
   operator, a backup).
 
-Then: `deactivate`, `purge_media`, `drop_database` (on Postgres refusing new
-connections, then ending this tenant's own sessions on every pod; a failed
-drop sets the database back as it was, and a crash in between leaves it
-refusing connections until the purge runs again), `drop_login`, `remove_org`,
-`delete_record`. A retry after a failed step skips what is already gone.
+Then, in this order:
+
+1. `deactivate`: the tenant is switched off.
+2. `list_media`: the purge writes down which media files the tenant has. The
+   list is kept with the run, because the rows that name the files go next.
+3. `drop_database`, or `drop_schema` in schema mode: the tenant's own storage
+   and its siblings. On Postgres the database first refuses new connections,
+   then this tenant's own sessions on every pod are ended. A failed drop sets
+   it back as it was; a crash in between leaves it refusing connections until
+   the purge runs again.
+4. `drop_login`: the database's own login.
+5. `purge_media`: the files on the list are deleted. Only now, so a drop that
+   fails never costs you a file.
+6. `remove_org` and `delete_record`: the tenant's row and the database's record.
+
+A retry after a failed step skips what is already gone. It also finds the media
+list of the earlier run, so no file is forgotten when the process dies after
+the drop. If the process was killed, its run still looks alive: a new purge is
+refused until that run counts as dead, after an hour.
 
 **"… is in use".** Another session may hold a lock on the storage: an open
 transaction, a backup, a migration. The purge waits for it about 15 seconds
 (5 more than the servers need to notice that the tenant is off), then fails with
 `… is in use: another session holds it open or locked`. Think of a meeting room:
-you knock, wait a moment, and come back later. What it could not drop is still
+you knock, wait a moment, and come back later. The thing it names is still
 complete, and the tenant stays switched off. End the other session and run the same
-purge again; it finishes the job. In code this is `TenancyError::InUse`. To
-find the session, look at `pg_stat_activity` and `pg_locks` on PostgreSQL, or
+purge again; it finishes the job.
+
+What is gone at that moment? In code, the error tells you:
+
+- `TenancyError::InUse`: nothing is gone. The database or schema, its siblings
+  and the media files are all still there.
+- `TenancyError::PurgeStopped`: something is gone already. The text names
+  it, such as ``Already gone: database `acme` on server `main` ``, and
+  `report` holds the same as fields: the siblings dropped, the files deleted,
+  the files left. This happens on MySQL when a sibling is locked, and on every
+  database when a step after the drop fails.
+
+To find the session, look at `pg_stat_activity` and `pg_locks` on PostgreSQL, or
 at `SHOW PROCESSLIST` on MySQL and MariaDB. The wait is only for the purge:
 other connections keep their own setting.
 
@@ -330,7 +355,9 @@ sibling is never claimed and never dropped. `check` refuses when another
 tenant claimed one of them, when a claim names a shared or registry name,
 or when the rule now gives another name than the one claimed; in schema
 mode each sibling schema gets the same checks as the tenant's own (another
-tenant's schema, objects outside it). The claims go with the tenant row. The
+tenant's schema, objects outside it). Postgres drops the tenant's schema and
+its siblings in one transaction: all of them go, or none. MySQL cannot do that. It drops
+the tenant's own database first, then the siblings one by one. The
 siblings of a brought MySQL database are dropped through the tenant's own
 login. A recorded MySQL database's siblings are dropped by
 the server's admin. MySQL drops them on one connection with
@@ -343,6 +370,12 @@ them.
 `migrate-tenant-storage` away from a recorded database deletes its record
 with the move. The old database and its login stay on the server; the command
 names both, to drop by hand once the new location is healthy.
+
+**PgBouncer.** The admin login of a saved server, and the URL of a database you
+brought, must reach PostgreSQL directly or through a pooler in session mode.
+`DROP DATABASE` cannot run in a transaction, so its short `lock_timeout` is set
+for the session. In transaction mode the pooler would hand that session, with
+the setting, to somebody else.
 
 ## The secret key: backup and rotation
 

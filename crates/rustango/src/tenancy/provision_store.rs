@@ -379,6 +379,30 @@ impl RunText {
         Self(format!("{tag} {json}"))
     }
 
+    /// How many media files a purge found.
+    #[cfg(feature = "media")]
+    pub(crate) fn media_listed(files: usize) -> Self {
+        Self(format!("{files} media files to delete"))
+    }
+
+    /// How many media files a purge deleted and had to leave.
+    #[cfg(feature = "media")]
+    pub(crate) fn media_purged(deleted: usize, left: usize) -> Self {
+        Self(match left {
+            0 => format!("deleted {deleted} media files"),
+            _ => format!("deleted {deleted} media files, {left} left in storage"),
+        })
+    }
+
+    /// With what a stopped purge had already removed, unless it says so.
+    #[must_use]
+    pub(crate) fn with_gone(self, e: &TenancyError) -> Self {
+        match e.already_gone() {
+            Some(gone) if !self.0.contains(&gone) => Self(format!("{self}. Already gone: {gone}")),
+            _ => self,
+        }
+    }
+
     /// A first admin's link that never went out. Validated names only.
     #[cfg(feature = "webhook")]
     pub(crate) fn handover_lost(slug: &str, username: &str) -> Self {
@@ -572,6 +596,85 @@ pub async fn append_event_text(
         at: Auto::default(),
     };
     event.insert(registry).await?;
+    Ok(())
+}
+
+/// The step of an event that holds media files a purge has to delete: JSON
+/// of `[disk, key]` pairs. Not shown in the console: it can be long.
+pub(crate) const MEDIA_LIST: &str = "media_list";
+
+/// Keep `files` in run `run_id`.
+#[cfg(feature = "media")]
+pub(crate) async fn append_media_list(
+    registry: &Pool,
+    run_id: i64,
+    seq: i64,
+    files: &[(String, String)],
+) -> Result<(), TenancyError> {
+    let json = serde_json::to_string(files).map_err(|e| TenancyError::Validation(e.to_string()))?;
+    append_event_text(registry, run_id, seq, MEDIA_LIST, "info", &RunText(json)).await
+}
+
+/// The events of every purge of `org_id` at `step`.
+#[cfg(feature = "media")]
+async fn purge_events(
+    registry: &Pool,
+    org_id: i64,
+    step: &str,
+) -> Result<Vec<ProvisioningEvent>, TenancyError> {
+    let runs: Vec<i64> = ProvisioningRun::objects()
+        .where_(ProvisioningRun::org_id.eq(Some(org_id)))
+        .where_(ProvisioningRun::kind.eq(RunKind::Purge.as_str().to_owned()))
+        .values_list_flat("id")
+        .fetch_on::<i64>(registry)
+        .await?;
+    if runs.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(ProvisioningEvent::objects()
+        .where_(ProvisioningEvent::run_id.is_in(runs))
+        .where_(ProvisioningEvent::step.eq(step.to_owned()))
+        .fetch(registry)
+        .await?)
+}
+
+/// The media lists the purges of `org_id` kept, by event id.
+#[cfg(feature = "media")]
+pub(crate) async fn media_lists(
+    registry: &Pool,
+    org_id: i64,
+) -> Result<Vec<(i64, Vec<(String, String)>)>, TenancyError> {
+    let mut out = Vec::new();
+    for e in purge_events(registry, org_id, MEDIA_LIST).await? {
+        let files = serde_json::from_str(&e.message).map_err(|why| {
+            TenancyError::Validation(format!("a purge's media list is unreadable: {why}"))
+        })?;
+        out.push((e.id.require()?, files));
+    }
+    Ok(out)
+}
+
+/// Whether an earlier purge of `org_id` listed all its media files.
+#[cfg(feature = "media")]
+pub(crate) async fn media_listed_before(
+    registry: &Pool,
+    org_id: i64,
+) -> Result<bool, TenancyError> {
+    let step = super::operation::OperationStep::ListMedia.as_str();
+    let events = purge_events(registry, org_id, step).await?;
+    Ok(events.iter().any(|e| e.status == "ok"))
+}
+
+/// Forget the lists `ids`: their files are gone, or listed anew.
+#[cfg(feature = "media")]
+pub(crate) async fn forget_media_lists(registry: &Pool, ids: Vec<i64>) -> Result<(), TenancyError> {
+    for ids in ids.chunks(500) {
+        let gone = ProvisioningEvent::objects()
+            .where_(ProvisioningEvent::id.is_in(ids.to_vec()))
+            .compile_delete()
+            .map_err(crate::sql::ExecError::from)?;
+        crate::sql::delete_pool(&gone, registry).await?;
+    }
     Ok(())
 }
 
@@ -1000,7 +1103,9 @@ pub(crate) fn forget_unsucceeded_runs(
         .map_err(crate::sql::ExecError::from)
 }
 
-/// Delete finished runs older than `cutoff`, and their events.
+/// Delete finished runs older than `cutoff`, and their events. A failed
+/// purge of a tenant that is still there stays: it may hold the list of the
+/// media files left to delete.
 ///
 /// Runs are append-only and one per tenant creation, so the table grows
 /// with provisioning activity and nothing removes it. Unfinished runs
@@ -1026,6 +1131,11 @@ pub async fn prune_runs(
         let Some(id) = run.id.get().copied() else {
             continue;
         };
+        let purge_failed = RunKind::parse(&run.kind) == RunKind::Purge
+            && RunState::parse(&run.state) == RunState::Failed;
+        if purge_failed && run.org_id.is_some() {
+            continue;
+        }
         // Children first: the FK points this way, and a database with
         // it enforced would refuse the parent delete otherwise.
         //

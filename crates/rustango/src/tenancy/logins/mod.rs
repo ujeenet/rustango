@@ -15,8 +15,8 @@ mod url;
 
 #[cfg_attr(not(feature = "postgres"), allow(unused_imports))] // schema mode only, for now
 pub(crate) use admin::{
-    can_create, readiness, Discarded, DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin,
-    ProbeAt, Readiness, Rotated,
+    can_create, readiness, Discarded, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin, ProbeAt,
+    Readiness, Rotated,
 };
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use auth::{LoginSupport, TenantAuth};
@@ -24,7 +24,7 @@ pub use derive::{
     LoginDeriver, LoginGeneration, LoginScope, SecretError, SecretProblem, TenantLogin,
     ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV,
 };
-pub use error::{LoginError, LoginStep};
+pub use error::{KeptGrant, LoginError, LoginStep};
 pub(crate) use migrator::{secure_beside_migrator, AppLogin};
 pub use plan::Rights;
 #[allow(unused_imports)] // used by the login service next

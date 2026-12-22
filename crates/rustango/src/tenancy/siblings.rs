@@ -177,9 +177,7 @@ pub(crate) async fn drop_all(
         let sql = s.drop_sql(d).ok_or_else(|| {
             TenancyError::Validation("SQLite has no sibling databases".to_owned())
         })?;
-        super::server_admin::execute_bounded_tx(pool, &sql)
-            .await
-            .map_err(|e| TenancyError::of_drop(e, || format!("sibling schema `{s}`")))?;
+        super::server_admin::drop_together(pool, &[(sql, format!("sibling schema `{s}`"))]).await?;
         dropped.push(s.as_str().to_owned());
         tracing::info!(target: "rustango::tenancy", sibling = %s, "dropped sibling");
     }
@@ -198,9 +196,8 @@ async fn drop_mysql(
     use crate::sql::raw_execute_on;
     let d = crate::sql::MySql;
     let mut conn = pool.acquire().await?;
-    // First: it marks the connection to close, which the FK checks need too.
     super::server_admin::bound_lock_waits(&mut conn).await?;
-    raw_execute_on("SET FOREIGN_KEY_CHECKS = 0", Vec::new(), &mut conn).await?;
+    super::server_admin::ignore_foreign_keys(&mut conn).await?;
     for s in siblings {
         let sql = s.drop_sql(&d).unwrap_or_default();
         raw_execute_on(&sql, Vec::new(), &mut conn)

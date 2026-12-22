@@ -22,7 +22,7 @@ use crate::sql::{
 use crate::tenancy::server_admin::{split_account, ServerAdmin, TenantDbError};
 use crate::tenancy::TenancyError;
 
-use super::{GrantPlan, LoginError, LoginStep, TenantAuth, TenantLogin, TenantUrl};
+use super::{GrantPlan, KeptGrant, LoginError, LoginStep, TenantAuth, TenantLogin, TenantUrl};
 
 /// How long a probe login and a saved server's admin get to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1354,17 +1354,16 @@ impl LoginAdmin {
                 let mut kept = self.take_back(&mut On::Locked(locked), l).await?;
                 for db in &elsewhere {
                     let on = &mut On::Pool(&inside[db.as_str()]);
-                    let there = self.take_back(on, l).await?;
-                    kept.extend(
-                        there
-                            .into_iter()
-                            .map(|sql| format!("{sql} (in database `{}`)", db.as_str())),
-                    );
+                    for (on_server, grant) in self.take_back(on, l).await? {
+                        if !kept.iter().any(|(s, k)| *s && k.sql == grant.sql) {
+                            kept.push((on_server, grant));
+                        }
+                    }
                 }
                 if !kept.is_empty() {
                     return Err(LoginError::GrantedByOthers {
                         login: l.name().clone(),
-                        fix_sql: kept,
+                        grants: kept.into_iter().map(|(_, grant)| grant).collect(),
                     });
                 }
             } else {
@@ -1399,15 +1398,21 @@ impl LoginAdmin {
         }
     }
 
-    /// Revoke what `l` holds where `on` runs. Returns the revokes that did
-    /// not take: only the login that made a grant, or whose default
-    /// privileges name `l`, may take it back.
-    async fn take_back(&self, on: &mut On<'_>, l: &Login) -> Result<Vec<String>, LoginError> {
-        let held = self.emitter.held_grants_sql(&self.caps, l);
+    /// Revoke what `l` holds where `on` runs. Returns the grants that stay:
+    /// only the login that made a grant, or whose default privileges name
+    /// `l`, may take it back. `true` for one on a database itself, which
+    /// every database lists.
+    async fn take_back(
+        &self,
+        on: &mut On<'_>,
+        l: &Login,
+    ) -> Result<Vec<(bool, KeptGrant)>, LoginError> {
+        let e = self.emitter;
+        let held = e.held_grants_sql(&self.caps, l);
         let rows: Vec<Row> = on.query(&held, LoginStep::ReadCatalog).await?;
-        let revokes = drop_revokes(self.emitter, &self.caps, l, rows);
+        let revokes = drop_revokes(e, &self.caps, l, rows);
         if revokes.is_empty() {
-            return Ok(revokes);
+            return Ok(Vec::new());
         }
         for sql in &revokes {
             // Go on past a refusal; the second read has the last word.
@@ -1415,8 +1420,50 @@ impl LoginAdmin {
                 tracing::debug!(target: "rustango::tenancy", login = %l.name(), error = %e, "revoke refused");
             }
         }
-        let rows: Vec<Row> = on.query(&held, LoginStep::ReadCatalog).await?;
-        Ok(drop_revokes(self.emitter, &self.caps, l, rows))
+        let Some(grantors) = e.held_grantors_sql(l) else {
+            return Ok(Vec::new());
+        };
+        let rows: Vec<(String, String, String, String, String)> =
+            on.query(&grantors, LoginStep::ReadCatalog).await?;
+        let mut kept = Vec::new();
+        for (kind, object, privilege, grantor, database) in rows {
+            let on_server = kind == "database";
+            for sql in drop_revokes(e, &self.caps, l, vec![(kind, object, privilege)]) {
+                let grant = KeptGrant {
+                    database: database.clone(),
+                    sql: e.as_role_sql(&grantor, &sql).unwrap_or(sql),
+                    grantor: grantor.clone(),
+                };
+                kept.push((on_server, grant));
+            }
+        }
+        Ok(kept)
+    }
+
+    /// [`Self::drop`] for a login nobody uses any more. One that has to
+    /// stay may not log in with its old password: [`LoginError::Kept`].
+    ///
+    /// # Errors
+    /// [`LoginError::Kept`] with the reason [`Self::drop`] gave.
+    pub(crate) async fn retire(&self, login: &OwnLogin) -> Result<(), LoginError> {
+        let Err(source) = self.drop(login, DropData::Keep).await else {
+            return Ok(());
+        };
+        // The admin's own login, which must keep working.
+        if matches!(source, LoginError::Protected { .. }) {
+            return Err(source);
+        }
+        let sql = self.emitter.disable_login_sql(&login.0);
+        let off = exec(&self.pool, &sql, LoginStep::DisableLogin).await;
+        if let Err(e) = &off {
+            tracing::warn!(target: "rustango::tenancy", login = %login.0.name(), error = %e, "could not turn a kept login off");
+        }
+        Err(LoginError::Kept {
+            login: login.0.name().clone(),
+            off: off.is_ok(),
+            off_sql: sql,
+            source: Box::new(source),
+        })
     }
 
     /// Read-only: what `login` holds and reaches against `plan`, then a log

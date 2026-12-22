@@ -4,6 +4,23 @@ use crate::sql::server::{InvalidName, LoginName};
 
 use super::SecretError;
 
+/// A right another login gave a tenant's login; only that one takes it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeptGrant {
+    /// The database to connect to for `sql`.
+    pub database: String,
+    /// The login that gave the right.
+    pub grantor: String,
+    /// Ready to paste as a superuser: it acts as `grantor` and back.
+    pub sql: String,
+}
+
+fn kept_grants(grants: &[KeptGrant]) -> String {
+    let one = |g: &KeptGrant| format!("`{}` in database `{}`", g.sql, g.database);
+    grants.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LoginError {
@@ -187,13 +204,31 @@ pub enum LoginError {
     /// Postgres keeps a role while any grant names it.
     #[error(
         "login `{login}` was not dropped: it holds rights that only the logins that gave them \
-         can take back. As each of those logins (a superuser can `SET ROLE` to it) run {}; \
-         then run `DROP ROLE \"{login}\"` as the admin",
-        .fix_sql.join("; ")
+         can take back. As a superuser run {}; then run `DROP ROLE \"{login}\";`",
+        kept_grants(.grants)
     )]
+    #[non_exhaustive]
     GrantedByOthers {
         login: LoginName,
-        fix_sql: Vec<String>,
+        grants: Vec<KeptGrant>,
+    },
+
+    /// A login nobody uses any more that could not be dropped. `off`: it
+    /// can no longer log in; else run `off_sql` as the admin.
+    #[error(
+        "{source}. {}",
+        if *.off {
+            format!("Until then `{login}` can no longer log in")
+        } else {
+            format!("Until then `{login}` can still log in with its old password: run `{off_sql};`")
+        }
+    )]
+    #[non_exhaustive]
+    Kept {
+        login: LoginName,
+        off: bool,
+        off_sql: String,
+        source: Box<LoginError>,
     },
 
     /// Databases the login owns, which Postgres will not orphan.
@@ -347,6 +382,8 @@ pub enum LoginStep {
     ReadCatalog,
     DropOwned,
     DropLogin,
+    /// Refuse new sessions of a login that has to stay.
+    DisableLogin,
     DiscardOldPassword,
     Harden,
     /// Hand a login's objects to another.
@@ -366,6 +403,7 @@ impl std::fmt::Display for LoginStep {
             Self::ReadCatalog => "read the grant catalogs",
             Self::DropOwned => "drop what the login owns",
             Self::DropLogin => "drop the login",
+            Self::DisableLogin => "turn the login off",
             Self::DiscardOldPassword => "discard the old password",
             Self::Harden => "lock the login down",
             Self::Reown => "hand the objects to the tenant login",
@@ -444,7 +482,7 @@ mod tests {
                 original_sql: "CREATE VIEW secret_body".into(),
             },
             LoginError::DefinerRemains {
-                login,
+                login: login.clone(),
                 objects: vec!["v".into()],
             },
             LoginError::UntrustedFunctionCreators,
@@ -462,8 +500,18 @@ mod tests {
                 objects: vec!["relation acme.t".into()],
             },
             LoginError::GrantedByOthers {
-                login: LoginName::new("rgo_t_x").unwrap(),
-                fix_sql: vec!["REVOKE …".into()],
+                login: login.clone(),
+                grants: vec![KeptGrant {
+                    database: "app".into(),
+                    grantor: "other".into(),
+                    sql: "REVOKE …".into(),
+                }],
+            },
+            LoginError::Kept {
+                login: login.clone(),
+                off: false,
+                off_sql: "ALTER ROLE …".into(),
+                source: Box::new(LoginError::NoAdmin { slug: "a".into() }),
             },
             LoginError::OwnsDatabase {
                 login: LoginName::new("rgo_t_x").unwrap(),

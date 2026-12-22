@@ -22,12 +22,12 @@
 
 use super::db_identity::DbIdentity;
 use super::error::TenancyError;
-use super::logins::{DropData, LoginAdmin, OwnLogin};
+use super::logins::{LoginAdmin, OwnLogin};
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
 use super::org_host::OrgHost;
 use super::pools::TenantPools;
 use super::provision_store::{RunKind, RunText};
-use super::server_admin::ServerAdmin;
+use super::server_admin::{ForeignKeys, ServerAdmin};
 use super::server_tenant::ServerTenant;
 use super::SchemaName;
 use crate::core::tenant::{BackendKind, Org, StorageMode};
@@ -112,17 +112,51 @@ pub struct Report {
     pub deactivated: bool,
     pub schema_dropped: Option<String>,
     pub database_dropped: Option<String>,
+    pub login_dropped: Option<String>,
     pub row_deleted: bool,
     /// The sibling databases (Postgres: schemas) `[tenancy.schema_aliases]`
     /// gave the tenant, dropped.
     pub siblings_dropped: Vec<String>,
-    /// Media objects deleted from storage before the purge.
+    /// Media objects deleted from storage, after the database or schema went.
     pub media_deleted: usize,
     /// `(disk, key)` of each media object left in storage: no disk
     /// configured, or a failed delete. Unknowable once the rows are gone.
     pub media_left: Vec<(String, String)>,
     /// Anything the operator still has to do by hand.
     pub notes: Vec<String>,
+}
+
+impl Report {
+    /// What is gone for good, in words; `None` while nothing is.
+    #[must_use]
+    pub fn already_gone(&self) -> Option<String> {
+        let mut gone = Vec::new();
+        if let Some(d) = &self.database_dropped {
+            gone.push(if d.starts_with("database") {
+                d.clone()
+            } else {
+                format!("database {d}")
+            });
+        }
+        if let Some(s) = &self.schema_dropped {
+            gone.push(format!("schema `{s}`"));
+        }
+        gone.extend(
+            self.siblings_dropped
+                .iter()
+                .map(|s| format!("sibling `{s}`")),
+        );
+        if let Some(l) = &self.login_dropped {
+            gone.push(format!("login `{l}`"));
+        }
+        if self.media_deleted > 0 {
+            gone.push(format!("{} media files", self.media_deleted));
+        }
+        if self.row_deleted {
+            gone.push("the tenant's row".to_owned());
+        }
+        (!gone.is_empty()).then(|| gone.join(", "))
+    }
 }
 
 /// Take `slug` out of service.
@@ -172,9 +206,11 @@ pub async fn decommission<DB: TenantDb>(
             super::invalidate_org_cache();
             report.deactivated = true;
         }
+        // Recorded too: the run holds the media list until the files are gone.
         Action::Purge { purge_database } => {
-            let rep = OpReporter::new(None);
-            purge(pools, &registry, &org, purge_database, &mut report, &rep).await?;
+            return purge_recorded(pools, slug, purge_database, None, None)
+                .await
+                .map(|(_, report)| report);
         }
     }
     Ok(report)
@@ -271,149 +307,10 @@ async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, Tenancy
     Ok(updated)
 }
 
-/// Delete the tenant's media objects, by its `rustango_media` rows: a
-/// key can't be found once they are gone (#2569). Only from storage proven
-/// to be the tenant's own; best-effort, what stays is listed in the report.
-#[cfg(feature = "media")]
-async fn purge_media<DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
-    org: &Org,
-    mode: StorageMode,
-    pg_exclusive: bool,
-    report: &mut Report,
-) {
-    use crate::core::Model as _;
-    use crate::media::Media;
-    let table = Media::SCHEMA.table;
-
-    let rows: Result<Vec<Media>, String> = async {
-        match mode {
-            // By name: with the schema gone, the search path reaches `public`.
-            StorageMode::Schema => {
-                if !schema_has_table(registry, org.effective_schema(), table).await? {
-                    return Ok(Vec::new());
-                }
-            }
-            // The Postgres guards above already proved it exclusive.
-            StorageMode::Database if pg_exclusive => {}
-            StorageMode::Database => exclusive_database(pools, registry, org).await?,
-        }
-        let (pool, own) = pools
-            .operator_pool_dyn(org)
-            .await
-            .map_err(|e| e.to_string())?;
-        let rows = async {
-            // Defence in depth: the registry's own table catches a twin the identity missed.
-            if mode == StorageMode::Database
-                && !pg_exclusive
-                && crate::migrate::try_table_exists_here(&pool, Org::SCHEMA.table)
-                    .await
-                    .map_err(|e| e.to_string())?
-            {
-                return Err("the database may be shared: it holds the registry's tables".into());
-            }
-            if mode == StorageMode::Database
-                && !crate::migrate::try_table_exists_here(&pool, table)
-                    .await
-                    .map_err(|e| e.to_string())?
-            {
-                return Ok(Vec::new());
-            }
-            Media::objects()
-                .fetch(&pool)
-                .await
-                .map_err(|e| e.to_string())
-        }
-        .await;
-        if own {
-            pool.close().await;
-        }
-        rows
-    }
-    .await;
-    // The listing may have opened a tenant pool; don't keep it past the drop.
-    pools.close_tenant(&org.slug).await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(e) => {
-            report.notes.push(format!(
-                "media objects not deleted, any stay in storage: {e}"
-            ));
-            return;
-        }
-    };
-    let storage = pools.pool_config().media_storage.as_ref();
-    let mut first_error = None;
-    for m in rows {
-        let deleted = match storage.map(|s| s.disk(&m.disk)) {
-            Some(Some(disk)) => match crate::media::generated_key(&m) {
-                Ok(key) => disk.delete(key).await.map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
-            },
-            Some(None) => Err(format!("unknown disk `{}`", m.disk)),
-            None => Err("no `TenantPoolsConfig::media_storage` set".to_owned()),
-        };
-        match deleted {
-            Ok(()) => report.media_deleted += 1,
-            Err(e) => {
-                report.media_left.push((m.disk, m.storage_key));
-                first_error.get_or_insert(e);
-            }
-        }
-    }
-    if let Some(e) = first_error {
-        report.notes.push(format!(
-            "{} media objects left in storage ({e}); their keys are listed",
-            report.media_left.len()
-        ));
-    }
-}
-
-/// Whether `schema.table` exists, asked by name.
-#[cfg(feature = "media")]
-async fn schema_has_table(
-    registry: &crate::sql::Pool,
-    schema: &str,
-    table: &str,
-) -> Result<bool, String> {
-    #[allow(unreachable_patterns)]
-    match registry {
-        #[cfg(feature = "postgres")]
-        crate::sql::Pool::Postgres(pg) => {
-            crate::migrate::try_table_exists_in_schema(pg, schema, table)
-                .await
-                .map_err(|e| e.to_string())
-        }
-        _ => {
-            let _ = (schema, table);
-            Err("schema mode needs a Postgres registry".to_owned())
-        }
-    }
-}
-
-/// `Ok` when no other tenant and not the registry use this database-mode
-/// tenant's database. The purge refuses that before a drop; media checks again.
-#[cfg(feature = "media")]
-async fn exclusive_database<DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
-    org: &Org,
-) -> Result<(), String> {
-    let login = pools.pool_login(org).await.map_err(|e| e.to_string())?;
-    let me = DbIdentity::of_login(&org.slug, &login)
-        .await?
-        .ok_or_else(|| {
-            "the database may be shared: its URL names no existing file or server database"
-                .to_owned()
-        })?;
-    refuse_twins(pools, registry, org, &me, false).await
-}
-
 /// `Ok` when neither the registry nor another tenant uses database `me`.
 /// `lenient` only logs what cannot be read: a brought Postgres database
 /// used to be checked by name alone.
-async fn refuse_twins<DB: TenantDb>(
+pub(super) async fn refuse_twins<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
@@ -563,7 +460,7 @@ async fn purge<DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     // Every refusal before the org is touched, so a refused purge leaves it active.
     rep.started(Step::Check).await;
-    let (mode, id, plan) = match check_purge(pools, registry, org, purge_database).await {
+    let (id, plan) = match check_purge(pools, registry, org, purge_database).await {
         Ok(checked) => checked,
         Err(e) => return rep.fail(Step::Check, e).await,
     };
@@ -576,12 +473,16 @@ async fn purge<DB: TenantDb>(
     };
     rep.ok(Step::Check).await;
     let mut plan = plan;
-    let result = destroy(
-        pools, registry, org, mode, id, &mut plan, &siblings, report, rep,
-    )
-    .await;
+    let result = destroy(pools, registry, org, id, &mut plan, &siblings, report, rep).await;
     close_plan(plan).await;
-    result
+    // Nothing gone: the plain reason. Else it names what the retry won't find.
+    result.map_err(|e| match report.already_gone() {
+        Some(_) => TenancyError::PurgeStopped {
+            report: Box::new(report.clone()),
+            source: Box::new(e),
+        },
+        None => e,
+    })
 }
 
 /// Close the connections a drop plan holds.
@@ -619,7 +520,7 @@ async fn check_purge<DB: TenantDb>(
     registry: &crate::sql::Pool,
     org: &Org,
     purge_database: bool,
-) -> Result<(StorageMode, i64, DropPlan), TenancyError> {
+) -> Result<(i64, DropPlan), TenancyError> {
     let slug = &org.slug;
     let mode = org.storage_mode;
     if mode == StorageMode::Database && !purge_database {
@@ -636,7 +537,7 @@ async fn check_purge<DB: TenantDb>(
         .ok_or_else(|| TenancyError::Validation("Org row has no PK".into()))?;
     if mode == StorageMode::Schema {
         let schema = refuse_shared_schema(registry, org.effective_schema(), id).await?;
-        return Ok((mode, id, DropPlan::None(schema)));
+        return Ok((id, DropPlan::None(schema)));
     }
     let login = pools.pool_login(org).await?;
     let url = login.url();
@@ -647,12 +548,12 @@ async fn check_purge<DB: TenantDb>(
     }
     if let Some(tenant) = ServerTenant::of(registry, org, url).await? {
         let plan = check_server_drop(pools, registry, org, tenant).await?;
-        return Ok((mode, id, DropPlan::Server(plan)));
+        return Ok((id, DropPlan::Server(plan)));
     }
     // The derived login does not own its database: the saved server's admin drops it.
     if login.is_derived() {
         let plan = check_derived_drop(pools, registry, org, &login).await?;
-        return Ok((mode, id, DropPlan::Server(plan)));
+        return Ok((id, DropPlan::Server(plan)));
     }
     #[cfg(feature = "postgres")]
     if org.backend_kind == BackendKind::Postgres {
@@ -675,11 +576,11 @@ async fn check_purge<DB: TenantDb>(
                     ))
                 })?;
         }
-        return Ok((mode, id, DropPlan::Brought(target)));
+        return Ok((id, DropPlan::Brought(target)));
     }
     check_brought(pools, registry, org, &login)
         .await
-        .map(|plan| (mode, id, plan))
+        .map(|plan| (id, plan))
 }
 
 /// A brought MySQL database or SQLite file: refused when the registry or
@@ -1004,7 +905,6 @@ async fn destroy<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
-    mode: StorageMode,
     id: i64,
     plan: &mut DropPlan,
     siblings: &[SiblingName],
@@ -1027,59 +927,48 @@ async fn destroy<DB: TenantDb>(
     }
     rep.ok(Step::Deactivate).await;
 
-    // While the rows that name the keys still exist (#2569).
     #[cfg(feature = "media")]
     {
-        rep.started(Step::PurgeMedia).await;
         #[cfg(feature = "postgres")]
         let brought_pg = matches!(plan, DropPlan::Brought(_));
         #[cfg(not(feature = "postgres"))]
         let brought_pg = false;
         let exclusive = brought_pg || matches!(plan, DropPlan::Server(_));
-        purge_media(pools, registry, org, mode, exclusive, report).await;
-        rep.ok(Step::PurgeMedia).await;
+        super::purge_media::list(pools, registry, org, exclusive, report, rep).await?;
     }
     #[cfg(not(feature = "media"))]
-    rep.skipped(Step::PurgeMedia, "this build has no media feature")
+    rep.skipped(Step::ListMedia, "this build has no media feature")
         .await;
 
+    // The tenant's own storage before its siblings: another session most
+    // likely holds that one, and then nothing is gone yet.
     match plan {
         DropPlan::None(schema) => {
             rep.started(Step::DropSchema).await;
-            let sql = schema.drop_sql(super::SchemaDrop::IfExistsCascade);
-            let dropped = &mut report.siblings_dropped;
-            if let Err(e) = super::siblings::drop_all(registry, siblings, dropped).await {
+            // One transaction: all of them go, or none.
+            let mut drops = vec![(
+                schema.drop_sql(super::SchemaDrop::IfExistsCascade),
+                format!("schema `{schema}`"),
+            )];
+            for s in siblings {
+                if let Some(sql) = s.drop_sql(registry.dialect()) {
+                    drops.push((sql, format!("sibling schema `{s}`")));
+                }
+            }
+            if let Err(e) = super::server_admin::drop_together(registry, &drops).await {
                 return rep.fail(Step::DropSchema, e).await;
             }
-            if let Err(e) = super::server_admin::execute_bounded_tx(registry, &sql).await {
-                let e = TenancyError::of_drop(e, || format!("schema `{schema}`"));
-                return rep.fail(Step::DropSchema, e).await;
-            }
+            report.schema_dropped = Some(schema.as_str().to_owned());
+            report.siblings_dropped = siblings.iter().map(|s| s.as_str().to_owned()).collect();
             // A rerun finds the schema gone and drops the role again.
             #[cfg(feature = "postgres")]
             if let Err(e) = super::pools::drop_schema_role(pools, schema.as_str()).await {
                 return rep.fail(Step::DropSchema, e).await;
             }
-            report.schema_dropped = Some(schema.as_str().to_owned());
             rep.ok(Step::DropSchema).await;
         }
         DropPlan::Server(s) => {
-            if !siblings.is_empty() {
-                let done = &mut report.siblings_dropped;
-                let dropped = match s.admin.server().server_pool() {
-                    Some(pool) => super::siblings::drop_all(pool, siblings, done).await,
-                    None => Ok(()),
-                };
-                if let Err(e) = dropped {
-                    return rep.fail(Step::DropDatabase, e).await;
-                }
-                if let DropAdmin::Logins(admin) = &s.admin {
-                    if let Err(e) = revoke_on_siblings(admin, siblings).await {
-                        return rep.fail(Step::DropDatabase, e).await;
-                    }
-                }
-            }
-            drop_server_database(s, report, rep).await?;
+            drop_server_database(s, siblings, report, rep).await?;
         }
         #[cfg(feature = "postgres")]
         DropPlan::Brought(target) => {
@@ -1099,15 +988,7 @@ async fn destroy<DB: TenantDb>(
         #[cfg(any(feature = "mysql", feature = "sqlite"))]
         DropPlan::BroughtElsewhere(target) => {
             rep.started(Step::DropDatabase).await;
-            // The tenant's own login drops what the rule made for it.
-            #[cfg(feature = "mysql")]
-            if let (false, BroughtDrop::Server { pool, .. }) = (siblings.is_empty(), &*target) {
-                let dropped = &mut report.siblings_dropped;
-                if let Err(e) = super::siblings::drop_all(pool, siblings, dropped).await {
-                    return rep.fail(Step::DropDatabase, e).await;
-                }
-            }
-            if let Err(e) = target.drop().await {
+            if let Err(e) = target.drop(fk_checks(siblings)).await {
                 return rep.fail(Step::DropDatabase, e).await;
             }
             let url = pools
@@ -1116,6 +997,14 @@ async fn destroy<DB: TenantDb>(
                 .map(|l| l.url().to_owned())
                 .unwrap_or_default();
             report.database_dropped = Some(crate::sql::connect_diagnosis::redact(&url));
+            // The tenant's own login drops what the rule made for it.
+            #[cfg(feature = "mysql")]
+            if let (false, BroughtDrop::Server { pool, .. }) = (siblings.is_empty(), &*target) {
+                let dropped = &mut report.siblings_dropped;
+                if let Err(e) = super::siblings::drop_all(pool, siblings, dropped).await {
+                    return rep.fail(Step::DropDatabase, e).await;
+                }
+            }
             rep.ok(Step::DropDatabase).await;
             leave_login_and_record(rep).await;
         }
@@ -1129,8 +1018,12 @@ async fn destroy<DB: TenantDb>(
             leave_login_and_record(rep).await;
         }
     }
+    // Now that no row names them any more.
+    #[cfg(feature = "media")]
+    super::purge_media::delete(pools, registry, org, report, rep).await?;
     #[cfg(not(feature = "media"))]
-    let _ = mode;
+    rep.skipped(Step::PurgeMedia, "this build has no media feature")
+        .await;
 
     rep.started(Step::RemoveOrg).await;
     if let Err(e) = remove_org_row(registry, org).await {
@@ -1170,11 +1063,22 @@ async fn leave_login_and_record(rep: &OpReporter<'_>) {
         .await;
 }
 
-/// Drop a saved server's database, then the tenant's login: sessions
-/// tagged as this tenant's pools, on any pod, are ended first. A record
-/// goes last.
+/// MySQL: tables of the tenant's database and its siblings point at each
+/// other, so no drop order passes the checks.
+fn fk_checks(siblings: &[SiblingName]) -> ForeignKeys {
+    if siblings.is_empty() {
+        ForeignKeys::Checked
+    } else {
+        ForeignKeys::Ignored
+    }
+}
+
+/// Drop a saved server's database, its siblings, then the tenant's login:
+/// sessions tagged as this tenant's pools, on any pod, are ended first. A
+/// record goes last.
 async fn drop_server_database(
     s: &ServerDrop,
+    siblings: &[SiblingName],
     report: &mut Report,
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
@@ -1182,7 +1086,7 @@ async fn drop_server_database(
     if let Err(e) = s
         .admin
         .server()
-        .drop_database(&s.database, Some(&s.tag))
+        .drop_database_with(&s.database, Some(&s.tag), fk_checks(siblings))
         .await
     {
         return rep.fail(Step::DropDatabase, e.into()).await;
@@ -1191,6 +1095,17 @@ async fn drop_server_database(
         "database `{}` on server `{}`",
         s.database, s.server
     ));
+    if let (false, Some(pool)) = (siblings.is_empty(), s.admin.server().server_pool()) {
+        let dropped = &mut report.siblings_dropped;
+        if let Err(e) = super::siblings::drop_all(pool, siblings, dropped).await {
+            return rep.fail(Step::DropDatabase, e).await;
+        }
+        if let DropAdmin::Logins(admin) = &s.admin {
+            if let Err(e) = revoke_on_siblings(admin, siblings).await {
+                return rep.fail(Step::DropDatabase, e).await;
+            }
+        }
+    }
     rep.done(
         Step::DropDatabase,
         RunText::about_database("dropped", &s.database, None),
@@ -1201,9 +1116,10 @@ async fn drop_server_database(
         (DropAdmin::Logins(admin), Some(login)) => {
             rep.started(Step::DropLogin).await;
             // Its database is gone: anything it still owns elsewhere refuses.
-            if let Err(e) = admin.drop(login, DropData::Keep).await {
+            if let Err(e) = admin.retire(login).await {
                 return rep.fail(Step::DropLogin, e.into()).await;
             }
+            report.login_dropped = Some(login.name().to_string());
             rep.done(
                 Step::DropLogin,
                 RunText::about_database("dropped", &s.database, Some(login.name())),
@@ -1538,9 +1454,14 @@ impl PgDropTarget {
     /// Refuse new sessions, end this tenant's own on any pod, then drop: no
     /// pod can reconnect in between.
     async fn drop(&self) -> Result<(), TenancyError> {
-        super::server_admin::drop_closed(&self.admin, &self.database, &self.tag)
-            .await
-            .map_err(|e| self.refusal(e))
+        super::server_admin::drop_closed(
+            &self.admin,
+            &self.database,
+            &self.tag,
+            ForeignKeys::Checked,
+        )
+        .await
+        .map_err(|e| self.refusal(e))
     }
 
     fn refusal(&self, e: super::server_admin::ClosedDropError) -> TenancyError {
@@ -1567,12 +1488,14 @@ impl PgDropTarget {
 
 #[cfg(any(feature = "mysql", feature = "sqlite"))]
 impl BroughtDrop {
-    async fn drop(&self) -> Result<(), TenancyError> {
+    async fn drop(&self, fks: ForeignKeys) -> Result<(), TenancyError> {
+        #[cfg(not(feature = "mysql"))]
+        let _ = fks;
         match self {
             #[cfg(feature = "mysql")]
             Self::Server { pool, database } => {
                 let sql = database.drop_sql(pool.dialect());
-                super::server_admin::execute_bounded(pool, &sql)
+                super::server_admin::execute_bounded(pool, &sql, fks)
                     .await
                     .map_err(|e| {
                         TenancyError::of_drop(e, || format!("database `{}`", database.as_str()))

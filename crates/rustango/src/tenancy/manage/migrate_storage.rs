@@ -367,7 +367,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         if let Err(e) = dropped {
             writeln!(
                 writer,
-                "  ! could not drop the old schema's login role: {e}"
+                "  ! the old schema's login role was not dropped: {e}"
             )?;
         }
     }

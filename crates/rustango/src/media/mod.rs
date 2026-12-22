@@ -651,7 +651,7 @@ impl MediaManager {
                 .ok_or_else(|| MediaError::Other(format!("media {media_id} not found")));
         }
         if mismatched {
-            if let Ok(key) = generated_key(&media) {
+            if let Ok(key) = generated_key(&media.storage_key) {
                 let _ = storage.delete(key).await;
             }
         }
@@ -793,7 +793,7 @@ impl MediaManager {
         // stale row. Leaving the row soft-deleted lets the next sweep
         // retry it.
         let storage = self.resolve_disk(&m.disk)?;
-        storage.delete(generated_key(m)?).await?;
+        storage.delete(generated_key(&m.storage_key)?).await?;
         // Links first. `rustango_media_tag_links.media_id` has no
         // foreign key, so deleting the media row alone would leave
         // them behind, and `popular_tags` counts links.
@@ -1012,7 +1012,7 @@ impl MediaManager {
             return Err(no_id());
         };
         let storage = self.resolve_disk(&m.disk)?;
-        let key = generated_key(m)?;
+        let key = generated_key(&m.storage_key)?;
         let claimed = Media::objects()
             .where_(Media::id.eq(id))
             .where_(Media::status.eq(m.status.clone()))
@@ -2107,8 +2107,7 @@ fn upload_matches(meta: &crate::storage::ObjectMeta, media: &Media) -> bool {
 ///
 /// # Errors
 /// `Other` for any other key; the caller keeps the row.
-pub(crate) fn generated_key(m: &Media) -> Result<&str, MediaError> {
-    let key = m.storage_key.as_str();
+pub(crate) fn generated_key(key: &str) -> Result<&str, MediaError> {
     let name = key.rsplit('/').next().unwrap_or(key);
     let generated = name.len() >= 37
         && name.as_bytes()[36] == b'-'
@@ -2192,13 +2191,16 @@ mod tests {
             ..bare_media()
         };
         for k in [build_key("avatars/", "a.png"), build_key("", "")] {
-            assert!(generated_key(&row(k.clone())).is_ok(), "{k}");
+            assert!(generated_key(&row(k.clone()).storage_key).is_ok(), "{k}");
         }
         for k in [
             "victim/secret.png",
             "a/../b/0190a1b2-0000-4000-8000-000000000000-x",
         ] {
-            assert!(generated_key(&row(k.to_owned())).is_err(), "{k}");
+            assert!(
+                generated_key(&row(k.to_owned()).storage_key).is_err(),
+                "{k}"
+            );
         }
     }
 

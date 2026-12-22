@@ -108,10 +108,19 @@ pub enum TenancyError {
     /// on it. Nothing of it was dropped; run the purge again.
     #[error(
         "{what} is in use: another session holds it open or locked (a transaction, a backup \
-         or a migration); end that session and purge again"
+         or a migration), so it was not dropped; end that session and purge again"
     )]
     #[non_exhaustive]
     InUse { what: String },
+
+    /// A purge that stopped after something was gone; the report has what
+    /// and how much. The tenant is off: purge it again to finish.
+    #[error("{}", stopped(.source, .report))]
+    #[non_exhaustive]
+    PurgeStopped {
+        report: Box<super::decommission::Report>,
+        source: Box<TenancyError>,
+    },
 
     /// A schema-mode tenant where only database mode works: a non-Postgres
     /// backend, or a database-mode-only path.
@@ -179,6 +188,12 @@ pub enum TenancyError {
     #[error(transparent)]
     PermissionSource(#[from] crate::auth::permissions::PermissionSourceError),
 }
+
+fn stopped(why: &dyn std::fmt::Display, report: &super::decommission::Report) -> String {
+    let gone = report.already_gone().unwrap_or_default();
+    format!("{why}. Already gone: {gone}. The tenant is switched off; purge it again to finish")
+}
+
 crate::sql::from_driver!(TenancyError, Driver);
 crate::sql::retry_error!(TenancyError, [Exec, Migrate], driver Driver);
 
@@ -230,6 +245,14 @@ impl TenancyError {
         resp
     }
 
+    /// What a purge that stopped had already removed.
+    pub(crate) fn already_gone(&self) -> Option<String> {
+        match self {
+            Self::PurgeStopped { report, .. } => report.already_gone(),
+            _ => None,
+        }
+    }
+
     /// The text of an error the operator can act on; `None` for a cause to withhold (#2171).
     pub(crate) fn user_facing(&self) -> Option<String> {
         match self {
@@ -258,6 +281,9 @@ impl TenancyError {
                         .unwrap_or(&text)
                         .to_owned(),
                 )
+            }
+            Self::PurgeStopped { report, source } => {
+                source.refusal().map(|why| stopped(&why, report))
             }
             // Login errors carry no driver text: a failed step keeps its code only.
             Self::Login(_) => Some(self.to_string()),

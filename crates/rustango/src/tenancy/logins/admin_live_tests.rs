@@ -730,21 +730,55 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
     ])
     .await;
     let own = OwnLogin(login.login().clone());
-    let Err(LoginError::GrantedByOthers { fix_sql, .. }) = a.drop(&own, DropData::Keep).await
+    let Err(LoginError::Kept {
+        off: true, source, ..
+    }) = a.retire(&own).await
     else {
         panic!("a role other logins granted to was dropped");
     };
+    let LoginError::GrantedByOthers { grants, .. } = *source else {
+        panic!("{source}");
+    };
+    // Kept, but its password opens nothing any more.
+    let refused = registry
+        .connect_as(login.name(), login.current().expose(), T)
+        .await;
+    assert!(refused.is_err(), "a kept role still logs in");
+    let o = q(&other);
+    let as_grantor = |sql: String| format!("SET ROLE {o}; {sql}; RESET ROLE;");
     assert_eq!(
-        fix_sql,
+        grants.iter().map(|g| g.sql.clone()).collect::<Vec<_>>(),
         [
-            format!(
-                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {s} REVOKE SELECT ON TABLES FROM {t}",
-                q(&other)
-            ),
-            format!(r#"REVOKE SELECT ON TABLE {s}."theirs" FROM {t}"#),
+            as_grantor(format!(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {o} IN SCHEMA {s} REVOKE SELECT ON TABLES FROM {t}"
+            )),
+            as_grantor(format!(r#"REVOKE SELECT ON TABLE {s}."theirs" FROM {t}"#)),
         ]
     );
-    as_other(fix_sql).await;
+    assert!(grants.iter().all(|g| g.grantor == other), "{grants:?}");
+    // A tenant that takes the schema again gets its login back.
+    ensure().await.expect("ensure turns the login on again");
+    registry
+        .connect_as(login.name(), login.current().expose(), T)
+        .await
+        .expect("the login is on again")
+        .close()
+        .await;
+    // Pasted as they are, by a superuser in the database each one names.
+    let Pool::Postgres(pg) = &root else {
+        unreachable!()
+    };
+    let here: String = crate::sql::sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(pg)
+        .await
+        .unwrap();
+    for g in &grants {
+        assert_eq!(g.database, here);
+        crate::testkit::sql::raw_sql(&g.sql)
+            .execute(pg)
+            .await
+            .unwrap();
+    }
     a.drop(&own, DropData::Keep)
         .await
         .expect("a kept drop needs no membership in the role");

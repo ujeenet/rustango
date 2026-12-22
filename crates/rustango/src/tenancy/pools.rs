@@ -40,8 +40,8 @@ use std::sync::{Arc, PoisonError, Weak};
 
 #[cfg(feature = "postgres")]
 use super::logins::{
-    readiness, DropData, Fleet, GrantPlan, Grantor, LoginAdmin, LoginScope, Migrates, OwnLogin,
-    ProbeAt, Readiness, TenantAuth, TenantLogin,
+    readiness, Fleet, GrantPlan, Grantor, LoginAdmin, LoginScope, Migrates, OwnLogin, ProbeAt,
+    Readiness, TenantAuth, TenantLogin,
 };
 use crate::sql::sqlx::{self, Database};
 #[cfg(feature = "postgres")]
@@ -2908,7 +2908,8 @@ impl TenantPools<sqlx::Postgres> {
         Ok(Some((role.name().to_owned(), done?)))
     }
 
-    /// Drop `schema`'s role, if one exists; for a schema that is gone.
+    /// Drop `schema`'s role, if one exists; for a schema that is gone or
+    /// has no tenant any more. A role that must stay is turned off.
     pub(crate) async fn drop_tenant_role(&self, schema: &str) -> Result<(), TenancyError> {
         let scope = self.schema_scope(schema).await?;
         let Some(own) = OwnLogin::of(&TenantAuth::Schema(scope), |s| {
@@ -2917,7 +2918,7 @@ impl TenantPools<sqlx::Postgres> {
             return Ok(());
         };
         let admin = LoginAdmin::over(schema, &self.registry).await?;
-        let dropped = admin.drop(&own, DropData::Keep).await;
+        let dropped = admin.retire(&own).await;
         admin.close().await;
         Ok(dropped?)
     }

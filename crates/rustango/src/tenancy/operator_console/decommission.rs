@@ -137,7 +137,11 @@ pub(super) async fn purge(
         // reason usually names something to change.
         Err(e) => {
             let msg = e.user_facing().unwrap_or_else(|| {
-                withheld("operator_console::purge", &slug, "Could not purge", &e)
+                let mut msg = withheld("operator_console::purge", &slug, "Could not purge", &e);
+                if let Some(gone) = e.already_gone() {
+                    let _ = write!(msg, " — already gone: {gone}; purge again to finish");
+                }
+                msg
             });
             back_to_tenant(&slug, &msg)
         }

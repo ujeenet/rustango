@@ -809,7 +809,7 @@ async fn a_move_drops_the_old_schemas_role() {
             "0",
         ]))
         .await;
-        assert!(!out.contains("could not drop"), "{out}");
+        assert!(!out.contains("was not dropped"), "{out}");
         assert_eq!(out.contains("login role stays"), kept, "{out}");
         assert_eq!(role_exists().await, kept, "{slug}: {out}");
         targets.push(dst);
