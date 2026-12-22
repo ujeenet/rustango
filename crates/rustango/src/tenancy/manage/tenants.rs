@@ -655,8 +655,11 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     )
     .await;
     let w = progress.into_inner();
-    let (_run, report) =
-        purged.map_err(|e| TenancyError::Validation(format!("purge-tenant: {e}")))?;
+    let (_run, report) = purged.map_err(|e| match e {
+        // Kept as they are, so a caller can tell "try again" from a refusal.
+        e @ (TenancyError::InUse { .. } | TenancyError::PurgeStopped { .. }) => e,
+        e => TenancyError::Validation(format!("purge-tenant: {e}")),
+    })?;
 
     if let Some(schema) = &report.schema_dropped {
         writeln!(w, "purged tenant `{slug}` (dropped schema `{schema}`)")?;
