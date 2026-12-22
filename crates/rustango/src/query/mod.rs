@@ -2596,7 +2596,7 @@ impl<T: Model> UpdateBuilder<T> {
             model,
             set: assignments,
             where_clause,
-            lock_wait: None,
+            table_lock_wait: None,
         })
     }
 }

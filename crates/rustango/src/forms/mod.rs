@@ -1138,7 +1138,7 @@ impl PreparedSave {
                     op: Op::Eq,
                     value: pk_val.clone(),
                 }),
-                lock_wait: None,
+                table_lock_wait: None,
             };
             crate::orm::audit::update(pool, &query).await?;
             return Ok(pk_val);
@@ -1160,7 +1160,7 @@ impl PreparedSave {
             returning: vec![self.pk_field.column],
             on_conflict: None,
             generated: vec![],
-            lock_wait: None,
+            table_lock_wait: None,
         };
         // Audited models write their `create` row in the insert's transaction (#1821).
         Ok(crate::orm::audit::insert(pool, &query, self.pk_field).await?)
@@ -2048,7 +2048,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             returning: Vec::new(),
             on_conflict: None,
             generated: Vec::new(),
-            lock_wait: None,
+            table_lock_wait: None,
         }
     }
 
@@ -2082,7 +2082,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
                 op: crate::core::Op::Eq,
                 value: pk_value,
             }),
-            lock_wait: None,
+            table_lock_wait: None,
         })
     }
 }

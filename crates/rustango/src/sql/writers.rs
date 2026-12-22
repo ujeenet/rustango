@@ -69,8 +69,8 @@ pub(super) struct Sql<'d> {
     /// The next SELECT body labels its qualified model columns with their
     /// bare names: SQLite matches a set operation's ORDER BY only to those.
     pub label_model_cols: bool,
-    /// MySQL settings for this statement alone, a name and its value.
-    statement_vars: Vec<(&'static str, u64)>,
+    /// MySQL and MariaDB settings for this statement alone.
+    statement_vars: Vec<StatementVar>,
     /// The UPDATE/DELETE target being written, if any.
     pub dml_target: Option<&'static str>,
     /// A FROM or JOIN item named [`Self::dml_target`] since the flag was last cleared.
@@ -487,15 +487,18 @@ impl<'d> Sql<'d> {
         self.push_param_typed(value, None);
     }
 
-    /// Run this statement alone under a MySQL setting.
-    fn set_statement_var(&mut self, var: (&'static str, u64)) {
+    /// Run this statement alone under `var`.
+    fn set_statement_var(&mut self, var: StatementVar) {
         if !self.statement_vars.contains(&var) {
             self.statement_vars.push(var);
         }
     }
 
-    /// Bound how long this statement waits for a lock another session holds.
-    fn limit_lock_wait(&mut self, limit: Option<std::time::Duration>) -> Result<(), SqlError> {
+    /// Bound how long this statement waits for a table another session keeps.
+    fn limit_table_lock_wait(
+        &mut self,
+        limit: Option<std::time::Duration>,
+    ) -> Result<(), SqlError> {
         let Some(limit) = limit else {
             return Ok(());
         };
@@ -504,14 +507,19 @@ impl<'d> Sql<'d> {
                 // Whole seconds, rounded up: 0 would be raised to 1 with a warning.
                 let secs = limit.as_secs() + u64::from(limit.subsec_nanos() > 0);
                 let secs = secs.clamp(1, LOCK_WAIT_MAX_SECS);
-                self.set_statement_var(("lock_wait_timeout", secs));
-                self.set_statement_var(("innodb_lock_wait_timeout", secs));
+                let var = |name, mysql_hint| StatementVar {
+                    name,
+                    value: secs,
+                    mysql_hint,
+                };
+                self.set_statement_var(var("lock_wait_timeout", true));
+                self.set_statement_var(var("innodb_lock_wait_timeout", false));
                 Ok(())
             }
             // The one lock is the file's, taken when the transaction begins.
             DialectKind::Sqlite => Ok(()),
             DialectKind::Postgres => Err(SqlError::FeatureNotSupportedInDialect {
-                feature: "a lock wait limit on one statement (`lock_wait`)",
+                feature: "a table lock wait limit on one statement (`table_lock_wait`)",
                 dialect: self.d.name(),
             }),
         }
@@ -537,7 +545,8 @@ impl<'d> Sql<'d> {
                 let hints: Vec<String> = self
                     .statement_vars
                     .iter()
-                    .map(|(name, value)| format!("SET_VAR({name} = {value})"))
+                    .filter(|var| var.mysql_hint)
+                    .map(|var| format!("SET_VAR({} = {})", var.name, var.value))
                     .collect();
                 self.sql
                     .insert_str(start + kw.len(), &format!(" /*+ {} */", hints.join(" ")));
@@ -574,15 +583,31 @@ impl Sql<'_> {
     }
 }
 
+/// A server setting for one statement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StatementVar {
+    name: &'static str,
+    value: u64,
+    /// MySQL takes it in `SET_VAR`; MariaDB's `SET STATEMENT` takes any.
+    mysql_hint: bool,
+}
+
 /// Lifts MySQL's 1024-byte `GROUP_CONCAT` cap (1 MiB on MariaDB).
-const GROUP_CONCAT_CAP: (&str, u64) = ("group_concat_max_len", 4_294_967_295);
+const GROUP_CONCAT_CAP: StatementVar = StatementVar {
+    name: "group_concat_max_len",
+    value: 4_294_967_295,
+    mysql_hint: true,
+};
 
 /// The most MySQL takes for `lock_wait_timeout`: a year.
 const LOCK_WAIT_MAX_SECS: u64 = 31_536_000;
 
 /// What a statement with `vars` starts with: MariaDB's `SET STATEMENT`.
-fn statement_vars_prefix(vars: &[(&str, u64)]) -> String {
-    let vars: Vec<String> = vars.iter().map(|(n, v)| format!("{n}={v}")).collect();
+fn statement_vars_prefix(vars: &[StatementVar]) -> String {
+    let vars: Vec<String> = vars
+        .iter()
+        .map(|var| format!("{}={}", var.name, var.value))
+        .collect();
     let mut sql = String::new();
     super::mysql::ByServer {
         mysql: "",
@@ -2651,7 +2676,7 @@ pub(crate) fn compile_insert_if_changed(
 
 /// Take the lock an insert into `model`'s table needs, or fail at once
 /// (55P03): PostgreSQL's way to bound a later insert's wait for it. `None`
-/// where a statement carries its own limit ([`InsertQuery::lock_wait`]).
+/// where a statement carries its own limit ([`InsertQuery::table_lock_wait`]).
 #[cfg(feature = "jobs-postgres")]
 pub(crate) fn compile_insert_lock(
     d: &dyn Dialect,
@@ -2685,7 +2710,7 @@ fn write_insert_values(
     values: Values<'_>,
     from: Option<&str>,
 ) -> Result<(), SqlError> {
-    b.limit_lock_wait(query.lock_wait)?;
+    b.limit_table_lock_wait(query.table_lock_wait)?;
     let n_values = values.len();
     if query.columns.len() != n_values {
         return Err(SqlError::InsertShapeMismatch {
@@ -2860,7 +2885,7 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     if query.set.is_empty() {
         return Err(SqlError::EmptyUpdateSet);
     }
-    b.limit_lock_wait(query.lock_wait)?;
+    b.limit_table_lock_wait(query.table_lock_wait)?;
     // MySQL assigns left to right, so an expression sees columns assigned
     // before it; the others read the row's old values.
     let set = if b.d.kind() == DialectKind::Mysql {

@@ -745,7 +745,7 @@ impl SealedCell {
                     value: SqlValue::String(self.stored.clone()),
                 },
             ]),
-            lock_wait: None,
+            table_lock_wait: None,
         };
         crate::sql::update_pool(&query, pool)
             .await

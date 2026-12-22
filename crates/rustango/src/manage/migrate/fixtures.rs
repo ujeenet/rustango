@@ -955,7 +955,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
             returning,
             on_conflict: None,
             generated: vec![],
-            lock_wait: None,
+            table_lock_wait: None,
         };
         let inserted = match pk_field.filter(|_| !relink.is_empty()) {
             None => crate::sql::insert_pool(&query, pool).await.map(|()| None),
@@ -983,7 +983,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                             op: crate::core::Op::Eq,
                             value,
                         }),
-                        lock_wait: None,
+                        table_lock_wait: None,
                     }))
                 }
                 .await

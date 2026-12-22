@@ -344,9 +344,9 @@ Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prio
 
 **Must run inside a transaction.** `FOR UPDATE` outside a tx is a no-op on PostgreSQL (the implicit single-statement tx releases the lock immediately) and an error on MySQL. Open it with `rustango::sql::write_transaction(&pool)` and read with `.fetch_on(&mut tx)`; that works on every backend.
 
-### Limiting how long a write waits for a lock
+### Limiting how long a write waits for a busy table
 
-A write waits when another transaction holds its row or its table. MySQL waits 50 seconds for a row by default. `.lock_wait(limit)` makes one insert or update give up earlier. No session setting changes, so the next statement waits as before.
+An `ALTER TABLE` or `LOCK TABLES` keeps a whole table for itself, and MySQL lets other writes wait up to a year for it. `.table_lock_wait(limit)` makes one insert or update give up earlier. No session setting changes, so the next statement waits as before.
 
 ```rust
 use std::time::Duration;
@@ -357,21 +357,22 @@ let update = Job::objects()
     .update()
     .set("status", "done")
     .compile()?
-    .lock_wait(Duration::from_secs(2));
+    .table_lock_wait(Duration::from_secs(2));
 match update_on(&update, &pool).await {
     Ok(changed) => println!("{changed} changed"),
-    Err(e) if e.is_transient() => println!("somebody holds it, try later"),
+    Err(e) if e.is_transient() => println!("the table is busy, try later"),
     Err(e) => return Err(e.into()),
 }
 ```
 
-An insert takes it too: `InsertQuery::new(..).lock_wait(limit)`, run with `insert_on`.
+An insert takes it too: `InsertQuery::new(..).table_lock_wait(limit)`, run with `insert_on`.
 
 | Database | What happens |
 |---|---|
-| MySQL, MariaDB | Counted in whole seconds, rounded up, at least 1. It covers table and row locks. |
+| MySQL | Counted in whole seconds, rounded up, at least 1. A locked *row* still waits `innodb_lock_wait_timeout` (50 s by default): MySQL cannot change that for one statement. |
+| MariaDB | The same, and the wait for a locked row ends too. |
 | PostgreSQL | It has no limit for one statement: the call returns `SqlError::FeatureNotSupportedInDialect` and sends nothing. |
-| SQLite | No row or table locks, so nothing changes. The pool's busy timeout bounds the wait for the file. |
+| SQLite | No table locks, so nothing changes. The pool's busy timeout bounds the wait for the file. |
 
 ### Combining queries (union, intersection, difference)
 

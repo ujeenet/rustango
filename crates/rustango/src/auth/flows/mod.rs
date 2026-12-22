@@ -768,7 +768,7 @@ async fn rotate_user_password(
         where_clause: (Q::eq("id", user_id)
             & (Q::is_null(Rotation::COLUMN) | Q::lt(Rotation::COLUMN, since)))
         .into(),
-        lock_wait: None,
+        table_lock_wait: None,
     };
     crate::sql::update_pool(&query, pool)
         .await

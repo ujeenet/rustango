@@ -105,7 +105,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
 - New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
 - Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
-- `InsertQuery::lock_wait(limit)` and `UpdateQuery::lock_wait(limit)`: one statement stops waiting for a held lock after `limit`, on MySQL and MariaDB. PostgreSQL has no such limit and refuses it; on SQLite it does nothing.
+- `InsertQuery::table_lock_wait(limit)`, also on `UpdateQuery`: one statement stops waiting after `limit` for a table an `ALTER TABLE` or `LOCK TABLES` holds, on MySQL and MariaDB. PostgreSQL has no such limit and refuses it; on SQLite it does nothing.
 
 ### Fixed
 

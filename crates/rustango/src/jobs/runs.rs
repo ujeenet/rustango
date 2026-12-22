@@ -471,7 +471,7 @@ async fn in_one_transaction(
         if on_postgres {
             insert // the table's lock, taken first, bounds the wait
         } else {
-            insert.lock_wait(HISTORY_LIMIT)
+            insert.table_lock_wait(HISTORY_LIMIT)
         }
     });
     let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
