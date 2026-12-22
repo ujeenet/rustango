@@ -366,7 +366,7 @@ untouched.
 
   To use your own error with `atomic_retry`, implement `RetryError` for it: return the `ExecError` inside, or `None` when there is none. The framework's errors that hold an `ExecError` have it; `Box<dyn Error>` does not, because it can hide a deadlock.
 - **Foreign keys in admin forms are a `<select>`**, no longer an input for the id. Browser tests that type an id must choose an option now. Posted forms do not change. To keep the old input for a field, name it in `raw_id_fields`. If a target has more than 100 rows, give it `search_fields`: its search input finds rows only by those columns.
-- **`with_fk_display(true)` never shows a secret.** If the target's `display` field is a secret, `<column>_display` holds the target's primary key now.
+- **`with_fk_display(true)` never shows a secret.** If the target's `display` field is a secret, `<column>_display` holds the target's primary key now, or the word `set` if the key is a secret too.
 - **`sort` is now a word of the admin list.** If a model has a field named `sort`, the address `?sort=5` no longer filters by it. The filter links on the page already use the new form, `?sort__exact=5`; change only your own saved links. If you registered a list filter with the parameter name `sort`, give it another name.
 - **A negative `limit` or `offset` is refused** with `QueryError::NegativeSlice`, also through `paginate`, `for_page`, `take` and `chunk`. If you used `limit(-1)` on SQLite for "no limit", leave the call out:
 

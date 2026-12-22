@@ -783,7 +783,7 @@ impl SelectQuery {
     }
 
     /// Select exactly `values`, no column of their own accord.
-    #[cfg(any(feature = "jobs-postgres", test))]
+    #[cfg(feature = "jobs-postgres")]
     #[must_use]
     pub(crate) fn computed(mut self, values: Vec<Expr>) -> Self {
         self.projection = Some(Vec::new());
