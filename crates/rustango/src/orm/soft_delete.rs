@@ -117,6 +117,7 @@ pub fn __mark_query(
                 value: SqlValue::Bool(currently_live),
             }),
         ]),
+        table_lock_wait: None,
     }
 }
 

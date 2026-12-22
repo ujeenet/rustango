@@ -3191,6 +3191,9 @@ pub(crate) fn sql_type_with_dialect(
     if is_ci_text(f) {
         return dialect.ci_text_type(f.max_length);
     }
+    if let (true, Some(n)) = (f.case_sensitive, f.max_length) {
+        return dialect.cs_text_type(n);
+    }
     column_type_by_name(&f.ty, f.max_length, dialect)
 }
 
@@ -3230,6 +3233,7 @@ mod sql_type_tests {
             auto,
             unique: false,
             case_insensitive: false,
+            case_sensitive: false,
             generated_as: None,
             db_comment: None,
             fk: None,

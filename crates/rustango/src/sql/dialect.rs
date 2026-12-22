@@ -1031,7 +1031,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// as PG and SQLite text does. MySQL and MariaDB need an `_as_cs` collation.
     #[doc(hidden)]
     fn cs_text_type(&self, max_length: u32) -> String {
-        format!("VARCHAR({max_length})")
+        self.column_type(FieldType::String, Some(max_length))
     }
 
     /// One-column rows: the columns of `table` whose collation ignores

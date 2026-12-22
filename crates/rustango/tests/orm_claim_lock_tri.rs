@@ -223,6 +223,68 @@ async fn a_single_row_json_read_fetches_one_row(pool: &Pool) {
     assert_eq!(row["id"], 1);
 }
 
+/// `table_lock_wait` ends a write's wait for a table another session keeps,
+/// long before MySQL's own limit of a year.
+async fn a_write_waits_as_long_as_it_says(pool: &Pool) {
+    use rustango::core::{Column as _, InsertQuery, Model as _, SqlValue};
+    use std::time::Duration;
+
+    Job::objects().delete_on(pool).await.expect("clear");
+    let limit = Duration::from_millis(500);
+    let insert = |id: i64| {
+        InsertQuery::new(Job::SCHEMA, vec!["id"], vec![SqlValue::I64(id)]).table_lock_wait(limit)
+    };
+    let update = Job::objects()
+        .where_(Job::id.eq(1))
+        .update()
+        .set("worker", 7_i64)
+        .compile()
+        .expect("compile")
+        .table_lock_wait(limit);
+
+    if pool.dialect().kind() == DialectKind::Postgres {
+        for refused in [
+            rustango::sql::insert_on(&insert(1), pool).await,
+            rustango::sql::update_on(&update, pool).await.map(drop),
+        ] {
+            let e = refused.expect_err("PostgreSQL has no limit for one statement");
+            assert!(e.to_string().contains("table_lock_wait"), "{e}");
+        }
+        return;
+    }
+    // Free, both write.
+    rustango::sql::insert_on(&insert(1), pool)
+        .await
+        .expect("free");
+    let changed = rustango::sql::update_on(&update, pool).await;
+    assert_eq!(changed.expect("free"), 1);
+    #[cfg(feature = "mysql")]
+    if pool.dialect().kind() == DialectKind::Mysql {
+        let mut holder = pool.acquire().await.expect("a connection");
+        holder.close_on_drop();
+        if let rustango::sql::PooledConn::Mysql(c) = holder.conn() {
+            // Unprepared: MySQL refuses it as a prepared statement.
+            rustango::sql::sqlx::raw_sql("LOCK TABLES ocl_job WRITE")
+                .execute(&mut **c)
+                .await
+                .expect("lock");
+        }
+        let started = std::time::Instant::now();
+        let writes = async {
+            let inserted = rustango::sql::insert_on(&insert(2), pool).await;
+            (inserted, rustango::sql::update_on(&update, pool).await)
+        };
+        let done = tokio::time::timeout(Duration::from_secs(10), writes).await;
+        let waited = started.elapsed();
+        drop(holder);
+        let (inserted, updated) = done.expect("both gave up by themselves");
+        assert!(waited >= Duration::from_secs(1), "{waited:?}");
+        for e in [inserted.expect_err("held"), updated.expect_err("held")] {
+            assert!(e.is_transient(), "{e}");
+        }
+    }
+}
+
 tri_dialect_test! {
     model: Job,
     sqlite: file,
@@ -231,6 +293,7 @@ tri_dialect_test! {
         racing_atomic_workers_claim_distinct_jobs,
         pool_write_inside_a_default_atomic,
         a_share_lock_keeps_nowait,
+        a_write_waits_as_long_as_it_says,
         a_single_row_read_fetches_one_row,
         a_single_row_json_read_fetches_one_row,
     ],

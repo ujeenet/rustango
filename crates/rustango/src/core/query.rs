@@ -1394,6 +1394,9 @@ pub struct InsertQuery {
     /// Bound `Auto` columns whose value the writer just generated
     /// (a fresh `default_uuid_v7`), so they cannot clash.
     pub generated: Vec<&'static str>,
+    /// How long the statement waits for the table; see
+    /// [`Self::table_lock_wait`](fn@Self::table_lock_wait).
+    pub table_lock_wait: Option<std::time::Duration>,
 }
 
 /// `INSERT INTO model (columns) <source>`: rows copied by one statement,
@@ -1421,7 +1424,40 @@ impl InsertQuery {
             returning: Vec::new(),
             on_conflict: None,
             generated: Vec::new(),
+            table_lock_wait: None,
         }
+    }
+
+    /// Wait at most `limit` while another session keeps the whole table busy,
+    /// as an `ALTER TABLE` or `LOCK TABLES` does, then fail with a lock wait
+    /// error ([`ExecError::is_transient`] says `true`). For this statement
+    /// only: no session setting changes.
+    ///
+    /// * MySQL and MariaDB count whole seconds: `limit` is rounded up, at least 1.
+    ///   MariaDB limits the wait for a locked row too; MySQL has no such limit
+    ///   for one statement, so there a row waits `innodb_lock_wait_timeout`.
+    /// * PostgreSQL has no limit for one statement, so running it there
+    ///   is [`SqlError::FeatureNotSupportedInDialect`].
+    /// * SQLite has no table locks: the pool's busy timeout bounds the wait
+    ///   for the file, and this does nothing.
+    ///
+    /// ```
+    /// # #[derive(rustango::Model)] #[rustango(table = "notes")] pub struct Note { #[rustango(primary_key)] id: i64 }
+    /// # fn main() {
+    /// use rustango::core::{InsertQuery, Model as _, SqlValue};
+    /// use std::time::Duration;
+    /// let insert = InsertQuery::new(Note::SCHEMA, vec!["id"], vec![SqlValue::I64(1)])
+    ///     .table_lock_wait(Duration::from_secs(2));
+    /// # assert_eq!(insert.table_lock_wait, Some(Duration::from_secs(2)));
+    /// # }
+    /// ```
+    ///
+    /// [`ExecError::is_transient`]: crate::sql::ExecError::is_transient
+    /// [`SqlError::FeatureNotSupportedInDialect`]: crate::sql::SqlError::FeatureNotSupportedInDialect
+    #[must_use]
+    pub fn table_lock_wait(mut self, limit: std::time::Duration) -> Self {
+        self.table_lock_wait = Some(limit);
+        self
     }
 
     /// Mark `columns` as holding values the writer generated (the `generated` field).
@@ -1722,6 +1758,9 @@ pub struct UpdateQuery {
     pub model: &'static ModelSchema,
     pub set: Vec<Assignment>,
     pub where_clause: WhereExpr,
+    /// How long the statement waits for the table; see
+    /// [`Self::table_lock_wait`](fn@Self::table_lock_wait).
+    pub table_lock_wait: Option<std::time::Duration>,
 }
 
 impl UpdateQuery {
@@ -1739,7 +1778,16 @@ impl UpdateQuery {
             model,
             set,
             where_clause,
+            table_lock_wait: None,
         }
+    }
+
+    /// Wait at most `limit` while another session keeps the table busy, as
+    /// [`InsertQuery::table_lock_wait`](fn@InsertQuery::table_lock_wait).
+    #[must_use]
+    pub fn table_lock_wait(mut self, limit: std::time::Duration) -> Self {
+        self.table_lock_wait = Some(limit);
+        self
     }
 
     /// Check each `SET column = value` against the field's declared

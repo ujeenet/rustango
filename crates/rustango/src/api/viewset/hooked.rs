@@ -264,6 +264,7 @@ async fn insert_all(
             returning: vec![pk_field.column],
             on_conflict: None,
             generated: vec![],
+            table_lock_wait: None,
         };
         let insert = crate::orm::audit::insert_tx_on(tx, &query, pk_field);
         let pk = crate::orm::audit::with_link_changes(audited_new(sent[i]), insert)

@@ -2396,6 +2396,7 @@ async fn org_edit_branding(
             op: crate::core::Op::Eq,
             value: crate::core::SqlValue::String(slug.clone()),
         }]),
+        table_lock_wait: None,
     };
     if let Err(e) = crate::sql::update_pool(&update_q, &state.registry).await {
         return redirect_with_error(

@@ -1056,6 +1056,7 @@ async fn write_if_unchanged(
             set("updated_at", SqlValue::DateTime(now)),
         ],
         where_clause: WhereExpr::and_predicates(filters),
+        table_lock_wait: None,
     };
     if crate::sql::update_pool(&query, registry).await? == 0 {
         return Err(DbServerError::Stale(row.name.clone()));
@@ -1144,6 +1145,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
                 value: SqlValue::String(old.to_owned()),
             },
         ]),
+        table_lock_wait: None,
     };
     match crate::sql::update_pool(&query, registry).await {
         Ok(0) => Resealed::Skipped,

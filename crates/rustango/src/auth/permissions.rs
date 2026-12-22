@@ -494,6 +494,7 @@ pub async fn get_or_create_role(
                 returning: vec![],
                 on_conflict: None,
                 generated: vec![],
+                table_lock_wait: None,
             };
             // Audited only when this call made the row, not a racing one.
             if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
@@ -546,6 +547,7 @@ pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, T
                 model: Role::SCHEMA,
                 set: vec![Assignment::new("managed", SqlValue::from(true))],
                 where_clause: WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
+                table_lock_wait: None,
             };
             crate::sql::update_tx(&adopt, tx).await?;
             let now = Role {
@@ -944,6 +946,7 @@ pub async fn grant_role_perm(
                 returning: vec![],
                 on_conflict: None,
                 generated: vec![],
+                table_lock_wait: None,
             };
             // A racing call that made the row audits it, not this one.
             if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
@@ -1076,6 +1079,7 @@ async fn assign_role_in(
         returning: vec![],
         on_conflict: None,
         generated: vec![],
+        table_lock_wait: None,
     };
     // A racing call that made the row audits it, not this one.
     if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
@@ -1196,6 +1200,7 @@ pub async fn set_user_perm(
                 returning: vec![],
                 on_conflict: None,
                 generated: vec![],
+                table_lock_wait: None,
             };
             let table = UserPermission::SCHEMA.table;
             // Only the call that made the row audits its create; any
@@ -1227,6 +1232,7 @@ pub async fn set_user_perm(
                         Op::Eq,
                         SqlValue::I64(id),
                     )),
+                    table_lock_wait: None,
                 };
                 crate::sql::update_tx(&flip, tx).await?;
                 let was = user_perm_fields(&row);

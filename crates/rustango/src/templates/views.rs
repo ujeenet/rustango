@@ -2907,6 +2907,7 @@ async fn create_insert(
         returning,
         on_conflict: None,
         generated: Vec::new(),
+        table_lock_wait: None,
     };
     let result = if let Some(check) = &check {
         let Some(pk) = schema.primary_key() else {

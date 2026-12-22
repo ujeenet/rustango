@@ -5105,6 +5105,7 @@ async fn insert_one(
         returning: vec![pk_field.column],
         on_conflict: None,
         generated: vec![],
+        table_lock_wait: None,
     };
     let pk_val = if add_hooks.on_rows() || claims.any() {
         insert_admitted(acq, add_hooks, claims, &query, pk_field).await?
@@ -5659,6 +5660,7 @@ async fn create_many(
                 returning: vec![pk_field.column],
                 on_conflict: None,
                 generated: vec![],
+                table_lock_wait: None,
             };
             match crate::orm::audit::insert_tx_on(&mut tx, &query, pk_field).await {
                 Ok(pk) => match add_hooks
@@ -6122,6 +6124,7 @@ impl Edit<'_> {
                 }),
                 self.scope.to_vec(),
             ),
+            table_lock_wait: None,
         };
 
         let Some((recorder, tx)) = locked else {

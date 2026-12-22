@@ -1733,6 +1733,20 @@ pub(crate) async fn raw_execute_stmt_tx(
     execute_tx(tx, &sql, params).await
 }
 
+/// Take the lock an insert into `model`'s table needs, or fail at once with
+/// a lock wait error. PostgreSQL only; elsewhere the insert limits its own
+/// wait and this sends nothing.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) async fn lock_for_insert_tx(
+    model: &'static crate::core::ModelSchema,
+    tx: &mut tx::PoolTx<'_>,
+) -> Result<(), ExecError> {
+    if let Some(stmt) = tx.render(|d| crate::sql::compile_insert_lock(d, model))? {
+        raw_execute_stmt_tx(tx, stmt).await?;
+    }
+    Ok(())
+}
+
 /// Run a `;`-separated DDL script on any backend, safe to re-run.
 /// Use it for the "make sure this table exists" step in modules that
 /// ship their own schema constants. Empty fragments are skipped.
