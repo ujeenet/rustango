@@ -1355,8 +1355,10 @@ cargo run -- purge-tenant beta --confirm beta --purge-database   # database-mode
 Each step prints as it ends and the purge is recorded as a run of kind
 `purge` (`list-runs --kind purge`). A database rustango made on a saved
 server is dropped by that server's admin, with its login and record; every
-refusal runs before anything changes. See
-[Tenant databases on a saved server](tenant-databases.md).
+refusal runs before anything changes. When another session holds a lock on the
+schema or database, the purge stops after a short wait and says it is in use:
+end that session and run it again. See
+[Tenant databases on a saved server](tenant-databases.md#6-purge-a-tenant).
 
 With several servers, deactivate first (`drop-tenant`) and wait 30 s. A
 server whose tenant cache still holds a schema-mode tenant keeps

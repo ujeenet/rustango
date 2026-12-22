@@ -156,6 +156,7 @@ untouched.
 ## 0.99.0
 
 - **Data steps of engine v2 get a new hash.** Run `apply` once with 0.99.0 before you change the Rust compiler, or change or reformat a step. That run knows the old hashes and writes the new ones; no step runs again. It is safe when several servers start at once. An applied step whose old hash it cannot read any more gives one warning and gets the new hash. A partial or failed one is refused with `MV2-E032`, as for changed code: check the step, then use `--accept-step-change`. A server still on 0.98 may warn that an applied step changed until you deploy it too.
+- **A purge can end with "in use".** `purge-tenant`, the console and `decommission` waited for another session's lock for as long as it was held. Now they stop after about 15 seconds with `TenancyError::InUse`. The tenant is then switched off but not gone: end the other session and purge again. `TenantDbError::InUse` covers locks too, its text changed, and it becomes `TenancyError::InUse`.
 - **`LoginError` has the new variant `GrantedByOthers`.** A login's drop returns it when rights stay that your admin login may not take back. Its text holds the SQL to run, as the logins that gave them.
 
 ## 0.98.0

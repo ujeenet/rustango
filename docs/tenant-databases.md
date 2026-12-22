@@ -286,7 +286,20 @@ Then: `deactivate`, `purge_media`, `drop_database` (on Postgres refusing new
 connections, then ending this tenant's own sessions on every pod; a failed
 drop sets the database back as it was, and a crash in between leaves it
 refusing connections until the purge runs again), `drop_login`, `remove_org`,
-`delete_record`. A retry after a failed step skips what is already gone. SQLite deletes the tenant's file and its `-wal`, `-shm` and
+`delete_record`. A retry after a failed step skips what is already gone.
+
+**"… is in use".** Another session may hold a lock on the storage: an open
+transaction, a backup, a migration. The purge waits for it about 15 seconds
+(5 more than the servers need to notice that the tenant is off), then fails with
+`… is in use: another session holds it open or locked`. Think of a meeting room:
+you knock, wait a moment, and come back later. What it could not drop is still
+complete, and the tenant stays switched off. End the other session and run the same
+purge again; it finishes the job. In code this is `TenancyError::InUse`. To
+find the session, look at `pg_stat_activity` and `pg_locks` on PostgreSQL, or
+at `SHOW PROCESSLIST` on MySQL and MariaDB. The wait is only for the purge:
+other connections keep their own setting.
+
+SQLite deletes the tenant's file and its `-wal`, `-shm` and
 `-journal` files.
 
 A database the operator brought has no record. It is dropped through its own

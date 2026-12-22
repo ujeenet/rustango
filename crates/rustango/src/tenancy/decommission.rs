@@ -690,15 +690,13 @@ async fn check_brought<DB: TenantDb>(
     org: &Org,
     login: &super::logins::PoolLogin,
 ) -> Result<DropPlan, TenancyError> {
-    let refused = |why: String| {
-        TenancyError::Validation(format!("refusing to drop this tenant's database — {why}"))
-    };
-    let me = DbIdentity::of_login(&org.slug, login).await.map_err(|e| {
-        refused(format!(
-            "it cannot be identified ({})",
-            crate::sql::connect_diagnosis::redact(&e)
-        ))
-    })?;
+    #[cfg(feature = "mysql")]
+    if org.backend_kind == BackendKind::MySql {
+        return check_brought_mysql(pools, registry, org, login).await;
+    }
+    let me = DbIdentity::of_login(&org.slug, login)
+        .await
+        .map_err(|e| unidentified(&e))?;
     let Some(me) = me else {
         return Ok(DropPlan::Left);
     };
@@ -707,22 +705,6 @@ async fn check_brought<DB: TenantDb>(
         .map_err(refused)?;
     #[allow(unreachable_patterns)]
     match org.backend_kind {
-        #[cfg(feature = "mysql")]
-        BackendKind::MySql => {
-            let DbIdentity::Server { database, .. } = &me else {
-                return Ok(DropPlan::Left);
-            };
-            let database =
-                crate::sql::server::BroughtDatabase::new(database, crate::sql::DialectKind::Mysql)
-                    .map_err(|e| refused(e.to_string()))?;
-            let pool = crate::sql::Pool::connect_admin(login.url(), None, BROUGHT_CONNECT_TIMEOUT)
-                .await
-                .map_err(|d| refused(d.summary()))?;
-            Ok(DropPlan::BroughtElsewhere(BroughtDrop::Server {
-                pool,
-                database,
-            }))
-        }
         #[cfg(feature = "sqlite")]
         BackendKind::Sqlite => {
             let opts =
@@ -733,6 +715,65 @@ async fn check_brought<DB: TenantDb>(
         }
         _ => Ok(DropPlan::Left),
     }
+}
+
+/// [`check_brought`] for MySQL, asking the server, not the database: a purge
+/// that stopped after the drop still finds which one it was, and finishes.
+#[cfg(feature = "mysql")]
+async fn check_brought_mysql<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry: &crate::sql::Pool,
+    org: &Org,
+    login: &super::logins::PoolLogin,
+) -> Result<DropPlan, TenancyError> {
+    let name = super::db_identity::url_database(login.url())
+        .ok_or_else(|| refused("its URL names no database".to_owned()))?;
+    let database = crate::sql::server::BroughtDatabase::new(&name, DialectKind::Mysql)
+        .map_err(|e| refused(e.to_string()))?;
+    let pool = crate::sql::Pool::connect_admin(login.url(), None, BROUGHT_CONNECT_TIMEOUT)
+        .await
+        .map_err(|d| refused(d.summary()))?;
+    match refuse_server_twins(pools, registry, org, &pool, &name).await {
+        Ok(_) => Ok(DropPlan::BroughtElsewhere(BroughtDrop::Server {
+            pool,
+            database,
+        })),
+        Err(e) => {
+            pool.close().await;
+            Err(e)
+        }
+    }
+}
+
+/// The refusal of a database that may not be this tenant's alone.
+fn refused(why: String) -> TenancyError {
+    TenancyError::Validation(format!("refusing to drop this tenant's database — {why}"))
+}
+
+/// Database `name` as the server behind the admin `pool` knows it, there or
+/// already dropped; refused when the registry or another tenant uses it.
+async fn refuse_server_twins<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry: &crate::sql::Pool,
+    org: &Org,
+    pool: &crate::sql::Pool,
+    name: &str,
+) -> Result<DbIdentity, TenancyError> {
+    let me = DbIdentity::on_server(pool, name)
+        .await
+        .map_err(|e| unidentified(&e))?
+        .ok_or_else(|| refused("its server cannot be identified".to_owned()))?;
+    refuse_twins(pools, registry, org, &me, false)
+        .await
+        .map_err(refused)?;
+    Ok(me)
+}
+
+fn unidentified(e: &str) -> TenancyError {
+    refused(format!(
+        "it cannot be identified ({})",
+        crate::sql::connect_diagnosis::redact(e)
+    ))
 }
 
 /// How long the drop of a brought server database waits to connect.
@@ -808,27 +849,42 @@ async fn check_derived_drop<DB: TenantDb>(
     org: &Org,
     login: &super::logins::PoolLogin,
 ) -> Result<ServerDrop, TenancyError> {
-    let refused = |why: String| {
-        TenancyError::Validation(format!("refusing to drop this tenant's database — {why}"))
+    let auth = login.auth();
+    let connect = || LoginAdmin::for_tenant(registry, org, &auth, Some(login.url()));
+    let (me, admin) = match DbIdentity::of_login(&org.slug, login).await {
+        Ok(me) => {
+            let me = me.ok_or_else(|| refused("its URL names no database".to_owned()))?;
+            refuse_twins(pools, registry, org, &me, false)
+                .await
+                .map_err(refused)?;
+            (me, connect().await?)
+        }
+        // A purge that stopped half-way left the tenant inactive and its
+        // database or login gone: the admin says which database it was.
+        Err(e) if !org.active => {
+            let name =
+                super::db_identity::url_database(login.url()).ok_or_else(|| unidentified(&e))?;
+            let admin = connect().await?;
+            let me = match admin.server().server_pool() {
+                Some(pool) => refuse_server_twins(pools, registry, org, pool, &name).await,
+                None => Err(unidentified(&e)),
+            };
+            match me {
+                Ok(me) => (me, admin),
+                Err(e) => {
+                    admin.close().await;
+                    return Err(e);
+                }
+            }
+        }
+        Err(e) => return Err(unidentified(&e)),
     };
-    let me = DbIdentity::of_login(&org.slug, login)
-        .await
-        .map_err(|e| {
-            refused(format!(
-                "it cannot be identified ({})",
-                crate::sql::connect_diagnosis::redact(&e)
-            ))
-        })?
-        .ok_or_else(|| refused("its URL names no database".to_owned()))?;
-    refuse_twins(pools, registry, org, &me, false)
-        .await
-        .map_err(refused)?;
     let DbIdentity::Server { database, .. } = &me else {
+        admin.close().await;
         return Err(refused("its URL names no server database".to_owned()));
     };
     let database = crate::sql::DatabaseName::new(database.as_str())
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
-    let admin = LoginAdmin::for_tenant(registry, org, &login.auth(), Some(login.url())).await?;
     let plan = ServerDrop {
         database,
         server: crate::sql::server::ServerHost::of_url(login.url())
@@ -995,8 +1051,9 @@ async fn destroy<DB: TenantDb>(
             if let Err(e) = super::siblings::drop_all(registry, siblings, dropped).await {
                 return rep.fail(Step::DropSchema, e).await;
             }
-            if let Err(e) = crate::sql::raw_execute_pool(&sql, Vec::new(), registry).await {
-                return rep.fail(Step::DropSchema, e.into()).await;
+            if let Err(e) = super::server_admin::execute_bounded_tx(registry, &sql).await {
+                let e = TenancyError::of_drop(e, || format!("schema `{schema}`"));
+                return rep.fail(Step::DropSchema, e).await;
             }
             // A rerun finds the schema gone and drops the role again.
             #[cfg(feature = "postgres")]
@@ -1491,6 +1548,9 @@ impl PgDropTarget {
         let db = self.database.as_str();
         match e {
             ClosedDropError::Foreign => self.in_use(),
+            ClosedDropError::Locked => TenancyError::InUse {
+                what: format!("database `{db}`"),
+            },
             ClosedDropError::Busy => TenancyError::Validation(format!(
                 "database `{db}` still had this tenant's sessions after they were ended; \
                  purge again"
@@ -1512,8 +1572,11 @@ impl BroughtDrop {
             #[cfg(feature = "mysql")]
             Self::Server { pool, database } => {
                 let sql = database.drop_sql(pool.dialect());
-                crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
-                Ok(())
+                super::server_admin::execute_bounded(pool, &sql)
+                    .await
+                    .map_err(|e| {
+                        TenancyError::of_drop(e, || format!("database `{}`", database.as_str()))
+                    })
             }
             #[cfg(feature = "sqlite")]
             Self::File(path) => super::server_admin::drop_sqlite_file(path)

@@ -1459,7 +1459,7 @@ async fn database_purge_does_not_end_another_tenants_tagged_session() {
         .unwrap();
 }
 
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn org_active(pool: &Pool, slug: &str) -> bool {
     let rows: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
@@ -1467,4 +1467,190 @@ async fn org_active(pool: &Pool, slug: &str) -> bool {
         .await
         .unwrap();
     rows[0].active
+}
+
+/// Another session's lock ends the purge with "in use" after a bounded wait,
+/// with everything still there; the same purge works once it is free.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+#[allow(irrefutable_let_patterns)]
+async fn mysql_purge_reports_a_locked_database_and_runs_again() {
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let Some(pool) = rustango::testkit::matrix::Backend::MySql.pool().await else {
+        eprintln!("MYSQL_TEST_URL not set — skipping");
+        return;
+    };
+    setup(&pool).await;
+    let Pool::Mysql(my) = &pool else {
+        unreachable!()
+    };
+    let pid = std::process::id();
+    let (db, slug) = (
+        format!("rustango_purge_lock_{pid}"),
+        format!("purge-my-lock-{pid}"),
+    );
+    rustango::testkit::sql::raw_sql(&format!(
+        "DROP DATABASE IF EXISTS `{db}`; CREATE DATABASE `{db}`; \
+         CREATE TABLE `{db}`.a (id INT); CREATE TABLE `{db}`.b (id INT)"
+    ))
+    .execute(my)
+    .await
+    .unwrap();
+    let base = rustango::testkit::matrix::Backend::MySql.url().unwrap();
+    let org = |active: bool| {
+        rustango::testkit::org_with(|o| {
+            o.slug = slug.clone();
+            o.display_name = slug.clone();
+            o.active = active;
+            o.backend_kind = rustango::core::tenant::BackendKind::MySql;
+            o.database_url = Some(format!("{}/{db}", base.rsplit_once('/').unwrap().0));
+        })
+    };
+    org(true).save(&pool).await.unwrap();
+    let tables = || async {
+        rustango::sql::sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?",
+        )
+        .bind(&db)
+        .fetch_one(my)
+        .await
+        .unwrap()
+    };
+
+    let mut held = my.begin().await.unwrap();
+    rustango::testkit::sql::query(&format!("SELECT * FROM `{db}`.b"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let err = purge_on(&pool, &slug).await.expect_err("locked");
+    assert!(matches!(err, TenancyError::InUse { .. }), "{err:?}");
+    assert!(err.to_string().contains(&db), "{err}");
+    assert_eq!(tables().await, 2, "a failed drop took a table");
+    assert!(
+        !org_active(&pool, &slug).await,
+        "a stopped purge left the tenant in service"
+    );
+    held.rollback().await.unwrap();
+
+    let report = purge_on(&pool, &slug).await.expect("purge again");
+    assert!(report.database_dropped.is_some(), "{:?}", report.notes);
+    assert_eq!(tables().await, 0);
+
+    // One that stopped after the drop: the database is gone, the row is not.
+    org(false).save(&pool).await.unwrap();
+    purge_on(&pool, &slug)
+        .await
+        .expect("purge with no database");
+    let left: Vec<Org> = Org::objects()
+        .where_(Org::slug.eq(slug.clone()))
+        .fetch(&pool)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "the tenant row survived");
+}
+
+/// The Postgres twin for a schema; the registry pool keeps its own setting.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[allow(irrefutable_let_patterns)]
+async fn schema_purge_reports_a_locked_schema_and_runs_again() {
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+        eprintln!("DATABASE_URL not set — skipping");
+        return;
+    };
+    setup(&pool).await;
+    let Pool::Postgres(pg) = &pool else {
+        unreachable!()
+    };
+    let slug = format!("purge-lock-{}", std::process::id());
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.display_name = slug.clone();
+        o.storage_mode = rustango::core::tenant::StorageMode::Schema;
+        o.schema_name = Some(slug.clone());
+    });
+    org.save(&pool).await.expect("insert org");
+    rustango::testkit::migrate_schema_tenant(&TenantPools::new(pg.clone()), &org, &registry_url())
+        .await
+        .expect("migrate tenant");
+    rustango::testkit::sql::raw_sql(&format!("CREATE TABLE \"{slug}\".held (id INT)"))
+        .execute(pg)
+        .await
+        .unwrap();
+    let tables = || async {
+        rustango::sql::sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = $1",
+        )
+        .bind(&slug)
+        .fetch_one(pg)
+        .await
+        .unwrap()
+    };
+    let lock_timeout = || async {
+        rustango::sql::sqlx::query_scalar::<_, String>("SHOW lock_timeout")
+            .fetch_one(pg)
+            .await
+            .unwrap()
+    };
+    let (before, waits) = (tables().await, lock_timeout().await);
+
+    // Its own pool: one free connection is then left to show the setting.
+    let other = rustango::sql::PgPool::connect(&registry_url())
+        .await
+        .unwrap();
+    let mut held = other.begin().await.unwrap();
+    rustango::testkit::sql::query(&format!("SELECT * FROM \"{slug}\".held"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let err = purge_on(&pool, &slug).await.expect_err("locked");
+    assert!(matches!(err, TenancyError::InUse { .. }), "{err:?}");
+    assert!(err.to_string().contains(&slug), "{err}");
+    assert_eq!(tables().await, before, "a failed drop took a table");
+    assert_eq!(lock_timeout().await, waits, "the purge's wait leaked");
+    assert!(!org_active(&pool, &slug).await);
+    held.rollback().await.unwrap();
+    other.close().await;
+
+    let report = purge_on(&pool, &slug).await.expect("purge again");
+    assert_eq!(report.schema_dropped.as_deref(), Some(slug.as_str()));
+    assert_eq!(tables().await, 0);
+}
+
+/// A lock on the database itself, held by a session outside it: "in use",
+/// and the database takes connections again.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[allow(irrefutable_let_patterns)]
+async fn database_purge_reports_a_locked_database_and_runs_again() {
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+        eprintln!("DATABASE_URL not set — skipping");
+        return;
+    };
+    setup(&pool).await;
+    let Pool::Postgres(pg) = &pool else {
+        unreachable!()
+    };
+    let (org, db) = org_with_database(&pool, "lock").await;
+    let mut held = pg.begin().await.unwrap();
+    rustango::testkit::sql::query(&format!("COMMENT ON DATABASE \"{db}\" IS 'held'"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+
+    let err = purge_on(&pool, &org.slug).await.expect_err("locked");
+    assert!(matches!(err, TenancyError::InUse { .. }), "{err:?}");
+    assert!(err.to_string().contains(&db), "{err}");
+    assert!(database_exists(&pool, &db).await);
+    let open = rustango::sql::PgPool::connect(org.database_url.as_deref().unwrap())
+        .await
+        .expect("the database still refuses connections");
+    open.close().await;
+    held.rollback().await.unwrap();
+
+    let report = purge_on(&pool, &org.slug).await.expect("purge again");
+    assert!(report.database_dropped.is_some());
+    assert!(!database_exists(&pool, &db).await);
 }

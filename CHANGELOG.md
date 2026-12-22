@@ -10,9 +10,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - The hash of a data step has a new form that no longer depends on the Rust compiler or on formatting. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
 
+### Changed
+
+- A purge no longer waits without end for another session's lock. After about 15 seconds it fails with the new `TenancyError::InUse`, on PostgreSQL, MySQL and MariaDB; what it could not drop is complete, and running it again finishes the job.
+
 ### Fixed
 
 - A comment, a line break or a new compiler no longer makes an applied data step look changed.
+- A purge that stopped after it dropped the database can be run again on MySQL and MariaDB, and for a tenant on its own login.
 - After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` holds the SQL to run.
 - Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
 

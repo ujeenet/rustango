@@ -104,6 +104,15 @@ pub enum TenancyError {
     #[non_exhaustive]
     RoleNotReady { slug: String, role: String },
 
+    /// Storage a purge could not drop in time: another session holds a lock
+    /// on it. Nothing of it was dropped; run the purge again.
+    #[error(
+        "{what} is in use: another session holds it open or locked (a transaction, a backup \
+         or a migration); end that session and purge again"
+    )]
+    #[non_exhaustive]
+    InUse { what: String },
+
     /// A schema-mode tenant where only database mode works: a non-Postgres
     /// backend, or a database-mode-only path.
     #[error(
@@ -186,6 +195,14 @@ impl From<rustango::sql::UnsavedRow> for TenancyError {
 }
 
 impl TenancyError {
+    /// A failed drop of `what`: [`Self::InUse`] when a lock wait ran out.
+    pub(crate) fn of_drop(e: crate::sql::ExecError, what: impl FnOnce() -> String) -> Self {
+        if e.is_lock_wait() {
+            return Self::InUse { what: what() };
+        }
+        e.into()
+    }
+
     /// The 503 for [`Self::PoolBusy`], with `Retry-After`.
     pub(crate) fn pool_busy_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
@@ -231,6 +248,7 @@ impl TenancyError {
             | Self::BackendMismatch { .. }
             | Self::BadOrgRow(_)
             | Self::OpenHeaderResolver { .. }
+            | Self::InUse { .. }
             | Self::SchemaAlias(_)
             | Self::SiblingRights { .. } => {
                 let text = self.to_string();
