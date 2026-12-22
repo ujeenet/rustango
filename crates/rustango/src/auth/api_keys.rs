@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn verify_key_fails_for_wrong_secret() {
         let NewApiKey { hash, .. } = generate_key().unwrap();
-        assert!(!verify_key("wrong-secret", &hash).unwrap());
+        assert!(!verify_key(&crate::testkit::secrets::password("wrong"), &hash).unwrap());
     }
 
     #[tokio::test]
@@ -228,12 +228,19 @@ mod tests {
         let (_, secret) = split_token(&token).unwrap();
         assert!(verify_key_async(secret, &hash).await.unwrap());
         assert!(verify_key(secret, &hash_secret_async(secret).await.unwrap()).unwrap());
-        assert!(!verify_key_async("wrong", &hash).await.unwrap());
+        assert!(
+            !verify_key_async(&crate::testkit::secrets::password("wrong"), &hash)
+                .await
+                .unwrap()
+        );
     }
 
     #[test]
     fn verify_invalid_hash_returns_error() {
-        let r = verify_key("anything", "not-a-valid-hash");
+        let r = verify_key(
+            &crate::testkit::secrets::password("any"),
+            "not-a-valid-hash",
+        );
         assert!(r.is_err());
     }
 

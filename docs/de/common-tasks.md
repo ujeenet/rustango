@@ -23,6 +23,8 @@ die Seite mit dem Code. Die Seiten gehen von der App aus
 | Eine E-Mail senden | Baue eine `Email`, wähle einen Mailer und rufe `email.send(&mailer)` auf. | [E-Mails senden](email.md#schritt-1--eine-e-mail-bauen) |
 | Einen Hintergrundjob ausführen | Implementiere `Job`, registriere ihn an einer Queue, starte die Queue und rufe `dispatch` aus einem Handler auf. | [Hintergrundjobs](jobs.md#schritt-1--einen-job-definieren) |
 | Eine View testen | Pack deinen Router in einen `TestClient` und sende Requests im Prozess, ohne Server. | [Testen](testing.md#schritt-1--steuere-deine-app-mit-testclient-an) |
+| Die App schneller machen | Lass mimalloc an, passe den Pool an die Datenbank an und miss vorher und nachher mit `oha`. | [Rustango auf axum schnell machen](speed-tuning.md) · [Datenbank-Tuning](database-tuning.md) |
+| Das ORM aus actix-web nutzen | Schalte die Standard-Features ab, ruf `configure_pools` vor `Pool::connect` auf und teile einen `Pool` über `web::Data`. | [Rustango mit actix-web](actix-web.md) |
 | Deployen | Setze `RUSTANGO_ENV=prod`, führe `dbmigrate apply` und `check --deploy` aus und baue dann mit `cargo build --release`. | [Erste Schritte, Schritt 18](getting-started.md#schritt-18-in-die-produktion-deployen) · [Vor dem Deploy auditieren](security.md#vor-dem-deploy-auditieren) · [Auf Kubernetes deployen](deploying-kubernetes.md) |
 
 ## Mehr Rezepte: das Kochbuch

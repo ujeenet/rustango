@@ -69,8 +69,8 @@ pub(super) struct Sql<'d> {
     /// The next SELECT body labels its qualified model columns with their
     /// bare names: SQLite matches a set operation's ORDER BY only to those.
     pub label_model_cols: bool,
-    /// A MySQL `GROUP_CONCAT` was written: lift its 1024-byte cap.
-    pub group_concat: bool,
+    /// MySQL and MariaDB settings for this statement alone.
+    statement_vars: Vec<StatementVar>,
     /// The UPDATE/DELETE target being written, if any.
     pub dml_target: Option<&'static str>,
     /// A FROM or JOIN item named [`Self::dml_target`] since the flag was last cleared.
@@ -92,6 +92,8 @@ pub(super) struct Sql<'d> {
     /// `(table, keys)` of the longest `IN` list bound one key per bind; past
     /// the bind cap, `finish` refuses it rather than leave it to the driver.
     in_list: Option<(&'static str, usize)>,
+    /// The model whose columns open the result set; see [`super::compiled::LeadingColumns`].
+    leading: Option<&'static ModelSchema>,
 }
 
 /// The FROM name of a correlated subquery over its enclosing query's
@@ -170,7 +172,7 @@ impl<'d> Sql<'d> {
             total: None,
             child_count: None,
             label_model_cols: false,
-            group_concat: false,
+            statement_vars: Vec::new(),
             dml_target: None,
             read_dml_target: false,
             derive_dml_target: None,
@@ -180,6 +182,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            leading: None,
         }
     }
 
@@ -196,7 +199,7 @@ impl<'d> Sql<'d> {
             total: None,
             child_count: None,
             label_model_cols: false,
-            group_concat: false,
+            statement_vars: Vec::new(),
             dml_target: None,
             read_dml_target: false,
             derive_dml_target: None,
@@ -206,6 +209,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            leading: None,
         }
     }
 
@@ -483,6 +487,49 @@ impl<'d> Sql<'d> {
         self.push_param_typed(value, None);
     }
 
+    /// Run this statement alone under `var`.
+    fn set_statement_var(&mut self, var: StatementVar) {
+        if !self.statement_vars.contains(&var) {
+            self.statement_vars.push(var);
+        }
+    }
+
+    /// Bound how long this statement waits for a table another session keeps.
+    fn limit_table_lock_wait(
+        &mut self,
+        limit: Option<std::time::Duration>,
+    ) -> Result<(), SqlError> {
+        let Some(limit) = limit else {
+            return Ok(());
+        };
+        match self.d.kind() {
+            DialectKind::Mysql => {
+                // Whole seconds, rounded up: 0 would be raised to 1 with a warning.
+                let secs = limit.as_secs() + u64::from(limit.subsec_nanos() > 0);
+                let secs = secs.clamp(1, LOCK_WAIT_MAX_SECS);
+                self.set_statement_var(StatementVar::both("lock_wait_timeout", secs));
+                self.set_statement_var(StatementVar {
+                    mysql: None,
+                    mariadb: format!("innodb_lock_wait_timeout={secs}"),
+                });
+                Ok(())
+            }
+            // The one lock is the file's, taken when the transaction begins.
+            DialectKind::Sqlite => Ok(()),
+            DialectKind::Postgres => Err(SqlError::FeatureNotSupportedInDialect {
+                feature: "a table lock wait limit on one statement (`table_lock_wait`)",
+                dialect: self.d.name(),
+            }),
+        }
+    }
+
+    /// Bound how long this statement runs; see `SelectQuery::run_time_limit`.
+    fn limit_run_time(&mut self, limit: Option<std::time::Duration>) {
+        if let Some(limit) = limit.filter(|_| self.d.kind() == DialectKind::Mysql) {
+            self.set_statement_var(StatementVar::run_time(limit));
+        }
+    }
+
     /// # Errors
     /// [`SqlError::ValueNotSupportedInDialect`] for a bind the dialect
     /// cannot take, as [`super::BindParams::check`] decides.
@@ -493,24 +540,24 @@ impl<'d> Sql<'d> {
         self.check_in_list()?;
         let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?
             .naming(std::mem::take(&mut self.temps));
-        if self.group_concat {
-            // A statement-level hint: it covers the GROUP_CONCAT in any block.
+        if !self.statement_vars.is_empty() {
+            // A statement-level hint: it covers every block of the statement.
             let start = self.sql.len() - self.sql.trim_start_matches('(').len();
             let kw = ["SELECT", "INSERT", "UPDATE", "DELETE"]
                 .into_iter()
                 .find(|kw| self.sql[start..].starts_with(kw));
             if let Some(kw) = kw {
-                self.sql.insert_str(
-                    start + kw.len(),
-                    " /*+ SET_VAR(group_concat_max_len = 4294967295) */",
-                );
-                // MariaDB ignores the hint (1 MiB cap) and takes SET STATEMENT.
-                self.sql.insert_str(0, &group_concat_statement_prefix());
+                self.sql
+                    .insert_str(start + kw.len(), &statement_vars_hint(&self.statement_vars));
+                // MariaDB ignores the hint and takes SET STATEMENT.
+                self.sql
+                    .insert_str(0, &statement_vars_prefix(&self.statement_vars));
             }
         }
         Ok(CompiledStatement {
             sql: self.sql,
             params,
+            leading: self.leading.map(super::compiled::LeadingColumns::new),
         })
     }
 }
@@ -535,17 +582,94 @@ impl Sql<'_> {
     }
 }
 
-/// What a GROUP_CONCAT statement starts with: MariaDB's `SET STATEMENT`,
-/// which must stay first, so an `EXPLAIN` goes after it.
-pub(crate) fn group_concat_statement_prefix() -> String {
+/// A server setting for one statement.
+#[derive(Clone, PartialEq, Eq)]
+struct StatementVar {
+    /// MySQL's optimizer hint; `None` where it has none.
+    mysql: Option<String>,
+    /// MariaDB's `name=value` in `SET STATEMENT`.
+    mariadb: String,
+}
+
+impl StatementVar {
+    /// A setting both servers know by the same name.
+    fn both(name: &str, value: u64) -> Self {
+        Self {
+            mysql: Some(format!("SET_VAR({name} = {value})")),
+            mariadb: format!("{name}={value}"),
+        }
+    }
+
+    /// Lifts MySQL's 1024-byte `GROUP_CONCAT` cap (1 MiB on MariaDB).
+    fn group_concat_cap() -> Self {
+        Self::both("group_concat_max_len", 4_294_967_295)
+    }
+
+    /// Stops a SELECT after `limit`: whole milliseconds on MySQL, rounded up,
+    /// as 0 means no limit on both servers.
+    fn run_time(limit: std::time::Duration) -> Self {
+        let us = limit.as_micros().clamp(1, RUN_TIME_MAX.as_micros());
+        Self {
+            mysql: Some(format!("MAX_EXECUTION_TIME({})", us.div_ceil(1_000))),
+            mariadb: format!(
+                "max_statement_time={}.{:06}",
+                us / 1_000_000,
+                us % 1_000_000
+            ),
+        }
+    }
+}
+
+/// The longest run-time limit both servers take: MySQL counts milliseconds in 32 bits.
+const RUN_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(4_000_000);
+
+/// The most MySQL takes for `lock_wait_timeout`: a year.
+const LOCK_WAIT_MAX_SECS: u64 = 31_536_000;
+
+/// The hint MySQL reads after the statement's first keyword, if any of
+/// `vars` has one. MariaDB ignores it.
+fn statement_vars_hint(vars: &[StatementVar]) -> String {
+    let hints: Vec<&str> = vars.iter().filter_map(|v| v.mysql.as_deref()).collect();
+    if hints.is_empty() {
+        return String::new();
+    }
+    format!(" /*+ {} */", hints.join(" "))
+}
+
+/// What a statement with `vars` starts with: MariaDB's `SET STATEMENT`.
+fn statement_vars_prefix(vars: &[StatementVar]) -> String {
+    let vars: Vec<&str> = vars.iter().map(|v| v.mariadb.as_str()).collect();
     let mut sql = String::new();
     super::mysql::ByServer {
         mysql: "",
-        mariadb: "SET STATEMENT group_concat_max_len=4294967295 FOR",
+        mariadb: &format!("SET STATEMENT {} FOR", vars.join(", ")),
     }
     .write(&mut sql);
     sql.push(' ');
     sql
+}
+
+/// `sql` split behind its [`statement_vars_prefix`], empty when it has none.
+/// That must stay first, so an `EXPLAIN` goes in between.
+pub(crate) fn split_statement_vars(sql: &str) -> (&str, &str) {
+    let end = " FOR */ ";
+    let at = sql
+        .starts_with("/*!80000  */ /*M! SET STATEMENT ")
+        .then(|| sql.find(end))
+        .flatten();
+    sql.split_at(at.map_or(0, |at| at + end.len()))
+}
+
+/// How a hand-written read starts to stop after `limit`, as
+/// `SelectQuery::run_time_limit` does for a compiled one.
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) fn limited_select_keyword(d: &dyn Dialect, limit: std::time::Duration) -> String {
+    if d.kind() != DialectKind::Mysql {
+        return "SELECT".to_owned();
+    }
+    let vars = [StatementVar::run_time(limit)];
+    let (prefix, hint) = (statement_vars_prefix(&vars), statement_vars_hint(&vars));
+    format!("{prefix}SELECT{hint}")
 }
 
 /// The `::TYPE` a bind for a column gets on Postgres.
@@ -912,6 +1036,7 @@ fn write_select_as(
     scope: Scope,
     order_helpers: bool,
 ) -> Result<(), SqlError> {
+    b.limit_run_time(query.run_time_limit);
     b.scope_stack.push(scope);
     let result = if query.compound.is_empty() {
         write_select_inner(b, query, order_helpers)
@@ -1029,6 +1154,7 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
         compound_limit: _,
         compound_offset: _,
         select_related: _,
+        run_time_limit: _,
     } = query;
     let head = SelectQuery {
         where_clause: where_clause.clone(),
@@ -1546,6 +1672,8 @@ fn write_select_body_qualified(
     }
 
     let scope = b.scope_or(query.model);
+    // Only a SELECT that opens the statement sets its result columns.
+    let opens_statement = b.sql.is_empty();
     b.sql.push_str("SELECT ");
     // Plain `DISTINCT` works on every dialect; `DISTINCT ON` is PG
     // only, and the other dialects already returned above.
@@ -1585,6 +1713,9 @@ fn write_select_body_qualified(
             }
             first_col = false;
             write_model_col(b, scope.name, field.column, qualify, label);
+        }
+        if opens_statement {
+            b.leading = Some(query.model);
         }
     }
     for join in &query.joins {
@@ -2348,7 +2479,7 @@ fn write_aggregate_expr(
                     // `SEPARATOR` takes no bound parameter, so the
                     // delimiter is inlined as a quoted literal.
                     // ORDER BY goes before SEPARATOR.
-                    b.group_concat = true;
+                    b.set_statement_var(StatementVar::group_concat_cap());
                     b.sql.push_str("GROUP_CONCAT(");
                     if *distinct {
                         b.sql.push_str("DISTINCT ");
@@ -2553,8 +2684,62 @@ pub(super) fn write_insert(b: &mut Sql<'_>, query: Cow<'_, InsertQuery>) -> Resu
         return Err(SqlError::EmptyInsert);
     }
     let (query, values) = split_values(query);
-    write_insert_values(b, &query, values.into())?;
+    write_insert_values(b, &query, values.into(), None)?;
     write_returning(b, &query.returning)
+}
+
+/// `insert`'s row, written only when `gate` changed one: one statement, on a
+/// dialect with data-modifying CTEs. `gate` is an UPDATE or DELETE and its binds.
+///
+/// # Errors
+/// [`SqlError::FeatureNotSupportedInDialect`] on another dialect, or for an
+/// insert with `RETURNING` or `ON CONFLICT`; else as an insert.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) fn compile_insert_if_changed(
+    d: &dyn Dialect,
+    (gate, binds): (&str, Vec<SqlValue>),
+    insert: InsertQuery,
+) -> Result<CompiledStatement, SqlError> {
+    const GATE: &str = "_rustango_gate";
+    let plain = insert.returning.is_empty() && insert.on_conflict.is_none();
+    if !d.supports_dml_in_cte() || !plain {
+        return Err(SqlError::FeatureNotSupportedInDialect {
+            feature: "an insert gated by a write in one statement",
+            dialect: d.name(),
+        });
+    }
+    if insert.columns.is_empty() {
+        return Err(SqlError::EmptyInsert);
+    }
+    let mut b = Sql::new(d);
+    // The gate's placeholders are numbered already: its binds come first.
+    b.params = binds;
+    b.sql.push_str("WITH ");
+    b.write_ident(GATE);
+    b.sql.push_str(" AS (");
+    b.sql.push_str(gate);
+    b.sql.push_str(" RETURNING 1) ");
+    let (insert, values) = split_values(Cow::<InsertQuery>::Owned(insert));
+    write_insert_values(&mut b, &insert, values.into(), Some(GATE))?;
+    b.finish()
+}
+
+/// Take the lock an insert into `model`'s table needs, or fail at once
+/// (55P03): PostgreSQL's way to bound a later insert's wait for it. `None`
+/// where a statement carries its own limit ([`InsertQuery::table_lock_wait`]).
+#[cfg(feature = "jobs-postgres")]
+pub(crate) fn compile_insert_lock(
+    d: &dyn Dialect,
+    model: &'static ModelSchema,
+) -> Result<Option<CompiledStatement>, SqlError> {
+    if d.kind() != DialectKind::Postgres {
+        return Ok(None);
+    }
+    let mut b = Sql::new(d);
+    b.sql.push_str("LOCK TABLE ");
+    b.write_model_target(model);
+    b.sql.push_str(" IN ROW EXCLUSIVE MODE NOWAIT");
+    b.finish().map(Some)
 }
 
 /// [`write_insert`] without `RETURNING`: MySQL reads the id from the reply.
@@ -2564,15 +2749,18 @@ pub(super) fn write_insert_rows(
     query: Cow<'_, InsertQuery>,
 ) -> Result<(), SqlError> {
     let (query, values) = split_values(query);
-    write_insert_values(b, &query, values.into())
+    write_insert_values(b, &query, values.into(), None)
 }
 
-/// The INSERT of `query`, binding `values` in place of `query.values`.
+/// The INSERT of `query`, binding `values` in place of `query.values`; once
+/// per row of `from` when given.
 fn write_insert_values(
     b: &mut Sql<'_>,
     query: &InsertQuery,
     values: Values<'_>,
+    from: Option<&str>,
 ) -> Result<(), SqlError> {
+    b.limit_table_lock_wait(query.table_lock_wait)?;
     let n_values = values.len();
     if query.columns.len() != n_values {
         return Err(SqlError::InsertShapeMismatch {
@@ -2596,7 +2784,11 @@ fn write_insert_values(
             first = false;
             b.write_ident(col);
         }
-        b.sql.push_str(") VALUES (");
+        b.sql.push_str(if from.is_some() {
+            ") SELECT "
+        } else {
+            ") VALUES ("
+        });
         let mut first = true;
         for (col, value) in query.columns.iter().zip(values) {
             if !first {
@@ -2606,7 +2798,13 @@ fn write_insert_values(
             let cast = null_cast_for(b.d, query.model, col);
             b.push_param_typed(value, cast);
         }
-        b.sql.push(')');
+        match from {
+            Some(from) => {
+                b.sql.push_str(" FROM ");
+                b.write_ident(from);
+            }
+            None => b.sql.push(')'),
+        }
     }
 
     if let Some(conflict) = &query.on_conflict {
@@ -2737,6 +2935,7 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     if query.set.is_empty() {
         return Err(SqlError::EmptyUpdateSet);
     }
+    b.limit_table_lock_wait(query.table_lock_wait)?;
     // MySQL assigns left to right, so an expression sees columns assigned
     // before it; the others read the row's old values.
     let set = if b.d.kind() == DialectKind::Mysql {
@@ -4164,6 +4363,20 @@ fn write_function(
             // A UTC instant comparable with bound datetimes: MySQL's `NOW()`
             // follows the session time zone, SQLite's text must match the bind shape.
             b.sql.push_str(&b.d.utc_now_sql());
+            Ok(())
+        }
+        F::NowPlusSecs => {
+            let [secs] = args else {
+                return Err(SqlError::FunctionArityMismatch {
+                    func: "NOW_PLUS_SECS",
+                    expected: "1",
+                    got: args.len(),
+                });
+            };
+            let start = b.sql.len();
+            write_expr(b, secs, None)?;
+            let secs = b.sql.split_off(start);
+            b.sql.push_str(&b.d.utc_now_plus_secs_sql(&secs));
             Ok(())
         }
         F::ExtractYear => write_extract_int(b, ExtractField::Year, args),
@@ -6297,6 +6510,13 @@ fn write_lhs_op(
                 simple_op(b, &qualified_col, " = ", value.clone(), cast);
             }
         }
+        Op::ExactEq if matches!(value, SqlValue::String(_)) => {
+            b.params.push(value.clone());
+            let ph = b.d.placeholder(b.params.len());
+            let eq = b.d.exact_text_eq(qualified_col, &ph);
+            b.sql.push_str(&eq);
+        }
+        Op::ExactEq => simple_op(b, &qualified_col, " = ", value.clone(), cast),
         Op::Ne => simple_op(b, &qualified_col, " <> ", value.clone(), cast),
         Op::Lt => simple_op(b, &qualified_col, " < ", value.clone(), cast),
         Op::Lte => simple_op(b, &qualified_col, " <= ", value.clone(), cast),
@@ -6599,6 +6819,7 @@ fn op_label(op: Op) -> &'static str {
     match op {
         Op::Eq => "=",
         Op::SameInstant => "= (instant)",
+        Op::ExactEq => "= (exact)",
         Op::Ne => "<>",
         Op::Lt => "<",
         Op::Lte => "<=",

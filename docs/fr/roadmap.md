@@ -4,15 +4,15 @@ Cette page dit où va Rustango, à quel point chaque fonctionnalité est complè
 
 ## Feuille de route
 
-L'objectif est de terminer le travail à faire avant 1.0 et de le stabiliser avant la fin de 2026, puis de publier 1.0.0 avec la promesse de la [page de stabilité](stability.md). Les dates sont des cibles, pas des promesses : une version peut être décalée, réduite ou scindée si un correctif demande plus de temps. 1.0.0 attend aussi axum 0.9, qui n'est pas encore sorti.
+L'objectif est de terminer le travail à faire avant 1.0 et de le stabiliser, puis de publier 1.0.0 avec la promesse de la [page de stabilité](stability.md). Les dates sont des cibles, pas des promesses : une version peut être décalée, réduite ou scindée si un correctif demande plus de temps. 1.0.0 attend aussi axum 0.9, qui n'est pas encore sorti.
 
 | Version | Date cible | Objectif |
 |---|---|---|
 | 0.95.0 | Publiée le 12 décembre 2026 | La dernière version autorisée à casser l'API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) liste chaque rupture avec sa correction. |
 | 0.96.0 | Décembre 2026 (cible) | Fiabilité des migrations et des jobs, et logins de base de données par locataire. |
 | 0.97.0 | Décembre 2026 (cible) | Rapports dans l'ORM (agrégats avec expressions, regroupement par date, projections de jointures), l'API des jobs et un seul format d'erreur. |
-| 0.98.0 | Décembre 2026 (cible) | Documentation, expérience de développement et qualité de la CI. |
-| 1.0.0 | Fin décembre 2026 (cible) | axum 0.9 et le gel de l'API. |
+| 0.98.0 | Janvier 2027 (cible) | Vitesse, documentation, expérience de développement, qualité de la CI et coordination entre plusieurs serveurs. |
+| 1.0.0 | Après 0.98.0, dès la sortie d'axum 0.9 | axum 0.9 et le gel de l'API. |
 | 1.1.0 | Février 2027 (cible) | Identité et accès : sources de permissions, authentification unique partagée, codes de récupération 2FA, pages prêtes pour l'inscription et la réinitialisation du mot de passe. |
 | 1.2.0 | Avril 2027 (cible) | Observabilité : export OpenTelemetry des traces, métriques et logs, spans des requêtes SQL et des jobs, contexte de trace sur les appels sortants, suivi des erreurs, tableaux de bord. |
 | 1.3.0 | Juin 2027 (cible) | Jobs et planification : expressions cron, chaînes et lots, une file Redis, un tableau de bord des files. |

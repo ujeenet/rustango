@@ -4,6 +4,9 @@
 
 #![cfg(all(feature = "sqlite", feature = "admin"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -26,7 +29,8 @@ async fn login(app: &axum::Router, ip: &str, user: &str) -> (StatusCode, bool, V
         .header("content-type", "application/x-www-form-urlencoded")
         .header(header::COOKIE, format!("rustango_csrf={CSRF}"))
         .body(Body::from(format!(
-            "_csrf={CSRF}&username={user}&password=right-pass"
+            "_csrf={CSRF}&username={user}&password={pw_right_pass}",
+            pw_right_pass = secrets::password("right-pass")
         )))
         .unwrap();
     let addr: SocketAddr = format!("{ip}:4000").parse().unwrap();
@@ -63,7 +67,8 @@ async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
         .await
         .unwrap();
     // Superuser: only superusers reach the password page.
-    let mut u = AdminUser::new_with_password("hq_alice", "right-pass", true).unwrap();
+    let mut u =
+        AdminUser::new_with_password("hq_alice", &secrets::password("right-pass"), true).unwrap();
     u.insert(&pool).await.unwrap();
     let app = Builder::new(pool)
         .admin_prefix("")
@@ -77,7 +82,8 @@ async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
         .header("content-type", "application/x-www-form-urlencoded")
         .header(header::COOKIE, format!("rustango_csrf={CSRF}"))
         .body(Body::from(format!(
-            "_csrf={CSRF}&username=hq_alice&password=right-pass"
+            "_csrf={CSRF}&username=hq_alice&password={pw_right_pass}",
+            pw_right_pass = secrets::password("right-pass")
         )))
         .unwrap();
     req.extensions_mut()
@@ -103,7 +109,7 @@ async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
             let run = Arc::clone(&run);
             tokio::spawn(async move {
                 while run.load(Ordering::Relaxed) {
-                    let _ = rustango::auth::passwords::hash_async("hog").await;
+                    let _ = rustango::auth::passwords::hash_async(&secrets::password("hog")).await;
                 }
             })
         })
@@ -122,7 +128,7 @@ async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
                 .header(header::COOKIE, format!("rustango_csrf={CSRF}; {session}"))
                 .header("x-csrf-token", CSRF)
                 .body(Body::from(format!(
-                    "_csrf={CSRF}&current_password=right-pass&new_password=new-pass-9999&new_password_confirm=new-pass-9999"
+                    "_csrf={CSRF}&current_password={pw_right_pass}&new_password={pw_new_pass_9999}&new_password_confirm={pw_new_pass_9999}", pw_right_pass = secrets::password("right-pass"), pw_new_pass_9999 = secrets::password("new-pass-9999")
                 )))
                 .unwrap(),
         )

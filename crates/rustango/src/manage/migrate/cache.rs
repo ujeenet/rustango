@@ -69,8 +69,8 @@ pub(super) async fn clear_cache_cmd<W: Write>(
         return Ok(());
     }
     let table = parsed.table.unwrap_or_else(|| "rustango_cache".to_owned());
-    // No table, nothing cached: `migrate` does not create it. Resolved like
-    // the purge's own query, through the search path.
+    // No table, nothing cached: `migrate` makes only the default one, never in a
+    // registry. Resolved like the purge's own query, through the search path.
     let exists = crate::migrate::runner::try_table_resolves(pool, &table)
         .await
         .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))?;

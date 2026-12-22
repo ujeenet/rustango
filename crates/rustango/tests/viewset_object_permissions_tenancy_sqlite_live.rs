@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -142,7 +145,8 @@ async fn tenant(url: &str) -> rustango::sql::Pool {
         .expect("notes");
     let mut ann = rustango::testkit::user();
     ann.username = "ann".into();
-    ann.password_hash = rustango::auth::passwords::hash("s3cret").expect("hash");
+    ann.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("s3cret")).expect("hash");
     ann.is_superuser = true;
     ann.insert(&pool).await.expect("ann");
     let mut bob = rustango::testkit::user();
@@ -304,7 +308,8 @@ async fn an_agent_is_never_an_api_superuser_on_its_tenant() {
 async fn an_authenticated_superuser_sees_its_tenants_rows() {
     let (app, template) = app("auth", None);
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
-    let basic = Some("ann:s3cret");
+    let basic = format!("ann:{}", secrets::password("s3cret"));
+    let basic = Some(basic.as_str());
     assert_eq!(
         count(&app, "alpha.localhost", "/api/notes", basic).await,
         Ok(1)

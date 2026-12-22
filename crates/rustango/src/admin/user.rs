@@ -99,9 +99,9 @@ redacted_debug!(AdminUser { id, username, is_superuser, active, created_at, join
 
 // The admin form's password is hashed here, off the runtime.
 fn admin_hash_password<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    before: Option<&'a serde_json::Value>,
+    ctx: super::derived_fields::DeriveContext<'a>,
 ) -> super::derived_fields::DeriveFuture<'a> {
+    let super::derived_fields::DeriveContext { values, before, .. } = ctx;
     Box::pin(async move {
         let Some(plain) =
             super::derived_fields::take_new_password(values, before, "password_hash")?
@@ -117,18 +117,15 @@ fn admin_hash_password<'a>(
 }
 
 inventory::submit! {
-    super::derived_fields::AdminDerivedField {
-        table: "rustango_admin_users",
-        derive: admin_hash_password,
-    }
+    super::derived_fields::AdminDerivedField::new("rustango_admin_users", admin_hash_password)
 }
 
 // A deactivation ends the account's sessions, so reactivating revives none.
 inventory::submit! {
-    super::derived_fields::AdminDerivedField {
-        table: "rustango_admin_users",
-        derive: super::derived_fields::revoke_on_deactivate,
-    }
+    super::derived_fields::AdminDerivedField::new(
+        "rustango_admin_users",
+        super::derived_fields::revoke_on_deactivate,
+    )
 }
 
 crate::auth::object_permissions::lock_user_credentials!(AdminUser, "rustango_admin_users");

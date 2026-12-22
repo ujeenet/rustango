@@ -1380,18 +1380,35 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Money {
     : ::rustango::__rt::sql::try_get_flat_scaled(row, "amount",
     ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
     ::rustango::__rt::sql::try_get_flat_scaled(row, "rate",
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, amount :
+    ::rustango::__rt::sql::try_get_flat_scaled(row, "amount",
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
+    ::rustango::__rt::sql::try_get_flat_scaled(row, "rate",
     ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Money, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, amount
     : ::rustango::__rt::sql::try_get_flat_scaled(row, "amount",
     ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
     ::rustango::__rt::sql::try_get_flat_scaled(row, "rate",
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, amount :
+    ::rustango::__rt::sql::try_get_flat_scaled(row, "amount",
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
+    ::rustango::__rt::sql::try_get_flat_scaled(row, "rate",
     ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Money, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, amount
     : ::rustango::__rt::sql::try_get_flat_scaled(row, "amount",
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
+    ::rustango::__rt::sql::try_get_flat_scaled(row, "rate",
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, amount :
+    ::rustango::__rt::sql::try_get_flat_scaled(row, "amount",
     ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
     ::rustango::__rt::sql::try_get_flat_scaled(row, "rate",
     ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }

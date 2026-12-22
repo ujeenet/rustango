@@ -138,6 +138,28 @@ pub(crate) fn quote_qualified(d: &dyn Dialect, name: &str) -> String {
     }
 }
 
+/// `DELETE` of at most `limit` rows of `table` (quoted) matching `cond`, by
+/// `key`: MySQL rejects `LIMIT` inside `IN (…)`; PG has no `DELETE … LIMIT`.
+/// `by` is the indexed column `cond` filters: a batch reads its own rows only.
+#[cfg(any(feature = "cache", feature = "sse"))]
+pub(crate) fn delete_batch_sql(
+    d: &dyn Dialect,
+    table: &str,
+    key: &str,
+    cond: &str,
+    by: &str,
+    limit: usize,
+) -> String {
+    if d.kind() == super::DialectKind::Mysql {
+        format!("DELETE FROM {table} WHERE {cond} ORDER BY {by} LIMIT {limit}")
+    } else {
+        format!(
+            "DELETE FROM {table} WHERE {key} IN \
+             (SELECT {key} FROM {table} WHERE {cond} ORDER BY {by} LIMIT {limit})"
+        )
+    }
+}
+
 /// The strftime-style mask for a timestamp bucket; `min` / `sec` are the
 /// minute and second tokens, which MySQL and SQLite spell differently.
 pub(crate) fn datetime_bucket_mask(kind: DateTimeKind, min: &str, sec: &str) -> String {
@@ -419,10 +441,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `DateTime<Utc>`, whatever the session time zone, at the statement's
     /// start (never the transaction's). `F::Now` emits it; a lease and the
     /// migrate heartbeat use it too, as their writers' clocks may disagree.
-    #[doc(hidden)]
     fn utc_now_sql(&self) -> String {
         self.current_timestamp_default()
     }
+
+    /// [`Self::utc_now_sql`] plus `secs` seconds. `secs` is SQL, for raw
+    /// statements: a placeholder or a column, never a value from a user.
+    /// The query builder's form is [`crate::core::funcs::now_plus_secs`].
+    fn utc_now_plus_secs_sql(&self, secs: &str) -> String;
 
     /// The full column clause for such a timestamp:
     /// `<type> NOT NULL DEFAULT <now>`.
@@ -1005,7 +1031,7 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// as PG and SQLite text does. MySQL and MariaDB need an `_as_cs` collation.
     #[doc(hidden)]
     fn cs_text_type(&self, max_length: u32) -> String {
-        format!("VARCHAR({max_length})")
+        self.column_type(FieldType::String, Some(max_length))
     }
 
     /// One-column rows: the columns of `table` whose collation ignores
@@ -1055,6 +1081,22 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// table [`Self::column_types_sql`] finds. A catalog read: takes no table lock.
     #[doc(hidden)]
     fn index_names_sql(&self) -> &'static str;
+
+    /// [`Self::index_names_sql`]'s indexes a failed concurrent build left
+    /// unusable. `None` where builds cannot leave one.
+    #[doc(hidden)]
+    fn invalid_index_names_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Binding `(table)`, one bool: try the session lock that serializes boot
+    /// index builds on the table in this schema. A try, not a wait: a
+    /// concurrent build waits for every open transaction, a waiting lock's too.
+    /// `None` where index builds need no lock.
+    #[doc(hidden)]
+    fn index_build_lock_sql(&self) -> Option<&'static str> {
+        None
+    }
 
     /// One row, one text column: the schema (MySQL: database) unqualified
     /// names land in. `NULL` when the connection is on none.
@@ -1426,6 +1468,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// transaction ends. `None` where there are no row locks (SQLite).
     #[doc(hidden)]
     fn share_lock_suffix(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The suffix for a `SELECT` that locks its rows for a write until the
+    /// transaction ends. `None` where there are no row locks (SQLite).
+    #[doc(hidden)]
+    fn update_lock_suffix(&self) -> Option<&'static str> {
         None
     }
 

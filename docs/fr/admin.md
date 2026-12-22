@@ -438,6 +438,7 @@ d'un modèle enregistré :
   `{pk}/edit`, `{pk}/delete` sont ignorés avec un avertissement.) Sous
   `with_user_perms`, un GET demande `{table}.view` et un POST/PUT/PATCH/DELETE
   `{table}.change` ; ajoutez `perm = "publish"` pour exiger `{table}.publish`.
+  [Plus bas](#une-page-à-vous-dans-le-cadre-de-ladmin) : l'afficher dans le cadre de l'admin.
 - **Restriction de queryset** —
   `register_queryset_scope!("posts", hook)` où
   `hook: fn(&Parts) -> Vec<Filter>` restreint ce qu'une requête peut voir
@@ -469,6 +470,68 @@ Pour un contrôle d'accès plus grossier basé sur des codenames,
 `{table}.view` / `.add` / `.change` / `.delete` : l'absence de `view` masque
 le modèle et renvoie une 403 nommant `{table}.view` à un utilisateur connecté (404 sans connexion) sur les accès directs, l'absence de `change` le
 rend en lecture seule, et l'absence de `add` / `delete` retire ces boutons.
+
+### Une page à vous dans le cadre de l'admin
+
+Une vue personnalisée peut renvoyer n'importe quelle réponse. Pour que sa page
+ressemble au reste de l'admin (barre latérale, marque, messages), demandez à la
+requête son `AdminViewCtx` et laissez-le afficher la page :
+
+```rust
+use axum::response::{IntoResponse, Response};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use rustango::sql::Pool;
+
+async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response(); // not an admin request
+    };
+    let mut body = AdminHtml::text("42 posts, 3 drafts");
+    if ctx.holds("posts", "publish") {
+        body = body
+            .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+            .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+            .push(AdminHtml::trusted(r#"">"#))
+            .push(ctx.csrf_input())
+            .push(AdminHtml::trusted(
+                "<button>Publish the drafts</button></form>",
+            ));
+    }
+    ctx.render(AdminPage::new("Post statistics", body))
+}
+
+rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+```
+
+- **Qui entre** ne change pas : l'admin vérifie d'abord la session et le codename
+  de la vue. Ensuite seulement la requête porte un `AdminViewCtx` ; partout
+  ailleurs `from_extensions` renvoie `None`.
+- **`holds(table, codename)`** interroge la vérification des permissions de
+  l'admin lui-même. Un superutilisateur a tout, et un refus personnel l'emporte sur
+  le droit d'un rôle. C'est `false` pour une table que cet admin ne montre pas, et
+  pour `add`, `change` et `delete` sur une table en lecture seule. Vérifiez-le
+  encore dans la vue qui fait le travail : cacher un bouton n'empêche personne
+  d'envoyer la requête.
+- **`AdminHtml`** a deux entrées. `text` échappe ; utilisez-le pour chaque valeur
+  venant d'un utilisateur ou de la base. `trusted` écrit le balisage tel quel ;
+  réservez-le à votre propre balisage ou à un modèle qui échappe ses valeurs.
+- **`csrf_input()`** va dans chaque formulaire envoyé à l'admin. Un `<script>` ou
+  `<style>` en ligne a besoin de `nonce="{csp_nonce()}"` sous une politique de
+  sécurité du contenu stricte.
+- `AdminPage` accepte aussi `with_subtitle`, `with_crumbs` (liens vers les pages
+  parentes, avec `AdminCrumb::new(label, url)`) et `with_status`, par exemple 422
+  pour un formulaire réaffiché avec ses erreurs.
+- **Vos pages seulement.** Avec `#[rustango(access = "own_pages")]` sur le modèle,
+  l'admin n'a ni liste, ni formulaire, ni suppression, ni action groupée pour la
+  table, même pour un superutilisateur. Vos vues peuvent alors prendre leurs
+  chemins : `""` est la page que la barre latérale ouvre, `"new"` le lien
+  d'ajout, `"{id}"` une ligne. Les noms de permission marchent comme avant.
+- **`read_only(table)`** dit si l'admin y est en lecture seule pour tous.
+  Demandez-le avant une écriture qui exige une permission à vous, comme `publish`.
 
 ---
 
@@ -675,48 +738,40 @@ opérateur ; cet admin l'ignore.
 
 ### Couleurs, polices et thème
 
-Toutes les couleurs vivent dans un seul fichier de jetons, `styles/tokens.css`, en
-propriétés personnalisées CSS (`--rg-bg`, `--rg-fg`, `--rg-primary`, …), valeur claire
-et sombre côte à côte (`light-dark()`). L'admin, la connexion du tenant, la console
-opérateur et les pages d'erreur ne lisent que ces jetons ; aucune autre feuille de style
-ni aucun template ne contient de couleur, et un test échoue sinon. Une couleur de marque
-fixe un seul jeton, `--rg-brand` ; les teintes de survol, douces et du mode sombre en
-dérivent dans le fichier de jetons. Pour changer les couleurs, surchargez des jetons
-dans votre propre bloc `:root { … }`.
+Toutes les pages intégrées partagent un thème : l'admin, la connexion des locataires, la console opérateur, les pages d'erreur, la page d'accueil et les pages de débogage. Ce sont deux fichiers dans `styles/` :
 
-Le thème suit le système (`auto`) jusqu'à ce que l'utilisateur choisisse clair ou sombre
-avec le bouton de la barre du haut ; le choix reste dans `localStorage`. Les jetons
-demandent un navigateur de 2024 ou plus récent (`light-dark()`, couleurs relatives).
+- `tokens.css` contient chaque jeton de design sous forme de propriété personnalisée CSS : couleurs (`--rg-bg`, `--rg-fg`, `--rg-primary`, …, clair et sombre côte à côte via `light-dark()`), polices (`--rg-font-body`, `--rg-font-head`, `--rg-font-mono`), tailles de texte (`--rg-fs-xs` … `--rg-fs-2xl`), espacements (`--rg-s1` … `--rg-s7`), rayons (`--rg-r1` … `--rg-r4`), ombres (`--rg-shadow-1` … `-3`) et empilement (`--rg-z-*`).
+- `theme.css` contient les règles des composants et ne lit que ces jetons.
 
-**Votre propre thème.** `[theme] css = "static/theme.css"`, `Builder::theme_css(css)`
-ou `rustango::theme::set_css(css)` charge votre feuille après le thème intégré
-sur chaque page (admin, connexion tenant, console opérateur, pages d'erreur,
-d'accueil et de debug). Les tokens redéfinis (`--rg-brand`, `--rg-r2`,
-`--rg-font-body`, …) s'appliquent partout. `tokens.css` contient aussi polices,
-tailles (`--rg-fs-*`), espacements (`--rg-s*`), rayons (`--rg-r*`), ombres et
-`--rg-z-*`. `[brand] primary_color` reste le raccourci de `--rg-brand`.
+Aucun autre template ni chaîne Rust ne contient de bloc `<style>`, d'attribut `style="…"` ni de couleur ; un test échoue si c'est le cas.
 
-Le CSS des pages est un fichier, `theme.css`, servi sous l'URL statique (`/__static__`
-par défaut) avec ses polices : Instrument Sans, Red Hat Text et Spline Sans Mono,
-sous-ensemble latin, auto-hébergées sous la SIL Open Font License (`fonts/OFL.txt` est
-à côté). Rien ne vient d'un CDN, et chaque pile de polices retombe sur les polices
-système. Les liens portent `?v=<hash>` : les fichiers sont mis en cache un an et un
-nouveau build obtient de nouvelles URL. Si `static_url` pointe vers un autre hôte,
-servez-y aussi `theme.css` et `fonts/`.
+**Votre propre thème.** Pointez `[theme] css` vers une feuille de style, ou appelez `Builder::theme_css(css)`, ou `rustango::theme::set_css(css)` dans le code. Elle se charge après le thème intégré sur chaque page, donc redéfinir un jeton restyle toutes les pages :
 
-**CSP stricte.** La feuille de style et les polices sont de même origine, donc
-`default-src 'self'` les couvre. Les jetons et la couleur de marque sont un `<style>`
-inline et les scripts des `<script>` inline, chacun avec le nonce de la requête. Aucune
-page n'utilise d'attribut `style="…"` ni de gestionnaire d'événement inline.
+```toml
+[theme]
+css = "static/theme.css"
+```
 
-Après une création, un enregistrement, une suppression ou une action groupée, la page
-suivante affiche une courte confirmation qui se masque après cinq secondes. La
-redirection porte un code fixe (`?_notice=saved`), jamais de texte : un lien forgé ne
-peut afficher qu'un des messages prévus.
+```css
+/* static/theme.css */
+:root {
+  --rg-brand: #0f766e;
+  --rg-r2: 2px;
+  --rg-font-body: "Inter", system-ui, sans-serif;
+}
+```
 
-La page de connexion liste des faits lus dans la configuration de ce serveur : méthodes
-de connexion, double facteur, options du cookie de session et journal d'audit. Elle
-n'affiche jamais la version ; la page d'accueil l'affiche après connexion.
+Le fichier est lu une fois au démarrage et servi sous le nom `theme-override.css?v=<hash>` à côté de `theme.css` ; les pages qui intègrent le thème en ligne (pages d'erreur, accueil) l'intègrent aussi. Un fichier qui contient `</style` est refusé. `[brand] primary_color` reste le raccourci de `--rg-brand` ; les teintes de survol, douce et sombre en dérivent. Les surcharges de blocs de template fonctionnent toujours par-dessus.
+
+Le thème suit le système (`auto`) jusqu'à ce que l'utilisateur choisisse clair ou sombre avec le bouton de la barre du haut ; le choix est gardé dans `localStorage`. Les jetons demandent un navigateur de 2024 ou plus récent (`light-dark()`, couleurs relatives).
+
+`theme.css` est servi sous l'URL statique (`/__static__` par défaut) avec ses polices : Instrument Sans, Red Hat Text et Spline Sans Mono, sous-ensemble latin, auto-hébergées sous la SIL Open Font License (`fonts/OFL.txt` est à côté). Rien ne vient d'un CDN. Chaque pile de polices retombe sur les polices du système. Les liens portent `?v=<hash>`, si bien que les fichiers sont mis en cache un an et qu'un nouveau build reçoit de nouvelles URL. Si vous pointez `static_url` vers un autre hôte, servez-y aussi `theme.css`, `theme-override.css` et `fonts/`.
+
+**CSP stricte.** Les feuilles de style et les polices sont de même origine, donc `default-src 'self'` les couvre. La couleur de marque est un `<style>` en ligne et les scripts sont des balises `<script>` en ligne, chacun avec le nonce de la requête. Aucune page n'utilise d'attribut `style="…"` ni de gestionnaire d'événement en ligne.
+
+Après une création, un enregistrement, une suppression ou une action groupée, la page suivante affiche une courte confirmation qui se masque seule au bout de cinq secondes. La redirection porte un code fixe (`?_notice=saved`), jamais du texte, si bien qu'un lien forgé ne peut afficher qu'un des messages de série.
+
+La page de connexion liste des faits lus dans la configuration de ce serveur : méthodes de connexion, double authentification, drapeaux du cookie de session et journal d'audit. Elle n'affiche jamais la version ; la page d'accueil l'affiche après la connexion.
 
 ### L'admin du tenant
 

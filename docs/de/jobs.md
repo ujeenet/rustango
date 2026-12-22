@@ -38,7 +38,10 @@ vollständig in Rust.
 - [Retries und Backoff](#retries-und-backoff)
 - [Der Job-Kontext: ID, Versuch, Stopp](#der-job-kontext-id-versuch-stopp)
 - [Der Dead-Letter-Handler](#der-dead-letter-handler)
+- [Lauf-Historie](#lauf-historie)
+- [Die Jobs-Seite im Admin](#die-jobs-seite-im-admin)
 - [Die persistente Queue (Produktion)](#die-persistente-queue-produktion)
+- [Wer hat diesen Job gestartet?](#wer-hat-diesen-job-gestartet)
 - [Jobs unter Multi-Tenancy](#jobs-unter-multi-tenancy)
 - [Geplante Sweeps unter Multi-Tenancy](#geplante-sweeps-unter-multi-tenancy)
 - [Scheduler-Shutdown](#scheduler-shutdown)
@@ -461,9 +464,9 @@ registriert, kann nur diese laufen lassen:
 cargo run -- run-workers
 ```
 
-Es nimmt keine Flags. Es migriert nie: Es wartet, bis die Datenbank (unter
+Es migriert nie: Es wartet, bis die Datenbank (unter
 Tenancy die Registry und jeder Tenant) jede Migration dieses Binarys hat, startet
-dann die Queue und den Scheduler und bindet keinen Port. Das braucht ein Projekt
+dann die Queue und den Scheduler und bindet keinen Port, außer du verlangst [Probes](#probes-für-run-workers). Das braucht ein Projekt
 mit Engine v2; auf Engine v1, oder um das Warten zu überspringen, setze
 `[migrate] boot = "off"`. `[migrate] database_url` wird für das Warten wie beim
 Start genutzt. Die Hooks `seed` und `before_serve` laufen nicht. Es loggt jede
@@ -489,7 +492,45 @@ Cli::new()
 `Cli::scheduler` wird mit `Cli::tenancy()` abgelehnt (`SchedulerUnderTenancy`):
 sein Pool wäre der der Registry. `every` des Schedulers tickt ab dem eigenen Start
 jedes Prozesses, lass also einen `run-workers`-Pod dafür laufen oder schütze die
-Aufgabe mit `once_per_period`.
+Aufgabe mit `once_per_period`. Mit Tenancy starte deine eigene Schleife in
+[`Cli::tenant_tasks`](tenancy.md#tenant-pools-in-einer-hintergrundaufgabe), das
+den Pool jedes Tenants bekommt.
+
+#### Probes für `run-workers`
+
+Eine *Probe* ist eine kleine HTTP-Frage, die Kubernetes deinem Pod immer wieder
+stellt: „Lebst du?“ und „Bist du bereit?“. Ein Worker hat keinen Webserver, also
+antwortet normalerweise nichts. Gib ihm eine Adresse, dann beantwortet er
+diese zwei Fragen und sonst nichts:
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Pfad | Antwort |
+|---|---|
+| `/health` | 200, sobald der Prozess startet, auch während er lange auf Migrationen wartet. 503, wenn sich die Hauptschleife von `run-workers` oder, mit Tenancy, die Schleife, die die Tenant-Jobs verteilt, 30 Sekunden nicht bewegt hat. Kubernetes startet den Pod dann neu. |
+| `/ready` | 503, während er auf Migrationen wartet und während er stoppt. 200, wenn die Worker laufen und die Datenbank antwortet (mit Tenancy: die Registry). |
+
+`/health` beobachtet den Prozess, nicht deine Jobs: Ein langsamer Job lässt es
+nicht fehlschlagen, eine ausgefallene Datenbank auch nicht. Ein Neustart würde
+das nicht reparieren.
+
+Die Adresse kommt aus `--probe-addr`, dann aus der Variable
+`RUSTANGO_PROBE_ADDR`, dann aus `probe_addr` unter `[workers]` in der
+Einstellungsdatei. Ist der Port belegt, stoppt der Prozess sofort und sagt es. Die
+Antworten enthalten nur einen Status, keine Namen und keine Fehler. Lass den
+Port trotzdem nur im Cluster erreichbar.
 
 ### Ein dedizierter Worker-Prozess (Produktion)
 
@@ -645,6 +686,39 @@ impl Job for ChargeCard {
 Ein Handler, der an `register_with` übergeben wird, bekommt den Payload und den
 `JobCtx`: `register_with(|job: T, ctx: JobCtx| async move { … })`.
 
+### Ein Job, der einen weiteren Job startet
+
+Manchmal endet ein Job, und ein zweiter muss beginnen, wie bei einem Läufer, der
+den Staffelstab übergibt. Der zweite Job ist ein *Folge-Job*. Reihe ihn mit
+`ctx.enqueue` ein:
+
+```rust
+use rustango::jobs::{Dispatch, JobCtx, JobRegistry as _};
+use std::time::Duration;
+
+queue
+    .register_with(|order: PayOrder, ctx: JobCtx| async move {
+        // ... take the payment, then:
+        let receipt = SendReceipt { order_id: order.order_id };
+        ctx.enqueue(&receipt, Dispatch::after(Duration::from_secs(60))).await?;
+        Ok(())
+    })
+    .await;
+queue.register::<SendReceipt>().await; // the follow-up needs a handler too
+```
+
+- Der Folge-Job geht in die Queue, aus der dieser Job kam. Auf dem Worker eines
+  Tenants geht er an denselben Tenant. Du musst die Queue nicht mitführen.
+- Das geht mit jeder eingebauten Queue. Ein Job-Typ ohne Handler wird dort mit
+  einem Fehler abgelehnt.
+- `ctx.pool()` ist die Datenbank dieser Queue (auf dem Worker eines Tenants die
+  des Tenants). Es ist eine `Option`: Die In-Memory-Queue hat keine Datenbank,
+  dort ist es `None`.
+- In einem `atomic`-Block auf `ctx.pool()` (einer Transaktion: alles wird
+  gespeichert oder nichts) wird der Folge-Job zusammen mit deinen anderen
+  Schreibvorgängen gespeichert. Vor dem Commit sieht ihn kein Worker. Der Block
+  braucht eine eigene Kopie des Kontexts, rufe also vorher `ctx.clone()` auf.
+
 ---
 
 ## Der Dead-Letter-Handler
@@ -703,10 +777,121 @@ CREATE TABLE rustango_jobs_failed (
     queue_name TEXT,
     unique_key TEXT,
     created_at TIMESTAMPTZ,
-    failed_at  TIMESTAMPTZ NOT NULL
+    failed_at  TIMESTAMPTZ NOT NULL,
+    max_attempts INTEGER
 );
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+---
+
+## Lauf-Historie
+
+Die Beschreibung der Lauf-Historie (wann lief ein Job, wie lange, wie ging er aus)
+gibt es zurzeit nur auf Englisch: [Run history](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md#run-history-when-did-it-run-and-how-long).
+
+---
+
+## Die Jobs-Seite im Admin
+
+Der Admin hat eine Seite für Hintergrund-Jobs. Öffne `/admin/__jobs` (dein
+Admin-Präfix, dann `/__jobs`). Ein **Job** ist eine Aufgabe für einen Worker,
+zum Beispiel „sende diese E-Mail“. Die Seite zeigt die Jobs der Datenbank,
+die dieser Admin nutzt: die App-Datenbank, oder im Tenant-Admin die eigene
+Datenbank des Tenants.
+
+Die Seite hat drei Reiter, einen pro **Zustand** (wo ein Job gerade steht):
+
+| Reiter | Was es heißt |
+|---|---|
+| Dead | Er ist endgültig fehlgeschlagen. Von selbst läuft er nicht mehr. |
+| Waiting | Der Job wartet auf einen Worker. Ein Job, der fehlschlug und es erneut versucht, wartet auch hier, mit seinem letzten Fehler. |
+| Running | Ein Worker hat ihn gerade. Das Abzeichen „out of attempts“ heißt: keine Versuche mehr übrig. |
+
+Dead ist der erste Reiter, denn deshalb öffnet man die Seite. Klicke auf eine
+Job-ID für die Details: Typ, Queue, Versuche, Zeiten, der Worker, der ihn hält,
+und der ganze Fehler.
+
+Du kannst nach Job-Typ und Queue filtern. Ein Filter muss genau passen. Bei
+einer großen Tabelle sieht ein Filter die 2.000 neuesten Jobs des Reiters an.
+Die Seite sagt dir, wenn es mehr geben kann, und „next“ geht weiter.
+
+### Was du tun kannst
+
+| Knopf | Wann | Was passiert |
+|---|---|---|
+| Retry | Ein toter Job | Er wartet wieder, **mit derselben Job-ID**, und ist sofort fällig. Er bekommt seine Versuche neu: ein Job mit `MAX_ATTEMPTS = 5` bekommt 5 weitere Läufe. |
+| Cancel | Ein wartender Job | Er wird entfernt und läuft nicht. Ein Job, der schon läuft, lässt sich nicht abbrechen. |
+| Delete | Ein toter Job, oder ein lebender ohne Versuche, den gerade kein Worker ausführt | Die Zeile wird endgültig entfernt. |
+
+Retry behält die Zahl der Versuche. Im Job steigt `ctx.attempt()` also weiter:
+ein Job, der nach 1 Lauf starb, sieht beim ersten Retry `2`. Ein Lauf, den ein
+Worker verlor, kann noch irgendwo arbeiten, und ein Retry stoppt ihn nicht.
+**Mach Handler idempotent**: zwei Läufe müssen sicher sein. Schreibt dein Job
+in ein anderes System, nimm Job-ID und Versuch als Schlüssel für diesen
+Schreibvorgang.
+
+Ein Worker im selben Prozess startet einen Retry sofort. Ein Worker in einem
+anderen Prozess findet ihn bei seiner nächsten Prüfung (bei einem Tenant-Worker
+bis zu `idle_poll_max`, standardmäßig 5 Minuten).
+
+Manche Retrys werden abgelehnt, und die Seite sagt warum:
+
+- Ein anderer wartender Job hält denselben Unique-Key. Die Seite verlinkt ihn.
+- Die tote Zeile ist sehr alt und hat keine Einreihzeit. Starte stattdessen einen neuen Job.
+- Der Jobs-Tabelle fehlt eine Spalte, die der Job braucht. Führe `migrate` aus, dann Retry.
+
+### Wer was darf
+
+Vier Berechtigungen (Codenames) schützen die Seite. Ein Superuser hat alle.
+
+| Codename | Erlaubt dir |
+|---|---|
+| `rustango_jobs.view` | Die Seite, die Fehler und die Größen sehen |
+| `rustango_jobs.view_payload` | Die Eingabe eines Jobs (seinen Payload) sehen |
+| `rustango_jobs.manage` | Retry und Cancel |
+| `rustango_jobs.delete` | Delete |
+
+```rust
+// Dieser Benutzer darf schauen und Retry nutzen, aber nicht löschen.
+let admin = rustango::admin::Builder::new(pool)
+    .with_user_perms(["rustango_jobs.view".to_owned(), "rustango_jobs.manage".to_owned()])
+    .build();
+```
+
+Admin-Staff-Logins können nur `view` und `manage` haben. Ein schreibgeschützter
+Admin (`.read_only(["rustango_jobs"])` oder `.read_only_all()`) zeigt die Seite
+ohne Knöpfe. Die Tabellenliste des Admins (`show_only`) versteckt diese Seite
+nicht: das tun die Codenames. `migrate` legt die vier Codenames in jedem Tenant
+an.
+
+Der Pfad `__jobs` gehört dieser Seite. Ein Model mit der Tabelle `__jobs`
+stoppt den Admin-Build mit einer klaren Meldung. Benenne die Tabelle um.
+
+### Was die Seite nie zeigt
+
+- Ein **versiegelter** Payload (ein Job mit `PayloadCodec::Sealed`) wird nie
+  geöffnet. Die Seite zeigt nur „sealed“, die Schlüssel-ID und die Größe.
+- Ein normaler Payload braucht `view_payload`. Ohne siehst du nur die Größe.
+- Vom Kontext des Jobs zeigt die Seite nur „queued by“.
+
+Jede Aktion schreibt einen Eintrag ins Audit-Log („Activity“). Er behält
+Job-Typ, Queue, Versuche und Größen, dazu Länge und Hash des Fehlers. Nie den
+Fehlertext oder den Payload: ein Fehler kann persönliche Daten zitieren, und
+das Audit-Log lebt länger.
+
+### Jobs, die bleiben müssen
+
+Ein Job-Typ kann verlangen, dass die Seite ihn nicht abbricht oder löscht.
+Retry geht trotzdem. Das Schedules-Crate macht das für seinen Clock-Job:
+
+```rust
+rustango::inventory::submit! { rustango::jobs::ProtectedJob::new("app:clock") }
+```
+
+Die Seite zeigt nur die Datenbank-Queue (`DatabaseJobQueue`, `TenantJobs`).
+Die In-Memory-Queue lebt in einem Prozess, also kann keine Seite sie zeigen.
 
 ---
 
@@ -801,6 +986,13 @@ eigenen Pool der Queue tritt `dispatch` dem Block bei: Der Job wird mit ihm
 zurückgerollt, und kein Worker wacht vor dem Commit auf. Halte den `TxGuard` des
 Blocks nicht über den Aufruf hinweg.
 
+**Ein Job, den dieser Prozess nicht kennt.** Während eines Deploys kann ein alter
+Worker auf einen Job treffen, den nur das neue Release hat. Er legt den Job sofort
+zurück, und der Job verliert keinen Versuch. Danach lässt der Worker diesen
+Job-Typ in Ruhe, damit ein Worker mit dem Handler ihn nehmen kann. Das Log nennt
+jeden solchen Typ einmal. Registrierst du den Handler später, nimmt dieser Worker
+den Typ wieder.
+
 **Abgestürzte Worker wiederherstellen.** Stirbt ein Worker mitten im Job, bleibt
 die Zeile gesperrt, bis ein Sweep sie freigibt. Eine gestartete Queue fegt ihren
 eigenen Pool beim `start` und danach alle `min(Schwelle, 60s)` und entsperrt Zeilen,
@@ -841,6 +1033,23 @@ ein Job, der seinen Worker abstürzen lässt, landet also im Dead-Letter, sobald
 
 Sowohl der Dispatch-and-Run-Fluss als auch `reclaim_stuck_jobs` werden per
 Dogfooding gegen SQLite in `jobs_sqlite_live.rs` erprobt.
+
+---
+
+## Wer hat diesen Job gestartet?
+
+Um eine Hintergrundaufgabe gibt es keine Anfrage. Ohne Hilfe würde eine Audit-Zeile, die ein Job schreibt, `system` sagen, und „wer hat diesen Kunden gelöscht?“ hätte keine Antwort. Deshalb tragen die Queues einen kleinen Schnappschuss der Anfrage mit dem Job: wer ihn ausgelöst hat (die Audit-Quelle), die Zeitzonen-Überschreibung und die Schemanamen des Tenants. `InMemoryJobQueue` nimmt ihn bei `dispatch`, der `Scheduler` bei `every()`, und die Postgres-Queue speichert ihn in der Spalte `context` von `rustango_jobs`.
+
+Eine Transaktion, ein CSRF-Token oder ein Log-Label wird nie kopiert: Sie gehören zu einer Anfrage. Für dein eigenes `tokio::spawn` trägst du den Schnappschuss von Hand mit:
+
+```rust
+use rustango::core::task_context::TaskContext;
+
+let ctx = TaskContext::capture(); // still on the request here
+tokio::spawn(ctx.install(async move {
+    // audit rows written here name the person who started the request
+}));
+```
 
 ---
 
@@ -907,26 +1116,24 @@ auf. Code, der ein `Org` hält, etwa ein geplanter Task, nutzt
 `jobs.for_org(&org, &pools).await?`; ein `Org`, das nicht aus der Registry
 gelesen wurde, wird abgelehnt.
 
-**In einem Job.** `ctx.tenant()` nennt den Tenant und seinen Pool. Halte das
-`TenantJobs`-Handle fest, um einen Folge-Job auf demselben Tenant zu dispatchen:
+**In einem Job.** `ctx.tenant()` nennt den Tenant und seinen Pool, und
+`ctx.enqueue` reiht einen Folge-Job für denselben Tenant ein:
 
 ```rust
 use rustango::core::Column as _;
-use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::jobs::{Dispatch, JobCtx, JobError, JobRegistry as _};
 use rustango::sql::FetcherPool as _;
 
-let handle = jobs.clone();
-jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
-    let jobs = handle.clone();
-    async move {
-        let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
-        let lines = InvoiceLine::objects()
-            .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
-            .fetch(t.pool())
-            .await
-            .map_err(|e| JobError::Retryable(e.to_string()))?;
-        jobs.on(t).dispatch(&SendReceipt { lines: lines.len() }).await
-    }
+jobs.register_with(|job: CloseInvoice, ctx: JobCtx| async move {
+    let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+    let lines = InvoiceLine::objects()
+        .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+        .fetch(t.pool())
+        .await
+        .map_err(|e| JobError::Retryable(e.to_string()))?;
+    let receipt = SendReceipt { lines: lines.len() };
+    ctx.enqueue(&receipt, Dispatch::now()).await?;
+    Ok(())
 })
 .await;
 ```
@@ -937,6 +1144,38 @@ nennt den Tenant eines toten Jobs. Beide tragen neben dem Slug die Registry-Id,
 so dass ein gelöschter Tenant und ein neuer mit demselben Slug unterscheidbar
 sind.
 
+### Ein erster Job für jeden Tenant
+
+`on_tenant_ready` führt deine Funktion (einen *Hook*) aus, sobald die Job-Tabellen
+eines Tenants bereit sind. Das ist der Moment, den ersten Job eines Tenants
+einzureihen. Ein Tenant, den du später anlegst, bekommt ihn auch, ohne Neustart:
+
+```rust
+use rustango::jobs::{Dispatch, UniqueKey};
+
+jobs.on_tenant_ready(|ready| async move {
+    // The key keeps it at one waiting job, however often the hook runs.
+    let once = Dispatch::now().unique(UniqueKey::new("nightly-report")?);
+    ready.enqueue(&NightlyReport, once).await?;
+    Ok(())
+});
+```
+
+Stell dir den Empfang eines Hotels vor: Jeder neue Gast kommt dort vorbei, auch
+der, der um Mitternacht anreist. Die Regeln:
+
+- Setze ihn vor `start`. Mehrere Hooks laufen in der Reihenfolge, in der du sie
+  hinzugefügt hast.
+- Er kann für einen Tenant mehrmals laufen: in jedem Prozess, nach einem Neustart
+  und wenn ein Tenant zurückkommt oder in eine andere Datenbank umzieht. Sorge
+  dafür, dass der zweite Lauf nicht schadet, wie oben der eindeutige Schlüssel.
+- Gibt er einen Fehler zurück, paniert er oder dauert er länger als 10 Sekunden,
+  steht das im Log, und er läuft erneut: nach 1 Sekunde, dann 2, 4 und so weiter
+  bis 5 Minuten. Die Jobs des Tenants laufen zwischen den Versuchen weiter, und
+  andere Tenants warten nie.
+- Er bekommt den Pool des Tenants, `ready.pool()`, nie den der Registry. Halte ihn
+  kurz und reihe für lange Arbeit einen Job ein.
+
 ### Wie Worker Tenants finden
 
 - Ein untätiger Tenant wird mit einem einfachen Lesezugriff abgefragt, auf
@@ -945,8 +1184,10 @@ sind.
   auf seinen gecachten Pool. Eine Abfrage verdrängt nie einen Request-Pool und
   legt nie eine SQLite-Datei an.
 - Die Wartezeit zwischen Abfragen eines untätigen Tenants verdoppelt sich von
-  1 s bis `idle_poll_max` (Standard 5 Minuten), mit ±10 % Jitter. Ein
-  verzögerter Job wird aufgenommen, wenn er fällig ist.
+  1 s bis `idle_poll_max` (Standard 5 Minuten), mit ±10 % Jitter (einer
+  kleinen zufälligen Verschiebung, damit nicht alle Tenants im selben Moment
+  gelesen werden). Ein verzögerter Job hat keinen Jitter: Sein Tenant wird genau
+  zur Zeit des Jobs abgefragt.
 - Ein Dispatch über `on` oder `for_org` in diesem Prozess weckt seinen Tenant
   sofort. Ein beschäftigter Tenant läuft eine Scheibe (8 Jobs oder 250 ms) und
   stellt sich dann hinten an.
@@ -1006,6 +1247,83 @@ Lesezugriffe pro Sekunde.
   der nicht antwortet, belegt nie den Platz eines Jobs.
 - Ein Shutdown dauert höchstens `shutdown_grace`, plus eine halbe Sekunde, um
   die abgebrochenen Jobs zurückzugeben.
+
+### Benannte Queues
+
+Jeder Tenant hat eine Queue ohne Namen. Du kannst weitere anlegen, zum Beispiel
+eine Queue `bulk` für große Importe. So blockiert langsame Arbeit nie schnelle
+E-Mails. Denk an die Kassen im Supermarkt: ein voller Wagen an einer Kasse hält
+die Schnellkasse nicht auf.
+
+```rust
+use std::num::NonZeroUsize;
+use rustango::jobs::{JobSink as _, QueueLimits, QueueName, TenantJobs};
+
+let bulk = QueueName::new("bulk")?;
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())
+    .queue(
+        QueueLimits::new(bulk.clone())
+            .per_tenant(NonZeroUsize::new(2).unwrap()) // Jobs pro Tenant, pro Prozess
+            .workers(NonZeroUsize::new(4).unwrap()),   // höchstens 4 der 8 Worker
+    );
+
+// In einem Handler:
+jobs.on(&t).queue(bulk).dispatch(&ImportFile { id }).await?;
+```
+
+- Ein Queue-Name hat 1 bis 64 Zeichen: `a-z`, `0-9`, `_`, `-`, `.` und `:`.
+- `per_tenant` (Standard 1) begrenzt die Jobs eines Tenants in dieser Queue in
+  einem Prozess. `workers` begrenzt die ganze Queue über alle Tenants; ohne
+  Angabe darf sie jeden Worker nutzen.
+- Ist eine Queue voll, nimmt der Durchgang des Tenants einen Job aus seinen
+  anderen Queues. Er wartet nie auf einen Platz, während er einen Worker hält.
+- Ein Folge-Job (`ctx.enqueue`) landet in der Queue des Jobs, der ihn anlegt.
+- Die Queue ohne Namen führt nie Jobs einer benannten Queue aus. Du kannst in
+  eine Queue schicken, die dieser Prozess nicht ausführt: ein anderer Prozess
+  tut es. Das Log warnt einmal.
+
+### Limits über alle Prozesse
+
+Mit mehreren Pods zählt `per_tenant` pro Pod. Zwei Limits zählen über alle Pods,
+denn sie zählen die laufenden Zeilen in der eigenen `rustango_jobs` des Tenants.
+Du brauchst weder Redis noch eine weitere Datenbank.
+
+```rust
+use std::num::NonZeroU32;
+use rustango::jobs::{Dispatch, JobLimit, JobSink as _, TenantJobs};
+
+// Höchstens 3 Jobs eines Tenants laufen gleichzeitig, über alle Pods und Queues.
+let jobs = TenantJobs::new().per_tenant_cluster(NonZeroU32::new(3).unwrap());
+
+// Höchstens 2 Jobs mit diesem Schlüssel laufen gleichzeitig, etwa pro Mailserver.
+let limit = JobLimit::new("smtp:mail.example.com", NonZeroU32::new(2).unwrap())?;
+jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
+```
+
+- Ein Schlüssel gilt für alle Job-Typen und Queues eines Tenants. Jeder
+  wartende Job wird an seinem eigenen Maximum gemessen.
+- Ein Job mit Limit wird über eine Tabelle mit einer Zeile geholt,
+  `rustango_job_gate` (ein *Tor*: nur ein Worker geht gleichzeitig durch).
+  `migrate` legt sie in jedem Tenant an, dazu die Spalten `limit_key` und
+  `limit_max`. Fehlen sie, wird ein Job mit Limit mit dem Hinweis zur Lösung
+  abgelehnt, und Worker führen nie einen Job mit Limit ohne sein Limit aus.
+- Ist das Tor belegt, gibt der Worker seinen Platz zurück und versucht es nach
+  etwa 50 ms wieder. Ist ein Limit voll, wartet der Tenant 250 ms, dann bis zu
+  5 s. Ein Job, der in diesem Prozess endet, weckt ihn früher.
+- Ein Job mit Limit, der Platz hat, kommt nach `run_at` dran. Eine lange Reihe
+  freier Jobs schiebt ihn also nie ans Ende.
+- Mit `reclaim_stuck_after` wird ein Platz, den ein toter Prozess gesperrt
+  ließ, in jeder Queue frei, auch in Queues, die dieser Prozess nicht ausführt.
+- Kosten: ein Job ohne Limit zahlt nichts extra. Ein Job mit Limit braucht auf
+  PostgreSQL etwa 4 Datenbank-Rundreisen statt 1.
+- `DatabaseJobQueue` und `InMemoryJobQueue` beachten `Dispatch::limit` auch.
+- Ein toter Job mit Limit behält seinen Schlüssel in `rustango_jobs_failed`.
+
+Das Limit hält, sobald jeder Worker auf der Tabelle 0.98 mit denselben
+Einstellungen nutzt. Aktualisiere alle Worker, bevor du Limits nutzt. Eine
+Lücke: gibt ein Reclaim einen Job frei, dessen Worker in Wahrheit noch lebt
+(siehe `reclaim_stuck_after`), kann dieser Job kurz neben einem neuen laufen.
 
 ### Ohne den Supervisor
 
@@ -1156,8 +1474,9 @@ handle.shutdown().await;
 `JobQueue` ergänzt `start()`, `shutdown()` und `pending_count()` (Jobs, die auf
 Aufnahme warten). Importiere den Trait, dessen Methode du aufrufst. `TenantJobs`
 ist eine `JobRegistry`, und `TenantJobs::on` liefert einen `JobSink`.
-`Job::run_with` bekommt einen `JobCtx` (`id`, `attempt`, `stopping`, und
-`tenant` bei Tenant-Workern). Beide Queues haben `on_dead_letter` und `shutdown_grace`.
+`Job::run_with` bekommt einen `JobCtx` (`id`, `attempt`, `stopping`, `enqueue`, `pool`, und
+`tenant` bei Tenant-Workern). `TenantJobs` hat auch `on_tenant_ready`.
+Beide Queues haben `on_dead_letter` und `shutdown_grace`.
 `DatabaseJobQueue` ergänzt `ensure_table`, `with_workers`, `new`,
 `poll_interval`, `heartbeat_interval`, `queue_name`, `reclaim_stuck_after`, `no_reclaim`,
 `reclaim_stuck_jobs` und `purge_failed_jobs`. `jobs::inmemory_from_settings(&settings.jobs)` baut eine
@@ -1204,6 +1523,8 @@ sonst loggt es eine Warnung. Ein eigener Mailer gibt standardmäßig `false` zur
 - [Scheduler](manage.md) — für *zeitbasierte* wiederkehrende Arbeit in festem
   Intervall (`Scheduler::every` + `Duration`; keine Cron-Ausdrücke), im Gegensatz zu
   On-Demand-Jobs.
+- [Zeitpläne](schedules.md) — eine Zusatz-Crate: Jobs zu festen Zeiten (auch Cron und
+  Zeitzonen), ein Start pro Periode auf vielen Servern, im Admin änderbar.
 - [E-Mail](email.md) — die kanonische „mach es in einem Job"-Workload.
 - [Caching](caching.md) — der andere Weg, Request-Handler schnell zu halten.
 - [Signals](orm.md) — Fire-and-Forget-Hooks, die oft einen Job *dispatchen*.

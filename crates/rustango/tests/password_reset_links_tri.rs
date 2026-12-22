@@ -7,6 +7,9 @@
     feature = "testkit"
 ))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::time::Duration;
 
 use rustango::auth::flows::{
@@ -17,7 +20,6 @@ use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tri_dialect_test;
 
 const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
-const STRONG: &str = "brand-new-strong-password-7!";
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
@@ -67,7 +69,7 @@ async fn using_a_newer_link_ends_an_older_one(pool: &Pool) {
     confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &newer,
-        STRONG,
+        &secrets::password("brand-new-strong-password-7!"),
         SECRET,
     )
     .await
@@ -77,7 +79,7 @@ async fn using_a_newer_link_ends_an_older_one(pool: &Pool) {
     let res = confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &older,
-        "another-strong-pass-8?",
+        &secrets::password("another-strong-pass-8?"),
         SECRET,
     )
     .await;
@@ -91,7 +93,7 @@ async fn a_used_link_cannot_be_replayed(pool: &Pool) {
     confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &url,
-        STRONG,
+        &secrets::password("brand-new-strong-password-7!"),
         SECRET,
     )
     .await
@@ -99,7 +101,7 @@ async fn a_used_link_cannot_be_replayed(pool: &Pool) {
     let res = confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &url,
-        STRONG,
+        &secrets::password("brand-new-strong-password-7!"),
         SECRET,
     )
     .await;
@@ -112,7 +114,7 @@ async fn a_link_issued_after_the_last_change_works(pool: &Pool) {
     confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &link(pool, id),
-        STRONG,
+        &secrets::password("brand-new-strong-password-7!"),
         SECRET,
     )
     .await
@@ -125,7 +127,7 @@ async fn a_link_asked_for_just_after_a_change_works(pool: &Pool) {
     confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &link(pool, id),
-        STRONG,
+        &secrets::password("brand-new-strong-password-7!"),
         SECRET,
     )
     .await
@@ -139,7 +141,7 @@ async fn a_link_without_an_issue_time_is_refused(pool: &Pool) {
     let res = confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &url,
-        STRONG,
+        &secrets::password("brand-new-strong-password-7!"),
         SECRET,
     )
     .await;

@@ -4,6 +4,145 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.98.0] — 2026-12-21
+
+### Breaking changes
+
+- `PgEventBus::connect` is gone: use `connect_postgres(&pool, EventChannel)`, which names the app and can also read a previous secret. It uses another channel on the wire. See UPGRADING.md.
+- `Secrets::require` returns `SecretsError::NotFound` for a missing secret, not `Backend`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`, so a backend can say why a read failed.
+- `AzureIdentity` moved from `rustango::storage::azure` to `rustango::azure`; `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError`; its variants are `#[non_exhaustive]` and built with `client_secret(..)`, `workload_identity(..)` or `user_assigned(..)`. See UPGRADING.md.
+- The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
+
+### Changed
+
+- A dead job keeps its `max_attempts`, and a new `budget` column on both job tables holds the original number of runs, so every retry gives that many again.
+- `purge_failed_jobs` deletes by key in batches of 500, so it no longer deadlocks with a retry on MySQL.
+- Boot indexes on PostgreSQL are built `CONCURRENTLY` on a table with rows, one boot at a time, and an invalid one is rebuilt.
+- S3 and Azure storage errors from a failed request no longer contain the request URL, which can carry a signature or SAS token.
+- Azure storage on Entra ID: a token living five minutes or less is cached, not fetched for every call, and callers that get a 401 at the same time share one new token. A managed identity's token request never goes through a proxy.
+- A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
+- Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
+- `PgEventBus` is now an alias of `ClusterEventBus`, and `BusError` exists without the `postgres` feature.
+- A server waits, up to five seconds, for the locks and permits its last streams and jobs drop, so an MCP stream's cluster seat is free at once after a deploy, not after 90 seconds.
+- `DatabaseCache` purges expired rows in the order of their expiry, so a batch no longer sorts the whole backlog.
+- A dead worker's job limit seat in a queue no other process here runs is freed after at least five minutes, so a worker with a short `reclaim_stuck_after` does not free the seats of slower ones.
+- `grant_skill` and `revoke_skill` run in one transaction and notify after the commit, so a rolled back grant tells nobody.
+- A tenant whose job gate stays busy is asked less often: 50 ms, growing to half a second.
+- A managed identity's token URL must be `https`, or `http` to a loopback or link-local address. Another `http` host is refused, as the login URL already was.
+- An email address may hold any non-ASCII letter or symbol before the `@`, as `email_address` 0.2.10 and RFC 6531 allow; the mail doubles and email form fields follow. Non-ASCII spaces and control characters stay refused.
+- JSON from a request is refused by size before it is parsed: 64 MiB for a form field or an MCP message, 1 MiB for the provisioning webhook, 4 KiB for a geometry. The body limits you set still apply first.
+
+### Performance
+
+- A request that takes the tenant (`Tenant`, `TenantScope`) from a cached pool no longer allocates room for the code that opens one, in builds with the `postgres` feature.
+- Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
+- MySQL: the catalog lookups migrations make for one table (its indexes, foreign keys and columns) read only that table. Since 0.95.0 they read every table on the server, so with one database per tenant each new tenant slowed every migration.
+
+### Added
+
+- Admin: a Jobs page at `/__jobs` lists waiting, running and dead jobs of the admin's database, with retry, cancel and delete. Four codenames guard it (`rustango_jobs.view`, `view_payload`, `manage`, `delete`); sealed payloads are never opened, and the audit log keeps only the error's length and hash. `ProtectedJob` keeps a job type from being cancelled or deleted there; `AdminViewCtx::job_url` links to a job. A retry keeps the job's id, queue, unique key and limit. See UPGRADING.md.
+- Jobs: `run_history(RunHistory::new())` on `DatabaseJobQueue` and `TenantJobs` records every run that ended: due, started, finished, execution time and result, in the database that holds the job. Off by default, and off adds no statement. A row that cannot be written never changes the job. Read it on the Jobs page's new History tab, or with `runs`, `last_runs` and `run_summary`; `JobState` gains `Finished`.
+- Jobs: old runs are deleted by age in small steps (7 days for good runs, 90 for the rest), and `purge_failed_after` does the same for dead jobs. `HISTORY` and `HISTORY_ERRORS` on a job type limit what it records; a sealed job's error is stored as a length and a hash; `forget_runs` blanks the errors of one job.
+- Jobs page: a running job shows when it started, and the page says how long the oldest waiting job has been due. A read for the list stops after five seconds on PostgreSQL, MySQL and MariaDB.
+- Schedules: a schedule's page lists its last 20 runs with start, end, execution time and result, also the ones that started nothing. `keep_runs` sets how long they stay (90 days).
+- `make:worker` writes a queue with the run history on.
+- Schedules: the schedule page links its last job to the Jobs page, and the clock job cannot be cancelled or deleted there.
+- ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again. `RouteAction` sets codenames, a throttle, the object-permission hook and the OpenAPI body shapes; `ViewSetThrottle::with_actions` limits all actions without a rule of their own, each method with its own count. A misspelt hook name does not mount.
+- `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
+- `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`. A parent and a child its cascade deletes may go together.
+- `ViewSet::openapi_paths` describes actions, bulk delete, the parent key and its `404` on nested routes, lookup fields, `upsert_on_put` and singletons.
+- `testkit::secrets::password(label)` and `key(label)`: random secrets for tests, the same for one label during a run, so no test writes one in its source.
+- `QueryCounter::transactions()` counts the transactions a test began.
+- `#[serializer(computed_batch = "fn")]` fills a field for every row a ViewSet renders with one async call, so a count per row costs one query per page.
+- `#[serializer(many(writable))]` on a list of keys stores many-to-many links with their row: the difference only, in the row's transaction, each new key checked against the target's scopes, `"view"` hook and `related_filter`. Hooks read it with `WriteCtx::links`.
+- `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
+- Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too. A limited job is not starved by a free backlog, a dead pod's seat is freed in any queue, and an idle poll of a table without limited rows costs one statement, as before.
+- `Cli::mcp_events(McpEvents::new())` tells an agent's open MCP streams in every process when a skill is granted or revoked or gets new tools, also from `manage grant-skill`: one row in the tenant's `rustango_events`, in the change's transaction. Off by default; a second call with other secrets is an error.
+- `RUSTANGO_MCP_SSE_PER_AGENT_CLUSTER` caps an agent's open MCP streams over every process, counted in the shared cache. While the cache is down the per-process caps apply, with a warning.
+- `ClusterEventBus::table` carries `KeyedEventBus` events between processes on any database, through the `rustango_events` table: polled once a second, only while someone listens, sent with the `atomic` block, signed, and scoped to one tenant or the app. An `EventChannel` holds the scope, name, capacity and secrets; rows are purged after ten minutes, also when nobody listens. `run-workers` refuses a bus on the tenant registry (`BusError::InRegistry`). `manage createeventstable` makes the table without `migrate`.
+- `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
+- `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
+- `Storage::list(prefix, after, limit)` pages through files on `LocalStorage`, `InMemoryStorage`, `S3Storage` (ListObjectsV2) and `AzureBlobStorage` (List Blobs); a backend an app writes answers that it cannot list. `ObjectMeta` gains `etag`, `last_modified` and the object's own `metadata`.
+- `rustango::azure::AzureCredential` (feature `azure-identity`) gets Entra ID access tokens for any Azure service: one cached token per scope, shared by clones and concurrent callers, renewed before it ends, and dropped after a 401 with `refused`. `AzureIdentity::from_env()` picks workload identity or the managed identity. `AzureConfig::with_credential` lets storage share it.
+- JWT: `encode_claims` / `decode_claims` sign and verify your own claims struct; `Claims::from_typed` and `Claims::to_typed` do the same for key pairs and JWKS. Every check runs on the token's claims first.
+- `jwt::Validation::allow_expired()` reads a token whose `exp` has passed (logout, "link expired" pages). Off by default; signature, algorithm, `nbf`, `iss` and `aud` are still checked.
+- `sql::atomic_retry(&pool, RetryOptions::new(3), ..)` runs an `atomic` block again when it lost a deadlock, a serialization failure or a lock wait, with a jittered pause. Inside an open block it runs once. `ExecError::is_transient()` is public.
+- `sql::raw_query_rows` reads raw SQL without a struct: typed `SqlValue` cells and the column names, also for an empty result. `sql::raw_insert_id` returns the new row's id on every backend.
+- `core::funcs::now_plus_secs(n)`: "now plus n seconds" by the database's clock, for leases; `Dialect::utc_now_plus_secs_sql` is the raw SQL form.
+- `HttpClientBuilder::client_credentials(ClientCredentials::new(..))` signs an app's calls with an OAuth2 access token: fetched through the egress checks, shared by concurrent callers, renewed before it ends, and never logged. `HttpError::Token` says why there is none.
+- `RetryPolicy::retry_if(..)` chooses by status and headers which answers `HttpClient` retries. A POST still retries only with `send_with_retry(true)`.
+- `ViewSet::envelope(Envelope::new("data").field("status", "success"))` puts every success body in one outer object, also in the OpenAPI document. Errors stay outside.
+- `ViewSet::page_size_param("per_page")` renames the page-size query key, in the OpenAPI document too; `PageLinks::page_size_param` does the same for next and previous links.
+- A serializer per ViewSet action: `list_serializer`, `retrieve_serializer`, `create_serializer` and `update_serializer`, with `serializer` for the rest. A write answers with the retrieve one, and a list loads only the relations it shows. `ViewSet::openapi_schemas("Post")` gives one named schema per shape.
+- `SerializerContext::header`, `query` and `extension` let a `context` method read the request, never its `Authorization` or `Cookie`.
+- `ViewSet::unpaged(max_rows)` sends a short list at once. More rows than that is a `400`, never a list with rows missing.
+- `ViewSet::write_hooks` runs your code before and after each create, update and delete, in the row's transaction: read the old row, change a value, write other rows, stop the write. What a hook stores is checked again, a deadlock repeats the write once, and `ctx.after_commit(..)` runs work once the row is saved. `ViewSet::hook_timeout` sets the time limit, 10 seconds by default.
+- `#[serializer(validate_in = "fn")]`: an async check of a ViewSet's body in the write's transaction, so it can ask the database.
+- `ViewSet::lookup_field("slug")` names rows in the URL by a unique field, matched exactly on every backend; `Location` uses it too. New `Op::ExactEq` compares text byte for byte where MySQL's collation would not.
+- `ViewSet::upsert_on_put()`: `PUT` on a missing key creates the row, with the create codename and rules; two racing creates end as one create and one replace.
+- `ViewSet::singleton()` serves the one row the filter backends leave at the prefix itself (`GET`, `PUT`, `PATCH`), such as `/api/me/settings`.
+- `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
+- `Cache::delete_if` and `Cache::touch_if` delete or extend a key only while it still holds the expected value, in one atomic step on every built-in backend. `DistributedLock` releases with it, so a slow holder never frees the next holder's lock.
+- `DistributedLock::acquire(name, ttl, wait)` waits for a taken lock, with growing random pauses. Its error tells a timeout, a cache outage and a call inside an `atomic` block apart.
+- `cache::semaphore::Semaphore` (and `CacheScope::semaphore` per tenant) lets at most N holders in at once, over all pods. A permit is renewed while held, `permit.lost()` tells you to stop, and a crashed pod's permits end after their `ttl`.
+- `cache::StampedCache` (and `CacheScope::stamped` per tenant) keeps built values in memory and checks a small shared stamp at each read. `invalidate` makes every pod load again, after the commit.
+- `migrate` creates the `DatabaseCache` table `rustango_cache` in the single database and in every tenant, never in the registry, so a tenant's cache, locks and permits work without setup, also for a schema tenant's own role.
+- `run-workers` refuses to start when the shared cache is a `DatabaseCache` in the registry's database: workers use only the tenants' databases.
+- `run-workers --probe-addr <addr>` (or `RUSTANGO_PROBE_ADDR`, `[workers] probe_addr`) answers `/health` and `/ready` for a worker-only deployment, also while it waits for migrations. `/health` fails when the main loop or the tenant job supervisor stops turning. Off by default. `HealthRouter::live_check` makes `/health` fail when your own check says the process no longer works.
+- `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams after the commit.
+- `--all-tenants` runs an app or crate command once per active tenant, beside `--tenant <slug>`. A failing tenant does not stop the others; the command then fails and names each one. See UPGRADING.md.
+- `manage::ArgSpec` reads an app command's arguments as the built-in verbs read theirs: switches, options (`--days 3` or `--days=3`) and positionals. Unknown flags are refused; `--help` prints the usage. Built-in verbs accept `--flag=value` too.
+- `Cli::tenant_tasks(|pools| ..)` hands your own background tasks the server's tenant pools as a `TenantPoolsHandle` (`for_each_tenant`, `with_tenant`, `active_tenants`), in `run-server` and `run-workers`. `CommandContext::tenant_pools` gives app commands the same handle.
+- `Cli::on_tenant_migrated(|tenant| ..)` runs your function on each tenant after its migrations succeed, also while a new tenant is provisioned: schema and database mode, engine v1 and v2. It runs again on every later run, so make it safe to repeat. A failing hook fails that tenant (`TenancyError::MigratedHook`) and the others go on.
+- `MetricsRegistry::gauge(name, labels)`: a number that goes up and down (`set`, `inc`, `dec`), with labels as counters have, in the `/metrics` output.
+- `[mail] allow_recipients = ["ada@example.com", "*@example.com"]` limits who mail may go to, for a test server with live data. Anyone else in To, Cc or Bcc refuses the whole message (`MailError::RecipientNotAllowed`); `[]` refuses all mail, unset means no limit. `RecipientAllowList` puts the same limit on a mailer you build yourself.
+- `prune --batch <N>` and `PruneOptions::with_batch` delete old rows N at a time by primary key, each batch committed on its own; Ctrl-C or SIGTERM stops after the running batch and the total is reported. `prune_each_batch` calls you after each one. Without a size a model is still one `DELETE`.
+- `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
+- A custom admin view can render its page inside the admin's frame and ask what its user may do: `AdminViewCtx::from_extensions`, then `render(AdminPage)` and `holds(table, codename)`. The request carries one only after the view's own gate. `AdminHtml` escapes text and takes markup only through `trusted`.
+- `#[rustango(access = "own_pages")]` closes the admin's generic pages, ViewSets and template views for a table, superusers included, and leaves it to the custom admin views registered on it, which may then take the generic paths (`""`, `"new"`, `"{id}"`). Its permission codenames work as before, also for admin-staff logins.
+- `AdminViewCtx` tells a custom view whether the table is read-only, whether the user may read the audit log and whether it answers for a tenant; `TenantJobs::on` takes it.
+- `DatabaseJobQueue::states` tells where stored job ids stand: waiting, running or failed, with the error. With the run history on it also says `Finished`, so code that reads "no entry" as "done" must accept both.
+- `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
+- New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
+- Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
+- `InsertQuery::table_lock_wait(limit)`, also on `UpdateQuery`: one statement stops waiting after `limit` for a table an `ALTER TABLE` or `LOCK TABLES` holds, on MySQL and MariaDB. PostgreSQL has no such limit and refuses it; on SQLite it does nothing.
+- Library chains: `Library::sync_on` asks the server first, and on one without engine v2 (MariaDB) writes only the marker and sets `SyncReport::server_v1_only`.
+
+### Fixed
+
+- `dumpdata` works on a single database built with the `tenancy` feature: it skips the framework's tables that such an app never makes. Before, it failed on the first one.
+- `cargo rustango new --features` offers `azure-identity`.
+- The example `tenant_user_extension` builds on SQLite and MySQL too.
+- `cargo rustango new`: the development image (`Dockerfile.dev`) no longer runs as root. An older project that copies it needs `docker compose down` and new `cargo-*` volumes once.
+- A `Serializer` with a `TextEnum` field compiles with the `openapi` feature and lists the enum's names; so does one with no required field. Before, both were compile errors.
+- On a narrow screen the last row of the admin Details card no longer shows a short stray line under its label.
+- On a narrow screen the first value of an admin list row lines up with the others, and a list without checkboxes keeps no empty gap on the left.
+- Admin forms are no longer 8 px wider than the window on a desktop: the save bar ends where the page does.
+- The admin sidebar shows a model's `verbose_name_plural`, else its `verbose_name`, as the home page does. Before, it showed the Rust struct name.
+- JWT: a token with an `nbf` is refused while the system clock cannot be read; before, `allow_no_exp` skipped that check.
+- Engine v2 fills each tenant's content types and permission codenames after its migrations, as engine v1 does; before, `GenericForeignKey::for_target` failed in a new tenant. `seed-permissions` now also adds missing content types.
+- `dbmigrate make` works when a model adds a foreign key to another column of a framework table the project already points at; it declares just the new column. Before, it failed with "already exists".
+- Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
+- A database job queue hands a job it has no handler for back at once, with no attempt spent, and leaves that job type to other workers. Before, the row stayed locked for five minutes at a time.
+- `TenantJobs` runs a delayed job when it is due. Before, the jitter on every wait could start it up to 10 % of the wait late.
+- A database job queue tries the write that ends a job again (for up to 2 s) when it fails. Before, one failed write left the row locked and the finished job ran a second time after the reclaim.
+- A custom admin view in a tenant's admin gets the server's `Extension<TenantJobs>`. Before, the tenant router dropped it, so the view could not queue a job for its tenant.
+
+### Documentation
+
+- Serializers page (all locales): `#[serde(rename)]`, `skip` and `skip_serializing_if` do work on serializer fields; the page said they were ignored.
+- German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
+- Two new pages (all locales): running rustango on actix-web, and tuning its speed on axum.
+- Speed page (all locales): load many rows with one `is_in` query instead of a query per id.
+- Dynamic models (runtime models) have a full guide with a complete example, and the README, the models and ORM guides, common tasks, the glossary and the cookbook now lead to it.
+- Release notes in plain words for 0.96.0, 0.97.0, 0.97.1 and 0.97.2.
+- For AI agents: a short card per feature in the crate's `agents/` folder, the index `llms.txt`, and the page "Using AI agents with Rustango". The examples on the cards run as doctests.
+- README: `email-smtp` and `csrf` are on by default or with `batteries`; `dyn_models` and `http2` are in the feature table.
+- New page "Architecture": the layers of an app, the job of each one, where your code goes, what the structure asks of you and what it gives you. Its example is compiled and run.
+- Getting started, the deploy step: it sets `JWT_SECRET`, makes the secrets once, creates the first admin on the server, and shows how to use your own Windows computer as the server.
+- Roadmap: 0.99.0 is on it, and features that shipped since 0.95.0 are no longer listed as planned.
+- New page "Recommended add-on crates" (all locales): the sign-in provider and the CMS, and which Rustango version each one needs.
+
 ## [0.97.2] — 2026-12-19
 
 ### Performance

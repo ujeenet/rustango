@@ -3,6 +3,9 @@
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -15,7 +18,6 @@ use rustango::tenancy::{Operator, OperatorTotp, TenantPools};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "operator-password-totp";
 const SESSION: &str = "rustango_op_session";
 const PENDING: &str = "rustango_op_totp";
 const KEY: &str = "operator-console-totp-tri-key-0123456789";
@@ -77,7 +79,7 @@ fn app(pool: &Pool, require: bool) -> Router {
 async fn operator(pool: &Pool) -> Operator {
     let mut op = Operator::new(
         unique("totp"),
-        rustango::auth::passwords::hash_async(PASSWORD)
+        rustango::auth::passwords::hash_async(&secrets::password("operator-password-totp"))
             .await
             .unwrap(),
     );
@@ -134,7 +136,11 @@ async fn password_step(app: &Router, op: &Operator) -> Response {
         "POST",
         "/login",
         "",
-        format!("username={}&password={PASSWORD}&next=/orgs", op.username),
+        format!(
+            "username={}&password={pw_operator_password_totp}&next=/orgs",
+            op.username,
+            pw_operator_password_totp = secrets::password("operator-password-totp")
+        ),
     )
     .await
 }

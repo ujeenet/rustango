@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
 /**
@@ -14,9 +15,10 @@ import { expect, test } from '@playwright/test';
  * server suite doesn't trip the unique constraint across reruns.
  */
 
-const tag = () => `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+const tag = () => randomBytes(6).toString('hex');
+const newPassword = () => randomBytes(12).toString('hex');
 
-async function register(request, suffix: string, password = 'strong-pw-12345') {
+async function register(request, suffix: string, password = newPassword()) {
   const username = `u-${suffix}`;
   const email = `u-${suffix}@example.com`;
   const resp = await request.post('/accounts/register', {
@@ -47,7 +49,7 @@ test.describe('accounts auth', () => {
   test('duplicate username rejected by unique constraint', async ({ request }) => {
     const { username } = await register(request, tag());
     const dup = await request.post('/accounts/register', {
-      data: { username, email: `other-${tag()}@example.com`, password: 'another-pw-12345' },
+      data: { username, email: `other-${tag()}@example.com`, password: newPassword() },
     });
     expect(dup.status()).toBe(409);
   });
@@ -67,14 +69,14 @@ test.describe('accounts auth', () => {
   test('login with wrong password returns 401', async ({ request }) => {
     const { username } = await register(request, tag());
     const resp = await request.post('/accounts/login', {
-      data: { username, password: 'definitely-wrong' },
+      data: { username, password: newPassword() },
     });
     expect(resp.status()).toBe(401);
   });
 
   test('login with unknown username returns 401', async ({ request }) => {
     const resp = await request.post('/accounts/login', {
-      data: { username: `nobody-${tag()}`, password: 'pw-pw-pw-pw' },
+      data: { username: `nobody-${tag()}`, password: newPassword() },
     });
     expect(resp.status()).toBe(401);
   });

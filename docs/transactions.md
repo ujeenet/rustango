@@ -17,6 +17,7 @@ For a plain transaction handle (`transaction_pool`) and row locks, see the
 - [Nested blocks](#nested-blocks)
 - [After the commit](#after-the-commit)
 - [When a statement fails](#when-a-statement-fails)
+- [Run it again after a conflict](#run-it-again-after-a-conflict)
 - [SQLite takes the write lock at BEGIN](#sqlite-takes-the-write-lock-at-begin)
 - [Isolation levels and settings](#isolation-levels-and-settings)
 - [Is this code in a block?](#is-this-code-in-a-block)
@@ -230,6 +231,44 @@ atomic(pool, move |_tx| {
 Raw SQL that ends the transaction (`COMMIT`, `ROLLBACK`, or a statement MySQL
 commits on) makes the block return `ExecError::AtomicEndedEarly`. Statements
 after it ran without a transaction, so do not retry blindly.
+
+## Run it again after a conflict
+
+Two transactions can get in each other's way. In a *deadlock*, each waits for a
+row the other one holds, like two people in a narrow door who both say "after
+you". The database then stops one of them with an error. Nothing is wrong with
+your code: run the block again and it works. `atomic_retry` does that for you:
+
+```rust
+use rustango::sql::{atomic_retry, raw_execute_pool, RetryOptions};
+
+atomic_retry(&pool, RetryOptions::new(3), |_tx| {
+    let p = pool.clone();   // a fresh clone for each run
+    Box::pin(async move {
+        raw_execute_pool("UPDATE stock SET n = n - 1 WHERE id = 1", vec![], &p).await
+    })
+})
+.await?;
+```
+
+- **What is retried:** a deadlock, a serialization failure, a MySQL lock-wait
+  timeout, a busy SQLite file, no free connection. `ExecError::is_transient()`
+  answers the same question in your own code. Every other error returns at once.
+- **How often:** `RetryOptions::new(3)` means three runs at most, the first one
+  included (20 is the highest). When the last run loses too, you get its error.
+- **The pause:** about 50 ms, doubled each time up to 2 s, with a random part,
+  so two blocks that met once do not meet again. Change it with
+  `.backoff(first, max)`.
+- **Isolation level:** `.atomic(AtomicOptions::new().isolation(..))`.
+- **Side effects:** the closure can run several times, and the database undoes
+  the lost runs. It cannot undo a mail: send it from `on_commit`, which fires
+  once, for the run that commits.
+- **Inside an open block**, on any pool, `atomic_retry` runs its block once and
+  never again. The lost transaction is the outer one, and only the outer block
+  can start over. You get the error; put `atomic_retry` around the outermost
+  block.
+- **MySQL:** keep `CREATE TABLE` and other DDL out of the block. DDL commits, so
+  a second run would repeat work that is already stored.
 
 ## SQLite takes the write lock at BEGIN
 

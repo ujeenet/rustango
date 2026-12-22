@@ -35,6 +35,9 @@
 //! params also match one, such as `"{id}"` or `"{id}/edit"`, wins that
 //! route for the table; the Builder warns about it.
 //!
+//! A model with `access = "own_pages"` has no built-in pages, so its views may
+//! take these paths: `""` is then its page in the sidebar, `"new"` its Add link.
+//!
 //! Handlers run inside the admin's session-auth scope when one is
 //! configured, so the operator must be signed in to reach them.
 //!
@@ -43,6 +46,9 @@
 //! rest get 403. A trailing `perm = "publish"` asks for
 //! `{table}.publish` instead. Without `with_user_perms` the user acts as
 //! superuser, who holds every codename, so a declared `perm` passes.
+//!
+//! To answer with a page that looks like the rest of the admin, or to ask
+//! what the user may do, see [`frame`](super::frame).
 
 use axum::http::Method;
 use axum::response::Response;
@@ -64,6 +70,7 @@ pub type CustomViewHandler =
 
 /// One custom view registration, collected by inventory via
 /// [`crate::register_admin_view!`].
+#[non_exhaustive]
 pub struct AdminCustomView {
     /// Model table the view belongs to. Must equal
     /// `ModelSchema::table`; the Builder skips unregistered tables.
@@ -85,6 +92,34 @@ pub struct AdminCustomView {
     /// `None` means `view` for a safe method and `change` for a write,
     /// checked only under `Builder::with_user_perms`.
     pub perm: Option<&'static str>,
+}
+
+impl AdminCustomView {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        table: &'static str,
+        suffix: &'static str,
+        method: Method,
+        label: &'static str,
+        handler: CustomViewHandler,
+    ) -> Self {
+        Self {
+            table,
+            suffix,
+            method,
+            label,
+            handler,
+            perm: None,
+        }
+    }
+
+    /// Ask for this action codename.
+    #[must_use]
+    pub const fn perm(mut self, perm: &'static str) -> Self {
+        self.perm = Some(perm);
+        self
+    }
 }
 
 impl AdminCustomView {
@@ -186,23 +221,17 @@ fn covers(custom: &str, built_in: &str) -> bool {
 /// ```
 #[macro_export]
 macro_rules! register_admin_view {
-    ($table:expr, $suffix:expr, $method:expr, $label:expr, $handler:expr $(,)?) => {
-        $crate::register_admin_view!(@entry $table, $suffix, $method, $label, $handler, ::core::option::Option::None);
-    };
-    ($table:expr, $suffix:expr, $method:expr, $label:expr, $handler:expr, perm = $perm:expr $(,)?) => {
-        $crate::register_admin_view!(@entry $table, $suffix, $method, $label, $handler, ::core::option::Option::Some($perm));
-    };
-    (@entry $table:expr, $suffix:expr, $method:expr, $label:expr, $handler:expr, $perm:expr) => {
+    ($table:expr, $suffix:expr, $method:expr, $label:expr, $handler:expr $(, perm = $perm:expr)? $(,)?) => {
         // Wrap the user's expression in a non-capturing fn, so the
         // inventory entry holds a plain fn pointer, which is const
         // constructible. A closure with no captures fits.
         $crate::inventory::submit! {
-            $crate::admin::custom_views::AdminCustomView {
-                table: $table,
-                suffix: $suffix,
-                method: $method,
-                label: $label,
-                handler: {
+            $crate::admin::custom_views::AdminCustomView::new(
+                $table,
+                $suffix,
+                $method,
+                $label,
+                {
                     fn __rustango_admin_view_handler(
                         pool: $crate::sql::Pool,
                         req: ::axum::http::Request<::axum::body::Body>,
@@ -211,8 +240,8 @@ macro_rules! register_admin_view {
                     }
                     __rustango_admin_view_handler
                 },
-                perm: $perm,
-            }
+            )
+            $(.perm($perm))?
         }
     };
 }

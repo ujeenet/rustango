@@ -324,6 +324,29 @@ pub fn secure_cookies() -> bool {
     resolve_secure_cookies(SECURE_COOKIES_OVERRIDE.get().copied(), &tier_from_env())
 }
 
+/// The `Set-Cookie` header of a console cookie: `HttpOnly`, `SameSite=Lax`, no
+/// `Domain`, and `Secure` as [`secure_cookies`] says. A `max_age` of zero or
+/// less (seconds) deletes the cookie, with the same attributes it was set with.
+#[cfg(feature = "tenancy")]
+pub(crate) fn console_cookie(
+    name: &str,
+    value: &str,
+    path: &str,
+    max_age: i64,
+) -> axum::http::HeaderValue {
+    use crate::http::cookies::{Cookie, SameSite};
+    let ttl = std::time::Duration::from_secs(u64::try_from(max_age).unwrap_or(0));
+    let mut cookie = Cookie::new(name, value)
+        .path(path)
+        .http_only()
+        .same_site(SameSite::Lax)
+        .max_age(ttl);
+    if secure_cookies() {
+        cookie = cookie.secure();
+    }
+    cookie.header_value().expect("cookie is ascii")
+}
+
 /// The secret is unset, so sessions end on every restart.
 fn warn_secret_unset() {
     tracing::warn!(

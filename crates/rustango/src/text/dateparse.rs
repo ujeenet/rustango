@@ -4,7 +4,7 @@
 //! does not parse. Use them on strings from JSON bodies, form fields
 //! and query strings.
 //!
-//! ```ignore
+//! ```
 //! use rustango::text::dateparse::{parse_date, parse_time, parse_datetime, parse_duration};
 //!
 //! assert!(parse_date("2026-06-04").is_some());
@@ -23,7 +23,7 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 /// Out-of-range dates such as `2026-02-30` or `2026-13-01` give
 /// `None`. Surrounding whitespace is not allowed, so trim it first.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::dateparse::parse_date;
 /// assert_eq!(
 ///     parse_date("2026-06-04").map(|d| d.to_string()),
@@ -40,7 +40,7 @@ pub fn parse_date(s: &str) -> Option<NaiveDate> {
 /// Parse an ISO 8601 time (`HH:MM:SS[.fff]`) into a `NaiveTime`.
 /// Fractional seconds are optional. A timezone is not accepted.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::dateparse::parse_time;
 /// assert!(parse_time("12:30:00").is_some());
 /// assert!(parse_time("12:30:00.123").is_some());
@@ -60,7 +60,7 @@ pub fn parse_time(s: &str) -> Option<NaiveTime> {
 ///
 /// An input with no zone is read as UTC.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::dateparse::parse_datetime;
 /// assert!(parse_datetime("2026-06-04T12:30:00Z").is_some());
 /// assert!(parse_datetime("2026-06-04T12:30:00+02:00").is_some());
@@ -98,7 +98,7 @@ pub fn parse_datetime(s: &str) -> Option<DateTime<Utc>> {
 /// The output is `"<n> day[s], HH:MM:SS"` when there is at least one
 /// day, else `"HH:MM:SS"`. A sub-second part is added as `.ffffff`.
 ///
-/// ```ignore
+/// ```
 /// use std::time::Duration;
 /// use rustango::text::dateparse::duration_string;
 /// assert_eq!(duration_string(Duration::from_secs(9000)), "02:30:00");
@@ -189,7 +189,7 @@ pub fn duration_iso_string(d: Duration) -> String {
 /// Anything else gives `None`. A negative duration is never
 /// accepted, because `std::time::Duration` is unsigned.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::dateparse::parse_duration;
 /// use std::time::Duration;
 ///

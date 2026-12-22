@@ -8,6 +8,9 @@
     feature = "testkit"
 ))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::path::Path;
 
 use axum::body::Body;
@@ -20,8 +23,6 @@ use rustango::admin::AdminUser;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
-
-const PASSWORD: &str = "admin-staff-tri-pw-1";
 
 #[derive(Model, Debug, Clone)]
 #[rustango(
@@ -89,6 +90,104 @@ rustango::register_admin_view!(
     perm = "report",
 );
 
+// Says which codenames the admin's own check grants the user.
+rustango::register_admin_view!(
+    "ast_note",
+    "holds",
+    axum::http::Method::GET,
+    "Holds",
+    |_pool, req: Request<Body>| async move {
+        use axum::response::IntoResponse;
+        use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+        let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let held: Vec<String> = [
+            ("ast_note", "view"),
+            ("ast_note", "change"),
+            ("ast_note", "publish"),
+            ("ast_secret", "publish"),
+            ("rustango_admin_users", "view"),
+        ]
+        .iter()
+        .filter(|(t, c)| ctx.holds(t, c))
+        .map(|(t, c)| format!("{t}.{c}"))
+        .collect();
+        let body = AdminHtml::text(&format!("holds=[{}]", held.join(" ")));
+        ctx.render(AdminPage::new("Holds", body))
+    },
+);
+
+/// Served by its own pages alone.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "ast_own",
+    display = "label",
+    access = "own_pages",
+    audit(track = "label"),
+    permissions,
+    extra_permissions = "run:Can run",
+    admin(actions = "delete_selected")
+)]
+#[allow(dead_code)]
+pub struct Own {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub label: String,
+}
+
+/// Points at [`Own`], whose rows no generic page may name.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "ast_pointer")]
+#[allow(dead_code)]
+pub struct Pointer {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "ast_own", on = "id")]
+    pub own_id: i64,
+}
+
+async fn own_page(_pool: Pool, req: Request<Body>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let held: Vec<&str> = ["view", "add", "change", "delete", "run"]
+        .into_iter()
+        .filter(|c| ctx.holds("ast_own", c))
+        .collect();
+    let text = format!("own {} [{}]", req.uri().path(), held.join(" "));
+    ctx.render(AdminPage::new("Own", AdminHtml::text(&text)))
+}
+
+// Its pages take the generic paths, the detail's under another param name.
+rustango::register_admin_view!("ast_own", "", axum::http::Method::GET, "Own", own_page);
+rustango::register_admin_view!(
+    "ast_own",
+    "new",
+    axum::http::Method::GET,
+    "Add",
+    own_page,
+    perm = "add"
+);
+rustango::register_admin_view!(
+    "ast_own",
+    "{id}",
+    axum::http::Method::GET,
+    "Detail",
+    own_page
+);
+rustango::register_admin_view!(
+    "ast_own",
+    "{id}/run",
+    axum::http::Method::POST,
+    "Run",
+    own_page,
+    perm = "run"
+);
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     // Shared with other suites: create what is missing, never drop.
@@ -108,6 +207,9 @@ async fn setup(pool: &Pool) {
     fresh_table::<Note>(pool).await;
     fresh_table::<Secret>(pool).await;
     drop_table(pool, "ast_book").await;
+    drop_table(pool, "ast_pointer").await;
+    fresh_table::<Own>(pool).await;
+    fresh_table::<Pointer>(pool).await;
     fresh_table::<Shelf>(pool).await;
     fresh_table::<Book>(pool).await;
 }
@@ -138,7 +240,12 @@ fn staff_app(pool: &Pool) -> Router {
 }
 
 async fn user(pool: &Pool, prefix: &str, superuser: bool) -> AdminUser {
-    let mut u = AdminUser::new_with_password(unique(prefix), PASSWORD, superuser).unwrap();
+    let mut u = AdminUser::new_with_password(
+        unique(prefix),
+        &secrets::password("admin-staff-tri-pw-1"),
+        superuser,
+    )
+    .unwrap();
     u.insert(pool).await.expect("admin user");
     // The shared database may hold another suite's SSO link to this reused id.
     #[cfg(feature = "sso")]
@@ -223,7 +330,11 @@ async fn send(app: &Router, method: &str, uri: &str, form: &str, cookie: &str) -
 }
 
 async fn sign_in(app: &Router, u: &AdminUser) -> Reply {
-    let form = format!("_csrf=t&username={}&password={PASSWORD}", u.username);
+    let form = format!(
+        "_csrf=t&username={}&password={pw_admin_staff_tri_pw_1}",
+        u.username,
+        pw_admin_staff_tri_pw_1 = secrets::password("admin-staff-tri-pw-1")
+    );
     send(app, "POST", "/login", &form, "").await
 }
 
@@ -906,6 +1017,166 @@ async fn cli_verbs_manage_staff_roles(pool: &Pool) {
     assert_eq!(roles[0].name, name);
 }
 
+/// A view asks what its user holds through the admin's own check: a role's
+/// grant, a personal deny over it, an admin-only table, a superuser.
+async fn a_view_asks_what_its_user_holds(pool: &Pool) {
+    let app = staff_app(pool);
+    let holds = |cookie: String| {
+        let app = app.clone();
+        async move { get(&app, "/ast_note/holds", &cookie).await }
+    };
+    let viewer = staff(pool, "hview", &["ast_note.view"]).await;
+    let r = holds(login(&app, &viewer).await).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("holds=[ast_note.view]"), "{}", r.body);
+    assert!(r.body.contains(&viewer.username), "no frame: {}", r.body);
+
+    let codenames = [
+        "ast_note.view",
+        "ast_note.publish",
+        "rustango_admin_users.view",
+    ];
+    let publisher = staff(pool, "hpub", &codenames).await;
+    let c = login(&app, &publisher).await;
+    let r = holds(c.clone()).await;
+    assert!(
+        r.body.contains("holds=[ast_note.view ast_note.publish]"),
+        "{}",
+        r.body
+    );
+    AdminUserPermission::new(id_of(&publisher), "ast_note.publish", false)
+        .insert(pool)
+        .await
+        .unwrap();
+    let r = holds(c).await;
+    assert!(r.body.contains("holds=[ast_note.view]"), "{}", r.body);
+
+    let root = user(pool, "hroot", true).await;
+    let r = holds(login(&app, &root).await).await;
+    assert!(
+        r.body.contains(
+            "holds=[ast_note.view ast_note.change ast_note.publish \
+             ast_secret.publish rustango_admin_users.view]"
+        ),
+        "{}",
+        r.body
+    );
+
+    // The frame does not open the route: no view codename, no page.
+    let out = staff(pool, "hout", &["ast_note.publish"]).await;
+    let r = holds(login(&app, &out).await).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(!r.body.contains("holds=["), "{}", r.body);
+    let r = holds(String::new()).await;
+    assert!(!r.body.contains("holds=["), "{} {}", r.status, r.body);
+}
+
+/// An `own_pages` table: its own pages by codename, no generic one for a
+/// superuser either, and no generic page elsewhere names its rows.
+async fn own_pages_close_the_generic_ones(pool: &Pool) {
+    let mut own = Own {
+        id: Auto::default(),
+        label: "marker_own".into(),
+    };
+    own.insert(pool).await.expect("own");
+    let id = *own.id.get().expect("pk");
+    let mut pointer = Pointer {
+        id: Auto::default(),
+        own_id: id,
+    };
+    pointer.insert(pool).await.expect("pointer");
+    let app = staff_app(pool);
+
+    let root = login(&app, &user(pool, "oroot", true).await).await;
+    let page = |uri: String, cookie: String| {
+        let app = app.clone();
+        async move { get(&app, &uri, &cookie).await }
+    };
+    for uri in [
+        "/ast_own".to_owned(),
+        "/ast_own/new".to_owned(),
+        format!("/ast_own/{id}"),
+    ] {
+        let r = page(uri.clone(), root.clone()).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+        let all = format!("own {uri} [view add change delete run]");
+        assert!(r.body.contains(&all), "{uri}: {}", r.body);
+        assert!(!r.body.contains("marker_own"), "{uri}: {}", r.body);
+    }
+    let home = page("/".to_owned(), root.clone()).await.body;
+    assert!(home.contains(r#"href="/ast_own""#), "{home}");
+    assert!(home.contains(r#"href="/ast_own/new""#), "{home}");
+
+    // No page of its own there, so nothing answers; 405 on its GET paths.
+    let form = format!("label=taken&action=delete_selected&_selected={id}");
+    for (method, uri, want) in [
+        ("GET", format!("/ast_own/{id}/edit"), StatusCode::NOT_FOUND),
+        (
+            "POST",
+            format!("/ast_own/{id}/delete"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            "/ast_own".to_owned(),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            "POST",
+            format!("/ast_own/{id}"),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            "POST",
+            "/ast_own/__action".to_owned(),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+    ] {
+        let r = send(&app, method, &uri, &form, &root).await;
+        assert_eq!(r.status, want, "{method} {uri}: {}", r.body);
+    }
+    let rows = Own::objects().fetch(pool).await.expect("rows");
+    assert_eq!(rows.len(), 1, "a generic write went through");
+    assert_eq!(rows[0].label, "marker_own");
+    for uri in ["/ast_pointer".to_owned(), "/ast_pointer/new".to_owned()] {
+        let r = page(uri.clone(), root.clone()).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+        assert!(!r.body.contains("marker_own"), "{uri}: {}", r.body);
+    }
+
+    // Staff reach it without `staff_tables`, each page by its codename.
+    let viewer = login(&app, &staff(pool, "oview", &["ast_own.view"]).await).await;
+    let r = page("/ast_own".to_owned(), viewer.clone()).await;
+    assert!(r.body.contains("own /ast_own [view]"), "{}", r.body);
+    let home = page("/".to_owned(), viewer.clone()).await.body;
+    assert!(home.contains(r#"href="/ast_own""#), "{home}");
+    assert!(!home.contains("/ast_own/new"), "{home}");
+    for (method, uri) in [
+        ("GET", "/ast_own/new".to_owned()),
+        ("POST", format!("/ast_own/{id}/run")),
+    ] {
+        let r = send(&app, method, &uri, "", &viewer).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{uri}: {}", r.body);
+    }
+    let runner = staff(pool, "orun", &["ast_own.view", "ast_own.run"]).await;
+    let runner = login(&app, &runner).await;
+    let r = send(&app, "POST", &format!("/ast_own/{id}/run"), "", &runner).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("[view run]"), "{}", r.body);
+    // Without `view` there is no page, and no link to one.
+    let out = login(&app, &staff(pool, "oout", &["ast_own.run"]).await).await;
+    let r = page("/ast_own".to_owned(), out.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let home = page("/".to_owned(), out).await.body;
+    assert!(!home.contains("ast_own"), "{home}");
+
+    let viewset = std::panic::catch_unwind(|| {
+        let own = <Own as rustango::core::Model>::SCHEMA;
+        let _ = rustango::api::viewset::ViewSet::for_model(own, &["id"]);
+    });
+    assert!(viewset.is_err(), "a ViewSet served it");
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -925,5 +1196,7 @@ tri_dialect_test!(
         cli_verbs_manage_staff_roles,
         staff_never_clean_the_audit_log,
         sso_errors_show_on_the_login_page,
+        a_view_asks_what_its_user_holds,
+        own_pages_close_the_generic_ones,
     ],
 );

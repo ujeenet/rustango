@@ -32,6 +32,7 @@
 //! `ping` to check the server is alive.
 
 pub mod auth;
+pub(crate) mod cluster;
 mod handlers;
 pub mod notifications;
 pub mod oauth;
@@ -53,6 +54,7 @@ mod types;
 pub mod utilities;
 
 pub use auth::{issue_agent_token, verify_agent_token, verify_raw_agent_credential, McpAgent};
+pub use cluster::{McpEvents, McpEventsError};
 pub use handlers::register_instructions;
 pub use notifications::{
     notify_prompts_list_changed, notify_resources_list_changed, notify_tools_list_changed,

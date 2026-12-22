@@ -95,6 +95,42 @@ Without a base URL, `url()` returns `None`. Then either serve the folder with
 the bytes through your own handler ([Large files](#large-files-stream-them)).
 `LocalStorage` also guards against path traversal in keys.
 
+**Listing files.** `list(prefix, after, limit)` gives one *page*: up to `limit`
+files (1 to 1000) whose key starts with `prefix`, in key order. A page is like
+one page of a phone book: `next` says where the next page starts. Pass it back
+as `after`; `None` means this was the last page.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Every built-in backend can list: `LocalStorage`, `InMemoryStorage`, `S3Storage`
+(needs `s3:ListBucket`) and `AzureBlobStorage`. A backend you write yourself gets
+an error ("this backend cannot list objects") until you add `list`. Treat
+`next` as opaque text: each backend writes its own kind, so pass it only to
+the same backend, with the same prefix, that gave it. A prefix that would
+leave the storage root, such as `../`, is refused with `InvalidPath`.
+`LocalStorage` walks the folder the prefix names for every page, so keep very
+large folders on S3 or Azure.
+
+Each listed file, and `metadata(key)`, has an `ObjectMeta`: `size`,
+`content_type`, `etag` (a version tag that changes when the file does),
+`last_modified`, and `metadata`, the file's own name-value pairs (S3
+`x-amz-meta-*`, Azure `x-ms-meta-*`, names in lowercase). Local and memory disks
+have no `etag` or `metadata`; an S3 listing has no type or metadata, so call
+`metadata(key)` when you need them.
+
 ---
 
 ## Step 3 — Accept an upload
@@ -459,12 +495,101 @@ let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 With a managed identity, workload identity or client secret instead of the account key, calls use Entra ID bearer tokens and presigned URLs are user delegation SAS signed with a key from `Get User Delegation Key`. Works with shared-key access disabled. Tokens and keys are cached until shortly before they expire, and a 401 fetches a fresh token and retries once (not for a streamed body). The identity needs `Storage Blob Data Contributor` and `Storage Blob Delegator`. `AzureConfig::token_url` overrides the metadata or login URL.
 
 ```rust
-use rustango::storage::azure::{AzureConfig, AzureIdentity};
+use rustango::azure::AzureIdentity;
+use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
-// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+// and `AzureIdentity::client_secret(tenant_id, client_id, secret)`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
+
+A *SAS* (shared access signature) is a signed text that grants some rights
+(read, write, list) until a date. Think of a day pass instead of a house key.
+`AzureConfig::sas` signs every call with one:
+
+```rust
+// The token from the portal's "Shared access signature" page, with or without `?`.
+let sas = std::env::var("AZURE_STORAGE_SAS")?;
+let cfg = AzureConfig::sas("https://myaccount.blob.core.windows.net", sas, "uploads");
+```
+
+- The URL must start with `https://`: the token rides in every request URL.
+  Anything else is refused by `AzureBlobStorage::new`, as is a SAS together
+  with an identity or credential.
+- `Debug` shows `<redacted>` in place of the token, and no error text holds a
+  request URL.
+- `presigned_get_url` and `presigned_put_url` return `None`: a presigned URL
+  would hand your whole SAS to the browser. Use an account key or an identity
+  for direct uploads.
+- When the SAS ends, calls fail with `403`. Put a new one in place and build the
+  storage again.
+
+### Signing in to Azure: `AzureCredential`
+
+An *access token* is a short-lived password that Azure gives your app. Your
+app shows it to an Azure service (Blob Storage, Key Vault) on every call.
+`AzureCredential` (feature `azure-identity`, which `storage-azure` turns on)
+gets these tokens for you and keeps them until shortly before they end. Think
+of it as a key ring: one ring, a key for each door.
+
+```rust
+use rustango::azure::{AzureCredential, AzureIdentity};
+
+// On AKS this is workload identity; anywhere else, the managed identity.
+let cred = AzureCredential::new(AzureIdentity::from_env()?)?;
+
+// A *scope* names the service the token is for.
+let token = cred.token("https://vault.azure.net/.default").await?;
+let header = format!("Bearer {}", token.secret());
+
+// Storage can use the same credential, so both share its tokens.
+let cfg = AzureConfig::with_credential("myaccount", cred.clone(), "uploads");
+```
+
+Who signs in (`AzureIdentity`):
+
+| Identity | When |
+|---|---|
+| `managed_identity()`, `user_assigned(client_id)` | App Service, a VM, Container Apps. The platform gives the app an identity; no secret to keep. `managed_identity()` is the system-assigned one. |
+| `workload_identity(tenant_id, client_id, file)` | AKS. `workload_identity_from_env()` reads `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE`. |
+| `client_secret(tenant_id, client_id, secret)` | An app registration with a secret, for a server outside Azure. |
+
+`AzureIdentity::from_env()` picks workload identity when
+`AZURE_FEDERATED_TOKEN_FILE` is set, and the managed identity when it is not.
+
+How it behaves:
+
+- One token per scope. Clones share them. Ten callers that need a new token at
+  the same time send one request and share its answer, an error too.
+- A token is renewed 300 seconds before it ends, or after nine tenths of its
+  life when that comes first. If renewal fails, the old token is used until it
+  really ends.
+- When a service answers 401, call `cred.refused(scope, &token).await`. The
+  next `token()` gets a new one. If another caller already got a newer token,
+  that one is kept.
+- It has its own HTTP client: no redirects, at most 30 seconds per request. A
+  managed identity never goes through a proxy: its token comes over plain HTTP
+  from the local machine, and a proxy could read it.
+- `Debug` never shows a token or secret. `token.secret()` is the only way to
+  read it.
+
+Options:
+
+| Option | What it does |
+|---|---|
+| `.token_url(url)` | Ask this URL for tokens: a sovereign cloud, or a fake server in tests. |
+| `.with_http(client)` (trait `rustango::http::reqwest::WithHttp`) | Your own `reqwest` client, for a private root certificate. Turn redirects off, and the proxy too for a managed identity. |
+| `AZURE_AUTHORITY_HOST` | The login host of another cloud, such as `https://login.microsoftonline.us`. |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Set by App Service; read on their own. |
+
+Errors (`AzureAuthError`). None of them holds a secret, a token or the reply
+body:
+
+| Error | Meaning |
+|---|---|
+| `NotConfigured(why)` | A setting is missing or wrong: an unset variable, a tenant id that is not a GUID or domain, an unreadable token file, an empty scope, or a login URL that is not `https` (a client secret or workload identity sends a secret there). |
+| `Rejected { status, code }` | The token service said no, such as `400` with `code: Some("invalid_client")`. Check the identity and its rights. |
+| `Unavailable(why)` | The token service could not be reached, was busy (429 or 5xx), or sent no token. Try again later. |
 
 Differences from S3 a direct upload has to respect:
 
@@ -578,6 +703,37 @@ Keys stay out of the file: `RUSTANGO__STORAGE__DISKS__UPLOADS__ACCOUNT_KEY`,
 not compiled in is an error naming the disk, not a silently missing disk.
 `public_endpoint` makes presigned URLs and `url()` point at the address browsers
 reach, while reads and writes keep using `endpoint`.
+
+### Keys of a disk
+
+`driver` decides which of the other keys count. A key a driver does not use is ignored.
+
+| Key | Driver | What it does |
+|---|---|---|
+| `driver` | all | `local`, `s3` or `azure` |
+| `cdn` | all | Base URL that `StorageRegistry::cdn_url` puts in front of a key |
+| `root` | local | Folder the files live in. Required |
+| `base_url` | local | Public URL prefix, so key `k` gets the link `{base_url}/k` |
+| `bucket` | s3 | Bucket name. Required |
+| `region` | s3 | Default `us-east-1` |
+| `access_key_id` | s3 | The access key id |
+| `secret_access_key` | s3 | The secret. Set it with an env var, not in the file |
+| `path_style` | s3 | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host. MinIO and R2 want it. Default `false` |
+| `endpoint` | s3, azure | A non-default server: MinIO, R2, Azurite |
+| `public_endpoint` | s3, azure | The address browsers reach, when it is not `endpoint` |
+| `account`, `account_key`, `container` | azure | Storage account, its base64 key (env var, please) and the blob container |
+
+A MinIO disk, with its secret kept out of the file:
+
+```toml
+[storage.disks.media]
+driver            = "s3"
+bucket            = "media"
+endpoint          = "http://localhost:9000"
+path_style        = true
+access_key_id     = "minioadmin"
+# RUSTANGO__STORAGE__DISKS__MEDIA__SECRET_ACCESS_KEY=...
+```
 
 ---
 

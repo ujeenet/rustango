@@ -2,13 +2,14 @@
 //! SQLite only, seeded on boot, nothing outside `DOCS_SCREENS_DIR`.
 //!
 //! ```bash
+//! export DOCS_SCREENS_PASSWORD="$(openssl rand -hex 12)"
 //! DOCS_SCREENS_DIR=/tmp/shots RUSTANGO_BIND=127.0.0.1:8081 \
 //!   cargo run --example docs_screens --features sqlite,tenancy -- admin
 //! DOCS_SCREENS_DIR=/tmp/shots RUSTANGO_BIND=127.0.0.1:8082 \
 //!   cargo run --example docs_screens --features sqlite,tenancy -- console
 //! ```
 //!
-//! `admin` serves the `admin_demo` models at `/admin` (login `admin` / `demo-password`);
+//! `admin` serves the `admin_demo` models at `/admin` (login `admin` / `$DOCS_SCREENS_PASSWORD`);
 //! `console` serves the operator console at `/` (same login).
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
@@ -29,9 +30,12 @@ use rustango::tenancy::provision_store::{self, RunState, RunText};
 use rustango::tenancy::{Operator, OrgHost, TenantPools};
 
 const USER: &str = "admin";
-const PASSWORD: &str = "demo-password";
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn password() -> Res<String> {
+    std::env::var("DOCS_SCREENS_PASSWORD").map_err(|_| "set DOCS_SCREENS_PASSWORD".into())
+}
 
 #[rustango::main]
 async fn main() -> Res<()> {
@@ -72,7 +76,7 @@ async fn admin_app(dir: &Path) -> Res<axum::Router> {
     admin_demo::seed(&pool)
         .await
         .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-    let mut user = rustango::admin::AdminUser::new_with_password(USER, PASSWORD, true)?;
+    let mut user = rustango::admin::AdminUser::new_with_password(USER, &password()?, true)?;
     user.save(&pool).await?;
     Ok(axum::Router::new().nest("/admin", admin_demo::admin_router(pool)?))
 }
@@ -94,7 +98,7 @@ async fn console_app(dir: &Path) -> Res<axum::Router> {
     .await?;
     let registry = pools.registry_pool();
 
-    let mut op = Operator::new(USER, rustango::auth::passwords::hash(PASSWORD)?);
+    let mut op = Operator::new(USER, rustango::auth::passwords::hash(&password()?)?);
     op.insert(&registry).await?;
 
     let tenants = [

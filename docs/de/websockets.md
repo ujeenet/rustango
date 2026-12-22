@@ -137,7 +137,7 @@ Konsumenten; `ws_handler` betreibt eine Verbindung, bis der Client sich trennt.
 
 ```rust
 use std::time::Duration;
-use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
+use axum::{extract::{State, WebSocketUpgrade}, http::HeaderMap, response::Response, routing::get, Router};
 use rustango::{server::shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
 use serde::{Serialize, Deserialize};
 
@@ -150,10 +150,11 @@ let hub = WsHub::new(bus).keepalive(Duration::from_secs(20));
 async fn ws_route(
     ws: WebSocketUpgrade,
     shutdown: Shutdown,
+    headers: HeaderMap,
     State(hub): State<WsHub<Tick>>,
 ) -> Response {
-    // Caps the frame reader at `max_message_bytes` before buffering.
-    hub.upgrade(ws, shutdown)
+    // Lehnt einen fremden `Origin` ab; begrenzt den Frame-Leser auf `max_message_bytes`.
+    hub.upgrade(ws, shutdown, &headers)
 }
 
 let app = Router::new()
@@ -177,6 +178,9 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 | `.on_message(fn(&str) -> Option<String>)` | keine | verarbeitet Client→Server-Text; gib `Some(reply)` zurück, um ein Echo **nur an diesen Client** zu senden (rufe `hub.broadcast(..)` für das Auffächern auf) |
 | `.max_message_bytes(n)` | 1 MiB | schließt die Verbindung mit Code 1009 (zu groß), wenn eine Client-Nachricht dies überschreitet |
 | `.max_connections(n)` | keine | höchstens so viele offene Sockets; darüber antwortet `upgrade` mit 503 |
+| `.trusted_origins([..])` | keine | Origins außer dem eigenen Host der Anfrage, die einen Socket öffnen dürfen |
+
+Jeder offene Socket belegt außerdem einen der `RUSTANGO_MAX_CONNECTIONS`-Plätze des Servers, bis er schließt.
 
 **Langsame Konsumenten** werden nicht stillschweigend verworfen: einem hinterherhinkenden Client
 wird mitgeteilt, dass er `n` Nachrichten verpasst hat, sodass er neu synchronisieren
@@ -244,12 +248,13 @@ publizieren kann:
 
 ```rust
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::http::sse::PgEventBus;
+use rustango::http::sse::{EventChannel, EventScope, PgEventBus};
 
 // In every process, on the same channel name and secret:
 let secret = SessionSecret::require_from_env()?;
-let bus: PgEventBus<i64, Notification> =
-    PgEventBus::connect(&pool, "notifications", 100, &secret).await?;
+let channel =
+    EventChannel::new(EventScope::global("shop"), "notifications", &secret).capacity(100);
+let bus: PgEventBus<i64, Notification> = PgEventBus::connect_postgres(&pool, channel).await?;
 
 let mut sub = bus.subscribe(user.id);            // web process
 bus.publish(&user.id, &notification).await?;      // any process
@@ -272,6 +277,8 @@ bus.publish(&user.id, &notification).await?;      // any process
   Prozess (er ist `Clone`), nicht einen pro Request.
 
 ## Auth & Mandantenfähigkeit
+
+Ein Browser sendet Cookies bei einem Cross-Origin-WebSocket-Handshake mit, und der CSRF-Layer überspringt ein GET, daher prüft `WsHub::upgrade` den `Origin` selbst: Er muss der eigene Host der Anfrage sein oder in `.trusted_origins(..)` stehen (gleiche Syntax wie `csrf_trusted_origins`, einschließlich `https://*.example.com`), sonst `403`. Ein Client, der keinen `Origin` sendet (kein Browser), wird durchgelassen. Ein handgeschriebenes `on_upgrade` hat keine Prüfung: Mach dort dasselbe.
 
 Die SSE/WS-Routen sind gewöhnliche axum-Routen — lege deine übliche Auth darüber
 (Session, [JWT](auth-jwt-api.md), [API-Key](auth-api-keys.md)) genauso, wie du es
@@ -299,7 +306,7 @@ Abonnent, und ein Client, der weiter als `capacity` zurückfällt, erhält ein
 
 ```toml
 # Cargo.toml — both are in `batteries`, not in the default set.
-rustango = { version = "0.97", features = ["sse", "websocket"] }
+rustango = { version = "0.98", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — der `EventBus`-Broadcast-Bus (keine zusätzlichen Abhängigkeiten).

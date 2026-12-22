@@ -208,7 +208,7 @@ A policy is code; a codename is data you can change at runtime in the admin. A p
 | `Schedule::call(...)->hourly()` | `Scheduler::new()` and `s.every("name", period, \|\| async { prune().await })` |
 | Failed jobs table, `tries` | Retries with a backoff and a `MAX_ATTEMPTS` per job |
 
-The job, the queue and the scheduler are wired in `Cli`, as in [Why Rustango](why-rustango.md#a-queued-job-and-the-scheduler). The scheduler has `every(period)` only; there are no cron expressions. See [Background jobs](jobs.md).
+The job, the queue and the scheduler are wired in `Cli`, as in [Why Rustango](why-rustango.md#a-queued-job-and-the-scheduler). The scheduler has `every(period)` only; cron expressions are in the add-on crate [`rustango-schedules`](schedules.md). See [Background jobs](jobs.md).
 
 ## Mail, storage and cache
 

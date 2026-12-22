@@ -10,6 +10,9 @@
     feature = "passwords"
 ))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,18 +119,18 @@ fn argon2_keys_reach_the_hasher() {
         a.argon2_memory_kib = Some(8_192);
         a.argon2_iterations = Some(3);
     });
-    let h = passwords::hash("pw").unwrap();
+    let h = passwords::hash(&secrets::password("pw")).unwrap();
     assert!(h.contains("$m=8192,t=3,p=1$"), "{h}");
-    assert!(passwords::verify("pw", &h).unwrap());
+    assert!(passwords::verify(&secrets::password("pw"), &h).unwrap());
 
     assert!(passwords::configure_argon2(
         Argon2Params::new(9_216, 2, 1).unwrap()
     ));
     apply(|a| a.argon2_memory_kib = Some(8_192));
-    let h2 = passwords::hash("pw").unwrap();
+    let h2 = passwords::hash(&secrets::password("pw")).unwrap();
     assert!(h2.contains("$m=9216,t=2,p=1$"), "{h2}");
     // Hashes made at the old cost still verify.
-    assert!(passwords::verify("pw", &h).unwrap());
+    assert!(passwords::verify(&secrets::password("pw"), &h).unwrap());
 }
 
 fn ip_ext(ip: &str) -> axum::http::Extensions {

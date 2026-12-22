@@ -111,7 +111,7 @@ impl Scheduler {
     /// and identifying.
     ///
     /// **Each tick runs with the audit source and timezone active at
-    /// this call** (#1229), so wrap registration in
+    /// this call**, so wrap registration in
     /// [`crate::orm::audit::with_source`] to attribute a task, e.g.
     /// `AuditSource::Custom("cron:sweep".into())`. Outside any scope that
     /// is `System` and UTC. There is no session or tenant: a scheduled sweep
@@ -125,7 +125,7 @@ impl Scheduler {
         Fut: Future<Output = ()> + Send + 'static,
     {
         // A zero period panics `tokio::time::interval` at spawn time,
-        // which would silently kill this task's loop (#1256). A zero
+        // which would silently kill this task's loop. A zero
         // interval is always a caller mistake — clamp it to 1s and warn
         // rather than take the loop down.
         let period = if period.is_zero() {
@@ -185,7 +185,7 @@ impl Scheduler {
 
 /// Aborts the wrapped task when dropped. A bare `JoinHandle` detaches on
 /// drop (the task keeps running); this makes dropping it stop the task,
-/// so aborting a scheduler loop stops any job it has in flight (#1256).
+/// so aborting a scheduler loop stops any job it has in flight.
 struct AbortOnDrop<T>(JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {
@@ -217,7 +217,7 @@ fn spawn_task_loop(
             // doesn't kill the loop. Wrap it in an abort-on-drop guard so
             // that when the loop itself is aborted (`Handle::shutdown`),
             // an in-flight job is aborted with it rather than left
-            // running detached (#1256) — dropping a bare `JoinHandle`
+            // running detached — dropping a bare `JoinHandle`
             // does NOT stop its task.
             let run = context.install(async move { (factory)().await });
             // Lets a `once_per_period` run dropped by shutdown register its release.
@@ -302,7 +302,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// #1256 — a zero period must not panic the task loop. Before the
+    /// A zero period must not panic the task loop. Before the
     /// clamp, `interval(Duration::ZERO)` panicked at spawn, silently
     /// killing this task; now it is clamped to 1s with a warning, so the
     /// scheduler starts and runs.
@@ -315,7 +315,7 @@ mod tests {
         handle.shutdown().await;
     }
 
-    /// #1256 — `shutdown()` must stop a job that is in flight, not leave
+    /// `shutdown()` must stop a job that is in flight, not leave
     /// it running detached. A long job increments a flag only if it is
     /// allowed to finish; shutting down mid-run must prevent that.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -492,7 +492,7 @@ mod tests {
         s.start().shutdown().await;
     }
 
-    /// #1229 — a tick runs with the context active at `every()`, not the
+    /// A tick runs with the context active at `every()`, not the
     /// `System` a bare spawn would give it; outside a scope it stays `System`.
     #[tokio::test]
     async fn tick_runs_with_the_context_active_at_registration() {
@@ -667,7 +667,7 @@ mod tests {
     }
 
     /// The documented pattern across a rolling deploy: pod B boots after
-    /// pod A stops. Every window runs exactly once, none is skipped (#2330).
+    /// pod A stops. Every window runs exactly once, none is skipped.
     #[cfg(feature = "cache")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn staggered_pods_run_a_locked_job_once_per_window() {

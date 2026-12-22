@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use rustango::core::tenant::{Org, TenantSlug};
 use rustango::jobs::pg::PgJobQueue;
-use rustango::jobs::{Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, TenantJobs};
+use rustango::jobs::{
+    Dispatch, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, TenantJobs, UniqueKey,
+};
 use rustango::sql::Pool;
 use rustango::tenancy::{TenantDb, TenantPools};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
@@ -766,6 +768,23 @@ async fn idle_tenants_are_probed_at_their_cap<DB: TenantDb>(tt: &TwoTenants<DB>,
     assert!((10..=20).contains(&probes), "{probes} probes in 3 s");
 }
 
+/// The supervisor's loop beats while it turns, also with no work; a hung
+/// loop stops beating, which `/health` of `run-workers` reports.
+async fn supervisor_beats_until_it_hangs<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let limit = Duration::from_millis(1500);
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(workers.beat_within(limit), "a running loop stopped beating");
+    }
+    workers.hang();
+    tokio::time::sleep(limit + Duration::from_millis(500)).await;
+    assert!(!workers.beat_within(limit), "a hung loop still beats");
+    drop(workers);
+}
+
 /// Two processes' workers on the same tenants run each job once: the
 /// claim, not the worker id, makes a row one worker's.
 async fn two_supervisors_run_each_job_once<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
@@ -813,6 +832,312 @@ async fn delayed_job_runs_on_time<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) 
         (Duration::from_millis(1300)..Duration::from_millis(2600)).contains(&took),
         "ran after {took:?}"
     );
+}
+
+/// The next probe is planned at a known due time, never after it; only a
+/// poll's wait has jitter, which made half of these late.
+async fn known_due_time_gets_no_jitter<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    const JOBS: i64 = 10;
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_secs(60));
+    register(&jobs).await;
+    let first = chrono::Utc::now() + chrono::Duration::milliseconds(1000);
+    for side in [Side::A, Side::B] {
+        let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
+        for n in 0..JOBS {
+            let when = first + chrono::Duration::milliseconds(300 * n);
+            q.dispatch_at(&mark("timed"), when).await.unwrap();
+        }
+    }
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    // The first probes are spread over a start; a wake makes them now.
+    for side in [Side::A, Side::B] {
+        let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
+        q.dispatch(&mark("wake")).await.unwrap();
+    }
+    let all = wait_until(Duration::from_secs(15), || {
+        ran("timed").len() == 2 * usize::try_from(JOBS).unwrap()
+    })
+    .await;
+    workers.shutdown().await;
+    assert!(all, "{} of the timed jobs ran", ran("timed").len());
+    assert_eq!(jobs.probe_stats().planned_late, Duration::ZERO);
+}
+
+// ------------------------------------------------------------ follow-ups and unknown jobs
+
+/// Queues a `Mark` for its own tenant inside a block on `ctx.pool()`.
+#[derive(Serialize, Deserialize)]
+struct Chain {
+    tag: String,
+}
+
+impl Job for Chain {
+    const NAME: &'static str = "jobs_tenant_tri:chain";
+    const MAX_ATTEMPTS: u32 = 2;
+    fn retry_backoff(_: u32) -> Duration {
+        Duration::from_millis(50)
+    }
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// A job's follow-up goes to its own tenant and wakes it; a run that rolls
+/// back leaves none, and one with no handler is refused.
+async fn follow_up_stays_on_its_tenant<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_secs(60));
+    register(&jobs).await;
+    jobs.register_with(|job: Chain, ctx: JobCtx| async move {
+        assert!(ctx.enqueue(&Later, Dispatch::now()).await.is_err());
+        let first = ctx.attempt() == 1;
+        let inside = ctx.clone();
+        let block = rustango::sql::atomic(ctx.pool().expect("a tenant's"), move |_tx| {
+            Box::pin(async move {
+                inside
+                    .enqueue(&mark(&job.tag), Dispatch::now())
+                    .await
+                    .expect("enqueue");
+                if first {
+                    return Err(rustango::sql::ExecError::Driver(
+                        rustango::sql::sqlx::Error::RowNotFound,
+                    ));
+                }
+                Ok(())
+            })
+        })
+        .await;
+        block.map_err(|e| JobError::Retryable(e.to_string()))
+    })
+    .await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    for (side, tag) in [(Side::A, "a"), (Side::B, "b")] {
+        let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
+        q.dispatch(&Chain { tag: tag.into() }).await.unwrap();
+    }
+    let both = wait_until(Duration::from_secs(10), || {
+        !ran("a").is_empty() && !ran("b").is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    workers.shutdown().await;
+    assert!(both, "a follow-up never ran");
+    for (side, tag) in [(Side::A, "a"), (Side::B, "b")] {
+        let got = ran(tag);
+        assert_eq!(got.len(), 1, "the rolled-back follow-up ran too");
+        assert_eq!(got[0].tenant, Some(tt.tenant_slug(side)));
+    }
+}
+
+/// Registered by some workers only.
+#[derive(Serialize, Deserialize)]
+struct Later;
+
+impl Job for Later {
+    const NAME: &'static str = "jobs_tenant_tri:later";
+    async fn run(&self) -> Result<(), JobError> {
+        RAN.lock().unwrap().push(Ran {
+            tag: "later".into(),
+            tenant: None,
+            warehouse: None,
+            at: Instant::now(),
+        });
+        Ok(())
+    }
+}
+
+/// `(attempt, locked)` of each row of `pool`'s job table.
+async fn job_rows(pool: &Pool) -> Vec<(i32, bool)> {
+    let sql = "SELECT attempt, CASE WHEN locked_at IS NULL THEN 0 ELSE 1 END \
+               FROM rustango_jobs ORDER BY id";
+    let rows: Vec<(i32, i32)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(n, locked)| (n, locked == 1))
+        .collect()
+}
+
+/// Workers without a job's handler hand its row back at once, neither spin
+/// on it nor let it hide the next due time, and workers with one run it.
+async fn unknown_job_is_left_to_other_workers<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_secs(60));
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let a = tt.pool(Side::A).await.unwrap();
+    dispatch_direct(&a, &Later).await;
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    // Idle polls fall at about 1, 3 and 7 s: only the due time gives 4.5.
+    let started = Instant::now();
+    let due = Dispatch::after(Duration::from_millis(4500));
+    q.enqueue(&mark("timed"), due).await.unwrap();
+    q.dispatch(&mark("behind")).await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || !ran("behind").is_empty()).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rows = job_rows(&a).await;
+    let timed = wait_until(Duration::from_secs(10), || !ran("timed").is_empty()).await;
+    let took = started.elapsed();
+    let probes = jobs.probe_stats().probes;
+
+    let other = tenant_jobs();
+    register(&other).await;
+    other.register::<Later>().await;
+    let others = other.start(tt.pools().clone()).await.expect("start");
+    let found = wait_until(Duration::from_secs(5), || !ran("later").is_empty()).await;
+    others.shutdown().await;
+    // A handler registered later takes the name back.
+    jobs.register::<Later>().await;
+    q.dispatch(&Later).await.unwrap();
+    let late = wait_until(Duration::from_secs(5), || ran("later").len() == 2).await;
+    workers.shutdown().await;
+    assert_eq!(rows, [(0, false), (0, false)], "held or charged");
+    assert!(timed, "the delayed job never ran");
+    assert!(took < Duration::from_millis(6000), "ran after {took:?}");
+    assert!(probes < 40, "{probes} probes: the row is picked in a loop");
+    assert!(found, "the workers with the handler never ran it");
+    assert!(late, "the handler registered later never ran");
+}
+
+// ------------------------------------------------------------ ready hooks
+
+/// Hook calls per tenant slug.
+type Calls = std::sync::Arc<Mutex<std::collections::HashMap<String, usize>>>;
+
+fn calls(calls: &Calls, slug: &str) -> usize {
+    calls.lock().unwrap().get(slug).copied().unwrap_or_default()
+}
+
+/// Count a call of `slug`'s hook; its number, from 1.
+fn call(calls: &Calls, slug: &str) -> usize {
+    let mut all = calls.lock().unwrap();
+    let n = all.entry(slug.to_owned()).or_default();
+    *n += 1;
+    *n
+}
+
+/// The hook runs once per tenant and can queue its first job, also for a
+/// tenant activated and for one migrated while the workers run.
+async fn ready_hook_runs_when_tables_are_ready<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let a = tt
+        .pools()
+        .ddl_pool(tt.org(Side::A))
+        .await
+        .expect("ddl pool");
+    for table in ["rustango_jobs", "rustango_jobs_failed"] {
+        rustango::testkit::matrix::drop_table(&a, table).await;
+    }
+    set_active(tt, Side::B, false).await;
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let seen = Calls::default();
+    let count = seen.clone();
+    jobs.on_tenant_ready(move |ready| {
+        let count = count.clone();
+        async move {
+            let slug = ready.tenant().slug().slug.clone();
+            call(&count, &slug);
+            let inside = ready.clone();
+            let first = Dispatch::now().unique(UniqueKey::new("first")?);
+            rustango::sql::atomic(ready.pool(), move |_tx| {
+                Box::pin(async move {
+                    inside.enqueue(&mark(&slug), first).await.expect("enqueue");
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(JobError::Store)
+        }
+    });
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let early = seen.lock().unwrap().clone();
+
+    set_active(tt, Side::B, true).await;
+    rustango::tenancy::invalidate_org_cache();
+    PgJobQueue::ensure_table(&a).await.unwrap();
+    let both = wait_until(Duration::from_secs(15), || {
+        !ran(tt.slug(Side::A)).is_empty() && !ran(tt.slug(Side::B)).is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    workers.shutdown().await;
+    assert!(early.is_empty(), "ran before the tables: {early:?}");
+    assert!(both, "a hook's job never ran: {:?}", seen.lock().unwrap());
+    for side in [Side::A, Side::B] {
+        assert_eq!(calls(&seen, tt.slug(side)), 1, "once per tenant");
+        assert_eq!(ran(tt.slug(side))[0].tenant, Some(tt.tenant_slug(side)));
+    }
+}
+
+/// A hook that fails, then panics, is tried again until it returns `Ok`;
+/// its tenant's jobs run meanwhile and a hook that worked is not repeated.
+async fn failing_ready_hook_is_retried<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let (bad, good) = (Calls::default(), Calls::default());
+    let (count, slug_a) = (bad.clone(), tt.slug(Side::A).to_owned());
+    jobs.on_tenant_ready(move |ready| {
+        let slug = ready.tenant().slug().slug.clone();
+        let (n, fails) = (call(&count, &slug), slug == slug_a);
+        async move {
+            match n {
+                1 if fails => Err(JobError::Retryable("not yet".into())),
+                2 if fails => panic!("not yet either"),
+                _ => Ok(()),
+            }
+        }
+    });
+    let count = good.clone();
+    jobs.on_tenant_ready(move |ready| {
+        call(&count, &ready.tenant().slug().slug);
+        async { Ok(()) }
+    });
+    let (a, b) = (tt.slug(Side::A), tt.slug(Side::B));
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&mark("a1")).await.unwrap();
+    let ran_early = wait_until(Duration::from_secs(5), || !ran("a1").is_empty()).await;
+    let tries_then = calls(&bad, a);
+    let mended = wait_until(Duration::from_secs(10), || calls(&bad, a) == 3).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    workers.shutdown().await;
+    assert!(ran_early && tries_then < 3, "its jobs waited for the hook");
+    assert!(mended, "{} tries", calls(&bad, a));
+    assert_eq!((calls(&bad, a), calls(&bad, b)), (3, 1));
+    assert_eq!((calls(&good, a), calls(&good, b)), (1, 1));
+}
+
+/// A hook that hangs holds up neither the other tenant, even with one
+/// worker, nor a shutdown.
+async fn hanging_ready_hook_holds_no_other_tenant<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().workers(std::num::NonZeroUsize::MIN);
+    register(&jobs).await;
+    let seen = Calls::default();
+    let (count, slug_a) = (seen.clone(), tt.slug(Side::A).to_owned());
+    jobs.on_tenant_ready(move |ready| {
+        let slug = ready.tenant().slug().slug.clone();
+        call(&count, &slug);
+        let hangs = slug == slug_a;
+        async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    });
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let hung = wait_until(Duration::from_secs(5), || {
+        calls(&seen, tt.slug(Side::A)) == 1
+    })
+    .await;
+    let b = tt.pool(Side::B).await.unwrap();
+    dispatch_direct(&b, &mark("b1")).await;
+    let found = wait_until(Duration::from_secs(5), || !ran("b1").is_empty()).await;
+    let ready = calls(&seen, tt.slug(Side::B));
+    let stopping = Instant::now();
+    workers.shutdown().await;
+    assert!(hung && found, "the other tenant waited for the hook");
+    assert_eq!(ready, 1);
+    assert!(stopping.elapsed() < Duration::from_secs(3), "slow shutdown");
 }
 
 /// `start` twice is refused while running, and works again after shutdown.
@@ -1343,6 +1668,648 @@ async fn worker_budget_is_shared<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
     assert_eq!(first.len(), 2, "one tenant took every worker: {done:?}");
 }
 
+// ------------------------------------------------------------ queues and limits
+
+fn bulk() -> rustango::jobs::QueueName {
+    rustango::jobs::QueueName::new("bulk").unwrap()
+}
+
+fn nz(n: u32) -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::new(n).unwrap()
+}
+
+/// Queues a `Mark` with its own tag as a follow-up.
+#[derive(Serialize, Deserialize)]
+struct Relay {
+    tag: String,
+}
+
+impl Job for Relay {
+    const NAME: &'static str = "jobs_tenant_tri:relay";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// While the unnamed queue's one place is held, a named queue's job runs,
+/// and so does its follow-up: it stays in the named queue.
+async fn named_queue_runs_beside_a_full_one<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().queue(rustango::jobs::QueueLimits::new(bulk()));
+    register(&jobs).await;
+    jobs.register_with(|r: Relay, ctx: JobCtx| async move {
+        ctx.enqueue(&mark(&r.tag), Dispatch::now()).await.map(drop)
+    })
+    .await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&Hold).await.unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || HOLD_STARTED
+            .load(std::sync::atomic::Ordering::SeqCst))
+        .await
+    );
+    let named = q.queue(bulk());
+    named.dispatch(&mark("named")).await.unwrap();
+    named
+        .dispatch(&Relay {
+            tag: "relayed".into(),
+        })
+        .await
+        .unwrap();
+    let both = wait_until(Duration::from_secs(5), || {
+        !ran("named").is_empty() && !ran("relayed").is_empty()
+    })
+    .await;
+    HOLD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    workers.shutdown().await;
+    assert!(both, "the named queue waited for the unnamed one");
+}
+
+/// Two processes, 4 places each: a key limited to 2 never runs 3 at once.
+async fn key_limit_holds_over_two_supervisors<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let four = std::num::NonZeroUsize::new(4).unwrap();
+    let (one, two) = (
+        tenant_jobs().workers(four).per_tenant(four),
+        tenant_jobs().workers(four).per_tenant(four),
+    );
+    register(&one).await;
+    register(&two).await;
+    let w1 = one.start(tt.pools().clone()).await.expect("start");
+    let w2 = two.start(tt.pools().clone()).await.expect("start");
+    let q = one.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let limit = rustango::jobs::JobLimit::new("k", nz(2)).unwrap();
+    for i in 0..8 {
+        let opts = Dispatch::now().limit(limit.clone());
+        q.enqueue(
+            &Slow {
+                tag: format!("s{i}"),
+            },
+            opts,
+        )
+        .await
+        .unwrap();
+    }
+    let all = wait_until(Duration::from_secs(20), || RAN.lock().unwrap().len() == 8).await;
+    w1.shutdown().await;
+    w2.shutdown().await;
+    assert!(all, "not every limited job ran");
+    let most = SLOW_NOW.lock().unwrap().1;
+    assert!(most <= 2, "{most} jobs with a limit of 2 ran at once");
+}
+
+/// `per_tenant_cluster(2)` over two processes of 4 places each.
+async fn cluster_limit_holds_over_two_supervisors<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let four = std::num::NonZeroUsize::new(4).unwrap();
+    let make = || {
+        tenant_jobs()
+            .workers(four)
+            .per_tenant(four)
+            .queue(rustango::jobs::QueueLimits::new(bulk()).per_tenant(four))
+            .per_tenant_cluster(nz(2))
+    };
+    let (one, two) = (make(), make());
+    register(&one).await;
+    register(&two).await;
+    let w1 = one.start(tt.pools().clone()).await.expect("start");
+    let w2 = two.start(tt.pools().clone()).await.expect("start");
+    let q = one.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let named = one
+        .for_org(tt.org(Side::A), tt.pools())
+        .await
+        .unwrap()
+        .queue(bulk());
+    for i in 0..8 {
+        let slow = Slow {
+            tag: format!("s{i}"),
+        };
+        // Named queues count too.
+        if i % 2 == 0 {
+            q.dispatch(&slow).await.unwrap();
+        } else {
+            named.dispatch(&slow).await.unwrap();
+        }
+    }
+    let all = wait_until(Duration::from_secs(20), || RAN.lock().unwrap().len() == 8).await;
+    w1.shutdown().await;
+    w2.shutdown().await;
+    assert!(all, "not every job ran under the cluster limit");
+    let most = SLOW_NOW.lock().unwrap().1;
+    assert!(
+        most <= 2,
+        "{most} jobs of one tenant ran at once over a limit of 2"
+    );
+}
+
+/// The database queue of one database honours a key limit too.
+async fn database_queue_honours_a_key_limit<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let a = tt.pool(Side::A).await.unwrap();
+    let queue = PgJobQueue::with_workers(a, 4).poll_interval(Duration::from_millis(100));
+    queue
+        .register_with(|s: Slow, _ctx: JobCtx| async move {
+            {
+                let mut now = SLOW_NOW.lock().unwrap();
+                now.0 += 1;
+                now.1 = now.1.max(now.0);
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            SLOW_NOW.lock().unwrap().0 -= 1;
+            RAN.lock().unwrap().push(Ran {
+                tag: s.tag,
+                tenant: None,
+                warehouse: None,
+                at: Instant::now(),
+            });
+            Ok(())
+        })
+        .await;
+    let limit = rustango::jobs::JobLimit::new("k", nz(1)).unwrap();
+    for i in 0..4 {
+        let opts = Dispatch::now().limit(limit.clone());
+        queue
+            .enqueue(
+                &Slow {
+                    tag: format!("s{i}"),
+                },
+                opts,
+            )
+            .await
+            .unwrap();
+    }
+    queue.start().await;
+    let all = wait_until(Duration::from_secs(20), || RAN.lock().unwrap().len() == 4).await;
+    queue.shutdown().await;
+    assert!(all, "not every limited job ran");
+    assert_eq!(
+        SLOW_NOW.lock().unwrap().1,
+        1,
+        "a limit of 1 ran more at once"
+    );
+}
+
+/// Another pod runs the only seat of key `k`: a second `k` job waits while a
+/// free job runs, and runs once the seat is free.
+async fn held_seat_blocks_a_limited_job<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    use rustango::core::SqlValue;
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let a = tt.pool(Side::A).await.unwrap();
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let limit = rustango::jobs::JobLimit::new("k", nz(1)).unwrap();
+    for tag in ["first", "second"] {
+        q.enqueue(&mark(tag), Dispatch::now().limit(limit.clone()))
+            .await
+            .unwrap();
+    }
+    // The id first: MySQL may not read the table it updates.
+    let ids: Vec<(i64,)> =
+        rustango::sql::raw_query_pool("SELECT MIN(id) FROM rustango_jobs", Vec::new(), &a)
+            .await
+            .unwrap();
+    let lock = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'other-pod' WHERE id = {}",
+        a.dialect().placeholder(1),
+        ids[0].0
+    );
+    let now = SqlValue::DateTime(chrono::Utc::now());
+    rustango::sql::raw_execute_pool(&lock, vec![now], &a)
+        .await
+        .unwrap();
+    q.dispatch(&mark("free")).await.unwrap();
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    assert!(wait_until(Duration::from_secs(5), || !ran("free").is_empty()).await);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let early = ran("second").len();
+    // The other pod's job ends.
+    rustango::sql::raw_execute_pool(
+        "DELETE FROM rustango_jobs WHERE locked_by = 'other-pod'",
+        Vec::new(),
+        &a,
+    )
+    .await
+    .unwrap();
+    let later = wait_until(Duration::from_secs(8), || !ran("second").is_empty()).await;
+    workers.shutdown().await;
+    assert_eq!(early, 0, "a limited job ran while its only seat was held");
+    assert!(later, "the limited job never ran after the seat was freed");
+    assert!(ran("first").is_empty());
+}
+
+/// A dead limited job keeps its limit in `rustango_jobs_failed`.
+async fn dead_job_keeps_its_limit<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let limit = rustango::jobs::JobLimit::new("dead-key", nz(3)).unwrap();
+    q.enqueue(&Boom, Dispatch::now().limit(limit))
+        .await
+        .unwrap();
+    let dead = wait_until(Duration::from_secs(10), || !DEAD.lock().unwrap().is_empty()).await;
+    workers.shutdown().await;
+    assert!(dead, "the job never died");
+    let a = tt.pool(Side::A).await.unwrap();
+    let rows: Vec<(Option<String>, Option<i32>)> = rustango::sql::raw_query_pool(
+        "SELECT limit_key, limit_max FROM rustango_jobs_failed",
+        Vec::new(),
+        &a,
+    )
+    .await
+    .expect("read the dead job");
+    assert_eq!(rows, vec![(Some("dead-key".to_owned()), Some(3))]);
+}
+
+/// Two supervisors, a cluster limit of 1: one passes the cheap running
+/// count and stops before its claim while the other claims; the gate's
+/// own count then keeps the first from running a second job.
+#[cfg(feature = "_failpoints")]
+async fn cluster_limit_holds_past_the_cheap_count<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    use std::sync::atomic::Ordering;
+    let make = || tenant_jobs().per_tenant_cluster(nz(1));
+    let (one, two) = (make(), make());
+    register(&one).await;
+    register(&two).await;
+    let q = one.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&Hold).await.unwrap();
+    q.dispatch(&mark("second")).await.unwrap();
+    let pause = rustango::jobs::failpoint::arm_before_gated_claim();
+    let w1 = one.start(tt.pools().clone()).await.expect("start");
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
+        .await
+        .expect("the first supervisor never reached its claim");
+    let w2 = two.start(tt.pools().clone()).await.expect("start");
+    let held = wait_until(Duration::from_secs(5), || {
+        HOLD_STARTED.load(Ordering::SeqCst)
+    })
+    .await;
+    pause.release();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let early = ran("second").len();
+    HOLD_OPEN.store(true, Ordering::SeqCst);
+    let later = wait_until(Duration::from_secs(8), || !ran("second").is_empty()).await;
+    w1.shutdown().await;
+    w2.shutdown().await;
+    assert!(held, "the second supervisor never ran the first job");
+    assert_eq!(early, 0, "a second job ran past a cluster limit of 1");
+    assert!(later, "the second job never ran");
+}
+
+#[cfg(not(feature = "_failpoints"))]
+async fn cluster_limit_holds_past_the_cheap_count<DB: TenantDb>(_tt: &TwoTenants<DB>, _row: Row) {}
+
+/// The order `Mark`s finished in.
+fn ran_order() -> Vec<String> {
+    let mut done = RAN.lock().unwrap().clone();
+    done.sort_by_key(|r| r.at);
+    done.into_iter().map(|r| r.tag).collect()
+}
+
+/// A limited job queued first and twenty free ones: one worker runs the
+/// limited one early, not after the whole free backlog.
+async fn database_queue_runs_a_limited_job_beside_free_ones<DB: TenantDb>(
+    tt: &TwoTenants<DB>,
+    _row: Row,
+) {
+    let a = tt.pool(Side::A).await.unwrap();
+    let queue = PgJobQueue::with_workers(a, 1).poll_interval(Duration::from_millis(100));
+    queue
+        .register_with(|m: Mark, _ctx: JobCtx| async move {
+            RAN.lock().unwrap().push(Ran {
+                tag: m.tag,
+                tenant: None,
+                warehouse: None,
+                at: Instant::now(),
+            });
+            Ok(())
+        })
+        .await;
+    let limit = rustango::jobs::JobLimit::new("k", nz(1)).unwrap();
+    queue
+        .enqueue(&mark("limited"), Dispatch::now().limit(limit))
+        .await
+        .unwrap();
+    for i in 0..20 {
+        queue.dispatch(&mark(&format!("f{i}"))).await.unwrap();
+    }
+    queue.start().await;
+    let all = wait_until(Duration::from_secs(20), || RAN.lock().unwrap().len() == 21).await;
+    queue.shutdown().await;
+    assert!(all, "not every job ran");
+    let order = ran_order();
+    let at = order.iter().position(|t| t == "limited").unwrap();
+    assert!(at <= 1, "the limited job ran at {at}: {order:?}");
+}
+
+/// The same under the tenant supervisor: one place, a free backlog.
+async fn tenant_runs_a_limited_job_beside_free_ones<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let one = std::num::NonZeroUsize::MIN;
+    let jobs = tenant_jobs().workers(one).per_tenant(one);
+    register(&jobs).await;
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let limit = rustango::jobs::JobLimit::new("k", nz(1)).unwrap();
+    q.enqueue(&mark("limited"), Dispatch::now().limit(limit))
+        .await
+        .unwrap();
+    for i in 0..20 {
+        q.dispatch(&mark(&format!("f{i}"))).await.unwrap();
+    }
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let all = wait_until(Duration::from_secs(20), || RAN.lock().unwrap().len() == 21).await;
+    workers.shutdown().await;
+    assert!(all, "not every job ran");
+    let order = ran_order();
+    let at = order.iter().position(|t| t == "limited").unwrap();
+    assert!(at <= 1, "the limited job ran at {at}: {order:?}");
+}
+
+/// A dead pod left a limited row locked in a queue this process does not
+/// run: its seat is freed, so the key's next job runs.
+async fn dead_seat_in_another_queue_is_freed<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let ran_live = seat_in_another_queue(tt, chrono::Duration::hours(1), 10).await;
+    assert!(ran_live, "a dead pod's seat in another queue held the key");
+}
+
+/// A seat two minutes old in a queue this process does not run is kept:
+/// that queue's workers may beat slower than this one's short reclaim age.
+async fn fresh_seat_in_another_queue_is_kept<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let ran_live = seat_in_another_queue(tt, chrono::Duration::minutes(2), 3).await;
+    assert!(!ran_live, "a live seat in another queue was taken away");
+}
+
+/// A `k` seat locked `age` ago in queue `other`, then a `k` job here:
+/// whether it ran within `secs`.
+async fn seat_in_another_queue<DB: TenantDb>(
+    tt: &TwoTenants<DB>,
+    age: chrono::Duration,
+    secs: u64,
+) -> bool {
+    use rustango::core::SqlValue;
+    let jobs = tenant_jobs().reclaim_stuck_after(Duration::from_millis(1));
+    register(&jobs).await;
+    let a = tt.pool(Side::A).await.unwrap();
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let limit = rustango::jobs::JobLimit::new("k", nz(1)).unwrap();
+    let other = jobs
+        .for_org(tt.org(Side::A), tt.pools())
+        .await
+        .unwrap()
+        .queue(rustango::jobs::QueueName::new("other").unwrap());
+    other
+        .enqueue(&mark("dead"), Dispatch::now().limit(limit.clone()))
+        .await
+        .unwrap();
+    // The id first: MySQL may not read the table it updates.
+    let ids: Vec<(i64,)> =
+        rustango::sql::raw_query_pool("SELECT MIN(id) FROM rustango_jobs", Vec::new(), &a)
+            .await
+            .unwrap();
+    let lock = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead-pod' WHERE id = {}",
+        a.dialect().placeholder(1),
+        ids[0].0
+    );
+    let old = SqlValue::DateTime(chrono::Utc::now() - age);
+    rustango::sql::raw_execute_pool(&lock, vec![old], &a)
+        .await
+        .unwrap();
+    q.enqueue(&mark("live"), Dispatch::now().limit(limit))
+        .await
+        .unwrap();
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let ran_live = wait_until(Duration::from_secs(secs), || !ran("live").is_empty()).await;
+    workers.shutdown().await;
+    ran_live
+}
+
+/// Another claim holds the gate: the tenant waits a moment, never `blocked`.
+// SQLite alone has no lock to hold: the test returns at once.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(unreachable_code, unused_variables, dropping_copy_types)
+)]
+async fn busy_gate_is_not_a_full_limit<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    let a = tt.pool(Side::A).await.unwrap();
+    let held = match (row, &a) {
+        #[cfg(feature = "postgres")]
+        (Row::PgDatabase, Pool::Postgres(pg)) => {
+            let mut tx = pg.begin().await.unwrap();
+            rustango::sql::sqlx::query("SELECT id FROM rustango_job_gate WHERE id = 1 FOR UPDATE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            GateHeld::Pg(tx)
+        }
+        #[cfg(feature = "mysql")]
+        (Row::MySql, Pool::Mysql(my)) => {
+            let mut tx = my.begin().await.unwrap();
+            rustango::sql::sqlx::query("SELECT id FROM rustango_job_gate WHERE id = 1 FOR UPDATE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            GateHeld::My(tx)
+        }
+        // SQLite waits out its busy timeout; schema rows share the PG path.
+        _ => return,
+    };
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let limit = rustango::jobs::JobLimit::new("k", nz(1)).unwrap();
+    q.enqueue(&mark("gated"), Dispatch::now().limit(limit))
+        .await
+        .unwrap();
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let id = tt.tenant_slug(Side::A).org_id;
+    let blocked = wait_until(Duration::from_millis(1500), || {
+        jobs.phase_of(id) == Some("blocked")
+    })
+    .await;
+    let start = jobs.probe_stats().probes;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // 50 ms each time would be about 30 turns; doubling to 500 ms about 4.
+    let turns = jobs.probe_stats().probes - start;
+    drop(held);
+    let later = wait_until(Duration::from_secs(5), || !ran("gated").is_empty()).await;
+    workers.shutdown().await;
+    assert!(!blocked, "a busy gate put the tenant in `blocked`");
+    assert!(turns <= 15, "{turns} turns in 1.5 s against a busy gate");
+    assert!(later, "the job never ran once the gate was free");
+}
+
+/// Two claimers at once take different rows: a row another claim holds
+/// locked is skipped, never waited for (MySQL's claim reads it in a
+/// derived table, where `SKIP LOCKED` must still apply).
+// SQLite alone has no lock to hold: the test returns at once.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(unreachable_code, unused_variables, dropping_copy_types)
+)]
+async fn claims_skip_a_locked_row<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    let a = tt.pool(Side::A).await.unwrap();
+    let sender = PgJobQueue::with_workers(a.clone(), 0).allow_unregistered_dispatch();
+    sender.dispatch(&mark("held")).await.unwrap();
+    sender.dispatch(&mark("free")).await.unwrap();
+    let ids: Vec<(i64,)> =
+        rustango::sql::raw_query_pool("SELECT MIN(id) FROM rustango_jobs", Vec::new(), &a)
+            .await
+            .unwrap();
+    let lock = format!(
+        "SELECT id FROM rustango_jobs WHERE id = {} FOR UPDATE",
+        ids[0].0
+    );
+    // The first claimer: it holds the earliest row's lock.
+    let held = match (row, &a) {
+        #[cfg(feature = "postgres")]
+        (Row::PgDatabase, Pool::Postgres(pg)) => {
+            let mut tx = pg.begin().await.unwrap();
+            rustango::sql::sqlx::query(rustango::sql::sqlx::AssertSqlSafe(lock))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            GateHeld::Pg(tx)
+        }
+        #[cfg(feature = "mysql")]
+        (Row::MySql, Pool::Mysql(my)) => {
+            let mut tx = my.begin().await.unwrap();
+            rustango::sql::sqlx::query(rustango::sql::sqlx::AssertSqlSafe(lock))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            GateHeld::My(tx)
+        }
+        // SQLite has one writer and no row locks.
+        _ => return,
+    };
+    let queue = PgJobQueue::with_workers(a, 1).poll_interval(Duration::from_millis(100));
+    queue
+        .register_with(|m: Mark, _ctx: JobCtx| async move {
+            RAN.lock().unwrap().push(Ran {
+                tag: m.tag,
+                tenant: None,
+                warehouse: None,
+                at: Instant::now(),
+            });
+            Ok(())
+        })
+        .await;
+    queue.start().await;
+    let skipped = wait_until(Duration::from_secs(3), || !ran("free").is_empty()).await;
+    drop(held);
+    let both = wait_until(Duration::from_secs(5), || !ran("held").is_empty()).await;
+    queue.shutdown().await;
+    assert!(skipped, "the second claimer waited on the first one's row");
+    assert!(both, "the held row never ran once free");
+    assert_eq!(ran("held").len() + ran("free").len(), 2, "a row ran twice");
+}
+
+/// A gate lock held by the test.
+#[allow(dead_code)]
+enum GateHeld {
+    #[cfg(feature = "postgres")]
+    Pg(rustango::sql::DbTx<'static, rustango::sql::sqlx::Postgres>),
+    #[cfg(feature = "mysql")]
+    My(rustango::sql::DbTx<'static, rustango::sql::sqlx::MySql>),
+}
+
+/// The tenant's own login may lock the gate: a schema tenant's role too.
+async fn tenant_login_locks_the_gate<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    // SQLite has no logins and no row locks: its claim takes the write lock.
+    if row == Row::Sqlite {
+        return;
+    }
+    let a = tt.pool(Side::A).await.unwrap();
+    if row == Row::PgSchema {
+        let who: Vec<(String,)> =
+            rustango::sql::raw_query_pool("SELECT CAST(current_user AS TEXT)", Vec::new(), &a)
+                .await
+                .unwrap();
+        assert_ne!(who[0].0, "postgres", "the schema row runs as its own role");
+    }
+    let rows: Vec<(i32,)> = rustango::sql::raw_query_pool(
+        "SELECT id FROM rustango_job_gate WHERE id = 1 FOR UPDATE",
+        Vec::new(),
+        &a,
+    )
+    .await
+    .expect("the tenant login may lock the gate");
+    assert_eq!(rows, vec![(1,)]);
+}
+
+/// Workers that read the table before migrate added the limit columns
+/// never run a limited job unlimited: the row goes back and the shape is
+/// read again.
+async fn stale_shape_never_runs_a_limit_unlimited<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    // Dropping columns needs the table's owner; schema rows run as a role.
+    if matches!(row, Row::PgSchema | Row::PgSchemaNoRoles) {
+        return;
+    }
+    let a = tt.pool(Side::A).await.unwrap();
+    let mysql = row == Row::MySql;
+    let drops: &[&str] = if mysql {
+        &[
+            "DROP INDEX rustango_jobs_limit_idx ON rustango_jobs",
+            "ALTER TABLE rustango_jobs DROP COLUMN limit_key, DROP COLUMN limit_max",
+            "DROP TABLE rustango_job_gate",
+        ]
+    } else {
+        &[
+            "DROP INDEX IF EXISTS rustango_jobs_free_idx",
+            "DROP INDEX IF EXISTS rustango_jobs_limit_idx",
+            "ALTER TABLE rustango_jobs DROP COLUMN limit_key",
+            "ALTER TABLE rustango_jobs DROP COLUMN limit_max",
+            "DROP TABLE rustango_job_gate",
+        ]
+    };
+    for sql in drops {
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &a)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let workers = PgJobQueue::with_workers(a.clone(), 2).poll_interval(Duration::from_millis(100));
+    workers
+        .register_with(|s: Slow, _ctx: JobCtx| async move {
+            {
+                let mut now = SLOW_NOW.lock().unwrap();
+                now.0 += 1;
+                now.1 = now.1.max(now.0);
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            SLOW_NOW.lock().unwrap().0 -= 1;
+            RAN.lock().unwrap().push(Ran {
+                tag: s.tag,
+                tenant: None,
+                warehouse: None,
+                at: Instant::now(),
+            });
+            Ok(())
+        })
+        .await;
+    workers.start().await;
+    // Their shape is read; now a migrate adds the columns and the gate.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    PgJobQueue::ensure_table(&a).await.expect("migrate");
+    let sender = PgJobQueue::with_workers(a.clone(), 0).allow_unregistered_dispatch();
+    let limit = rustango::jobs::JobLimit::new("k", nz(1)).unwrap();
+    for i in 0..3 {
+        sender
+            .enqueue(
+                &Slow {
+                    tag: format!("s{i}"),
+                },
+                Dispatch::now().limit(limit.clone()),
+            )
+            .await
+            .unwrap();
+    }
+    let all = wait_until(Duration::from_secs(20), || RAN.lock().unwrap().len() == 3).await;
+    workers.shutdown().await;
+    assert!(all, "not every limited job ran");
+    assert_eq!(
+        SLOW_NOW.lock().unwrap().1,
+        1,
+        "a limit of 1 ran more at once"
+    );
+}
+
 // ------------------------------------------------------------ rows
 
 macro_rules! arm {
@@ -1412,7 +2379,14 @@ rows! {
     background_pool_neither_evicts_nor_creates: "0",
     idle_tenants_are_probed_at_their_cap: "0",
     two_supervisors_run_each_job_once: "0",
+    supervisor_beats_until_it_hangs: "0",
     delayed_job_runs_on_time: "0",
+    known_due_time_gets_no_jitter: "0",
+    follow_up_stays_on_its_tenant: "0",
+    unknown_job_is_left_to_other_workers: "0",
+    ready_hook_runs_when_tables_are_ready: "0",
+    failing_ready_hook_is_retried: "0",
+    hanging_ready_hook_holds_no_other_tenant: "0",
     one_running_set_per_tenant_jobs: "0",
     for_org_refuses_an_org_without_id: "0",
     back_to_back_slices_on_one_tenant_slot: "0",
@@ -1425,4 +2399,19 @@ rows! {
     login_without_job_rights_is_denied: "0",
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",
+    named_queue_runs_beside_a_full_one: "0",
+    key_limit_holds_over_two_supervisors: "0",
+    cluster_limit_holds_over_two_supervisors: "0",
+    database_queue_honours_a_key_limit: "0",
+    dead_job_keeps_its_limit: "0",
+    held_seat_blocks_a_limited_job: "0",
+    cluster_limit_holds_past_the_cheap_count: "0",
+    database_queue_runs_a_limited_job_beside_free_ones: "0",
+    tenant_runs_a_limited_job_beside_free_ones: "0",
+    dead_seat_in_another_queue_is_freed: "0",
+    fresh_seat_in_another_queue_is_kept: "0",
+    claims_skip_a_locked_row: "0",
+    busy_gate_is_not_a_full_limit: "0",
+    tenant_login_locks_the_gate: "0",
+    stale_shape_never_runs_a_limit_unlimited: "0",
 }

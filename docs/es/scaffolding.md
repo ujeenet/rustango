@@ -37,7 +37,7 @@ Eso es casi siempre lo que quieres, y por eso el comando de instalación de arri
 Conviene saberlo cuando quieres deliberadamente una versión anterior — para que coincida con un proyecto que ya está en ella, o para reproducir un reporte. Fija el generador, no el proyecto:
 
 ```sh
-cargo install cargo-rustango --version 0.97.2
+cargo install cargo-rustango --version 0.98.0
 ```
 
 Comprueba cuál tienes con `cargo rustango --version`. Actualizarlo más adelante es el mismo comando con `--force`, y solo afecta a los proyectos que generes después — la fijación de un proyecto existente es una línea en su propio `Cargo.toml`, que editas tú.
@@ -148,6 +148,7 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 | `email-smtp` | Transporte SMTP para el framework de email (ya en `fullstack` y `tenant`; para `api`) |
 | `mcp` | Servidor Model Context Protocol para agentes de IA (solo plantilla tenant) |
 | `http2` | Servir HTTP/2 sin cifrar (h2c) junto a HTTP/1 |
+| `azure-identity` | Tokens de Microsoft Entra ID para servicios de Azure (ya en `fullstack` y `tenant`; para `api`) |
 | `static-files` / `security-headers` | Servir archivos estáticos con nombres de assets con hash / cabeceras de seguridad y constructor de CSP, sin el admin |
 | `test-client` | Cliente HTTP de pruebas en proceso, sin el admin |
 | `testkit` / `test_utils` | Constructores de esquema, factorías y constructores solo para tests |
@@ -166,7 +167,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.98", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]
@@ -257,7 +258,9 @@ Cómo difieren las plantillas dentro de `main.rs` / `urls.rs`:
 
 Los ajustes cargan primero `config/default.toml`, luego `config/<RUSTANGO_ENV>_settings.toml` encima. `RUSTANGO_ENV` es `dev` por defecto, así que un `cargo run` recién generado funciona sin ediciones; establece `RUSTANGO_ENV=prod` en producción para recoger `prod_settings.toml`.
 
-El entorno siempre gana sobre los archivos. `RUSTANGO__SECTION__KEY` sobrescribe `[section] key`, y algunas claves tienen además una variable de entorno propia que gana sobre ambas: `DATABASE_URL` (o las variables `DB_*`) para `[database] url`, `RUSTANGO_BIND` para `[server] bind`, `RUSTANGO_APEX_DOMAIN` para `[tenancy] apex_domain`. Así, la URL de la base de datos sale de `DATABASE_URL` / `DB_*`, luego de `RUSTANGO__DATABASE__URL`, luego de `[database] url`; el nivel prod rechaza una URL que venga de un archivo de ajustes. `cargo run -- check --settings` lista cada clave y de dónde sale su valor, con los secretos ocultos.
+El entorno siempre gana sobre los archivos. `RUSTANGO__SECTION__KEY` sobrescribe `[section] key`, y algunas claves tienen además una variable de entorno propia que gana sobre ambas: `DATABASE_URL` (o las variables `DB_*`) para `[database] url`, `RUSTANGO_BIND` para `[server] bind`, `RUSTANGO_APEX_DOMAIN` para `[tenancy] apex_domain`, `RUSTANGO_PROBE_ADDR` para `[workers] probe_addr`. Así, la URL de la base de datos sale de `DATABASE_URL` / `DB_*`, luego de `RUSTANGO__DATABASE__URL`, luego de `[database] url`; el nivel prod rechaza una URL que venga de un archivo de ajustes. `cargo run -- check --settings` lista cada clave y de dónde sale su valor, con los secretos ocultos.
+
+Una clave que nada lee, a menudo un error de tipeo como `[server] bnd`, se omite con un aviso en stderr, así que un binario antiguo aún puede leer un archivo nuevo. Para que sea un error, arranca la app con `RUSTANGO_CONFIG_STRICT=1` (también valen `true`, `yes` y `on`). Un script de despliegue es un buen sitio: un error de tipeo detiene entonces el lanzamiento en vez de esconderse en los logs.
 
 Los archivos de dev y staging definen un `[brand] tagline` de `dev` y `staging`. Para cambiarlo, o para poner tu propio nombre y logo, consulta [Marca](operator-console.md#marca) y las [claves de configuración](admin.md#configuración-admin-y-brand) del admin.
 

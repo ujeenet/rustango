@@ -7,6 +7,9 @@
 
 #![cfg(all(feature = "mysql", feature = "admin"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::net::SocketAddr;
 
 use axum::body::Body;
@@ -67,7 +70,8 @@ async fn spellings_that_find_one_user_share_its_lock() {
     rustango::admin::totp_store::ensure_table(&pool)
         .await
         .unwrap();
-    let mut u = AdminUser::new_with_password("lt_alice", "right-pass", false).unwrap();
+    let mut u =
+        AdminUser::new_with_password("lt_alice", &secrets::password("right-pass"), false).unwrap();
     u.insert(&pool).await.unwrap();
 
     let spellings = ["lt_alicé", "lt_ａlice", "LT_ALICÉ", "lt_álice", "lt_alíce"];
@@ -87,10 +91,22 @@ async fn spellings_that_find_one_user_share_its_lock() {
         .build();
     // Five failures, each under a different spelling and address.
     for (n, s) in spellings.iter().enumerate() {
-        let status = login(&app, &format!("10.71.0.{n}"), s, "wrong").await;
+        let status = login(
+            &app,
+            &format!("10.71.0.{n}"),
+            s,
+            &secrets::password("wrong"),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{s}");
     }
-    let status = login(&app, "10.71.1.1", "lt_alice", "right-pass").await;
+    let status = login(
+        &app,
+        "10.71.1.1",
+        "lt_alice",
+        &secrets::password("right-pass"),
+    )
+    .await;
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,

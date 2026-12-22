@@ -134,7 +134,7 @@ pub(crate) fn url_decode_strict(s: &str) -> Option<String> {
 /// sees must use this. A gate that reads `/tags/a+b` as `a b` while the
 /// handler reads `a+b` is guarding the wrong row.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::url_codec::percent_decode_path;
 /// assert_eq!(percent_decode_path("%31"), "1");     // digits survive encoding
 /// assert_eq!(percent_decode_path("a+b"), "a+b");   // '+' is literal here
@@ -153,7 +153,7 @@ pub fn percent_decode_path(s: &str) -> String {
 /// Same rules as the Tera `|iriencode` filter, for handler code that
 /// does not go through a template.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::url_codec::iri_to_uri;
 /// // Non-ASCII gets percent-encoded.
 /// assert_eq!(iri_to_uri("/café"), "/caf%C3%A9");
@@ -198,7 +198,7 @@ pub fn iri_to_uri(iri: &str) -> String {
 /// An escape run that is not valid UTF-8 stays encoded as it was, with
 /// no replacement char. A `%` with no hex pair after it passes through.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::url_codec::uri_to_iri;
 ///
 /// // Non-ASCII UTF-8 decodes back.
@@ -318,7 +318,7 @@ fn is_uri_reserved(ch: char) -> bool {
 /// Unlike [`iri_to_uri`], it also encodes `?`, `#` and `%`: the input
 /// counts as a raw, unencoded path, so a literal `%` becomes `%25`.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::url_codec::escape_uri_path;
 /// // Slashes preserved.
 /// assert_eq!(escape_uri_path("/a/b/c"), "/a/b/c");
@@ -363,7 +363,7 @@ pub fn escape_uri_path(path: &str) -> String {
 /// [`escape_uri_path`] to put arbitrary text into a path segment; it
 /// keeps `:` and `@`, which this one encodes.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::url_codec::filepath_to_uri;
 ///
 /// // Plain paths pass through.
@@ -414,7 +414,7 @@ pub fn filepath_to_uri(path: &str) -> String {
 /// the result drops into a URL path or query value with no escaping.
 /// Used for the `uidb64` part of `/reset/<uidb64>/<token>/`.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::url_codec::urlsafe_base64_encode;
 /// assert_eq!(urlsafe_base64_encode(b"foo"), "Zm9v");
 /// assert_eq!(urlsafe_base64_encode(b""), "");
@@ -440,7 +440,7 @@ pub fn urlsafe_base64_encode(bytes: &[u8]) -> String {
 /// the URL-safe alphabet or a bad length. Callers map that to their
 /// own error type.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::url_codec::urlsafe_base64_decode;
 /// assert_eq!(urlsafe_base64_decode("Zm9v").as_deref(), Some(&b"foo"[..]));
 /// // Padded input also accepted.

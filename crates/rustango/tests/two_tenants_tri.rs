@@ -7,6 +7,9 @@ use rustango::auth::User;
 use rustango::core::Model as _;
 use rustango::sql::Auto;
 use rustango::tenancy::TenantDb;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -50,10 +53,10 @@ async fn rows_stay_in_their_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
 
 /// A user of one tenant is not a user of the other, nor of the registry.
 async fn users_stay_in_their_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    tt.seed_users(Side::A, &["ann"], "pw-123456")
+    tt.seed_users(Side::A, &["ann"], &secrets::password("pw-123456"))
         .await
         .expect("seed a");
-    tt.seed_users(Side::B, &["bob", "cat"], "pw-123456")
+    tt.seed_users(Side::B, &["bob", "cat"], &secrets::password("pw-123456"))
         .await
         .expect("seed b");
     tt.assert_rows::<User, String>(Side::A, "username", &strings(&["ann"]))

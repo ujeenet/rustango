@@ -498,10 +498,10 @@ async fn sqlite_database_mode_scopes_by_the_request_tenant() {
         "warned with no prefix tenant: {log}"
     );
     for slug in ["acme", "globex"] {
-        let db = format!(
-            "sqlite://{}?mode=rwc",
-            tmp.path().join(format!("{slug}.db")).display()
-        );
+        let file = tmp.path().join(format!("{slug}.db"));
+        // A tenant pool never creates its file.
+        std::fs::File::create(&file).unwrap();
+        let db = format!("sqlite://{}?mode=rwc", file.display());
         let mut o = org(slug, "database", "sqlite", Some(db));
         o.insert(&pools.registry_pool()).await.unwrap();
     }

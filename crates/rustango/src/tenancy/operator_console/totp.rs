@@ -11,8 +11,6 @@ use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
 use axum::response::{IntoResponse as _, Redirect};
 use axum::Extension;
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
 use serde::Deserialize;
 use tera::Context;
 
@@ -126,14 +124,7 @@ impl Gate {
 }
 
 fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {
-    let cookie = Cookie::build((PENDING_COOKIE, value.to_owned()))
-        .path("/")
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(max_age))
-        .build();
-    HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
+    crate::auth::signed_cookie::console_cookie(PENDING_COOKIE, value, "/", max_age)
 }
 
 fn code_url(next: &str) -> String {

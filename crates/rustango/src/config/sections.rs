@@ -28,6 +28,9 @@ pub struct Settings {
     /// `[jobs]`: background job runner.
     pub jobs: JobsSettings,
 
+    /// `[workers]`: the `run-workers` process.
+    pub workers: WorkersSettings,
+
     /// `[mail]`: mailer.
     pub mail: MailSettings,
 
@@ -83,6 +86,7 @@ with_setters!(Settings {
     with_tenancy => tenancy: TenancySettings,
     with_cache => cache: CacheSettings,
     with_jobs => jobs: JobsSettings,
+    with_workers => workers: WorkersSettings,
     with_mail => mail: MailSettings,
     with_server => server: ServerSettings,
     with_auth => auth: AuthSettings,
@@ -129,6 +133,7 @@ impl Settings {
         feat!("storage");
         feat!("storage-s3");
         feat!("storage-azure");
+        feat!("azure-identity");
         feat!("scheduler");
         feat!("secrets");
         feat!("totp");
@@ -558,6 +563,21 @@ with_setters!(JobsSettings {
     with_concurrency => concurrency: Option<u32>,
 });
 
+/// The `run-workers` process. `Cli` reads it; `runserver` does not.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WorkersSettings {
+    /// Where `run-workers` answers `/health` and `/ready`, e.g.
+    /// `"0.0.0.0:8081"`. `None` opens no port. `--probe-addr` and
+    /// `RUSTANGO_PROBE_ADDR` win over it.
+    pub probe_addr: Option<String>,
+}
+
+with_setters!(WorkersSettings {
+    with_probe_addr => probe_addr: Option<String>,
+});
+
 /// Mailer. User-wired: read by `email::from_settings`, which you call,
 /// and by the `sendtestemail` verb. No framework mail path builds one.
 #[derive(Clone, Default, Deserialize, PartialEq)]
@@ -606,6 +626,10 @@ pub struct MailSettings {
     /// urgent list than `admins`.
     #[serde(default)]
     pub managers: Vec<String>,
+    /// The only recipients mail may go to: `"ada@example.com"` or a whole
+    /// domain, `"*@example.com"`. Anyone else in To, Cc or Bcc refuses the
+    /// message. Unset means no limit; `[]` refuses all mail.
+    pub allow_recipients: Option<Vec<String>>,
     /// Directory the `"file"` mail backend writes `.eml` files to
     /// instead of sending. Required with `backend = "file"`: unset, the
     /// resolver returns an error.
@@ -625,6 +649,7 @@ with_setters!(MailSettings {
     with_email_subject_prefix => email_subject_prefix: Option<String>,
     with_admins => admins: Vec<String>,
     with_managers => managers: Vec<String>,
+    with_allow_recipients => allow_recipients: Option<Vec<String>>,
     with_file_email_dir => file_email_dir: Option<std::path::PathBuf>,
 });
 
@@ -1253,6 +1278,7 @@ impl std::fmt::Debug for MailSettings {
             .field("email_subject_prefix", &self.email_subject_prefix)
             .field("admins", &self.admins)
             .field("managers", &self.managers)
+            .field("allow_recipients", &self.allow_recipients)
             .field("file_email_dir", &self.file_email_dir)
             .finish()
     }

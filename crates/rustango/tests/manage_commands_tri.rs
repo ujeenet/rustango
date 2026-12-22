@@ -1,5 +1,6 @@
 //! `manage` with only the `DB_*` vars set, and app / crate commands with
-//! `--tenant <slug>`, on every registry backend.
+//! `--tenant <slug>` or `--all-tenants`, on every registry backend.
+//! Backing test for `docs/manage.md` — the "Custom subcommands" section.
 //!
 //! The scenarios rewrite `DATABASE_URL` and `DB_*`; the matrix's
 //! suite-wide `live_lock` runs them one at a time.
@@ -259,6 +260,68 @@ async fn manage_connects_with_only_the_db_vars(backend: &Pool) {
     rustango::sql::raw_execute_pool("SELECT COUNT(*) FROM cmd_made", Vec::new(), &env.registry)
         .await
         .expect("the command wrote to the DB_* database");
+}
+
+/// The page's `remind` command, its values read and its typos refused.
+async fn the_docs_remind_command_reads_its_arguments(backend: &Pool) {
+    use rustango::manage::ArgSpec;
+    let env = Env::new(backend).await;
+    let _restore = env.only_db_vars();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let run = |argv: &[&str]| {
+        let log = Arc::clone(&seen);
+        Cli::new()
+            .migrations_dir(env.dir())
+            .command("remind", "Mail a reminder", move |_ctx, args| {
+                let log = Arc::clone(&log);
+                async move {
+                    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+                        .positionals(1)
+                        .option("--days")
+                        .option("--tag")
+                        .switch("--dry-run")
+                        .parse(&args)?;
+
+                    let user = a.required(0)?;
+                    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?;
+                    let tags = a.values("--tag");
+                    let dry = a.has("--dry-run");
+                    log.lock()
+                        .unwrap()
+                        .push(format!("{user} {days} {tags:?} {dry}"));
+                    Ok(())
+                }
+            })
+            .run_with_args(args(argv))
+    };
+    run(&[
+        "remind",
+        "alice",
+        "--days",
+        "3",
+        "--tag",
+        "vip",
+        "--tag=new",
+        "--dry-run",
+    ])
+    .await
+    .expect("the page's command line");
+    run(&["remind", "bob"]).await.expect("defaults");
+    run(&["remind", "--help"]).await.expect("help exits 0");
+    for (argv, why) in [
+        (&["remind", "alice", "--dry-rnu"][..], "unknown flag"),
+        (&["remind", "alice", "bob"], "does not take `bob`"),
+        (&["remind", "alice", "--days"], "requires a value"),
+        (&["remind", "alice", "--days", "x"], "invalid digit"),
+        (&["remind"], "usage: remind <user>"),
+    ] {
+        let e = run(argv).await.expect_err("refused").to_string();
+        assert!(e.contains(why), "{argv:?}: {e}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["alice 3 [\"vip\", \"new\"] true", "bob 7 [] false"]
+    );
 }
 
 /// An app model, so `makemigrations` has a project table to write.
@@ -557,6 +620,93 @@ async fn tenant_flag_opens_the_tenant_pool(backend: &Pool) {
     }
 }
 
+/// `--all-tenants` calls the command once on each active tenant's own pool.
+/// The failing one comes first and stops no other; the error names only it.
+async fn all_tenants_runs_every_tenant_past_a_failure(backend: &Pool) {
+    let mut env = Env::new(backend).await;
+    rustango::testkit::migrate_framework(&env.registry)
+        .await
+        .expect("framework tables");
+    let pid = std::process::id();
+    let mut slugs = Vec::new();
+    for n in ["a", "b", "c"] {
+        let slug = format!("mca{n}{pid}");
+        slugs.push(env.tenant(&slug, StorageMode::Database).await.slug);
+    }
+    if env.registry.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        let slug = format!("mcz{pid}");
+        slugs.push(env.tenant(&slug, StorageMode::Schema).await.slug);
+    }
+    // An inactive tenant is left out.
+    let off = env
+        .tenant(&format!("mcoff{pid}"), StorageMode::Database)
+        .await;
+    {
+        use rustango::core::Column as _;
+        use rustango::sql::UpdaterPool as _;
+        Org::objects()
+            .where_(Org::slug.eq(off.slug.clone()))
+            .update()
+            .set("active", false)
+            .execute(&env.registry)
+            .await
+            .expect("deactivate");
+    }
+    let _restore = env.only_db_vars();
+
+    let run = |broken: Option<String>, argv: Vec<String>| {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = Arc::clone(&seen);
+        let cli = Cli::new().tenancy().migrations_dir(env.dir()).command(
+            "tri-each",
+            "",
+            move |ctx: CommandContext, rest| {
+                let (log, broken) = (Arc::clone(&log), broken.clone());
+                async move {
+                    let slug = ctx.tenant().ok_or("no tenant")?.slug.clone();
+                    let pool = ctx.tenant_pool().ok_or("no tenant pool")?;
+                    let sql = "SELECT COUNT(*) FROM cmd_marker";
+                    rustango::sql::raw_execute_pool(sql, Vec::new(), pool).await?;
+                    log.lock()
+                        .unwrap()
+                        .push(format!("{slug} {}", rest.join(" ")));
+                    if broken.as_deref() == Some(slug.as_str()) {
+                        return Err("boom".into());
+                    }
+                    Ok(())
+                }
+            },
+        );
+        async move {
+            let out = cli.run_with_args(argv).await.map_err(|e| e.to_string());
+            let mut seen = seen.lock().unwrap().clone();
+            seen.sort();
+            (out, seen)
+        }
+    };
+    let every: Vec<String> = slugs.iter().map(|s| format!("{s} x")).collect();
+    let all = || args(&["tri-each", "--all-tenants", "x"]);
+
+    let (out, seen) = run(None, all()).await;
+    out.expect("every tenant works");
+    assert_eq!(seen, every);
+
+    for broken in &slugs {
+        let (out, seen) = run(Some(broken.clone()), all()).await;
+        let e = out.expect_err("one tenant failed");
+        assert_eq!(seen, every, "a failure stopped the others");
+        let head = format!("tri-each failed for 1 of {} tenant(s):", slugs.len());
+        assert!(e.starts_with(&head) && e.contains("boom"), "{e}");
+        for slug in &slugs {
+            assert_eq!(e.contains(slug.as_str()), slug == broken, "{e}");
+        }
+    }
+
+    let both = args(&["tri-each", "--all-tenants", "--tenant", &slugs[0]]);
+    let (out, seen) = run(None, both).await;
+    assert!(out.unwrap_err().contains("pick one") && seen.is_empty());
+}
+
 /// Run a cache verb on `table`; its output.
 async fn cache_verb(pool: &Pool, verb: &str, table: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
@@ -590,6 +740,36 @@ fn cache_table(prefix: &str) -> String {
         .as_nanos();
     format!("{prefix}_{n}")
 }
+
+/// `createeventstable` makes the table a bus publishes to, and may run twice.
+#[cfg(feature = "sse")]
+async fn createeventstable_makes_the_table(pool: &Pool) {
+    use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope};
+    let _ = rustango::sql::raw_execute_pool("DROP TABLE rustango_events", Vec::new(), pool).await;
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![1; 32]);
+    let channel = EventChannel::new(EventScope::global("app"), "made", &secret);
+    let bus: ClusterEventBus<i64, String> = ClusterEventBus::table(pool, channel).unwrap();
+    let e = bus.publish(&1, &"x".to_owned()).await.unwrap_err();
+    assert!(matches!(e, rustango::http::sse::BusError::Db(_)), "{e}");
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        rustango::manage::migrate::run_with_writer(
+            pool,
+            dir.path(),
+            args(&["createeventstable"]),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        bus.publish(&1, &"x".to_owned()).await.unwrap();
+    }
+    rustango::sql::raw_execute_pool("DROP TABLE rustango_events", Vec::new(), pool)
+        .await
+        .unwrap();
+}
+
+#[cfg(not(feature = "sse"))]
+async fn createeventstable_makes_the_table(_: &Pool) {}
 
 /// `clearsessions` before `createcachetable` has nothing to clear, and says so.
 async fn clearsessions_without_a_cache_table_has_nothing_to_clear(pool: &Pool) {
@@ -684,9 +864,12 @@ tri_dialect_test! {
     scenarios: [
         manage_connects_with_only_the_db_vars,
         tenant_flag_opens_the_tenant_pool,
+        all_tenants_runs_every_tenant_past_a_failure,
+        the_docs_remind_command_reads_its_arguments,
         check_reports_unapplied_and_unmade_migrations,
         migrate_target_names_each_direction,
         unfinished_migration_is_refused_until_faked,
+        createeventstable_makes_the_table,
         clearsessions_without_a_cache_table_has_nothing_to_clear,
         clearsessions_finds_the_cache_table_through_the_search_path,
         clearsessions_on_a_schema_qualified_table,

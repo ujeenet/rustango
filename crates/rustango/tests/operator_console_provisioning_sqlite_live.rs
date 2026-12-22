@@ -7,6 +7,9 @@
 #[path = "support/field_text.rs"]
 mod field_text;
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -85,7 +88,7 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let password = "letmein";
+    let password = &secrets::password("letmein");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),
@@ -242,7 +245,7 @@ async fn the_org_list_hides_the_link_without_a_provisioner() {
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::auth::passwords::hash("letmein").unwrap(),
+        rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
     );
     op.insert(&registry).await.expect("seed operator");
 
@@ -256,7 +259,10 @@ async fn the_org_list_hides_the_link_without_a_provisioner() {
                 .header("x-csrf-token", "t")
                 .uri("/login")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(format!("username={username}&password=letmein")))
+                .body(Body::from(format!(
+                    "username={username}&password={pw_letmein}",
+                    pw_letmein = secrets::password("letmein")
+                )))
                 .unwrap(),
         )
         .await
@@ -344,7 +350,10 @@ async fn test_connection_never_echoes_a_resolved_secret() {
         .unwrap();
     let html = body_of(resp).await;
     assert!(html.contains(r#""status":"bad""#), "{html}");
-    assert!(!html.contains("hunter2"), "resolved secret echoed: {html}");
+    assert!(
+        !html.contains(&secrets::password("hunter2")),
+        "resolved secret echoed: {html}"
+    );
 }
 
 /// The probe reports the taxonomy, writes nothing, and does not leak
@@ -379,7 +388,10 @@ async fn test_connection_reports_why_and_creates_nothing() {
     // The endpoint is echoed so the operator can see *what* was tried,
     // and the password is not.
     assert!(html.contains("127.0.0.1:59417"), "should name the endpoint");
-    assert!(!html.contains("hunter2"), "password leaked into the page");
+    assert!(
+        !html.contains(&secrets::password("hunter2")),
+        "password leaked into the page"
+    );
     // The fault taxonomy itself (unreachable / auth / no-such-database
     // / wrong-server) is covered per dialect in `preflight_live`. This
     // build has no `postgres` feature, so a `postgres://` URL is

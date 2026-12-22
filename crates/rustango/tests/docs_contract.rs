@@ -65,20 +65,20 @@ use std::path::{Path, PathBuf};
 /// **This list may only shrink.** Entries are the documentation debt: 157
 /// Rust examples that nothing compiles or runs. Ordered worst-first.
 const UNBACKED: &[(&str, usize)] = &[
-    ("orm.md", 57),
     // `security.md` came off in #1443 — `admin_csrf_sqlite_live.rs`
     // backs its CSRF section, which is the claim that was wrong.
-    ("serializers.md", 15),
+    // `orm.md` is compiled fence by fence (`docs_compile_orm.rs`), and
+    // `serializers.md` came off with its `#[serde(...)]` section.
     // `getting-started.md` came off with Step 14: `getting_started_blog/tests/auth_flow.rs`.
     ("urls.md", 10),
-    ("admin.md", 9),
-    ("manage.md", 8),
+    // `admin.md` moved to `admin_frame_doc.rs`, which keeps its limit of 9.
     ("query-method.md", 4),
     ("operator-console.md", 1),
     // `why-rustango.md` came off with its Laravel comparison: `why_rustango_doc.rs`
     // compiles the page's Rust examples.
     // `scaffolding.md` came off this list in #1421, which holds its
     // `--features` table to what `cargo rustango new --help` prints.
+    ("addon-crates.md", 0),
     ("benchmarks.md", 0),
     // A table of links to the pages that hold the code; no examples of its own.
     ("common-tasks.md", 0),
@@ -98,8 +98,6 @@ const UNBACKED: &[(&str, usize)] = &[
     ("roadmap.md", 0),
     // The schema-alias guide: one Rust model example, the rest is TOML, prose and links.
     ("schema-aliases.md", 1),
-    // Runtime models: reflected tables; the examples need a live catalog.
-    ("runtime-models.md", 5),
     // Video links and short descriptions, no Rust examples.
     ("videos.md", 0),
 ];

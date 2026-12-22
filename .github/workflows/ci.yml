@@ -308,19 +308,19 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      # v0.30.22 — aligned with the local pre-push hook
-      # (see .githooks/pre-push). Pre-v0.30.22 CI ran the
-      # `--workspace --all-targets -- -D warnings` form which
-      # surfaced ~70 clippy::pedantic errors on the macros crate
-      # (doc_markdown, too_many_lines, items_after_statements)
-      # that the pre-push hook treats as warnings only. Real
-      # errors still surface in the `postgres_test` job via rustc.
-      # `--all-targets` rather than `--lib`: on an unlabelled PR this is
-      # the only job that compiles `crates/rustango/tests/**` at all, so
-      # `--lib` meant a test file that does not build merged green and
-      # broke on the post-merge push run. Still `-p rustango`, which is
-      # what keeps the macros crate's ~70 pedantic findings out of it —
-      # the crate scope was doing that work, not `--lib`.
+      # Real mistakes in shipped code fail the job: these three groups are
+      # errors, the rest (`pedantic`, style) stay warnings. `disallowed_methods`
+      # is the list in `clippy.toml`, e.g. a blocking password hash on an async
+      # worker. Tests may do that, so `--lib --bins`. All features, for the
+      # modules behind one (`sso`, `mcp`, …); and `tenancy` alone.
+      - run: >
+          cargo clippy -p rustango -p rustango-macros -p cargo-rustango
+          --all-features --lib --bins --no-deps --
+          -D clippy::correctness -D clippy::suspicious -D clippy::disallowed_methods
+      - run: >
+          cargo clippy -p rustango --features tenancy --lib --bins --no-deps --
+          -D clippy::correctness -D clippy::suspicious -D clippy::disallowed_methods
+      # Tests and examples: on an unlabelled PR only this compiles them all.
       - run: cargo clippy -p rustango --features tenancy --all-targets --no-deps
 
   # Ungated, deliberately: these are the structural guards, and gating
@@ -390,10 +390,12 @@ jobs:
             --test docs_inventories \
             --test docs_live_suite_counts \
             --test docs_glossary \
+            --test docs_agent_cards \
             --test env_override_spelling \
             --test every_ci_job_is_deduped \
             --test every_example_crate_is_built \
             --test every_grant_read_goes_through_effective \
+            --test every_function_fits_the_line_cap \
             --test every_live_suite_runs_in_ci \
             --test every_matches_is_asserted \
             --test every_serve_shuts_down_gracefully \
@@ -404,6 +406,8 @@ jobs:
             --test every_structural_guard_runs_in_ci \
             --test exported_code_has_no_feature_cfg \
             --test stability_promise \
+            --test issue_refs_in_comments_only_shrink \
+            --test registration_structs_can_grow \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
             --test macro_internals_stays_internal \
@@ -698,7 +702,16 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
-      - uses: actions/download-artifact@v8
+      # The archive is ~8 GB and a download sometimes fails after its own
+      # retries; one more try is cheaper than a rerun of the job.
+      - id: archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+      - if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@v8
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
@@ -794,6 +807,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          # A stale skip would hide the next duplicate. Root only: the
+          # examples share `deny.toml` but pull fewer crates.
+          command-arguments: "-D unmatched-skip"
 
   # The job above runs at the repo root, so it only ever sees the
   # workspace lockfile — `examples/` sits outside `members = ["crates/*"]`
@@ -810,6 +827,7 @@ jobs:
       fail-fast: false
       matrix:
         manifest:
+          - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
@@ -842,6 +860,7 @@ jobs:
       matrix:
         manifest:
           - Cargo.toml
+          - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
@@ -907,6 +926,14 @@ jobs:
       - name: platform_commerce_saas
         working-directory: crates/rustango/examples/platform_commerce_saas
         run: cargo check --locked --no-default-features --features ${{ matrix.backend }} --all-targets
+      # Its code is taken from `docs/actix-web.md` at build time.
+      - name: actix_shop
+        working-directory: examples/actix_shop
+        run: |
+          cargo check --locked --no-default-features --features ${{ matrix.backend }}
+          # The page promises a build without axum.
+          tree="$(cargo tree --locked --no-default-features --features ${{ matrix.backend }})"
+          ! grep axum <<< "$tree"
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce
         # `--lib --bins`, not `--bins`. Every test in these examples lives
@@ -970,10 +997,11 @@ jobs:
   # before releases" gate. Complements `deny` (RustSec advisories) with
   # a broader vuln DB (GHSA), plus committed-secret and IaC/misconfig
   # scanning. The git hooks run the same checks opt-in locally
-  # (PRECOMMIT_TRIVY / PREPUSH_TRIVY). Vulns + secrets block on
-  # HIGH/CRITICAL (fixable only). Misconfig and unfixed vulns are
-  # report-only: they go to code scanning as SARIF, so a finding stays
-  # on record without blocking a release.
+  # (PRECOMMIT_TRIVY / PREPUSH_TRIVY). Vulns, secrets and Dockerfile
+  # misconfig block on HIGH/CRITICAL (fixable only), and so do the base
+  # images the example apps ship on. Unfixed vulns are report-only: they
+  # go to code scanning as SARIF, so a finding stays on record without
+  # blocking a release.
   trivy:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -995,17 +1023,35 @@ jobs:
           echo "${TRIVY_SHA256}  ${tarball}" | sha256sum -c -
           sudo tar -xzf "${tarball}" -C /usr/local/bin trivy
           trivy --version
-      - name: Vulnerabilities + secrets (blocking)
+      - name: Vulnerabilities, secrets, misconfigurations (blocking)
         run: |
           trivy fs \
-            --scanners vuln,secret \
+            --scanners vuln,secret,misconfig \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
             --exit-code 1 \
             --skip-dirs target \
             --no-progress \
             .
-      - name: Misconfigurations + unfixed vulnerabilities (report-only)
+      # The last `FROM` of each example Dockerfile is what production runs.
+      - name: Shipped base images (blocking)
+        run: |
+          images=$(for f in crates/rustango/examples/*/Dockerfile; do
+            awk '/^FROM /{i=$2} END{print i}' "$f"
+          done | sort -u)
+          test -n "$images"
+          status=0
+          for image in $images; do
+            trivy image \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1 \
+              --no-progress \
+              "$image" || status=1
+          done
+          exit $status
+      - name: Unfixed vulnerabilities + misconfigurations (report-only)
         run: |
           trivy fs \
             --scanners vuln,misconfig \
@@ -1119,6 +1165,8 @@ jobs:
           - sqlite,storage-s3
           # Shares `storage::transport` with S3; each must build alone.
           - sqlite,storage-azure
+          # The Azure credential alone, without storage.
+          - sqlite,azure-identity
           # `StorageRegistry::from_settings` with no remote driver.
           - sqlite,config,storage
           # Both enable `crypto` and did not compile alone.
@@ -1155,6 +1203,9 @@ jobs:
           - postgres,testkit,tenancy,media
           # Single-variant `Pool`: test let-else on it warned here.
           - sqlite,admin,tenancy
+          # The database job queue: with the admin alone, and per tenant.
+          - sqlite,jobs-postgres,admin
+          - sqlite,tenancy,jobs-postgres
           # Slim `default` (0.90): admin on its own, and the full set.
           - postgres,admin
           - postgres,batteries
@@ -1209,6 +1260,15 @@ jobs:
             run: cargo check --workspace --all-features --all-targets
           - name: default
             run: cargo check -p rustango --all-targets
+          - name: schedules
+            run: >-
+              cargo check -p rustango-schedules --features sqlite --all-targets &&
+              cargo check -p rustango-schedules --features postgres --all-targets &&
+              cargo check -p rustango-schedules --features mysql --all-targets &&
+              cargo check -p rustango-schedules --features sqlite,tenancy --all-targets &&
+              cargo check -p rustango-schedules --features sqlite,admin --all-targets &&
+              cargo check -p rustango-schedules --features sqlite,tenancy,admin-staff --all-targets &&
+              cargo test -p rustango-schedules --features sqlite,tenancy,admin-staff --lib --test schedules_doc
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1357,9 +1417,10 @@ jobs:
           # named test would not have caught them.
           cargo test --locked --no-default-features --features sqlite --no-run
       # `*_sqlite_live` and `*_tri` suites run in `sqlite_live`, not here.
-      # The `rust` fences of `docs/orm.md` and the cookbook, generated by the
-      # `docs_compile` guard, must compile without Postgres.
+      # The `rust` fences of `docs/orm.md`, `docs/runtime-models.md` and the
+      # cookbook, generated by the `docs_compile` guard, must compile without Postgres.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test docs_compile --test docs_compile_orm --test docs_compile_cookbook
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,dyn_models --test docs_compile_runtime_models
       # Gated `not(postgres)`: only the narrow build compiled it; nothing ran it.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_decorators_non_pg_build
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_fk_no_postgres
@@ -1500,6 +1561,7 @@ jobs:
           --health-retries 30
     env:
       REDIS_TEST_URL: redis://127.0.0.1:6379/
+      RUSTANGO_REQUIRE_LIVE: redis
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1515,6 +1577,7 @@ jobs:
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_incr_live
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_prefix_live
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_timeout_live
+      - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_coordination_live
 
   # The S3 live suites gate on `RUSTANGO_S3_TEST_*`, which appeared
   # nowhere in `.github/` and were `#[ignore]`d nowhere either — so they
@@ -1706,7 +1769,16 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
-      - uses: actions/download-artifact@v8
+      # The archive is ~8 GB and a download sometimes fails after its own
+      # retries; one more try is cheaper than a rerun of the job.
+      - id: archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+      - if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@v8
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
@@ -1730,10 +1802,17 @@ jobs:
           --partition count:${{ matrix.partition }}/3
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
+          binary(=jobs_clock_chain_tri) |
+          binary(=jobs_history_tri) |
+          binary(=jobs_history_tenants_tri) |
           binary(=jobs_tenant_tri) |
+          binary(=schedules_engine_tri) |
+          binary(=schedules_pages_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
+          binary(=tenant_migrated_hook_tri) |
           binary(=jobs_sealed_tri) |
+          binary(=admin_jobs_page_tri) |
           binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
           binary(=explain_pool_tri) |
@@ -1750,6 +1829,7 @@ jobs:
           binary(=soft_delete_scope_tri) |
           binary(=audit_pool_writes_tri) |
           binary(=audit_bulk_writes_tri) |
+          binary(=prune_batches_tri) |
           binary(=audit_view_writes_tri) |
           binary(=admin_audit_scope_tri) |
           binary(=admin_row_scope_tri) |
@@ -1771,6 +1851,7 @@ jobs:
           binary(=fk_target_column_tri) |
           binary(=orm_query_edges_tri) |
           binary(=orm_query_shapes_tri) |
+          binary(=orm_decode_position_tri) |
           binary(=orm_flavours_tri) |
           binary(=orm_claim_lock_tri) |
           binary(=orm_core_counts_tri) |
@@ -1781,6 +1862,7 @@ jobs:
           binary(=atomic_sites_tri) |
           binary(=on_commit_tri) |
           binary(=atomic_options_tri) |
+          binary(=raw_helpers_tri) |
           binary(=atomic_request_tri) |
           binary(=atomic_request_tenant_tri) |
           binary(=executor_on_forms_tri) |
@@ -1793,6 +1875,14 @@ jobs:
           binary(=viewset_strict_bodies_guards_tri) |
           binary(=viewset_json_values_tri) |
           binary(=viewset_filters_tri) |
+          binary(=viewset_response_shape_tri) |
+          binary(=viewset_plain_pinned_tri) |
+          binary(=viewset_serializers_per_action_tri) |
+          binary(=viewset_write_hooks_tri) |
+          binary(=viewset_item_key_tri) |
+          binary(=viewset_routes_tri) |
+          binary(=viewset_computed_batch_tri) |
+          binary(=viewset_writable_links_tri) |
           binary(=viewset_serializer_patch_tri) |
           binary(=viewset_acting_subject_tri) |
           binary(=unique_together_validator_tri) |
@@ -1842,8 +1932,11 @@ jobs:
           (binary(=rustango) & test(/^tenancy::pools::login_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::chains::tests::regenerated_chain_refuses_column_drift$/)) |
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
+          (binary(=rustango) & test(/^jobs::admin_ops::tests::/)) |
+          (binary(=rustango) & test(/^jobs::run_list::tests::/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
+          binary(=mcp_add_skill_tools_tri) |
           binary(=admin_totp_replay_tri) |
           binary(=operator_console_totp_tri) |
           binary(=tenant_admin_tables_tri) |
@@ -1901,6 +1994,10 @@ jobs:
           binary(=cache_delete_prefix_live) |
           binary(=cache_db_long_keys_tri) |
           binary(=cache_db_incr_tri) |
+          binary(=cache_coordination_tri) |
+          binary(=cache_tenant_tri) |
+          binary(=sse_table_tri) |
+          binary(=mcp_events_tri) |
           binary(=session_statements_tri) |
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |
@@ -1939,6 +2036,9 @@ jobs:
           --extract-to ${{ github.workspace }} --extract-overwrite
           --partition count:${{ matrix.partition }}/3
           -E 'binary(=server_tenant_tri) |
+          binary(=schedules_chain_tri) |
+          binary(=schedules_tenants_tri) |
+          binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |
           binary(=tenant_provision_tri) |
           binary(=schema_alias_mysql_live) |
@@ -2034,7 +2134,16 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
-      - uses: actions/download-artifact@v8
+      # The archive is ~8 GB and a download sometimes fails after its own
+      # retries; one more try is cheaper than a rerun of the job.
+      - id: archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+      - if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@v8
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
@@ -2361,7 +2470,7 @@ jobs:
           # `other_backends`: also built on SQLite and MySQL, so a PG-only
           # call fails here. `admin_demo` is PG-only and `mcp_demo` SQLite-only
           # by design. Not yet: `cookbook_blog`'s rustango dep forces
-          # `postgres`, and `tenant_user_extension` calls PG-only `Tenant::conn`.
+          # `postgres`.
           - example: getting_started_blog
             migrate: true
             migrate_cmd: dbmigrate apply
@@ -2401,6 +2510,7 @@ jobs:
             migrate: false
           - example: tenant_user_extension
             migrate: false
+            other_backends: true
           # Their committed system chains went stale unseen (#2054).
           - example: platform_commerce
             migrate: true

@@ -1502,17 +1502,34 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Stamped {
 ::rustango::__rt::__impl_pg_from_row!(
     Stamped, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     created_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ?,
-    updated_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "updated_at") ? }
+    updated_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "updated_at") ? } at | at
+    | { id : ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "created_at") ?, updated_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "updated_at") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, Auto < chrono::DateTime < chrono::Utc > >
+    > (row, 1), ::rustango::__rt::sql::column_takes:: < _, Auto < chrono::DateTime <
+    chrono::Utc > > > (row, 2)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Stamped, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     created_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ?,
-    updated_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "updated_at") ? }
+    updated_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "updated_at") ? } at | at
+    | { id : ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "created_at") ?, updated_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "updated_at") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, Auto < chrono::DateTime < chrono::Utc > >
+    > (row, 1), ::rustango::__rt::sql::column_takes:: < _, Auto < chrono::DateTime <
+    chrono::Utc > > > (row, 2)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Stamped, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     created_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ?,
-    updated_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "updated_at") ? }
+    updated_at : ::rustango::__rt::sql::sqlx::Row::try_get(row, "updated_at") ? } at | at
+    | { id : ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "created_at") ?, updated_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "updated_at") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

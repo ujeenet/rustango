@@ -2907,6 +2907,7 @@ async fn create_insert(
         returning,
         on_conflict: None,
         generated: Vec::new(),
+        table_lock_wait: None,
     };
     let result = if let Some(check) = &check {
         let Some(pk) = schema.primary_key() else {
@@ -3029,7 +3030,12 @@ async fn hidden_fk(
         .collect();
     #[cfg(feature = "admin")]
     let admits = |t: &FkTarget, row: &Value| {
-        crate::auth::object_permissions::Hooks::All.allows(t.model.table, "view", parts, Some(row))
+        crate::auth::object_permissions::Hooks::All.allows(
+            t.rows.model.table,
+            "view",
+            parts,
+            Some(row),
+        )
     };
     #[cfg(not(feature = "admin"))]
     let admits = |_: &FkTarget, _: &Value| true;

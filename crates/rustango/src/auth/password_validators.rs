@@ -609,7 +609,10 @@ mod tests {
         let err = v.validate("short", &UserAttributes::new()).unwrap_err();
         assert_eq!(err.code, "password_too_short");
         assert!(v
-            .validate("longenoughpassword", &UserAttributes::new())
+            .validate(
+                &crate::testkit::secrets::password("user"),
+                &UserAttributes::new()
+            )
             .is_ok());
     }
 
@@ -649,7 +652,9 @@ mod tests {
         let err = v.validate("alice12345", &attrs).unwrap_err();
         assert_eq!(err.code, "password_too_similar");
         // password unrelated — pass.
-        assert!(v.validate("hunter77!", &attrs).is_ok());
+        assert!(v
+            .validate(&crate::testkit::secrets::password("user"), &attrs)
+            .is_ok());
     }
 
     #[test]
@@ -706,7 +711,10 @@ mod tests {
             );
         }
         assert!(v
-            .validate("z9F!quirkysunset", &UserAttributes::new())
+            .validate(
+                &crate::testkit::secrets::password("user"),
+                &UserAttributes::new()
+            )
             .is_ok());
     }
 
@@ -716,7 +724,12 @@ mod tests {
         assert!(v.validate("my-secret", &UserAttributes::new()).is_err());
         assert!(v.validate("MY-SECRET", &UserAttributes::new()).is_err());
         // not on the custom list — pass.
-        assert!(v.validate("hunter2", &UserAttributes::new()).is_ok());
+        assert!(v
+            .validate(
+                &crate::testkit::secrets::password("user"),
+                &UserAttributes::new()
+            )
+            .is_ok());
     }
 
     #[test]
@@ -742,7 +755,10 @@ mod tests {
             .with(Box::new(NumericPasswordValidator))
             .with(Box::new(CommonPasswordValidator::new()));
         assert!(chain
-            .validate("z9F!quirkysunset", &UserAttributes::new())
+            .validate(
+                &crate::testkit::secrets::password("user"),
+                &UserAttributes::new()
+            )
             .is_ok());
     }
 

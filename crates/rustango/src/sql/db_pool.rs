@@ -396,19 +396,22 @@ impl<DB: Database> Clone for DbPool<DB> {
 }
 
 /// A handle that does not keep the pool open; its address stays reserved.
-#[cfg(feature = "dyn_models")]
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 pub(crate) struct WeakDbPool<DB: Database>(Weak<Shared<DB>>);
 
-#[cfg(feature = "dyn_models")]
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 impl<DB: Database> Clone for WeakDbPool<DB> {
     fn clone(&self) -> Self {
         Self(Weak::clone(&self.0))
     }
 }
 
-#[cfg(feature = "dyn_models")]
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 impl<DB: Database> WeakDbPool<DB> {
-    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "admin", feature = "tenancy", feature = "cache")),
+        allow(dead_code)
+    )]
     pub(crate) fn upgrade(&self) -> Option<DbPool<DB>> {
         self.0.upgrade().map(|shared| DbPool { shared })
     }
@@ -580,7 +583,7 @@ impl<DB: Database> DbPool<DB> {
         Arc::as_ptr(&self.shared).addr()
     }
 
-    #[cfg(feature = "dyn_models")]
+    #[cfg(any(feature = "dyn_models", feature = "cache"))]
     pub(crate) fn downgrade(&self) -> WeakDbPool<DB> {
         WeakDbPool(Arc::downgrade(&self.shared))
     }
@@ -1052,6 +1055,71 @@ impl<DB: Database> DbConn<DB> {
         result
     }
 
+    /// Every row of `query`, decoded as it arrives, so raw rows are never
+    /// all held. Reads the driver's own stream, not a second one around
+    /// it as [`stream_steps`] must.
+    ///
+    /// # Errors
+    /// The query's error, or `decode`'s.
+    pub(crate) async fn read_rows<'q, E, U>(
+        &mut self,
+        query: E,
+        mut decode: impl FnMut(&DB::Row) -> Result<U, Error>,
+    ) -> Result<Vec<U>, Error>
+    where
+        for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+        E: 'q + Execute<'q, DB>,
+    {
+        let before = self.start();
+        let mut out = Vec::new();
+        let mut undecoded = None;
+        let result = {
+            let mut rows = self.raw_mut().fetch(query);
+            loop {
+                match rows.try_next().await {
+                    Ok(Some(row)) => match decode(&row) {
+                        Ok(v) => out.push(v),
+                        Err(e) => {
+                            undecoded = Some(e);
+                            break Ok(());
+                        }
+                    },
+                    Ok(None) => break Ok(()),
+                    Err(e) => break Err(e),
+                }
+            }
+        };
+        if let Some(e) = undecoded {
+            // Stopped between rows, whatever the error: a ping drains the rest.
+            self.state = drainable(before);
+            return Err(e);
+        }
+        self.settle(before, &result);
+        result.map(|()| out)
+    }
+
+    async fn run_execute<'q, E>(&mut self, query: E) -> Result<DB::QueryResult, Error>
+    where
+        for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+        E: 'q + Execute<'q, DB>,
+    {
+        let before = self.start();
+        let result = self.raw_mut().execute(query).await;
+        self.settle(before, &result);
+        result
+    }
+
+    async fn run_fetch_all<'q, E>(&mut self, query: E) -> Result<Vec<DB::Row>, Error>
+    where
+        for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+        E: 'q + Execute<'q, DB>,
+    {
+        let before = self.start();
+        let result = self.raw_mut().fetch_all(query).await;
+        self.settle(before, &result);
+        result
+    }
+
     /// Take the driver connection out of the pool for good; the pool
     /// may open another in its place.
     #[must_use]
@@ -1135,16 +1203,28 @@ impl<DB: Database> Drop for DbConn<DB> {
 /// from [`DbPool::begin`]) or borrowed ([`DbConn::begin`]). Derefs to the
 /// driver connection.
 ///
-/// Dropped before [`Self::commit`] or [`Self::rollback`]: an owned
-/// connection is closed, which rolls back on the server; a borrowed one
-/// gets the rollback queued for its next use.
+/// Dropped before [`Self::commit`] or [`Self::rollback`]: the rollback is
+/// queued and sent by the release ping, which keeps the connection (an
+/// in-memory SQLite database lives on it); a failed rollback, or a commit or
+/// rollback cut off mid-exchange, discards it.
 pub struct DbTx<'a, DB: Database> {
     hold: Hold<'a, DB>,
     /// The connection's state before `BEGIN`, restored once it ends.
     before: State,
     /// Transaction depth before `BEGIN`.
     depth: usize,
-    open: bool,
+    phase: Phase,
+}
+
+/// Where a [`DbTx`] is: what its drop must do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Begun, not ended: a drop queues the rollback.
+    Open,
+    /// Its `COMMIT` or `ROLLBACK` is in flight: a drop discards the connection.
+    Ending,
+    /// Committed or rolled back.
+    Done,
 }
 
 enum Hold<'a, DB: Database> {
@@ -1155,7 +1235,7 @@ enum Hold<'a, DB: Database> {
 impl<DB: Database> fmt::Debug for DbTx<'_, DB> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DbTx")
-            .field("open", &self.open)
+            .field("phase", &self.phase)
             .finish_non_exhaustive()
     }
 }
@@ -1198,7 +1278,7 @@ impl<'a, DB: Database> DbTx<'a, DB> {
             hold,
             before,
             depth,
-            open: true,
+            phase: Phase::Open,
         })
     }
 
@@ -1211,6 +1291,7 @@ impl<'a, DB: Database> DbTx<'a, DB> {
     /// # Errors
     /// The `COMMIT`'s error; the transaction is then rolled back.
     pub async fn commit(mut self) -> Result<(), Error> {
+        self.phase = Phase::Ending;
         let r = <DB::TransactionManager as TransactionManager>::commit(self.raw()).await;
         if r.is_err() {
             let _ = <DB::TransactionManager as TransactionManager>::rollback(self.raw()).await;
@@ -1222,21 +1303,26 @@ impl<'a, DB: Database> DbTx<'a, DB> {
     /// Roll back (to the savepoint).
     ///
     /// # Errors
-    /// The `ROLLBACK`'s error; an owned connection is then discarded.
+    /// The `ROLLBACK`'s error; the drop then queues it again, and a failure
+    /// there discards the connection.
     pub async fn rollback(mut self) -> Result<(), Error> {
+        self.phase = Phase::Ending;
         let r = <DB::TransactionManager as TransactionManager>::rollback(self.raw()).await;
         self.finish();
         r
     }
 
-    /// The connection is reusable only once the depth is back where it was.
+    /// The connection is reusable only once the depth is back where it was;
+    /// else the drop queues one more rollback.
     fn finish(&mut self) {
         let depth =
             <DB::TransactionManager as TransactionManager>::get_transaction_depth(self.raw());
         if depth == self.depth {
-            self.open = false;
+            self.phase = Phase::Done;
             let before = self.before;
             self.hold.conn().state = before;
+        } else {
+            self.phase = Phase::Open;
         }
     }
 }
@@ -1252,18 +1338,15 @@ impl<DB: Database> Hold<'_, DB> {
 
 impl<DB: Database> Drop for DbTx<'_, DB> {
     fn drop(&mut self) {
-        if !self.open {
+        // `Ending` stays `Busy`: the connection is discarded.
+        if self.phase != Phase::Open {
             return;
         }
-        // Owned: stays `Busy`, so the connection is discarded.
-        if let Hold::Borrowed(conn) = &mut self.hold {
-            <DB::TransactionManager as TransactionManager>::start_rollback(conn.raw_mut());
-            // A queued ROLLBACK is sent with the next statement, or by the release ping.
-            conn.state = match self.before {
-                State::Clean => State::Unchecked,
-                other => other,
-            };
-        }
+        let before = self.before;
+        let conn = self.hold.conn();
+        <DB::TransactionManager as TransactionManager>::start_rollback(conn.raw_mut());
+        // Sent with the next statement or by the release ping; a failure discards it.
+        conn.state = drainable(before);
     }
 }
 
@@ -1309,6 +1392,22 @@ where
             let mut conn = pool.acquire().await?;
             stream_steps(&mut conn, query, yielder).await
         }))
+    }
+
+    fn execute<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<DB::QueryResult, Error>>
+    where
+        E: 'q + Execute<'q, DB>,
+    {
+        let pool = self.clone();
+        Box::pin(async move { pool.acquire().await?.run_execute(query).await })
+    }
+
+    fn fetch_all<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<Vec<DB::Row>, Error>>
+    where
+        E: 'q + Execute<'q, DB>,
+    {
+        let pool = self.clone();
+        Box::pin(async move { pool.acquire().await?.run_fetch_all(query).await })
     }
 
     fn fetch_optional<'e, 'q: 'e, E>(
@@ -1430,6 +1529,28 @@ macro_rules! conn_executor {
                 E: 'q + Execute<'q, $db>,
             {
                 conn_fetch_many(self, query)
+            }
+
+            fn execute<'e, 'q: 'e, E>(
+                self,
+                query: E,
+            ) -> BoxFuture<'e, Result<<$db as Database>::QueryResult, Error>>
+            where
+                'c: 'e,
+                E: 'q + Execute<'q, $db>,
+            {
+                Box::pin(self.run_execute(query))
+            }
+
+            fn fetch_all<'e, 'q: 'e, E>(
+                self,
+                query: E,
+            ) -> BoxFuture<'e, Result<Vec<<$db as Database>::Row>, Error>>
+            where
+                'c: 'e,
+                E: 'q + Execute<'q, $db>,
+            {
+                Box::pin(self.run_fetch_all(query))
             }
 
             fn fetch_optional<'e, 'q: 'e, E>(
@@ -1631,11 +1752,10 @@ mod tests {
             wal_len(dir.path())
         );
         drop(reader);
+        // A slow disk takes seconds here; a WAL that never shrinks still fails.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut wal = wal_len(dir.path());
-        for _ in 0..50 {
-            if wal < 1 << 20 {
-                break;
-            }
+        while wal >= 1 << 20 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
             wal = wal_len(dir.path());
         }
@@ -1661,7 +1781,8 @@ mod tests {
             detached.push(pool.acquire().await.unwrap().detach());
         }
         assert_eq!(pool.size(), 0);
-        let closed = tokio::time::timeout(Duration::from_secs(2), pool.close()).await;
+        // Longer than `CLOSE_TIMEOUT`: a checkpointer that never stops fails `stopped` below.
+        let closed = tokio::time::timeout(super::CLOSE_TIMEOUT * 6, pool.close()).await;
         assert!(closed.is_ok(), "close hung on the checkpointer");
         assert!(
             s.stopped.load(Ordering::Relaxed),

@@ -410,6 +410,7 @@ Three more registration macros hook into a model's admin pages:
   `__action`, `__autocomplete`, `{pk}`, `{pk}/edit`, `{pk}/delete` are skipped
   with a warning.) Under `with_user_perms` a GET needs `{table}.view` and a
   POST/PUT/PATCH/DELETE `{table}.change`; add `perm = "publish"` to require `{table}.publish`.
+  [Below](#a-custom-page-inside-the-admin-frame): render it inside the admin's frame.
 - **Queryset scoping** —
   `register_queryset_scope!("posts", hook)` where `hook: fn(&Parts) -> Vec<Filter>`
   narrows what a request can see (e.g. only the current user's rows). Multiple
@@ -438,6 +439,70 @@ gates each table on `{table}.view` / `.add` / `.change` / `.delete`: missing
 `view` hides the model; a signed-in user's direct hit gets a 403 naming
 `{table}.view` (as in the tenant admin), without a login a 404; missing `change` renders it
 read-only, and missing `add` / `delete` removes those buttons.
+
+### A custom page inside the admin frame
+
+A custom view can answer with any response. To make its page look like the rest
+of the admin (sidebar, brand, messages), ask the request for its `AdminViewCtx`
+and let it render the page:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use rustango::sql::Pool;
+
+async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response(); // not an admin request
+    };
+    let mut body = AdminHtml::text("42 posts, 3 drafts");
+    if ctx.holds("posts", "publish") {
+        body = body
+            .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+            .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+            .push(AdminHtml::trusted(r#"">"#))
+            .push(ctx.csrf_input())
+            .push(AdminHtml::trusted(
+                "<button>Publish the drafts</button></form>",
+            ));
+    }
+    ctx.render(AdminPage::new("Post statistics", body))
+}
+
+rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+```
+
+- **Who gets in** does not change: the admin checks the login and the view's
+  codename first. Only then does the request carry an `AdminViewCtx`, so
+  anywhere else `from_extensions` gives `None`.
+- **`holds(table, codename)`** asks the admin's own permission check. A
+  superuser holds everything, and a personal deny beats a role's grant. It is
+  `false` for a table this admin does not show, and for `add`, `change` and
+  `delete` on a read-only table. Check it again in the view that does the work:
+  hiding a button stops nobody from posting to it.
+- **`AdminHtml`** has two ways in. `text` escapes, so use it for every value
+  from a user or the database. `trusted` writes markup as it is, so use it only
+  for markup you wrote, or for a template that escapes its values.
+- **`csrf_input()`** goes in every form that posts to the admin. An inline
+  `<script>` or `<style>` needs `nonce="{csp_nonce()}"` under a strict content
+  security policy.
+- `AdminPage` also takes `with_subtitle`, `with_crumbs` (links to parent pages,
+  as `AdminCrumb::new(label, url)`) and `with_status`, such as 422 for a form
+  shown again with its errors.
+- **Only your pages.** With `#[rustango(access = "own_pages")]` on the model, the
+  admin has no list, form, delete or bulk action for the table, for superusers
+  too. Your views may then use their paths: `""` is the page the sidebar links
+  to, `"new"` the Add link, `"{id}"` one row. The codenames work as before.
+- **`read_only(table)`** says whether the admin is read-only there for everyone.
+  Ask it before a write that needs a codename of your own, such as `publish`.
+- **`reads_audit()`** says whether the user may read the audit log for your
+  table. Ask it before you show a link to the history.
+- **`is_tenant_admin()`** (feature `tenancy`) says whether this is one tenant's
+  admin. Pass the context to `TenantJobs::on(&ctx)` to queue a job for that tenant.
 
 ---
 
@@ -534,6 +599,11 @@ What a staff user sees:
 - A staff user can't grant more than they hold, can't change their own
   grants, and can't rename or delete a managed role. Codenames the admin
   doesn't know are refused; the permission forms offer a picker of the known ones.
+
+- The [Jobs page](jobs.md#the-jobs-page-in-the-admin) shows with
+  `rustango_jobs.view`, with its [run history](jobs.md#run-history-when-did-it-run-and-how-long);
+  `rustango_jobs.manage` adds retry and cancel. Staff can't
+  hold `rustango_jobs.view_payload` or `rustango_jobs.delete`.
 
 The migration seeds a managed `staff` role that holds `auth.access_admin`.
 Run `migrate` first: the role verbs make missing tables, but only the migration seeds `staff`. Then manage roles from the command line:
@@ -798,12 +868,18 @@ All paths are relative to `admin_prefix`:
 | `/<table>/__autocomplete` | GET | FK typeahead JSON (`?q=`). |
 | `/__docs` | GET | Model reference. |
 | `/__audit` (or `audit_url`) | GET | Activity feed + cleanup. |
+| `/__jobs` | GET | Background jobs (feature `jobs-postgres`): `?state=dead` (default), `waiting`, `running` or `history`. See [the Jobs page](jobs.md#the-jobs-page-in-the-admin). |
+| `/__jobs/<id>` | GET | One job. |
+| `/__jobs/<id>/retry`, `/cancel`, `/delete` | POST | Act on it. |
 | `/login`, `/logout` | GET/POST | Session auth (when enabled). |
 | `/account/password`, `/account/totp` | GET/POST | Self-serve password change / TOTP enrollment. |
 | `/account/totp/disable` | POST | Turn TOTP off with a current code. |
 
 Custom routes registered with `register_admin_view!` mount at
 `/<table>/<suffix>`.
+
+With `jobs-postgres`, a model whose table is named `__jobs` makes `build()` panic,
+because the Jobs page has that path. Rename the table.
 
 ---
 

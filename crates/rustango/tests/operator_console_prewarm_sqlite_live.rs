@@ -9,6 +9,9 @@
 //! against is not the engine — `TenantPools::prewarm_database_tenants`
 //! shipped in v0.27.7 — it is the surface: no route, no button, no link.
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -60,7 +63,7 @@ async fn boot(edit: bool) -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let password = "letmein";
+    let password = &secrets::password("letmein");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),
@@ -72,6 +75,8 @@ async fn boot(edit: bool) -> Booted {
     for i in 0..2 {
         let slug = unique(&format!("t{i}"));
         let db = tmp.path().join(format!("{slug}.db"));
+        // Provisioned: a tenant pool never creates its file.
+        std::fs::File::create(&db).expect("tenant file");
         let mut org = Org::new(slug.clone());
         org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         org.database_url = Some(format!("sqlite://{}?mode=rwc", db.display()));

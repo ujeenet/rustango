@@ -286,10 +286,11 @@ mod tests {
 
     #[test]
     fn hash_and_verify_round_trip() {
-        let h = hash("hunter2").unwrap();
+        let pw = crate::testkit::secrets::password("user");
+        let h = hash(&pw).unwrap();
         assert!(h.starts_with("$argon2id$"));
-        assert!(verify("hunter2", &h).unwrap());
-        assert!(!verify("wrong", &h).unwrap());
+        assert!(verify(&pw, &h).unwrap());
+        assert!(!verify(&crate::testkit::secrets::password("wrong"), &h).unwrap());
     }
 
     #[test]
@@ -301,7 +302,11 @@ mod tests {
 
     #[test]
     fn verify_rejects_malformed_hash() {
-        let err = verify("hunter2", "not-a-phc-string").unwrap_err();
+        let err = verify(
+            &crate::testkit::secrets::password("user"),
+            "not-a-phc-string",
+        )
+        .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("malformed"), "got: {msg}");
     }
@@ -339,10 +344,11 @@ mod tests {
     fn two_hashes_of_same_password_differ() {
         // Salts are random — same plaintext, different stored hashes,
         // both verify.
-        let h1 = hash("same").unwrap();
-        let h2 = hash("same").unwrap();
+        let pw = crate::testkit::secrets::password("user");
+        let h1 = hash(&pw).unwrap();
+        let h2 = hash(&pw).unwrap();
         assert_ne!(h1, h2);
-        assert!(verify("same", &h1).unwrap());
-        assert!(verify("same", &h2).unwrap());
+        assert!(verify(&pw, &h1).unwrap());
+        assert!(verify(&pw, &h2).unwrap());
     }
 }

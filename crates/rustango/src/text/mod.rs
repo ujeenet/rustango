@@ -53,6 +53,10 @@ pub mod lorem;
 #[cfg(feature = "_tera")]
 pub(crate) mod tera_adapter;
 
+/// JSON input with a size limit.
+#[cfg(any(feature = "forms", feature = "_http_layers"))]
+pub(crate) mod json;
+
 /// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].
 pub mod csv;
 
@@ -1800,7 +1804,7 @@ pub fn indent(text: &str, prefix: &str) -> String {
 /// rustango ships the same wrap algorithm as the Tera `|wordwrap`
 /// filter — this is the programmatic surface for handler code.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::wrap;
 /// let out = wrap("The quick brown fox jumps over the lazy dog", 14);
 /// assert!(out.lines().all(|l| l.len() <= 14 || !l.contains(' ')));
@@ -1946,7 +1950,7 @@ fn wrap_one_line(line: &str, width: usize) -> String {
 /// Whitespace INSIDE text content is preserved — only the gap
 /// between two adjacent tags is stripped.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::strip_spaces_between_tags;
 /// assert_eq!(
 ///     strip_spaces_between_tags("<p>\n  <em>x</em>\n</p>"),
@@ -1993,10 +1997,10 @@ pub fn strip_spaces_between_tags(value: &str) -> String {
 /// rather than silently repaired, so a caller cannot write to a
 /// path it did not mean.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::get_valid_filename;
 /// assert_eq!(get_valid_filename("  Pretty Doc.pdf  ").unwrap(), "Pretty_Doc.pdf");
-/// assert_eq!(get_valid_filename("../../../etc/passwd").unwrap(), "etcpasswd");
+/// assert_eq!(get_valid_filename("../../../etc/passwd").unwrap(), ".._.._.._etc_passwd");
 /// assert!(get_valid_filename("").is_err());
 /// assert!(get_valid_filename(".").is_err());
 /// assert!(get_valid_filename("..").is_err());
@@ -2165,7 +2169,7 @@ pub fn kebab_to_snake(value: &str) -> String {
 /// internal whitespace runs. Acronym→word transitions also split
 /// (`HTTPRequest` → `"http request"`).
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::camel_case_to_spaces;
 /// assert_eq!(camel_case_to_spaces("BlogPost"), "blog post");
 /// assert_eq!(camel_case_to_spaces("HTTPRequest"), "http request");
@@ -2226,7 +2230,7 @@ pub fn camel_case_to_spaces(value: &str) -> String {
 /// Returns `None` when the input isn't a properly-quoted literal
 /// (less than 2 chars, mismatched quote chars, etc.).
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::unescape_string_literal;
 /// assert_eq!(unescape_string_literal(r#""hello""#).as_deref(), Some("hello"));
 /// assert_eq!(unescape_string_literal(r"'it\'s'").as_deref(), Some("it's"));
@@ -2279,7 +2283,7 @@ pub fn unescape_string_literal(s: &str) -> Option<String> {
 /// containing element. When `false`, the input passes through
 /// verbatim, so the caller must have validated it already.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::linebreaks;
 /// assert_eq!(
 ///     linebreaks("Para one.\n\nPara two.", true),
@@ -2334,7 +2338,7 @@ pub fn linebreaks(value: &str, autoescape: bool) -> String {
 ///
 /// Same CRLF normalization + autoescape semantics as [`linebreaks`].
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::linebreaks_br;
 /// assert_eq!(
 ///     linebreaks_br("Line one.\nLine two.\nLine three.", true),
@@ -2364,7 +2368,7 @@ pub fn linebreaks_br(value: &str, autoescape: bool) -> String {
 /// convention. Placeholders are positional only — no named or
 /// indexed forms — which keeps the escaping guarantee simple.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::format_html;
 /// // Variables auto-escaped — user-supplied "<script>" is rendered safely.
 /// assert_eq!(
@@ -2473,7 +2477,7 @@ pub fn format_html_join(sep: &str, format_string: &str, args: &[Vec<&str>]) -> S
 /// defends against link-farming on user-submitted text. The whole
 /// output is HTML-escaped, so pass raw (unescaped) text.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::urlize;
 /// assert_eq!(
 ///     urlize("See https://example.com for more.", false),
@@ -2592,7 +2596,7 @@ fn render_match(core: &str, rel_attr: &str, limit: usize) -> Option<String> {
 /// Empty `<>` (no tag name) is also stripped. An unclosed `<` at
 /// the end of input is kept literal.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::strip_tags;
 /// assert_eq!(strip_tags("<p>hello <b>world</b></p>"), "hello world");
 /// assert_eq!(strip_tags("plain text"), "plain text");
@@ -3580,14 +3584,9 @@ mod tests {
 
     #[test]
     fn valid_filename_strips_path_traversal_chars() {
-        // Dots survive, separator structure does not: slashes are
-        // dropped and the remaining segments run together.
+        // Dots stay; each slash becomes `_`, so no path is left.
         let out = get_valid_filename("../../../etc/passwd").unwrap();
-        // Slashes dropped → `..` `..` `..` `etc` `passwd` concatenated.
-        // The dots in `..` stay; the result is `..........etcpasswd`.
-        assert!(out.contains("etc"));
-        assert!(out.contains("passwd"));
-        assert!(!out.contains('/'));
+        assert_eq!(out, ".._.._.._etc_passwd");
     }
 
     #[test]

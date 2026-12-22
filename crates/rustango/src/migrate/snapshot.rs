@@ -243,6 +243,10 @@ pub struct FieldSnapshot {
     /// `dialect.ci_text_type(max_length)`.
     #[serde(skip_serializing_if = "is_false", default)]
     pub case_insensitive: bool,
+    /// Text of a bootstrap table compared by case and accent on MySQL too:
+    /// `dialect.cs_text_type(max_length)`. Never in a migration file.
+    #[serde(skip)]
+    pub(crate) case_sensitive: bool,
     /// SQL expression for a `GENERATED ALWAYS AS (...) STORED`
     /// column. Must be captured here: system migrations render from
     /// the snapshot, not the live registry.
@@ -512,6 +516,22 @@ impl SchemaSnapshot {
     #[must_use]
     pub fn from_models_forced(models: &[&ModelSchema]) -> Self {
         Self::build_from(models.iter().copied().filter(|s| !s.is_view))
+    }
+
+    /// Compare `columns`, bounded text of a bootstrap `table`, by case and
+    /// accent on MySQL too. A model has no attribute for it yet.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub(crate) fn case_sensitive(mut self, table: &str, columns: &[&str]) -> Self {
+        for f in self
+            .tables
+            .iter_mut()
+            .filter(|t| t.name == table)
+            .flat_map(|t| &mut t.fields)
+        {
+            f.case_sensitive |= columns.contains(&f.column.as_str());
+        }
+        self
     }
 
     /// Shared body of [`Self::from_models`] and
@@ -1045,6 +1065,7 @@ impl FieldSnapshot {
             auto: f.auto,
             unique: f.unique,
             case_insensitive: f.case_insensitive,
+            case_sensitive: false,
             generated_as: f.generated_as.map(str::to_owned),
             db_comment: f.db_comment.map(str::to_owned),
             fk,

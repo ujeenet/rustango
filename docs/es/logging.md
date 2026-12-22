@@ -39,9 +39,59 @@ cómo distinguir el tráfico de un inquilino del de otro.
 - [Escribir a un fichero](#escribir-a-un-fichero)
 - [El log de acceso](#el-log-de-acceso)
 - [¿De qué inquilino era?](#de-qué-inquilino-era)
+- [Métricas para Prometheus](#métricas-para-prometheus)
 - [Spans de petición y OpenTelemetry](#spans-de-petición-y-opentelemetry)
 - [Logging en los tests](#logging-en-los-tests)
 - [No sale nada](#no-sale-nada)
+
+---
+
+## Métricas para Prometheus
+
+Prometheus es una herramienta que visita una página de números cada pocos segundos y dibuja gráficas con ellos. `MetricsRegistry` reúne contadores (números que solo suben), gauges (números que suben y bajan, como el indicador de gasolina) e histogramas (cuánto tardó algo), y `metrics_router` los sirve en `/metrics`.
+
+```rust
+use rustango::auth::access::RouteAccess;
+use rustango::metrics::{metrics_router, MetricsRegistry};
+
+let reg = MetricsRegistry::new();
+let app = axum::Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
+
+reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")]).inc();
+reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")]).observe(0.024);
+```
+
+Debes decir quién puede leer `/metrics`. `RouteAccess::allow_anonymous()` deja entrar a cualquiera que llegue al puerto, así que sírvelo en un puerto interno; `RouteAccess::superuser()` (con `tenancy`) exige un superusuario con sesión. Los buckets del histograma van de 5 ms a 10 s. No hay summaries: calcula los cuantiles en Prometheus. `metrics_router` necesita la feature `admin`.
+
+### Gauges
+
+Usa un gauge para lo que es verdad ahora mismo: jobs en espera, conexiones abiertas, espacio libre en disco.
+
+```rust
+// Ponle un valor cuando sabes el número.
+let depth = reg.gauge("queue_depth", &[("queue", "mail")]);
+depth.set(12.0);
+
+// O cuenta lo que llega y se va.
+let open = reg.gauge("uploads_open", &[]);
+open.inc(); // empieza una subida
+open.dec(); // termina
+```
+
+`/metrics` muestra entonces:
+
+```text
+# TYPE queue_depth gauge
+queue_depth{queue="mail"} 12
+# TYPE uploads_open gauge
+uploads_open 0
+```
+
+- Un gauge empieza en 0 y puede bajar de 0. `value()` lo lee.
+- El mismo nombre y las mismas etiquetas te dan el mismo gauge, así que puedes volver a pedirlo en cualquier sitio.
+- Llama a `dec()` en todas las salidas, también tras un error. Si falta uno, el número queda demasiado alto hasta reiniciar.
+- Cada proceso tiene sus propios gauges. Con tres servidores, súmalos en Prometheus: `sum(uploads_open)`.
+- Usa un contador para lo que solo crece, como las peticiones servidas. Da nombres distintos al gauge y al contador.
 
 ---
 
@@ -133,6 +183,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::email_jobs` | Dos colas en una tabla de jobs con mailers distintos |
 | `rustango::error` | La causa de un 5xx, que el cuerpo de la respuesta omite |
 | `rustango::errors` | Una plantilla de página de error que no se renderizó, o un directorio de plantillas que no cargó |
+| `rustango::http` | Una renovación fallida del token de acceso de una API llamada |
 | `rustango::http::errors` | Un error del framework renderizado en el formato de error de la app (`debug`) |
 | `rustango::auth_flows` | Enlaces de autenticación de un solo uso rechazados por el caché |
 | `rustango::aead` | Una clave secreta anterior vacía, o una clave de desarrollo que no se puede guardar |
@@ -140,10 +191,13 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::humanize` | Filtros de humanize |
 | `rustango::i18n` | Claves de traducción que no se guardan en la base de datos, recargas del catálogo fallidas |
 | `rustango::jobs` | Colas de trabajos en segundo plano |
+| `rustango::jobs::pg` | Cola de trabajos en base de datos: arranque, errores al recoger, una tabla sin su columna `context` |
+| `rustango::jobs::runs` | Historial de ejecuciones: una fila que no se escribió, una limpieza que falló |
 | `rustango::jti_store` | El almacén en memoria de revocaciones JWT está lleno |
 | `rustango::login` | Estado de limitación y bloqueo de login que la purga de un tenant no pudo borrar |
 | `rustango::logging` | Avisos del propio subsistema |
 | `rustango::manage` | Verbos de `manage` |
+| `rustango::mcp` | Un skill recibió una herramienta que este proceso no ha registrado |
 | `rustango::media::auth` | Rechazos de autorización del router de medios |
 | `rustango::messages` | Mensajes flash |
 | `rustango::migrate` | Ejecutor de migraciones |
@@ -156,6 +210,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::request_timeout` | Timeout por petición |
 | `rustango::scheduler` | Cron / tareas programadas |
 | `rustango::security_stores` | Almacenes de seguridad que cuentan por proceso al arrancar, y un Redis de `[cache]` inalcanzable |
+| `rustango::semaphore` | Permisos de un `Semaphore` que no se pudieron renovar o se perdieron |
 | `rustango::server` | Arranque y apagado del servidor |
 | `rustango::session` | Archivos de clave de sesión y secretos: cargados, generados, permisos restringidos |
 | `rustango::sessions` | Fallos del almacén de sesiones en `SessionLayer` |
@@ -164,8 +219,12 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::sql::pool` | Pool de conexiones: pings fallidos, errores de `after_connect`, checkpoints WAL de SQLite |
 | `rustango::sql::lock` | Cláusulas de bloqueo de fila |
 | `rustango::sql::temp` | Limpieza de tablas temporales de una `TempConn` sin terminar |
+| `rustango::sse` | Eventos de `KeyedEventBus` de otro proceso que no se pudieron leer |
+| `rustango::sse::pg` | `ClusterEventBus::connect_postgres`: una conexión `LISTEN` perdida o fallida |
+| `rustango::sse::table` | `ClusterEventBus::table`: consultas fallidas y eventos con una firma incorrecta |
 | `rustango::sso` | Enlace de cuentas SSO |
 | `rustango::sso::landing` | Reglas de destino SSO: una regla saltada (solo id y tenant) o una tabla de reglas ilegible |
+| `rustango::stamped_cache` | `StampedCache`: la caché compartida falló, o se perdió una invalidación |
 | `rustango::static_files` | Montajes de archivos estáticos |
 | `rustango::template_views` | Vistas basadas en plantillas |
 | `rustango::tenancy` | Multi-tenancy, general |
@@ -425,6 +484,17 @@ también dentro de una clave unida (`secretary` contiene `secret`); una lista pr
 enmascara igual. Esto cubre **solo las cadenas de consulta**;
 para el resto, ver
 [security.md](security.md#mantener-los-secretos-fuera-de-tus-registros).
+
+### Enmascarar más parámetros de consulta desde los ajustes
+
+¿Tu app pasa `?ref=abc` y quieres ocultarlo también? Añade el nombre a `[audit]` en vez de cambiar código:
+
+```toml
+[audit]
+redact_query_params = ["ref", "invite"]
+```
+
+Estos nombres se suman a la lista incorporada, nunca la reemplazan. Pasa los ajustes cargados a la capa con `AccessLogLayer::default().with_audit_settings(&settings.audit)`. El `url.query` del span de la petición usa la misma lista.
 
 ## ¿De qué inquilino era?
 

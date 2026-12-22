@@ -220,6 +220,10 @@ enthält den `pool` des Laufs und seinen `tenant`-Slug
 Tenant-Lauf sendet einmal pro Tenant mit dem Pool dieses Tenants, auf jedem
 Backend, sodass ein `post_migrate`-Receiver jeden Tenant befüllen kann.
 
+Die Signale gehören zu Engine v1, und ein Receiver kann den Lauf nicht scheitern
+lassen. Für Arbeit, die jeder Tenant bekommen muss, auf beiden Engines, nimm
+[`Cli::on_tenant_migrated`](tenancy.md#nach-der-migration-eines-tenants-etwas-tun).
+
 ## Aus dem Code starten
 
 `migrate(&pool, dir)` wendet einen Ordner aus dem Code an. `rustango::migrate::Builder` führt dieselben Verben mit Optionen aus.

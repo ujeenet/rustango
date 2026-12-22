@@ -98,6 +98,10 @@ und gecacht.
   schlichte Verbindungen und `CurrentTask` in `fut` dann `names`.
 - `rustango::sql::compile_with_names(names, || dialect.compile_select(&q))`
   kompiliert eine Anweisung mit `names`, für SQL, das du selbst ausführst.
+- `tenant_schema` nimmt jede `SchemaSource`: einen Pool, eine Transaktion, einen
+  Tenant-Extractor, `SchemaNames` oder `CurrentTask`. `source.own_name()` ist
+  der eigene Datenbankname des Tenants (Postgres im Schema-Modus: sein Schema)
+  oder `None`, wenn die Quelle zu keinem Tenant gehört.
 - `SchemaNames::mapped(tenant, [(logical, physical)])` baut Namen von Hand;
   `names.physical(logical)` liest einen.
 - Eine Regel im Code: `SchemaAliasRule::new(pattern, NoTenant::Error, map)`,

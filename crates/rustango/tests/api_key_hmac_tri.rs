@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
@@ -112,7 +115,7 @@ async fn a_legacy_argon2_key_is_upgraded_on_use(pool: &Pool) {
         .unwrap()
         .subsec_nanos();
     let prefix = format!("{:08x}", nanos ^ UNIQ.fetch_add(1, Ordering::SeqCst) as u32);
-    let secret = "0123456789abcdef0123456789abcdef";
+    let secret = &secrets::password("legacy-key");
     let argon = rustango::auth::passwords::hash(secret).unwrap();
     let mut key = ApiKey {
         id: Default::default(),
@@ -158,7 +161,7 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
     let _g = SUITE.lock().await;
     let uid = seed_user(pool, &unique(pool, "rawmac")).await;
     let prefix = random_prefix();
-    let secret = "fedcba9876543210fedcba9876543210";
+    let secret = &secrets::password("raw-key");
     let raw = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
     let msg = [b"rustango-apikey-v1.".as_slice(), secret.as_bytes()].concat();
     let hex: String = rustango::auth::signed_cookie::sign(&raw, &msg)

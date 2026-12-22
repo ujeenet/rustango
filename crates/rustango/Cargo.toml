@@ -232,7 +232,7 @@ jobs = []
 # `jobs-postgres` for back-compat with v0.37 — the queue itself is
 # no longer PG-only. The struct is still `PgJobQueue` for the same
 # back-compat reason.
-jobs-postgres = ["jobs"]
+jobs-postgres = ["jobs", "dep:hmac"]
 
 # Pre-built auth flows (`rustango::auth::flows`) — password reset, email
 # verification, magic-link login. Composes signed_url + email helpers.
@@ -270,7 +270,7 @@ oauth2 = ["_signing", "_reqwest", "_rand"]
 # with sane timeouts, exponential-backoff retry on idempotent verbs +
 # 5xx/timeout/connect failures, and a default User-Agent. Standalone
 # wrapper that any rustango app can use directly.
-http-client = ["_reqwest"]
+http-client = ["_reqwest", "_base64"]
 
 # Response compression middleware (`rustango::middleware::compression`) — gzip +
 # deflate via flate2 (miniz_oxide by default, no C deps). Honors the
@@ -336,7 +336,10 @@ storage-s3 = ["storage", "_reqwest", "dep:http-body", "dep:hmac"]
 # Azure Blob Storage backend (`rustango::storage::azure::AzureBlobStorage`).
 # Shared Key for server calls, service SAS for presigned URLs; hand-rolled
 # over reqwest like `storage-s3`. No Azure SDK dependency.
-storage-azure = ["storage", "_signing", "_reqwest", "dep:http-body"]
+storage-azure = ["storage", "_signing", "_reqwest", "dep:http-body", "azure-identity"]
+# Microsoft Entra ID sign-in (`rustango::azure::AzureCredential`): access
+# tokens for Azure services, shared by storage and your own calls.
+azure-identity = ["_reqwest", "tokio/fs"]
 
 # OpenAPI 3.1 spec builder + Swagger UI router (`rustango::api::openapi`).
 # Pure-Rust types you assemble into a spec, serialized to JSON via serde.
@@ -565,7 +568,7 @@ runserver = ["_axum"]
 
 [dependencies]
 # Proc-macros — separate by Rust language requirement.
-rustango-macros = { version = "=0.97.2", path = "../rustango-macros" }
+rustango-macros = { version = "=0.98.0", path = "../rustango-macros" }
 
 # Always-on: core ORM + query layer + SQL writer + migration runner.
 chrono       = { workspace = true }
@@ -708,6 +711,8 @@ libc = { workspace = true, optional = true }
 # re-enable postgres and make `--no-default-features` meaningless.
 # `test_utils` lets tests build a `Tenant` without a server.
 rustango       = { path = ".", default-features = false, features = ["testkit", "test_utils"] }
+# Unit tests make random secrets (`testkit::secrets`) in every feature set.
+rand           = { workspace = true }
 # `test-util` pauses the clock for timeout tests.
 tokio          = { workspace = true, features = ["test-util"] }
 chrono         = { workspace = true }
@@ -818,6 +823,11 @@ harness           = false
 required-features = ["sqlite", "tenancy"]
 
 # SQL text handed to the driver per statement; in-memory SQLite.
+[[bench]]
+name              = "decode_rows"
+harness           = false
+required-features = ["postgres", "mysql", "testkit"]
+
 [[bench]]
 name              = "sql_text"
 harness           = false

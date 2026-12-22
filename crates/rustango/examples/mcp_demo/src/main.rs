@@ -120,6 +120,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fresh tenant DB each run → a freshly minted, printable agent credential.
     let db_path = std::env::temp_dir().join("rustango_mcp_demo_acme.db");
     let _ = std::fs::remove_file(&db_path);
+    // A tenant pool opens the file but never creates it; provisioning would.
+    std::fs::File::create(&db_path)?;
     let tenant_url = format!("sqlite:{}?mode=rwc", db_path.display());
     let org = acme_org(tenant_url);
 

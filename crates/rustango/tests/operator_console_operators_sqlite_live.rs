@@ -11,6 +11,9 @@
 #[path = "support/field_text.rs"]
 mod field_text;
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -68,7 +71,7 @@ async fn boot() -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let password = "letmein-please";
+    let password = &secrets::password("letmein-please");
     let mut op = Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),
@@ -244,7 +247,10 @@ async fn an_operator_created_through_the_form_can_sign_in() {
     let resp = b
         .post(
             "/operators",
-            &format!("username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+            &format!(
+                "username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+                pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+            ),
         )
         .await;
     assert!(
@@ -268,7 +274,8 @@ async fn an_operator_created_through_the_form_can_sign_in() {
                 .uri("/login")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "username={name}&password=hunter2hunter2"
+                    "username={name}&password={pw_hunter2hunter2}",
+                    pw_hunter2hunter2 = secrets::password("hunter2hunter2")
                 )))
                 .unwrap(),
         )
@@ -336,7 +343,10 @@ async fn you_cannot_reset_your_own_password_here() {
     let out = outcome(
         b.post(
             &format!("/operators/{}/reset-password", b.my_id),
-            "password=taken-over-pw&confirm_password=taken-over-pw",
+            &format!(
+                "password={pw_taken_over_pw}&confirm_password={pw_taken_over_pw}",
+                pw_taken_over_pw = secrets::password("taken-over-pw")
+            ),
         )
         .await,
     )
@@ -354,10 +364,15 @@ async fn reactivating_does_not_revive_old_sessions() {
     let name = unique("back");
     b.post(
         "/operators",
-        &format!("username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+        &format!(
+            "username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+            pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+        ),
     )
     .await;
-    let their_cookie = b.login_as(&name, "hunter2hunter2").await;
+    let their_cookie = b
+        .login_as(&name, &secrets::password("hunter2hunter2"))
+        .await;
     assert_eq!(b.status_with(&their_cookie).await, StatusCode::OK);
 
     let id = b.find(&name).await.unwrap().id.get().copied().unwrap();
@@ -370,7 +385,9 @@ async fn reactivating_does_not_revive_old_sessions() {
         b.status_with(&their_cookie).await.is_redirection(),
         "a cookie from before the deactivation must stay dead"
     );
-    let fresh = b.login_as(&name, "hunter2hunter2").await;
+    let fresh = b
+        .login_as(&name, &secrets::password("hunter2hunter2"))
+        .await;
     assert_eq!(
         b.status_with(&fresh).await,
         StatusCode::OK,
@@ -461,10 +478,12 @@ async fn a_password_change_on_a_renewable_session_stays_signed_in() {
                 .header("x-csrf-token", "t")
                 .header("cookie", &cookie)
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(
-                    "current_password=letmein-please&new_password=fresh-passphrase-42\
-                     &confirm_password=fresh-passphrase-42",
-                ))
+                .body(Body::from(format!(
+                    "current_password={pw_letmein_please}&new_password={pw_fresh_passphrase_42}\
+                     &confirm_password={pw_fresh_passphrase_42}",
+                    pw_letmein_please = secrets::password("letmein-please"),
+                    pw_fresh_passphrase_42 = secrets::password("fresh-passphrase-42")
+                )))
                 .unwrap(),
         )
         .await
@@ -503,7 +522,10 @@ async fn deactivating_an_already_inactive_operator_says_so_rather_than_crying_lo
     let name = unique("parked");
     b.post(
         "/operators",
-        &format!("username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+        &format!(
+            "username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+            pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+        ),
     )
     .await;
     let id = b.find(&name).await.unwrap().id.get().copied().unwrap();
@@ -541,7 +563,10 @@ async fn deactivating_takes_effect_on_the_next_request() {
     let name = unique("bye");
     b.post(
         "/operators",
-        &format!("username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+        &format!(
+            "username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+            pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+        ),
     )
     .await;
 
@@ -557,7 +582,8 @@ async fn deactivating_takes_effect_on_the_next_request() {
                 .uri("/login")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "username={name}&password=hunter2hunter2"
+                    "username={name}&password={pw_hunter2hunter2}",
+                    pw_hunter2hunter2 = secrets::password("hunter2hunter2")
                 )))
                 .unwrap(),
         )
@@ -612,7 +638,10 @@ async fn resetting_a_password_signs_that_operator_out() {
     let name = unique("rotate");
     b.post(
         "/operators",
-        &format!("username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+        &format!(
+            "username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+            pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+        ),
     )
     .await;
     let id = b.find(&name).await.unwrap().id.get().copied().unwrap();
@@ -628,7 +657,8 @@ async fn resetting_a_password_signs_that_operator_out() {
                 .uri("/login")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "username={name}&password=hunter2hunter2"
+                    "username={name}&password={pw_hunter2hunter2}",
+                    pw_hunter2hunter2 = secrets::password("hunter2hunter2")
                 )))
                 .unwrap(),
         )
@@ -647,7 +677,10 @@ async fn resetting_a_password_signs_that_operator_out() {
 
     b.post(
         &format!("/operators/{id}/reset-password"),
-        "password=totally-new-one&confirm_password=totally-new-one",
+        &format!(
+            "password={pw_totally_new_one}&confirm_password={pw_totally_new_one}",
+            pw_totally_new_one = secrets::password("totally-new-one")
+        ),
     )
     .await;
 
@@ -681,12 +714,15 @@ async fn a_reset_in_the_login_second_still_signs_that_operator_out() {
     let name = unique("same-second");
     b.post(
         "/operators",
-        &format!("username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+        &format!(
+            "username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+            pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+        ),
     )
     .await;
     let id = b.find(&name).await.unwrap().id.get().copied().unwrap();
 
-    let login = |password: &'static str| {
+    let login = |password: String| {
         let app = b.app.clone();
         let name = name.clone();
         async move {
@@ -730,7 +766,7 @@ async fn a_reset_in_the_login_second_still_signs_that_operator_out() {
         }
     };
 
-    let their_cookie = login("hunter2hunter2").await;
+    let their_cookie = login(secrets::password("hunter2hunter2")).await;
     let issued_at =
         rustango::tenancy::session::decode(&b.secret, their_cookie.split_once('=').unwrap().1)
             .unwrap()
@@ -738,7 +774,10 @@ async fn a_reset_in_the_login_second_still_signs_that_operator_out() {
 
     b.post(
         &format!("/operators/{id}/reset-password"),
-        "password=totally-new-one&confirm_password=totally-new-one",
+        &format!(
+            "password={pw_totally_new_one}&confirm_password={pw_totally_new_one}",
+            pw_totally_new_one = secrets::password("totally-new-one")
+        ),
     )
     .await;
     // Pin the reset into the second the session was issued in.
@@ -750,7 +789,7 @@ async fn a_reset_in_the_login_second_still_signs_that_operator_out() {
         orgs_status(their_cookie).await.is_redirection(),
         "a session from the reset's own second must be rejected"
     );
-    let fresh = login("totally-new-one").await;
+    let fresh = login(secrets::password("totally-new-one")).await;
     assert_eq!(
         orgs_status(fresh).await,
         StatusCode::OK,
@@ -764,23 +803,26 @@ async fn the_form_refuses_what_it_should() {
     let taken = unique("taken");
     b.post(
         "/operators",
-        &format!("username={taken}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+        &format!(
+            "username={taken}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+            pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+        ),
     )
     .await;
 
     let cases = [
         (
-            format!("username={taken}&password=hunter2hunter2&confirm_password=hunter2hunter2"),
+            format!("username={taken}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}", pw_hunter2hunter2 = secrets::password("hunter2hunter2")),
             "already exists",
         ),
         (
-            "username=%20%20&password=hunter2hunter2&confirm_password=hunter2hunter2".to_owned(),
+            format!("username=%20%20&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}", pw_hunter2hunter2 = secrets::password("hunter2hunter2")).to_owned(),
             "username is required",
         ),
         (
             format!(
-                "username={}&password=hunter2hunter2&confirm_password=hunter2hunter2",
-                "x".repeat(65)
+                "username={}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+                "x".repeat(65), pw_hunter2hunter2 = secrets::password("hunter2hunter2")
             ),
             "at most 64",
         ),
@@ -789,13 +831,12 @@ async fn the_form_refuses_what_it_should() {
             "at least 12",
         ),
         (
-            "username=nomatch&password=hunter2hunter2&confirm_password=different0".to_owned(),
+            format!("username=nomatch&password={pw_hunter2hunter2}&confirm_password=different0", pw_hunter2hunter2 = secrets::password("hunter2hunter2")).to_owned(),
             "did not match",
         ),
         ("username=nopass".to_owned(), "password is required"),
         (
-            "username=both&password=hunter2hunter2&confirm_password=hunter2hunter2&generate=on"
-                .to_owned(),
+            format!("username=both&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}&generate=on", pw_hunter2hunter2 = secrets::password("hunter2hunter2")),
             "Choose one",
         ),
     ];
@@ -814,12 +855,15 @@ async fn the_write_routes_require_a_session() {
     for (uri, body) in [
         (
             "/operators".to_owned(),
-            "username=evil&password=hunter2hunter2&confirm_password=hunter2hunter2",
+            format!(
+                "username=evil&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+                pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+            ),
         ),
-        (format!("/operators/{}/active", b.my_id), ""),
+        (format!("/operators/{}/active", b.my_id), String::new()),
         (
             format!("/operators/{}/reset-password", b.my_id),
-            "generate=on",
+            "generate=on".to_owned(),
         ),
     ] {
         let resp = b
@@ -903,7 +947,7 @@ async fn a_read_only_console_lists_but_does_not_manage() {
                 .header("cookie", &b.cookie)
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(
-                    "username=nope&password=hunter2hunter2&confirm_password=hunter2hunter2",
+                    format!("username=nope&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}", pw_hunter2hunter2 = secrets::password("hunter2hunter2")),
                 ))
                 .unwrap(),
         )
@@ -937,7 +981,10 @@ async fn forged_create(b: &Booted, name: &str, extra: &[(&str, &str)]) -> Status
     for (k, v) in extra {
         req = req.header(*k, *v);
     }
-    let body = format!("username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2");
+    let body = format!(
+        "username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}",
+        pw_hunter2hunter2 = secrets::password("hunter2hunter2")
+    );
     b.app
         .clone()
         .oneshot(req.body(Body::from(body)).unwrap())
@@ -977,8 +1024,9 @@ async fn a_forged_console_post_is_refused() {
                 .uri("/login")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "username={}&password=letmein-please",
-                    b.me
+                    "username={}&password={pw_letmein_please}",
+                    b.me,
+                    pw_letmein_please = secrets::password("letmein-please")
                 )))
                 .unwrap(),
         )
@@ -1046,7 +1094,7 @@ async fn the_rendered_form_token_is_accepted() {
                 .header("cookie", format!("rustango_csrf={set_cookie}"))
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "_csrf={set_cookie}&username={name}&password=hunter2hunter2&confirm_password=hunter2hunter2"
+                    "_csrf={set_cookie}&username={name}&password={pw_hunter2hunter2}&confirm_password={pw_hunter2hunter2}", pw_hunter2hunter2 = secrets::password("hunter2hunter2")
                 )))
                 .unwrap(),
         )
@@ -1116,8 +1164,9 @@ async fn the_login_form_round_trip_signs_in() {
                 .header("cookie", format!("rustango_csrf={token}"))
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "_csrf={token}&username={}&password=letmein-please",
-                    b.me
+                    "_csrf={token}&username={}&password={pw_letmein_please}",
+                    b.me,
+                    pw_letmein_please = secrets::password("letmein-please")
                 )))
                 .unwrap(),
         )

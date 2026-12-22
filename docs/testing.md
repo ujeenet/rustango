@@ -31,6 +31,7 @@ socket.
 - [Sending JSON, headers, and bodies](#sending-json-headers-and-bodies)
 - [Testing a real API](#testing-a-real-api)
 - [Database tests with rollback](#database-tests-with-rollback)
+- [Seeding with fixtures](#seeding-with-fixtures)
 - [Live suites, and why a green run may prove nothing](#live-suites-and-why-a-green-run-may-prove-nothing)
 - [Response assertion helpers](#response-assertion-helpers)
 - [See also](#see-also)
@@ -128,6 +129,24 @@ browser and returns the final response with the `(status, location)` chain.
   cookie in the jar without the form. The row must be saved.
 
 ---
+
+### Passwords and keys in a test
+
+Do not write a password in the source, not even in a test. Somebody copies it
+into real code one day, and security scanners report every one of them. Ask
+`testkit::secrets` for one instead (feature `testkit`):
+
+```rust
+use rustango::testkit::secrets;
+
+let password = secrets::password("ada");     // random, and good enough for the password rules
+let wrong = secrets::password("wrong");      // another label, another password
+let key: [u8; 32] = secrets::key("session"); // for a session secret or a signing key
+```
+
+The label is only a name tag. The same label gives the same password for as
+long as the test process runs, so the step that creates Ada and the step that
+signs Ada in agree. The next run gets new ones.
 
 ## Testing a real API
 
@@ -247,6 +266,9 @@ rustango::two_tenants_test! { scenarios: [notes_stay_home] }
 The fixture also seeds users, compares a tenant's rows with an exact list, checks that a table is not in the
 registry, and, in schema mode, checks a tenant's search path. Needs the `testkit` and `tenancy` features.
 
+Does your function take the `Tenant` extractor? `Tenant::for_test_pools(org, &pools).await?` builds one without a
+request (feature `test_utils`), on every backend.
+
 ## Database tests with rollback
 
 Tests that write to a database must not leak state into each other.
@@ -297,6 +319,26 @@ Run such tests one at a time behind a shared `tokio::sync::Mutex`.
 
 ---
 
+## Seeding with fixtures
+
+A fixture is a JSON file with rows to put in a table before a test, like laying out the chairs before a meeting. It is an array of objects, one per row.
+
+```rust
+use rustango::orm::fixtures::{load_all, Fixture};
+
+let users = Fixture::new("users").from_file("fixtures/users.json")?;
+let posts = Fixture::new("posts").from_value(serde_json::json!([
+    {"title": "Hello", "author_id": 1}
+]))?;
+
+// Parents first, so foreign keys hold. Returns the number of rows inserted.
+let n = load_all(&[("rustango_users", &users), ("blog_post", &posts)], &pool).await?;
+```
+
+`load_into(table, &pool)` loads a single fixture. All rows of one fixture go in one transaction. When a registered model owns the table, the keys must be its fields and the values are typed from them; values are always bound as parameters, never pasted into SQL. This is not the format of the `dumpdata` and `loaddata` verbs, which wrap each row as `{"model", "pk", "fields"}`; see [manage](manage.md).
+
+---
+
 ## Live suites, and why a green run may prove nothing
 
 Tests named `*_live.rs` talk to a real database. Most need nothing from you; the
@@ -312,9 +354,9 @@ you read a green result as coverage.
 | Variable | Suites | What they need |
 |---|---:|---|
 | *(none)* | 236 | Nothing — an in-memory or temp-file SQLite. Always run. |
-| `DATABASE_URL` | 252 | A reachable PostgreSQL server. |
-| `MYSQL_TEST_URL` | 185 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
-| `REDIS_TEST_URL` | 2 | A reachable Redis. |
+| `DATABASE_URL` | 273 | A reachable PostgreSQL server. |
+| `MYSQL_TEST_URL` | 206 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
+| `REDIS_TEST_URL` | 3 | A reachable Redis. |
 
 A suite reading two variables is counted under both, so the column does not sum
 to the number of files.
@@ -385,6 +427,15 @@ Also available: `assert_status` / `assert_status_in` / `assert_status_4xx` /
 `assert_redirect_chain`, `assert_cookie_not_set`, and `assert_messages`.
 
 To count queries, use `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): every query bumps it, so it lives in `sql`. `testkit::assertions::query_counter` re-exports it.
+
+`QueryCounter::transactions()` counts the transactions begun. A `BEGIN` is not a query, so `current()` does not show it. Like `current()`, it panics outside `QueryCounter::scope`:
+
+```rust
+QueryCounter::scope(async {
+    save_order(&pool).await;
+    assert_eq!(QueryCounter::transactions(), 1); // all of it in one transaction
+}).await;
+```
 
 ---
 

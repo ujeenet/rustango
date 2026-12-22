@@ -34,14 +34,14 @@ use rustango::api::viewset::ViewSet;
 use rustango::auth::principal::AuthenticatedUser;
 use rustango::core::tenant::Org;
 use rustango::core::Model as _;
-use rustango::jobs::{JobQueue as _, JobSink as _};
+use rustango::jobs::{DatabaseJobQueue, JobQueue as _, JobSink as _, TenantJobs};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
-use rustango::tenancy::extractors::{SessionUser, Tenant};
+use rustango::tenancy::extractors::{SessionUser, Tenant, TenantContext};
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -52,11 +52,9 @@ use super::views;
 /// Shared by the hand-written handlers.
 ///
 /// No pool and no slug here, unlike the single-tenant twin: both come
-/// from the request's `Tenant` extractor. The queue map is keyed by
-/// slug because the framework gives a job handler no tenant context.
+/// from the request's `Tenant` extractor, and jobs from `Extension<TenantJobs>`.
 #[derive(Clone)]
 pub struct AppState {
-    pub queues: Arc<super::supervisor::QueueMap>,
     pub fail_ratio_pct: u8,
     /// The **registry**, not a tenant's database — `Org` lives there and
     /// the `Tenant` extractor does not expose it. The only handler that
@@ -70,14 +68,12 @@ pub struct AppState {
 
 #[must_use]
 pub fn api(
-    queues: Arc<super::supervisor::QueueMap>,
     fail_ratio_pct: u8,
     pool_cfg: rustango::tenancy::TenantPoolsConfig,
     cache: rustango::cache::BoxedCache,
     registry: rustango::sql::Pool,
 ) -> Router<()> {
     let state = AppState {
-        queues,
         fail_ratio_pct,
         pool_cfg,
         registry,
@@ -94,6 +90,10 @@ pub fn api(
         .route("/_soak/info", get(soak_info))
         .route("/_soak/jobs", get(soak_jobs))
         .route("/_soak/tenants/{slug}/active", post(soak_set_tenant_active))
+        .route(
+            "/_soak/tenants/{slug}/jobs",
+            get(soak_tenant_pending).post(soak_tenant_dispatch),
+        )
         .merge(probe_routes())
         .with_state(state)
         // Login, refresh, logout and `me` over JWT, on every tenant.
@@ -568,24 +568,18 @@ fn inventory() -> Router {
 
 /// Dispatch onto **this tenant's** queue.
 ///
-/// The lookup by slug is the part worth reading: `Job::run(&self)`
-/// receives no tenant, so isolation comes from which queue — and
-/// therefore which pool — the payload is dispatched to. A tenant with
-/// no queue is a tenant provisioned since the last supervisor tick
-/// (#1223); answering 503 rather than dispatching into the void is the
-/// honest response.
+/// `jobs.on(&t)` binds the queue to the tenant the resolver found, so the
+/// jobs land in that tenant's own `rustango_jobs` and run on its pool.
 async fn confirm_order(
     State(st): State<AppState>,
+    Extension(jobs): Extension<TenantJobs>,
     t: Tenant<crate::Db>,
     Extension(user): Extension<AuthenticatedUser>,
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
     may_change_orders(&t, &user).await?;
     let slug = t.org.slug.clone();
-    let queue = st.queues.get(&slug).ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        format!("no worker queue for tenant `{slug}` yet"),
-    ))?;
+    let queue = jobs.on(&t);
 
     queue
         .dispatch(&OrderConfirmation {
@@ -643,29 +637,84 @@ async fn soak_info(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<ser
     }))
 }
 
-async fn soak_jobs(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<serde_json::Value> {
-    let slug = t.org.slug.clone();
-    let pending = match st.queues.get(&slug) {
-        Some(q) => Some(q.pending_count().await),
-        None => None,
-    };
+async fn soak_jobs(t: Tenant<crate::Db>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
-        "tenant": slug,
-        "pending": pending,
+        "tenant": t.org.slug,
+        "pending": pending_on(t.pool()).await,
         "registered": jobs::registered_job_names(),
-        "pools": jobs::registered_slugs(),
-        "queues": st.queues.slugs(),
     }))
 }
 
-/// Flip a tenant's `active` flag, so the soak can observe the
-/// supervisor's *other* direction.
-///
-/// The refresh loop learns about a deactivated tenant by its absence
-/// from `Org::objects().filter("active", true)` — there is no event to
-/// subscribe to. Without something that can produce that absence, the
-/// retirement path is code no test ever runs, which is exactly how it
-/// came to be missing in the first place.
+/// Jobs waiting in one tenant's table. A queue with no workers only reads.
+async fn pending_on(pool: &rustango::sql::Pool) -> usize {
+    DatabaseJobQueue::with_workers(pool.clone(), 0)
+        .pending_count()
+        .await
+}
+
+/// The tenant `slug` from the registry, active or not, and its pool.
+async fn registry_tenant(
+    st: &AppState,
+    ctx: &TenantContext<crate::Db>,
+    slug: &str,
+) -> Result<(Org, rustango::sql::Pool), (StatusCode, String)> {
+    let org = Org::objects()
+        .filter("slug", slug.to_owned())
+        .first(&st.registry)
+        .await
+        .map_err(rustango::server_error)?
+        .ok_or((StatusCode::NOT_FOUND, format!("no tenant `{slug}`")))?;
+    let pool = ctx
+        .pools
+        .scoped_pool(&org)
+        .await
+        .map_err(rustango::server_error)?;
+    Ok((org, pool))
+}
+
+/// Jobs waiting for a tenant that may be deactivated, so the driver can
+/// tell workers that stopped from workers that are slow.
+async fn soak_tenant_pending(
+    State(st): State<AppState>,
+    Extension(ctx): Extension<Arc<TenantContext<crate::Db>>>,
+    Path(slug): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (_, pool) = registry_tenant(&st, &ctx, &slug).await?;
+    Ok(Json(
+        serde_json::json!({ "tenant": slug, "pending": pending_on(&pool).await }),
+    ))
+}
+
+/// Queue one job for a tenant by its `Org`, as a scheduled task would.
+/// Works while the tenant is deactivated: the row waits. `FatalProbe`
+/// needs no order row and ends in one attempt.
+async fn soak_tenant_dispatch(
+    State(st): State<AppState>,
+    Extension(ctx): Extension<Arc<TenantContext<crate::Db>>>,
+    Extension(jobs): Extension<TenantJobs>,
+    Path(slug): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    if std::env::var("SOAK_ALLOW_TENANT_MUTATION").as_deref() != Ok("1") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "set SOAK_ALLOW_TENANT_MUTATION=1 to enable this endpoint".to_owned(),
+        ));
+    }
+    let (org, _) = registry_tenant(&st, &ctx, &slug).await?;
+    jobs.for_org(&org, &ctx.pools)
+        .await
+        .map_err(rustango::server_error)?
+        .dispatch(&jobs::FatalProbe {
+            tenant: slug,
+            order_id: 0,
+        })
+        .await
+        .map_err(rustango::server_error)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Flip a tenant's `active` flag, so the soak can watch a deactivated
+/// tenant's workers stop.
 ///
 /// Gated on `SOAK_ALLOW_TENANT_MUTATION`, off by default. An endpoint
 /// that deactivates tenants is not something an example should mount

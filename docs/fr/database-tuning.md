@@ -7,7 +7,9 @@ par le driver, pas par votre charge, et elles sont mauvaises pour la
 plupart des déploiements en production sur au moins un point.
 
 Cette page explique ce que fait chaque paramètre, ce qui casse quand on
-n'y touche pas, et où le régler.
+n'y touche pas, et où le régler. Pour la vue d'ensemble (allocateur, threads
+workers, middleware, mesure), voir
+[Rendre Rustango rapide sur axum](speed-tuning.md).
 
 ## Pourquoi régler quoi que ce soit
 
@@ -203,7 +205,9 @@ rustango les désactive au démarrage, dans `configure_pools` (qu'appelle
 `sqlite_memory_stats = true` si vous lisez `sqlite3_memory_used`. Une
 application qui ouvre SQLite elle-même avant, ou qui n'appelle jamais
 `configure_pools`, peut compiler SQLite avec
-`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`.
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`. Une application sans `Cli`, comme
+[une application actix-web](actix-web.md#étape-3--dabord-les-réglages-du-pool),
+appelle `configure_pools` elle-même avant son premier `Pool::connect`.
 
 **SQLite ne lit `"x"` que comme un nom.** Par défaut, SQLite prend un nom
 entre guillemets doubles qui n'est pas une colonne pour la chaîne `'x'` :
@@ -228,6 +232,13 @@ serveur. Dimensionnez vos pools dans ce budget, toutes répliques
 confondues, et rappelez-vous que les *poolers* comme PgBouncer changent
 le calcul.
 PgBouncer garde un pool serveur par utilisateur, et les tenants en mode schéma se connectent avec leurs propres rôles : plafonnez donc le total avec `max_db_connections`, pas seulement avec `default_pool_size`.
+
+**Nommer le backend.** `[database] backend` accepte `"postgres"`, `"mysql"` ou `"sqlite"`. Vous en avez rarement besoin : sans lui, le backend est lu dans le schéma de l'URL. C'est une promesse, pas un interrupteur. L'URL décide toujours à quoi l'app se connecte, et `check --deploy` signale un `backend` qui la contredit. Il avertit aussi quand `backend` n'est pas `postgres` et que la feature `tenancy` est active, car les locataires en mode schéma exigent Postgres.
+
+```toml
+[database]
+backend = "postgres"
+```
 
 ## Les types de pool
 
@@ -312,14 +323,16 @@ identifiants), `try_acquire()` et `close()` font ce que dit leur nom.
 les allers-retours d'une requête courte. Elle est fermée au lieu d'être réutilisée quand :
 
 - sa requête a été annulée pendant que le driver attendait le serveur ;
-- une `DbTx` a été droppée sans `commit` ni `rollback` (sur une connexion
-  possédée ; une empruntée fait le rollback à son prochain usage) ;
+- une `DbTx` a été droppée pendant son `commit` ou son `rollback` ;
 - vous avez appelé `conn.close_on_drop()`. Appelez-le après un `BEGIN` brut, ou
   après avoir changé un état de session (`SET ...`) que l'appelant suivant ne
   doit pas voir.
 
 Une laissée entre deux lignes d'un résultat, ou utilisée via un simple
-`&mut *conn`, reçoit d'abord un ping, qui la vide. `conn.detach()` retire la
+`&mut *conn`, reçoit d'abord un ping, qui la vide. Une `DbTx` droppée sans
+`commit` ni `rollback` est annulée par ce ping et la connexion est gardée : une
+base SQLite en mémoire ou attachée dessus survit ; un rollback qui échoue la
+ferme. `conn.detach()` retire la
 connexion du driver du pool pour de bon.
 
 **Erreurs.** `acquire` et `begin` renvoient `sqlx::Error` : `PoolTimedOut` après

@@ -136,6 +136,10 @@ The order:
 
 `rustango-renamed-smoke` is `publish = false` and never ships.
 
+`rustango-schedules` has its own version and is `publish = false` for now.
+Once it ships, publish it after `rustango`, on its own day; the bump script
+moves only its `rustango` pin.
+
 `cargo publish` waits for the index to catch up before it returns, so
 these can be run back to back. The token lives in
 `~/.cargo/credentials.toml`.

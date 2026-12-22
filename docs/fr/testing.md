@@ -32,6 +32,7 @@ d'intégration complet sans quitter le processus.
 - [Envoyer du JSON, des en-têtes et des corps](#envoyer-du-json-des-en-têtes-et-des-corps)
 - [Tester une vraie API](#tester-une-vraie-api)
 - [Tests de base de données avec rollback](#tests-de-base-de-données-avec-rollback)
+- [Remplir avec des fixtures](#remplir-avec-des-fixtures)
 - [Suites live, et pourquoi une exécution verte peut ne rien prouver](#suites-live-et-pourquoi-une-exécution-verte-peut-ne-rien-prouver)
 - [Helpers d'assertion de réponse](#helpers-dassertion-de-réponse)
 - [Voir aussi](#voir-aussi)
@@ -217,6 +218,25 @@ async fn a_signed_in_user_can_write_a_post() {
 
 Le projet d'exemple vérifie chaque cas de l'étape 14 de cette façon dans `tests/auth_flow.rs`.
 
+### Deux tenants, chaque mode
+
+Un test inter-tenants a besoin de deux tenants aux données différentes, sinon il ne peut pas échouer. `testkit::two_tenants::TwoTenants` les construit : son propre registre, deux orgs migrées aux ids distincts, et tout est supprimé à la fin. Le mode base de données tourne sur chaque backend, le mode schéma sur PostgreSQL, avec `hstore` dans `public`. `two_tenants_test!` exécute chaque `async fn(&TwoTenants<DB>)` sur chaque branche construite et configurée :
+
+```rust
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+
+async fn notes_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Note::SCHEMA]).await.unwrap();
+    let mut note = Note { id: Auto::Unset, body: "a1".into() };
+    note.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
+    assert!(tt.rows::<Note, String>(Side::B, "body").await.unwrap().is_empty());
+}
+
+rustango::two_tenants_test! { scenarios: [notes_stay_home] }
+```
+
+Le fixture crée aussi des utilisateurs, compare les lignes d'un tenant à une liste exacte, vérifie qu'une table n'est pas dans le registre et, en mode schéma, vérifie le chemin de recherche d'un tenant. Nécessite les fonctionnalités `testkit` et `tenancy`.
+
 ---
 
 ## Tests de base de données avec rollback
@@ -269,6 +289,26 @@ Lancez ces tests un par un derrière un `tokio::sync::Mutex` partagé.
 
 ---
 
+## Remplir avec des fixtures
+
+Une fixture est un fichier JSON de lignes à mettre dans une table avant un test, comme on installe les chaises avant une réunion. C'est un tableau d'objets, un par ligne.
+
+```rust
+use rustango::orm::fixtures::{load_all, Fixture};
+
+let users = Fixture::new("users").from_file("fixtures/users.json")?;
+let posts = Fixture::new("posts").from_value(serde_json::json!([
+    {"title": "Hello", "author_id": 1}
+]))?;
+
+// Parents first, so foreign keys hold. Returns the number of rows inserted.
+let n = load_all(&[("rustango_users", &users), ("blog_post", &posts)], &pool).await?;
+```
+
+`load_into(table, &pool)` charge une seule fixture. Toutes les lignes d'une fixture passent dans une transaction. Quand un modèle enregistré possède la table, les clés doivent être ses champs et les valeurs sont typées d'après eux ; les valeurs sont toujours liées comme paramètres, jamais collées dans le SQL. Ce n'est pas le format des verbes `dumpdata` et `loaddata`, qui enveloppent chaque ligne en `{"model", "pk", "fields"}` ; voir [manage](manage.md).
+
+---
+
 ## Suites live, et pourquoi une exécution verte peut ne rien prouver
 
 Les tests nommés `*_live.rs` parlent à une vraie base de données. La plupart
@@ -286,9 +326,9 @@ couverture.
 | Variable | Suites | Ce dont elles ont besoin |
 |---|---:|---|
 | *(aucune)* | 236 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
-| `DATABASE_URL` | 252 | Un serveur PostgreSQL joignable. |
-| `MYSQL_TEST_URL` | 185 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
-| `REDIS_TEST_URL` | 2 | Un Redis joignable. |
+| `DATABASE_URL` | 273 | Un serveur PostgreSQL joignable. |
+| `MYSQL_TEST_URL` | 206 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
+| `REDIS_TEST_URL` | 3 | Un Redis joignable. |
 
 Une suite qui lit deux variables est comptée sous les deux ; la colonne ne
 totalise donc pas le nombre de fichiers.

@@ -3,6 +3,9 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1150,7 +1153,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
             &op_user,
             "--skip-validation",
             "--password",
-            "letmein",
+            &secrets::password("letmein"),
         ],
     )
     .await;
@@ -1219,7 +1222,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
             "alice",
             "--skip-validation",
             "--password",
-            "hunter2",
+            &secrets::password("hunter2"),
             "--superuser",
         ],
     )
@@ -1245,7 +1248,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
             "alice",
             "--skip-validation",
             "--password",
-            "hunter3",
+            &secrets::password("hunter3"),
         ],
     ] {
         let (_out, res) = run(&pools, &url, &dir, parts).await;
@@ -1258,7 +1261,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     .await
     .unwrap();
     assert!(!is_super, "set-superuser --off did not land");
-    assert!(rustango::auth::passwords::verify("hunter3", &hash).unwrap());
+    assert!(rustango::auth::passwords::verify(&secrets::password("hunter3"), &hash).unwrap());
 
     // 6c. flush --tenant with no filter clears the tenant schema (#2284).
     let (out, res) = run(&pools, &url, &dir, &["flush", "--tenant", &slug, "--yes"]).await;
@@ -1310,7 +1313,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
             "bob",
             "--skip-validation",
             "--password",
-            "hunter2",
+            &secrets::password("hunter2"),
         ],
     )
     .await;
@@ -1491,7 +1494,7 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::auth::passwords::hash("letmein").unwrap(),
+        rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
     );
     op.insert(&registry).await.unwrap();
     let provisioner = Provisioner::new(pools.clone(), url.clone(), &dir).erased();
@@ -1507,7 +1510,10 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
                 .header("cookie", "rustango_csrf=t")
                 .header("x-csrf-token", "t")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(format!("username={username}&password=letmein")))
+                .body(Body::from(format!(
+                    "username={username}&password={pw_letmein}",
+                    pw_letmein = secrets::password("letmein")
+                )))
                 .unwrap(),
         )
         .await
@@ -1724,7 +1730,7 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     user.username = "ann".into();
     user.email = Some("ann@example.com".into());
     user.insert(&tenant).await.unwrap();
-    let mut corp = SsoProvider::new("corp", "oidc", "cid", "s3cret");
+    let mut corp = SsoProvider::new("corp", "oidc", "cid", &secrets::password("s3cret"));
     corp.issuer_url = Some("https://idp.example".into());
     corp.insert(&tenant).await.unwrap();
 

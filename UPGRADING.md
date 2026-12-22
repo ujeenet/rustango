@@ -153,7 +153,64 @@ untouched.
 
 ---
 
-## Unreleased
+## 0.98.0
+
+- **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.
+- **`migrate` adds job run history storage.** `rustango_jobs` gets a nullable `started_at`, and each tenant (or the single database) gets an empty `rustango_job_runs`. Nothing is written until you call `run_history(RunHistory::new())`. Without the table jobs run as before, with one warning per database. Workers on an older version do not write runs.
+- **Boot indexes on PostgreSQL are built `CONCURRENTLY`** when the table has rows and no `atomic` block is open. Boots take an advisory lock per table while they build, so a second boot waits for the first, and a build waits for transactions already open: end long ones before you deploy. An index a crashed build left invalid is dropped and built again.
+- **`ViewSetThrottle::all` and `throttle_all` also limit the new ViewSet actions**, through the new `actions` field. Nothing changes for a ViewSet without actions.
+- **`migrate` adds job limit storage.** `rustango_jobs` and `rustango_jobs_failed` get the nullable `limit_key` and `limit_max` columns, and each tenant (or the single database) gets `rustango_job_gate` with one row. Update every worker to 0.98 before dispatching with `Dispatch::limit` or setting `per_tenant_cluster`: an older worker claims limited rows without the limit.
+- **`Dispatch` has a new private field and `QueueName`, `JobLimit` and `QueueLimits` are new types.** `per_tenant` now sizes the unnamed queue only; named queues have their own. A bad queue name or limit is the new `JobError::Invalid`, and a limit on a database without the gate is `JobError::TableMissing`.
+- **A dead job keeps its limit only when `rustango_jobs_failed` has the limit columns.** Run `migrate` before you use limits: a job that died without those columns comes back without its limit.
+- **`migrate` splits the pickup index on PG and SQLite.** `rustango_jobs_free_idx` and `rustango_jobs_limit_idx` cover `(queue_name, run_at)` for free and limited rows; MySQL keeps `rustango_jobs_limit_idx` on `(limit_key, run_at)` and filters free rows out of `rustango_jobs_queue_idx`.
+- **`migrate` creates a `rustango_events` table** in the single database and in every tenant when the `sse` feature is on. It stays empty until you use `ClusterEventBus::table` or `Cli::mcp_events`.
+- **`PgEventBus::connect` is gone.** Use `connect_postgres` with an `EventChannel`:
+
+  ```rust
+  // before
+  let bus = PgEventBus::connect(&pool, "notifications", 100, &secret).await?;
+  // after
+  use rustango::http::sse::{EventChannel, EventScope, PgEventBus};
+  let channel =
+      EventChannel::new(EventScope::global("my-app"), "notifications", &secret).capacity(100);
+  let bus = PgEventBus::connect_postgres(&pool, channel).await?;
+  ```
+
+  The channel on the wire is a new one. During a rolling deploy, old and new processes do not hear each other's events; it ends when the last old process is gone.
+- **`grant_skill` and `revoke_skill` join your `atomic` block.** Open MCP streams are told after the block commits, no longer at once. With `Cli::mcp_events` on, a grant fails when `rustango_events` is missing: run `migrate` first.
+- **Give all job workers on one database the same heartbeat and `reclaim_stuck_after`.** Workers free each other's dead job limit seats, so they must agree on when a worker is dead.
+- **Tenant pools no longer create SQLite files.** A database-mode SQLite tenant whose file is missing fails with the new `TenancyError::DatabaseMissing`, even with `mode=rwc` in its URL or in `url_template`. Provision the tenant, or run its migrations, before it serves requests; both still create the file. `dbmigrate` reads and the console's connection test no longer create it either.
+- **A dropped `DbTx` keeps its connection.** It is rolled back by the release ping and reused, no longer closed; one dropped during its `commit` or `rollback` is still closed.
+- **Engine v2 with tenants: run `seed-permissions` once.** It adds the content types and permission codenames that earlier versions left out. Tenants that get a new migration are filled on their own.
+- **A job with no handler in this process is no longer held locked.** A database queue and `TenantJobs` unlock its row at once and do not pick that job type again until a handler is registered. Monitoring that looked for such rows by `locked_at` should look for old unlocked rows (`run_at` in the past) instead, or for the warning logged once per job type.
+- **Engine v1 index names must be free.** A v1 `CreateIndex` on PostgreSQL or SQLite whose name an existing index holds now fails, as on MySQL, instead of leaving the column unindexed. Drop or rename the old index first.
+- **Registration structs are built with `new`.** The `register_*!` macros work as before. An app that fills a struct by hand for `inventory::submit!` gets a compile error: `AdminCustomView`, `AdminDerivedField`, `ComputedField`, `AdminListFilter`, `InlineAdmin`, `InlineAdminGeneric`, `AdminSuperuserFields`, `ObjectPermission`, `QuerySetScope`, `MigrationCallback`, `NamedRoute`, `McpTool`, `McpResource`, `ContextProcessor`, `TemplateFilter` and `TemplateFunction` are `#[non_exhaustive]`. Use the macro, or `Type::new(..)` with the required fields in their old order; the optional ones are methods (`ComputedField::new(..).link(f)`).
+- **`migrate` creates a `rustango_cache` table** in the single database and in every tenant when the `cache` feature is on. A table you already have is kept as it is.
+- **`run-workers` refuses a shared `DatabaseCache` in the registry's database.** Give `configure_shared` Redis or a `DatabaseCache` on another database. The web process is not affected.
+- **An `AdminDerivedField` hook takes one `DeriveContext`**, not two arguments:
+
+  ```rust
+  // before
+  fn slug<'a>(
+      values: &'a mut Vec<(&'static str, SqlValue)>,
+      before: Option<&'a serde_json::Value>,
+  ) -> DeriveFuture<'a> { /* .. */ }
+  // after
+  fn slug<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+      let DeriveContext { values, before, .. } = ctx;
+      /* .. */
+  }
+  ```
+- **`--all-tenants` is now a framework flag.** With `Cli::tenancy()` it comes
+  out of an app command's arguments and runs the command once per active
+  tenant. If your command reads `--all-tenants` itself, drop that loop or
+  rename your flag.
+- **`AzureIdentity` moved to `rustango::azure`.** Import `rustango::azure::AzureIdentity`; `rustango::storage::azure::AzureIdentity` is gone. `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError::NotConfigured`, not `StorageError::Io`.
+- **Azure storage fetches tokens with its own client.** A storage's `with_http` client no longer carries the token request. For a private root certificate there, build an `AzureCredential`, call `with_http` on it, and pass it with `AzureConfig::with_credential`.
+- **`Secrets::require` returns `SecretsError::NotFound(key)`** for a missing secret, not `SecretsError::Backend`. A `match` on `Backend` for that case should match `NotFound`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`.
+- **`Storage` has a new method, `list`.** Its default returns an error, so an app's own backend still builds; a wrapper around another backend should forward it.
+- **`HttpClient` retry waits are random.** Each backoff is between half and all of the old fixed value. A test that timed exact waits should allow that range.
+- **`AzureIdentity` variants are `#[non_exhaustive]`.** Build them with `AzureIdentity::client_secret(..)`, `workload_identity(..)`, `user_assigned(..)` or `managed_identity()`. A client secret or workload identity login URL (`token_url`, `AZURE_AUTHORITY_HOST`) must be `https`.
 
 ## 0.97.2
 

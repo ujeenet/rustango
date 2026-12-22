@@ -545,6 +545,13 @@ fn worker_leaves_logging_to_the_main_macro() {
     assert!(!body.contains("logging::setup"), "{body}");
 }
 
+/// A new project can say when a job ran without anyone turning it on.
+#[test]
+fn worker_records_its_runs() {
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app");
+    assert!(body.contains(".run_history(RunHistory::new())"), "{body}");
+}
+
 /// Run `make:*` in a fresh project named `shop`; returns (output, files).
 fn run_make(cmd: &str, args: &[&str], dirs: &[&str], read: &[&str]) -> (String, Vec<String>) {
     let _guard = cwd_lock().lock().unwrap_or_else(|p| p.into_inner());
@@ -1487,7 +1494,7 @@ version = "0.1.0"
 
 [dependencies]
 name = "not-this-one"
-rustango = { version = "0.97", features = ["batteries"] }
+rustango = { version = "0.98", features = ["batteries"] }
 "#;
     assert_eq!(
         package_name_from_cargo_toml(manifest).as_deref(),

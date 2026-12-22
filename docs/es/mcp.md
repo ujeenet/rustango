@@ -65,7 +65,7 @@ MCP es el feature opcional `mcp` (desactivado por defecto). Actívalo:
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.97", features = ["mcp"] }
+rustango = { version = "0.98", features = ["mcp"] }
 ```
 
 Arrastra `tenancy` (agentes/skills), `sse` (el flujo de notificaciones),
@@ -187,7 +187,7 @@ sin token recibe `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.97.2" },
+    "serverInfo": { "name": "rustango", "version": "0.98.0" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -220,6 +220,24 @@ create_skill(&pool, "calculator", "Calculator", "does arithmetic",
 // 3. Grant it to the agent in tenant "acme".
 grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
+
+**Añadir tools a un skill más tarde.** `create_skill` crea un skill una sola
+vez. Para dar más tools a un skill que ya existe, llama a `add_skill_tools`.
+`tenant` es el `TenantSlug` de la petición.
+
+```rust
+use rustango::tenancy::add_skill_tools;
+
+let added = add_skill_tools(&pool, &tenant, "calculator",
+                            &["add".into(), "subtract".into()]).await?;
+// added == 1: `add` was already there.
+```
+
+Solo añade los nombres que el skill aún no tiene, así que puedes llamarla en cada
+arranque. Se guardan todos los nombres o ninguno. Si había algo nuevo, los
+agentes conectados a este proceso saben que la lista de tools cambió. Un agente
+con un JWT ve el nuevo tool después de su siguiente token. Un nombre sin tool
+registrado también se guarda, con un aviso en el log: revisa la ortografía.
 
 El cliente intercambia su credencial por un **JWT fijado al tenant y con alcance
 limitado** en `POST /mcp/token` (o mediante el flujo OAuth `client_credentials` en
@@ -262,6 +280,8 @@ Los tokens están fijados al tenant: un token emitido para `acme` se rechaza con
 cualquier otro tenant (replay entre tenants → 401). Rotar el secreto o desactivar
 el agente hace rechazar sus tokens en la siguiente petición; un JTI revocado con
 el `JwtLifecycle` también.
+
+El sujeto de un token de agente es un `core::AgentId` (un `rustango_agents.id`), nunca un id de usuario. Léelo de los claims verificados con `claims.agent_id_in(&tenant)`: devuelve el `AgentId` solo para un token de agente fijado a ese tenant, y un `ClaimsError` en otro caso (`NotAnAgentToken` para un token de usuario, un error de tenant para el de otro tenant). `user_id_in` es su contrapartida y rechaza un token de agente con `NotAUserToken`.
 
 ### Lo que ve el handler
 

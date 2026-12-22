@@ -563,7 +563,7 @@ pub async fn apply_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
             crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
-    // #450 — post-hoc `COMMENT ON COLUMN` for dialects that need it
+    // Post-hoc `COMMENT ON COLUMN` for dialects that need it
     // (Postgres). MySQL already inlined comments in CREATE TABLE;
     // SQLite returns an empty vec (no native column comments).
     for model in &models {
@@ -579,7 +579,7 @@ pub async fn apply_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
             crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
-    // #411 — post_migrate fires once after the bootstrap walk
+    // `post_migrate` fires once after the bootstrap walk
     // completes. `applied` is empty because apply_all doesn't
     // carry per-migration names — it walks the model inventory.
     #[cfg(feature = "signals")]
@@ -612,7 +612,7 @@ pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
     // Phase 1 — drop FK constraints, so table drop order can't matter.
     // The mirror of `apply_all`'s two-phase create. Without it MySQL, which
     // enforces FKs and has no `DROP TABLE … CASCADE`, fails as soon as a
-    // parent is dropped before its child (#1277). Best-effort: a constraint
+    // parent is dropped before its child. Best-effort: a constraint
     // may already be absent, and only PG can say `IF EXISTS` here.
     for model in &models {
         for sql in ddl::drop_constraints_sql_with_dialect(dialect, model) {
@@ -664,7 +664,7 @@ pub(crate) async fn with_migrate_signals<T>(
     ))
     .await;
     let out = run.await?;
-    // #411 — post_migrate fires once after the file-based migrate
+    // `post_migrate` fires once after the file-based migrate
     // session completes. `applied` lists newly-applied migration
     // names (empty when everything was already applied).
     #[cfg(feature = "signals")]
@@ -709,7 +709,7 @@ fn forward_to(all: &[Migration], applied: &HashSet<String>, target: &str) -> Vec
 /// reader can see where the transaction boundary is.
 ///
 /// FK targets render unqualified here; on PostgreSQL the applied DDL
-/// pins them to the session's schema (#1718).
+/// pins them to the session's schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MigrationPreview {
@@ -723,9 +723,9 @@ pub struct MigrationPreview {
 /// `sqlmigrate <name>` — compute the SQL the named
 /// migration would emit when applied, without touching the database.
 /// Pure file I/O + render — no ledger read required. FK targets stay
-/// unqualified; PostgreSQL applies pin them to the session's schema (#1718).
+/// unqualified; PostgreSQL applies pin them to the session's schema.
 ///
-/// Issue #345. Use from `manage sqlmigrate <name>`.
+/// Use from `manage sqlmigrate <name>`.
 ///
 /// # Errors
 /// - [`MigrateError::Validation`] when `name` is not present in `dir`.
@@ -879,7 +879,7 @@ fn preview_migration_at(
                 statements.push(d.sql.clone());
             }
             Operation::Callback(c) => {
-                // #347 — RunPython preview. The callback body isn't
+                // RunPython preview. The callback body isn't
                 // SQL, so the preview emits a comment marker so
                 // operators can see WHERE the side effect lands in
                 // the apply order.
@@ -1212,7 +1212,7 @@ pub async fn ensure_ledger_with_ledger(
 }
 
 /// The ledger `CREATE TABLE IF NOT EXISTS`. Only under the migrate lock:
-/// concurrent PG creators collide on `pg_type` (23505) (#1844).
+/// concurrent PG creators collide on `pg_type` (23505).
 ///
 /// Every v1 ledger write starts here, so a database switched to engine v2
 /// is refused here.
@@ -1220,7 +1220,7 @@ async fn create_ledger_locked(pool: &crate::sql::Pool, ledger: &str) -> Result<(
     refuse_long_v1_ledger(ledger)?;
     refuse_switched_db(pool, ledger).await?;
     // Was a three-arm match on the dialect name with a hand-written
-    // type + DEFAULT each, whose SQLite arm carried a copy of #1464's
+    // type + DEFAULT each, whose SQLite arm carried a copy of the
     // canonical `strftime`. `Dialect` answers both halves now, so the
     // unreachable "unrecognized dialect" error goes too.
     let timestamp_col = pool.dialect().timestamp_now_column();
@@ -1234,7 +1234,7 @@ async fn create_ledger_locked(pool: &crate::sql::Pool, ledger: &str) -> Result<(
 }
 
 /// `ledger`'s names, creating it first: on PG a read before a tenant schema
-/// has its ledger finds `public`'s, and the cached plan keeps it (#2143).
+/// has its ledger finds `public`'s, and the cached plan keeps it.
 pub(crate) async fn ledger_names(
     _: LockHeld,
     pool: &crate::sql::Pool,
@@ -1247,7 +1247,7 @@ pub(crate) async fn ledger_names(
 /// The statement that records a migration as applied — one column list
 /// for the five runners that write it.
 ///
-/// `applied_at` is bound, not defaulted (#1464): a defaulted write on
+/// `applied_at` is bound, not defaulted: a defaulted write on
 /// an upgraded SQLite file puts the legacy spelling back into a column
 /// `migrate`'s own sweep has just normalised. Nothing compares the
 /// column today, so this is housekeeping, not a live defect.
@@ -1274,7 +1274,7 @@ pub async fn applied_set_with_ledger(
     ledger: &str,
 ) -> Result<HashSet<String>, MigrateError> {
     let sql = format!("SELECT name FROM {ledger}");
-    // #561 — was 3-arm `match pool` doing byte-identical
+    // Was 3-arm `match pool` doing byte-identical
     // `try_get::<String, _>("name")` loops. The
     // `raw_query_pool::<(String,)>` positional tuple decode pulls
     // the single column on every backend via the `Maybe*FromRow`
@@ -1366,7 +1366,7 @@ pub async fn migrate_with_ledger(
 }
 
 /// Like [`migrate_with_ledger`], but with **guarded fake-initial**
-/// reconciliation (#1167): before applying, any pending migration that
+/// reconciliation: before applying, any pending migration that
 /// is *purely* table-creation (`CreateTable` ops only) whose tables
 /// **all already exist** is recorded in the ledger *without running its
 /// SQL*. This is the upgrade path for a subsystem that used to build
@@ -1403,7 +1403,7 @@ pub(crate) enum ChainOrigin {
     /// Shipped with the binary: its names match the ledger.
     OnDisk,
     /// Written from today's models into an empty dir. Its names depend on
-    /// the features and version, so the ledger says nothing about it (#1988).
+    /// the features and version, so the ledger says nothing about it.
     Regenerated,
 }
 
@@ -1735,7 +1735,7 @@ impl Made {
 ///   - otherwise (fresh database) → [`Run`]
 ///
 /// * **Plain migration** (`replaces` empty) — only when `fake_initial` is
-///   set (the framework's own system-migration path, #1174): a *purely*
+///   set (the framework's own system-migration path): a *purely*
 ///   table-creating migration whose tables all already exist is faked, so a
 ///   subsystem that used to build its tables via the retired `ensure_table`
 ///   DDL upgrades cleanly. Deliberately conservative: any non-`CreateTable`
@@ -2388,7 +2388,7 @@ async fn converge_regenerated(
                     }]
                 }),
         );
-        // A create that already exists is skipped, so every index is offered (#2016).
+        // A create that already exists is skipped, so every index is offered.
         groups.extend(
             mig.snapshot
                 .indexes
@@ -2412,7 +2412,7 @@ async fn converge_regenerated(
 }
 
 /// An index create that hit an existing name was skipped; warn when that
-/// live index is on another table or other columns (#2016).
+/// live index is on another table or other columns.
 async fn warn_on_index_clash(pool: &crate::sql::Pool, mig: &Migration) -> Result<(), MigrateError> {
     let schema = super::ensure::creation_schema(pool)
         .await?
@@ -2608,7 +2608,7 @@ pub(crate) async fn try_table_resolves(
 }
 
 /// Whether `schema.table` exists, by name: unlike [`try_table_exists_here`]
-/// a missing schema never falls back to the search path (#2569).
+/// a missing schema never falls back to the search path.
 #[cfg(all(feature = "tenancy", feature = "media", feature = "postgres"))]
 pub(crate) async fn try_table_exists_in_schema(
     pg: &crate::sql::PgPool,
@@ -2618,7 +2618,7 @@ pub(crate) async fn try_table_exists_in_schema(
     pg_table_exists(pg, Some(schema), table).await
 }
 
-/// Indexed catalog lookup, run per request at sign-in (#2366). `None` is
+/// Indexed catalog lookup, run per request at sign-in. `None` is
 /// `current_schema()` only, never the rest of `search_path`.
 #[cfg(feature = "postgres")]
 async fn pg_table_exists(
@@ -2799,7 +2799,7 @@ pub(crate) async fn fake_cmd<W: std::io::Write>(
 /// The lock is held on a connection of its own, outside the pool, until
 /// `body` returns. SQLite locks a `-migrate.lock` file beside the database.
 ///
-/// `ledger` is created under the lock before `body` runs (#1844).
+/// `ledger` is created under the lock before `body` runs.
 async fn with_migrate_lock_pool<F, R>(
     pool: &crate::sql::Pool,
     ledger: &str,
@@ -2940,7 +2940,7 @@ fn refuse_nested_lock() -> Result<(), MigrateError> {
 }
 
 /// `body` is boxed: inline, every caller's future carried it and migrate
-/// overflowed a 2 MiB stack in debug builds (#2305).
+/// overflowed a 2 MiB stack in debug builds.
 async fn hold_migrate_lock<F, R>(
     pool: &crate::sql::Pool,
     scope: &LockScope,
@@ -3508,7 +3508,7 @@ async fn pg_lock_session(
 /// One schema op rendered for the runner.
 struct Step<'a> {
     batch: super::diff::RenderedBatch,
-    /// SQLite's retry for an AddColumn on a table with rows (#2017).
+    /// SQLite's retry for an AddColumn on a table with rows.
     retry: Option<super::ensure::FilledTableRetry>,
     /// Live FKs on a column to drop by catalog name before the step.
     #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
@@ -3517,13 +3517,13 @@ struct Step<'a> {
     /// come back as the catalog had them.
     #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
     move_fks: Option<Box<MoveFks>>,
-    /// A dropped single-column UNIQUE, found by name in the catalog (#1676).
+    /// A dropped single-column UNIQUE, found by name in the catalog.
     #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
     drop_unique: Option<ColumnRef>,
     /// Composite FKs to drop, found in the catalog by their columns.
     #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
     drop_composite_fks: Vec<CompositeFkRef>,
-    /// A MySQL index drop, which the FKs it serves refuse (1553; #2244, #2326). Boxed: `Step`
+    /// A MySQL index drop, which the FKs it serves refuse (1553). Boxed: `Step`
     /// sits in every migrate future, near a debug test thread's 2 MiB stack.
     index_fks: Option<Box<IndexFks>>,
     /// The column whose FK the step adds back before the migration ends.
@@ -3778,8 +3778,8 @@ fn renamed_later(table: &str, later: &[Operation]) -> bool {
 }
 
 /// A column whose FKs or UNIQUE the runner finds by name in the catalog:
-/// a dropped column's FKs, which MySQL keeps (1828) (#1981), one being
-/// replaced (#1557), or an index under an altered column (#1676).
+/// a dropped column's FKs, which MySQL keeps (1828), one being
+/// replaced, or an index under an altered column.
 #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
 struct ColumnRef {
     table: String,
@@ -4001,7 +4001,7 @@ fn render_step<'a>(
         }
         _ => Vec::new(),
     };
-    // Its FK is deferred past the later renames, so it takes their names (#2190).
+    // Its FK is deferred past the later renames, so it takes their names.
     let ended = match change {
         SC::AddCompositeFk {
             table,
@@ -4106,7 +4106,7 @@ fn render_step<'a>(
         }
         _ => modified.filter(|_| dialect.modifies_whole_column()),
     };
-    // Both take the table's shape at this op, not at the end (#2121, #2149).
+    // Both take the table's shape at this op, not at the end.
     let (at, renamed) = match reshaped {
         Some(table) if later.iter().any(|op| touches_table(op, table)) => {
             let (at, renamed) = super::rebuild::snapshot_at(table, later, after)
@@ -5389,7 +5389,7 @@ enum LedgerWrite<'a> {
 }
 
 /// Run `ops` on MySQL in a transaction that only covers data ops before the
-/// first DDL; a failure after it is `PartiallyApplied` (#1588, #2151).
+/// first DDL; a failure after it is `PartiallyApplied`.
 #[cfg(feature = "mysql")]
 async fn atomic_mysql(
     my: &crate::sql::MySqlPool,
@@ -5423,7 +5423,7 @@ async fn atomic_mysql(
     //
     // Once a DDL statement was sent, every finished operation
     // is committed, so a failure then is reported with what it
-    // left behind (#1588, #2151). Before that it rolls back.
+    // left behind. Before that it rolls back.
     let total = ops.len();
     let mut applied = 0usize;
     let mut ddl_applied = 0usize;
@@ -6014,8 +6014,8 @@ async fn apply_atomic_pool(
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
             // MySQL commits implicitly on every DDL statement and does not
-            // roll DDL back (#559). `atomic_mysql`'s BEGIN covers only data ops
-            // before the first DDL; every op after it runs in autocommit (#1660).
+            // roll DDL back. `atomic_mysql`'s BEGIN covers only data ops
+            // before the first DDL; every op after it runs in autocommit.
             tracing::warn!(
                 target: "rustango::migrate::runner", migration = %mig.name,
                 "MySQL commits on every DDL statement: the atomic wrapper only covers \
@@ -7400,7 +7400,7 @@ mod tests {
         assert!(!super::try_table_resolves(&pool, "other").await.unwrap());
     }
 
-    /// #2026 — MySQL refuses to drop an FK column (1828); its FK goes first.
+    /// MySQL refuses to drop an FK column (1828); its FK goes first.
     #[cfg(feature = "mysql")]
     #[test]
     fn render_between_drops_the_fk_before_its_column() {
@@ -7433,7 +7433,7 @@ mod tests {
         assert!(out[1].contains("DROP COLUMN `p_id`"), "{out:?}");
     }
 
-    /// #2244 — the index an FK uses drops after the FK, which comes back.
+    /// The index an FK uses drops after the FK, which comes back.
     #[test]
     fn render_between_drops_the_fk_around_its_index() {
         use crate::migrate::{SchemaChange, SchemaSnapshot};
@@ -7470,7 +7470,7 @@ mod tests {
         assert_eq!(pg.len(), 1, "PG needs no index under an FK: {pg:?}");
     }
 
-    /// #2244 — the second of two index drops is the one the FK needs: the
+    /// The second of two index drops is the one the FK needs: the
     /// first no longer serves it once dropped.
     #[test]
     fn render_between_takes_the_fk_off_for_the_last_index() {
@@ -7631,7 +7631,7 @@ mod tests {
         assert!(!moved(&[drop], &crate::sql::MySql), "no rename, not moved");
     }
 
-    /// #2326 — a composite FK only the dropped index serves comes off around it,
+    /// A composite FK only the dropped index serves comes off around it,
     /// though another index starts with its first column.
     #[test]
     fn render_between_drops_a_composite_fk_around_its_index() {
@@ -7696,7 +7696,7 @@ mod tests {
         assert!(out[0].starts_with("DROP INDEX"), "{out:?}");
     }
 
-    /// #2307 — a renamed FK column's FK comes back under the new name, once
+    /// A renamed FK column's FK comes back under the new name, once
     /// even when a later op re-adds it.
     #[test]
     fn render_between_renames_an_fk_once() {

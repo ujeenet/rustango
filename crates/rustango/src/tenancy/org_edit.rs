@@ -363,6 +363,7 @@ pub(crate) async fn apply_values_if(
         model: Org::SCHEMA,
         set,
         where_clause: crate::core::WhereExpr::and_predicates(filters),
+        table_lock_wait: None,
     };
     let mut tx = if claims.is_empty() {
         crate::sql::own_transaction(registry).await?

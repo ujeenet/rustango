@@ -22,12 +22,15 @@
 //! ## Entra ID (no account key)
 //!
 //! ```no_run
-//! use rustango::storage::azure::{AzureConfig, AzureIdentity};
+//! use rustango::azure::AzureIdentity;
+//! use rustango::storage::azure::AzureConfig;
 //!
-//! // Managed identity; also `workload_identity_from_env()` or `ClientSecret { .. }`.
+//! // Managed identity; also `workload_identity_from_env()` or `client_secret(..)`.
 //! let _cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 //! ```
 //!
+//! [`AzureConfig::with_credential`] takes an
+//! [`AzureCredential`] you also use elsewhere, so both share its tokens.
 //! The token and the user delegation key are cached until shortly before
 //! they expire; a 401 fetches a fresh token and retries once (not for a
 //! streamed body, which is spent). The identity needs
@@ -38,8 +41,8 @@
 //!
 //! ## What it does
 //!
-//! - Put Blob (block blobs up to 5000 MiB), Get Blob, Delete Blob and
-//!   Get Blob Properties, signed with Shared Key.
+//! - Put Blob (block blobs up to 5000 MiB), Get Blob, Delete Blob,
+//!   Get Blob Properties and List Blobs, signed with Shared Key.
 //! - Presigned GET and PUT URLs as service SAS. A create-only PUT is
 //!   granted `c` (create) without `w` (write), so the URL cannot
 //!   replace an existing blob.
@@ -53,7 +56,6 @@
 //!   [`PutConditions`] are not enforced by the URL, so confirm a direct
 //!   upload with [`Storage::metadata`]. `media` gives no direct-upload
 //!   ticket on an Azure disk; use `save_bytes`.
-//! - Listing.
 
 use std::fmt::Write as _;
 
@@ -62,19 +64,25 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
 use super::transport::{
-    canonical_header_value, send_error, split_endpoint, status_error, stream_body, Http, Parts,
+    body_error, canonical_header_value, http_date, meta_headers, quoted_etag, send_error,
+    split_endpoint, status_error, stream_body, with_version, xml_blocks, xml_text, Http, Parts,
     Split, MAX_PRESIGN_SECS,
 };
 use super::{
-    already_exists, check_declared_len, validate_key, ByteStream, ObjectMeta, PutConditions,
-    Storage, StorageError,
+    already_exists, check_declared_len, list_limit, validate_key, validate_prefix, ByteStream,
+    ListPage, ListedObject, ObjectMeta, PutConditions, Storage, StorageError,
 };
 use super::{encode_key, encode_query};
+use crate::azure::{AccessToken, AzureAuthError, AzureCredential, AzureIdentity};
 use crate::crypto::internal::hmac_sha256;
 
-mod identity;
-pub use identity::AzureIdentity;
-use identity::{DelegationKey, Entra};
+mod delegation;
+use delegation::DelegationKey;
+
+/// The token scope for Blob calls.
+const SCOPE: &str = "https://storage.azure.com/.default";
+/// What a managed identity asks for, with the slash it always sent.
+const RESOURCE: &str = "https://storage.azure.com/";
 
 /// REST version sent on every request and signed into every SAS.
 /// 2019-12-12 raised Put Blob to 5000 MiB; 2020-12-06 set the SAS
@@ -119,6 +127,11 @@ pub struct AzureConfig {
     pub identity: Option<AzureIdentity>,
     /// Overrides the metadata (IMDS / App Service) or login URL.
     pub token_url: Option<String>,
+    /// A credential shared with other Azure calls; in place of `identity`.
+    pub credential: Option<AzureCredential>,
+    /// A shared access signature (the query part, without `?`) that signs
+    /// every call; in place of a key or identity. Set by [`Self::sas`].
+    pub sas: Option<String>,
 }
 
 impl AzureConfig {
@@ -136,6 +149,8 @@ impl AzureConfig {
             endpoint: None,
             identity: None,
             token_url: None,
+            credential: None,
+            sas: None,
         }
     }
 
@@ -148,6 +163,40 @@ impl AzureConfig {
     ) -> Self {
         Self {
             identity: Some(identity),
+            ..Self::new(account, "", container)
+        }
+    }
+
+    /// An [`AzureCredential`] instead of the account key. Its tokens are
+    /// shared with every other user of the same credential.
+    #[must_use]
+    pub fn with_credential(
+        account: impl Into<String>,
+        credential: AzureCredential,
+        container: impl Into<String>,
+    ) -> Self {
+        Self {
+            credential: Some(credential),
+            ..Self::new(account, "", container)
+        }
+    }
+
+    /// Sign in with a SAS token for the account or container, such as
+    /// `sv=…&sig=…`. `account_url` must be `https`, as the token travels
+    /// in every URL. Such a storage makes no presigned URLs: they would
+    /// hand out its own SAS.
+    #[must_use]
+    pub fn sas(
+        account_url: impl Into<String>,
+        token: impl Into<String>,
+        container: impl Into<String>,
+    ) -> Self {
+        let url: String = account_url.into();
+        let host = url.strip_prefix("https://").unwrap_or_default();
+        let account = host.split(['.', ':', '/']).next().unwrap_or_default();
+        Self {
+            endpoint: Some(url.clone()),
+            sas: Some(token.into().trim_start_matches('?').to_owned()),
             ..Self::new(account, "", container)
         }
     }
@@ -176,6 +225,8 @@ impl std::fmt::Debug for AzureConfig {
             .field("endpoint", &self.endpoint)
             .field("identity", &self.identity)
             .field("token_url", &self.token_url)
+            .field("credential", &self.credential)
+            .field("sas", &self.sas.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -183,7 +234,7 @@ impl std::fmt::Debug for AzureConfig {
 /// Storage backed by an Azure Blob Storage container.
 pub struct AzureBlobStorage {
     account: String,
-    key: Vec<u8>,
+    auth: Auth,
     container: String,
     /// `scheme://host[:port]`.
     origin: String,
@@ -191,8 +242,65 @@ pub struct AzureBlobStorage {
     prefix: String,
     http: Http,
     blocks: Split,
-    /// Set for an Entra ID identity; `key` is then empty.
-    entra: Option<Entra>,
+}
+
+/// How requests and SAS URLs are signed.
+enum Auth {
+    /// The account key: Shared Key calls, service SAS.
+    SharedKey(Vec<u8>),
+    /// Bearer tokens for calls, a user delegation SAS from the cached key.
+    Entra {
+        credential: AzureCredential,
+        key: tokio::sync::Mutex<Option<DelegationKey>>,
+    },
+    /// A SAS token added to every call's query.
+    Sas(String),
+}
+
+impl Auth {
+    fn entra(credential: AzureCredential) -> Self {
+        Self::Entra {
+            credential,
+            key: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+/// What signs one call.
+enum Signer<'a> {
+    Key(&'a [u8]),
+    Sas(&'a str),
+    Bearer {
+        credential: &'a AzureCredential,
+        token: AccessToken,
+    },
+}
+
+/// What signs a SAS: the account key, or a user delegation key.
+#[derive(Clone, Copy)]
+enum SasKey<'a> {
+    Account(&'a [u8]),
+    Delegation(&'a DelegationKey),
+}
+
+impl SasKey<'_> {
+    fn key(&self) -> &[u8] {
+        match self {
+            Self::Account(key) => key,
+            Self::Delegation(dk) => &dk.value,
+        }
+    }
+}
+
+/// A sign-in failure as a storage error; a refusal keeps its status.
+fn auth_error(e: AzureAuthError) -> StorageError {
+    match e {
+        AzureAuthError::Rejected { status, .. } => StorageError::Status {
+            status,
+            message: e.to_string(),
+        },
+        _ => StorageError::Io(e.to_string()),
+    }
 }
 
 /// The default timeouts are those of [`S3Storage`](crate::storage::s3::S3Storage).
@@ -205,25 +313,33 @@ impl crate::http::reqwest::WithHttp for AzureBlobStorage {
 
 impl AzureBlobStorage {
     /// # Errors
-    /// [`StorageError::Io`] when the account or container is empty, or
-    /// the key is not base64.
+    /// [`StorageError::Io`] when the account or container is empty, the
+    /// key is not base64, or a SAS has another sign-in or no `https` URL.
     pub fn new(cfg: AzureConfig) -> Result<Self, StorageError> {
         if cfg.account.is_empty() || cfg.container.is_empty() {
             return Err(StorageError::Io(
                 "Azure storage needs an account and a container".into(),
             ));
         }
-        let (key, entra) = match cfg.identity {
-            Some(identity) => {
-                identity.validate()?;
-                (Vec::new(), Some(Entra::from_env(identity, cfg.token_url)))
+        let auth = match (cfg.sas, cfg.credential, cfg.identity) {
+            (Some(_), cred, id) if cred.is_some() || id.is_some() => {
+                return Err(StorageError::Io(
+                    "Azure storage takes a SAS or an identity, not both".into(),
+                ))
             }
-            None => {
-                let key = B64.decode(cfg.account_key.trim()).map_err(|e| {
-                    StorageError::Io(format!("Azure account key is not base64: {e}"))
-                })?;
-                (key, None)
+            (Some(sas), ..) => {
+                let https = cfg
+                    .endpoint
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("https://"));
+                if !https || sas.is_empty() {
+                    return Err(StorageError::Io(
+                        "an Azure SAS needs a token and an https account URL".into(),
+                    ));
+                }
+                Auth::Sas(sas)
             }
+            (None, cred, id) => Self::key_or_identity(cred, id, cfg.token_url, &cfg.account_key)?,
         };
         let endpoint = cfg
             .endpoint
@@ -231,13 +347,47 @@ impl AzureBlobStorage {
         let (origin, prefix) = split_endpoint(&endpoint);
         Ok(Self {
             account: cfg.account,
-            key,
+            auth,
             container: cfg.container,
             origin,
             prefix,
             http: Http::defaults(),
             blocks: BLOCKS,
-            entra,
+        })
+    }
+
+    /// The sign-in when there is no SAS.
+    fn key_or_identity(
+        credential: Option<AzureCredential>,
+        identity: Option<AzureIdentity>,
+        token_url: Option<String>,
+        account_key: &str,
+    ) -> Result<Auth, StorageError> {
+        Ok(match (credential, identity) {
+            (Some(_), Some(_)) => {
+                return Err(StorageError::Io(
+                    "Azure storage takes an identity or a credential, not both".into(),
+                ))
+            }
+            (Some(_), None) if token_url.is_some() => {
+                return Err(StorageError::Io(
+                    "set the token URL on the Azure credential".into(),
+                ))
+            }
+            (Some(credential), None) => Auth::entra(credential),
+            (None, Some(identity)) => {
+                let mut credential = AzureCredential::new(identity).map_err(auth_error)?;
+                if let Some(url) = token_url {
+                    credential = credential.token_url(url);
+                }
+                Auth::entra(credential)
+            }
+            (None, None) => {
+                let key = B64.decode(account_key.trim()).map_err(|e| {
+                    StorageError::Io(format!("Azure account key is not base64: {e}"))
+                })?;
+                Auth::SharedKey(key)
+            }
         })
     }
 
@@ -275,12 +425,23 @@ impl AzureBlobStorage {
         format!("{}/{}/{}", self.prefix, self.container, encode_key(key))
     }
 
-    fn sign(&self, string_to_sign: &str) -> String {
-        B64.encode(hmac_sha256(&self.key, string_to_sign.as_bytes()))
+    /// What signs one call: the account key, or a bearer token.
+    async fn signer(&self) -> Result<Signer<'_>, StorageError> {
+        match &self.auth {
+            Auth::SharedKey(key) => Ok(Signer::Key(key)),
+            Auth::Sas(sas) => Ok(Signer::Sas(sas)),
+            Auth::Entra { credential, .. } => Ok(Signer::Bearer {
+                credential,
+                token: credential
+                    .token_for(SCOPE, RESOURCE)
+                    .await
+                    .map_err(auth_error)?,
+            }),
+        }
     }
 
-    /// One request, Shared Key or bearer signed. An Entra ID 401 fetches
-    /// a fresh token and retries once; a streamed body is spent, so not then.
+    /// One request, Shared Key or bearer signed. An Entra ID 401 drops the
+    /// token and retries once; a streamed body is spent, so not then.
     async fn send(
         &self,
         method: reqwest::Method,
@@ -295,22 +456,25 @@ impl AzureBlobStorage {
             Payload::Bytes(b) => Some(Payload::Bytes(b)),
             Payload::Stream(..) => None,
         };
+        let signer = self.signer().await?;
         let resp = self
-            .send_once(method.clone(), path, query, body, put, extra, false)
+            .send_once(method.clone(), path, query, body, put, extra, &signer)
             .await?;
-        match again {
-            Some(body)
-                if self.entra.is_some() && resp.status() == reqwest::StatusCode::UNAUTHORIZED =>
-            {
-                self.send_once(method, path, query, body, put, extra, true)
-                    .await
-            }
-            _ => Ok(resp),
+        let Signer::Bearer { credential, token } = &signer else {
+            return Ok(resp);
+        };
+        if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(resp);
         }
+        credential.refused(SCOPE, token).await;
+        let Some(body) = again else { return Ok(resp) };
+        let signer = self.signer().await?;
+        self.send_once(method, path, query, body, put, extra, &signer)
+            .await
     }
 
-    /// [`Self::send`] once. `put` gives the content type and
-    /// `If-None-Match: *`; its length is the body's own.
+    /// [`Self::send`] once, signed by `signer`. `put` gives the content type
+    /// and `If-None-Match: *`; its length is the body's own.
     #[allow(clippy::too_many_arguments)]
     async fn send_once(
         &self,
@@ -320,7 +484,7 @@ impl AzureBlobStorage {
         body: Payload<'_>,
         put: &PutConditions,
         extra: &[(&'static str, &str)],
-        fresh_token: bool,
+        signer: &Signer<'_>,
     ) -> Result<reqwest::Response, StorageError> {
         let content_type = canonical_header_value(put.content_type.as_deref())?;
         let if_none_match = put.create_only.then_some("*");
@@ -345,32 +509,38 @@ impl AzureBlobStorage {
         for (k, v) in &query {
             let _ = write!(resource, "\n{k}:{v}");
         }
-        let auth = if let Some(entra) = &self.entra {
-            format!("Bearer {}", entra.bearer(&self.http, fresh_token).await?)
-        } else {
-            let string_to_sign = shared_key_string(
-                method.as_str(),
-                len,
-                content_type.as_deref(),
-                if_none_match,
-                &ms,
-                &resource,
-            );
-            format!("SharedKey {}:{}", self.account, self.sign(&string_to_sign))
+        let auth = match signer {
+            Signer::Bearer { token, .. } => Some(format!("Bearer {}", token.secret())),
+            Signer::Sas(_) => None,
+            Signer::Key(key) => {
+                let string_to_sign = shared_key_string(
+                    method.as_str(),
+                    len,
+                    content_type.as_deref(),
+                    if_none_match,
+                    &ms,
+                    &resource,
+                );
+                let sig = B64.encode(hmac_sha256(key, string_to_sign.as_bytes()));
+                Some(format!("SharedKey {}:{sig}", self.account))
+            }
         };
 
+        let mut q: Vec<String> = query
+            .iter()
+            .map(|(k, v)| format!("{}={}", encode_query(k), encode_query(v)))
+            .collect();
+        if let Signer::Sas(sas) = signer {
+            q.push((*sas).to_owned());
+        }
         let mut url = format!("{}{path}", self.origin);
-        if !query.is_empty() {
-            let q: Vec<String> = query
-                .iter()
-                .map(|(k, v)| format!("{}={}", encode_query(k), encode_query(v)))
-                .collect();
+        if !q.is_empty() {
             url = format!("{url}?{}", q.join("&"));
         }
-        let mut req = self
-            .http
-            .request(method, &url, len)
-            .header("authorization", auth);
+        let mut req = self.http.request(method, &url, len);
+        if let Some(auth) = auth {
+            req = req.header("authorization", auth);
+        }
         for (k, v) in &ms {
             req = req.header(*k, v);
         }
@@ -389,7 +559,7 @@ impl AzureBlobStorage {
                     .body(stream_body(body, len));
             }
         }
-        req.send().await.map_err(|e| send_error(&e))
+        req.send().await.map_err(send_error)
     }
 
     /// A SAS URL for one blob with `permissions`; with an Entra ID
@@ -405,40 +575,97 @@ impl AzureBlobStorage {
         let secs = ttl.as_secs().clamp(1, MAX_PRESIGN_SECS);
         let secs = i64::try_from(secs).unwrap_or(i64::MAX);
         let until = chrono::Utc::now() + chrono::Duration::seconds(secs);
-        let Some(entra) = &self.entra else {
-            let expiry = until.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            return Ok(self.sas_url_with(key, permissions, &expiry, overrides, None));
-        };
-        let dk = entra
-            .delegation_key(&self.http, &self.base(), until)
-            .await?;
-        let expiry = until
-            .min(dk.expires)
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
-        Ok(self.sas_url_with(key, permissions, &expiry, overrides, Some(&dk)))
+        let fmt = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        match &self.auth {
+            Auth::SharedKey(account_key) => Ok(self.sas_url_with(
+                key,
+                permissions,
+                &fmt(until),
+                overrides,
+                SasKey::Account(account_key),
+            )),
+            Auth::Sas(_) => Err(StorageError::Io(
+                "a storage signed in with a SAS makes no presigned URLs: they would hand out its own SAS"
+                    .into(),
+            )),
+            Auth::Entra { key: cached, .. } => {
+                let dk = self.delegation_key(cached, until).await?;
+                let expiry = fmt(until.min(dk.expires));
+                Ok(self.sas_url_with(
+                    key,
+                    permissions,
+                    &expiry,
+                    overrides,
+                    SasKey::Delegation(&dk),
+                ))
+            }
+        }
     }
 
-    /// `scheme://host[:port]` and the endpoint's path.
-    fn base(&self) -> String {
-        format!("{}{}", self.origin, self.prefix)
+    /// A user delegation key good until `until`, from `cached` or fetched.
+    async fn delegation_key(
+        &self,
+        cached: &tokio::sync::Mutex<Option<DelegationKey>>,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> Result<DelegationKey, StorageError> {
+        let mut slot = cached.lock().await;
+        if let Some(k) = slot.as_ref().filter(|k| k.covers(until)) {
+            return Ok(k.clone());
+        }
+        let body = delegation::key_request();
+        let resp = self
+            .send(
+                reqwest::Method::POST,
+                &format!("{}/", self.prefix),
+                &[("restype", "service"), ("comp", "userdelegationkey")],
+                Payload::Bytes(body.as_bytes()),
+                &PutConditions::new().content_type("application/xml"),
+                &[],
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(status_error(
+                status,
+                format!(
+                    "Azure Get User Delegation Key -> {status}: {}",
+                    delegation::error_code(&text)
+                ),
+            ));
+        }
+        let key = delegation::parse_key(&text)?;
+        *slot = Some(key.clone());
+        Ok(key)
     }
 
     /// [`Self::sas_url`] expiring at `expiry` (`%Y-%m-%dT%H:%M:%SZ`).
     #[cfg(test)]
     fn sas_url_until(&self, key: &str, permissions: &str, expiry: &str) -> String {
-        self.sas_url_with(key, permissions, expiry, None, None)
+        let Auth::SharedKey(account_key) = &self.auth else {
+            panic!("an account key signs this SAS");
+        };
+        self.sas_url_with(key, permissions, expiry, None, SasKey::Account(account_key))
+    }
+
+    /// `string_to_sign` signed with the account key.
+    #[cfg(test)]
+    fn sign(&self, string_to_sign: &str) -> String {
+        let Auth::SharedKey(account_key) = &self.auth else {
+            panic!("no account key");
+        };
+        B64.encode(hmac_sha256(account_key, string_to_sign.as_bytes()))
     }
 
     /// [`Self::sas_url_until`] with optional `(rscd, rsct)` response overrides,
-    /// signed by the user delegation key `dk` when given.
+    /// signed by `signer`.
     fn sas_url_with(
         &self,
         key: &str,
         permissions: &str,
         expiry: &str,
         overrides: Option<(&str, &str)>,
-        dk: Option<&DelegationKey>,
+        signer: SasKey<'_>,
     ) -> String {
         // Refuse plain http when the endpoint is https.
         let protocol = if self.origin.starts_with("https://") {
@@ -447,20 +674,17 @@ impl AzureBlobStorage {
             ""
         };
         let resource = format!("/blob/{}/{}/{key}", self.account, self.container);
-        let sig = match dk {
-            Some(dk) => B64.encode(hmac_sha256(
-                &dk.value,
-                delegation_sas_string(permissions, expiry, &resource, protocol, overrides, dk)
-                    .as_bytes(),
-            )),
-            None => self.sign(&sas_string_with(
-                permissions,
-                expiry,
-                &resource,
-                protocol,
-                overrides,
-            )),
+        let (sig, dk) = match signer {
+            SasKey::Delegation(dk) => (
+                delegation_sas_string(permissions, expiry, &resource, protocol, overrides, dk),
+                Some(dk),
+            ),
+            SasKey::Account(_) => (
+                sas_string_with(permissions, expiry, &resource, protocol, overrides),
+                None,
+            ),
         };
+        let sig = B64.encode(hmac_sha256(signer.key(), sig.as_bytes()));
         let mut query = vec![
             ("sv", API_VERSION),
             ("sr", "b"),
@@ -830,12 +1054,7 @@ impl Storage for AzureBlobStorage {
     }
 
     async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
-        let bytes = self
-            .get(key)
-            .await?
-            .bytes()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let bytes = self.get(key).await?.bytes().await.map_err(body_error)?;
         // Reuses the buffer when the body is uniquely owned.
         Ok(Vec::from(bytes))
     }
@@ -918,11 +1137,125 @@ impl Storage for AzureBlobStorage {
         let size = header(reqwest::header::CONTENT_LENGTH)
             .and_then(|v| v.trim().parse::<u64>().ok())
             .ok_or_else(|| StorageError::Io(format!("Azure HEAD {key}: no Content-Length")))?;
-        Ok(Some(ObjectMeta::new(
-            size,
-            header(reqwest::header::CONTENT_TYPE),
-        )))
+        let meta = ObjectMeta::new(size, header(reqwest::header::CONTENT_TYPE))
+            .metadata(meta_headers(resp.headers(), "x-ms-meta-"));
+        Ok(Some(with_version(meta, resp.headers())))
     }
+
+    /// List Blobs with their metadata; `next` is Azure's marker.
+    async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<ListPage, StorageError> {
+        validate_prefix(prefix)?;
+        let max = list_limit(limit).to_string();
+        let mut query = vec![
+            ("restype", "container"),
+            ("comp", "list"),
+            ("include", "metadata"),
+            ("prefix", prefix),
+            ("maxresults", max.as_str()),
+        ];
+        if let Some(marker) = after {
+            query.push(("marker", marker));
+        }
+        let path = format!("{}/{}", self.prefix, self.container);
+        let resp = self
+            .send(
+                reqwest::Method::GET,
+                &path,
+                &query,
+                Payload::None,
+                &PutConditions::new(),
+                &[],
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(body_error)?;
+        if !status.is_success() {
+            return Err(status_error(
+                status,
+                format!(
+                    "Azure List Blobs {prefix:?} -> {status}: {}",
+                    delegation::error_code(&text)
+                ),
+            ));
+        }
+        // Metadata keys are element names: only the list itself counts.
+        let blobs = xml_blocks(&text, "Blobs");
+        let objects = blobs
+            .first()
+            .map(|b| xml_blocks(b, "Blob"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| listed_blob(item, prefix))
+            .collect::<Result<_, _>>()?;
+        let tail = text.rfind("</Blobs>").map_or(text.as_str(), |i| &text[i..]);
+        let next = xml_text(tail, "NextMarker").filter(|m| !m.is_empty());
+        Ok(ListPage::new(objects, next))
+    }
+}
+
+/// One `<Blob>` of a List Blobs answer. Each field is read from its own
+/// part, so a metadata key cannot stand in for it.
+fn listed_blob(item: &str, prefix: &str) -> Result<ListedObject, StorageError> {
+    let bad = || {
+        StorageError::Io(format!(
+            "Azure List Blobs {prefix:?}: an entry has no Name or size"
+        ))
+    };
+    let head = item.split("<Properties>").next().unwrap_or(item);
+    let key = blob_name(head).ok_or_else(bad)?;
+    let props = xml_blocks(item, "Properties");
+    let props = props.first().copied().unwrap_or_default();
+    let size = xml_text(props, "Content-Length")
+        .and_then(|v| v.trim().parse().ok())
+        .ok_or_else(bad)?;
+    let mut meta = ObjectMeta::new(
+        size,
+        xml_text(props, "Content-Type").filter(|t| !t.is_empty()),
+    );
+    meta.etag = xml_text(props, "Etag").map(|e| quoted_etag(&e));
+    meta.last_modified = xml_text(props, "Last-Modified").and_then(|t| http_date(&t));
+    if let Some(block) = xml_blocks(item, "Metadata").first() {
+        meta.metadata = xml_children(block);
+    }
+    Ok(ListedObject::new(key, meta))
+}
+
+/// The blob's name; `Encoded="true"` marks one Azure percent-encoded
+/// because it holds characters XML cannot carry.
+fn blob_name(head: &str) -> Option<String> {
+    if let Some(name) = xml_text(head, "Name") {
+        return Some(name);
+    }
+    let raw = xml_text(&head.replace("<Name Encoded=\"true\">", "<Name>"), "Name")?;
+    let name = crate::http::url_codec::percent_decode_path(&raw);
+    // Bytes that are not UTF-8 would come back as U+FFFD: no key to trust.
+    (!name.contains('\u{FFFD}') || raw.contains('\u{FFFD}')).then_some(name)
+}
+
+/// `<name>value</name>` pairs of a flat XML block, names lowercased.
+fn xml_children(block: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut rest = block;
+    while let Some(i) = rest.find('<') {
+        let Some(j) = rest[i..].find('>') else { break };
+        let name = &rest[i + 1..i + j];
+        rest = &rest[i + j + 1..];
+        if name.ends_with('/') || name.starts_with('/') {
+            continue;
+        }
+        let close = format!("</{name}>");
+        let Some(k) = rest.find(&close) else { break };
+        if let Some(value) = xml_text(&format!("<{name}>{}{close}", &rest[..k]), name) {
+            out.insert(name.to_ascii_lowercase(), value);
+        }
+        rest = &rest[k + close.len()..];
+    }
+    out
 }
 
 #[cfg(test)]
@@ -944,6 +1277,8 @@ mod tests {
             endpoint: None,
             identity: None,
             token_url: None,
+            credential: None,
+            sas: None,
         }
     }
 
@@ -1225,6 +1560,210 @@ mod tests {
         );
     }
 
+    /// Two pages: the first page's marker is sent for the second.
+    #[tokio::test]
+    async fn list_pages_with_the_marker_and_reads_metadata() {
+        let page1 = "<EnumerationResults><Prefix>docs/</Prefix><Blobs><Blob><Name>docs/a.txt</Name>\
+            <Properties><Last-Modified>Wed, 21 Oct 2015 07:28:00 GMT</Last-Modified><Etag>0x8D1</Etag>\
+            <Content-Length>5</Content-Length><Content-Type>text/plain</Content-Type></Properties>\
+            <Metadata><Owner>ann &amp; bo</Owner><empty /></Metadata></Blob></Blobs>\
+            <NextMarker>m/1</NextMarker></EnumerationResults>";
+        let page2 = "<EnumerationResults><Blobs><Blob><Name>docs/b&lt;1&gt;.txt</Name><Properties>\
+            <Content-Length>0</Content-Length><Content-Type /></Properties><Metadata /></Blob>\
+            </Blobs><NextMarker /></EnumerationResults>";
+        let (ep, log) = serve_many(
+            move |head: &str| {
+                let body = if head.contains("marker=m%2F1") {
+                    page2
+                } else {
+                    page1
+                };
+                (200, String::new(), body.as_bytes().to_vec())
+            },
+            None,
+        )
+        .await;
+        let s = mock_storage(ep);
+        let first = s.list("docs/", None, 2).await.unwrap();
+        let a = &first.objects[0];
+        assert_eq!((a.key.as_str(), a.meta.size), ("docs/a.txt", 5));
+        assert_eq!(a.meta.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(
+            a.meta.etag.as_deref(),
+            Some("\"0x8D1\""),
+            "quoted as in HEAD"
+        );
+        assert_eq!(a.meta.last_modified.unwrap().timestamp(), 1_445_412_480);
+        assert_eq!(
+            a.meta.metadata.iter().collect::<Vec<_>>(),
+            [(&"owner".to_owned(), &"ann & bo".to_owned())]
+        );
+        assert_eq!(first.next.as_deref(), Some("m/1"));
+        let second = s.list("docs/", first.next.as_deref(), 2).await.unwrap();
+        assert_eq!(second.objects.len(), 1);
+        assert_eq!(second.objects[0].key, "docs/b<1>.txt");
+        assert_eq!(second.objects[0].meta.content_type, None);
+        assert_eq!(second.next, None);
+        let lines: Vec<_> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.head.lines().next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "GET /media?comp=list&include=metadata&maxresults=2&prefix=docs%2F&restype=container HTTP/1.1",
+                "GET /media?comp=list&include=metadata&marker=m%2F1&maxresults=2&prefix=docs%2F&restype=container HTTP/1.1",
+            ]
+        );
+        assert!(s.list("../", None, 2).await.is_err());
+    }
+
+    /// Metadata keys are element names: `Blob`, `NextMarker`, `Name` or
+    /// `Content-Length` as keys must not change the page.
+    #[tokio::test]
+    async fn hostile_metadata_keys_cannot_steer_a_list() {
+        let page = "<EnumerationResults><Blobs><Blob><Name>a.txt</Name><Properties>\
+            <Content-Length>5</Content-Length><Content-Type /></Properties><Metadata>\
+            <Blob>x</Blob><NextMarker>evil</NextMarker><Blobs>y</Blobs><Name>b</Name>\
+            <Content-Type>text/html</Content-Type></Metadata></Blob>\
+            <Blob><Name Encoded=\"true\">c%EF%BF%BEd.txt</Name><Properties>\
+            <Content-Length>1</Content-Length></Properties></Blob></Blobs>\
+            <NextMarker /></EnumerationResults>";
+        let (ep, _log) = serve_many(
+            move |_: &str| (200, String::new(), page.as_bytes().to_vec()),
+            None,
+        )
+        .await;
+        let got = mock_storage(ep).list("", None, 5).await.unwrap();
+        let keys: Vec<_> = got.objects.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["a.txt", "c\u{FFFE}d.txt"]);
+        assert_eq!(got.next, None, "a metadata NextMarker is not the marker");
+        let a = &got.objects[0].meta;
+        assert_eq!((a.size, a.content_type.as_deref()), (5, None));
+        assert_eq!(
+            a.metadata.get("nextmarker").map(String::as_str),
+            Some("evil")
+        );
+        assert_eq!(a.metadata.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn head_reports_etag_date_and_own_metadata() {
+        let extra = "etag: \"0x8D2\"\r\nlast-modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n\
+                     x-ms-meta-owner: ann\r\n"
+            .to_owned();
+        let (ep, _log) = serve_many(move |_: &str| (200, extra.clone(), Vec::new()), None).await;
+        let meta = mock_storage(ep).metadata("k").await.unwrap().unwrap();
+        assert_eq!(meta.etag.as_deref(), Some("\"0x8D2\""));
+        assert_eq!(meta.last_modified.unwrap().timestamp(), 1_445_412_480);
+        assert_eq!(meta.metadata.get("owner").map(String::as_str), Some("ann"));
+    }
+
+    const SAS: &str = "sv=2021-08-06&sp=rwl&sig=SAS-SECRET%3D";
+
+    /// A SAS storage aimed at `ep`; built with an https URL, as required.
+    fn sas_storage(ep: &str) -> AzureBlobStorage {
+        let mut s = AzureBlobStorage::new(AzureConfig::sas(
+            "https://acct.blob.core.windows.net",
+            format!("?{SAS}"),
+            "media",
+        ))
+        .unwrap();
+        s.origin = ep.to_owned();
+        s
+    }
+
+    #[test]
+    fn a_sas_needs_https_and_no_other_sign_in() {
+        let cfg = AzureConfig::sas("https://acct.blob.core.windows.net", SAS, "media");
+        assert_eq!(cfg.account, "acct");
+        assert!(!format!("{cfg:?}").contains("SAS-SECRET"));
+        let plain = AzureConfig::sas("http://acct.blob.core.windows.net", SAS, "media");
+        assert!(AzureBlobStorage::new(plain).is_err());
+        let both = AzureConfig {
+            identity: Some(AzureIdentity::managed_identity()),
+            ..cfg
+        };
+        assert!(AzureBlobStorage::new(both).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_sas_signs_every_call_and_no_presigned_url() {
+        let (ep, log) = serve_many(|_: &str| (201, String::new(), Vec::new()), None).await;
+        let s = sas_storage(&ep);
+        s.save("a b.txt", b"x").await.unwrap();
+        let head = log.lock().unwrap()[0].head.clone();
+        let line = head.lines().next().unwrap();
+        assert_eq!(line, format!("PUT /media/a%20b.txt?{SAS} HTTP/1.1"));
+        assert!(
+            !head.to_ascii_lowercase().contains("authorization"),
+            "{head}"
+        );
+        let ttl = std::time::Duration::from_secs(60);
+        assert_eq!(s.presigned_get_url("a.txt", ttl).await, None);
+        let err = s.sas_url("a.txt", "r", ttl, None).await.unwrap_err();
+        assert!(err.to_string().contains("SAS"), "{err}");
+        assert!(!err.to_string().contains("SAS-SECRET"), "{err}");
+    }
+
+    /// A transport error never shows the URL, which carries the SAS.
+    #[tokio::test]
+    async fn a_sas_never_reaches_an_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ep = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let err = sas_storage(&ep).load("a.txt").await.unwrap_err();
+        let text = format!("{err} {err:?}");
+        assert!(text.starts_with("io error: http"), "{text}");
+        assert!(
+            !text.contains("SAS-SECRET") && !text.contains("/media/"),
+            "{text}"
+        );
+    }
+
+    /// A server that promises 100 bytes, sends 2 and hangs up, forever.
+    async fn short_body_server() -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ep = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nab")
+                    .await;
+            }
+        });
+        ep
+    }
+
+    /// A body cut short names no URL either: the URL carries the SAS.
+    #[tokio::test]
+    async fn a_sas_never_reaches_a_body_error() {
+        let s = sas_storage(&short_body_server().await);
+        let load = s.load("a.txt").await.unwrap_err();
+        let mut stream = s.load_stream("a.txt").await.unwrap();
+        let streamed = loop {
+            match futures_util::StreamExt::next(&mut stream).await {
+                Some(Err(e)) => break e,
+                Some(Ok(_)) => continue,
+                None => panic!("the short body ended without an error"),
+            }
+        };
+        let list = s.list("", None, 5).await.unwrap_err();
+        for err in [load, streamed, list] {
+            let text = format!("{err} {err:?}");
+            assert!(text.contains("read body"), "{text}");
+            assert!(
+                !text.contains("SAS-SECRET") && !text.contains("/media"),
+                "{text}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn exists_is_false_only_on_404() {
         let (ep, _req) = mock(404).await;
@@ -1449,6 +1988,8 @@ mod tests {
             endpoint: var("ENDPOINT"),
             identity: None,
             token_url: None,
+            credential: None,
+            sas: None,
         })
         .unwrap();
         s.create_container().await.expect("create container");
@@ -1807,6 +2348,8 @@ mod tests {
             endpoint: var("ENDPOINT"),
             identity: None,
             token_url: None,
+            credential: None,
+            sas: None,
         })
         .unwrap();
         s.blocks = Split {
@@ -1961,7 +2504,7 @@ mod entra_tests {
                     (200, String::new(), body.into_bytes())
                 } else if reject_first_token && head.contains("bearer tok1") {
                     (401, String::new(), Vec::new())
-                } else if head.starts_with("post /?restype=service") {
+                } else if head.starts_with("post /?comp=userdelegationkey") {
                     (200, String::new(), key_xml().into_bytes())
                 } else {
                     (201, String::new(), Vec::new())
@@ -1983,11 +2526,10 @@ mod entra_tests {
         })
         .unwrap();
         // Not the process environment: no App Service variables.
-        s.entra = Some(Entra::new(
+        s.auth = Auth::entra(AzureCredential::for_test(
             identity,
-            Some(format!("{ep}/token")),
+            &format!("{ep}/token"),
             None,
-            Some(ep.to_owned()),
         ));
         s
     }
@@ -2028,6 +2570,34 @@ mod entra_tests {
         }
     }
 
+    /// The managed-identity request line, byte for byte, on both endpoints.
+    #[tokio::test]
+    async fn managed_identity_asks_for_the_storage_resource_with_its_slash() {
+        let (ep, log) = cloud(false).await;
+        let id = AzureIdentity::ManagedIdentity {
+            client_id: Some("cid-1".into()),
+        };
+        storage(&ep, id.clone()).save("a.txt", b"x").await.unwrap();
+        let mut s = storage(&ep, id);
+        s.auth = Auth::entra(AzureCredential::for_test(
+            AzureIdentity::managed_identity(),
+            &format!("{ep}/token"),
+            Some(("http://unused".into(), "hdr-1".into())),
+        ));
+        s.save("b.txt", b"x").await.unwrap();
+        let lines: Vec<String> = heads(&log, "get /token")
+            .iter()
+            .map(|h| h.lines().next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "GET /token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F&client_id=cid-1 HTTP/1.1",
+                "GET /token?api-version=2019-08-01&resource=https%3A%2F%2Fstorage.azure.com%2F HTTP/1.1",
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn client_secret_posts_a_form_with_the_storage_scope() {
         let (ep, log) = cloud(false).await;
@@ -2066,6 +2636,43 @@ mod entra_tests {
         assert!(puts[1].to_ascii_lowercase().contains("bearer tok2"));
     }
 
+    /// Two calls refused with the same token fetch one new token, not two.
+    #[tokio::test]
+    async fn concurrent_401s_share_one_new_token() {
+        let (ep, log) = cloud(true).await;
+        let s = storage(&ep, AzureIdentity::managed_identity());
+        let (a, b) = tokio::join!(s.save("a.txt", b"x"), s.save("b.txt", b"y"));
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(heads(&log, "get /token").len(), 2);
+        assert_eq!(heads(&log, "put ").len(), 4);
+    }
+
+    /// One credential for storage and other calls: one token between them.
+    #[tokio::test]
+    async fn a_shared_credential_shares_its_token() {
+        let (ep, log) = cloud(false).await;
+        let cred = AzureCredential::for_test(
+            AzureIdentity::managed_identity(),
+            &format!("{ep}/token"),
+            None,
+        );
+        let s = AzureBlobStorage::new(AzureConfig {
+            endpoint: Some(ep.clone()),
+            ..AzureConfig::with_credential("acct", cred.clone(), "media")
+        })
+        .unwrap();
+        s.save("a.txt", b"x").await.unwrap();
+        let t = cred.token_for(SCOPE, RESOURCE).await.unwrap();
+        assert_eq!(t.secret(), "tok1");
+        assert_eq!(heads(&log, "get /token").len(), 1);
+        let both = AzureConfig {
+            identity: Some(AzureIdentity::managed_identity()),
+            ..AzureConfig::with_credential("acct", cred, "media")
+        };
+        assert!(AzureBlobStorage::new(both).is_err());
+    }
+
     #[tokio::test]
     async fn presigned_urls_are_user_delegation_sas_with_one_cached_key() {
         let (ep, log) = cloud(false).await;
@@ -2076,7 +2683,7 @@ mod entra_tests {
             .presigned_put_url("dir/b.csv", ttl, &PutConditions::new())
             .await
             .unwrap();
-        assert_eq!(heads(&log, "post /?restype=service").len(), 1);
+        assert_eq!(heads(&log, "post /?comp=userdelegationkey").len(), 1);
         assert_eq!(heads(&log, "get /token").len(), 1);
         let q = |u: &str, n: &str| {
             u.split_once('?')
@@ -2117,7 +2724,7 @@ mod entra_tests {
             .lock()
             .unwrap()
             .iter()
-            .find(|s| s.head.starts_with("POST /?restype"))
+            .find(|s| s.head.starts_with("POST /?comp=userdelegationkey"))
             .map(|s| {
                 (
                     s.head.to_ascii_lowercase(),
@@ -2191,11 +2798,10 @@ mod entra_tests {
             client_secret: "TOP-SECRET".into(),
         };
         let cfg = AzureConfig::entra("acct", id.clone(), "media");
-        let entra = Entra::new(
+        let entra = AzureCredential::for_test(
             id.clone(),
-            None,
+            "http://x",
             Some(("http://x".into(), "HDR-SECRET".into())),
-            None,
         );
         let all = format!("{:?} {cfg:?} {entra:?} {:?}", id.clone(), {
             let mut k = dk();

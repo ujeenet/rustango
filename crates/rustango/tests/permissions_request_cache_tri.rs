@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::future::Future;
 
 use axum::body::Body;
@@ -363,8 +366,14 @@ async fn the_same_uid_on_another_tenant_reads_its_own_codenames<DB: rustango::te
 ) {
     use rustango::auth::permissions::CallerPerms;
     use rustango::testkit::two_tenants::Side;
-    let a = tt.seed_users(Side::A, &["ann"], "pw-123456").await.unwrap();
-    let b = tt.seed_users(Side::B, &["ann"], "pw-123456").await.unwrap();
+    let a = tt
+        .seed_users(Side::A, &["ann"], &secrets::password("pw-123456"))
+        .await
+        .unwrap();
+    let b = tt
+        .seed_users(Side::B, &["ann"], &secrets::password("pw-123456"))
+        .await
+        .unwrap();
     let uid = a[0].user_id().expect("pk");
     assert_eq!(
         b[0].user_id().ok(),

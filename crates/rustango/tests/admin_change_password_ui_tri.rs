@@ -5,6 +5,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -123,7 +126,7 @@ async fn change_password_anonymous_redirects_to_login<DB: TenantDb>(tt: &TwoTena
 }
 
 async fn change_password_authenticated_get_renders_form<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    let (user_id, hash) = alice(tt, Side::A, "old-pw-secret").await;
+    let (user_id, hash) = alice(tt, Side::A, &secrets::password("old-pw-secret")).await;
     let c = cookie(tt, user_id, &hash, None);
     let res = get_page(&app(tt), tt.host(Side::A), Some(&c)).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -151,11 +154,11 @@ async fn change_password_authenticated_get_renders_form<DB: TenantDb>(tt: &TwoTe
 async fn change_password_post_updates_stored_hash_when_current_matches<DB: TenantDb>(
     tt: &TwoTenants<DB>,
 ) {
-    let (user_id, hash) = alice(tt, Side::A, "old-pw-secret").await;
-    let (twin_id, _) = alice(tt, Side::B, "old-pw-secret").await;
+    let (user_id, hash) = alice(tt, Side::A, &secrets::password("old-pw-secret")).await;
+    let (twin_id, _) = alice(tt, Side::B, &secrets::password("old-pw-secret")).await;
     let c = cookie(tt, user_id, &hash, None);
     let body =
-        "current_password=old-pw-secret&new_password=new-pw-secret&confirm_password=new-pw-secret";
+        &format!("current_password={pw_old_pw_secret}&new_password={pw_new_pw_secret}&confirm_password={pw_new_pw_secret}", pw_old_pw_secret = secrets::password("old-pw-secret"), pw_new_pw_secret = secrets::password("new-pw-secret"));
     let res = post_change(&app(tt), tt.host(Side::A), &c, body).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let loc = location(&res);
@@ -163,18 +166,22 @@ async fn change_password_post_updates_stored_hash_when_current_matches<DB: Tenan
 
     // The stored hash must verify against the new password and not the old one.
     let stored = stored_hash(&tt.pool(Side::A).await.unwrap(), user_id).await;
-    assert!(rustango::auth::passwords::verify("new-pw-secret", &stored).unwrap());
-    assert!(!rustango::auth::passwords::verify("old-pw-secret", &stored).unwrap());
+    assert!(
+        rustango::auth::passwords::verify(&secrets::password("new-pw-secret"), &stored).unwrap()
+    );
+    assert!(
+        !rustango::auth::passwords::verify(&secrets::password("old-pw-secret"), &stored).unwrap()
+    );
     // Tenant B's alice keeps her password.
     let twin = stored_hash(&tt.pool(Side::B).await.unwrap(), twin_id).await;
-    assert!(rustango::auth::passwords::verify("old-pw-secret", &twin).unwrap());
+    assert!(rustango::auth::passwords::verify(&secrets::password("old-pw-secret"), &twin).unwrap());
 }
 
 async fn change_password_post_rejects_wrong_current<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    let (user_id, hash) = alice(tt, Side::A, "real-current").await;
+    let (user_id, hash) = alice(tt, Side::A, &secrets::password("real-current")).await;
     let c = cookie(tt, user_id, &hash, None);
     let body =
-        "current_password=wrong-pw&new_password=new-pw-secret&confirm_password=new-pw-secret";
+        &format!("current_password={pw_wrong_pw}&new_password={pw_new_pw_secret}&confirm_password={pw_new_pw_secret}", pw_wrong_pw = secrets::password("wrong-pw"), pw_new_pw_secret = secrets::password("new-pw-secret"));
     let res = post_change(&app(tt), tt.host(Side::A), &c, body).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let loc = location(&res);
@@ -189,13 +196,15 @@ async fn change_password_post_rejects_wrong_current<DB: TenantDb>(tt: &TwoTenant
 
     // Stored hash must still be the original.
     let stored = stored_hash(&tt.pool(Side::A).await.unwrap(), user_id).await;
-    assert!(rustango::auth::passwords::verify("real-current", &stored).unwrap());
+    assert!(
+        rustango::auth::passwords::verify(&secrets::password("real-current"), &stored).unwrap()
+    );
 }
 
 /// Sessions issued before the latest password rotation are rejected:
 /// `payload.iat < password_changed_at` bounces to login.
 async fn session_minted_before_password_rotation_is_rejected<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    let (user_id, hash) = alice(tt, Side::A, "starting-pw").await;
+    let (user_id, hash) = alice(tt, Side::A, &secrets::password("starting-pw")).await;
     let now_ts = chrono::Utc::now().timestamp();
     let c = cookie(tt, user_id, &hash, Some(now_ts - 60));
     let app = app(tt);

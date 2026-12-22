@@ -84,6 +84,16 @@ pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> se
     chrome_context_with_session(state, active_table, session.as_ref())
 }
 
+#[cfg(feature = "jobs-postgres")]
+fn can_view_jobs(state: &AppState) -> bool {
+    state.jobs_may(crate::jobs::admin_ops::JobsPerm::View)
+}
+
+#[cfg(not(feature = "jobs-postgres"))]
+fn can_view_jobs(_: &AppState) -> bool {
+    false
+}
+
 /// The hidden CSRF field for this request's token; empty outside a request.
 pub(crate) fn csrf_input_for(csrf_token: &str) -> String {
     if csrf_token.is_empty() {
@@ -178,6 +188,8 @@ pub(crate) fn chrome_context_with_session(
         "audit_url": &state.config.audit_url,
         // Hides the Activity links from users the feed would refuse.
         "can_view_audit": state.audit_reader().is_some(),
+        // The Jobs page link, for a holder of `rustango_jobs.view`.
+        "can_view_jobs": can_view_jobs(state),
         // v0.28.2 (#77) — sidebar "Change password" link target.
         // Threaded from the tenant admin's RouteConfig.
         "change_password_url": state.config.change_password_url.clone().or_else(|| {
@@ -251,6 +263,8 @@ pub(crate) fn sidebar_context(
                 .map(|e| {
                     serde_json::json!({
                         "name": e.schema.name,
+                        // As the home page names it.
+                        "label": e.schema.display_label_plural(),
                         "table": e.schema.table,
                         "active": active_table == Some(e.schema.table),
                     })
@@ -279,7 +293,7 @@ pub(crate) struct AppGroup {
 pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
     let mut entries: Vec<&'static ModelEntry> = inventory_entries_dedup_by_table()
         .into_iter()
-        .filter(|e| state.is_visible(e.schema.table))
+        .filter(|e| state.has_page(e.schema.table, ""))
         .collect();
     entries.sort_by_key(|e| e.schema.name);
 
@@ -326,7 +340,16 @@ pub(crate) fn resolve_model(
     state: &AppState,
     table: &str,
 ) -> Result<&'static ModelSchema, crate::admin::errors::AdminError> {
-    lookup_model(state, table).ok_or_else(|| state.hidden(table))
+    lookup_model(state, table).ok_or_else(|| {
+        if crate::core::table_policy::admin_generic(table) {
+            state.hidden(table)
+        } else {
+            // Closed to everyone: no codename would open it.
+            crate::admin::errors::AdminError::TableNotFound {
+                table: table.to_owned(),
+            }
+        }
+    })
 }
 
 /// Resolve `table` to a `ModelSchema` and parse `pk_raw` against the
@@ -523,9 +546,10 @@ pub(crate) fn primary_key_or_internal(
 /// Resolve `table` to a `ModelSchema`, but only if the admin is configured
 /// to expose it. A model that exists but is filtered out via `show_only`
 /// returns `None` here, which surfaces to users as a 404 — same response
-/// as a genuinely missing table.
+/// as a genuinely missing table. So does one with pages of its own: every
+/// generic page, picker, inline and link asks here.
 pub(crate) fn lookup_model(state: &AppState, table: &str) -> Option<&'static ModelSchema> {
-    if !state.is_visible(table) {
+    if !state.is_visible(table) || !crate::core::table_policy::admin_generic(table) {
         return None;
     }
     served_entry(table).map(|e| e.schema)

@@ -4,6 +4,9 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -31,8 +34,6 @@ use rustango::tenancy::{
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
-
-const PASS: &str = "laravel-pass-123";
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
@@ -65,9 +66,9 @@ impl PasswordHasher for Bcrypt {
     }
 }
 
-/// A Laravel-style `$2y$` hash of [`PASS`].
+/// A Laravel-style `$2y$` hash of [`&secrets::password("laravel-pass-123")`].
 fn bcrypt_hash() -> String {
-    bcrypt::hash_with_result(PASS, 4)
+    bcrypt::hash_with_result(&secrets::password("laravel-pass-123"), 4)
         .unwrap()
         .format_for_version(bcrypt::Version::TwoY)
 }
@@ -147,9 +148,14 @@ async fn a_tenant_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     let bcrypt = bcrypt_hash();
     let user = seed_user(pool, bcrypt.clone()).await;
     let verified = rustango::testkit::password_verified(
-        authenticate_user(pool, &slug(), &user.username, PASS)
-            .await
-            .unwrap(),
+        authenticate_user(
+            pool,
+            &slug(),
+            &user.username,
+            &secrets::password("laravel-pass-123"),
+        )
+        .await
+        .unwrap(),
     )
     .expect("bcrypt password signs in");
     assert_eq!(user_hash(pool, &user).await, bcrypt);
@@ -157,18 +163,28 @@ async fn a_tenant_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     let stored = user_hash(pool, &user).await;
     assert_eq!(done.password_hash, stored);
     assert!(is_argon2id(&stored), "{stored}");
-    assert!(authenticate_user(pool, &slug(), &user.username, PASS)
-        .await
-        .unwrap()
-        .is_some());
+    assert!(authenticate_user(
+        pool,
+        &slug(),
+        &user.username,
+        &secrets::password("laravel-pass-123")
+    )
+    .await
+    .unwrap()
+    .is_some());
 }
 
 async fn a_wrong_password_leaves_the_bcrypt_hash(pool: &Pool) {
     let bcrypt = bcrypt_hash();
     let user = seed_user(pool, bcrypt.clone()).await;
-    let got = authenticate_user(pool, &slug(), &user.username, "wrong-pass-123")
-        .await
-        .unwrap();
+    let got = authenticate_user(
+        pool,
+        &slug(),
+        &user.username,
+        &secrets::password("wrong-pass-123"),
+    )
+    .await
+    .unwrap();
     assert!(got.is_none());
     assert_eq!(user_hash(pool, &user).await, bcrypt);
 }
@@ -176,10 +192,11 @@ async fn a_wrong_password_leaves_the_bcrypt_hash(pool: &Pool) {
 async fn an_operator_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     let mut op = Operator::new(unique("op"), bcrypt_hash());
     op.insert(pool).await.expect("seed operator");
-    let verified = authenticate_operator(pool, &op.username, PASS)
-        .await
-        .unwrap()
-        .expect("bcrypt password signs in");
+    let verified =
+        authenticate_operator(pool, &op.username, &secrets::password("laravel-pass-123"))
+            .await
+            .unwrap()
+            .expect("bcrypt password signs in");
     let done = verified.complete(pool).await;
     let stored = Operator::objects()
         .filter("id", op.id.get().copied().unwrap())
@@ -201,7 +218,11 @@ async fn the_admin_login_moves_bcrypt_to_argon2id(pool: &Pool) {
         .admin_prefix("")
         .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
         .build();
-    let form = format!("username={}&password={PASS}&_csrf=t", admin.username);
+    let form = format!(
+        "username={}&password={pw_laravel_pass_123}&_csrf=t",
+        admin.username,
+        pw_laravel_pass_123 = secrets::password("laravel-pass-123")
+    );
     let res = post(&app, "/login", "admin.test", form).await;
     assert!(
         sets_cookie(&res, "rustango_admin_session"),
@@ -226,8 +247,11 @@ async fn basic_auth_accepts_bcrypt(pool: &Pool) {
     let addr: std::net::SocketAddr = format!("10.63.{}.{}:1", (n >> 8) & 255, n & 255)
         .parse()
         .unwrap();
-    let creds =
-        base64::engine::general_purpose::STANDARD.encode(format!("{}:{PASS}", user.username));
+    let creds = base64::engine::general_purpose::STANDARD.encode(format!(
+        "{}:{pw_laravel_pass_123}",
+        user.username,
+        pw_laravel_pass_123 = secrets::password("laravel-pass-123")
+    ));
     let parts: Parts = Request::builder()
         .header(header::AUTHORIZATION, format!("Basic {creds}"))
         .extension(TenantSlug::new(1, "hasher-chain"))
@@ -267,7 +291,11 @@ async fn the_tenant_admin_login_moves_bcrypt_to_argon2id<DB: TenantDb>(tt: &TwoT
     let mut twin = user.clone();
     twin.id = rustango::sql::Auto::Unset;
     twin.insert(&b).await.expect("seed twin");
-    let form = format!("username={}&password={PASS}&_csrf=t", user.username);
+    let form = format!(
+        "username={}&password={pw_laravel_pass_123}&_csrf=t",
+        user.username,
+        pw_laravel_pass_123 = secrets::password("laravel-pass-123")
+    );
     let res = post(&admin, "/__login", tt.host(Side::A), form).await;
     assert!(
         sets_cookie(&res, rustango::tenancy::tenant_console::COOKIE_NAME),
@@ -342,9 +370,14 @@ async fn a_schema_mode_tenant_login_moves_bcrypt_to_argon2id() {
     let user = seed_user(&scoped, bcrypt_hash()).await;
 
     let verified = rustango::testkit::password_verified(
-        authenticate_user(&scoped, &slug(), &user.username, PASS)
-            .await
-            .unwrap(),
+        authenticate_user(
+            &scoped,
+            &slug(),
+            &user.username,
+            &secrets::password("laravel-pass-123"),
+        )
+        .await
+        .unwrap(),
     )
     .expect("bcrypt password signs in");
     let done = verified.complete(&scoped).await;

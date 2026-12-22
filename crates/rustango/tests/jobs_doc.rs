@@ -154,6 +154,59 @@ async fn fatal_job_goes_to_the_dead_letter_handler() {
     );
 }
 
+// ----------------------------------------------------------- 4. a follow-up
+
+#[derive(Serialize, Deserialize)]
+struct PayOrder {
+    order_id: i64,
+}
+
+impl Job for PayOrder {
+    const NAME: &'static str = "doc:pay_order";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SendReceipt {
+    order_id: i64,
+}
+
+impl Job for SendReceipt {
+    const NAME: &'static str = "doc:send_order_receipt";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// "A job that starts another job", as the page prints it: the receipt waits
+/// its minute on the same queue.
+#[tokio::test]
+#[rustfmt::skip]
+async fn a_job_queues_a_follow_up() {
+    use rustango::jobs::{Dispatch, JobCtx};
+    let queue = InMemoryJobQueue::with_workers(1);
+    // doc-snippet:start
+    queue
+        .register_with(|order: PayOrder, ctx: JobCtx| async move {
+            // ... take the payment, then:
+            let receipt = SendReceipt { order_id: order.order_id };
+            ctx.enqueue(&receipt, Dispatch::after(Duration::from_secs(60))).await?;
+            Ok(())
+        })
+        .await;
+    queue.register::<SendReceipt>().await; // the follow-up needs a handler too
+    // doc-snippet:end
+    queue.dispatch(&PayOrder { order_id: 7 }).await.unwrap();
+    queue.start().await;
+    // The payment is done and leaves one job waiting; with none queued the
+    // count would fall to 0.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(queue.pending_count().await, 1);
+    queue.shutdown().await;
+}
+
 // ------------------------------------------------- the page's app examples
 //
 // Each marked block is a code example of `docs/jobs.md`, copied verbatim;
@@ -552,7 +605,9 @@ mod tenant_snippets {
     use axum::{http::StatusCode, Extension, Json};
     use rustango::core::tenant::Org;
     use rustango::core::Column as _;
-    use rustango::jobs::{Job, JobCtx, JobError, JobRegistry as _, JobSink as _, TenantJobs};
+    use rustango::jobs::{
+        Dispatch, Job, JobCtx, JobError, JobRegistry as _, JobSink as _, TenantJobs, UniqueKey,
+    };
     use rustango::sql::FetcherPool as _;
     use rustango::tenancy::extractors::TenantScope;
     use rustango::tenancy::{TenantDb, TenantPools};
@@ -650,24 +705,41 @@ mod tenant_snippets {
     }
 
     async fn inside_a_job(jobs: &TenantJobs) {
-        let handle = jobs.clone();
-        jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
-            let jobs = handle.clone();
-            async move {
-                let t = ctx
-                    .tenant()
-                    .ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
-                let lines = InvoiceLine::objects()
-                    .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
-                    .fetch(t.pool())
-                    .await
-                    .map_err(|e| JobError::Retryable(e.to_string()))?;
-                jobs.on(t)
-                    .dispatch(&SendReceipt { lines: lines.len() })
-                    .await
-            }
+        jobs.register_with(|job: CloseInvoice, ctx: JobCtx| async move {
+            let t = ctx
+                .tenant()
+                .ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+            let lines = InvoiceLine::objects()
+                .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+                .fetch(t.pool())
+                .await
+                .map_err(|e| JobError::Retryable(e.to_string()))?;
+            let receipt = SendReceipt { lines: lines.len() };
+            ctx.enqueue(&receipt, Dispatch::now()).await?;
+            Ok(())
         })
         .await;
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct NightlyReport;
+    impl Job for NightlyReport {
+        const NAME: &'static str = "doc:nightly_report";
+        async fn run(&self) -> Result<(), JobError> {
+            Ok(())
+        }
+    }
+
+    #[rustfmt::skip]
+    fn first_job(jobs: &TenantJobs) {
+        // doc-snippet:start
+        jobs.on_tenant_ready(|ready| async move {
+            // The key keeps it at one waiting job, however often the hook runs.
+            let once = Dispatch::now().unique(UniqueKey::new("nightly-report")?);
+            ready.enqueue(&NightlyReport, once).await?;
+            Ok(())
+        });
+        // doc-snippet:end
     }
 
     async fn scheduled<DB: TenantDb>(

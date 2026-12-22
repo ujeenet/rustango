@@ -267,8 +267,8 @@ impl NotificationResult {
 /// Send `notification` to `recipient` across every configured channel.
 ///
 /// Per-channel failures are recorded in the returned [`NotificationResult`]
-/// but do not abort other channels. Returns `Err` only when serialization /
-/// schema-side errors prevent a channel from running at all (rare).
+/// but do not abort other channels. A payload for a channel `ctx` does not
+/// set up is a failure too; a channel without a payload is skipped.
 pub async fn notify<N: Notifiable, T: Notification<N>>(
     recipient: &N,
     notification: &T,

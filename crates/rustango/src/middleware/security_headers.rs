@@ -454,7 +454,8 @@ pub fn csp_report_router(path: &str) -> axum::Router {
 const CSP_REPORT_MAX_BYTES: usize = 64 * 1024;
 
 async fn handle_csp_report(body: axum::body::Bytes) -> axum::http::StatusCode {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+    let Ok(value) = crate::text::json::parse_max::<serde_json::Value>(&body, CSP_REPORT_MAX_BYTES)
+    else {
         return axum::http::StatusCode::BAD_REQUEST;
     };
     match value {

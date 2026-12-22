@@ -17,6 +17,9 @@
 #[path = "support/field_text.rs"]
 mod field_text;
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -79,7 +82,7 @@ async fn boot() -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let password = "letmein";
+    let password = &secrets::password("letmein");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),

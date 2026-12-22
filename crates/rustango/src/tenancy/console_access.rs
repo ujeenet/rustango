@@ -3,8 +3,6 @@
 
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Redirect, Response};
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
 
 use super::auth::User;
 use super::routes::RouteConfig;
@@ -214,15 +212,12 @@ pub(crate) fn session_cookie(
     );
     payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
     let cookie_value = tenant_console::encode(secret, &payload);
-    let cookie = Cookie::build((tenant_console::COOKIE_NAME, cookie_value))
-        .path(cookie_path.to_owned())
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        // Secure in production; off in dev so plain-HTTP login works.
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(ttl_secs))
-        .build();
-    HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
+    crate::auth::signed_cookie::console_cookie(
+        tenant_console::COOKIE_NAME,
+        &cookie_value,
+        cookie_path,
+        ttl_secs,
+    )
 }
 
 #[cfg(test)]

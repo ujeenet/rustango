@@ -9,6 +9,9 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 #![allow(irrefutable_let_patterns)]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -87,8 +90,8 @@ async fn setup() -> (Pool, i64) {
         .await
         .expect("ensure api keys table");
 
-    seed_user(&pool, "alice", "s3cret").await;
-    seed_user(&pool, "bob", "bobpw").await;
+    seed_user(&pool, "alice", &secrets::password("s3cret")).await;
+    seed_user(&pool, "bob", &secrets::password("bobpw")).await;
     let alice_id = user_id(&pool, "alice").await;
     set_user_perm(
         rustango::auth::permissions::Grantor::System,
@@ -239,12 +242,22 @@ async fn require_auth_rejects_anonymous_and_accepts_basic() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // Correct HTTP Basic → 200, ModelBackend resolved the user.
-    let (status, body) = call(&app, "/profile", Some(&basic("alice", "s3cret"))).await;
+    let (status, body) = call(
+        &app,
+        "/profile",
+        Some(&basic("alice", &secrets::password("s3cret"))),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("alice"), "body: {body}");
 
     // Wrong password → 401 (no backend accepted; anti-enumeration).
-    let (status, _) = call(&app, "/profile", Some(&basic("alice", "wrong"))).await;
+    let (status, _) = call(
+        &app,
+        "/profile",
+        Some(&basic("alice", &secrets::password("wrong"))),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -280,11 +293,21 @@ async fn require_perm_gates_by_codename() {
     let app = app();
 
     // alice has `post.add` → 200.
-    let (status, _) = call(&app, "/admin", Some(&basic("alice", "s3cret"))).await;
+    let (status, _) = call(
+        &app,
+        "/admin",
+        Some(&basic("alice", &secrets::password("s3cret"))),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 
     // bob is authenticated but lacks the permission → 403.
-    let (status, _) = call(&app, "/admin", Some(&basic("bob", "bobpw"))).await;
+    let (status, _) = call(
+        &app,
+        "/admin",
+        Some(&basic("bob", &secrets::password("bobpw"))),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // anonymous → 401 (auth runs before the permission check).

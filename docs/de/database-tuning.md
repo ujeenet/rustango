@@ -7,7 +7,9 @@ Ihrer Last, und sie sind für die meisten Produktivsysteme in mindestens
 einem Punkt falsch.
 
 Diese Seite erklärt, was jeder Parameter bewirkt, was schiefgeht, wenn
-man ihn unangetastet lässt, und wo man ihn setzt.
+man ihn unangetastet lässt, und wo man ihn setzt. Das größere Bild (Allocator,
+Worker-Threads, Middleware, Messen) zeigt
+[Rustango auf axum schnell machen](speed-tuning.md).
 
 ## Warum überhaupt tunen
 
@@ -202,7 +204,9 @@ rustango schaltet sie beim Start ab, in `configure_pools` (das
 Setzen Sie `sqlite_memory_stats = true`, wenn Sie `sqlite3_memory_used`
 lesen. Eine App, die SQLite vorher selbst öffnet oder `configure_pools` nie
 aufruft, kann SQLite stattdessen mit
-`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` bauen.
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` bauen. Eine App ohne `Cli`, etwa
+[eine auf actix-web](actix-web.md#schritt-3-zuerst-die-pool-einstellungen), ruft
+`configure_pools` selbst vor ihrem ersten `Pool::connect` auf.
 
 **SQLite liest `"x"` nur als Namen.** Standardmäßig nimmt SQLite einen
 Namen in doppelten Anführungszeichen, der keine Spalte ist, als String
@@ -228,6 +232,13 @@ Verbindungslimit. Bemessen Sie Ihre Pools an diesem Budget über alle
 Repliken hinweg, und denken Sie daran, dass Connection-Pooler wie
 PgBouncer die Rechnung verändern.
 PgBouncer hält einen Server-Pool pro Benutzer, und Schema-Tenants melden sich als eigene Rollen an, also begrenzen Sie die Summe mit `max_db_connections`, nicht allein mit `default_pool_size`.
+
+**Das Backend benennen.** `[database] backend` nimmt `"postgres"`, `"mysql"` oder `"sqlite"`. Du brauchst es selten: Ohne Angabe wird das Backend aus dem URL-Schema gelesen. Es ist ein Versprechen, kein Schalter. Die URL entscheidet weiter, womit sich die App verbindet, und `check --deploy` meldet ein `backend`, das ihr widerspricht. Es warnt auch, wenn `backend` nicht `postgres` ist und das Feature `tenancy` an ist, weil Schema-Mode-Tenants Postgres brauchen.
+
+```toml
+[database]
+backend = "postgres"
+```
 
 ## Die Pool-Typen
 
@@ -312,14 +323,16 @@ Round-Trips einer kurzen Abfrage halbiert. Sie wird geschlossen statt
 wiederverwendet, wenn:
 
 - ihre Abfrage abgebrochen wurde, während der Treiber auf den Server wartete;
-- eine `DbTx` ohne `commit` oder `rollback` gedroppt wurde (bei einer eigenen
-  Verbindung; eine geliehene rollt bei ihrer nächsten Nutzung zurück);
+- eine `DbTx` gedroppt wurde, während ihr `commit` oder `rollback` lief;
 - Sie `conn.close_on_drop()` aufgerufen haben. Rufen Sie es nach einem rohen `BEGIN` auf,
   oder nachdem Sie Sitzungszustand (`SET ...`) geändert haben, den der nächste
   Aufrufer nicht sehen darf.
 
 Eine, die zwischen Zeilen eines Ergebnisses liegen blieb oder über ein bloßes
-`&mut *conn` genutzt wurde, wird zuerst gepingt, was sie leert. `conn.detach()`
+`&mut *conn` genutzt wurde, wird zuerst gepingt, was sie leert. Eine `DbTx`, die
+ohne `commit` oder `rollback` gedroppt wird, rollt dieser Ping zurück und die
+Verbindung bleibt, sodass eine SQLite-In-Memory- oder angehängte Datenbank darauf
+erhalten bleibt; ein gescheiterter Rollback schließt sie. `conn.detach()`
 nimmt die Treiber-Verbindung endgültig aus dem Pool.
 
 **Fehler.** `acquire` und `begin` geben `sqlx::Error` zurück: `PoolTimedOut` nach

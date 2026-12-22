@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-/// `ignore` doctest fences under `crates/*/src` (2026-11-04, 0.62.0).
-const IGNORE_BUDGET: usize = 572;
+/// `ignore` doctest fences under `crates/*/src` (2026-12-19, 0.98.0).
+const IGNORE_BUDGET: usize = 500;
 
 /// Whether `tags` (the text after ```` ``` ````) include `ignore`.
 fn has_ignore_tag(tags: &str) -> bool {

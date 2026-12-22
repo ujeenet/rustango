@@ -2,6 +2,9 @@
 //! Operator console errors log the driver text and show an opaque
 //! message (#2034).
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -49,7 +52,7 @@ async fn boot() -> Booted {
         std::process::id(),
         UNIQ.fetch_add(1, Ordering::SeqCst)
     );
-    let password = "letmein";
+    let password = &secrets::password("letmein");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),
@@ -256,7 +259,7 @@ async fn failed_operator_saves_withhold_the_driver_text() {
     let b = boot().await;
     let mut other = rustango::tenancy::Operator::new(
         format!("other-{}", UNIQ.fetch_add(1, Ordering::SeqCst)),
-        rustango::auth::passwords::hash("x").unwrap(),
+        rustango::auth::passwords::hash(&secrets::password("x")).unwrap(),
     );
     other
         .insert(&rustango::sql::Pool::from(b.raw.clone()))

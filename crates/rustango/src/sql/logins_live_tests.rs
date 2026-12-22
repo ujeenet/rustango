@@ -112,14 +112,14 @@ async fn exercise(var: &str, backend: &str) {
 
     // ---- lifecycle ----
     assert_eq!(s.count(&e.login_exists_sql(&login)).await, 0);
-    let pw = LoginPassword::new("first-pass").unwrap();
+    let pw = LoginPassword::new(crate::testkit::secrets::password("first")).unwrap();
     s.exec(&s.admin, &e.ensure_login_sql(&login, &pw)).await;
     assert_eq!(s.count(&e.login_exists_sql(&login)).await, 1);
     if !pg {
         // `IF NOT EXISTS`: a second ensure is a no-op.
         s.exec(&s.admin, &e.ensure_login_sql(&login, &pw)).await;
     }
-    let pw2 = LoginPassword::new("second-pass").unwrap();
+    let pw2 = LoginPassword::new(crate::testkit::secrets::password("second")).unwrap();
     s.exec(
         &s.admin,
         &e.alter_login_password_sql(&s.caps, &login, &pw2, true),

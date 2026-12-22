@@ -7,6 +7,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -560,7 +563,7 @@ impl Console {
         use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
         let mut op = rustango::tenancy::Operator::new(
             "op",
-            rustango::auth::passwords::hash("letmein").unwrap(),
+            rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
         );
         op.insert(registry).await.expect("seed operator");
         let dir = migrations.to_owned();
@@ -573,7 +576,15 @@ impl Console {
             app,
             cookie: String::new(),
         };
-        let login = c.post("/login", "username=op&password=letmein").await;
+        let login = c
+            .post(
+                "/login",
+                &format!(
+                    "username=op&password={pw_letmein}",
+                    pw_letmein = secrets::password("letmein")
+                ),
+            )
+            .await;
         c.cookie = login.headers()["set-cookie"]
             .to_str()
             .unwrap()
@@ -1054,7 +1065,10 @@ async fn a_blocked_server_is_refused_before_any_ddl(pool: &Pool) {
             exec_text(&env.registry, &format!("DROP ROLE IF EXISTS \"{weak}\"")).await;
             exec_text(
                 &env.registry,
-                &format!("CREATE ROLE \"{weak}\" LOGIN PASSWORD 'weakpw' NOCREATEDB NOCREATEROLE"),
+                &format!(
+                    "CREATE ROLE \"{weak}\" LOGIN PASSWORD '{}' NOCREATEDB NOCREATEROLE",
+                    secrets::password("weakpw")
+                ),
             )
             .await;
             Some(format!("DROP ROLE \"{weak}\""))
@@ -1063,7 +1077,10 @@ async fn a_blocked_server_is_refused_before_any_ddl(pool: &Pool) {
             exec_text(&env.registry, &format!("DROP USER IF EXISTS '{weak}'@'%'")).await;
             exec_text(
                 &env.registry,
-                &format!("CREATE USER '{weak}'@'%' IDENTIFIED BY 'weakpw'"),
+                &format!(
+                    "CREATE USER '{weak}'@'%' IDENTIFIED BY '{}'",
+                    secrets::password("weakpw")
+                ),
             )
             .await;
             Some(format!("DROP USER '{weak}'@'%'"))
@@ -1071,7 +1088,8 @@ async fn a_blocked_server_is_refused_before_any_ddl(pool: &Pool) {
         BackendKind::Sqlite => None,
         _ => unreachable!("unhandled variant"),
     };
-    env.add_server_as("main", Some((&weak, "weakpw"))).await;
+    env.add_server_as("main", Some((&weak, &secrets::password("weakpw"))))
+        .await;
 
     let err = env
         .provision(&env.dir("good"), &ProvisionRequest::on_server(&a, "main"))
@@ -1117,7 +1135,10 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
             exec_text(&env.registry, &format!("DROP ROLE IF EXISTS \"{weak}\"")).await;
             exec_text(
                 &env.registry,
-                &format!("CREATE ROLE \"{weak}\" LOGIN PASSWORD 'weakpw' NOCREATEDB NOCREATEROLE"),
+                &format!(
+                    "CREATE ROLE \"{weak}\" LOGIN PASSWORD '{}' NOCREATEDB NOCREATEROLE",
+                    secrets::password("weakpw")
+                ),
             )
             .await;
             (
@@ -1134,7 +1155,10 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
             exec_text(&env.registry, &format!("DROP USER IF EXISTS '{weak}'@'%'")).await;
             exec_text(
                 &env.registry,
-                &format!("CREATE USER '{weak}'@'%' IDENTIFIED BY 'weakpw'"),
+                &format!(
+                    "CREATE USER '{weak}'@'%' IDENTIFIED BY '{}'",
+                    secrets::password("weakpw")
+                ),
             )
             .await;
             exec_text(
@@ -1158,7 +1182,8 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
         _ => unreachable!("unhandled variant"),
     };
     if env.server_backend() {
-        env.add_server_as("main", Some((&weak, "weakpw"))).await;
+        env.add_server_as("main", Some((&weak, &secrets::password("weakpw"))))
+            .await;
     } else {
         // A read-only directory needs Unix permission bits.
         if cfg!(not(unix)) {
@@ -1183,7 +1208,7 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
             assert!(text.contains(w.as_str()), "missing `{w}` in:\n{text}");
         }
         assert!(text.contains("existing database"), "{text}");
-        assert!(!text.contains("weakpw"), "{text}");
+        assert!(!text.contains(&secrets::password("weakpw")), "{text}");
     };
 
     // The CLI.
@@ -1292,8 +1317,14 @@ async fn a_role_based_admin_may_provision(pool: &Pool) {
         format!("GRANT ALL PRIVILEGES ON *.* TO '{dba}' WITH GRANT OPTION"),
         format!("CREATE ROLE '{outer}'"),
         format!("GRANT '{dba}' TO '{outer}'"),
-        format!("CREATE USER '{direct}'@'%' IDENTIFIED BY 'rolepw'"),
-        format!("CREATE USER '{nested}'@'%' IDENTIFIED BY 'rolepw'"),
+        format!(
+            "CREATE USER '{direct}'@'%' IDENTIFIED BY '{}'",
+            secrets::password("rolepw")
+        ),
+        format!(
+            "CREATE USER '{nested}'@'%' IDENTIFIED BY '{}'",
+            secrets::password("rolepw")
+        ),
         format!("GRANT '{dba}' TO '{direct}'@'%'"),
         format!("GRANT '{outer}' TO '{nested}'@'%'"),
     ] {
@@ -1317,8 +1348,10 @@ async fn a_role_based_admin_may_provision(pool: &Pool) {
         )
         .await;
     }
-    env.add_server_as("direct", Some((&direct, "rolepw"))).await;
-    env.add_server_as("main", Some((&nested, "rolepw"))).await;
+    env.add_server_as("direct", Some((&direct, &secrets::password("rolepw"))))
+        .await;
+    env.add_server_as("main", Some((&nested, &secrets::password("rolepw"))))
+        .await;
     for name in ["direct", "main"] {
         let row = db_server::get(&env.registry, name).await.unwrap();
         let report = row.probe(T).await.expect("probe");

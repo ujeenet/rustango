@@ -8,6 +8,9 @@
 ))]
 
 use rustango::prelude::*;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::path::Path;
 
 use axum::body::Body;
@@ -19,8 +22,6 @@ use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
-
-const PASSWORD: &str = "single-db-admin-pw-1";
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "sdat_note", audit(track = "body"))]
@@ -60,7 +61,12 @@ fn unique(prefix: &str) -> String {
 }
 
 async fn seed(pool: &Pool, prefix: &str) -> AdminUser {
-    let mut u = AdminUser::new_with_password(unique(prefix), PASSWORD, true).unwrap();
+    let mut u = AdminUser::new_with_password(
+        unique(prefix),
+        &secrets::password("single-db-admin-pw-1"),
+        true,
+    )
+    .unwrap();
     u.insert(pool).await.expect("seed admin");
     u
 }
@@ -122,7 +128,11 @@ async fn send(
 }
 
 async fn login(app: &Router, user: &AdminUser) -> String {
-    let form = format!("_csrf=t&username={}&password={PASSWORD}", user.username);
+    let form = format!(
+        "_csrf=t&username={}&password={pw_single_db_admin_pw_1}",
+        user.username,
+        pw_single_db_admin_pw_1 = secrets::password("single-db-admin-pw-1")
+    );
     let (status, body, cookie) = send(app, "/login", form, "").await;
     cookie.unwrap_or_else(|| panic!("no session cookie: {status} {body}"))
 }
@@ -184,7 +194,7 @@ async fn change_password_refuses_the_same_password(pool: &Pool) {
     let app = app(pool);
     let cookie = login(&app, &me).await;
     let form = format!(
-        "_csrf=t&current_password={PASSWORD}&new_password={PASSWORD}&new_password_confirm={PASSWORD}"
+        "_csrf=t&current_password={pw_single_db_admin_pw_1}&new_password={pw_single_db_admin_pw_1}&new_password_confirm={pw_single_db_admin_pw_1}", pw_single_db_admin_pw_1 = secrets::password("single-db-admin-pw-1")
     );
     let (status, body, _) = send(&app, "/account/password", form, &cookie).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -204,14 +214,18 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
             "reset-password",
             &me.username,
             "--password",
-            "Reset-pw-0001",
+            &secrets::password("Reset-pw-0001"),
         ],
     )
     .await
     .expect("reset-password");
     assert!(out.contains("password reset"), "{out}");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::auth::passwords::verify("Reset-pw-0001", &after.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify(
+        &secrets::password("Reset-pw-0001"),
+        &after.password_hash
+    )
+    .unwrap());
 
     let wrong = manage(
         pool,
@@ -221,7 +235,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
             "--current",
             "nope",
             "--password",
-            "Change-pw-0002",
+            &secrets::password("Change-pw-0002"),
         ],
     )
     .await;
@@ -232,15 +246,19 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
             "change-password",
             &me.username,
             "--current",
-            "Reset-pw-0001",
+            &secrets::password("Reset-pw-0001"),
             "--password",
-            "Change-pw-0002",
+            &secrets::password("Change-pw-0002"),
         ],
     )
     .await
     .expect("change-password");
     let after = reload(pool, &me.username).await;
-    assert!(rustango::auth::passwords::verify("Change-pw-0002", &after.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify(
+        &secrets::password("Change-pw-0002"),
+        &after.password_hash
+    )
+    .unwrap());
     let pk = admin_id(&me).to_string();
     assert_eq!(
         audit_sources(pool, "rustango_admin_users", &pk).await,
@@ -252,7 +270,7 @@ async fn password_verbs_replace_the_hash(pool: &Pool) {
             "reset-password",
             "no-such-admin-x",
             "--password",
-            "Reset-pw-0001",
+            &secrets::password("Reset-pw-0001"),
         ],
     )
     .await;

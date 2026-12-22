@@ -7,6 +7,9 @@
 
 #![cfg(all(feature = "sqlite", feature = "admin"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::net::SocketAddr;
 
 use axum::body::{to_bytes, Body};
@@ -45,7 +48,8 @@ async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {
         .unwrap();
     for (name, active) in users {
         // Superusers: the default access rule signs in no one else.
-        let mut u = AdminUser::new_with_password(*name, "right-pass", true).unwrap();
+        let mut u =
+            AdminUser::new_with_password(*name, &secrets::password("right-pass"), true).unwrap();
         u.active = *active;
         u.insert(&pool).await.unwrap();
     }
@@ -127,7 +131,13 @@ async fn per_ip_limit_trips_but_another_ip_logs_in() {
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(a.retry_after.is_some(), "429 must carry Retry-After");
 
-    let a = login(&app, "10.61.0.2", "thr_bob", "right-pass").await;
+    let a = login(
+        &app,
+        "10.61.0.2",
+        "thr_bob",
+        &secrets::password("right-pass"),
+    )
+    .await;
     assert_eq!(a.status, StatusCode::SEE_OTHER);
     assert!(a.session, "the real user must still get a session");
 }
@@ -139,7 +149,13 @@ async fn successes_do_not_use_up_the_per_ip_limit() {
     let _g = SUITE.lock().await;
     let app = app().await;
     for n in 0..8 {
-        let a = login(&app, "10.64.0.1", "thr_bob", "right-pass").await;
+        let a = login(
+            &app,
+            "10.64.0.1",
+            "thr_bob",
+            &secrets::password("right-pass"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::SEE_OTHER, "login {n}");
     }
 }
@@ -152,13 +168,25 @@ async fn unknown_username_locks_like_a_real_one() {
     let app = app().await;
     // A fresh IP per attempt, so only the account lock can trip.
     for n in 0..5 {
-        let a = login(&app, &format!("10.62.1.{n}"), "thr_alice", "wrong").await;
+        let a = login(
+            &app,
+            &format!("10.62.1.{n}"),
+            "thr_alice",
+            &secrets::password("wrong"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK);
-        let a = login(&app, &format!("10.62.2.{n}"), "thr_ghost", "wrong").await;
+        let a = login(
+            &app,
+            &format!("10.62.2.{n}"),
+            "thr_ghost",
+            &secrets::password("wrong"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK);
     }
-    let known = login(&app, "10.62.3.1", "thr_alice", "wrong").await;
-    let unknown = login(&app, "10.62.3.2", "thr_ghost", "wrong").await;
+    let known = login(&app, "10.62.3.1", "thr_alice", &secrets::password("wrong")).await;
+    let unknown = login(&app, "10.62.3.2", "thr_ghost", &secrets::password("wrong")).await;
     assert_eq!(known.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(unknown.status, known.status);
     assert_eq!(unknown.retry_after, known.retry_after);
@@ -168,7 +196,13 @@ async fn unknown_username_locks_like_a_real_one() {
     );
 
     // A different, untouched account is unaffected.
-    let a = login(&app, "10.62.3.3", "thr_bob", "right-pass").await;
+    let a = login(
+        &app,
+        "10.62.3.3",
+        "thr_bob",
+        &secrets::password("right-pass"),
+    )
+    .await;
     assert_eq!(a.status, StatusCode::SEE_OTHER);
 }
 
@@ -178,10 +212,22 @@ async fn a_locked_account_refuses_the_correct_password() {
     let _g = SUITE.lock().await;
     let (app, _) = app_with(&[("thr_carol", true)]).await;
     for n in 0..5 {
-        let a = login(&app, &format!("10.65.1.{n}"), "thr_carol", "wrong").await;
+        let a = login(
+            &app,
+            &format!("10.65.1.{n}"),
+            "thr_carol",
+            &secrets::password("wrong"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK);
     }
-    let a = login(&app, "10.65.2.1", "thr_carol", "right-pass").await;
+    let a = login(
+        &app,
+        "10.65.2.1",
+        "thr_carol",
+        &secrets::password("right-pass"),
+    )
+    .await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(!a.session, "a locked account must not get a session");
 }
@@ -198,16 +244,34 @@ async fn a_success_resets_the_count() {
         ip += n;
         async move {
             for i in start..start + n {
-                let a = login(&app, &format!("10.66.1.{i}"), "thr_dave", "wrong").await;
+                let a = login(
+                    &app,
+                    &format!("10.66.1.{i}"),
+                    "thr_dave",
+                    &secrets::password("wrong"),
+                )
+                .await;
                 assert_eq!(a.status, StatusCode::OK);
             }
         }
     };
     fail(4).await;
-    let a = login(&app, "10.66.2.1", "thr_dave", "right-pass").await;
+    let a = login(
+        &app,
+        "10.66.2.1",
+        "thr_dave",
+        &secrets::password("right-pass"),
+    )
+    .await;
     assert_eq!(a.status, StatusCode::SEE_OTHER);
     fail(4).await;
-    let a = login(&app, "10.66.2.2", "thr_dave", "right-pass").await;
+    let a = login(
+        &app,
+        "10.66.2.2",
+        "thr_dave",
+        &secrets::password("right-pass"),
+    )
+    .await;
     assert_eq!(
         a.status,
         StatusCode::SEE_OTHER,
@@ -222,10 +286,22 @@ async fn an_inactive_account_counts_as_a_failure() {
     let _g = SUITE.lock().await;
     let (app, _) = app_with(&[("thr_erin", false)]).await;
     for n in 0..5 {
-        let a = login(&app, &format!("10.67.1.{n}"), "thr_erin", "right-pass").await;
+        let a = login(
+            &app,
+            &format!("10.67.1.{n}"),
+            "thr_erin",
+            &secrets::password("right-pass"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK);
     }
-    let a = login(&app, "10.67.2.1", "thr_erin", "right-pass").await;
+    let a = login(
+        &app,
+        "10.67.2.1",
+        "thr_erin",
+        &secrets::password("right-pass"),
+    )
+    .await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -256,15 +332,35 @@ async fn a_wrong_totp_code_counts_as_a_failure() {
     const WRONG: &str = "abcdef";
 
     for n in 0..6 {
-        let a = login(&app, &format!("10.68.0.{n}"), "thr_fred", "right-pass").await;
+        let a = login(
+            &app,
+            &format!("10.68.0.{n}"),
+            "thr_fred",
+            &secrets::password("right-pass"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK, "the prompt alone must not lock");
     }
     for n in 0..5 {
         let ip = format!("10.68.1.{n}");
-        let a = login_code(&app, &ip, "thr_fred", "right-pass", WRONG).await;
+        let a = login_code(
+            &app,
+            &ip,
+            "thr_fred",
+            &secrets::password("right-pass"),
+            WRONG,
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK);
     }
-    let a = login_code(&app, "10.68.2.1", "thr_fred", "right-pass", WRONG).await;
+    let a = login_code(
+        &app,
+        "10.68.2.1",
+        "thr_fred",
+        &secrets::password("right-pass"),
+        WRONG,
+    )
+    .await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -295,7 +391,13 @@ async fn the_totp_prompt_spends_no_limit_tokens() {
 
     // Twice the per-IP limit of 3, all from one address.
     for n in 0..6 {
-        let a = login(&app, "10.69.0.1", "thr_gina", "right-pass").await;
+        let a = login(
+            &app,
+            "10.69.0.1",
+            "thr_gina",
+            &secrets::password("right-pass"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK, "prompt {n} must not be throttled");
         assert!(!a.session, "no session without the code");
     }
@@ -310,7 +412,8 @@ async fn a_codeless_reenroll_spends_no_limit_tokens() {
     let _g = SUITE.lock().await;
     let (app, pool) = app_with(&[]).await;
     // Only a superuser reaches the account pages.
-    let mut u = AdminUser::new_with_password("thr_hank", "right-pass", true).unwrap();
+    let mut u =
+        AdminUser::new_with_password("thr_hank", &secrets::password("right-pass"), true).unwrap();
     u.insert(&pool).await.unwrap();
     let id = *u.id.get().unwrap();
     let secret = rustango::auth::totp::TotpSecret::generate();
@@ -319,7 +422,14 @@ async fn a_codeless_reenroll_spends_no_limit_tokens() {
         .unwrap();
     totp_store::confirm(&pool, id).await.unwrap();
     let code = rustango::auth::totp::generate(&secret, Default::default());
-    let a = login_code(&app, "10.70.0.1", "thr_hank", "right-pass", &code).await;
+    let a = login_code(
+        &app,
+        "10.70.0.1",
+        "thr_hank",
+        &secrets::password("right-pass"),
+        &code,
+    )
+    .await;
     let session = a.cookie.expect("session");
 
     // Twice the per-IP limit of 3, all from one address.
@@ -345,10 +455,17 @@ async fn wrong_enrollment_codes_lock_the_account() {
     use rustango::admin::totp_store;
     let _g = SUITE.lock().await;
     let (app, pool) = app_with(&[]).await;
-    let mut u = AdminUser::new_with_password("thr_ivy", "right-pass", true).unwrap();
+    let mut u =
+        AdminUser::new_with_password("thr_ivy", &secrets::password("right-pass"), true).unwrap();
     u.insert(&pool).await.unwrap();
     let id = *u.id.get().unwrap();
-    let a = login(&app, "10.71.0.1", "thr_ivy", "right-pass").await;
+    let a = login(
+        &app,
+        "10.71.0.1",
+        "thr_ivy",
+        &secrets::password("right-pass"),
+    )
+    .await;
     let session = a.cookie.expect("session");
     totp_store::start_enrollment(&pool, id, &rustango::auth::totp::TotpSecret::generate())
         .await
@@ -397,10 +514,10 @@ async fn enrolling(
     ip: &str,
 ) -> (axum::Router, String, rustango::auth::totp::TotpSecret) {
     let (app, pool) = app_with(&[]).await;
-    let mut u = AdminUser::new_with_password(name, "right-pass", true).unwrap();
+    let mut u = AdminUser::new_with_password(name, &secrets::password("right-pass"), true).unwrap();
     u.insert(&pool).await.unwrap();
     let id = *u.id.get().unwrap();
-    let session = login(&app, ip, name, "right-pass")
+    let session = login(&app, ip, name, &secrets::password("right-pass"))
         .await
         .cookie
         .expect("session");
@@ -440,7 +557,13 @@ async fn a_right_enrollment_code_clears_the_count() {
     );
     // Uncleared, these would be failures 5 to 8 and lock the account.
     for n in 0..4 {
-        let a = login(&app, &format!("10.73.3.{n}"), "thr_kate", "wrong-pass").await;
+        let a = login(
+            &app,
+            &format!("10.73.3.{n}"),
+            "thr_kate",
+            &secrets::password("wrong-pass"),
+        )
+        .await;
         assert_eq!(a.status, StatusCode::OK, "wrong login {n}");
     }
 }
@@ -451,12 +574,18 @@ async fn a_right_enrollment_code_clears_the_count() {
 async fn a_code_without_a_pending_enrollment_never_locks() {
     let _g = SUITE.lock().await;
     let (app, pool) = app_with(&[]).await;
-    let mut u = AdminUser::new_with_password("thr_liam", "right-pass", true).unwrap();
+    let mut u =
+        AdminUser::new_with_password("thr_liam", &secrets::password("right-pass"), true).unwrap();
     u.insert(&pool).await.unwrap();
-    let session = login(&app, "10.74.0.1", "thr_liam", "right-pass")
-        .await
-        .cookie
-        .expect("session");
+    let session = login(
+        &app,
+        "10.74.0.1",
+        "thr_liam",
+        &secrets::password("right-pass"),
+    )
+    .await
+    .cookie
+    .expect("session");
     for n in 0..7 {
         let status = post_totp(&app, &session, &format!("10.74.1.{n}"), "abcdef").await;
         assert_eq!(status, StatusCode::OK, "post {n} was counted");

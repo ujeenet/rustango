@@ -172,7 +172,7 @@ Nichts trifft die Datenbank, bis du sie `fetch`st.
 
 **Feature-Flag** — ein An/Aus-Schalter, gesetzt in `Cargo.toml`, der ein Stück des Frameworks zur
 Buildzeit einschließt oder ausschließt. Er lässt dich deine App klein halten,
-indem nur kompiliert wird, was du verwendest. Der Standardsatz ist klein; `batteries` schaltet den Rest ein.
+indem nur kompiliert wird, was du verwendest. Der Standardsatz ist klein; `batteries` schaltet den Rest ein. Dasselbe Wort kann auch einen Laufzeit-Schalter meinen, den du ohne Deploy umlegst; siehe [Feature-Flags](caching.md#feature-flags).
 
 **Reverse (eine URL aus dem Namen bauen)** — eine URL aus ihrem Namen erzeugen,
 statt den Pfad zu tippen. So bricht kein Link, wenn sich ein Pfad ändert. Siehe
@@ -368,6 +368,18 @@ ihre Ausführung warten, damit ein Request sofort antworten kann. Siehe
 [Hintergrund-Jobs](jobs.md).
 
 **Worker** — eine Hintergrund-Task, die Jobs aus der Queue nimmt und ausführt.
+
+**Zeitplan** — eine gespeicherte Regel, die einen Job zu festen Zeiten startet,
+etwa jede Nacht um 3. Siehe [Zeitpläne](schedules.md).
+
+**Cron-Ausdruck** — fünf kleine Felder, die eine wiederkehrende Zeit beschreiben:
+Minute, Stunde, Tag im Monat, Monat, Wochentag. `0 7 * * 1-5` heißt 07:00, Montag
+bis Freitag.
+
+**Zeitzone** — der Name eines Ortes, dessen Uhr du meinst, etwa `Europe/Berlin`.
+Derselbe Moment ist 12:00 in London und 13:00 in Berlin.
+
+**Payload** — die Eingabe eines Jobs, als JSON neben seinem Namen gespeichert.
 
 **Retry und Backoff** — einen fehlgeschlagenen Job erneut ausführen und nach
 jedem Fehlschlag etwas länger warten. Siehe

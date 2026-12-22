@@ -157,7 +157,14 @@ DELETE), y se mantiene sincronizado con la configuración del ViewSet:
   formado.
 - **Restricciones** → `403` (y `401` con `tenancy`) en una acción con codenames de
   permiso, y `429` con `Retry-After` en una acción con throttle.
-- **Parámetros de lista** → `page_size` indica el límite real `max_page_size`.
+- **Un serializador por acción** → las filas de la lista referencian `<Name>List`
+  cuando la lista tiene su propio serializador, todo lo demás `<Name>`.
+  `vs.openapi_schemas("Post")` da los nombres con sus esquemas; pasa cada uno a
+  `add_schema`.
+- **Envelope** → `.envelope(..)` aparece en cada respuesta de éxito: el cuerpo
+  bajo su clave, cada constante como un `enum` de un valor.
+- **Parámetros de lista** → `.page_size_param(name)` aparece con su nombre nuevo;
+  `page_size` indica el límite real `max_page_size`.
   `?ordering=` aparece en todos los ViewSets excepto en los de paginación por cursor,
   que siempre ordenan por la columna del cursor. Los campos binarios son
   `format: hex`, tal como el servidor los lee y escribe.

@@ -47,8 +47,6 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Router;
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
 use tera::{Context, Tera};
 use tower::ServiceExt;
 use tracing::warn;
@@ -61,6 +59,7 @@ use super::pools::TenantPools;
 use super::resolver::OrgResolver;
 use super::tenant_console::{self, TenantSessionPayload};
 use crate::admin::access::{AccessRefused, AdminGrant};
+use crate::auth::signed_cookie::console_cookie;
 use crate::core::tenant::Org;
 use crate::core::tenant::TenantSlug;
 use crate::storage::BoxedStorage;
@@ -1688,20 +1687,11 @@ pub(super) fn route_ttl(routes: &super::routes::RouteConfig) -> i64 {
 }
 
 fn logout_response(routes: &super::routes::RouteConfig, cookie_path: &str) -> Response {
-    let clear = Cookie::build((tenant_console::COOKIE_NAME, ""))
-        .path(cookie_path.to_owned())
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        // Match the Secure flag used when setting it, or the browser
-        // may not clear it.
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(0))
-        .build();
     // `?local=1`: a live IdP session must not sign the user straight back in.
     let mut resp = Redirect::to(&format!("{}?local=1", routes.login_url)).into_response();
     resp.headers_mut().append(
         header::SET_COOKIE,
-        HeaderValue::from_str(&clear.to_string()).expect("cookie is ascii"),
+        console_cookie(tenant_console::COOKIE_NAME, "", cookie_path, 0),
     );
     resp
 }
@@ -1796,23 +1786,19 @@ async fn redeem_impersonation_handoff(
     // The session dates from the handoff's mint, on the console's clock.
     session.iat = payload.iat;
     let cookie_value = tenant_console::encode(&cfg.secret, &session);
-    let cookie = Cookie::build((tenant_console::COOKIE_NAME, cookie_value))
-        .path(cookie_path.to_owned())
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        // Secure in production; off in dev so plain-HTTP login works.
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(ttl_secs))
-        .build();
+    let cookie = console_cookie(
+        tenant_console::COOKIE_NAME,
+        &cookie_value,
+        cookie_path,
+        ttl_secs,
+    );
 
     // 302 to the admin index. Trailing slash so the path matches
     // the inner admin's "/" route under the configured prefix.
     let admin_path = routes.admin_url.trim_end_matches('/');
     let target = format!("{admin_path}/");
     let mut resp = Redirect::to(&target).into_response();
-    if let Ok(v) = HeaderValue::from_str(&cookie.to_string()) {
-        resp.headers_mut().append(header::SET_COOKIE, v);
-    }
+    resp.headers_mut().append(header::SET_COOKIE, cookie);
     // Keep the still-fresh URL out of `Referer`. The token is single
     // use, but a third-party script on the admin index would
     // otherwise see it in its access logs.
@@ -1884,21 +1870,6 @@ fn end_impersonation_response(cookie_path: &str, apex: &super::server::LinkApex)
     if cookie_path != "/" {
         paths.push("/");
     }
-    let clears: Vec<String> = paths
-        .into_iter()
-        .map(|path| {
-            Cookie::build((tenant_console::COOKIE_NAME, ""))
-                .path(path.to_owned())
-                .http_only(true)
-                .same_site(SameSite::Lax)
-                // Match the Secure flag used when setting it, or the browser
-                // may not clear it.
-                .secure(crate::auth::signed_cookie::secure_cookies())
-                .max_age(CookieDuration::seconds(0))
-                .build()
-                .to_string()
-        })
-        .collect();
     let apex = apex.get();
     let port_suffix = crate::tenancy::server::tenant_port_suffix(None, None);
     let target = format!(
@@ -1906,10 +1877,10 @@ fn end_impersonation_response(cookie_path: &str, apex: &super::server::LinkApex)
         crate::tenancy::server::tenant_origin(&apex, &port_suffix)
     );
     let mut resp = Redirect::to(&target).into_response();
-    for clear in clears {
+    for path in paths {
         resp.headers_mut().append(
             header::SET_COOKIE,
-            HeaderValue::from_str(&clear).expect("cookie is ascii"),
+            console_cookie(tenant_console::COOKIE_NAME, "", path, 0),
         );
     }
     resp

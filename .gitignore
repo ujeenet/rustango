@@ -12,6 +12,7 @@
 # standalone Cargo packages with their own target/ + Cargo.lock —
 # don't commit either.
 crates/rustango/examples/*/target/
+examples/*/target/
 # …but their Cargo.lock IS committed, for the same reason as the
 # workspace one above. These packages sit outside `members`, so they
 # resolve their own dependency tree — the workspace lock does not reach
@@ -67,6 +68,8 @@ GEMINI.md
 # SQLite app demo runtime artifacts
 /var/
 crates/rustango/var/
+crates/rustango-schedules/var/
+crates/rustango-schedules/schedules-demo.db*
 
 
 # Persisted session secrets (#69) — dev fallback when RUSTANGO_SESSION_SECRET unset

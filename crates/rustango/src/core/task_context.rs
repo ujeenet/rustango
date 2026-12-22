@@ -86,6 +86,17 @@ impl TaskContext {
         self.source.as_ref().map(CapturedSource::source)
     }
 
+    /// Who queued the work, for a page or a record of `tenant` (its slug):
+    /// `system` when the source names a user of another tenant.
+    #[cfg(feature = "jobs-postgres")]
+    pub(crate) fn source_token(&self, tenant: Option<&str>) -> Option<String> {
+        let source = self.source.as_ref()?;
+        Some(match source.tenant() {
+            Some(of) if Some(of) != tenant => AuditSource::System.as_token(),
+            _ => source.source().as_token(),
+        })
+    }
+
     /// This context for work that runs on `pool`: a tagged tenant or
     /// registry pool's alias names replace the captured ones.
     #[cfg(feature = "jobs-postgres")]
@@ -375,6 +386,22 @@ mod tests {
         assert_eq!(tokens.1, "user:42");
         assert_eq!(tokens.2, "system", "tenant B must not get A's user id");
         assert_eq!(tokens.3, "cli", "an explicit source is not bound");
+    }
+
+    /// A record of tenant B, or of no tenant, must not get tenant A's user id.
+    #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+    #[tokio::test]
+    async fn the_source_token_names_a_user_only_to_its_tenant() {
+        use crate::orm::audit::with_tenant_source;
+        let user = AuditSource::User { id: "42".into() };
+        let ctx = with_tenant_source(user.clone(), "a".into(), async { TaskContext::capture() });
+        let ctx = ctx.await;
+        assert_eq!(ctx.source_token(Some("a")).as_deref(), Some("user:42"));
+        assert_eq!(ctx.source_token(Some("b")).as_deref(), Some("system"));
+        assert_eq!(ctx.source_token(None).as_deref(), Some("system"));
+        let plain = with_source(user, async { TaskContext::capture() }).await;
+        assert_eq!(plain.source_token(Some("b")).as_deref(), Some("user:42"));
+        assert_eq!(TaskContext::capture().source_token(None), None);
     }
 
     /// The stored form keeps source, tenant binding and offset; an

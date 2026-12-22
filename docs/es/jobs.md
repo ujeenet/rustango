@@ -38,7 +38,10 @@ cola de tareas, íntegramente en Rust.
 - [Reintentos y backoff](#reintentos-y-backoff)
 - [El contexto del trabajo: id, intento, parada](#el-contexto-del-trabajo-id-intento-parada)
 - [El handler dead-letter](#el-handler-dead-letter)
+- [Historial de ejecuciones](#historial-de-ejecuciones)
+- [La página Jobs en el admin](#la-página-jobs-en-el-admin)
 - [La cola persistente (producción)](#la-cola-persistente-producción)
+- [¿Quién inició este job?](#quién-inició-este-job)
 - [Trabajos con multi-tenancy](#trabajos-con-multi-tenancy)
 - [Barridos programados con multi-tenancy](#barridos-programados-con-multi-tenancy)
 - [Apagado del scheduler](#apagado-del-scheduler)
@@ -454,9 +457,9 @@ ejecutar solo eso:
 cargo run -- run-workers
 ```
 
-No acepta opciones. Nunca migra: espera a que la base (con tenancy, el registro
+Nunca migra: espera a que la base (con tenancy, el registro
 y cada tenant) tenga cada migración de este binario, luego arranca la cola y el
-planificador, sin abrir ningún puerto. Necesita un proyecto con motor v2; con el
+planificador, sin abrir ningún puerto salvo que pidas [sondas](#sondas-para-run-workers). Necesita un proyecto con motor v2; con el
 motor v1, o para no esperar, fija `[migrate] boot = "off"`.
 `[migrate] database_url` se usa para la espera como en el arranque. Los hooks `seed` y
 `before_serve` no se ejecutan. Registra `workers running` cada minuto en
@@ -482,7 +485,43 @@ Cli::new()
 `Cli::scheduler` se rechaza con `Cli::tenancy()` (`SchedulerUnderTenancy`): su
 pool sería el del registro. El `every` del planificador cuenta desde el arranque
 de cada proceso, así que ejecuta un solo pod `run-workers` para él, o protege la
-tarea con `once_per_period`.
+tarea con `once_per_period`. Con tenancy, arranca tu propio bucle en
+[`Cli::tenant_tasks`](tenancy.md#pools-de-tenants-en-una-tarea-en-segundo-plano),
+que recibe el pool de cada tenant.
+
+#### Sondas para `run-workers`
+
+Una *sonda* es una pequeña pregunta HTTP que Kubernetes hace a tu pod una y otra
+vez: «¿estás vivo?» y «¿estás listo?». Un worker no tiene servidor web, así que por
+defecto nadie responde. Dale una dirección y responde a esas dos preguntas, y a
+nada más:
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Ruta | Respuesta |
+|---|---|
+| `/health` | 200 en cuanto arranca el proceso, también durante una larga espera de migraciones. 503 cuando el bucle principal de `run-workers`, o con tenancy el bucle que reparte los jobs de los tenants, lleva 30 segundos sin moverse. Entonces Kubernetes reinicia el pod. |
+| `/ready` | 503 mientras espera las migraciones y mientras se detiene. 200 cuando los workers funcionan y la base de datos responde (con tenancy: el registro). |
+
+`/health` vigila el proceso, no tus trabajos: un trabajo lento no lo hace fallar, y
+una base de datos caída tampoco. Un reinicio no arreglaría eso.
+
+La dirección viene de `--probe-addr`, luego de la variable `RUSTANGO_PROBE_ADDR`,
+luego de `probe_addr` en `[workers]` del archivo de ajustes. Si el puerto está
+ocupado, el proceso se detiene al momento y lo dice. Las respuestas solo llevan un
+estado, sin nombres ni errores. Aun así, deja ese puerto dentro de tu clúster.
 
 ### Un proceso worker dedicado (producción)
 
@@ -639,6 +678,38 @@ impl Job for ChargeCard {
 Un handler pasado a `register_with` recibe el payload y el `JobCtx`:
 `register_with(|job: T, ctx: JobCtx| async move { … })`.
 
+### Un trabajo que inicia otro trabajo
+
+A veces un trabajo termina y debe empezar otro, como un corredor que entrega el
+testigo. El segundo es un *trabajo siguiente*. Ponlo en la cola con `ctx.enqueue`:
+
+```rust
+use rustango::jobs::{Dispatch, JobCtx, JobRegistry as _};
+use std::time::Duration;
+
+queue
+    .register_with(|order: PayOrder, ctx: JobCtx| async move {
+        // ... take the payment, then:
+        let receipt = SendReceipt { order_id: order.order_id };
+        ctx.enqueue(&receipt, Dispatch::after(Duration::from_secs(60))).await?;
+        Ok(())
+    })
+    .await;
+queue.register::<SendReceipt>().await; // the follow-up needs a handler too
+```
+
+- El trabajo siguiente va a la cola de la que vino este trabajo. En el worker de un
+  tenant va al mismo tenant. No necesitas llevar la cola contigo.
+- Funciona en todas las colas incluidas. Un tipo de trabajo sin handler en esa cola
+  se rechaza con un error.
+- `ctx.pool()` es la base de datos de esta cola (en el worker de un tenant, la del
+  tenant). Es un `Option`: la cola en memoria no tiene base de datos, así que allí
+  es `None`.
+- Dentro de un bloque `atomic` sobre `ctx.pool()` (una transacción: se guarda todo o
+  nada) el trabajo siguiente se guarda junto con tus otras escrituras. Ningún worker
+  lo ve antes del commit. El bloque necesita su propia copia del contexto, así que
+  llama antes a `ctx.clone()`.
+
 ---
 
 ## El handler dead-letter
@@ -696,10 +767,122 @@ CREATE TABLE rustango_jobs_failed (
     queue_name TEXT,
     unique_key TEXT,
     created_at TIMESTAMPTZ,
-    failed_at  TIMESTAMPTZ NOT NULL
+    failed_at  TIMESTAMPTZ NOT NULL,
+    max_attempts INTEGER
 );
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+---
+
+## Historial de ejecuciones
+
+El historial de ejecuciones (cuándo se ejecutó un trabajo, cuánto tardó, cómo
+terminó) solo está descrito en inglés por ahora: [Run history](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md#run-history-when-did-it-run-and-how-long).
+
+---
+
+## La página Jobs en el admin
+
+El admin tiene una página para los trabajos en segundo plano. Abre
+`/admin/__jobs` (el prefijo de tu admin, luego `/__jobs`). Un **job** es una
+tarea para un worker, por ejemplo «envía este correo». La página muestra los
+jobs de la base de datos que usa este admin: la base de la app, o la base
+propia del tenant en un admin de tenant.
+
+La página tiene tres pestañas, una por **estado** (dónde está un job ahora):
+
+| Pestaña | Qué significa |
+|---|---|
+| Dead | Falló para siempre. No vuelve a correr solo. |
+| Waiting | El job espera a un worker. Un job que falló y lo intentará otra vez también espera aquí, con su último error. |
+| Running | Un worker lo tiene ahora. La etiqueta «out of attempts» dice que no le quedan intentos. |
+
+Dead es la primera pestaña, porque por eso se abre la página. Haz clic en un id
+para ver los detalles: tipo, cola, intentos, horas, el worker que lo tiene y el
+error completo.
+
+Puedes filtrar por tipo de job y cola. Un filtro debe coincidir exactamente. En
+una tabla grande, un filtro mira los 2.000 jobs más nuevos de la pestaña. La
+página avisa cuando puede haber más, y «next» sigue.
+
+### Qué puedes hacer
+
+| Botón | Cuándo | Qué pasa |
+|---|---|---|
+| Retry | Un job muerto | Vuelve a esperar, **con el mismo id**, y toca ya. Recibe sus intentos otra vez: un job con `MAX_ATTEMPTS = 5` recibe 5 ejecuciones más. |
+| Cancel | Un job que espera | Se borra y no corre. Un job que ya empezó no se puede cancelar. |
+| Delete | Un job muerto, o uno vivo sin intentos que ningún worker esté corriendo | La fila se borra para siempre. |
+
+Retry guarda la cuenta de intentos. Dentro del job, `ctx.attempt()` sigue
+subiendo: un job que murió tras 1 ejecución ve `2` en su primer retry. Una
+ejecución que un worker perdió puede seguir viva, y un retry no la para. **Haz
+los handlers idempotentes**: correr dos veces debe ser seguro. Si tu job
+escribe en otro sistema, usa el id del job y el intento como clave de esa
+escritura.
+
+Un worker en el mismo proceso empieza el retry enseguida. Un worker en otro
+proceso lo ve en su siguiente revisión (para un worker de tenant, hasta
+`idle_poll_max`, 5 minutos por defecto).
+
+Algunos retry se rechazan, y la página dice por qué:
+
+- Otro job que espera tiene la misma clave única. La página enlaza ese job.
+- La fila muerta es muy vieja y no tiene hora de encolado. Lanza un job nuevo.
+- A la tabla de jobs le falta una columna que el job necesita. Corre `migrate` y vuelve a probar.
+
+### Quién puede hacer qué
+
+Cuatro permisos (codenames) protegen la página. Un superusuario los tiene todos.
+
+| Codename | Te deja |
+|---|---|
+| `rustango_jobs.view` | Ver la página, los errores y los tamaños |
+| `rustango_jobs.view_payload` | Ver la entrada de un job (su payload) |
+| `rustango_jobs.manage` | Retry y cancel |
+| `rustango_jobs.delete` | Delete |
+
+```rust
+// Este usuario mira y hace retry, pero no borra.
+let admin = rustango::admin::Builder::new(pool)
+    .with_user_perms(["rustango_jobs.view".to_owned(), "rustango_jobs.manage".to_owned()])
+    .build();
+```
+
+Los logins de staff del admin solo pueden tener `view` y `manage`. Un admin de
+solo lectura (`.read_only(["rustango_jobs"])` o `.read_only_all()`) muestra la
+página sin botones. La lista de tablas del admin (`show_only`) no oculta esta
+página: lo hacen los codenames. `migrate` añade los cuatro codenames a cada
+tenant.
+
+La ruta `__jobs` es de esta página. Un modelo con la tabla `__jobs` detiene la
+construcción del admin con un error claro. Cambia el nombre de esa tabla.
+
+### Lo que la página nunca muestra
+
+- Un payload **sellado** (un job con `PayloadCodec::Sealed`) nunca se abre. La
+  página muestra solo «sealed», el id de la clave y el tamaño.
+- Un payload normal necesita `view_payload`. Sin él ves solo el tamaño.
+- Del contexto del job, solo se muestra «queued by».
+
+Cada acción escribe una entrada en el log de auditoría («Activity»). Guarda el
+tipo, la cola, los intentos y los tamaños, más la longitud y un hash del error.
+Nunca guarda el texto del error ni el payload: un error puede citar datos
+personales, y el log de auditoría vive más tiempo.
+
+### Jobs que deben quedarse
+
+Un tipo de job puede pedir que la página no lo cancele ni lo borre. Retry sigue
+funcionando. El crate de schedules lo hace con su job de reloj:
+
+```rust
+rustango::inventory::submit! { rustango::jobs::ProtectedJob::new("app:clock") }
+```
+
+La página muestra solo la cola en base de datos (`DatabaseJobQueue`,
+`TenantJobs`). La cola en memoria vive en un proceso, así que ninguna página
+puede mostrarla.
 
 ---
 
@@ -791,6 +974,13 @@ propio pool de la cola, `dispatch` se une al bloque: el trabajo se revierte con
 él, y ningún worker despierta antes del commit. No mantengas el `TxGuard` del
 bloque durante la llamada.
 
+**Un trabajo que este proceso no conoce.** Durante un despliegue, un worker antiguo
+puede encontrar un trabajo que solo tiene la versión nueva. Lo devuelve al instante,
+y el trabajo no pierde ningún intento. Después el worker deja en paz ese tipo de
+trabajo, para que lo tome un worker que tenga el handler. El log nombra cada tipo
+así una sola vez. Si registras el handler más tarde, este worker vuelve a tomar ese
+tipo.
+
 **Recuperar workers caídos.** Si un worker muere a mitad de un trabajo, la fila
 queda bloqueada hasta que un barrido la libera. Una cola iniciada barre su propio pool
 al hacer `start` y luego cada `min(umbral, 60s)`, y desbloquea las filas bloqueadas
@@ -830,6 +1020,23 @@ worker sigue funcionando.
 
 Tanto el flujo dispatch-and-run como `reclaim_stuck_jobs` se prueban con
 dogfooding contra SQLite en `jobs_sqlite_live.rs`.
+
+---
+
+## ¿Quién inició este job?
+
+Una tarea en segundo plano no tiene petición a su alrededor. Sin ayuda, una fila de auditoría escrita por un job diría `system`, y «¿quién borró a este cliente?» no tendría respuesta. Por eso las colas llevan junto al job una pequeña instantánea de la petición: quién lo provocó (la fuente de auditoría), el override de zona horaria y los nombres de esquema del tenant. `InMemoryJobQueue` la toma en `dispatch`, el `Scheduler` en `every()`, y la cola de Postgres la guarda en la columna `context` de `rustango_jobs`.
+
+Una transacción, un token CSRF o una etiqueta de log nunca se copian: pertenecen a una sola petición. Para tu propio `tokio::spawn`, lleva la instantánea a mano:
+
+```rust
+use rustango::core::task_context::TaskContext;
+
+let ctx = TaskContext::capture(); // still on the request here
+tokio::spawn(ctx.install(async move {
+    // audit rows written here name the person who started the request
+}));
+```
 
 ---
 
@@ -895,27 +1102,24 @@ trabajo se une al bloque, y el worker despierta después del commit. El código
 que tiene un `Org`, como una tarea programada, usa
 `jobs.for_org(&org, &pools).await?`, que rechaza un `Org` no leído del registro.
 
-**Dentro de un trabajo.** `ctx.tenant()` nombra el tenant y su pool. Captura
-el handle de `TenantJobs` para despachar un trabajo siguiente en el mismo
-tenant:
+**Dentro de un trabajo.** `ctx.tenant()` nombra el tenant y su pool, y
+`ctx.enqueue` pone en la cola un trabajo siguiente para el mismo tenant:
 
 ```rust
 use rustango::core::Column as _;
-use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::jobs::{Dispatch, JobCtx, JobError, JobRegistry as _};
 use rustango::sql::FetcherPool as _;
 
-let handle = jobs.clone();
-jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
-    let jobs = handle.clone();
-    async move {
-        let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
-        let lines = InvoiceLine::objects()
-            .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
-            .fetch(t.pool())
-            .await
-            .map_err(|e| JobError::Retryable(e.to_string()))?;
-        jobs.on(t).dispatch(&SendReceipt { lines: lines.len() }).await
-    }
+jobs.register_with(|job: CloseInvoice, ctx: JobCtx| async move {
+    let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+    let lines = InvoiceLine::objects()
+        .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+        .fetch(t.pool())
+        .await
+        .map_err(|e| JobError::Retryable(e.to_string()))?;
+    let receipt = SendReceipt { lines: lines.len() };
+    ctx.enqueue(&receipt, Dispatch::now()).await?;
+    Ok(())
 })
 .await;
 ```
@@ -926,6 +1130,36 @@ usan sus nombres de alias de esquema, como en `with_tenant`.
 id del registro junto al slug, así que un tenant purgado y uno nuevo con el
 mismo slug se distinguen.
 
+### Un primer trabajo para cada tenant
+
+`on_tenant_ready` ejecuta tu función (un *hook*) cuando las tablas de trabajos de un
+tenant están listas. Es el momento de poner en la cola el primer trabajo de un
+tenant. Un tenant que crees más tarde también lo recibe, sin reiniciar:
+
+```rust
+use rustango::jobs::{Dispatch, UniqueKey};
+
+jobs.on_tenant_ready(|ready| async move {
+    // The key keeps it at one waiting job, however often the hook runs.
+    let once = Dispatch::now().unique(UniqueKey::new("nightly-report")?);
+    ready.enqueue(&NightlyReport, once).await?;
+    Ok(())
+});
+```
+
+Piensa en la recepción de un hotel: todo huésped nuevo pasa por ella, también el que
+llega a medianoche. Las reglas:
+
+- Ponlo antes de `start`. Varios hooks se ejecutan en el orden en que los añadiste.
+- Puede ejecutarse más de una vez para un tenant: en cada proceso, tras un reinicio,
+  y cuando un tenant vuelve o se muda a otra base de datos. Haz que la segunda vez no
+  haga daño, como la clave única de arriba.
+- Si devuelve un error, hace panic o tarda más de 10 segundos, el log lo dice y se
+  ejecuta otra vez: tras 1 segundo, luego 2, 4, y así hasta 5 minutos. Los trabajos
+  del tenant siguen corriendo entre los intentos, y los demás tenants nunca esperan.
+- Recibe el pool del tenant, `ready.pool()`, nunca el del registro. Que sea corto: para
+  un trabajo largo, pon un trabajo en la cola.
+
 ### Cómo encuentran los workers a los tenants
 
 - Un tenant inactivo se sondea con una lectura simple, en su pool en caché o
@@ -933,8 +1167,9 @@ mismo slug se distinguen.
   Un tenant con trabajo pasa a su pool en caché. Un sondeo nunca desaloja un
   pool de peticiones ni crea un archivo SQLite.
 - La espera entre sondeos de un tenant inactivo se duplica de 1 s hasta
-  `idle_poll_max` (5 minutos por defecto), con ±10 % de jitter. Un trabajo
-  diferido se recoge cuando vence.
+  `idle_poll_max` (5 minutos por defecto), con ±10 % de jitter (un pequeño
+  desfase al azar, para no leer todos los tenants en el mismo momento). Un trabajo
+  diferido no tiene jitter: su tenant se sondea a la hora exacta del trabajo.
 - Un despacho por `on` o `for_org` en este proceso despierta a su tenant al
   instante. Un tenant ocupado ejecuta una porción (8 trabajos o 250 ms) y luego
   pasa al final de la fila.
@@ -992,6 +1227,83 @@ segundo en total.
   no responde nunca ocupa la plaza de un trabajo.
 - Un apagado tarda como mucho `shutdown_grace`, más medio segundo para
   devolver los trabajos abortados.
+
+### Colas con nombre
+
+Cada tenant tiene una cola sin nombre. Puedes añadir más, por ejemplo una cola
+`bulk` para importaciones grandes, para que el trabajo lento nunca bloquee los
+correos rápidos. Piensa en las cajas del supermercado: un carro lleno en una
+caja no detiene la caja rápida.
+
+```rust
+use std::num::NonZeroUsize;
+use rustango::jobs::{JobSink as _, QueueLimits, QueueName, TenantJobs};
+
+let bulk = QueueName::new("bulk")?;
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())
+    .queue(
+        QueueLimits::new(bulk.clone())
+            .per_tenant(NonZeroUsize::new(2).unwrap()) // jobs por tenant, por proceso
+            .workers(NonZeroUsize::new(4).unwrap()),   // como mucho 4 de los 8 workers
+    );
+
+// En un handler:
+jobs.on(&t).queue(bulk).dispatch(&ImportFile { id }).await?;
+```
+
+- Un nombre de cola tiene de 1 a 64 caracteres: `a-z`, `0-9`, `_`, `-`, `.` y `:`.
+- `per_tenant` (1 por defecto) limita los jobs de un tenant en esa cola en un
+  proceso. `workers` limita toda la cola sobre todos los tenants; por defecto
+  puede usar todos los workers.
+- Si una cola está llena, el turno del tenant toma un job de sus otras colas.
+  Nunca espera un sitio mientras tiene un worker.
+- Un job de seguimiento (`ctx.enqueue`) va a la cola del job que lo creó.
+- La cola sin nombre nunca ejecuta jobs de una cola con nombre. Puedes enviar
+  a una cola que este proceso no ejecuta: otro proceso la ejecuta. El log avisa
+  una vez.
+
+### Límites sobre todos los procesos
+
+Con varios pods, `per_tenant` cuenta por pod. Dos límites cuentan sobre todos
+los pods, porque cuentan las filas en marcha en la propia `rustango_jobs` del
+tenant. No hace falta Redis ni otra base de datos.
+
+```rust
+use std::num::NonZeroU32;
+use rustango::jobs::{Dispatch, JobLimit, JobSink as _, TenantJobs};
+
+// Como mucho 3 jobs de un tenant a la vez, sobre todos los pods y colas.
+let jobs = TenantJobs::new().per_tenant_cluster(NonZeroU32::new(3).unwrap());
+
+// Como mucho 2 jobs con esta clave a la vez, por ejemplo por servidor de correo.
+let limit = JobLimit::new("smtp:mail.example.com", NonZeroU32::new(2).unwrap())?;
+jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
+```
+
+- Una clave cubre todos los tipos de job y colas de un tenant. Cada job en
+  espera se compara con su propio máximo.
+- Un job con límite se reclama a través de una tabla de una fila,
+  `rustango_job_gate` (una *puerta*: solo pasa un worker a la vez). `migrate` la
+  crea en cada tenant, junto con las columnas `limit_key` y `limit_max`. Sin
+  ellas, un envío con límite se rechaza con la solución, y los workers nunca
+  ejecutan un job con límite sin su límite.
+- Si la puerta está ocupada, el worker devuelve su sitio y lo intenta de nuevo
+  en unos 50 ms. Si un límite está lleno, el tenant espera 250 ms y luego hasta
+  5 s. Un job que termina en este proceso lo despierta antes.
+- Un job con límite que tiene sitio pasa en su turno según `run_at`. Así, una
+  fila larga de jobs libres nunca lo manda al final.
+- Con `reclaim_stuck_after`, un sitio que un proceso muerto dejó bloqueado se
+  libera en todas las colas, también en las que este proceso no ejecuta.
+- Coste: un job sin límite no paga nada extra. Un job con límite necesita unas
+  4 idas y vueltas a la base de datos en PostgreSQL en vez de 1.
+- `DatabaseJobQueue` e `InMemoryJobQueue` también respetan `Dispatch::limit`.
+- Un job muerto con límite guarda su clave en `rustango_jobs_failed`.
+
+El límite se cumple cuando todos los workers de la tabla usan 0.98 con los
+mismos ajustes. Actualiza todos los workers antes de usar límites. Un hueco:
+si un reclaim libera un job cuyo worker en realidad sigue vivo (ver
+`reclaim_stuck_after`), ese job puede correr un momento junto a uno nuevo.
 
 ### Sin el supervisor
 
@@ -1142,8 +1454,8 @@ handle.shutdown().await;
 `JobQueue` añade `start()`, `shutdown()` y `pending_count()` (trabajos
 esperando a ser recogidos). Importa el trait cuyo método llamas. `TenantJobs`
 es un `JobRegistry`, y `TenantJobs::on` devuelve un `JobSink`.
-`Job::run_with` recibe un `JobCtx` (`id`, `attempt`, `stopping`, y `tenant` en
-los workers de tenant). Ambas colas tienen `on_dead_letter` y
+`Job::run_with` recibe un `JobCtx` (`id`, `attempt`, `stopping`, `enqueue`, `pool`, y `tenant` en
+los workers de tenant). `TenantJobs` tiene también `on_tenant_ready`. Ambas colas tienen `on_dead_letter` y
 `shutdown_grace`. `DatabaseJobQueue` añade `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
 `queue_name`, `reclaim_stuck_after`, `no_reclaim`,
@@ -1193,6 +1505,8 @@ por defecto.
 - [Planificador](manage.md) — para trabajo recurrente *basado en el tiempo*
   a intervalo fijo (`Scheduler::every` + `Duration`; no hay expresiones cron), en
   contraste con los trabajos bajo demanda.
+- [Horarios](schedules.md) — una crate complementaria: trabajos a horas fijas (también cron y
+  zonas horarias), un inicio por periodo con muchos servidores, se cambian en el admin.
 - [Correo](email.md) — la carga de trabajo canónica del «hazlo en un trabajo».
 - [Caché](caching.md) — la otra manera de mantener rápidos los handlers de
   peticiones.

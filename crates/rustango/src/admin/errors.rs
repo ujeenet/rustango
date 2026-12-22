@@ -320,14 +320,15 @@ mod tests {
     /// #1703 — the table-missing page's inline style carries the CSP nonce.
     #[tokio::test]
     async fn table_missing_page_style_carries_the_nonce() {
-        let res = crate::middleware::csp_nonce::scoped("N0nce", async {
+        let nonce = crate::testkit::secrets::password("nonce");
+        let res = crate::middleware::csp_nonce::scoped(&nonce, async {
             AdminError::TableMissing { table: "t".into() }.into_response()
         })
         .await;
         let body = to_bytes(res.into_body(), 1 << 20).await.unwrap();
         crate::testkit::assert_strict_csp_html(
             &String::from_utf8_lossy(&body),
-            "N0nce",
+            &nonce,
             "table missing",
         );
     }

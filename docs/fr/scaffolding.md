@@ -37,7 +37,7 @@ C'est presque toujours ce que vous voulez, et c'est pour cela que la commande d'
 Cela vaut la peine de le savoir lorsque vous voulez délibérément une version plus ancienne — pour coller à un projet qui y est déjà, ou pour reproduire un rapport. Épinglez le générateur, pas le projet :
 
 ```sh
-cargo install cargo-rustango --version 0.97.2
+cargo install cargo-rustango --version 0.98.0
 ```
 
 Vérifiez laquelle vous avez avec `cargo rustango --version`. Mettre à jour plus tard, c'est la même commande avec `--force`, et cela n'affecte que les projets que vous générez ensuite — l'épinglage d'un projet existant est une ligne dans son propre `Cargo.toml`, que vous modifiez vous-même.
@@ -148,6 +148,7 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `email-smtp` | Transport SMTP pour le framework e-mail (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `mcp` | Serveur Model Context Protocol pour les agents IA (modèle tenant uniquement) |
 | `http2` | Servir HTTP/2 en clair (h2c) à côté de HTTP/1 |
+| `azure-identity` | Jetons Microsoft Entra ID pour les services Azure (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `static-files` / `security-headers` | Service de fichiers statiques avec noms d'assets hachés / en-têtes de sécurité et constructeur de CSP, sans l'admin |
 | `test-client` | Client HTTP de test en processus, sans l'admin |
 | `testkit` / `test_utils` | Constructeurs de schéma, fabriques et constructeurs réservés aux tests |
@@ -166,7 +167,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.98", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]
@@ -257,7 +258,9 @@ En quoi les templates diffèrent à l'intérieur de `main.rs` / `urls.rs` :
 
 Les paramètres se chargent d'abord depuis `config/default.toml`, puis depuis `config/<RUSTANGO_ENV>_settings.toml` par-dessus. `RUSTANGO_ENV` vaut `dev` par défaut, si bien qu'un `cargo run` juste après l'échafaudage fonctionne sans aucune modification ; définissez `RUSTANGO_ENV=prod` en production pour prendre en compte `prod_settings.toml`.
 
-L'environnement l'emporte toujours sur les fichiers. `RUSTANGO__SECTION__KEY` remplace `[section] key`, et quelques clés ont aussi une variable d'environnement propre qui passe avant les deux : `DATABASE_URL` (ou les variables `DB_*`) pour `[database] url`, `RUSTANGO_BIND` pour `[server] bind`, `RUSTANGO_APEX_DOMAIN` pour `[tenancy] apex_domain`. L'URL de la base vient donc de `DATABASE_URL` / `DB_*`, puis de `RUSTANGO__DATABASE__URL`, puis de `[database] url` ; le niveau prod refuse une URL venant d'un fichier de paramètres. `cargo run -- check --settings` liste chaque clé et l'origine de sa valeur, secrets masqués.
+L'environnement l'emporte toujours sur les fichiers. `RUSTANGO__SECTION__KEY` remplace `[section] key`, et quelques clés ont aussi une variable d'environnement propre qui passe avant les deux : `DATABASE_URL` (ou les variables `DB_*`) pour `[database] url`, `RUSTANGO_BIND` pour `[server] bind`, `RUSTANGO_APEX_DOMAIN` pour `[tenancy] apex_domain`, `RUSTANGO_PROBE_ADDR` pour `[workers] probe_addr`. L'URL de la base vient donc de `DATABASE_URL` / `DB_*`, puis de `RUSTANGO__DATABASE__URL`, puis de `[database] url` ; le niveau prod refuse une URL venant d'un fichier de paramètres. `cargo run -- check --settings` liste chaque clé et l'origine de sa valeur, secrets masqués.
+
+Une clé que rien ne lit, souvent une faute de frappe comme `[server] bnd`, est ignorée avec un avertissement sur stderr, si bien qu'un ancien binaire peut encore lire un fichier plus récent. Pour en faire une erreur, lancez l'app avec `RUSTANGO_CONFIG_STRICT=1` (`true`, `yes` et `on` marchent aussi). Un script de déploiement est un bon endroit : une faute de frappe arrête alors la livraison au lieu de se cacher dans les logs.
 
 Les fichiers dev et staging définissent un `[brand] tagline` valant `dev` et `staging`. Pour le changer, ou pour définir votre propre nom et logo, voir [Identité visuelle](operator-console.md#identité-visuelle) et les [clés de configuration](admin.md#configuration--admin-et-brand) de l'admin.
 

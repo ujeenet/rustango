@@ -134,7 +134,8 @@ fn postgres_lifecycle_goldens() {
 /// The new password never reaches the statement as text on Postgres.
 #[test]
 fn postgres_sends_a_scram_verifier_for_ascii() {
-    let pw = LoginPassword::new("s3cret'?").unwrap();
+    let secret = crate::testkit::secrets::password("login");
+    let pw = LoginPassword::new(format!("{secret}'?")).unwrap();
     for sql in [
         Postgres.create_login_sql(&login("u"), &pw),
         Postgres.alter_login_password_sql(&pg_caps(), &login("u"), &pw, false),
@@ -143,7 +144,7 @@ fn postgres_sends_a_scram_verifier_for_ascii() {
             sql.contains(r#""u" "#) && sql.contains("'SCRAM-SHA-256$4096:"),
             "{sql}"
         );
-        assert!(!sql.contains("s3cret"), "{sql}");
+        assert!(!sql.contains(&secret), "{sql}");
     }
 }
 

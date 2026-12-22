@@ -64,3 +64,39 @@ fn a_short_secret_is_refused_at_sign_time() {
     // A sub-32-byte key is guessable/forgeable; encode refuses to sign with it.
     assert!(encode(&Claims::new("x"), b"too-short").is_err());
 }
+
+#[test]
+fn your_own_claims_struct() {
+    use rustango::auth::jwt::{decode_claims, encode_claims, Validation};
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Access {
+        sub: String,
+        exp: u64,
+        role: String,
+    }
+
+    let mine = Access {
+        sub: "user-42".into(),
+        exp: 4_000_000_000,
+        role: "admin".into(),
+    };
+    let token = encode_claims(&mine, SECRET).unwrap();
+    let back: Access = decode_claims(&token, SECRET, &Validation::new()).unwrap();
+    assert_eq!(
+        (back.sub.as_str(), back.role.as_str()),
+        ("user-42", "admin")
+    );
+}
+
+#[test]
+fn reading_an_expired_token() {
+    use rustango::auth::jwt::{decode_with, Validation};
+
+    let token = encode(&Claims::new("user-42").expires_at(1000), SECRET).unwrap();
+    assert!(matches!(decode(&token, SECRET), Err(JwtError::Expired(_))));
+
+    let check = Validation::new().allow_expired();
+    let old = decode_with(&token, SECRET, &check).unwrap();
+    assert_eq!(old.subject(), Some("user-42"));
+}

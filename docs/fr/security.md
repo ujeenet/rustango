@@ -84,6 +84,23 @@ let app = router.security_headers(SecurityHeadersLayer::strict());
 
 Deux autres couches ont leur place ici. `host_validation::AllowedHostsLayer::new(["example.com", ".example.com"])` répond `400` à une requête dont le `Host` n'est pas listé (`.example.com` couvre aussi ses sous-domaines). `ssl_redirect::SslRedirectLayer::new()` répond au HTTP simple par un `301` vers HTTPS ; derrière un proxy qui termine TLS, ajoutez `.proxy_ssl_header("X-Forwarded-Proto", "https")`, sinon il redirige en boucle.
 
+### Redirection HTTPS derrière un proxy
+
+La plupart des apps sont derrière un répartiteur de charge qui termine TLS (la partie HTTPS). L'app ne voit que du HTTP simple et a besoin d'un indice sur ce que l'utilisateur a vraiment utilisé. Avec le `Cli`, trois réglages montent la redirection pour vous. Elle est désactivée par défaut.
+
+```toml
+[security]
+secure_ssl_redirect = true
+secure_proxy_ssl_header = ["X-Forwarded-Proto", "https"]
+secure_redirect_exempt = ["/health"]
+```
+
+- `secure_ssl_redirect` active la redirection.
+- `secure_proxy_ssl_header` est l'en-tête que pose le proxy et la valeur qu'il porte quand l'utilisateur est venu en HTTPS. Il faut exactement deux entrées, le nom puis la valeur. Toute autre longueur est ignorée.
+- `secure_redirect_exempt` liste des préfixes de chemin qui restent en HTTP simple, comme un health check appelé par le répartiteur.
+
+Sans la paire d'en-tête derrière un proxy, chaque requête ressemble à du HTTP et l'app renvoie l'utilisateur vers HTTPS sans fin. Une boucle polie, mais une boucle.
+
 ### CSP personnalisé
 
 ```rust
@@ -301,6 +318,20 @@ let app = Router::new()
 ```
 
 `csrf::layer()` prend le flag `Secure` du cookie dans `rustango::auth::signed_cookie::secure_cookies()` : la politique de démarrage (`[security] secure_cookies`, que le chemin `manage` met à `true` par défaut), sinon `Secure` sur le tier prod. Les CBV `template_views` émettent leur cookie via `forms::csrf::ensure_token`, qui suit la même politique. `csrf::with_config(CsrfConfig)` utilise plutôt `CsrfConfig::secure` (défaut `true`) ; sur `http://localhost`, appelez `CsrfConfig::default().allow_insecure_for_dev()`, sinon le navigateur rejette le cookie et chaque POST reçoit `403`. `with_config` fixe aussi les noms de cookie/en-tête et `trusted_origins` — des origines supplémentaires admises en plus du Host de la requête (`.trust_origin("https://app.example.com")`, jokers `*.example.com` acceptés). La vérification d'Origin s'exécute même si la liste est vide : un `Origin` étranger reçoit `403`, et en TLS un POST sans `Origin` aussi. Dans les templates, `{{ csrf_token }}` vous donne le jeton brut et `{{ csrf_input }}` un `<input>` caché prêt à l'emploi — écrivez-le `{{ csrf_input | safe }}`, car Tera échappe automatiquement les templates `.html` : sans le filtre, la page affiche un `<input …>` littéral visible, le formulaire ne porte aucun champ `_csrf` et chaque POST renvoie 403. Les deux variables ne sont dans le contexte que pour les CBV `template_views`, ou après avoir appelé vous-même `forms::csrf::stamp_into_context` — un handler écrit à la main n'a ni l'une ni l'autre. Il utilise le motif du cookie à double soumission. GET, HEAD, OPTIONS et TRACE sont sûres, ainsi que QUERY sauf si `require_csrf_on_query` est activé. Sur toute autre méthode, la couche vérifie l'en-tête `X-CSRF-Token` (ou le champ de formulaire `_csrf`) par rapport au cookie `rustango_csrf` ; une discordance renvoie `403 Forbidden`.
+
+**Routes d'API.** Le refus est un `403` en texte brut par défaut. Appelez `.json_rejection()` sur la couche pour obtenir la forme JSON d'[`ApiError`](api-conventions.md) (`"error": "csrf_failed"`), ou `.reject_with(|failure| …)` pour construire votre propre réponse à partir d'un `CsrfFailure` (`Origin` ou `Token`).
+
+**Jetons liés à la session.** Avec une [`SessionLayer`](auth-sessions.md#la-couche-de-session), `SessionLayer::with_csrf(CsrfConfig)` vérifie le jeton par rapport à un jeton conservé dans la session au lieu du cookie `rustango_csrf`, de sorte qu'un cookie planté depuis un sous-domaine voisin ne passe pas. Remettez le jeton au client avec `CurrentSession::csrf_token()` (par exemple depuis une route `GET /api/csrf`) et renvoyez-le dans `X-CSRF-Token` ou dans le champ de formulaire `_csrf`. `login()` supprime le jeton : récupérez-en un nouveau après la connexion. La vérification d'Origin et les exemptions fonctionnent comme ci-dessus ; montez-la sur vos propres routes, pas autour de l'admin, dont les formulaires portent des jetons de cookie.
+
+```rust
+use rustango::forms::csrf::CsrfConfig;
+use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
+
+let api = Router::new()
+    .route("/api/csrf", get(|s: CurrentSession| async move { s.csrf_token() }))
+    .route("/api/messages", post(send_message))
+    .layer(SessionLayer::new(SessionStore::new(cache)).with_csrf(CsrfConfig::default()));
+```
 
 **Exempter les endpoints collecteurs.** `CsrfConfig::exempt_prefix("/path")` (répétable) ignore l'application du CSRF pour les méthodes non sûres sur les requêtes dont le chemin commence par le préfixe donné. Ceci concerne les endpoints append-only, sans état d'authentification, atteints via `navigator.sendBeacon` — par exemple un collecteur d'analytics — qui ne peuvent pas définir un en-tête `X-CSRF-Token` et, lorsque la page est servie depuis un cache CDN qui supprime `Set-Cookie`, peuvent ne porter aucun cookie CSRF du tout. Gardez les préfixes étroits et n'exemptez jamais quoi que ce soit qui lit ou écrit un état d'authentification.
 
@@ -613,6 +644,14 @@ La console opérateur a le même second facteur, facultatif par opérateur ou ob
 
 ---
 
+### Passkeys
+
+La fonctionnalité `passkey` ajoute WebAuthn. `RegistrationOptions` et `AuthenticationOptions` construisent le JSON pour `navigator.credentials.create()` et `get()` ; `verify_registration` et `verify_authentication` vérifient la réponse du navigateur. Conservez le défi entre les deux étapes avec `seal_challenge` et `open_challenge` ; un défi ouvert ne peut pas servir deux fois.
+
+La vérification de l'utilisateur (un code PIN ou la biométrie, pas un simple toucher) est **requise par défaut** : les options demandent `userVerification: "required"`, et `UserVerification::default()` vaut `Required`. Passez la même politique à `verify_registration` / `verify_authentication` ; une clé à simple toucher échoue alors avec `PasskeyError::UserNotVerified`. `UserVerification::Preferred` et `Discouraged` sont optionnels, avec `.user_verification(..)` sur les options.
+
+---
+
 ## Envoyer des URL signées (liens magiques)
 
 Une URL signée porte une signature infalsifiable, de sorte que vous pouvez lui faire confiance sans session — parfait pour les connexions par lien magique, les réinitialisations de mot de passe et les liens de téléchargement à durée limitée. Vous `sign` une URL (optionnellement avec une expiration) et la `verify` quand l'utilisateur clique.
@@ -789,6 +828,75 @@ en-têtes (`default_header` ou par requête), seulement le User-Agent. Un saut d
 vers http, ou un 307/308 qui renverrait un corps vers une autre origine, n'est pas
 suivi : le 3xx vous est renvoyé.
 
+### Appeler une API au nom de votre application
+
+Certaines API demandent à chaque appel un mot de passe de courte durée, un
+**jeton d'accès**. Votre application l'obtient en montrant son propre identifiant
+et son secret à un **endpoint de jetons**. Aucun utilisateur n'intervient :
+l'application se connecte en son nom propre. C'est le flux *client credentials*
+d'OAuth2. Pensez à un badge de visiteur : vous montrez une fois votre pièce
+d'identité à l'accueil, puis vous portez le badge jusqu'à son expiration.
+
+```rust
+use rustango::http::http_client::{ClientCredentials, HttpClient};
+
+let login = ClientCredentials::new(
+    "https://login.example.com/oauth2/token", // d'où viennent les jetons
+    "my-app",                                 // l'identifiant de votre application là-bas
+    std::env::var("ORDERS_SECRET")?,          // le secret de votre application là-bas
+)
+.scope("orders.read"); // ce que le jeton permet
+
+let orders = HttpClient::builder().client_credentials(login).build()?;
+let resp = orders.get("https://api.example.com/orders").send().await?;
+```
+
+Le client demande le jeton au premier appel, le garde, et en demande un nouveau
+peu avant son expiration. Si 50 appels ont besoin d'un nouveau jeton en même
+temps, un seul le demande et les 49 autres l'attendent.
+
+- Le secret et le jeton n'apparaissent jamais dans les logs, dans les erreurs ni
+  dans la sortie `Debug`.
+- L'endpoint de jetons doit avoir une adresse publique, ou une adresse de
+  `RUSTANGO_OUTBOUND_ALLOW`. Si le client a son propre `.egress(..)`, cette règle
+  s'applique ; `ClientCredentials::egress(..)` en fixe une pour le seul endpoint
+  de jetons.
+- Pas de jeton, pas d'appel : vous recevez `HttpError::Token` avec la raison.
+- Après un `401`, l'appel suivant obtient un nouveau jeton. L'appel échoué n'est
+  pas répété.
+- Le jeton part vers chaque URL appelée avec ce client : utilisez donc un client
+  par API. Après une redirection vers un autre hôte, il n'est plus envoyé.
+- `.param("audience", "…")` ajoute un champ que certains serveurs demandent.
+  `.basic_auth()` envoie l'identifiant et le secret dans un en-tête plutôt que
+  dans des champs de formulaire.
+
+### Choisir ce qui est réessayé
+
+`HttpClient` répète un GET échoué après une courte pause quand le serveur répond
+`408`, `429` ou un `5xx`. Avec `retry_if`, vous choisissez d'autres réponses,
+selon le statut et les en-têtes :
+
+```rust
+use rustango::http::http_client::{HttpClient, RetryPolicy};
+
+// Cette API répond 500 à une mauvaise requête : insister n'aide pas.
+let policy = RetryPolicy::default().retry_if(|status, _headers| {
+    RetryPolicy::retries_by_default(status) && status.as_u16() != 500
+});
+let client = HttpClient::builder().retry_policy(policy).build()?;
+```
+
+La règle choisit *quelles réponses* sont réessayées, pas *quelles requêtes*. Un
+POST est envoyé une seule fois quoi que dise la règle, car un second POST pourrait
+créer une seconde commande. Si le vôtre peut être répété sans risque, dites-le sur
+la requête avec `.send_with_retry(true)`.
+
+L'attente double après chaque essai, de `initial_backoff` (200 ms) à
+`max_backoff` (10 s). Une part au hasard, jusqu'à la moitié, est retirée de
+chaque attente, pour que mille clients qui ont échoué au même instant ne
+frappent pas tous à nouveau au même instant. Un en-tête `Retry-After` du
+serveur passe avant.
+
 ---
 
 ## Garder les secrets hors de vos journaux
@@ -874,6 +982,18 @@ let redis_url = secrets.get("REDIS_URL").await?;          // None when unset
 ```
 
 Pour extraire des secrets depuis Vault, AWS Secrets Manager ou GCP Secret Manager, implémentez le trait vous-même — ce n'est qu'une seule méthode async, `get`. En test, utilisez `InMemorySecrets::new().with(&[("DB_PASSWORD", "x")])`.
+
+Erreurs (`SecretsError`). Un backend que vous écrivez choisit celle qui
+convient, pour que l'appelant distingue « absent », « interdit » et
+« réessayer plus tard » :
+
+| Erreur | Sens |
+|---|---|
+| `NotFound(key)` | `require` n'a trouvé aucune valeur pour `key`. |
+| `Invalid(why)` | La clé ou la valeur stockée n'est pas valide pour ce backend. |
+| `Denied(why)` | Le backend a refusé l'accès. Vérifiez les droits de l'app. |
+| `Unavailable(why)` | Le backend était injoignable ou occupé. Réessayez plus tard. |
+| `Backend(why)` | Toute autre panne. |
 
 ---
 

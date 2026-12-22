@@ -34,6 +34,11 @@ Recent releases added a batch of features that aren't yet woven into every secti
 
 The CHANGELOG carries the full ticket index for each release.
 
+> **No struct for the table?** A *dynamic model* (runtime model) runs the same
+> `filter`, `order_by_desc`, `fetch` and `insert` on a table you find while the
+> app runs, for example one your customer designed. Do not build that SQL by
+> hand: see [Runtime models](runtime-models.md).
+
 ## Table of contents
 
 - [Strict and relaxed flavours](#strict-and-relaxed-flavours)
@@ -111,6 +116,11 @@ let recent_drafts = Post::objects()
 // String-keyed filter (validated at compile of the queryset)
 let by_id = Post::objects()
     .filter_op("id", Op::Eq, SqlValue::I64(42))
+    .fetch(&pool).await?;
+
+// Exact text: on MySQL `Op::Eq` also finds "Hello" and "héllo", `Op::ExactEq` does not
+let by_slug = Post::objects()
+    .filter_op("slug", Op::ExactEq, SqlValue::String("hello".into()))
     .fetch(&pool).await?;
 
 // OR / nested
@@ -333,6 +343,36 @@ Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prio
 | SQLite | No row-level lock syntax; the writer emits no clause. Open the transaction with `rustango::sql::write_transaction(&pool)`: it takes the database write lock at `BEGIN`, so a second worker waits and then sees the claimed row. A `transaction_pool` one locks nothing until it writes, and the second writer fails with `SQLITE_BUSY`. An `atomic` block does the same: its outermost SQLite block starts with `BEGIN IMMEDIATE`. |
 
 **Must run inside a transaction.** `FOR UPDATE` outside a tx is a no-op on PostgreSQL (the implicit single-statement tx releases the lock immediately) and an error on MySQL. Open it with `rustango::sql::write_transaction(&pool)` and read with `.fetch_on(&mut tx)`; that works on every backend.
+
+### Limiting how long a write waits for a busy table
+
+An `ALTER TABLE` or `LOCK TABLES` keeps a whole table for itself, and MySQL lets other writes wait up to a year for it. `.table_lock_wait(limit)` makes one insert or update give up earlier. No session setting changes, so the next statement waits as before.
+
+```rust
+use std::time::Duration;
+use rustango::sql::update_on;
+
+let update = Job::objects()
+    .where_(Job::id.eq(7))
+    .update()
+    .set("status", "done")
+    .compile()?
+    .table_lock_wait(Duration::from_secs(2));
+match update_on(&update, &pool).await {
+    Ok(changed) => println!("{changed} changed"),
+    Err(e) if e.is_transient() => println!("the table is busy, try later"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+An insert takes it too: `InsertQuery::new(..).table_lock_wait(limit)`, run with `insert_on`.
+
+| Database | What happens |
+|---|---|
+| MySQL | Counted in whole seconds, rounded up, at least 1. A locked *row* still waits `innodb_lock_wait_timeout` (50 s by default): MySQL cannot change that for one statement. |
+| MariaDB | The same, and the wait for a locked row ends too. |
+| PostgreSQL | It has no limit for one statement: the call returns `SqlError::FeatureNotSupportedInDialect` and sends nothing. |
+| SQLite | No table locks, so nothing changes. The pool's busy timeout bounds the wait for the file. |
 
 ### Combining queries (union, intersection, difference)
 
@@ -777,6 +817,7 @@ Order::objects()
 | Builder | PG | MySQL | SQLite |
 |---|---|---|---|
 | `now()` | `NOW()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
+| `now_plus_secs(n)` | `NOW() + make_interval(secs => n)` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
 | `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
 | `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, range 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, from the week's Thursday |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
@@ -1816,7 +1857,7 @@ The helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb
 
 ## Raw SQL escape hatch
 
-Drop to hand-written SQL when the query builder can't express what you need. The `sqlx` macros run a query and decode the result into a tuple, a typed `Model`, or nothing:
+Drop to hand-written SQL when the query builder can't express what you need. Is the only problem that you do not know the table name or its columns until the app runs? Then you need no SQL: use a [dynamic model](runtime-models.md). The `sqlx` macros run a query and decode the result into a tuple, a typed `Model`, or nothing:
 
 ```rust
 use rustango::sql::sqlx;
@@ -1857,6 +1898,56 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
 
 `raw_query_on` and `raw_execute_on` take the same arguments but run on whatever you pass last: a `&Pool`, a `&mut PoolTx`, or a `&mut PoolConn` you hold from `pool.acquire().await?`. Use a held connection when statements must share one session without a transaction: an advisory lock or MySQL `GET_LOCK` around DDL, `SET` variables, temp tables. The connection is yours to keep; nothing else runs on it between your calls.
+
+### Rows without a struct
+
+A report often runs SQL that is put together at run time, so there is no Rust struct to read it into. `raw_query_rows` reads each cell by the type the database reports, and gives you the column names too:
+
+```rust
+use rustango::sql::raw_query_rows;
+
+let report = raw_query_rows("SELECT id, email FROM users", vec![], &pool).await?;
+println!("{}", report.columns().join(","));   // the names, even when no row came back
+for row in report.rows() {
+    println!("{:?}", row.get("email"));        // Some(String("ada@example.com"))
+    println!("{}", row.to_json());             // {"id":1,"email":"ada@example.com"}
+}
+```
+
+Each cell is a `SqlValue`: a whole number stays a whole number, a `DECIMAL` is a `Decimal`, a `DATETIME` is a UTC time, and `NULL` is `SqlValue::Null`. Two databases know less than you may hope: MySQL has no true boolean, so you get `0` or `1`, and SQLite has no decimal type, so you get the number or text it stored. A type with no Rust value (a PostgreSQL `interval`) is an error that names the column: cast it to text in the SQL.
+
+### The id of the new row
+
+`raw_insert_id(sql, binds, "id", &pool)` runs one `INSERT` of one row and returns its new id. Do not write `RETURNING` yourself; it is added where the database has it.
+
+```rust
+use rustango::sql::raw_insert_id;
+
+let d = pool.dialect();
+let sql = format!("INSERT INTO notes (body) VALUES ({})", d.placeholder(1));
+let id = raw_insert_id(&sql, vec!["hello".into()], "id", &pool).await?;
+```
+
+An insert that skipped its row (`ON CONFLICT DO NOTHING`, `INSERT IGNORE`) has no id: the error answers `true` to `is_not_found()`.
+
+### Time by the database clock
+
+A *lease* is a claim that ends by itself: "this job is mine for 30 seconds". If each server used its own clock, two servers could disagree about when it ends, like two people with watches that differ. `now_plus_secs` lets the database do the sum, so there is one clock:
+
+```rust
+use rustango::core::funcs::{now, now_plus_secs};
+use rustango::core::Column as _;
+use rustango::sql::UpdaterPool as _;
+
+Job::objects()
+    .where_(Job::lease_until.lt_expr(now()))          // the old lease is over
+    .update()
+    .set_expr("lease_until", now_plus_secs(30_i64))   // mine for 30 seconds
+    .execute(&pool)
+    .await?;
+```
+
+A negative number goes back in time. In raw SQL, write the same thing with `pool.dialect().utc_now_sql()` and `pool.dialect().utc_now_plus_secs_sql(&placeholder)`.
 
 ---
 
@@ -2091,6 +2182,7 @@ A quick checklist for keeping queries fast as the data grows:
 ## See also
 
 - [Models](models.md) — declaring a model: field types, primary keys, every attribute (the companion to this query guide).
+- [Runtime models](runtime-models.md) — dynamic models: query tables that have no struct.
 - [Serializers](serializers.md) — shape model rows into JSON.
 - [ViewSets](viewsets.md) — turn a model into a JSON CRUD API.
 - [The admin](admin.md) — an auto-generated UI over the same models.

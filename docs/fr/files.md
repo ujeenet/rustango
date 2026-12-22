@@ -96,6 +96,41 @@ Sans URL de base, `url()` renvoie `None`. Servez alors le dossier avec
 diffusez les octets par votre propre handler ([Gros fichiers](#gros-fichiers--les-diffuser-en-flux)).
 `LocalStorage` protège aussi contre la traversée de chemin dans les clés.
 
+**Lister les fichiers.** `list(prefix, after, limit)` donne une *page* : jusqu'à
+`limit` fichiers (de 1 à 1000) dont la clé commence par `prefix`, dans l'ordre
+des clés. Une page, c'est comme une page d'annuaire : `next` dit où commence la
+suivante. Renvoyez-le comme `after` ; `None` veut dire que c'était la dernière.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Tous les backends intégrés savent lister : `LocalStorage`, `InMemoryStorage`,
+`S3Storage` (il faut `s3:ListBucket`) et `AzureBlobStorage`. Un backend écrit par
+vous renvoie une erreur (« this backend cannot list objects ») tant que vous
+n'ajoutez pas `list`. Traitez `next` comme un texte opaque : chaque backend écrit
+le sien ; ne le passez donc qu'au même backend, avec le même préfixe, qui l'a donné. Un préfixe qui sortirait de la racine, comme `../`, est refusé avec
+`InvalidPath`. `LocalStorage` parcourt le dossier nommé par le préfixe à chaque
+page : gardez les très gros dossiers sur S3 ou Azure.
+
+Chaque fichier listé, et `metadata(key)`, a un `ObjectMeta` : `size`,
+`content_type`, `etag` (une marque de version qui change avec le fichier),
+`last_modified` et `metadata`, les paires nom-valeur propres au fichier (S3
+`x-amz-meta-*`, Azure `x-ms-meta-*`, noms en minuscules). Les disques local et
+mémoire n'ont ni `etag` ni `metadata` ; une liste S3 n'a ni type ni métadonnées,
+appelez donc `metadata(key)` si vous en avez besoin.
+
 ---
 
 ## Étape 3 — Accepter un téléversement
@@ -379,6 +414,20 @@ Une requête dont le `Content-Length` est plus grand reçoit
 `413 Payload Too Large` avant que votre handler ne s'exécute. Réglez-la un peu
 au-dessus de votre plus grand `max_bytes`.
 
+Pour qu'une route accepte plus que les autres, donnez-lui sa propre limite et son propre délai (`0` signifie aucun, pour qu'un envoi lent ne soit pas coupé à `request_timeout_secs`). La clé est le motif de la route tel que vous l'avez enregistré, préfixe de nest compris :
+
+```toml
+[server]
+max_body_bytes = 2097152
+request_timeout_secs = 30
+
+[server.routes."/api/uploads"]
+max_body_bytes = 1073741824   # 1 GiB on this route only
+request_timeout_secs = 0
+```
+
+Dans le code, ce sont `BodyLimitLayer::new(n).route("/api/uploads", 1 << 30)` et `RequestTimeoutLayer::new(t).exempt("/api/uploads")` (ou `.route(pattern, t)`). Avec des entrées de route et sans `max_body_bytes`, les autres routes gardent les 2 MiB d'axum. Le délai prend fin quand le handler renvoie sa réponse : un téléchargement en flux, un flux SSE ou un WebSocket après sa mise à niveau n'est donc jamais coupé.
+
 Le `Cli` ne lit ce réglage que s'il a votre configuration. Le `main.rs` généré la
 passe avec `.with_loaded_settings(loaded)`. Sans cet appel (ou
 `.with_settings_from_env()`), la valeur est ignorée, et le serveur journalise un
@@ -447,12 +496,101 @@ let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 Avec une identité managée, une identité de charge de travail ou un secret client à la place de la clé du compte, les appels utilisent des jetons Bearer Entra ID et les URL présignées sont des SAS de délégation d'utilisateur, signées avec une clé de `Get User Delegation Key`. Cela fonctionne avec l'accès par clé partagée désactivé. Jetons et clés sont mis en cache jusqu'à peu avant leur expiration ; un 401 récupère un nouveau jeton et réessaie une fois (pas pour un corps en flux). L'identité a besoin de `Storage Blob Data Contributor` et `Storage Blob Delegator`. `AzureConfig::token_url` remplace l'URL de métadonnées ou de connexion.
 
 ```rust
-use rustango::storage::azure::{AzureConfig, AzureIdentity};
+use rustango::azure::AzureIdentity;
+use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
-// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+// and `AzureIdentity::client_secret(tenant_id, client_id, secret)`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
+
+Une *SAS* (signature d'accès partagé) est un texte signé qui donne certains
+droits (lire, écrire, lister) jusqu'à une date. Comme un pass d'un jour au lieu
+de la clé de la maison. `AzureConfig::sas` signe chaque appel avec :
+
+```rust
+// The token from the portal's "Shared access signature" page, with or without `?`.
+let sas = std::env::var("AZURE_STORAGE_SAS")?;
+let cfg = AzureConfig::sas("https://myaccount.blob.core.windows.net", sas, "uploads");
+```
+
+- L'URL doit commencer par `https://` : le jeton voyage dans chaque URL de
+  requête. `AzureBlobStorage::new` refuse le reste, ainsi qu'une SAS avec une
+  identité ou un credential.
+- `Debug` affiche `<redacted>` à la place du jeton, et aucun texte d'erreur ne
+  contient une URL de requête.
+- `presigned_get_url` et `presigned_put_url` renvoient `None` : une URL
+  présignée donnerait toute votre SAS au navigateur. Utilisez une clé de compte
+  ou une identité pour les téléversements directs.
+- Quand la SAS expire, les appels échouent en `403`. Mettez-en une nouvelle et
+  recréez le stockage.
+
+### Se connecter à Azure : `AzureCredential`
+
+Un *jeton d'accès* est un mot de passe de courte durée qu'Azure donne à votre
+app. Votre app le montre à un service Azure (Blob Storage, Key Vault) à chaque
+appel. `AzureCredential` (feature `azure-identity`, que `storage-azure` active)
+obtient ces jetons pour vous et les garde jusqu'à peu avant leur fin. Pensez à
+un trousseau : un trousseau, une clé par porte.
+
+```rust
+use rustango::azure::{AzureCredential, AzureIdentity};
+
+// On AKS this is workload identity; anywhere else, the managed identity.
+let cred = AzureCredential::new(AzureIdentity::from_env()?)?;
+
+// A *scope* names the service the token is for.
+let token = cred.token("https://vault.azure.net/.default").await?;
+let header = format!("Bearer {}", token.secret());
+
+// Storage can use the same credential, so both share its tokens.
+let cfg = AzureConfig::with_credential("myaccount", cred.clone(), "uploads");
+```
+
+Qui se connecte (`AzureIdentity`) :
+
+| Identité | Quand |
+|---|---|
+| `managed_identity()`, `user_assigned(client_id)` | App Service, une VM, Container Apps. La plateforme donne une identité à l'app ; aucun secret à garder. `managed_identity()` est celle attribuée par le système. |
+| `workload_identity(tenant_id, client_id, file)` | AKS. `workload_identity_from_env()` lit `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` et `AZURE_FEDERATED_TOKEN_FILE`. |
+| `client_secret(tenant_id, client_id, secret)` | Une inscription d'app avec un secret, pour un serveur hors d'Azure. |
+
+`AzureIdentity::from_env()` prend l'identité de charge de travail quand
+`AZURE_FEDERATED_TOKEN_FILE` est définie, et l'identité managée sinon.
+
+Comportement :
+
+- Un jeton par scope. Les clones les partagent. Dix appelants qui ont besoin
+  d'un nouveau jeton en même temps envoient une seule requête et partagent sa
+  réponse, une erreur aussi.
+- Un jeton est renouvelé 300 secondes avant sa fin, ou après neuf dixièmes de
+  sa vie si cela vient avant. Si le renouvellement échoue, l'ancien jeton sert
+  jusqu'à sa vraie fin.
+- Quand un service répond 401, appelez `cred.refused(scope, &token).await`. Le
+  prochain `token()` en obtient un nouveau. Si un autre appelant a déjà obtenu
+  un jeton plus récent, celui-ci est gardé.
+- Il a son propre client HTTP : pas de redirections, 30 secondes au plus par
+  requête. Une identité managée ne passe jamais par un proxy : son jeton arrive
+  en HTTP simple depuis la machine locale, et un proxy pourrait le lire.
+- `Debug` ne montre jamais un jeton ni un secret. Seul `token.secret()` le lit.
+
+Options :
+
+| Option | Ce qu'elle fait |
+|---|---|
+| `.token_url(url)` | Demander les jetons à cette URL : un cloud souverain, ou un faux serveur dans les tests. |
+| `.with_http(client)` (trait `rustango::http::reqwest::WithHttp`) | Votre propre client `reqwest`, pour un certificat racine privé. Coupez les redirections, et le proxy aussi pour une identité managée. |
+| `AZURE_AUTHORITY_HOST` | L'hôte de connexion d'un autre cloud, comme `https://login.microsoftonline.us`. |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Définies par App Service ; lues toutes seules. |
+
+Erreurs (`AzureAuthError`). Aucune ne contient un secret, un jeton ou le corps
+de la réponse :
+
+| Erreur | Sens |
+|---|---|
+| `NotConfigured(why)` | Un réglage manque ou est faux : une variable non définie, un id de tenant qui n'est ni un GUID ni un domaine, un fichier de jeton illisible, un scope vide, ou une URL de connexion sans `https` (un secret client ou une identité de charge de travail y envoie un secret). |
+| `Rejected { status, code }` | Le service de jetons a dit non, par exemple `400` avec `code: Some("invalid_client")`. Vérifiez l'identité et ses droits. |
+| `Unavailable(why)` | Le service de jetons était injoignable, occupé (429 ou 5xx) ou n'a pas envoyé de jeton. Réessayez plus tard. |
 
 Différences avec S3 qu'un téléversement direct doit respecter :
 
@@ -572,6 +710,37 @@ driver dont la feature n'est pas compilée est une erreur qui nomme le disque,
 pas un disque silencieusement absent. `public_endpoint` fait pointer les URL
 présignées et `url()` vers l'adresse que les navigateurs atteignent, tandis que
 les lectures et écritures continuent d'utiliser `endpoint`.
+
+### Les clés d'un disque
+
+`driver` décide quelles autres clés comptent. Une clé que le pilote n'utilise pas est ignorée.
+
+| Clé | Pilote | Ce qu'elle fait |
+|---|---|---|
+| `driver` | tous | `local`, `s3` ou `azure` |
+| `cdn` | tous | URL de base que `StorageRegistry::cdn_url` place devant une clé |
+| `root` | local | Dossier où vivent les fichiers. Obligatoire |
+| `base_url` | local | Préfixe d'URL public, si bien que la clé `k` reçoit le lien `{base_url}/k` |
+| `bucket` | s3 | Nom du bucket. Obligatoire |
+| `region` | s3 | Par défaut `us-east-1` |
+| `access_key_id` | s3 | L'identifiant de la clé d'accès |
+| `secret_access_key` | s3 | Le secret. Donnez-le par variable d'environnement, pas dans le fichier |
+| `path_style` | s3 | `true` met le bucket dans le chemin (`https://host/bucket/key`) au lieu de l'hôte. MinIO et R2 le demandent. Par défaut `false` |
+| `endpoint` | s3, azure | Un serveur non standard : MinIO, R2, Azurite |
+| `public_endpoint` | s3, azure | L'adresse que les navigateurs atteignent, quand ce n'est pas `endpoint` |
+| `account`, `account_key`, `container` | azure | Compte de stockage, sa clé en base64 (par variable d'environnement, svp) et le conteneur de blobs |
+
+Un disque MinIO, avec son secret hors du fichier :
+
+```toml
+[storage.disks.media]
+driver            = "s3"
+bucket            = "media"
+endpoint          = "http://localhost:9000"
+path_style        = true
+access_key_id     = "minioadmin"
+# RUSTANGO__STORAGE__DISKS__MEDIA__SECRET_ACCESS_KEY=...
+```
 
 ---
 
@@ -743,7 +912,10 @@ use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
     .nest("/static", static_router(StaticFiles::new("static").manifest(manifest.clone())));
-manifest.register_tera(&mut tera); // asset_url(name=...) and asset_integrity(name=...)
+// asset_url(name=...) et asset_integrity(name=...) ; à enregistrer avant le chargement des templates.
+let mut tera = rustango::templates::extensions::html_tera();
+manifest.register_tera(&mut tera);
+rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")?;
 ```
 
 ```html

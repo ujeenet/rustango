@@ -166,13 +166,18 @@ The whole `_on` family (`fetch_on`, `count_on`, `save_on`, `insert_on`,
 `delete_on`, …) takes any executor on all three backends.
 [api-conventions](api-conventions.md#functions) spells the rule out in full.
 
+**Runtime model (dynamic model)** — a model without a Rust struct. The app looks
+at a table while it runs and builds the model from the columns it finds. Used
+for tables that customers design themselves. See
+[Runtime models](runtime-models.md).
+
 **QuerySet** — a database query you build up step by step in Rust
 (`Post::objects().filter(...).order_by(...)`) before running it. It's lazy:
 nothing hits the database until you `fetch` it.
 
 **Feature flag** — an on/off switch, set in `Cargo.toml`, that includes or
 excludes a chunk of the framework at build time. It lets you keep your app small
-by compiling only what you use. The default set is small; `batteries` turns on the rest.
+by compiling only what you use. The default set is small; `batteries` turns on the rest. The same words can also mean a run-time switch you flip without a deploy; see [Feature flags](caching.md#feature-flags).
 
 **Reverse (a URL)** — build a URL from its name instead of typing the path, so
 renaming a path does not break links. See [URL names & reverse](urls.md).
@@ -359,6 +364,23 @@ did, such as a password reset or a receipt.
 can return right away. See [Background jobs](jobs.md).
 
 **Worker** — a background task that takes jobs off the queue and runs them.
+
+**Run** — one try of a job. A job that fails twice and then works has three runs.
+
+**Run history** — the table that remembers each run: when it started, when it
+ended and how it went. See [Run history](jobs.md#run-history-when-did-it-run-and-how-long).
+
+**Schedule** — a stored rule that starts a job at set times, such as every night
+at 3. See [Schedules](schedules.md).
+
+**Cron expression** — five small fields that describe a repeating time: minute,
+hour, day of month, month, day of week. `0 7 * * 1-5` means 07:00, Monday to
+Friday.
+
+**Time zone** — the name of a place whose clock you mean, such as
+`Europe/Berlin`. The same moment is 12:00 in London and 13:00 in Berlin.
+
+**Payload** — the input of a job, stored as JSON next to its name.
 
 **Retry and backoff** — run a failed job again, waiting a little longer after
 each failure. See [Retries and backoff](jobs.md#retries-and-backoff).

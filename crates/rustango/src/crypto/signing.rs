@@ -89,9 +89,15 @@ impl Signer {
     /// invalidates every signature already issued.
     #[must_use]
     pub fn new(secret: impl Into<Vec<u8>>) -> Self {
+        Self::for_purpose(secret, "django.core.signing.Signer")
+    }
+
+    /// A signer for one kind of token. `purpose` is a public label that
+    /// separates keys, not a secret and not a random salt.
+    pub(crate) fn for_purpose(secret: impl Into<Vec<u8>>, purpose: &'static str) -> Self {
         Self {
             secret: secret.into(),
-            salt: b"django.core.signing.Signer".to_vec(),
+            salt: purpose.into(),
             sep: ':',
         }
     }
@@ -168,7 +174,7 @@ impl TimestampSigner {
     #[must_use]
     pub fn new(secret: impl Into<Vec<u8>>) -> Self {
         Self {
-            inner: Signer::new(secret).with_salt("django.core.signing.TimestampSigner"),
+            inner: Signer::for_purpose(secret, "django.core.signing.TimestampSigner"),
         }
     }
 
@@ -266,7 +272,7 @@ impl TimestampSigner {
 /// Returns [`serde_json::Error`] if `value` fails to serialize, for
 /// example a struct that rejects NaN floats.
 ///
-/// ```ignore
+/// ```
 /// use rustango::crypto::signing::{dumps, loads};
 /// use std::time::Duration;
 /// #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
@@ -276,11 +282,11 @@ impl TimestampSigner {
 ///     &Reset { user_id: 42, action: "password_reset".into() },
 ///     "password-reset-salt",
 ///     b"app-secret-key",
-/// )?;
+/// ).unwrap();
 /// // Embed `token` in a URL: /reset/<token>/
 ///
 /// let v: Reset = loads(&token, "password-reset-salt", b"app-secret-key",
-///                      Some(Duration::from_secs(3600)))?;
+///                      Some(Duration::from_secs(3600))).unwrap();
 /// assert_eq!(v.user_id, 42);
 /// ```
 pub fn dumps<T: serde::Serialize>(
@@ -336,14 +342,28 @@ pub enum LoadsError {
 
 #[cfg(test)]
 mod tests {
+    fn secret() -> Vec<u8> {
+        secret_n("user")
+    }
+
+    fn secret_n(label: &str) -> Vec<u8> {
+        crate::testkit::secrets::key(label).to_vec()
+    }
+
     use super::*;
 
     // -------- Signer --------
 
     #[test]
     fn debug_redacts_the_key() {
-        let out = format!("{:?}", Signer::new(b"super-secret-key"));
-        assert!(!out.contains("super") && !out.contains("115, 117"), "{out}");
+        let key = secret();
+        let out = format!("{:?}", Signer::new(key.clone()));
+        let head = key[..4]
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(!out.contains(&head), "{out}");
     }
 
     /// The default salts are wire format: changing one breaks every
@@ -362,21 +382,21 @@ mod tests {
 
     #[test]
     fn signer_round_trips_simple_value() {
-        let s = Signer::new(b"secret");
+        let s = Signer::new(secret());
         let signed = s.sign("user=42");
         assert_eq!(s.unsign(&signed).unwrap(), "user=42");
     }
 
     #[test]
     fn signer_output_starts_with_value_then_sep() {
-        let s = Signer::new(b"secret");
+        let s = Signer::new(secret());
         let signed = s.sign("hello");
         assert!(signed.starts_with("hello:"));
     }
 
     #[test]
     fn signer_detects_tampering() {
-        let s = Signer::new(b"secret");
+        let s = Signer::new(secret());
         let signed = s.sign("hello");
         // Change one byte of the value.
         let tampered = signed.replacen('h', "H", 1);
@@ -385,7 +405,7 @@ mod tests {
 
     #[test]
     fn signer_detects_tag_truncation() {
-        let s = Signer::new(b"secret");
+        let s = Signer::new(secret());
         let signed = s.sign("hello");
         let truncated = &signed[..signed.len() - 2];
         assert_eq!(s.unsign(truncated), Err(SignError::BadSignature));
@@ -393,15 +413,15 @@ mod tests {
 
     #[test]
     fn signer_rejects_missing_separator() {
-        let s = Signer::new(b"secret");
+        let s = Signer::new(secret());
         let err = s.unsign("nosepoir").unwrap_err();
         assert_eq!(err, SignError::Malformed);
     }
 
     #[test]
     fn signer_different_secrets_distinct_tags() {
-        let a = Signer::new(b"secret-1");
-        let b = Signer::new(b"secret-2");
+        let a = Signer::new(secret_n("one"));
+        let b = Signer::new(secret_n("two"));
         let signed_a = a.sign("hello");
         // A different secret cannot unsign A's value.
         assert_eq!(b.unsign(&signed_a), Err(SignError::BadSignature));
@@ -409,8 +429,8 @@ mod tests {
 
     #[test]
     fn signer_with_salt_isolates_purposes() {
-        let a = Signer::new(b"shared-secret").with_salt("purpose-A");
-        let b = Signer::new(b"shared-secret").with_salt("purpose-B");
+        let a = Signer::new(secret_n("shared")).with_salt("purpose-A");
+        let b = Signer::new(secret_n("shared")).with_salt("purpose-B");
         let signed = a.sign("user=42");
         assert!(a.unsign(&signed).is_ok());
         // B has another salt, so it cannot verify A's signature.
@@ -420,21 +440,21 @@ mod tests {
     #[test]
     fn signer_value_can_contain_separator() {
         // We split on the LAST `:`, so an internal `:` survives.
-        let s = Signer::new(b"secret");
+        let s = Signer::new(secret());
         let signed = s.sign("user:42:active");
         assert_eq!(s.unsign(&signed).unwrap(), "user:42:active");
     }
 
     #[test]
     fn signer_empty_value_works() {
-        let s = Signer::new(b"secret");
+        let s = Signer::new(secret());
         let signed = s.sign("");
         assert_eq!(s.unsign(&signed).unwrap(), "");
     }
 
     #[test]
     fn signer_custom_separator() {
-        let s = Signer::new(b"secret").with_sep('|');
+        let s = Signer::new(secret()).with_sep('|');
         let signed = s.sign("hello");
         assert!(signed.contains('|'));
         assert!(!signed.contains(':'));
@@ -445,7 +465,7 @@ mod tests {
 
     #[test]
     fn timestamp_signer_round_trip_at_now() {
-        let s = TimestampSigner::new(b"secret");
+        let s = TimestampSigner::new(secret());
         let signed = s.sign("user=42");
         // No max_age, so age does not matter.
         assert_eq!(s.unsign(&signed, None).unwrap(), "user=42");
@@ -454,7 +474,7 @@ mod tests {
     /// A clock that cannot be read refuses a fresh value that has a `max_age`.
     #[test]
     fn timestamp_signer_broken_clock_is_expired() {
-        let s = TimestampSigner::new(b"secret");
+        let s = TimestampSigner::new(secret());
         let signed = s.sign("user=42");
         let max = Some(Duration::from_secs(3600));
         assert!(s.unsign(&signed, max).is_ok());
@@ -467,7 +487,7 @@ mod tests {
 
     #[test]
     fn timestamp_signer_within_max_age_passes() {
-        let s = TimestampSigner::new(b"secret");
+        let s = TimestampSigner::new(secret());
         let signed = s.sign_at("user=42", 1_000);
         // 30s later, well inside the 1h max_age.
         assert_eq!(
@@ -479,7 +499,7 @@ mod tests {
 
     #[test]
     fn timestamp_signer_past_max_age_expired() {
-        let s = TimestampSigner::new(b"secret");
+        let s = TimestampSigner::new(secret());
         let signed = s.sign_at("user=42", 1_000);
         // 7200s later, past the 3600s max_age.
         let err = s
@@ -499,7 +519,7 @@ mod tests {
 
     #[test]
     fn timestamp_signer_tamper_detection() {
-        let s = TimestampSigner::new(b"secret");
+        let s = TimestampSigner::new(secret());
         let signed = s.sign_at("user=42", 1_000);
         let tampered = signed.replacen("user", "USER", 1);
         assert_eq!(
@@ -512,7 +532,7 @@ mod tests {
     fn timestamp_signer_detects_timestamp_tampering() {
         // The tag covers the whole payload, so an attacker cannot
         // roll the timestamp back by editing the base62 segment.
-        let s = TimestampSigner::new(b"secret");
+        let s = TimestampSigner::new(secret());
         let signed = s.sign_at("user=42", 8_000);
         // Signed = "user=42:<base62 8000>:<tag>". Swap the last char
         // of the timestamp for another valid base62 char.
@@ -535,7 +555,7 @@ mod tests {
     #[test]
     fn timestamp_signer_max_age_none_skips_check() {
         // With max_age = None, even a year-old token verifies.
-        let s = TimestampSigner::new(b"secret");
+        let s = TimestampSigner::new(secret());
         let signed = s.sign_at("user=42", 1_000);
         let one_year_later = 1_000 + 365 * 86_400;
         assert_eq!(
@@ -546,8 +566,8 @@ mod tests {
 
     #[test]
     fn timestamp_signer_with_salt_isolates() {
-        let a = TimestampSigner::new(b"shared").with_salt("purpose-A");
-        let b = TimestampSigner::new(b"shared").with_salt("purpose-B");
+        let a = TimestampSigner::new(secret_n("shared")).with_salt("purpose-A");
+        let b = TimestampSigner::new(secret_n("shared")).with_salt("purpose-B");
         let signed = a.sign_at("user=42", 1_000);
         assert_eq!(
             b.unsign_at(&signed, None, 1_000),
@@ -569,8 +589,8 @@ mod tests {
             user_id: 42,
             action: "password_reset".into(),
         };
-        let token = dumps(&v, "reset-salt", b"secret").unwrap();
-        let got: ResetPayload = loads(&token, "reset-salt", b"secret", None).unwrap();
+        let token = dumps(&v, "reset-salt", &secret()).unwrap();
+        let got: ResetPayload = loads(&token, "reset-salt", &secret(), None).unwrap();
         assert_eq!(got, v);
     }
 
@@ -580,14 +600,14 @@ mod tests {
             user_id: 42,
             action: "x".into(),
         };
-        let token = dumps(&v, "salt", b"secret").unwrap();
+        let token = dumps(&v, "salt", &secret()).unwrap();
         // Flip the first char of the base64 payload.
         let tampered = if let Some(stripped) = token.strip_prefix('e') {
             format!("X{stripped}")
         } else {
             format!("X{}", &token[1..])
         };
-        let err = loads::<ResetPayload>(&tampered, "salt", b"secret", None).unwrap_err();
+        let err = loads::<ResetPayload>(&tampered, "salt", &secret(), None).unwrap_err();
         assert!(matches!(err, LoadsError::Sign(_) | LoadsError::Decode));
     }
 
@@ -597,8 +617,8 @@ mod tests {
             user_id: 42,
             action: "x".into(),
         };
-        let token = dumps(&v, "salt-A", b"secret").unwrap();
-        let err = loads::<ResetPayload>(&token, "salt-B", b"secret", None).unwrap_err();
+        let token = dumps(&v, "salt-A", &secret()).unwrap();
+        let err = loads::<ResetPayload>(&token, "salt-B", &secret(), None).unwrap_err();
         assert!(matches!(err, LoadsError::Sign(SignError::BadSignature)));
     }
 
@@ -608,8 +628,8 @@ mod tests {
             user_id: 42,
             action: "x".into(),
         };
-        let token = dumps(&v, "salt", b"secret-1").unwrap();
-        let err = loads::<ResetPayload>(&token, "salt", b"secret-2", None).unwrap_err();
+        let token = dumps(&v, "salt", &secret_n("one")).unwrap();
+        let err = loads::<ResetPayload>(&token, "salt", &secret_n("two"), None).unwrap_err();
         assert!(matches!(err, LoadsError::Sign(SignError::BadSignature)));
     }
 
@@ -625,26 +645,26 @@ mod tests {
                 user: "alice".into(),
             },
             "salt",
-            b"secret",
+            &secret(),
         )
         .unwrap();
-        let err = loads::<ResetPayload>(&token, "salt", b"secret", None).unwrap_err();
+        let err = loads::<ResetPayload>(&token, "salt", &secret(), None).unwrap_err();
         assert!(matches!(err, LoadsError::Deserialize(_)));
     }
 
     #[test]
     fn dumps_loads_works_with_simple_types() {
         // Plain integer, string and list all serialize as JSON.
-        let token = dumps(&42u64, "salt", b"secret").unwrap();
-        let got: u64 = loads(&token, "salt", b"secret", None).unwrap();
+        let token = dumps(&42u64, "salt", &secret()).unwrap();
+        let got: u64 = loads(&token, "salt", &secret(), None).unwrap();
         assert_eq!(got, 42);
 
-        let token = dumps(&"hello", "salt", b"secret").unwrap();
-        let got: String = loads(&token, "salt", b"secret", None).unwrap();
+        let token = dumps(&"hello", "salt", &secret()).unwrap();
+        let got: String = loads(&token, "salt", &secret(), None).unwrap();
         assert_eq!(got, "hello");
 
-        let token = dumps(&vec![1, 2, 3], "salt", b"secret").unwrap();
-        let got: Vec<i32> = loads(&token, "salt", b"secret", None).unwrap();
+        let token = dumps(&vec![1, 2, 3], "salt", &secret()).unwrap();
+        let got: Vec<i32> = loads(&token, "salt", &secret(), None).unwrap();
         assert_eq!(got, vec![1, 2, 3]);
     }
 }

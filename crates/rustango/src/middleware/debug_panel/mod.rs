@@ -541,9 +541,16 @@ mod tests {
     /// Every inline tag carries the nonce; no inline handler is left.
     #[tokio::test]
     async fn render_panel_inline_tags_carry_the_csp_nonce() {
-        let html = crate::middleware::csp_nonce::scoped("n0nce", async { render_panel(&[]) }).await;
-        assert!(html.contains(r#"<style nonce="n0nce">"#), "{html}");
-        assert!(html.contains(r#"<script nonce="n0nce">"#), "{html}");
+        let nonce = crate::testkit::secrets::password("nonce");
+        let html = crate::middleware::csp_nonce::scoped(&nonce, async { render_panel(&[]) }).await;
+        assert!(
+            html.contains(&format!(r#"<style nonce="{nonce}">"#)),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!(r#"<script nonce="{nonce}">"#)),
+            "{html}"
+        );
         assert!(!html.contains("onclick"), "{html}");
     }
 }

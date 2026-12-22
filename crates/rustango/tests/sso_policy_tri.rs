@@ -17,6 +17,9 @@ use rustango::core::SqlValue;
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::{tri_dialect_test, Model};
 
 /// `rustango_sso_providers` before the policy columns.
@@ -140,7 +143,7 @@ impl AccountLookup for One {
 }
 
 async fn provider(pool: &Pool, slug: &str, allow_email_link: bool) {
-    let mut p = SsoProvider::new(slug, "oidc", "cid", "s3cret");
+    let mut p = SsoProvider::new(slug, "oidc", "cid", &secrets::password("s3cret"));
     p.issuer_url = Some("https://idp.example".into());
     p.allow_email_link = allow_email_link;
     p.insert(pool).await.expect("insert provider");
@@ -2009,7 +2012,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
     provider(pool, "lock", true).await;
     let email = format!("pat-{t}@client.org");
     let id = plain_user(pool, &format!("pat-{t}"), &email, false).await;
-    let hash = rustango::auth::passwords::hash("squatter-pass").unwrap();
+    let hash = rustango::auth::passwords::hash(&secrets::password("squatter-pass")).unwrap();
     User::objects()
         .filter("id", id)
         .update()
@@ -2071,7 +2074,11 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         "the earlier registrant's passkey survived the link"
     );
     assert_ne!(after.password_hash, hash);
-    assert!(!rustango::auth::passwords::verify("squatter-pass", &after.password_hash).unwrap());
+    assert!(!rustango::auth::passwords::verify(
+        &secrets::password("squatter-pass"),
+        &after.password_hash
+    )
+    .unwrap());
     assert!(after.sessions_revoked_at.is_some());
     let events = sso_events(pool, "lock", &format!("p-{t}")).await;
     assert!(
@@ -2145,7 +2152,7 @@ async fn bare_login(pool: &Pool, next: Option<&str>) -> String {
     rustango::admin::totp_store::ensure_table(pool)
         .await
         .expect("totp table");
-    let password = "landing-password-1";
+    let password = &secrets::password("landing-password-1");
     let mut admin =
         rustango::admin::AdminUser::new_with_password(&format!("land-{}", tok()), password, true)
             .unwrap();

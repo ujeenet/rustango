@@ -111,16 +111,16 @@ Engine-v2-Projekt ab und nennen das passende `dbmigrate`-Verb.
 | `sqlmigrate <name>` | Gibt das SQL einer Migration aus, ohne es auszuführen |
 | `forget-pending <name>` | Löscht eine noch nicht angewendete Migrations-JSON, auf der keine spätere aufbaut |
 | `add-data-op --sql <SQL> [--reverse-sql <SQL>] [--scope <s>]` | Hängt eine handgeschriebene Datenoperation an |
-| `inspectdb [--schema <s>] [--table <t>]` | Liest ein bestehendes Schema und erzeugt `#[derive(Model)]`-Quellcode |
+| `inspectdb [--schema <s>] [--table <t>] [--crate <name>]` | Liest ein bestehendes Schema und erzeugt `#[derive(Model)]`-Quellcode. `--crate <name>` benennt die Framework-Crate in den erzeugten `use`-Zeilen um. |
 
 ### Daten
 
 | Verb | Was es tut |
 |---|---|
-| `dumpdata` | Exportiert Zeilen als JSON-Fixtures. Gleitkommazahlen bleiben bitgenau; eine JSON-Spalte mit JSON-`null` wird als `{"$json": null}` geschrieben, getrennt von SQL NULL (`null`) |
-| `loaddata <fixture.json> [--fail-fast]` | Lädt JSON-Fixtures wieder ein. Ein fehlgeschlagener oder teilweiser Ladevorgang wird nicht zurückgerollt |
+| `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Exportiert Zeilen als JSON-Fixtures. Gleitkommazahlen bleiben bitgenau; eine JSON-Spalte mit JSON-`null` wird als `{"$json": null}` geschrieben, getrennt von SQL NULL (`null`). `--model` und `--exclude` nehmen `app.Model` oder einen bloßen Modellnamen und können wiederholt werden. `--indent 0` schreibt eine Zeile (Standard 2). `--output` schreibt UTF-8 in eine Datei. Mit Tenancy wählt `--tenant <slug>` die Modelle eines Tenants; ohne bekommst du die der Registry. |
+| `loaddata <fixture.json> [--fail-fast]` | Lädt JSON-Fixtures wieder ein. Ein fehlgeschlagener oder teilweiser Ladevorgang wird nicht zurückgerollt. Mit Tenancy lädt `--tenant <slug>` in diesen Tenant; ohne werden die Modelle der Registry geladen. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Leert jede Model-Tabelle; die Flags grenzen die Menge ein. Nicht verwaltete Models und Views werden übersprungen. Postgres nutzt `TRUNCATE … RESTART IDENTITY` und schlägt fehl, wenn eine Tabelle außerhalb des Filters ein Ziel referenziert; MySQL / SQLite löschen die Zeilen in einer Transaktion, Kinder zuerst, und behalten die ID-Zähler. Ein Tenancy-Projekt braucht `--tenant <slug>` und leert nur diesen Tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Streamendes Massenlöschen; `--pretend` meldet nur, ohne zu löschen |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Alte Zeilen löschen; `--batch` löscht N Zeilen auf einmal, `--pretend` zählt nur. Siehe [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL-Dump (`pg_dump`) / Restore (`psql`) / zeigt die konfigurierte Datenbank |
 | `dbshell` | Führt den nativen Client aus (`psql` / `mysql` / `sqlite3`). Braucht nur `DATABASE_URL`, keinen funktionierenden Pool — es wird vor dem Pool-Aufbau behandelt und funktioniert daher auch, wenn sqlx nicht verbinden kann |
 
@@ -139,7 +139,7 @@ Engine-v2-Projekt ab und nennen das passende `dbmigrate`-Verb.
 |---|---|
 | `createcachetable` / `create-cache-table` `[--table <name>]` | Legt die Cache-Tabelle an (und die Session-Tabelle, wenn Sessions in die DB gehen) |
 | `clear-cache [--table <name>]` / `clearsessions` | Leert ihn; gibt die Anzahl gelöschter Zeilen zurück. Ohne Tabelle meldet er, dass nichts zu leeren ist |
-| `sendtestemail --to <addr>` | Sendet eine feste Test-Mail über das konfigurierte Backend |
+| `sendtestemail --to <addr> [--from <addr>] [--subject <text>]` | Sendet eine feste Test-Mail über das konfigurierte Backend. `--from` ist standardmäßig `[mail] from_address`, `--subject` ist `rustango: test email`. |
 
 Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--help` und sagen das beim Aufruf.
 
@@ -157,7 +157,7 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `showmodels [--format plain\|json] [--app <label>]` | Jedes registrierte Model, sortiert für deterministische Ausgabe |
 | `showurls [--format plain\|json]` | Jede benannte Route, sortiert |
 | `check [--deploy]` | Health-Checks, Modelländerungen ohne Migration und noch nicht angewandte Migrationen; `--deploy` ergänzt die Produktions-Audits |
-| `create-admin` | Legt eine `AdminUser`-Zeile für Projekte mit `admin::Builder::with_session_auth` an. **Nicht** tenancy-gated — nimmt einen einfachen `&Pool` und schreibt `rustango_admin_users`, die Tabelle wird bei Bedarf angelegt. Der einzige Weg zu einem ersten Admin-Login in einem Nicht-Tenancy-Projekt |
+| `create-admin` | Legt eine `AdminUser`-Zeile für Projekte mit `admin::Builder::with_session_auth` an. **Nicht** tenancy-gated — nimmt einen einfachen `&Pool` und schreibt `rustango_admin_users`, die Tabelle wird bei Bedarf angelegt. Der einzige Weg zu einem ersten Admin-Login in einem Nicht-Tenancy-Projekt. Das Passwort setzt du mit `--password <p>`, `--password-stdin` (bleibt aus der Shell-History) oder `--generate`, sonst fragt der Befehl danach. `--skip-validation` überspringt die Stärkeregeln; `--superuser` macht einen Superuser. |
 | `reset-password <username>` / `change-password <username>` | Setzt das Passwort eines Admin-Benutzers (eine Datenbank); `change-password` prüft zuerst das aktuelle. Gleiche Passwort-Flags wie `create-admin` |
 | `set-admin-active <username> --on\|--off` | Schaltet einen Admin-Benutzer ab (seine Sitzungen enden) oder wieder an |
 | `reset-admin-totp <username>` | Entfernt das Zwei-Faktor-Gerät eines Admin-Benutzers nach Verlust des Telefons. Protokolliert mit Quelle `cli` |
@@ -171,7 +171,7 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 
 | Verb | Was es tut |
 |---|---|
-| `create-superuser` / `set-superuser` | Legt einen Superuser an oder befördert einen bestehenden Benutzer |
+| `create-superuser <slug> <username>` / `set-superuser <slug> <username> [--on\|--off]` | Legt einen Superuser an oder befördert einen bestehenden Benutzer. `--off` stuft den Benutzer herab; `--on` ist der Standard. |
 | `create-user` / `create-operator` | Legt einen Tenant-Benutzer oder einen Operator an |
 | `reset-password` / `change-password` | Passwort-Wiederherstellung für Tenant-Benutzer. `change-password` nimmt das aktuelle Passwort aus `--current-stdin` oder, ohne Terminal, aus `RUSTANGO_CURRENT_PASSWORD`; `--current` in argv warnt |
 | `set-password-link <slug> <username>` | Gibt einen Einmal-Link aus, mit dem der Benutzer sein eigenes Passwort setzt |
@@ -181,7 +181,7 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Rollen |
 | `grant-perm` / `revoke-perm` | Berechtigungen per Codename |
 | `clear-builtin-grants [<slug>]` | Leert unter `GrantSource::replace` die Framework-Grant-Tabellen eines Tenants (ohne Slug auf einer einzelnen Datenbank) |
-| `seed-permissions [--slug <s>]` | Legt die Standard-Berechtigungszeilen an |
+| `seed-permissions [--slug <s>]` | Ergänzt fehlende Berechtigungs- und Content-Type-Zeilen in jedem Tenant; mehrfach ausführbar |
 | `create-api-key` | Stellt einen API-Key aus |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Löscht einen Passkey eines Tenant-Benutzers oder alle (Feature `passkey`) |
 
@@ -193,7 +193,7 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | Registry-Zeilen auflisten, deren Speichermodus oder Backend nicht lesbar ist / einen dieser Werte neu schreiben (verschiebt keine Daten) |
 | `drop-tenant` / `purge-tenant` | Deaktivieren (umkehrbar) / zerstören (nicht) |
 | `migrate-tenants` / `migrate-registry` | Engine v1: wendet Migrationen über alle Tenants oder auf die Registry an. Auf Engine v2 macht `dbmigrate apply` beides |
-| `migrate-tenant-storage <slug> --to schema\|database` | Verschiebt einen Tenant zwischen Speichermodi |
+| `migrate-tenant-storage <slug> --to schema\|database [--database-url <s>] [--schema-name <s>] [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]` | Verschiebt einen Tenant zwischen Speichermodi. Nur Postgres. Siehe [`migrate-tenant-storage`](#migrate-tenant-storage). |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host-Routing |
 | `add-db-server` / `edit-db-server` / `list-db-servers` / `test-db-server` / `remove-db-server` | Gespeicherte Datenbankserver |
 | `test-tenant-connection` | Prüft, ob die Datenbank eines Tenants erreichbar ist |
@@ -879,6 +879,71 @@ cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
 
+### `prune [--batch <N>]`
+
+Löscht alte Zeilen, die du nicht mehr brauchst. Jedes Modell sagt selbst, welche Zeilen alt sind:
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # nur zählen, nichts löschen
+cargo run -- prune --batch 5000    # 5000 Zeilen auf einmal löschen
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Ohne `--batch` ist es **ein** `DELETE` pro Modell. Für kleine Tabellen ist das gut. Bei einer großen Tabelle
+hält es seine Sperren lange, und Anfragen warten. `--batch 5000` ist wie Kisten tragen in vielen kleinen
+Gängen: Es löscht 5000 Zeilen, schreibt sie fest und nimmt die nächsten 5000, in der Reihenfolge des
+Primärschlüssels, bis keine alte Zeile übrig ist.
+
+| Flag | Was es tut |
+|---|---|
+| `--model <table>` | Nur diese Tabelle. Wiederholbar |
+| `--except <table>` | Nicht diese Tabelle. Wiederholbar; schlägt `--model` |
+| `--batch <N>` | Höchstens N Zeilen pro `DELETE`, ab 1. Standard: alle in einem |
+| `--pretend` | Zeilen zählen, nichts löschen |
+| `--tenant <slug>` / `--registry` **T** | Ein Tenant, oder nur die Registry |
+
+Gut zu wissen:
+
+- `prune_queryset` wird einmal pro Lauf gefragt. Zeilen, die inzwischen alt werden, warten auf den nächsten Lauf.
+  Sein eigenes `order_by` und `limit` gelten für den ganzen Lauf, nicht pro Batch.
+- Strg-C oder SIGTERM stoppt einen Lauf mit Batches nach dem laufenden Batch. Er meldet, wie viel er gelöscht
+  hat, und endet mit einem Fehler. Gelöschtes bleibt gelöscht; starte ihn erneut für den Rest.
+- Ein Fehler (etwa eine Zeile, auf die eine andere Tabelle noch zeigt) stoppt den Lauf und sagt, wie viele
+  Zeilen vorher gelöscht wurden.
+- Batches brauchen ein Modell mit genau einer Primärschlüssel-Spalte. Bei einem zusammengesetzten Schlüssel
+  ist `--batch` ein Fehler.
+- Ein [auditiertes](admin.md) Modell schreibt pro gelöschter Zeile eine Audit-Zeile, auch in Batches.
+
+Aus dem Code, etwa in einem nächtlichen Job:
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` tut dasselbe und ruft dich nach jedem Batch auf. So kannst du loggen oder rechtzeitig
+aufhören. Bei vielen Tenants siehe [geplante Sweeps](jobs.md#geplante-sweeps-unter-multi-tenancy).
+
 ---
 
 ## Systembefehle
@@ -889,7 +954,7 @@ Gibt die Version des **Rustango**-Frameworks aus.
 
 ```bash
 $ cargo run -- version
-rustango 0.97.2
+rustango 0.98.0
 ```
 
 ### `about`
@@ -901,7 +966,7 @@ Umgebungsvariablen. Legen Sie dies in Support-Tickets, wenn etwas nicht stimmt.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.97.2
+  version:        0.98.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1073,6 +1138,12 @@ registry-scoped Tabellen, die Sie definieren. Tenant-Tabellen bleiben unberührt
 cargo run -- migrate-registry
 ```
 
+`--dry-run` zeigt das SQL, das laufen würde, und ändert nichts.
+
+```bash
+cargo run -- migrate-registry --dry-run
+```
+
 ### `migrate-tenants`
 
 Nur Engine v1; auf Engine v2 migriert `dbmigrate apply` jeden Tenant, auch inaktive
@@ -1169,8 +1240,8 @@ Ein Job liest sie in seiner `podFailurePolicy`: siehe [Deployment auf Kubernetes
 
 Führt aus, was `Cli::jobs` und `Cli::scheduler` (eine Datenbank) oder `Cli::tenant_jobs` (Tenancy) registrieren, ohne
 HTTP-Listener. Es wartet auf Migrationen wie `[migrate] boot = "wait"` (Engine v2;
-`"off"` überspringt das Warten), wendet sie nie an und stoppt bei SIGTERM. Es nimmt
-keine Flags. Siehe [Jobs](jobs.md#run-workers-dasselbe-binary-ohne-http).
+`"off"` überspringt das Warten), wendet sie nie an und stoppt bei SIGTERM.
+`--probe-addr <addr>` beantwortet dort `/health` und `/ready`, für Kubernetes. Siehe [Jobs](jobs.md#run-workers-dasselbe-binary-ohne-http).
 
 ```bash
 cargo run -- run-workers
@@ -1370,6 +1441,24 @@ eigene Zeile, kann hier also nicht entfernt werden — ändern Sie ihn mit
 gibt es bewusst nicht: entfernen und neu hinzufügen, damit die Änderung auch
 andere laufende Pods erreicht.
 
+### `migrate-tenant-storage`
+
+Verschiebt einen Tenant zwischen einem Schema in der gemeinsamen Datenbank und einer eigenen Datenbank. Denk an einen Umzug: Die Kartons gehen zuerst, und die alte Wohnung bleibt, bis du die Schlüssel abgibst. Es ist nur für Postgres und ruft `pg_dump` und `psql` auf, beide müssen im `PATH` liegen.
+
+```bash
+cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_URL" --dry-run
+```
+
+| Flag | Was es tut |
+|---|---|
+| `--database-url <s>` | Die Zieldatenbank. Nötig bei `--to database`, abgelehnt bei `--to schema`. Sie muss schon existieren |
+| `--schema-name <s>` | Der Name des neuen Schemas. Nur mit `--to schema` |
+| `--allow-extension <name>` | Erlaubt dem Umzug, diese nicht vertrauenswürdige Erweiterung anzulegen. Wiederhole es für mehr |
+| `--drain-secs <n>` | Sekunden, die nach dem Abschalten des Tenants gewartet wird, damit Server nicht mehr schreiben. Standard: die Lebensdauer des Tenant-Caches |
+| `--dry-run` | Prüft alles und gibt den Plan aus. Nichts ändert sich |
+
+Der Tenant ist während des Umzugs ausgeschaltet und kommt wieder an, wenn er endet, fehlschlägt oder abgebrochen wird. Stirbt der Prozess, führe `edit-tenant <slug> --activate` aus. Das alte Schema oder die alte Datenbank wird **nicht** gelöscht: Mach das von Hand, sobald die neue Seite gesund ist.
+
 ### Datenbankserver
 
 Speichern Sie den Admin-Login eines Datenbankservers einmal, damit
@@ -1386,7 +1475,7 @@ cargo run -- remove-db-server main
 
 | Verb | Was es tut |
 |---|---|
-| `add-db-server <name> --host <h> [--port <n>] --user <u> [--tls <mode>] [--maintenance-db <db>]` | Speichert einen Server. SQLite: stattdessen `--sqlite-dir <dir>` |
+| `add-db-server <name> --host <h> [--port <n>] --user <u> [--tls <mode>] [--maintenance-db <db>] [--inactive]` | Speichert einen Server. SQLite: stattdessen `--sqlite-dir <dir>`. `--inactive` speichert ihn ausgeschaltet. |
 | `list-db-servers` | Alle gespeicherten Server, ohne Geheimnisse |
 | `test-db-server <name>` | Meldet sich an und zeigt Version und Rechte des Admin-Logins; schlägt fehl, wenn nicht provisioniert werden kann |
 | `edit-db-server <name> [gleiche Flags] [--prompt-password \| --clear-password] [--on\|--off]` | Ändert einen Server; `none` leert `--tls` oder `--maintenance-db` |
@@ -1941,6 +2030,93 @@ Der Handler bekommt einen `CommandContext` und die Argumente nach dem Verb:
 ```bash
 cargo run -- reset-link --tenant acme alice
 ```
+
+#### Die Argumente lesen
+
+`args` ist eine einfache Liste von Wörtern. `ArgSpec` liest sie für dich. Du
+sagst, was der Befehl annimmt, wie die Felder auf einem Formular, und es füllt
+sie aus:
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Angeben | Lesen | Bedeutung |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Bis zu `n` Wörter, die keine Flags sind, ab 0 gezählt |
+| `.switch("--dry-run")` | `has("--dry-run")` | Ein Flag, das da ist oder nicht |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | Ein Flag mit Wert: `--days 3` oder `--days=3` |
+
+Alles, was du nicht angegeben hast, wird abgelehnt. Ein Tippfehler führt den
+Befehl also nie aus Versehen aus:
+
+| Du tippst | Antwort |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` und die Verwendung |
+| `remind alice bob` | ``remind does not take `bob` `` und die Verwendung |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (von `required(0)`) |
+| `remind --help` | Zeigt die Verwendung, Exit-Code 0 |
+
+`value` lehnt ein doppelt angegebenes Flag ab; nimm `values`, wenn es mehrfach
+vorkommen darf. Ein Flag zu lesen, das du nie angegeben hast, löst eine Panic
+aus. So fällt dir der Fehler beim ersten Lauf auf.
+
+#### Ein Befehl, alle Tenants
+
+`--all-tenants` führt den Befehl für jeden aktiven Tenant aus, einen nach dem
+anderen. Wie ein Postbote mit einem Brief für jedes Haus: Dein Handler wird
+einmal pro Tenant aufgerufen, und jeder Aufruf findet seinen Tenant in
+`ctx.tenant()` und `ctx.tenant_pool()`. Du schreibst den Handler nur einmal
+und brauchst keine Schleife.
+
+```bash
+cargo run -- reset-link --tenant acme alice     # one tenant
+cargo run -- reset-link --all-tenants alice     # every active tenant
+```
+
+Ein Tenant, der scheitert, hält die anderen nicht auf. Am Ende schlägt der
+Befehl fehl (Exit-Code 1) und nennt jeden gescheiterten Tenant mit dem Grund:
+
+```text
+reset-link failed for 1 of 3 tenant(s):
+  globex: sweep failed: no user alice
+```
+
+| Du tippst | Was passiert |
+|---|---|
+| `--tenant acme` | Läuft einmal, auf `acme` |
+| `--all-tenants` | Läuft einmal pro aktivem Tenant; inaktive bleiben außen vor |
+| keines von beiden | Läuft einmal; `ctx.tenant()` ist `None` |
+| beide | Abgelehnt: `--tenant and --all-tenants: pick one` |
+
+rustango schreibt keine Zeile pro Tenant, damit deine Ausgabe für Skripte
+sauber bleibt. Gib den Slug aus `ctx.tenant()` selbst aus, wenn du ihn
+brauchst. Beide Flags brauchen `Cli::tenancy()`; ohne bleiben sie in den
+Argumenten.
 
 Ein Name, der mit einem eingebauten Verb kollidiert oder doppelt
 registriert ist, lässt `Cli::run` beim Start mit beiden Namen im Fehler

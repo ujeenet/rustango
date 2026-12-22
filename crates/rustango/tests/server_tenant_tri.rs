@@ -7,6 +7,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1085,10 +1088,13 @@ async fn a_replaced_admin_is_told_what_it_lacks(pool: &Pool) {
     exec_text(&env.registry, &format!("DROP ROLE IF EXISTS \"{second}\"")).await;
     exec_text(
         &env.registry,
-        &format!("CREATE ROLE \"{second}\" LOGIN CREATEDB CREATEROLE PASSWORD 'secondpw'"),
+        &format!(
+            "CREATE ROLE \"{second}\" LOGIN CREATEDB CREATEROLE PASSWORD '{}'",
+            secrets::password("secondpw")
+        ),
     )
     .await;
-    env.add_server_as("second", Some((&second, "secondpw")))
+    env.add_server_as("second", Some((&second, &secrets::password("secondpw"))))
         .await;
     TenantDatabase::objects()
         .where_(TenantDatabase::org_slug.eq(a.clone()))
@@ -1125,7 +1131,7 @@ impl Console {
         use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
         let mut op = rustango::tenancy::Operator::new(
             "op",
-            rustango::auth::passwords::hash("letmein").unwrap(),
+            rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
         );
         op.insert(&env.registry).await.expect("seed operator");
         let dir = env.dir("good");
@@ -1138,7 +1144,15 @@ impl Console {
             app,
             cookie: String::new(),
         };
-        let login = c.post("/login", "username=op&password=letmein").await;
+        let login = c
+            .post(
+                "/login",
+                &format!(
+                    "username=op&password={pw_letmein}",
+                    pw_letmein = secrets::password("letmein")
+                ),
+            )
+            .await;
         c.cookie = login.headers()["set-cookie"]
             .to_str()
             .unwrap()

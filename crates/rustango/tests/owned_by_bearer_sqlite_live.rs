@@ -19,6 +19,9 @@
     feature = "admin"
 ))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -107,7 +110,8 @@ fn org(slug: &str, name: &str) -> Org {
 async fn seed_member(pool: &Pool, username: &str, active: bool) -> i64 {
     let mut u = rustango::testkit::user();
     u.username = username.into();
-    u.password_hash = rustango::auth::passwords::hash("irrelevant").expect("hash");
+    u.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("irrelevant")).expect("hash");
     u.active = active;
     u.insert(pool).await.expect("seed user");
     u.id.get().copied().expect("user id")
@@ -192,7 +196,8 @@ async fn login(app: &Router, username: &str) -> String {
         .uri("/api/auth/login")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(format!(
-            r#"{{"username":"{username}","password":"irrelevant"}}"#
+            r#"{{"username":"{username}","password":"{password}"}}"#,
+            password = secrets::password("irrelevant")
         )))
         .expect("request");
     let resp = app.clone().oneshot(login).await.expect("response");
@@ -302,7 +307,10 @@ async fn a_bad_login_is_an_api_error() {
         .method(Method::POST)
         .uri("/api/auth/login")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"username":"alice","password":"wrong"}"#))
+        .body(Body::from(format!(
+            r#"{{"username":"alice","password":"{}"}}"#,
+            secrets::password("wrong")
+        )))
         .expect("request");
     let resp = app.oneshot(login).await.expect("response");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -320,9 +328,10 @@ async fn a_logged_out_token_is_refused_by_the_middleware() {
         .method(Method::POST)
         .uri("/api/auth/login")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            r#"{"username":"alice","password":"irrelevant"}"#,
-        ))
+        .body(Body::from(format!(
+            r#"{{"username":"alice","password":"{}"}}"#,
+            secrets::password("irrelevant")
+        )))
         .expect("request");
     let resp = app.clone().oneshot(login).await.expect("response");
     assert_eq!(resp.status(), StatusCode::OK);

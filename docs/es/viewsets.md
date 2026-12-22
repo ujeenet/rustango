@@ -484,6 +484,47 @@ lista vacía en `many`). Una tabla relacionada con hook `"view"` hace fallar el
 montaje, salvo con `skip_object_permissions()`. Los campos no cargados también
 usan su valor por defecto; uno `nested(strict)` se renderiza `null`.
 
+### Un serializador por acción
+
+Una lista suele necesitar menos que una página de detalle: el menú muestra el nombre
+de un plato, la receta lo muestra todo. Da a cada acción su propio serializador:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostRow { pub id: i64, pub title: String }            // el menú
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostFull { pub id: i64, pub title: String, pub body: String } // la receta
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    .serializer::<PostFull>()       // toda acción sin el suyo
+    .list_serializer::<PostRow>()   // solo la lista
+    .tenant_router("/api/posts");
+```
+
+```text
+GET /api/posts      { "count": 1, …, "results": [ { "id": 1, "title": "Hi" } ] }
+GET /api/posts/1    { "id": 1, "title": "Hi", "body": "Long text" }
+```
+
+- `list_serializer`, `retrieve_serializer`, `create_serializer` y
+  `update_serializer` sirven para una acción cada uno; `update` es PUT y PATCH.
+  `serializer` cubre las acciones que no nombraste. Si el router sirve una acción sin
+  ningún serializador mientras otra tiene uno, hay un panic al arrancar.
+- **La respuesta a una escritura usa el serializador `retrieve`**: el cliente ve el
+  mismo objeto tras guardar que tras un `GET`.
+- `?ordering=` y los cursores usan el serializador de la lista: solo lo que la lista
+  muestra puede ordenarla.
+- Una lista carga solo las relaciones que muestra su propio serializador. Con un campo
+  `method` conserva todos los joins de `select_related`, porque el método puede leer
+  cualquiera de ellos.
+- Si un serializador pone `requires_perm` en una columna, todos los que muestran o
+  escriben esa columna lo necesitan también. Si no, hay un panic al arrancar: de nada
+  sirve cerrar una puerta con llave si la otra está abierta.
+- `#[derive(ViewSet)]` tiene un solo serializador; para uno por acción, usa el builder.
+
 ### Renderizar para quien llama
 
 Las filas se renderizan con `from_model_in` / `to_value_in` y un
@@ -512,6 +553,28 @@ Sin el codename, un create, update o partial update que envía un campo
 serializador usa el contexto.
 
 `requires_perm` y `context` necesitan la feature `tenancy`, como los codenames de arriba: sin ella el llamante es `None`, así que un campo `requires_perm` siempre está oculto y una escritura que lo envía siempre es `403`, incluso para un superusuario.
+
+**Leer la petición.** Un método `context` también puede leer la petición:
+
+```rust
+fn title(p: &Post, ctx: &SerializerContext) -> String {
+    match ctx.header("accept-language") {
+        Some("fr") => p.title_fr.clone(),
+        _ => p.title.clone(),
+    }
+}
+```
+
+| Método | Da |
+|---|---|
+| `ctx.header("accept-language")` | una cabecera; siempre `None` para `Authorization`, `Proxy-Authorization` y `Cookie`, que guardan secretos |
+| `ctx.query("expand")` | un valor de `?expand=…`, decodificado (en `QUERY`, de su cuerpo) |
+| `ctx.extension::<T>()` | un valor que tu middleware puso en la petición |
+
+La query es texto escrito por un cliente: compruébalo antes de fiarte. Imprimir el
+contexto con `{:?}` muestra solo el id del usuario y la marca de superusuario. En tu
+propio handler o en una prueba unitaria, `SerializerContext::with_request(&parts)`
+añade la petición.
 
 ### Entrada — las peticiones se validan y filtran
 
@@ -673,6 +736,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | Método | Propósito |
 |---|---|
 | `serializer::<S>()` | Conecta un serializador para salida + entrada tipadas (tri-dialecto). |
+| `list_serializer::<S>()` / `retrieve_serializer` / `create_serializer` / `update_serializer` | Otro serializador para esa acción ([ejemplo](#un-serializador-por-acción)). |
 | `select_related(&["author"])` | Une las filas FK para campos `nested` / `slug`. |
 | `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Carga los campos `many`, una consulta por relación. |
 | `filter_fields(&["…"])` | Habilita el filtrado `?field=value`. |
@@ -681,11 +745,18 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `ordering_fields(&["…"])` | Lista blanca de qué campos puede usar `?ordering=`. |
 | `page_size(n)` | Tamaño de página por defecto (≤ 100). |
 | `max_page_size(n)` | Sube o baja el propio tope del cliente (100 por defecto). |
+| `envelope(Envelope::new("data").field("status", "success"))` | Pone cada cuerpo de éxito dentro de un objeto exterior ([ejemplo](#mantener-la-forma-json-que-tus-clientes-conocen)). |
+| `page_size_param("per_page")` | Renombra la clave de consulta `?page_size=`. |
+| `unpaged(max_rows)` | Envía todas las filas de una vez, como mucho `max_rows`; más es un `400` ([ejemplo](#una-lista-corta-sin-páginas)). |
 | `max_offset(n)` | Fila más profunda para `?offset=` / `?page=`; por encima un 400 (10 000 por defecto, `0` lo quita). |
 | `count(false)` | Omite el `COUNT(*)`; `count` es entonces `null`. |
 | `pk_param(name)` | Renombra el parámetro de ruta de las rutas de detalle (`pk_param_name()` lo lee). |
 | `openapi_query(bool)` | Describe la ruta `QUERY` en el documento OpenAPI generado (necesita herramientas de OpenAPI 3.2). Apagado por defecto; la ruta se monta igualmente. |
 | `related_filter(fk_field, backend)` | Limita qué filas destino puede nombrar una FK del cuerpo; cualquier otra es un `422`. |
+| `write_hooks(MyHooks)` / `hook_timeout(limit)` | Ejecuta tu código alrededor de cada escritura, en su transacción ([ejemplo](#ejecutar-tu-código-al-guardar-una-fila-write_hooks)). |
+| `lookup_field("slug")` | Nombra las filas en la URL por este campo único ([ejemplo](#lookup_field-una-url-bonita-en-lugar-de-un-número)). |
+| `upsert_on_put()` | Un `PUT` sobre una clave ausente crea la fila ([ejemplo](#upsert_on_put-put-crea-una-fila-que-no-existe)). |
+| `singleton()` | Una fila por llamante en el prefijo, elegida por los filter backends ([ejemplo](#singleton-una-fila-por-usuario-en-una-url-fija)). |
 | `read_only()` | Solo GET. |
 | `allow_anonymous()` | Las escrituras sin codenames son intencionadas; sin él no se montan. |
 | `accept_forms()` | Lee también cuerpos urlencoded (por defecto: solo JSON, si no `415`). |
@@ -803,6 +874,94 @@ petición. `?cursor=<token>&page_size=20`:
 
 `page_size` / `limit` se limitan a `max_page_size` (100 por defecto).
 
+### Mantener la forma JSON que tus clientes conocen
+
+Los clientes de una API anterior quizá esperan cada respuesta dentro del mismo
+objeto exterior, un **envelope** (sobre): la carta son tus datos, el sobre es lo
+que los envuelve en el viaje. Quizá también llaman de otra forma al tamaño de
+página. Ambas cosas son una línea:
+
+```rust
+use rustango::api::viewset::{Envelope, ViewSet};
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .envelope(Envelope::new("data").field("status", "success"))
+    .page_size_param("per_page")
+    .read_only()
+    .router("/api/posts", pool.clone())
+```
+
+```text
+GET /api/posts/1
+{ "data": { "id": 1, "title": "Hi" }, "status": "success" }
+
+GET /api/posts?page=2&per_page=10
+{ "data": { "count": 137, "page": 2, "page_size": 10, "last_page": 14, "results": [ … ] }, "status": "success" }
+```
+
+- El sobre rodea cada éxito: lista, detalle, creación (una o varias),
+  actualización y `QUERY`. Un error nunca va dentro (los errores se cambian con
+  [`ErrorFormat`](api-conventions.md)), y un borrado sigue respondiendo un `204`
+  vacío.
+- `field(name, value)` añade un valor fijo, para que el documento
+  [OpenAPI](openapi.md) pueda describir el mismo objeto.
+- `page_size_param` solo renombra la clave de consulta. El antiguo `?page_size=`
+  ya no hace nada, y la clave `page_size` de la respuesta conserva su nombre.
+  `max_page_size` sigue siendo el tope. `"limit"` también sirve.
+- Un nombre que ya significa otra cosa (`page`, `cursor`, `offset`, `ordering`,
+  `search` o uno de tus filtros) provoca un panic al arrancar.
+
+¿Construyes a mano los enlaces siguiente y anterior? Dales el mismo nombre:
+
+```rust
+use rustango::api::pagination::page_number_links;
+
+let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_page");
+// links.next == Some("/api/posts?page=3&per_page=10")
+```
+
+### Una lista corta sin páginas
+
+Algunas tablas son cortas y lo seguirán siendo: países, monedas, ajustes. El cliente
+las quiere de una vez. `unpaged(max_rows)` envía todas las filas:
+
+```rust
+ViewSet::for_model(Country::SCHEMA, &["id", "name"])
+    .read_only()
+    .unpaged(300)
+    .router("/api/countries", pool.clone())
+```
+
+```text
+GET /api/countries
+{ "count": 249, "results": [ … ] }
+```
+
+- `max_rows` es un límite de seguridad, de 1 a 10 000. Si coinciden más filas, la
+  respuesta es un `400` que lo dice. Nunca recibes una lista incompleta sin aviso.
+- Los filtros, `?search=` y `?ordering=` funcionan; `?page=` y `?page_size=` no hacen nada.
+- `count` es el número de filas enviadas, así que no hay una consulta `COUNT(*)` extra.
+- Con paginación por cursor o limit/offset hay un panic al arrancar: elige una.
+
+### Paginar a mano
+
+Un endpoint escrito a mano o una lista HTML pueden usar los mismos helpers que el ViewSet. `Paginator` solo conoce números, nunca filas: le das el número de filas y el tamaño de página, y ejecutas la consulta tú con el `limit` y el `offset` que calcula. Un número de página demasiado pequeño o grande se acota, así que un `?page=` malo nunca da error.
+
+```rust
+use rustango::api::pagination::{LinkHeaderBuilder, PageInfo, Paginator};
+
+let paginator = Paginator::new(137, 20);             // 137 rows, 20 per page: 7 pages
+let page = paginator.get_page(2);
+let (limit, offset) = (page.limit(), page.offset()); // 20 and 20
+
+// A `Link` header with first, prev, next and last, ready for an API response.
+let link = LinkHeaderBuilder::new("/api/posts")
+    .with_page_info(PageInfo::new(2, 7))
+    .build();
+```
+
+Para un paginador HTML, `paginator.get_elided_page_range(page.number, 3, 2)` da las marcas de `1 2 … 11 12 13 … 49 50`. Para una tabla muy grande, `CursorPaginator` pagina por una clave en vez de por un offset; el `WHERE` lo escribes tú.
+
 ---
 
 ## Validación
@@ -862,6 +1021,38 @@ forma que envían tus propios handlers:
   datos oculta el texto del driver.
 - Un `5xx` nunca lleva la causa salvo que `RUSTANGO_DISCLOSE_ERRORS` esté
   definida. Se registra en el log; `message` es genérico.
+
+**Otra forma para los errores.** Los clientes antiguos pueden esperar su propio
+cuerpo de error. Da al router un formato de error, una función pequeña que escribe el
+cuerpo:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorFormatRouterExt, ErrorRenderer};
+
+struct OldShape;
+
+impl ErrorRenderer for OldShape {
+    fn render(&self, err: &ApiError, _: &ErrorContext<'_>) -> Response {
+        axum::Json(serde_json::json!({
+            "ok": false, "reason": err.message(), "fields": err.details(),
+        }))
+        .into_response()
+    }
+}
+
+let app = posts.router("/api/posts", pool.clone()).error_format(ErrorFormat::custom(OldShape));
+```
+
+```text
+POST /api/posts {"title": "ab"}
+422 { "ok": false, "reason": "invalid input", "fields": { "title": ["…"] } }
+```
+
+Escribe cada rechazo: un cuerpo inválido, un permiso que falta, un `404`. El estado y
+las cabeceras como `Retry-After` se mantienen. Consulta los
+[formatos de error](api-conventions.md).
 
 ---
 
@@ -957,6 +1148,186 @@ Sobre el límite → `429 Too Many Requests` + `Retry-After`. Los contadores son
 proceso; la clave del cliente es la IP de cliente de confianza (`TrustedRealIp`,
 si no el socket; ver [security.md](security.md)).
 Con `tenant_router` cada inquilino tiene sus propios presupuestos.
+
+---
+
+## Ejecutar tu código al guardar una fila: `write_hooks`
+
+Un **hook** es una función tuya que el framework llama en un momento fijo. Piensa en un
+paquete: puedes mirar dentro antes de cerrar la caja y pegar una etiqueta después. Escribe
+los momentos que necesites; los demás no hacen nada.
+
+```rust
+use rustango::api::viewset::{HookError, ViewSet, WriteCtx, WriteHooks};
+use rustango::core::Column as _;
+use rustango::http::api_errors::ApiError;
+
+struct PostHooks { mailer: Mailer }
+
+impl WriteHooks for PostHooks {
+    type Model = Post;
+
+    async fn before_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        if ctx.old().is_some_and(|post| post.locked) {
+            return Err(ApiError::conflict("this post is locked").into());
+        }
+        if let Some(title) = ctx.get(Post::title)? {
+            ctx.set(Post::slug, slugify(&title))?;
+        }
+        Ok(())
+    }
+
+    async fn after_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        Event { id: Auto::Unset, name: "saved".into() }.insert_tx(ctx.tx()).await?;
+        let mailer = self.mailer.clone();
+        ctx.after_commit(async move { mailer.send_news().await });
+        Ok(())
+    }
+}
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .write_hooks(PostHooks { mailer })
+    .tenant_router("/api/posts");
+```
+
+```text
+PATCH /api/posts/1 {"title": "New"}
+409 { "error": "conflict", "message": "this post is locked", "status": 409 }
+```
+
+| Método | Cuándo |
+|---|---|
+| `before_save` | el cuerpo pasó todas las comprobaciones, aún no se ha escrito nada |
+| `after_save` | la fila está escrita, pero aún sin confirmar (commit) |
+| `before_delete` / `after_delete` | alrededor de un borrado, suave o no |
+
+Todo ocurre en una sola **transacción**: se guarda todo o no se guarda nada. Si un hook
+devuelve un error, la fila vuelve a ser como era.
+
+| En `ctx` | Da |
+|---|---|
+| `old()` | la fila guardada antes de esta escritura, bloqueada; `None` al crear |
+| `get(Post::title)?` | el valor que guarda esta escritura; `None` si no toca la columna |
+| `set(Post::slug, "hi")?` | guarda otro valor, también en una columna que la API oculta; solo en `before_save` |
+| `tx()` | la transacción, para tus propias consultas |
+| `key()` | la clave primaria; `None` al crear hasta que la fila está escrita |
+| `parts()`, `user_id()`, `is_superuser()` | la petición y el usuario que inició sesión |
+| `after_commit(work)` | trabajo para cuando la fila esté guardada de verdad, como un correo |
+
+Conviene saber:
+
+- **Lo que pones se comprueba otra vez**: las reglas del campo y si quien llama puede
+  enlazar esa clave foránea. Antes del commit la fila debe seguir al alcance de quien
+  llama; si no, la respuesta es un `403`.
+- `set` rechaza una columna que fija un filter backend, una que guarda un secreto, una que
+  solo puede cambiar un superusuario, la del borrado suave, una columna generada y la clave
+  de una fila guardada. Es un fallo del hook, así que es un `500` registrado.
+- Un `ApiError` se envía tal cual. Una consulta fallida es un `500`. Si la base de datos
+  detiene dos escrituras que se esperan entre sí (un **deadlock**), toda la escritura se
+  repite una vez, hooks incluidos; otro conflicto perdido es un `503`.
+- Un hook también se ejecuta cuando un `PATCH` no cambia nada. Una creación masiva ejecuta
+  todos los `before_save`, escribe las filas y ejecuta todos los `after_save`.
+- El trabajo de `after_commit` se descarta si la escritura falla. La respuesta lo espera, y
+  un error en él solo se registra. Dentro de un bloque `atomic` abierto, espera a ese bloque.
+- **Usa `ctx.tx()`, no un pool**, y no hagas llamadas de red lentas en un hook: otras
+  peticiones esperan la fila que tienes. Todos los hooks de una escritura tienen 10 segundos
+  en total; después la respuesta es un `503`. Cámbialo con
+  `.hook_timeout(Duration::from_secs(3))`.
+- Las señales de modelo (`post_save` y las demás) no se disparan en las escrituras de un
+  ViewSet; usa un hook.
+- Con hooks de otro modelo hay un panic al arrancar.
+- `#[derive(ViewSet)]` no tiene hooks; usa el builder.
+
+---
+
+## Buscar una fila por otro campo, crear con PUT, una fila por usuario
+
+### `lookup_field`: una URL bonita en lugar de un número
+
+Por defecto, la URL nombra una fila por su clave primaria: `/api/pages/42`. Un **campo
+de búsqueda** (lookup field) es otra columna que nombra la fila, por ejemplo un slug (un
+nombre corto, cómodo en una URL):
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .tenant_router("/api/pages");
+```
+
+```text
+GET /api/pages/hello-world      200 {"id": 42, "slug": "hello-world", "title": "Hello"}
+GET /api/pages/Hello-World      404
+POST /api/pages {"slug": "news", "title": "News"}
+201  Location: /api/pages/news
+```
+
+- El campo debe ser único, no nulo, un entero, un texto o un UUID, y estar en los campos
+  que muestran las respuestas. Si no, el router entra en pánico al arrancar y dice por qué.
+- La comparación es exacta en todas las bases: `Hello` no encuentra `hello`. (MySQL suele
+  ignorar mayúsculas; aquí no.) En MySQL, dos slugs que solo difieren en mayúsculas chocan
+  igualmente al guardar: un `409`.
+- Tras la búsqueda, la petición sigue con la clave primaria, así que las demás reglas
+  funcionan como antes.
+
+### `upsert_on_put`: PUT crea una fila que no existe
+
+Un **upsert** es «actualizar, o insertar si falta». Con `upsert_on_put()`, un `PUT` sobre
+una clave sin fila la crea, en esa clave:
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .upsert_on_put()
+    .tenant_router("/api/pages");
+```
+
+```text
+PUT /api/pages/about {"title": "About us"}     201  Location: /api/pages/about
+PUT /api/pages/about {"title": "About"}        200  (la fila ya existe: reemplazada)
+```
+
+- Para crear, quien llama necesita el codename de **creación**; para reemplazar, el de
+  **actualización**. Con solo uno, el otro caso responde `404` o `403`.
+- La creación sigue las reglas de la creación: sus campos escribibles, los valores fijados
+  por los filter backends, sus hooks `add` y su límite de peticiones.
+- Si el cuerpo nombra otra clave que la URL, la respuesta es un `400`. Un cuerpo JSON puede
+  omitir la clave: viene de la URL.
+- La clave la elige el cliente: un campo de búsqueda, o una clave primaria que la base no
+  numera. Con una clave autonumérica, el router entra en pánico al arrancar.
+- Dos `PUT` para la misma clave nueva a la vez: uno crea la fila y el otro la reemplaza.
+  Dentro de tu propio bloque `atomic` abierto, el segundo puede recibir `409` o `503`.
+- Quien puede crear puede saber que una clave está ocupada, incluso por una fila que no
+  ve: recibe un `404` en lugar de una fila nueva. Cualquier campo único revela lo mismo.
+
+### `singleton`: una fila por usuario, en una URL fija
+
+Algunos datos tienen una fila por usuario, como los ajustes. Una ruta **singleton** sirve
+esa fila en el propio prefijo, sin clave en la URL. Tu filter backend elige la fila:
+
+```rust
+ViewSet::for_model(Settings::SCHEMA, &["theme", "language"])
+    .filter_backend(OwnedBy::new("user_id"))
+    .singleton()
+    .upsert_on_put()
+    .tenant_router("/api/me/settings");
+```
+
+```text
+GET   /api/me/settings                      404   (nada guardado aún)
+PUT   /api/me/settings {"theme": "dark"}    201
+PATCH /api/me/settings {"language": "fr"}  200
+GET   /api/me/settings                      200 {"theme": "dark", "language": "fr"}
+```
+
+- Solo monta `GET`, `PUT` y `PATCH`: ni lista, ni `POST`, ni `DELETE`.
+- Necesita al menos un filter backend; si no, el router entra en pánico al arrancar.
+- Con `upsert_on_put()`, un `PUT` crea la fila. Un filter backend debe fijar entonces un
+  campo **único** (aquí `user_id`), para que dos primeras peticiones no creen dos filas.
+  Sin eso, la creación es un `500` registrado en el log.
+- Si el filtro aún encuentra dos filas, la respuesta es un `500` registrado: corrige el backend.
+
+`#[derive(ViewSet)]` no tiene ninguno de los tres; usa el builder. Funcionan igual en
+PostgreSQL, MySQL y SQLite, con `router` y `tenant_router`.
 
 ---
 

@@ -34,6 +34,7 @@ en tu terminal a SMTP real con un cambio de una línea — sin tocar el código 
 - [Plantillas](#plantillas)
 - [Envíalo fuera de la petición](#envíalo-fuera-de-la-petición)
 - [Referencia](#referencia)
+- [Notificaciones por varios canales](#notificaciones-por-varios-canales)
 - [Véase también](#véase-también)
 
 ---
@@ -104,6 +105,7 @@ email_subject_prefix = "[My App] "        # before mail_admins / mail_managers s
 admins               = ["ops@example.com"]
 managers             = ["team@example.com"]
 # file_email_dir     = "var/mail"         # needed with backend = "file"
+# allow_recipients  = ["*@example.com"]   # only these may get mail (see below)
 ```
 
 `smtp_username` y `smtp_password` solo funcionan juntos. Sin ninguno de los dos,
@@ -112,6 +114,48 @@ el mailer se conecta sin iniciar sesión.
 El backend SMTP necesita la característica `email-smtp`, que `batteries` (y así las plantillas
 `fullstack` y `tenant`) ya activa. Con la plantilla `api`, pasa `--features email-smtp` a
 `cargo rustango new` o añádela a la línea `rustango` de tu `Cargo.toml`.
+
+### Escribe solo a quien permites
+
+Un servidor de pruebas suele usar una copia de los datos reales. Un clic equivocado, y clientes reales
+reciben un correo de prueba. `allow_recipients` es una lista de invitados en la puerta: quien no está en
+ella no recibe correo.
+
+```toml
+# config/staging_settings.toml
+[mail]
+allow_recipients = ["*@example.com", "ada@partner.example"]
+```
+
+| Escribes | Quién puede recibir correo |
+|---|---|
+| nada (por defecto) | todos |
+| `"ada@partner.example"` | esta única dirección |
+| `"*@example.com"` | toda dirección de `example.com`, no de `sub.example.com` |
+| `[]` | nadie: se rechaza todo el correo |
+
+Se comprueban To, Cc y Bcc. Una dirección que no está en la lista detiene el mensaje **entero**, para
+todos, y `send` devuelve `MailError::RecipientNotAllowed`:
+
+```text
+recipient not allowed: eve@live.test (not in [mail] allow_recipients); nothing was sent
+```
+
+En el dominio dan igual mayúsculas y minúsculas. Antes de la `@` sí importan: `Ada@` no es `ada@`.
+Una entrada que no es ni dirección ni `*@domain` (como `example.com`) da `MailError::Config`, así que un
+error de escritura detiene la app al arrancar. Desde el entorno, escribe una lista:
+`RUSTANGO__MAIL__ALLOW_RECIPIENTS='["*@example.com"]'`. Un correo en cola que se rechaza falla para
+siempre; no se reintenta.
+
+La lista cubre todo mailer de `from_settings`, el que das a `Cli::mailer` (cuando la `Cli` tiene tus
+ajustes) y `sendtestemail`. ¿Creas un mailer y lo usas sin `Cli`? Entonces ponle la lista tú mismo:
+
+```rust
+use rustango::email::RecipientAllowList;
+
+let list = RecipientAllowList::parse(["*@example.com"])?;
+let mailer = list.wrap(Arc::new(my_mailer));
+```
 
 ### Mantén la contraseña SMTP fuera de git
 
@@ -440,7 +484,44 @@ trabajo con el mailer, mira
 
 **`MailError`:** `InvalidMessage` (incompleto) · `BadHeader` (inyección CRLF) ·
 `Transport` (fallo de backend/entrega, el único que `EmailJob` reintenta) ·
-`Rejected` (el servidor SMTP rechaza el mensaje de forma definitiva) · `Config` (sección `[mail]` incorrecta).
+`Rejected` (el servidor SMTP rechaza el mensaje de forma definitiva) · `RecipientNotAllowed` (`allow_recipients`) · `Config` (sección `[mail]` incorrecta).
+
+---
+
+## Notificaciones por varios canales
+
+Un evento, muchos destinos: «Alice se registró» puede enviar un correo, guardar una fila, escribir una línea de log y avisar a una sala de chat. Escribe la notificación una vez y `notify` la envía a cada canal que rellenaste. Un canal que falla no detiene a los demás. Necesita la feature `notifications`.
+
+```rust
+use rustango::email::Email;
+use rustango::notifications::{
+    notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
+};
+
+struct Welcome { name: String }
+
+impl Notification<User> for Welcome {
+    fn build(&self, user: &User) -> NotificationDispatch {
+        NotificationDispatch {
+            email: Some(Email::new().to(&user.email).subject("Welcome!").body("Thanks for signing up.")),
+            database: Some(serde_json::json!({ "type": "user.welcome", "name": self.name })),
+            log: Some(format!("welcomed {}", user.email)),
+            broadcast: None,
+        }
+    }
+}
+
+impl Notifiable for User {
+    fn notification_id(&self) -> Option<i64> { Some(self.id) }
+}
+
+let ctx = NotificationContext::new()
+    .with_mailer(mailer)
+    .with_database(pool.clone(), "user_notifications");
+let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await;
+```
+
+Un canal sin contenido (`None`) se omite. El contenido para un canal que no configuraste en el contexto se marca como fallido; los demás canales se ejecutan igual. El canal de base de datos inserta en la tabla que nombres, con las columnas `notifiable_id` (bigint), `type` (text), `data` (JSON) y `created_at`; crea esa tabla en tu propia migración. Si `notification_id` devuelve `None`, se omite para ese usuario. El canal de broadcast llama a una función que das a `with_broadcast`; `notifications::slack::webhook_callback(url)` es una para un webhook de Slack (necesita `http-client`). `notify_many` envía una notificación a una lista de usuarios. `result.delivered_count()` y `result.no_failures()` te dicen qué pasó.
 
 ---
 

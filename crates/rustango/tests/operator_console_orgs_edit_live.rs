@@ -19,6 +19,9 @@
 #[path = "support/field_text.rs"]
 mod field_text;
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -77,9 +80,9 @@ async fn boot() -> Option<(axum::Router, String, rustango::sql::PgPool, String)>
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
-    // Seed an operator. Pre-hashed password = "letmein".
+    // Seed an operator. Pre-hashed password = &secrets::password("letmein").
     let username = unique("op");
-    let password = "letmein".to_owned();
+    let password = secrets::password("letmein");
     let hash = rustango::auth::passwords::hash(&password).unwrap();
     let mut op = rustango::tenancy::Operator::new(username.clone(), hash);
     op.created_at = now();

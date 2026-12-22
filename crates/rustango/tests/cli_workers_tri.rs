@@ -26,6 +26,8 @@ const CHILD: &str = "RUSTANGO_TEST_CLI_WORKERS_CHILD";
 const OUT: &str = "RUSTANGO_TEST_CLI_WORKERS_OUT";
 const DIR: &str = "RUSTANGO_TEST_CLI_WORKERS_DIR";
 const QUEUE: &str = "cli_workers_tri";
+/// Mode `tenancy_cache`: the shared cache's database and table.
+const CACHE: &str = "RUSTANGO_TEST_CLI_WORKERS_CACHE";
 
 #[derive(Serialize, Deserialize)]
 struct Ping;
@@ -111,9 +113,61 @@ async fn with_tenant_jobs(cli: Cli, log: PathBuf) -> Cli {
     cli.tenant_jobs(jobs)
 }
 
-/// What the cases below start: `CHILD` is `single`, `tenancy`, `wait`,
-/// `tenancy_wait`, `v1` (all `run-workers`), or `apply` / `tenancy_apply`
-/// (`dbmigrate apply`).
+/// `Cli::tenant_tasks` with one pass over the tenants: `task <slug> <queued jobs>` each.
+/// A worker's bus on the registry sends nothing.
+#[cfg(all(feature = "tenancy", feature = "sse"))]
+async fn publish_in_the_registry(log: &Path) {
+    use rustango::http::sse::BusError;
+    match registry_bus().await.publish(&1, &1).await {
+        Err(BusError::InRegistry) => append(log, "event refused"),
+        other => append(log, &format!("event: {other:?}")),
+    }
+}
+
+#[cfg(all(feature = "tenancy", feature = "sse"))]
+async fn registry_bus() -> rustango::http::sse::ClusterEventBus<i64, i64> {
+    use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope};
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![1; 32]);
+    let channel = EventChannel::new(EventScope::global("app"), "all", &secret);
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let registry = rustango::sql::Pool::connect(&url).await.unwrap();
+    ClusterEventBus::table(&registry, channel).unwrap()
+}
+
+#[cfg(feature = "tenancy")]
+fn with_tenant_task(cli: Cli, log: PathBuf, workers: bool) -> Cli {
+    cli.tenant_tasks(move |pools| async move {
+        tokio::spawn(async move {
+            let log = &log;
+            pools
+                .for_each_tenant(|org, pool| async move {
+                    if std::env::var(CHILD).as_deref() == Ok("tenancy_wait")
+                        && !snapshot(&pool).await.iter().any(|l| l.contains("cw_t"))
+                    {
+                        append(log, "task before the migration");
+                    }
+                    let queue = rustango::jobs::pg::PgJobQueue::with_workers(pool, 0);
+                    append(
+                        log,
+                        &format!("task {} {}", org.slug, queue.pending_count().await),
+                    );
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .await
+                .expect("the tenant list");
+            if workers {
+                #[cfg(feature = "sse")]
+                publish_in_the_registry(log).await;
+            }
+            append(log, "task done");
+        });
+        Ok(())
+    })
+}
+
+/// What the cases below start: `CHILD` is `single`, `probed`, `tenancy`, `wait`,
+/// `tenancy_wait`, `tenancy_cache`, `tenancy_events`, `v1` (all `run-workers`), `tenancy_serve`
+/// (`runserver` with a tenant task only), or `apply` / `tenancy_apply` (`dbmigrate apply`).
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
 async fn child() {
@@ -123,6 +177,21 @@ async fn child() {
     let out = PathBuf::from(std::env::var(OUT).unwrap());
     let log = out.join("log");
     let dir = std::env::var_os(DIR).map(PathBuf::from);
+    #[cfg(feature = "cache")]
+    if let Ok(cache) = std::env::var(CACHE) {
+        let (table, url) = cache.split_once('@').unwrap();
+        let pool = rustango::sql::Pool::connect(url).await.unwrap();
+        let cache = rustango::cache::DatabaseCache::new(pool, table);
+        assert!(rustango::cache::configure_shared(std::sync::Arc::new(
+            cache
+        )));
+    }
+    #[cfg(all(feature = "tenancy", feature = "sse"))]
+    let _bus = if mode == "tenancy_events" {
+        Some(registry_bus().await)
+    } else {
+        None
+    };
     let mut cli = Cli::new();
     if let Some(dir) = dir {
         cli = cli.migrations_dir(dir);
@@ -138,10 +207,14 @@ async fn child() {
     if mode.starts_with("tenancy") {
         cli = cli.tenancy();
     }
+    let serves = mode == "tenancy_serve";
     if mode.starts_with("tenancy") && !applies {
         #[cfg(feature = "tenancy")]
         {
-            cli = with_tenant_jobs(cli, log.clone()).await;
+            if !serves {
+                cli = with_tenant_jobs(cli, log.clone()).await;
+            }
+            cli = with_tenant_task(cli, log.clone(), !serves);
         }
         #[cfg(not(feature = "tenancy"))]
         unreachable!("the tenancy modes are started only under the tenancy feature");
@@ -174,6 +247,8 @@ async fn child() {
     let cli = cli.on_shutdown(move || async move { append(&hook, "hook") });
     let args = if applies {
         vec!["dbmigrate".to_owned(), "apply".to_owned()]
+    } else if serves {
+        vec!["runserver".to_owned()]
     } else {
         vec!["run-workers".to_owned()]
     };
@@ -198,16 +273,58 @@ struct Run {
     child: std::process::Child,
     out: tempfile::TempDir,
     port: u16,
+    /// `RUSTANGO_PROBE_ADDR`'s port; mode `single` gets no such variable.
+    probes: u16,
     err: PathBuf,
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 impl Run {
     fn start(url: &str, mode: &str, out: tempfile::TempDir, dir: Option<&Path>) -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        Self::start_probing(url, mode, out, dir, free_port())
+    }
+
+    /// Tenant workers with a shared `DatabaseCache` on `table` at `cache_url`.
+    #[cfg(all(feature = "tenancy", feature = "cache"))]
+    fn with_cache(registry_url: &str, cache_url: &str, table: &str) -> Self {
+        let cache = format!("{table}@{cache_url}");
+        let out = tempfile::tempdir().unwrap();
+        Self::spawn(
+            registry_url,
+            "tenancy_cache",
+            out,
+            None,
+            free_port(),
+            Some(cache),
+        )
+    }
+
+    fn start_probing(
+        url: &str,
+        mode: &str,
+        out: tempfile::TempDir,
+        dir: Option<&Path>,
+        probes: u16,
+    ) -> Self {
+        Self::spawn(url, mode, out, dir, probes, None)
+    }
+
+    fn spawn(
+        url: &str,
+        mode: &str,
+        out: tempfile::TempDir,
+        dir: Option<&Path>,
+        probes: u16,
+        cache: Option<String>,
+    ) -> Self {
+        let port = free_port();
         let err = out.path().join("stderr");
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--ignored", "--exact", "child", "--nocapture"])
@@ -221,6 +338,12 @@ impl Run {
         if let Some(dir) = dir {
             cmd.env(DIR, dir);
         }
+        if let Some(cache) = cache {
+            cmd.env(CACHE, cache);
+        }
+        if mode != "single" {
+            cmd.env("RUSTANGO_PROBE_ADDR", format!("127.0.0.1:{probes}"));
+        }
         // Schema tenants: the child derives the fixture's tenant logins.
         #[cfg(all(feature = "postgres", feature = "tenancy"))]
         {
@@ -233,6 +356,7 @@ impl Run {
             child: cmd.spawn().unwrap(),
             out,
             port,
+            probes,
             err,
         }
     }
@@ -243,6 +367,36 @@ impl Run {
 
     fn log(&self) -> String {
         std::fs::read_to_string(self.out.path().join("log")).unwrap_or_default()
+    }
+
+    /// The status `path` answers on the probe port; `None`: nothing listens.
+    async fn probe(&self, path: &str) -> Option<u16> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", self.probes))
+            .await
+            .ok()?;
+        let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.ok()?;
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).await.ok()?;
+        reply.split(' ').nth(1)?.parse().ok()
+    }
+
+    /// Up but not ready: what a pod that waits for migrations must answer.
+    #[cfg(any(feature = "sqlite", feature = "tenancy"))]
+    async fn assert_waiting(&self) {
+        until("the probes to listen", async || self.probe("/health").await).await;
+        assert_eq!(self.probe("/health").await, Some(200), "{}", self.stderr());
+        assert_eq!(self.probe("/ready").await, Some(503), "{}", self.stderr());
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "tenancy"))]
+    async fn until_ready(&self) {
+        until("/ready to answer 200", async || {
+            (self.probe("/ready").await == Some(200)).then_some(())
+        })
+        .await;
+        assert_eq!(self.probe("/health").await, Some(200));
     }
 
     async fn exit(&mut self) -> std::process::ExitStatus {
@@ -295,6 +449,11 @@ async fn workers_run_and_stop(url: &str, mode: &str) {
             .is_err(),
         "run-workers listens on {}",
         run.port
+    );
+    assert_eq!(
+        run.probe("/health").await,
+        None,
+        "probes are off by default"
     );
     let status = run.sigterm_and_exit().await;
     assert_eq!(status.code(), Some(0), "{}", run.stderr());
@@ -455,6 +614,28 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
             .filter(|l| !tenant_schemas.iter().any(|p| l.starts_with(p.as_str())))
             .collect()
     };
+    // The server hands its task the tenants' own pools: only A has a job queued.
+    let mut server = Run::start(
+        tt.registry_url(),
+        "tenancy_serve",
+        tempfile::tempdir().unwrap(),
+        None,
+    );
+    until("the server's tenant task", async || {
+        if let Ok(Some(s)) = server.child.try_wait() {
+            panic!("runserver exited with {s}: {}", server.stderr());
+        }
+        server.log().contains("task done").then_some(())
+    })
+    .await;
+    let (a, b) = (&tt.org(Side::A).slug, &tt.org(Side::B).slug);
+    assert_eq!(server.log(), format!("task {a} 1\ntask {b} 0\ntask done\n"));
+    assert_eq!(
+        server.sigterm_and_exit().await.code(),
+        Some(0),
+        "{}",
+        server.stderr()
+    );
     let before = registry_only(snapshot(&registry).await);
     let mut run = Run::start(
         tt.registry_url(),
@@ -468,11 +649,16 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
             if let Ok(Some(s)) = run.child.try_wait() {
                 panic!("run-workers exited with {s}: {}", run.stderr());
             }
-            run.log().contains("tenant-job-ran").then_some(())
+            let log = run.log();
+            (log.contains("tenant-job-ran") && log.contains("task done")).then_some(())
         }),
     )
     .await;
-    assert!(started.is_ok(), "no tenant job ran: {}", run.stderr());
+    assert!(
+        started.is_ok(),
+        "no tenant job or task ran: {}",
+        run.stderr()
+    );
     assert!(
         tokio::net::TcpStream::connect(("127.0.0.1", run.port))
             .await
@@ -480,10 +666,17 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
         "run-workers listens on {}",
         run.port
     );
+    run.until_ready().await;
     let status = run.sigterm_and_exit().await;
     assert_eq!(status.code(), Some(0), "{}", run.stderr());
     let log = run.log();
     assert_eq!(log.lines().last(), Some("hook"), "{log}");
+    assert!(
+        log.contains(&format!("task {b} 0")),
+        "run-workers runs the tenant task too: {log}"
+    );
+    #[cfg(feature = "sse")]
+    assert!(log.contains("event refused"), "{log}");
     assert_eq!(
         registry_only(snapshot(&registry).await),
         before,
@@ -491,7 +684,59 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
     );
 }
 
+/// A shared cache in the registry's database stops the boot, also through
+/// another login name or a qualified table; one elsewhere does not.
+#[cfg(all(feature = "tenancy", feature = "cache"))]
+async fn registry_cache<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    schema: bool,
+) {
+    use rustango::testkit::two_tenants::Side;
+    let registry = tt.registry_url();
+    let org = tt.org(Side::A);
+    // `rustango_cache` of the registry, then one of a tenant.
+    let elsewhere = match &org.schema_name {
+        Some(s) => (registry.to_owned(), format!("{s}.rustango_cache")),
+        None => (
+            org.database_url.clone().unwrap(),
+            "rustango_cache".to_owned(),
+        ),
+    };
+    let sep = if registry.contains('?') { '&' } else { '?' };
+    let alias = if schema {
+        format!("{registry}{sep}application_name=other")
+    } else {
+        registry.to_owned()
+    };
+    let mut run = Run::with_cache(registry, &alias, "rustango_cache");
+    assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
+    assert!(
+        run.stderr().contains("the registry's database"),
+        "{}",
+        run.stderr()
+    );
+    let mut run = Run::with_cache(registry, &elsewhere.0, &elsewhere.1);
+    run.until_ready().await;
+    let status = run.sigterm_and_exit().await;
+    assert_eq!(status.code(), Some(0), "{}", run.stderr());
+}
+
 /// An engine v2 project with one table, for the wait cases.
+/// An event bus on the registry stops the boot.
+#[cfg(all(feature = "tenancy", feature = "sse"))]
+async fn registry_events<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+) {
+    let out = tempfile::tempdir().unwrap();
+    let mut run = Run::start(tt.registry_url(), "tenancy_events", out, None);
+    assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
+    let err = run.stderr();
+    assert!(
+        err.contains("`rustango_events` in the tenant registry"),
+        "{err}"
+    );
+}
+
 #[cfg(any(feature = "sqlite", feature = "tenancy"))]
 fn v2_project() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -517,10 +762,12 @@ async fn sqlite_waits_for_migrations_and_never_applies_them() {
     let project = v2_project();
     let dir = project.path().join("migrations");
     let mut run = Run::start(&url, "wait", tempfile::tempdir().unwrap(), Some(&dir));
+    run.assert_waiting().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     if let Ok(Some(s)) = run.child.try_wait() {
         panic!("run-workers exited with {s}: {}", run.stderr());
     }
+    run.assert_waiting().await;
     assert_eq!(
         run.log(),
         "",
@@ -532,12 +779,29 @@ async fn sqlite_waits_for_migrations_and_never_applies_them() {
         run.log().contains("job-ran").then_some(())
     })
     .await;
+    run.until_ready().await;
     assert_eq!(
         run.sigterm_and_exit().await.code(),
         Some(0),
         "{}",
         run.stderr()
     );
+}
+
+/// A taken probe port stops the boot, before anything runs.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_a_taken_probe_port_stops_the_boot() {
+    let (url, _db) = url(rustango::testkit::matrix::Backend::Sqlite)
+        .await
+        .unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let out = tempfile::tempdir().unwrap();
+    let mut run = Run::start_probing(&url, "probed", out, None, port);
+    assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
+    assert!(run.stderr().contains("--probe-addr"), "{}", run.stderr());
+    assert_eq!(run.log(), "", "the workers started");
 }
 
 /// Without a ledger there is nothing to wait on: refused, and
@@ -689,15 +953,22 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         tempfile::tempdir().unwrap(),
         Some(&dir),
     );
+    run.assert_waiting().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     if let Ok(Some(s)) = run.child.try_wait() {
         panic!("run-workers exited with {s}: {}", run.stderr());
     }
+    run.assert_waiting().await;
     assert_eq!(snapshot(&pool).await, before, "the workers migrated");
     let tenant = rustango::sql::Pool::connect(&tenant_url).await.unwrap();
     assert!(
         !snapshot(&tenant).await.iter().any(|l| l.contains("cw_t")),
         "the workers migrated the tenant"
+    );
+    assert_eq!(
+        run.log(),
+        "",
+        "the workers or the tenant task ran too early"
     );
     let mut second = apply(&registry_url);
     assert_eq!(second.exit().await.code(), Some(0), "{}", second.stderr());
@@ -707,15 +978,18 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         .dispatch(&Ping)
         .await
         .unwrap();
-    assert_eq!(
-        run.log(),
-        "",
-        "the workers ran before the fleet was current"
-    );
     until("the workers to start", async || {
         run.log().contains("tenant-job-ran").then_some(())
     })
     .await;
+    run.until_ready().await;
+    // Workers may start as soon as the last tenant is current, so the task
+    // itself says whether its tenant was.
+    until("the tenant task", async || {
+        run.log().contains("task waiting").then_some(())
+    })
+    .await;
+    assert!(!run.log().contains("before the migration"), "{}", run.log());
     assert_eq!(
         run.sigterm_and_exit().await.code(),
         Some(0),
@@ -765,6 +1039,10 @@ macro_rules! tenancy_cases {
                 return;
             };
             tenancy_workers(&tt).await;
+            #[cfg(feature = "sse")]
+            registry_events(&tt).await;
+            #[cfg(feature = "cache")]
+            registry_cache(&tt, stringify!($ctor) == "schema").await;
         }
     )*};
 }

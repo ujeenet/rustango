@@ -412,6 +412,7 @@ Drei weitere Registrierungsmakros hängen sich in das Verhalten eines registrier
   einer Warnung übersprungen.) Unter `with_user_perms` braucht ein GET `{table}.view`
   und ein POST/PUT/PATCH/DELETE `{table}.change`; ergänze `perm = "publish"`, um
   `{table}.publish` zu verlangen.
+  [Weiter unten](#eine-eigene-seite-im-admin-rahmen): die Seite im Admin-Rahmen rendern.
 - **Queryset-Einschränkung** —
   `register_queryset_scope!("posts", hook)`, wobei `hook: fn(&Parts) -> Vec<Filter>`
   einschränkt, was eine Anfrage sehen kann (z. B. nur die Zeilen des aktuellen
@@ -440,6 +441,69 @@ Für gröbere, codename-basierte Zugriffskontrolle sperrt `Builder::with_user_pe
 jede Tabelle auf `{table}.view` / `.add` / `.change` / `.delete`: fehlendes `view`
 verbirgt das Modell und liefert angemeldeten Nutzern bei direkten Treffern 403 mit `{table}.view` (ohne Anmeldung 404), fehlendes `change` rendert es
 schreibgeschützt, und fehlendes `add` / `delete` entfernt diese Schaltflächen.
+
+### Eine eigene Seite im Admin-Rahmen
+
+Eine benutzerdefinierte View kann mit jeder Response antworten. Soll ihre Seite
+wie der Rest des Admins aussehen (Seitenleiste, Marke, Meldungen), hol dir
+`AdminViewCtx` aus dem Request und lass ihn die Seite rendern:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use rustango::sql::Pool;
+
+async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response(); // not an admin request
+    };
+    let mut body = AdminHtml::text("42 posts, 3 drafts");
+    if ctx.holds("posts", "publish") {
+        body = body
+            .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+            .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+            .push(AdminHtml::trusted(r#"">"#))
+            .push(ctx.csrf_input())
+            .push(AdminHtml::trusted(
+                "<button>Publish the drafts</button></form>",
+            ));
+    }
+    ctx.render(AdminPage::new("Post statistics", body))
+}
+
+rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+```
+
+- **Wer hineindarf**, ändert sich nicht: Der Admin prüft zuerst den Login und den
+  Codename der View. Erst danach trägt der Request einen `AdminViewCtx`; überall
+  sonst liefert `from_extensions` `None`.
+- **`holds(table, codename)`** fragt die Rechteprüfung des Admins selbst. Ein
+  Superuser hat alles, und ein persönliches Verbot schlägt das Recht einer Rolle.
+  Das Ergebnis ist `false` für eine Tabelle, die dieser Admin nicht zeigt, und für
+  `add`, `change` und `delete` auf einer schreibgeschützten Tabelle. Prüfe es in
+  der View, die die Arbeit macht, noch einmal: Ein versteckter Button hindert
+  niemanden am Absenden.
+- **`AdminHtml`** hat zwei Eingänge. `text` escapt; nimm es für jeden Wert von
+  einem Benutzer oder aus der Datenbank. `trusted` schreibt Markup unverändert;
+  nimm es nur für eigenes Markup oder ein Template, das seine Werte escapt.
+- **`csrf_input()`** gehört in jedes Formular, das an den Admin sendet. Ein
+  Inline-`<script>` oder -`<style>` braucht unter einer strengen Content Security
+  Policy `nonce="{csp_nonce()}"`.
+- `AdminPage` kennt außerdem `with_subtitle`, `with_crumbs` (Links zu
+  übergeordneten Seiten, als `AdminCrumb::new(label, url)`) und `with_status`,
+  etwa 422 für ein Formular, das mit seinen Fehlern erneut erscheint.
+- **Nur Ihre Seiten.** Mit `#[rustango(access = "own_pages")]` am Modell hat der
+  Admin für die Tabelle weder Liste noch Formular, Löschen oder Sammelaktion,
+  auch nicht für Superuser. Ihre Views dürfen dann deren Pfade nutzen: `""` ist
+  die Seite, auf die die Seitenleiste verweist, `"new"` der Link zum Anlegen,
+  `"{id}"` eine Zeile. Die Codenamen gelten wie bisher.
+- **`read_only(table)`** sagt, ob der Admin dort für alle schreibgeschützt ist.
+  Fragen Sie das vor einem Schreibzugriff ab, der einen eigenen Codenamen
+  braucht, etwa `publish`.
 
 ---
 
@@ -638,47 +702,40 @@ Admin ignoriert es.
 
 ### Farben, Schriften und Theme
 
-Alle Farben stehen in einer Token-Datei, `styles/tokens.css`, als CSS-Custom-Properties
-(`--rg-bg`, `--rg-fg`, `--rg-primary`, …), mit hellem und dunklem Wert nebeneinander
-(`light-dark()`). Admin, Tenant-Login, Operator-Konsole und Fehlerseiten lesen nur
-diese Tokens; kein anderes Stylesheet und kein Template enthält eine Farbe, und ein
-Test schlägt fehl, wenn doch. Eine Markenfarbe setzt ein Token, `--rg-brand`; Hover-,
-Soft- und Dark-Mode-Töne werden daraus in der Token-Datei abgeleitet. Zum Umfärben
-überschreiben Sie Tokens in einem eigenen `:root { … }`-Block.
+Alle eingebauten Seiten teilen sich ein Theme: das Admin, der Tenant-Login, die Operator-Konsole, die Fehlerseiten, die Willkommensseite und die Debug-Seiten. Es besteht aus zwei Dateien in `styles/`:
 
-Das Theme folgt dem System (`auto`), bis der Benutzer mit dem Button in der oberen
-Leiste hell oder dunkel wählt; die Wahl bleibt in `localStorage`. Die Tokens brauchen
-einen Browser ab 2024 (`light-dark()`, relative Farben).
+- `tokens.css` enthält jedes Design-Token als CSS-Custom-Property: Farben (`--rg-bg`, `--rg-fg`, `--rg-primary`, …, hell und dunkel nebeneinander über `light-dark()`), Schriften (`--rg-font-body`, `--rg-font-head`, `--rg-font-mono`), Schriftgrößen (`--rg-fs-xs` … `--rg-fs-2xl`), Abstände (`--rg-s1` … `--rg-s7`), Radien (`--rg-r1` … `--rg-r4`), Schatten (`--rg-shadow-1` … `-3`) und Stapelung (`--rg-z-*`).
+- `theme.css` enthält die Komponentenregeln und liest nur diese Tokens.
 
-**Eigenes Theme.** `[theme] css = "static/theme.css"`, `Builder::theme_css(css)`
-oder `rustango::theme::set_css(css)` lädt Ihr Stylesheet nach dem eingebauten
-Theme auf jeder Seite (Admin, Tenant-Login, Operator-Konsole, Fehler-, Willkommens-
-und Debug-Seiten). Überschriebene Tokens (`--rg-brand`, `--rg-r2`, `--rg-font-body`, …)
-gelten überall. `tokens.css` enthält auch Schriften, Größen (`--rg-fs-*`), Abstände
-(`--rg-s*`), Radien (`--rg-r*`), Schatten und `--rg-z-*`. `[brand] primary_color`
-bleibt die Abkürzung für `--rg-brand`.
+Kein anderes Template und kein Rust-String enthält einen `<style>`-Block, ein `style="…"`-Attribut oder eine Farbe; ein Test schlägt fehl, wenn doch.
 
-Das Seiten-CSS ist eine Datei, `theme.css`, unter der Static-URL (Standard
-`/__static__`) mit ihren Schriften: Instrument Sans, Red Hat Text und Spline Sans Mono,
-Latin-Subset, selbst gehostet unter der SIL Open Font License (`fonts/OFL.txt` liegt
-daneben). Nichts kommt von einem CDN, und jeder Font-Stack fällt auf Systemschriften
-zurück. Links tragen `?v=<hash>`, daher werden die Dateien ein Jahr gecacht und ein
-neuer Build bekommt neue URLs. Zeigt `static_url` auf einen anderen Host, liefern Sie
-dort auch `theme.css` und `fonts/` aus.
+**Dein eigenes Theme.** Richte `[theme] css` auf ein Stylesheet, oder rufe `Builder::theme_css(css)` oder im Code `rustango::theme::set_css(css)` auf. Es lädt auf jeder Seite nach dem eingebauten Theme, daher stylt das Überschreiben eines Tokens alle um:
 
-**Strenge CSP.** Stylesheet und Schriften kommen vom selben Origin, also deckt
-`default-src 'self'` sie ab. Tokens und Markenfarbe sind ein Inline-`<style>`, die
-Skripte Inline-`<script>`, jeweils mit der Nonce des Requests. Keine Seite nutzt ein
-`style="…"`-Attribut oder einen Inline-Event-Handler.
+```toml
+[theme]
+css = "static/theme.css"
+```
 
-Nach Anlegen, Speichern, Löschen oder einer Sammelaktion zeigt die nächste Seite eine
-kurze Bestätigung, die sich nach fünf Sekunden ausblendet. Der Redirect trägt einen
-festen Code (`?_notice=saved`), nie Text, ein präparierter Link zeigt also nur eine der
-Standardmeldungen.
+```css
+/* static/theme.css */
+:root {
+  --rg-brand: #0f766e;
+  --rg-r2: 2px;
+  --rg-font-body: "Inter", system-ui, sans-serif;
+}
+```
 
-Die Anmeldeseite listet Fakten aus der Konfiguration dieses Servers: Anmeldemethoden,
-Zwei-Faktor, die Flags des Session-Cookies und das Audit-Log. Die Version zeigt sie nie;
-die Startseite zeigt sie nach der Anmeldung.
+Die Datei wird einmal beim Start gelesen und als `theme-override.css?v=<hash>` neben `theme.css` ausgeliefert; Seiten, die das Theme inline einbetten (Fehlerseiten, Willkommen), betten sie ebenfalls ein. Eine Datei, die `</style` enthält, wird abgelehnt. `[brand] primary_color` bleibt die Abkürzung für `--rg-brand`; Hover-, Soft- und Dark-Töne werden daraus abgeleitet. Template-Block-Overrides funktionieren weiterhin obendrauf.
+
+Das Theme folgt dem System (`auto`), bis der Benutzer mit dem Button in der oberen Leiste hell oder dunkel wählt; die Wahl bleibt in `localStorage`. Die Tokens brauchen einen Browser ab 2024 (`light-dark()`, relative Farben).
+
+`theme.css` wird unter der Static-URL (standardmäßig `/__static__`) mit seinen Schriften ausgeliefert: Instrument Sans, Red Hat Text und Spline Sans Mono, Latin-Subset, selbst gehostet unter der SIL Open Font License (`fonts/OFL.txt` liegt daneben). Nichts kommt von einem CDN. Jeder Font-Stack fällt auf Systemschriften zurück. Links tragen `?v=<hash>`, daher werden die Dateien ein Jahr gecacht und ein neuer Build bekommt neue URLs. Zeigt `static_url` auf einen anderen Host, liefere `theme.css`, `theme-override.css` und `fonts/` auch von dort aus.
+
+**Strenge CSP.** Stylesheets und Schriften kommen vom selben Origin, also deckt `default-src 'self'` sie ab. Die Markenfarbe ist ein Inline-`<style>` und die Skripte Inline-`<script>`-Tags, jeweils mit der Nonce des Requests. Keine Seite nutzt ein `style="…"`-Attribut oder einen Inline-Event-Handler.
+
+Nach Anlegen, Speichern, Löschen oder einer Sammelaktion zeigt die nächste Seite eine kurze Bestätigung, die sich nach fünf Sekunden ausblendet. Der Redirect trägt einen festen Code (`?_notice=saved`), nie Text, ein präparierter Link zeigt also nur eine der Standardmeldungen.
+
+Die Anmeldeseite listet Fakten aus der Konfiguration dieses Servers: Anmeldemethoden, Zwei-Faktor, die Flags des Session-Cookies und das Audit-Log. Die Version zeigt sie nie; die Startseite zeigt sie nach der Anmeldung.
 
 ### Der Tenant-Admin
 

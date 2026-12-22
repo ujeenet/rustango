@@ -15,10 +15,10 @@
 //! ## Limit
 //!
 //! The bus lives in memory, in one process. A change made elsewhere,
-//! say by `manage grant-skill`, never reaches a running server's
-//! clients; a grant made inside a request handler does. Across
-//! processes the client has to re-list on its next `initialize`. A
-//! shared bus, on Redis, would remove this limit.
+//! say by `manage grant-skill`, reaches a running server's clients only
+//! with [`McpEvents`](super::McpEvents) on: grants and
+//! `add_skill_tools` then go through the tenant's event table. [`send`],
+//! the `notify_*` functions and progress stay in one process.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -92,29 +92,38 @@ pub fn frame_visible(frame: &ScopedFrame, tenant: &TenantSlug, agent_id: i64) ->
     frame.tenant == tenant.namespace() && frame.agent_id.map_or(true, |a| a == agent_id)
 }
 
-fn notify(tenant: &TenantSlug, agent_id: Option<i64>, method: &str) {
-    let body = json!({ "jsonrpc": "2.0", "method": method }).to_string();
+/// The list-changed notifications.
+pub(super) const TOOLS_CHANGED: &str = "notifications/tools/list_changed";
+pub(super) const PROMPTS_CHANGED: &str = "notifications/prompts/list_changed";
+pub(super) const RESOURCES_CHANGED: &str = "notifications/resources/list_changed";
+
+/// A notification without parameters.
+pub(super) fn bare_body(method: &str) -> String {
+    json!({ "jsonrpc": "2.0", "method": method }).to_string()
+}
+
+pub(super) fn notify(tenant: &TenantSlug, agent_id: Option<i64>, method: &str) {
     send(ScopedFrame {
         tenant: tenant.namespace(),
         agent_id,
-        body,
+        body: bare_body(method),
     });
 }
 
 /// Say the tool list changed, for one agent or, with `None`, for the
 /// whole tenant.
 pub fn notify_tools_list_changed(tenant: &TenantSlug, agent_id: Option<i64>) {
-    notify(tenant, agent_id, "notifications/tools/list_changed");
+    notify(tenant, agent_id, TOOLS_CHANGED);
 }
 
 /// Say the prompt list changed.
 pub fn notify_prompts_list_changed(tenant: &TenantSlug, agent_id: Option<i64>) {
-    notify(tenant, agent_id, "notifications/prompts/list_changed");
+    notify(tenant, agent_id, PROMPTS_CHANGED);
 }
 
 /// Say the resource list changed.
 pub fn notify_resources_list_changed(tenant: &TenantSlug, agent_id: Option<i64>) {
-    notify(tenant, agent_id, "notifications/resources/list_changed");
+    notify(tenant, agent_id, RESOURCES_CHANGED);
 }
 
 #[cfg(test)]

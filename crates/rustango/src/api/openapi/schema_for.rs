@@ -382,3 +382,41 @@ mod tests {
         assert_eq!(v["description"], "custom");
     }
 }
+
+/// The schema of one serializer field, for the `Serializer` derive. Method
+/// lookup tries [`FromSchema`] first, so an enum with its own
+/// [`OpenApiSchema`] keeps it and any other `TextEnum` lists its names.
+#[doc(hidden)]
+pub struct SchemaOf<T>(std::marker::PhantomData<T>);
+
+impl<T> SchemaOf<T> {
+    pub const NEW: Self = Self(std::marker::PhantomData);
+}
+
+#[doc(hidden)]
+pub trait FromSchema {
+    fn field_schema(&self) -> Schema;
+}
+
+impl<T: OpenApiSchema> FromSchema for SchemaOf<T> {
+    fn field_schema(&self) -> Schema {
+        T::openapi_schema()
+    }
+}
+
+#[doc(hidden)]
+pub trait FromTextEnum {
+    fn field_schema(&self) -> Schema;
+}
+
+impl<T: crate::core::TextEnum> FromTextEnum for &SchemaOf<T> {
+    fn field_schema(&self) -> Schema {
+        Schema::string().enum_(T::VARIANTS.iter().map(|(_, stored, _)| *stored))
+    }
+}
+
+impl<T: crate::core::TextEnum> FromTextEnum for &SchemaOf<Option<T>> {
+    fn field_schema(&self) -> Schema {
+        (&SchemaOf::<T>::NEW).field_schema()
+    }
+}

@@ -27,7 +27,7 @@ result.
 - [The chain](#the-chain) · [The built-in backends](#the-built-in-backends)
 - [Gating routes: require_auth](#gating-routes-require_auth)
 - [Reading the user: CurrentUser](#reading-the-user-currentuser)
-- [Permissions: require_perm](#permissions-require_perm)
+- [Permissions: require_perm](#permissions-require_perm) · [Grants from your own tables](#grants-from-your-own-tables) (`PermissionSource`)
 - [See also](#see-also)
 
 ---

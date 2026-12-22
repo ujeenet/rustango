@@ -75,7 +75,7 @@ pub mod auth_backends;
 pub mod auth_routes;
 pub mod bootstrap;
 pub mod branding;
-mod db_identity;
+pub(crate) mod db_identity;
 /// Saved database servers that tenant databases are provisioned on.
 pub mod db_server;
 /// Taking a tenant out of service — the steps `drop-tenant` and
@@ -114,6 +114,7 @@ pub mod migrate;
 pub mod migrate_run;
 /// Engine v2 under tenancy: the registry chain, then every tenant's.
 pub(crate) mod migrate_v2;
+mod migrated;
 /// Purges and password rotations, reported step by step and recorded.
 pub mod operation;
 pub mod operator_console;
@@ -125,6 +126,7 @@ pub mod org_edit;
 pub mod org_host;
 pub(crate) mod password;
 mod pools;
+mod pools_handle;
 pub use logins::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.
@@ -174,11 +176,11 @@ pub mod used_jti;
 pub use crate::sql::schema_alias::{install_schema_aliases, NoTenant, SchemaAliasRule};
 #[cfg(feature = "mcp")]
 pub use agents::{
-    add_skill_resource, agent_auth_state, agent_owner_is_active, agent_token_still_valid,
-    authenticate_agent, authenticate_agent_by_prefix, create_agent, create_skill, create_user_key,
-    delete_user_keys, grant_skill, list_agents, list_skills, list_user_keys,
-    map_skill_to_permission, resolve_agent_grants, resolve_user_agent_grants, resources_for_skills,
-    revoke_skill, revoke_user_key, rotate_agent_secret, skills_by_codenames,
+    add_skill_resource, add_skill_tools, agent_auth_state, agent_owner_is_active,
+    agent_token_still_valid, authenticate_agent, authenticate_agent_by_prefix, create_agent,
+    create_skill, create_user_key, delete_user_keys, grant_skill, list_agents, list_skills,
+    list_user_keys, map_skill_to_permission, resolve_agent_grants, resolve_user_agent_grants,
+    resources_for_skills, revoke_skill, revoke_user_key, rotate_agent_secret, skills_by_codenames,
     unmap_skill_from_permission, Agent, AgentError, AgentGrant, AgentSecret, AgentSkill,
     AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
@@ -219,6 +221,8 @@ pub use migrate::{
 #[doc(hidden)]
 #[cfg(feature = "postgres")]
 pub use migrate::{migrate_tenants_pg, migrate_tenants_with_progress};
+pub(crate) use migrated::MigratedHooks;
+pub use migrated::TenantMigrated;
 #[cfg(feature = "totp")]
 pub use operator_totp::OperatorTotp;
 pub use org_host::{
@@ -235,6 +239,7 @@ pub(crate) use pools::scoped_pool_options;
 pub use pools::{
     PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
 };
+pub use pools_handle::TenantPoolsHandle;
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;
 pub(crate) use resolver::{host_is_apex, ApexPathPrefixResolver};

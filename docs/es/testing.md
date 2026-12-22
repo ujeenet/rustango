@@ -33,6 +33,7 @@ sin salir del proceso.
 - [Enviar JSON, cabeceras y cuerpos](#enviar-json-cabeceras-y-cuerpos)
 - [Probar una API real](#probar-una-api-real)
 - [Pruebas de base de datos con reversión](#pruebas-de-base-de-datos-con-reversión)
+- [Sembrar datos con fixtures](#sembrar-datos-con-fixtures)
 - [Suites en vivo, y por qué una ejecución en verde puede no probar nada](#suites-en-vivo-y-por-qué-una-ejecución-en-verde-puede-no-probar-nada)
 - [Ayudantes de aserción de respuesta](#ayudantes-de-aserción-de-respuesta)
 - [Véase también](#véase-también)
@@ -219,6 +220,25 @@ async fn a_signed_in_user_can_write_a_post() {
 
 El proyecto de ejemplo prueba cada caso del Paso 14 de esta manera en `tests/auth_flow.rs`.
 
+### Dos tenants, cada modo
+
+Una prueba entre tenants necesita dos tenants con datos distintos, o no puede fallar. `testkit::two_tenants::TwoTenants` los construye: su propio registro, dos orgs migradas con ids distintos, y todo se borra al final. El modo base de datos corre en cada backend; el modo esquema en PostgreSQL, con `hstore` en `public`. `two_tenants_test!` ejecuta cada `async fn(&TwoTenants<DB>)` en cada rama que esté compilada y configurada:
+
+```rust
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+
+async fn notes_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Note::SCHEMA]).await.unwrap();
+    let mut note = Note { id: Auto::Unset, body: "a1".into() };
+    note.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
+    assert!(tt.rows::<Note, String>(Side::B, "body").await.unwrap().is_empty());
+}
+
+rustango::two_tenants_test! { scenarios: [notes_stay_home] }
+```
+
+El fixture también crea usuarios, compara las filas de un tenant con una lista exacta, comprueba que una tabla no está en el registro y, en modo esquema, comprueba el search path de un tenant. Necesita las features `testkit` y `tenancy`.
+
 ---
 
 ## Pruebas de base de datos con reversión
@@ -273,6 +293,26 @@ vaciado.
 
 ---
 
+## Sembrar datos con fixtures
+
+Un fixture es un archivo JSON con filas que se meten en una tabla antes de un test, como poner las sillas antes de una reunión. Es un array de objetos, uno por fila.
+
+```rust
+use rustango::orm::fixtures::{load_all, Fixture};
+
+let users = Fixture::new("users").from_file("fixtures/users.json")?;
+let posts = Fixture::new("posts").from_value(serde_json::json!([
+    {"title": "Hello", "author_id": 1}
+]))?;
+
+// Parents first, so foreign keys hold. Returns the number of rows inserted.
+let n = load_all(&[("rustango_users", &users), ("blog_post", &posts)], &pool).await?;
+```
+
+`load_into(table, &pool)` carga un solo fixture. Todas las filas de un fixture entran en una transacción. Cuando un modelo registrado es dueño de la tabla, las claves deben ser sus campos y los valores se tipan a partir de ellos; los valores siempre se enlazan como parámetros, nunca se pegan en el SQL. Este no es el formato de los verbos `dumpdata` y `loaddata`, que envuelven cada fila como `{"model", "pk", "fields"}`; véase [manage](manage.md).
+
+---
+
 ## Suites en vivo, y por qué una ejecución en verde puede no probar nada
 
 Las pruebas llamadas `*_live.rs` hablan con una base de datos real. La mayoría no
@@ -288,9 +328,9 @@ ejecutado. Conviene saberlo antes de leer un resultado en verde como cobertura.
 | Variable | Suites | Qué necesitan |
 |---|---:|---|
 | *(ninguna)* | 236 | Nada — una SQLite en memoria o en archivo temporal. Se ejecutan siempre. |
-| `DATABASE_URL` | 252 | Un servidor PostgreSQL accesible. |
-| `MYSQL_TEST_URL` | 185 | Un servidor MySQL 8+ accesible. **No** `DATABASE_URL`. |
-| `REDIS_TEST_URL` | 2 | Un Redis accesible. |
+| `DATABASE_URL` | 273 | Un servidor PostgreSQL accesible. |
+| `MYSQL_TEST_URL` | 206 | Un servidor MySQL 8+ accesible. **No** `DATABASE_URL`. |
+| `REDIS_TEST_URL` | 3 | Un Redis accesible. |
 
 Una suite que lee dos variables se cuenta en ambas, así que la columna no suma el
 número de archivos.

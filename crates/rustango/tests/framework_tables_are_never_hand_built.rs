@@ -49,6 +49,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "rustango_users",
         "a copy in a tenant run, dropped by the same test",
     ),
+    (
+        "jobs_history_tri.rs",
+        "rustango_job_runs",
+        "a wrong table on purpose; every scenario's setup drops it",
+    ),
 ];
 
 fn crate_dir() -> &'static Path {

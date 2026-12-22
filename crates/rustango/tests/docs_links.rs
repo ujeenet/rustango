@@ -49,6 +49,10 @@ fn published_pages(root: &Path) -> HashSet<String> {
     out
 }
 
+/// Published pages that have no translation yet. New docs are written in
+/// English first; delete the entry when the three translations land.
+const ENGLISH_ONLY: &[&str] = &["ai-agents.md", "architecture.md"];
+
 /// Markdown link/image targets: the `(...)` of `[..](..)` and `![..](..)`.
 fn link_targets(text: &str) -> Vec<String> {
     let bytes: Vec<char> = text.chars().collect();
@@ -177,6 +181,9 @@ fn every_published_doc_link_resolves_in_every_locale() {
         for page in &published {
             let path = root.join(locale_dir).join(page);
             if !path.exists() {
+                if locale_dir != "docs" && ENGLISH_ONLY.contains(&page.as_str()) {
+                    continue;
+                }
                 problems.push(format!(
                     "{locale_dir}/{page}: published in index.toml but the file is missing"
                 ));
@@ -230,11 +237,18 @@ fn every_published_doc_link_resolves_in_every_locale() {
 
 /// Translations must cover exactly what the site publishes — a missing
 /// locale page is a 404 for that language, an extra one is unreachable.
+/// Pages in `ENGLISH_ONLY` must be published and must have no translation.
 #[test]
 fn every_locale_has_every_published_page() {
     let root = repo_root();
     let published = published_pages(&root);
     let mut problems = Vec::new();
+
+    for page in ENGLISH_ONLY {
+        if !published.contains(*page) {
+            problems.push(format!("ENGLISH_ONLY lists {page}, which is not published"));
+        }
+    }
 
     for locale in ["de", "es", "fr"] {
         let dir = root.join("docs").join(locale);
@@ -244,7 +258,15 @@ fn every_locale_has_every_published_page() {
             .filter_map(|e| e.file_name().into_string().ok())
             .filter(|n| n.ends_with(".md"))
             .collect();
-        for missing in published.difference(&have) {
+        for page in ENGLISH_ONLY.iter().filter(|p| have.contains(**p)) {
+            problems.push(format!(
+                "docs/{locale}/{page} exists: remove it from ENGLISH_ONLY"
+            ));
+        }
+        for missing in published
+            .difference(&have)
+            .filter(|p| !ENGLISH_ONLY.contains(&p.as_str()))
+        {
             problems.push(format!("docs/{locale}/{missing} is missing"));
         }
         for extra in have.difference(&published) {

@@ -1,0 +1,12 @@
+name: rustango
+# Same queries as GitHub's default setup. Test code is left out: its made-up
+# passwords and keys gave hundreds of alerts and hid the ones in real code.
+# Code that ships stays in, the examples too. `#[cfg(test)]` modules inside
+# `src` are left out by the workflow (`-test`), as a path cannot name them.
+paths-ignore:
+  - "**/tests/**"
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+  - "crates/rustango/src/testkit/**"
+  # A test rig: its load driver and browser suite.
+  - "docker/soak/**"

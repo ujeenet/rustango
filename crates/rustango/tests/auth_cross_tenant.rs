@@ -7,6 +7,9 @@
 // `Pool` is single-variant in a sqlite-only build.
 #![allow(irrefutable_let_patterns)]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -81,7 +84,7 @@ async fn tenants(ns: &str) -> (Arc<TenantContext<sqlx::Sqlite>>, Pool, Pool) {
         let Pool::Sqlite(sq) = &pool else {
             unreachable!("sqlite-only suite")
         };
-        let hash = rustango::auth::passwords::hash("s3cret").expect("hash");
+        let hash = rustango::auth::passwords::hash(&secrets::password("s3cret")).expect("hash");
         for name in ["ann", "bob"] {
             sqlx::query(
                 "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
@@ -128,7 +131,10 @@ fn backends() -> Vec<Arc<dyn AuthBackend>> {
 
 fn basic(user: &str) -> String {
     use base64::Engine as _;
-    let raw = format!("{user}:s3cret");
+    let raw = format!(
+        "{user}:{pw_s3cret}",
+        pw_s3cret = secrets::password("s3cret")
+    );
     format!(
         "Basic {}",
         base64::engine::general_purpose::STANDARD.encode(raw)

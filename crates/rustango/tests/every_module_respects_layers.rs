@@ -91,6 +91,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("text::dates", L0),
     // raw sqlx entry points for tests; names nothing in the crate
     ("testkit::sql", L0),
+    ("testkit::secrets", L0),
+    ("text::json", L0),
     ("text::http_date", L0),
     ("text::base36", L0),
     ("text::base62", L0),
@@ -115,6 +117,9 @@ const LAYERS: &[(&str, Layer)] = &[
     ("text_file", L0),
     ("private_file", L0),
     ("panic_guard", L0),
+    ("backoff", L0),
+    ("token_slot", L0),
+    ("azure", L0),
     ("cidr", L0),
     ("boot_slot", L0),
     // leaf seams the ORM and auth use (path in http, layer L0)
@@ -296,6 +301,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::livereload", L4),
     ("middleware::idempotency", L4),
     // testkit::
+    // documentation only: the card examples may use every layer
+    ("agent_cards", L4),
     ("testkit", L4),
     ("testkit::support", L4),
     ("testkit::matrix", L4),

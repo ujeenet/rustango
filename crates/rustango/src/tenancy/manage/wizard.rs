@@ -250,7 +250,7 @@ pub(super) fn prompt_value<R: LineSource + ?Sized, W: Write>(
     reader.read_line_from(&mut buf)?;
     let trimmed = buf.trim();
     if trimmed.is_empty() {
-        return Ok(default.unwrap_or("").to_owned());
+        return Ok(default.map(str::to_owned).unwrap_or_default());
     }
     Ok(trimmed.to_owned())
 }

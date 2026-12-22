@@ -86,6 +86,8 @@ mod postgres_logins;
 pub mod query_counter;
 mod range;
 mod reserved;
+#[cfg(feature = "admin")]
+pub(crate) mod row_total;
 /// Per-tenant physical names for `#[rustango(schema = "…")]`.
 pub(crate) mod schema_alias;
 /// Validated names for tenant database and login DDL.
@@ -97,6 +99,13 @@ mod writers;
 #[doc(hidden)]
 pub use writers::DeletePlan;
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use writers::{compile_insert_if_changed, compile_insert_lock};
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) use {
+    executor::{fetch_aggregate_rows_on, select_rows_on},
+    writers::limited_select_keyword,
+};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
@@ -106,8 +115,10 @@ pub use backend::{
     apply_auto_pk, returning_has_pg, returning_has_sqlite, try_get_returning, try_get_returning_my,
     try_get_returning_sqlite, AssignAutoPkPool, MyReturningRow, PgReturningRow, SqliteReturningRow,
 };
-pub use compiled::{BindParams, CompiledStatement};
+pub use compiled::{BindParams, ByPosition, CompiledStatement};
 pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
+#[cfg(any(feature = "cache", feature = "sse"))]
+pub(crate) use dialect::delete_batch_sql;
 pub(crate) use dialect::is_uuid_expr;
 #[cfg(any(feature = "cache", feature = "postgres"))]
 pub(crate) use dialect::quote_qualified;
@@ -146,19 +157,22 @@ pub use server::{
 pub use temp::{TempConn, TempHost, TempModel, TempTableError};
 pub use vector::Vector;
 // Always-on: tri-dialect entry points + traits that don't pin on PG.
-#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+#[cfg(any(
+    all(feature = "signals", feature = "sso"),
+    feature = "jobs-postgres",
+    feature = "cache",
+    feature = "sse"
+))]
 pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use executor::atomic_request;
-#[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
+#[cfg(any(feature = "jobs", feature = "cache"))]
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::insert_or_ignore_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
-#[cfg(feature = "jobs-postgres")]
-pub(crate) use executor::raw_insert_id;
-#[cfg(any(feature = "jobs-postgres", all(feature = "sse", feature = "postgres")))]
+#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
 pub(crate) use executor::raw_write;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use executor::refuse_in_block;
@@ -180,11 +194,15 @@ pub(crate) use executor::{
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 #[cfg(feature = "serializer")]
 pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) use executor::{commit_then, AfterCommit};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use executor::{lock_for_insert_tx, write_on};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
 #[cfg(feature = "dyn_models")]
 pub(crate) use executor::rows_as_json_strict_on;
-#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+#[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
@@ -192,20 +210,20 @@ pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict
 // prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
     AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
-    FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, ReusableExecutor,
-    SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
-    __rustango_dedupe_by_pk, __rustango_delete_all_or_none, __rustango_in_batches,
-    __rustango_require_join, atomic, atomic_with, bulk_insert_pool, bulk_insert_tx,
-    bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx, explain_pool,
-    fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool, fetch_datetimes_pool,
-    fetch_paginated_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, get_or_create,
-    get_or_create_as, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool, insert_tx,
-    on_commit, on_commit_pending, outside_atomic, own_transaction, raw_execute_on,
-    raw_execute_pool, raw_execute_tx, raw_query_on, raw_query_pool, raw_query_tx,
-    run_ddl_idempotent, select_one_row_as_json, select_one_row_pool, select_rows_as_json,
-    select_rows_pool, transaction_pool, try_get_flat, try_get_flat_my, try_get_flat_scaled,
-    try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool, update_tx,
-    write_transaction,
+    FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, RawRow, RawRows,
+    RetryOptions, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool,
+    __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
+    __rustango_in_batches, __rustango_require_join, atomic, atomic_retry, atomic_with,
+    bulk_insert_pool, bulk_insert_tx, bulk_update_pool, column_takes, count_rows_pool, count_tx,
+    delete_pool, delete_tx, explain_pool, fetch_aggregate_dict, fetch_aggregate_pool,
+    fetch_dates_pool, fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch,
+    fetch_with_prefetch_filtered, get_or_create, get_or_create_as, get_or_create_tx, in_atomic,
+    insert_or_ignore, insert_pool, insert_tx, on_commit, on_commit_pending, outside_atomic,
+    own_transaction, raw_execute_on, raw_execute_pool, raw_execute_tx, raw_insert_id, raw_query_on,
+    raw_query_pool, raw_query_rows, raw_query_tx, run_ddl_idempotent, select_one_row_as_json,
+    select_one_row_pool, select_rows_as_json, select_rows_pool, transaction_pool, try_get_at,
+    try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, update_or_create,
+    update_or_create_tx, update_pool, update_tx, write_transaction,
 };
 // Derive plumbing: related-row reads and the per-backend RETURNING row.
 #[doc(hidden)]
@@ -291,7 +309,7 @@ pub(crate) use pool::tag_tenant_database;
 #[cfg(feature = "dyn_models")]
 pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolId;
-#[cfg(feature = "dyn_models")]
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;

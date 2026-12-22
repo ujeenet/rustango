@@ -239,7 +239,7 @@ pub(crate) struct Config {
     /// with indexes. `?count=skip` does the same per request.
     pub(crate) skip_count_tables: HashSet<String>,
     /// Most rows a list counts before it shows "N+". See [`Builder::count_cap`].
-    pub(crate) count_cap: super::row_total::CountCap,
+    pub(crate) count_cap: crate::sql::row_total::CountCap,
     /// Most rows a list scans to run a `"view"` hook. `None`: 10 000.
     pub(crate) view_hook_scan_cap: Option<usize>,
     /// Opt-in session auth. When `Some`, the Builder mounts
@@ -571,7 +571,7 @@ impl Builder {
     /// "10,000+ rows", the pager has no last page and facets have no counts.
     #[must_use]
     pub fn count_cap(mut self, rows: u64) -> Self {
-        self.config.count_cap = super::row_total::CountCap::new(rows);
+        self.config.count_cap = crate::sql::row_total::CountCap::new(rows);
         self
     }
 
@@ -1066,6 +1066,12 @@ fn protected_routes(
     // Extra routes a model registers for itself. Each inventory
     // entry is checked against the built-in routes, then mounted
     // on the same protected router.
+    // The database queue's jobs, fixed beside the audit feed; no model owns them.
+    #[cfg(feature = "jobs-postgres")]
+    let routes = {
+        refuse_jobs_path_clash(mount_view);
+        super::jobs_page::routes(routes)
+    };
     let routes = mount_custom_views(routes, mount_view);
     // A fixed pool is shared by every tenant: the host's tenant marks nothing here.
     #[cfg(feature = "tenancy")]
@@ -1085,6 +1091,21 @@ fn protected_routes(
             mark_admin_request,
         ))
         .with_state(source)
+}
+
+/// Panic when a served model's table is `__jobs`: the Jobs page's path
+/// would hide its list.
+#[cfg(feature = "jobs-postgres")]
+fn refuse_jobs_path_clash(mount_view: &dyn Fn(&str) -> bool) {
+    let page = super::jobs_page::PATH.trim_start_matches('/');
+    let clash = super::helpers::inventory_entries_dedup_by_table()
+        .into_iter()
+        .find(|e| e.schema.table.eq_ignore_ascii_case(page) && mount_view(e.schema.table));
+    assert!(
+        clash.is_none(),
+        "admin: model `{}` uses the table `{page}`, which is the path of the Jobs page; rename its table",
+        clash.map_or("", |e| e.schema.name)
+    );
 }
 
 /// Mark a request to the fixed-pool admin as no tenant's.
@@ -1268,6 +1289,18 @@ impl AppState {
         std::collections::BTreeSet::new()
     }
 
+    /// Whether `/{table}/{suffix}` has a page for this request: the admin's
+    /// own, or a custom view on a table with pages of its own.
+    pub(crate) fn has_page(&self, table: &str, suffix: &str) -> bool {
+        self.is_visible(table)
+            && (crate::core::table_policy::admin_generic(table)
+                || super::custom_views::for_table(table).iter().any(|v| {
+                    v.suffix.trim_matches('/') == suffix
+                        && v.mount_method() == axum::http::Method::GET
+                        && self.allows(table, v.required_perm())
+                }))
+    }
+
     /// Why `table` is not visible: 403 naming `{table}.view` when the admin
     /// serves it, by codename, to a signed-in user who lacks only that; else 404.
     pub(crate) fn hidden(&self, table: &str) -> AdminError {
@@ -1333,7 +1366,7 @@ impl AppState {
     }
 
     /// See [`Builder::count_cap`].
-    pub(crate) fn count_cap(&self) -> super::row_total::CountCap {
+    pub(crate) fn count_cap(&self) -> crate::sql::row_total::CountCap {
         self.config.count_cap
     }
 
@@ -1352,6 +1385,21 @@ impl AppState {
     /// `true` when the user may create rows in `table`.
     pub(crate) fn can_add(&self, table: &str) -> bool {
         !self.config.read_only(table) && self.holds(table, "add")
+    }
+
+    /// Whether this request may use `perm` on the Jobs page: its codename,
+    /// no write in a read-only admin, and only `view` and `manage` for staff.
+    /// The admin's table allow list does not apply: it lists model tables.
+    #[cfg(feature = "jobs-postgres")]
+    pub(crate) fn jobs_may(&self, perm: crate::jobs::admin_ops::JobsPerm) -> bool {
+        use crate::jobs::admin_ops::LIVE;
+        if perm.writes() && self.config.read_only(LIVE) {
+            return false;
+        }
+        if self.grant.is_staff() && !perm.staff_may() {
+            return false;
+        }
+        self.holds(LIVE, perm.action())
     }
 
     /// `true` when the user may delete rows from `table`.
@@ -1400,7 +1448,10 @@ fn mount_custom_views(
     use axum::routing::MethodFilter;
 
     for view in inventory::iter::<super::custom_views::AdminCustomView> {
-        match super::custom_views::clash(view.suffix) {
+        // Where the generic pages are closed, a view may take their paths.
+        let clash = super::custom_views::clash(view.suffix)
+            .filter(|_| crate::core::table_policy::admin_generic(view.table));
+        match clash {
             Some(super::custom_views::Clash::Reserved) => {
                 tracing::warn!(
                     target: "rustango::admin",
@@ -1436,14 +1487,18 @@ fn mount_custom_views(
 
         let table = view.table;
         let suffix = view.suffix.trim_start_matches('/');
-        let path = format!("/{table}/{suffix}");
+        let path = if suffix.is_empty() {
+            format!("/{table}")
+        } else {
+            format!("/{table}/{suffix}")
+        };
         // `view.handler` is a plain fn pointer, so it is Copy.
         let handler = view.handler;
         // A user without the view's perm gets 403 rather than the handler.
         // The method default applies only under `with_user_perms`.
         let perm = view.required_perm();
         let view_perm = view.perm;
-        let mounted_handler = move |state: AppState, req: Request| async move {
+        let mounted_handler = move |state: AppState, mut req: Request| async move {
             if !state.is_visible(table) {
                 return state.hidden(table).into_response();
             }
@@ -1456,7 +1511,11 @@ fn mount_custom_views(
                 }
                 .into_response();
             }
-            handler(state.pool, req).await
+            let pool = state.pool.clone();
+            // Past the gate, and only here.
+            let ctx = super::frame::AdminViewCtx::admitted(state, table, req.extensions());
+            req.extensions_mut().insert(ctx);
+            handler(pool, req).await
         };
 
         // Axum has no `MethodFilter` for the QUERY method, so it
@@ -1513,6 +1572,62 @@ mod scope_filter_tests {
             config: Arc::new(cfg),
             grant: AdminGrant::Full,
         }
+    }
+
+    /// Codename, read-only and the staff limit each decide; the allow list does not.
+    #[cfg(feature = "jobs-postgres")]
+    #[tokio::test]
+    async fn jobs_page_access_follows_codenames_read_only_and_staff() {
+        use crate::auth::grants::Effective;
+        use crate::jobs::admin_ops::JobsPerm;
+        let all = || JobsPerm::ALL.map(JobsPerm::codename).to_vec();
+        let with = |grant: AdminGrant, cfg: Config| AppState {
+            pool: Pool::Postgres(lazy_pg_pool()),
+            config: Arc::new(cfg),
+            grant,
+        };
+        let shown_only = Config {
+            allowed_tables: Some(["post".to_owned()].into_iter().collect()),
+            ..Config::default()
+        };
+        let full = with(AdminGrant::Full, shown_only);
+        assert!(JobsPerm::ALL.into_iter().all(|p| full.jobs_may(p)));
+        let view = with(
+            AdminGrant::Scoped(Arc::new(Effective::fixed(
+                ["rustango_jobs.view".to_owned()],
+            ))),
+            Config::default(),
+        );
+        assert!(view.jobs_may(JobsPerm::View));
+        assert!(!view.jobs_may(JobsPerm::Manage) && !view.jobs_may(JobsPerm::ViewPayload));
+        let read_only = with(
+            AdminGrant::Full,
+            Builder::new(lazy_pg_pool())
+                .read_only(["rustango_jobs"])
+                .config,
+        );
+        assert!(read_only.jobs_may(JobsPerm::View) && read_only.jobs_may(JobsPerm::ViewPayload));
+        assert!(!read_only.jobs_may(JobsPerm::Manage) && !read_only.jobs_may(JobsPerm::Delete));
+        #[cfg(feature = "admin-staff")]
+        {
+            let staff = with(
+                AdminGrant::Staff(Arc::new(Effective::fixed(all()))),
+                Config::default(),
+            );
+            assert!(staff.jobs_may(JobsPerm::View) && staff.jobs_may(JobsPerm::Manage));
+            assert!(!staff.jobs_may(JobsPerm::Delete), "staff deleted a job");
+            assert!(
+                !staff.jobs_may(JobsPerm::ViewPayload),
+                "staff read a payload"
+            );
+            let catalog = super::super::staff::admin_codenames(|_| true);
+            assert!(catalog.contains("rustango_jobs.manage"));
+            assert!(
+                !catalog.contains("rustango_jobs.delete")
+                    && !catalog.contains("rustango_jobs.view_payload")
+            );
+        }
+        let _ = all;
     }
 
     #[tokio::test]

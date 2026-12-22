@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "admin", feature = "testkit"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
@@ -16,8 +19,6 @@ use rustango::tri_dialect_test;
 /// The cache, the throttle and the hash queue are process-global.
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static UNIQ: AtomicU64 = AtomicU64::new(0);
-
-const PASS: &str = "right-pass-123";
 
 fn unique(pool: &Pool, prefix: &str) -> String {
     format!(
@@ -59,7 +60,8 @@ fn parts_at(user: &str, pass: &str, addr: std::net::SocketAddr) -> Parts {
 async fn seed(pool: &Pool, name: &str) -> User {
     let mut u = rustango::testkit::user();
     u.username = name.to_owned();
-    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap();
     u.insert(pool).await.expect("seed user");
     u
 }
@@ -85,33 +87,33 @@ async fn a_hit_skips_argon2_until_the_password_changes(pool: &Pool) {
     let _g = SUITE.lock().await;
     let name = unique(pool, "cache");
     seed(pool, &name).await;
-    assert!(ok(pool, &name, PASS).await);
+    assert!(ok(pool, &name, &secrets::password("right-pass-123")).await);
 
     let held = rustango::auth::passwords::hold_all_hash_slots().await;
-    let hit = ok(pool, &name, PASS).await;
+    let hit = ok(pool, &name, &secrets::password("right-pass-123")).await;
     drop(held);
     assert!(hit, "a verified credential ran argon2 again");
 
     let mut u = reload(pool, &name).await;
-    u.password_hash = rustango::auth::passwords::hash("new-pass-456").unwrap();
+    u.password_hash = rustango::auth::passwords::hash(&secrets::password("new-pass-456")).unwrap();
     u.save(pool).await.unwrap();
     assert!(
-        !ok(pool, &name, PASS).await,
+        !ok(pool, &name, &secrets::password("right-pass-123")).await,
         "the cache masked a password change"
     );
-    assert!(ok(pool, &name, "new-pass-456").await);
+    assert!(ok(pool, &name, &secrets::password("new-pass-456")).await);
 }
 
 async fn a_deactivation_is_not_masked(pool: &Pool) {
     let _g = SUITE.lock().await;
     let name = unique(pool, "inactive");
     seed(pool, &name).await;
-    assert!(ok(pool, &name, PASS).await);
+    assert!(ok(pool, &name, &secrets::password("right-pass-123")).await);
     let mut u = reload(pool, &name).await;
     u.active = false;
     u.save(pool).await.unwrap();
     assert!(
-        !ok(pool, &name, PASS).await,
+        !ok(pool, &name, &secrets::password("right-pass-123")).await,
         "the cache masked a deactivation"
     );
 }
@@ -124,7 +126,7 @@ async fn parallel_cold_logins_all_pass(pool: &Pool) {
     seed(pool, &name).await;
     let addr: std::net::SocketAddr = "10.60.0.1:1".parse().unwrap();
     let runs = (0..8).map(|_| {
-        let parts = parts_at(&name, PASS, addr);
+        let parts = parts_at(&name, &secrets::password("right-pass-123"), addr);
         async move { ModelBackend.authenticate(&parts, pool).await }
     });
     for r in futures_util::future::join_all(runs).await {
@@ -140,12 +142,12 @@ async fn a_locked_account_is_refused_on_a_cache_hit(pool: &Pool) {
     let _g = SUITE.lock().await;
     let name = unique(pool, "locked");
     seed(pool, &name).await;
-    assert!(ok(pool, &name, PASS).await);
+    assert!(ok(pool, &name, &secrets::password("right-pass-123")).await);
     for _ in 0..rustango::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
-        assert!(!ok(pool, &name, "wrong-pass").await);
+        assert!(!ok(pool, &name, &secrets::password("wrong-pass")).await);
     }
     assert!(
-        !ok(pool, &name, PASS).await,
+        !ok(pool, &name, &secrets::password("right-pass-123")).await,
         "a cached credential skipped the lock"
     );
 }
@@ -158,7 +160,7 @@ async fn a_password_login_switch_off_is_not_masked(pool: &Pool) {
         let _g = SUITE.lock().await;
         let name = unique(pool, "sso-off");
         seed(pool, &name).await;
-        assert!(ok(pool, &name, PASS).await);
+        assert!(ok(pool, &name, &secrets::password("right-pass-123")).await);
         rustango::testkit::matrix::fresh_table::<SsoTenantPolicy>(pool).await;
         SsoTenantPolicy {
             id: rustango::sql::Auto::default(),
@@ -172,7 +174,7 @@ async fn a_password_login_switch_off_is_not_masked(pool: &Pool) {
         .insert(pool)
         .await
         .unwrap();
-        let masked = ok(pool, &name, PASS).await;
+        let masked = ok(pool, &name, &secrets::password("right-pass-123")).await;
         rustango::testkit::matrix::drop_table(pool, "rustango_sso_tenant_policy").await;
         assert!(!masked, "the cache masked a password-login switch-off");
     }
@@ -200,8 +202,13 @@ async fn a_credential_cached_on_one_tenant_is_refused_where_inactive<
 ) {
     use rustango::testkit::two_tenants::Side;
     let _g = SUITE.lock().await;
-    tt.seed_users(Side::A, &["same"], PASS).await.unwrap();
-    let mut b = tt.seed_users(Side::B, &["same"], PASS).await.unwrap();
+    tt.seed_users(Side::A, &["same"], &secrets::password("right-pass-123"))
+        .await
+        .unwrap();
+    let mut b = tt
+        .seed_users(Side::B, &["same"], &secrets::password("right-pass-123"))
+        .await
+        .unwrap();
     let (pa, pb) = (
         tt.pool(Side::A).await.unwrap(),
         tt.pool(Side::B).await.unwrap(),
@@ -209,7 +216,7 @@ async fn a_credential_cached_on_one_tenant_is_refused_where_inactive<
     b[0].active = false;
     b[0].save(&pb).await.unwrap();
     let on = |side: Side| {
-        let mut p = parts("same", PASS);
+        let mut p = parts("same", &secrets::password("right-pass-123"));
         p.extensions.insert(tt.tenant_slug(side));
         p
     };

@@ -19,6 +19,11 @@ fn pools() -> TenantPools<sqlx::Sqlite> {
     )
 }
 
+/// An empty `<slug>.db` in `dir`, as provisioning leaves it: a tenant pool never creates one.
+fn provisioned(dir: &TempDir, slug: &str) {
+    std::fs::File::create(dir.path().join(format!("{slug}.db"))).expect("create the file");
+}
+
 fn fake_sqlite_org(slug: &str) -> Org {
     rustango::testkit::org_with(|o| {
         o.id = rustango::sql::Auto::default();
@@ -31,7 +36,7 @@ fn fake_sqlite_org(slug: &str) -> Org {
 }
 
 #[tokio::test]
-async fn template_creates_per_tenant_file_on_disk() {
+async fn template_opens_a_per_tenant_file_on_disk() {
     let dir = TempDir::new().expect("tempdir");
     let template = format!(
         "sqlite:{}/{{slug}}.db?mode=rwc",
@@ -41,6 +46,8 @@ async fn template_creates_per_tenant_file_on_disk() {
 
     let acme = fake_sqlite_org("acme");
     let beta = fake_sqlite_org("beta");
+    provisioned(&dir, "acme");
+    provisioned(&dir, "beta");
 
     // Acquire + write a marker row in each tenant's DB.
     for org in [&acme, &beta] {
@@ -55,16 +62,6 @@ async fn template_creates_per_tenant_file_on_disk() {
             .await
             .expect("insert");
     }
-
-    // Both files exist on disk.
-    assert!(
-        dir.path().join("acme.db").exists(),
-        "acme.db should have been created by sqlite mode=rwc"
-    );
-    assert!(
-        dir.path().join("beta.db").exists(),
-        "beta.db should have been created by sqlite mode=rwc"
-    );
 
     // Re-acquire and confirm each tenant sees only its own data.
     // Drop and rebuild via `invalidate` to force a fresh open of
@@ -100,6 +97,9 @@ async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
     );
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_database_pools(2);
     let pools = pools().url_template(&template).config(cfg);
+    for slug in ["t0", "t1", "t2"] {
+        provisioned(&dir, slug);
+    }
 
     for n in 0..2 {
         pools
@@ -131,6 +131,7 @@ async fn cached_pool_follows_a_database_url_change() {
     let pools = pools();
     let mut org = fake_sqlite_org("moved");
     for name in ["old", "new"] {
+        provisioned(&dir, name);
         org.database_url = Some(url(name));
         let pool = pools.scoped_pool(&org).await.expect("pool");
         sqlx::query("CREATE TABLE IF NOT EXISTS marker (name TEXT NOT NULL)")

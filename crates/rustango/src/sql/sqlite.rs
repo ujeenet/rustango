@@ -301,6 +301,10 @@ impl Dialect for Sqlite {
         format!("strftime('{SQLITE_DATETIME_FORMAT}','now')")
     }
 
+    fn utc_now_plus_secs_sql(&self, secs: &str) -> String {
+        format!("strftime('{SQLITE_DATETIME_FORMAT}','now',({secs}) || ' seconds')")
+    }
+
     /// No `ALTER COLUMN`: the table is rebuilt.
     fn alter_default_clause(&self, _default: Option<&str>, _nullable: bool) -> Option<String> {
         None
@@ -979,6 +983,7 @@ mod tests {
             compound_limit: None,
             compound_offset: None,
             select_related: vec![],
+            run_time_limit: None,
         };
         let stmt = Sqlite.compile_select(&q).unwrap();
         // SQLite emits ANSI-quoted identifiers and `?` placeholders.

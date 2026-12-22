@@ -245,11 +245,11 @@ async fn handle(cfg: Arc<CompressionLayer>, req: Request<Body>, next: Next) -> R
 /// Returns `std::io::Error` if the encoder fails, in practice only when
 /// the output buffer cannot be allocated.
 ///
-/// ```ignore
+/// ```
 /// use rustango::middleware::compression::{compress_string, decompress_string};
 /// let original = b"hello world".repeat(100);
-/// let compressed = compress_string(&original)?;
-/// let restored = decompress_string(&compressed)?;
+/// let compressed = compress_string(&original).unwrap();
+/// let restored = decompress_string(&compressed).unwrap();
 /// assert_eq!(restored, original);
 /// ```
 pub fn compress_string(bytes: &[u8]) -> std::io::Result<Vec<u8>> {

@@ -203,6 +203,10 @@ async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Resp
 }
 ```
 
+Une URL nue est une `LoginRequiredConfig` avec le champ `next` par défaut. Pour nommer un autre paramètre de requête, passez une configuration à `login_required`, `user_passes_test` ou à toute autre barrière qui redirige :
+`LoginRequiredConfig::default().with_login_url("/signin".to_owned()).with_redirect_field("return_to".to_owned())`.
+Relisez la valeur avec `extract_next_named(&query, "return_to")`.
+
 `safe_next` n'accepte que les chemins de même origine, relatifs à la racine — il
 rejette les URL absolues, les `//host` relatifs au schéma, les variantes à
 barre oblique inverse, leurs formes encodées en pourcentage, les caractères de

@@ -59,6 +59,35 @@ pub trait LoadRelated {
         field_name: &str,
         alias: &str,
     ) -> Result<bool, sqlx::Error>;
+
+    /// The schema a by-position decoder reads; `None` reads by name.
+    fn __rustango_decode_schema() -> Option<&'static crate::core::ModelSchema>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Whether `row`'s columns take the by-position decoder's field types.
+    fn __rustango_types_at(row: &PgRow) -> bool
+    where
+        Self: Sized,
+    {
+        let _ = row;
+        false
+    }
+
+    /// Decode `row` reading column `i` as field `i`.
+    ///
+    /// # Errors
+    /// As `FromRow::from_row`.
+    fn __rustango_from_row_at(row: &PgRow, at: crate::sql::ByPosition) -> Result<Self, sqlx::Error>
+    where
+        Self: Sized + for<'r> sqlx::FromRow<'r, PgRow>,
+    {
+        let _ = at;
+        <Self as sqlx::FromRow<PgRow>>::from_row(row)
+    }
 }
 
 /// Always-on marker when `postgres` is off — the macro emits an
@@ -164,18 +193,22 @@ where
     F: FnMut(Vec<SqlValue>) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<C>, ExecError>>,
 {
-    fetch_batches(select_key_batches(pool, base, sliced, keys)?, fetch).await
+    fetch_batches(
+        select_key_batches(pool.dialect(), base, sliced, keys)?,
+        fetch,
+    )
+    .await
 }
 
 /// `keys` split into the `IN` lists a schema-level `base` has bind room
 /// for, for callers that read each batch themselves (on a transaction).
 pub(crate) fn select_key_batches(
-    pool: &Pool,
+    dialect: &dyn Dialect,
     base: &SelectQuery,
     sliced: bool,
     keys: Vec<SqlValue>,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
-    in_batches(pool.dialect(), base, sliced, keys)
+    in_batches(dialect, base, sliced, keys)
 }
 
 async fn fetch_batches<C, F, Fut>(
@@ -463,6 +496,9 @@ pub use write_on::{
     insert_returning_on, update_on,
 };
 
+mod raw_rows;
+pub use raw_rows::{raw_query_rows, RawRow, RawRows};
+
 mod row_to_json;
 #[cfg(feature = "postgres")]
 pub use row_to_json::row_to_json;
@@ -710,11 +746,16 @@ use on::{on_pool, pool_exec, pool_rows};
 pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, WriteTx};
 
 mod atomic;
-#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+#[cfg(any(
+    all(feature = "signals", feature = "sso"),
+    feature = "jobs-postgres",
+    feature = "cache",
+    feature = "sse"
+))]
 pub(crate) use atomic::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use atomic::atomic_request;
-#[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
+#[cfg(any(feature = "jobs", feature = "cache"))]
 pub(crate) use atomic::in_any_block;
 #[cfg(feature = "tenancy")]
 pub(crate) use atomic::lock_on;
@@ -722,10 +763,12 @@ pub(crate) use atomic::lock_on;
 pub(crate) use atomic::refuse_in_block;
 pub(crate) use atomic::rolled_back;
 pub use atomic::{
-    atomic, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic, AtomicOptions,
-    AtomicTx, Isolation, TxGuard, TxSetting,
+    atomic, atomic_retry, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic,
+    AtomicOptions, AtomicTx, Isolation, RetryOptions, TxGuard, TxSetting,
 };
 pub(crate) use atomic::{caught, in_block};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) use atomic::{commit_then, AfterCommit};
 
 // `&Pool` dispatch. The `_pool` functions below take a [`Pool`],
 // compile SQL through `pool.dialect()` and run it on the matching
@@ -818,7 +861,7 @@ pub(crate) async fn insert_or_ignore_tx(
 }
 
 /// [`raw_execute_pool`] that joins an open [`atomic`] block on `pool`.
-#[cfg(any(feature = "jobs-postgres", all(feature = "sse", feature = "postgres")))]
+#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
 pub(crate) async fn raw_write(
     pool: &Pool,
     sql: &str,
@@ -827,15 +870,31 @@ pub(crate) async fn raw_write(
     write_on(pool, sql, BindParams::check(pool.dialect(), binds)?).await
 }
 
-/// Run a raw single-row `INSERT` and return the new row's `id_col`.
+/// Run one raw single-row `INSERT` and return the new row's `id_col`, an
+/// integer the database numbers. Write the statement without `RETURNING`:
+/// PostgreSQL and SQLite get one added, MySQL's id comes with its reply.
+///
 /// Joins an open [`atomic`] block on `pool`; a failed insert there is
 /// rolled back alone, so the block goes on.
-#[cfg(feature = "jobs-postgres")]
-pub(crate) async fn raw_insert_id(
-    pool: &Pool,
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::raw_insert_id;
+/// let sql = format!("INSERT INTO notes (body) VALUES ({})", pool.dialect().placeholder(1));
+/// let id = raw_insert_id(&sql, vec!["hi".into()], "id", pool).await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// Driver / SQL failures; [`ExecError::is_not_found`] when the statement
+/// inserted no row (`ON CONFLICT DO NOTHING`, `INSERT IGNORE`); a decode
+/// error when the id is not an integer, or on MySQL when the table has no
+/// `AUTO_INCREMENT` column. Outside a block the row then stays.
+pub async fn raw_insert_id(
     sql: &str,
     binds: Vec<SqlValue>,
     id_col: &str,
+    pool: &Pool,
 ) -> Result<i64, ExecError> {
     let binds = BindParams::check(pool.dialect(), binds)?;
     on_pool!(
@@ -846,7 +905,28 @@ pub(crate) async fn raw_insert_id(
     )
 }
 
-#[cfg(feature = "jobs-postgres")]
+/// The id in a MySQL INSERT's reply; it sends 0 when it numbered no row.
+#[cfg(feature = "mysql")]
+fn mysql_insert_id(done: &sqlx::mysql::MySqlQueryResult) -> Result<i64, ExecError> {
+    match done.last_insert_id() {
+        0 if done.rows_affected() == 0 => Err(sqlx::Error::RowNotFound.into()),
+        0 => Err(sqlx::Error::Decode("the table has no AUTO_INCREMENT id".into()).into()),
+        id => Ok(i64::try_from(id).unwrap_or(i64::MAX)),
+    }
+}
+
+/// The `RETURNING` id, whatever integer width the column has.
+fn returned_id(row: RowRef<'_>) -> Result<i64, sqlx::Error> {
+    match decode::RawReader::default().list(row)?.first() {
+        Some(SqlValue::I64(id)) => Ok(*id),
+        Some(SqlValue::I32(id)) => Ok((*id).into()),
+        Some(SqlValue::I16(id)) => Ok((*id).into()),
+        _ => Err(sqlx::Error::Decode(
+            "the id column is not an integer".into(),
+        )),
+    }
+}
+
 async fn raw_insert_id_alone(
     pool: &Pool,
     sql: &str,
@@ -861,22 +941,17 @@ async fn raw_insert_id_alone(
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 crate::sql::audited::query(sql.to_owned());
             let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
-            let id = q.execute(my).await?.last_insert_id();
-            Ok(i64::try_from(id).unwrap_or(i64::MAX))
+            mysql_insert_id(&q.execute(my).await?)
         }
         #[allow(unreachable_patterns)]
         _ => {
             let sql = format!("{sql} RETURNING {}", pool.dialect().quote_ident(id_col));
-            let (id,): (i64,) = query_checked(&sql, binds, pool)
-                .await?
-                .pop()
-                .ok_or(sqlx::Error::RowNotFound)?;
-            Ok(id)
+            let ids = run_on(pool, &sql, binds, returned_id).await?;
+            Ok(ids.into_iter().next().ok_or(sqlx::Error::RowNotFound)?)
         }
     }
 }
 
-#[cfg(feature = "jobs-postgres")]
 async fn raw_insert_id_tx(
     tx: &mut PoolTx<'_>,
     sql: &str,
@@ -893,15 +968,12 @@ async fn raw_insert_id_tx(
                 crate::sql::audited::query(sql.to_owned());
             let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
             let done = gate.check(q.execute(&mut **t).await.map_err(ExecError::from))?;
-            return Ok(i64::try_from(done.last_insert_id()).unwrap_or(i64::MAX));
+            return mysql_insert_id(&done);
         }
     }
     let sql = format!("{sql} RETURNING {}", tx.dialect().quote_ident(id_col));
-    let (id,): (i64,) = query_tx_checked(tx, &sql, binds)
-        .await?
-        .pop()
-        .ok_or(sqlx::Error::RowNotFound)?;
-    Ok(id)
+    let ids = run_on(tx, &sql, binds, returned_id).await?;
+    Ok(ids.into_iter().next().ok_or(sqlx::Error::RowNotFound)?)
 }
 
 /// `INSERT` that returns the new row's data, on any backend. The
@@ -1661,6 +1733,20 @@ pub(crate) async fn raw_execute_stmt_tx(
     execute_tx(tx, &sql, params).await
 }
 
+/// Take the lock an insert into `model`'s table needs, or fail at once with
+/// a lock wait error. PostgreSQL only; elsewhere the insert limits its own
+/// wait and this sends nothing.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) async fn lock_for_insert_tx(
+    model: &'static crate::core::ModelSchema,
+    tx: &mut tx::PoolTx<'_>,
+) -> Result<(), ExecError> {
+    if let Some(stmt) = tx.render(|d| crate::sql::compile_insert_lock(d, model))? {
+        raw_execute_stmt_tx(tx, stmt).await?;
+    }
+    Ok(())
+}
+
 /// Run a `;`-separated DDL script on any backend, safe to re-run.
 /// Use it for the "make sure this table exists" step in modules that
 /// ship their own schema constants. Empty fragments are skipped.
@@ -1713,10 +1799,16 @@ pub(crate) struct BootIndex {
 
 impl BootIndex {
     pub(crate) fn ddl(&self, d: &dyn Dialect, table: &str) -> String {
+        self.ddl_with(d, table, false)
+    }
+
+    /// `CONCURRENTLY` when `concurrent`, which only PostgreSQL takes.
+    fn ddl_with(&self, d: &dyn Dialect, table: &str, concurrent: bool) -> String {
         let cols: Vec<String> = self.columns.iter().map(|c| d.quote_ident(c)).collect();
         let mut sql = format!(
-            "CREATE {}INDEX {}{} ON {} ({})",
+            "CREATE {}INDEX {}{}{} ON {} ({})",
             if self.unique { "UNIQUE " } else { "" },
+            if concurrent { "CONCURRENTLY " } else { "" },
             if d.supports_create_index_if_not_exists() {
                 "IF NOT EXISTS "
             } else {
@@ -1745,11 +1837,88 @@ pub(crate) async fn ensure_indexes(
     table: &str,
     indexes: &[BootIndex],
 ) -> Result<(), ExecError> {
+    let d = pool.dialect();
+    if let Some(lock) = d.index_build_lock_sql().filter(|_| !atomic::in_block(pool)) {
+        return ensure_indexes_locked(pool, lock, table, indexes).await;
+    }
+    // In a block the lock would hold a transaction open that another boot's
+    // concurrent build waits for; the plain build there skips any it finds.
     let have = index_names(pool, table).await?;
-    for ix in indexes {
-        if !have.contains(ix.name) {
-            run_ddl_idempotent(&ix.ddl(pool.dialect(), table), pool).await?;
+    for ix in indexes.iter().filter(|ix| !have.contains(ix.name)) {
+        run_ddl_idempotent(&ix.ddl(d, table), pool).await?;
+    }
+    Ok(())
+}
+
+/// How often a boot tries the index lock another boot holds.
+const INDEX_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// [`ensure_indexes`] under a lock per table, so an invalid index is a
+/// failed build, never one in progress: it is dropped and built again.
+/// Concurrent only on a table with rows. All on one connection, closed on
+/// drop, so its session lock never reaches the pool.
+async fn ensure_indexes_locked(
+    pool: &Pool,
+    lock: &str,
+    table: &str,
+    indexes: &[BootIndex],
+) -> Result<(), ExecError> {
+    let d = pool.dialect();
+    let mut conn = pool.acquire().await?;
+    conn.close_on_drop();
+    let named = || vec![SqlValue::String(table.to_owned())];
+    loop {
+        let got: Vec<(bool,)> = raw_query_on(lock, named(), &mut conn).await?;
+        if got.first().is_some_and(|g| g.0) {
+            break;
         }
+        tokio::time::sleep(INDEX_LOCK_RETRY).await;
+    }
+    let names = |rows: Vec<(String,)>| -> Vec<String> { rows.into_iter().map(|(n,)| n).collect() };
+    let all = names(raw_query_on(d.index_names_sql(), named(), &mut conn).await?);
+    let invalid = match d.invalid_index_names_sql() {
+        Some(sql) => names(raw_query_on(sql, named(), &mut conn).await?),
+        None => Vec::new(),
+    };
+    let missing: Vec<&BootIndex> = indexes
+        .iter()
+        .filter(|ix| !all.iter().any(|n| n == ix.name) || invalid.iter().any(|n| n == ix.name))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // A plain build of an empty table is instant and waits on no old transaction.
+    let probe = format!("SELECT 1 FROM {} LIMIT 1", d.quote_ident(table));
+    let rows: Vec<(i32,)> = raw_query_on(&probe, Vec::new(), &mut conn).await?;
+    let concurrent = !rows.is_empty() && d.supports_concurrent_index();
+    let drop_sql = |name: &str| {
+        format!(
+            "DROP INDEX {}IF EXISTS {}",
+            if concurrent { "CONCURRENTLY " } else { "" },
+            d.quote_ident(name)
+        )
+    };
+    for ix in missing {
+        if invalid.iter().any(|n| n == ix.name) {
+            raw_execute_on(&drop_sql(ix.name), Vec::new(), &mut conn).await?;
+        }
+        let ddl = if concurrent {
+            ix.ddl_with(d, table, true)
+        } else {
+            ix.ddl(d, table)
+        };
+        let built = match raw_execute_on(&ddl, Vec::new(), &mut conn).await {
+            // A twin from a process without the lock.
+            Err(ExecError::Driver(e)) if crate::sql::is_pg_dup_object_error(&e) => Ok(0),
+            other => other,
+        };
+        if built.is_err() && concurrent {
+            // Ours under the lock: a failed concurrent build leaves it invalid.
+            if let Err(e) = raw_execute_on(&drop_sql(ix.name), Vec::new(), &mut conn).await {
+                tracing::warn!(target: "rustango::sql", index = ix.name, error = %e, "dropping a failed index build failed");
+            }
+        }
+        built?;
     }
     Ok(())
 }
@@ -2441,8 +2610,19 @@ pub async fn select_rows_pool<T>(query: &SelectQuery, pool: &Pool) -> Result<Vec
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.render(|d| d.compile_select(query))?;
-    run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
+    select_rows_on(query, pool).await
+}
+
+/// [`select_rows_pool`] on any [`SqlExecutor`].
+pub(crate) async fn select_rows_on<'c, T>(
+    query: &SelectQuery,
+    executor: impl SqlExecutor<'c>,
+) -> Result<Vec<T>, ExecError>
+where
+    T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
+{
+    let stmt = executor.render(|d| d.compile_select(query))?;
+    run_on(executor, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
 /// Decode `row` into `T`, on any backend.
@@ -2493,17 +2673,28 @@ pub async fn fetch_aggregate_pool<T>(
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.render(|d| d.compile_aggregate(query))?;
-    run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
+    fetch_aggregate_rows_on(query, pool).await
+}
+
+/// [`fetch_aggregate_pool`] on any [`SqlExecutor`].
+pub(crate) async fn fetch_aggregate_rows_on<'c, T>(
+    query: &AggregateQuery,
+    executor: impl SqlExecutor<'c>,
+) -> Result<Vec<T>, ExecError>
+where
+    T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
+{
+    let stmt = executor.render(|d| d.compile_aggregate(query))?;
+    run_on(executor, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
 // `.values_dict()` / `.values_list()` projection.
 mod values;
 #[allow(unused_imports)]
 pub use values::{
-    fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list, try_get_flat,
-    try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, FlatScalar, MaybeMyScalar,
-    MaybePgScalar, MaybeSqliteScalar,
+    column_takes, fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list,
+    try_get_at, try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite,
+    FlatScalar, MaybeMyScalar, MaybePgScalar, MaybeSqliteScalar,
 };
 pub(crate) use values::{fetch_values_flat_on, fetch_values_list_on};
 
@@ -2879,7 +3070,7 @@ where
 
 /// [`select_rows_pool_with_related`] for joins whose `ON` also scopes the
 /// target: a parent the scope hides reads as not loaded, not as an error.
-#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+#[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) async fn select_rows_scoped_related<T: DecodeModel>(
     query: &SelectQuery,
     pool: &Pool,
@@ -2963,10 +3154,23 @@ where
     // (from its leaf alias). No joins: plain decode.
     let leaves = select_related_leaves(&query.select_related);
     let leaves = &leaves;
+    // By position only where the writer put `T`'s own columns first.
+    let lead = stmt.leading_columns();
+    #[cfg(feature = "postgres")]
+    let mut pg_at = lead.and_then(|l| l.by_position(T::__rustango_decode_schema()?));
+    #[cfg(feature = "mysql")]
+    let mut my_at = lead.and_then(|l| l.by_position(T::__rustango_decode_schema_my()?));
+    #[cfg(feature = "sqlite")]
+    let sqlite_at = lead.and_then(|l| l.by_position(T::__rustango_decode_schema_sqlite()?));
     run_on(exec, &stmt.sql, stmt.params, |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(row) => {
-            let mut t = <T as sqlx::FromRow<PgRow>>::from_row(row)?;
+            let mut t = match pg_at.as_mut() {
+                Some(at) => {
+                    T::__rustango_from_row_at(row, at.settle(|| T::__rustango_types_at(row)))?
+                }
+                None => <T as sqlx::FromRow<PgRow>>::from_row(row)?,
+            };
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related(row, alias, first_hop)?;
@@ -2976,7 +3180,12 @@ where
         }
         #[cfg(feature = "mysql")]
         RowRef::Mysql(row) => {
-            let mut t = <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)?;
+            let mut t = match my_at.as_mut() {
+                Some(at) => {
+                    T::__rustango_from_row_at_my(row, at.settle(|| T::__rustango_types_at_my(row)))?
+                }
+                None => <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)?,
+            };
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related_my(row, alias, first_hop)?;
@@ -2986,7 +3195,10 @@ where
         }
         #[cfg(feature = "sqlite")]
         RowRef::Sqlite(row) => {
-            let mut t = <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)?;
+            let mut t = match sqlite_at {
+                Some(at) => T::__rustango_from_row_at_sqlite(row, at)?,
+                None => <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)?,
+            };
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related_sqlite(row, alias, first_hop)?;

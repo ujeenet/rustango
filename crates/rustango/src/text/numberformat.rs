@@ -3,7 +3,7 @@
 //! You choose the decimal separator, the thousand separator, the group
 //! size and how many decimal places to show.
 //!
-//! ```ignore
+//! ```
 //! use rustango::text::numberformat::format;
 //!
 //! // en_US default — period decimal, no thousand sep

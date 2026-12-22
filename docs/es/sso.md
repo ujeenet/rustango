@@ -245,9 +245,9 @@ auto-admin; el inicio de sesión de miembro también necesita `tenancy`, que sí
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.97", features = ["admin-sso"] }
+rustango = { version = "0.98", features = ["admin-sso"] }
 # Member (end-user) SSO; `tenancy` itself pulls in `admin`:
-rustango = { version = "0.97", features = ["tenancy", "sso"] }
+rustango = { version = "0.98", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` y las rutas históricas del núcleo `admin::sso::*` son
@@ -718,6 +718,14 @@ colisionan). Con nombres de usuario ASCII la respuesta es igual en todas partes.
 `check --deploy` no marca como bloqueante a un proveedor con registro
 abierto, y avisa de `signup_mode = open` sin `allowed_email_domains`,
 `allowed_hosted_domains` ni `allowed_idp_tenants`.
+
+### Registro con aprobación
+
+Con `signup_approval = required` en el proveedor (o en la `SsoSharedOverride` de un tenant), el registro sigue creando el usuario, su vínculo y el uso de la invitación, pero el usuario queda inactivo y aún sin roles. Los roles que recibiría se guardan en una fila `SsoPendingSignup`, y el usuario ve «Tu cuenta está esperando aprobación». Hasta que se decida, cada inicio de sesión de ese usuario se rechaza con la regla `pending_approval`, contraseña incluida, y se audita como `sso_signup_pending`, no como un login fallido.
+
+El admin del tenant lista los registros en espera en `<admin>/__pending-signups`. Está abierto a superusuarios, operadores y usuarios con el permiso `sso.approve_signup`; nadie decide su propio registro. **Aprobar** activa al usuario y le concede exactamente los roles guardados. **Rechazar** borra al usuario y sus vínculos; la fila de auditoría permanece y el registro sigue contando para `signups_per_hour`. Dos personas que deciden a la vez no pueden ganar las dos: la segunda recibe «ya decidido». Desde código, llama a `auth::sso::approval::decide_signup`.
+
+No hay correo integrado a los aprobadores. Conecta `sso_signed_up` y revisa `SignupRoles::Held` (véase abajo); `sso_signup_decided` informa de cada decisión. La columna `email` es una copia tomada en el registro.
 
 ## Señales y el hook de registro
 

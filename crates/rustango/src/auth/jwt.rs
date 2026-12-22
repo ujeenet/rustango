@@ -20,7 +20,7 @@
 //!
 //! ## Quick start
 //!
-//! ```ignore
+//! ```
 //! use rustango::auth::jwt::{Claims, encode, decode};
 //! use std::time::Duration;
 //!
@@ -194,6 +194,36 @@ impl Claims {
         c
     }
 
+    /// Claims from your own struct; its field names become the claim names.
+    /// The result signs with any key: [`encode`] or `encode_with_key`.
+    ///
+    /// # Errors
+    /// [`JwtError::Decode`] when `claims` is not a JSON object, or when its
+    /// `exp`, `nbf` or `iat` is not a number: every verifier would refuse
+    /// that token. Skip a `None` with `skip_serializing_if`.
+    pub fn from_typed<T: Serialize>(claims: &T) -> Result<Self, JwtError> {
+        let value =
+            serde_json::to_value(claims).map_err(|e| JwtError::Decode(format!("claims: {e}")))?;
+        let Value::Object(inner) = value else {
+            return Err(JwtError::Decode("claims are not a JSON object".into()));
+        };
+        let claims = Self { inner };
+        for name in ["exp", "nbf", "iat"] {
+            numeric_date(&claims, name, f64::floor)?;
+        }
+        Ok(claims)
+    }
+
+    /// All claims as your own struct. Call it on claims a verifier returned:
+    /// this reads them and checks nothing.
+    ///
+    /// # Errors
+    /// [`JwtError::Decode`] when a field is missing or has another type.
+    pub fn to_typed<T: DeserializeOwned>(&self) -> Result<T, JwtError> {
+        serde_json::from_value(Value::Object(self.inner.clone()))
+            .map_err(|e| JwtError::Decode(format!("claims: {e}")))
+    }
+
     /// Claims from a raw JSON object, as the token payload holds them.
     #[must_use]
     #[cfg_attr(not(any(feature = "tenancy", feature = "jwt-asym")), allow(dead_code))]
@@ -235,6 +265,40 @@ pub fn encode(claims: &Claims, secret: &[u8]) -> Result<String, JwtError> {
     let sig = hmac_sha256(secret, signing_input.as_bytes());
     let sig_b = URL_SAFE_NO_PAD.encode(sig);
     Ok(format!("{signing_input}.{sig_b}"))
+}
+
+/// [`encode`] for your own claims struct instead of [`Claims`].
+///
+/// ```
+/// use rustango::auth::jwt::{decode_claims, encode_claims, Validation};
+///
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// struct Access { sub: String, exp: u64, role: String }
+///
+/// let secret = b"thirty-two-bytes-of-shared-secret-mat";
+/// let mine = Access { sub: "u1".into(), exp: 4_000_000_000, role: "admin".into() };
+/// let token = encode_claims(&mine, secret).unwrap();
+/// let back: Access = decode_claims(&token, secret, &Validation::new()).unwrap();
+/// assert_eq!(back.role, "admin");
+/// ```
+///
+/// # Errors
+/// As [`encode`] and [`Claims::from_typed`].
+pub fn encode_claims<T: Serialize>(claims: &T, secret: &[u8]) -> Result<String, JwtError> {
+    encode(&Claims::from_typed(claims)?, secret)
+}
+
+/// [`decode_with`] into your own claims struct. Every check runs first, on
+/// the token's claims, so a field the struct leaves out is still checked.
+///
+/// # Errors
+/// As [`decode_with`] and [`Claims::to_typed`].
+pub fn decode_claims<T: DeserializeOwned>(
+    token: &str,
+    secret: &[u8],
+    validation: &Validation,
+) -> Result<T, JwtError> {
+    decode_with(token, secret, validation)?.to_typed()
 }
 
 /// Decode + verify an HS256 JWT. Checks signature, `exp`, and `nbf`.
@@ -290,6 +354,7 @@ pub struct Validation {
     audiences: Vec<String>,
     leeway: Duration,
     require_exp: bool,
+    allow_expired: bool,
 }
 
 impl Default for Validation {
@@ -299,6 +364,7 @@ impl Default for Validation {
             audiences: Vec::new(),
             leeway: Duration::ZERO,
             require_exp: true,
+            allow_expired: false,
         }
     }
 }
@@ -336,6 +402,16 @@ impl Validation {
     #[must_use]
     pub fn allow_no_exp(mut self) -> Self {
         self.require_exp = false;
+        self
+    }
+
+    /// Accept a token whose `exp` has passed, to read who it was for: a
+    /// logout, or a "your link expired" page. **Never sign anyone in with
+    /// it.** Signature, algorithm, `nbf`, `iss` and `aud` are still checked,
+    /// and a token with no `exp` is still refused.
+    #[must_use]
+    pub fn allow_expired(mut self) -> Self {
+        self.allow_expired = true;
         self
     }
 
@@ -444,7 +520,7 @@ fn check_claims(claims: Claims, now: u64, validation: &Validation) -> Result<Cla
 
     // A fractional `exp` ends at its whole second, a fractional `nbf` starts at the next.
     if let Some(exp) = numeric_date(&claims, "exp", f64::floor)? {
-        if now > exp.saturating_add(leeway) {
+        if !validation.allow_expired && now > exp.saturating_add(leeway) {
             return Err(JwtError::Expired(exp));
         }
     } else if validation.require_exp {
@@ -453,7 +529,8 @@ fn check_claims(claims: Claims, now: u64, validation: &Validation) -> Result<Cla
         return Err(JwtError::MissingExp);
     }
     if let Some(nbf) = numeric_date(&claims, "nbf", f64::ceil)? {
-        if now.saturating_add(leeway) < nbf {
+        // u64::MAX is a clock that cannot be read, and proves no `nbf` passed.
+        if now == u64::MAX || now.saturating_add(leeway) < nbf {
             return Err(JwtError::NotYetValid(nbf));
         }
     }

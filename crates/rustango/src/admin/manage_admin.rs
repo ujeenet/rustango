@@ -22,6 +22,7 @@
 use std::io::Write;
 
 use crate::core::Model;
+use crate::crypto::random::random_alphanum;
 use crate::manage_interactive::{self, parse, Parsed, Spec};
 use crate::migrate::MigrateError;
 use crate::sql::Pool;
@@ -115,10 +116,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
             })?,
     };
     let (plain, generated) = if generate {
-        // A 20-char password from the local generator. The bare admin
-        // compiles without `tenancy`, so it cannot use that one.
-        let plain = generate_password(20);
-        (plain, true)
+        (random_alphanum(20), true)
     } else {
         // Same reader and validators as the tenancy verbs (#2589).
         use manage_interactive::{NewPasswordError, PasswordInput};
@@ -198,14 +196,6 @@ pub async fn create_admin_cmd<W: Write + Send>(
         writeln!(w, "(save this — it isn't stored or recoverable)")?;
     }
     Ok(())
-}
-
-/// Small password generator: `n` chars of URL-safe base64. Local, so
-/// the bare admin compiles without `tenancy`.
-fn generate_password(n: usize) -> String {
-    let mut s = crate::crypto::random::token_b64url(n);
-    s.truncate(n);
-    s
 }
 
 // ---------- account verbs for an existing admin user ----------
@@ -412,7 +402,7 @@ fn new_password(verb: &str, parsed: &Parsed) -> Result<(String, bool), MigrateEr
                 "{verb}: --generate and --password are mutually exclusive"
             )));
         }
-        return Ok((generate_password(20), true));
+        return Ok((random_alphanum(20), true));
     }
     let input = PasswordInput::from_flags(password, stdin).map_err(|e| password_error(verb, e))?;
     manage_interactive::read_new_password(input, parsed.has("--skip-validation"), "New password: ")

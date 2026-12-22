@@ -15,18 +15,16 @@
 //! search_path` has no equivalent there.
 
 // `commerce` comes from the library target (src/lib.rs) so the
-// worker binary can reach the same job types and the same tenant
-// supervisor this binary uses. `urls`/`views` are server-only.
+// worker binary can reach the same job types this binary uses.
+// `urls`/`views` are server-only.
 use platform_commerce_saas::commerce;
 use platform_commerce_saas::Db;
 
 mod urls;
 mod views;
 
-use std::sync::Arc;
-
 use rustango::sql::Pool;
-use rustango::tenancy::{RouteConfig, TenantPools};
+use rustango::tenancy::RouteConfig;
 
 fn fail_ratio_pct() -> u8 {
     std::env::var("SOAK_FAIL_RATIO_PCT")
@@ -38,12 +36,9 @@ fn fail_ratio_pct() -> u8 {
 /// Is this process about to serve HTTP, or run a CLI verb?
 ///
 /// `Cli::run()` dispatches on argv: no args (or `runserver`) serves,
-/// anything else is a management command. The supervisor below queries
-/// `rustango_orgs`, so booting it unconditionally makes **every** verb
-/// need tables that `migrate` has not created yet — including `migrate`
-/// itself. That is a chicken-and-egg that makes a fresh project
-/// impossible to bootstrap, and it is a mistake worth not repeating:
-/// keep start-up work that touches the database behind this check.
+/// anything else is a management command. Settings, the page cache (which
+/// pings Redis) and the pools are for serving; a verb such as `migrate`
+/// on a fresh project must not need them.
 fn will_serve() -> bool {
     match std::env::args().nth(1) {
         None => true,
@@ -65,8 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     // Management verbs (`migrate`, `create-tenant`, …) take the plain
-    // path: no queues, no pools, nothing that reads a table that may not
-    // exist yet.
+    // path: no workers, nothing that reads a table that may not exist yet.
     if !will_serve() {
         return rustango::manage::Cli::new()
             .tenancy()
@@ -96,44 +90,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             format!("building the page cache: {e}").into()
         })?;
 
-    // Two handles on the same database, for two different jobs.
-    // `TenantPools` needs the *typed* pool — `Db` resolves
-    // to whichever backend this build selected. The erased `Pool` is
-    // what the ORM takes.
+    // The registry, for the one `_soak` handler that edits an `Org`.
     let typed = rustango::sql::DbPool::<Db>::connect(&url).await?;
-    let registry = Pool::from(typed.clone());
+    let registry = Pool::from(typed);
 
-    // One queue per active tenant. A tenant provisioned after this
-    // point gets workers from the refresh loop rather than at restart
-    // (#1223).
-    //
-    // The supervisor's errors are `Send + Sync` because they cross an
-    // await inside a spawned task; `#[rustango::main]` returns the
-    // plain `Box<dyn Error>`, so they are flattened here.
-    //
-    // Both sets of pools get the same sizing: this one, which the
-    // supervisor's queues run on, and the one `Cli` builds for serving
-    // (below). Configuring only one leaves the other at 16 per tenant,
-    // which is exactly the exhaustion this is meant to avoid.
-    let pool_cfg = commerce::supervisor::pool_config_from_env();
-    let pools = Arc::new(TenantPools::<Db>::new(typed).config(pool_cfg.clone()));
-    let queues = commerce::supervisor::boot(&registry, &pools)
-        .await
-        .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
-    let _refresh = commerce::supervisor::spawn_refresh(
-        Arc::clone(&queues),
-        registry.clone(),
-        Arc::clone(&pools),
-    );
+    // The framework runs one worker set for every active tenant: a tenant
+    // provisioned later gets workers without a restart, a deactivated one
+    // stops. `Cli::tenant_jobs` starts it once the fleet is migrated.
+    let jobs = commerce::job_pool::tenant_jobs().await;
+    let pool_cfg = platform_commerce_saas::pool_config_from_env();
 
     tracing::info!(
-        tenants = queues.slugs().len(),
         fail_ratio_pct = fail_ratio_pct(),
         "platform_commerce_saas starting"
     );
-    tracing::debug!(queues = ?queues.slugs(), "tenant queues");
 
-    let drain = Arc::clone(&queues);
     rustango::manage::Cli::new()
         .tenancy()
         // Moves the operator console and the tenant admin off `/admin`,
@@ -143,28 +114,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // the framework claims unconditionally, so this costs one
         // namespace rather than two.
         .routes(RouteConfig::legacy())
-        // #1456 — before 0.57.5 this method did not exist and the
-        // server's tenant pools were fixed at their defaults, with no
-        // way to reach them short of not using `Cli` at all.
+        // The server's tenant pools take the deployment's sizing.
         .with_tenant_pools(pool_cfg.clone())
+        .tenant_jobs(jobs)
         // Item 5 of the review: the config tiers now actually drive the
         // server (bind, security headers, CORS, body limit).
         .with_settings(&settings)
         .api(urls::api(
-            Arc::clone(&queues),
             fail_ratio_pct(),
             pool_cfg.clone(),
             cache,
             registry.clone(),
         ))
         .with_health()
-        // #1409 — the drain belongs here, not after `run()`. Before
-        // 0.57.5 the tenancy server waited on `ctrl_c()`, which is
-        // SIGINT-only, so under `docker stop` (SIGTERM) this never ran.
-        .on_shutdown(move || async move {
-            tracing::info!("draining every tenant's job queue before exit");
-            commerce::supervisor::shutdown_all(&drain).await;
-        })
         .run()
         .await
 }
