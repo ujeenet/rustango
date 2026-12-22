@@ -1442,11 +1442,14 @@ impl InsertQuery {
     ///   for the file, and this does nothing.
     ///
     /// ```
-    /// # use rustango::core::{InsertQuery, Model as _, SqlValue};
     /// # #[derive(rustango::Model)] #[rustango(table = "notes")] pub struct Note { #[rustango(primary_key)] id: i64 }
+    /// # fn main() {
+    /// use rustango::core::{InsertQuery, Model as _, SqlValue};
     /// use std::time::Duration;
     /// let insert = InsertQuery::new(Note::SCHEMA, vec!["id"], vec![SqlValue::I64(1)])
     ///     .table_lock_wait(Duration::from_secs(2));
+    /// # assert_eq!(insert.table_lock_wait, Some(Duration::from_secs(2)));
+    /// # }
     /// ```
     ///
     /// [`ExecError::is_transient`]: crate::sql::ExecError::is_transient
