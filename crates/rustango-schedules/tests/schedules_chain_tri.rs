@@ -48,7 +48,34 @@ async fn a_synced_project_migrates_and_runs(pool: &Pool) {
         "in place"
     );
     dbmigrate(pool, &dir, &["apply"]).await.unwrap();
+    a_clock_runs(pool).await;
+}
 
+/// The way on MariaDB: engine v1 makes the tables from the crate's models,
+/// and a sync leaves that project's files alone.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn an_engine_v1_project_makes_the_tables(pool: &Pool) {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let v1 = async |verb: &str| {
+        let mut out = Vec::new();
+        let done = run_with_writer(pool, &dir, [verb.to_owned()], &mut out).await;
+        let out = String::from_utf8_lossy(&out).into_owned();
+        done.unwrap_or_else(|e| panic!("{verb}: {e}\n{out}"));
+        out
+    };
+    let made = v1("makemigrations").await;
+    assert!(made.contains(r#"CreateTable("sched_schedule")"#), "{made}");
+    v1("migrate").await;
+    a_clock_runs(pool).await;
+
+    assert!(sync_migrations(&dir).unwrap().marker_only);
+    let made = v1("makemigrations").await;
+    assert!(!made.contains("sched_"), "{made}");
+}
+
+async fn a_clock_runs(pool: &Pool) {
     DatabaseJobQueue::ensure_table(pool).await.unwrap();
     let queue = DatabaseJobQueue::new(pool.clone());
     queue.register::<Ping>().await;
@@ -87,6 +114,10 @@ async fn on_a_server(backend: Backend) {
     {
         a_synced_project_migrates_and_runs(&pool).await;
     }
+    pool.close().await;
+    let db = ScratchDb::create(&url, "sched_chain_v1").await;
+    let pool = Pool::connect(db.url()).await.unwrap();
+    an_engine_v1_project_makes_the_tables(&pool).await;
     pool.close().await;
 }
 

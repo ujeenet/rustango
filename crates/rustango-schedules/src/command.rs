@@ -40,7 +40,11 @@ async fn command(mut ctx: CommandContext, args: Vec<String>) -> Result<(), Comma
         writeln!(out, "Wrote {}", path.display())?;
     }
     if report.marker_only {
-        writeln!(out, "This project is on engine v1, and schedules need engine v2: run `dbmigrate adopt`, then sync again.")?;
+        writeln!(out, "This project is on engine v1, and these files are for engine v2: run `dbmigrate adopt`, then sync again.")?;
+        writeln!(
+            out,
+            "On MariaDB stay on engine v1: `makemigrations`, then `migrate` make the tables."
+        )?;
     } else if report.written.is_empty() {
         writeln!(out, "{} is up to date.", report.folder.display())?;
     } else {

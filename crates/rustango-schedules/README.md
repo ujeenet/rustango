@@ -71,7 +71,7 @@ cargo run -- schedules sync     # writes them to sched/migrations; commit them
 cargo run -- dbmigrate apply
 ```
 
-MariaDB is not supported yet: engine v2 refuses it.
+On MariaDB, run `makemigrations` and `migrate` instead: engine v2 does not run there.
 
 ## More
 

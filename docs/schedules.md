@@ -187,11 +187,18 @@ cargo run -- dbmigrate apply    # creates the tables
 Commit the new files. Run `schedules sync` again each time you update the crate. If your migrations are not in
 `migrations`, name the folder: `schedules sync path/to/migrations`.
 
-The tables need [migrations engine v2](migrations-v2.md). On an engine v1 project the command tells you to run
-`dbmigrate adopt` first.
+These files are for [migrations engine v2](migrations-v2.md). On an engine v1 project the command tells you to
+run `dbmigrate adopt` first.
 
-**MariaDB is not supported yet.** Engine v2 refuses it, so these tables cannot be made there. Use
-PostgreSQL, MySQL 8.0.16 or newer, or SQLite.
+**On MariaDB**, skip `schedules sync`. Engine v2 does not run there, but engine v1 does, and it makes the same
+tables from the crate's models:
+
+```bash
+cargo run -- makemigrations     # writes the migration; commit it
+cargo run -- migrate            # creates the tables
+```
+
+Run both again each time you update the crate.
 
 ---
 
