@@ -340,8 +340,8 @@ Pool` is gone. See [UPGRADING](https://github.com/ujeenet/rustango/blob/main/UPG
   database outlives the connections you drop. A file-backed pool runs the
   WAL checkpoint described above.
 
-**Tenancy.** Tenant pools are `DbPool`s too, built from `TenantPoolsConfig`,
-not from `[database]`. `TenantDb::into_pool` turns a `DbPool<DB>` into a
+**Tenancy.** Tenant pools are `DbPool`s too, built from `TenantPoolsConfig`
+and `[tenancy]`, not from `[database]`. `TenantDb::into_pool` turns a `DbPool<DB>` into a
 `Pool`. If you change session state on a raw tenant connection yourself,
 call `close_on_drop()` so a later checkout does not inherit it.
 
@@ -369,8 +369,9 @@ password change) is refused. Keep the default `PREFERRED`, or `REQUIRED`. MySQL 
 ## Tenant pools
 
 In a multi-tenant app, each database-mode tenant gets its own pool, and
-those are configured separately through `TenantPoolsConfig` — see
-[Tenant-pool tuning](manage.md) in the `manage` guide. Their defaults
+those are configured separately, under `[tenancy]` or through
+`TenantPoolsConfig` — see [Tenant-pool tuning](manage.md#tenant-pool-tuning)
+in the `manage` guide. Their defaults
 differ from the primary pool's; in particular the tenant acquire timeout
 is more generous (30 seconds), which is worth reviewing if you run many tenants
 against databases that can become unreachable independently.

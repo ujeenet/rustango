@@ -196,6 +196,28 @@ pub(crate) fn is_prod_tier(raw: &str) -> bool {
     canonical_tier(raw) == "prod"
 }
 
+/// `true` on a development tier, `dev` or `test`. Callers that read an unset
+/// `RUSTANGO_ENV` as `dev` pass [`tier_from_env`]; a default that must stay
+/// safe there asks [`names_dev_tier`].
+pub(crate) fn is_dev_tier(raw: &str) -> bool {
+    matches!(canonical_tier(raw).as_str(), "dev" | "test")
+}
+
+/// `true` when `RUSTANGO_ENV`, read as `env`, itself names a development
+/// tier. Unset or blank does not: nobody said this is development.
+#[cfg_attr(
+    not(any(
+        feature = "admin",
+        feature = "tenancy",
+        feature = "csrf",
+        feature = "sse"
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn names_dev_tier(env: Option<&str>) -> bool {
+    env.is_some_and(|raw| !raw.trim().is_empty() && is_dev_tier(raw))
+}
+
 /// The deployment tier, from `RUSTANGO_ENV`: `dev` when unset, and
 /// `production` read as `prod`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

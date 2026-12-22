@@ -376,7 +376,7 @@ async fn mint_session(
     );
     let session_cookie = format!(
         "{SESSION_COOKIE}={cookie_value}; Path=/; HttpOnly; SameSite=Lax{s}",
-        s = cookie_attrs(state.config.secure_cookies),
+        s = cookie_attrs(state.config.secure_cookies()),
     );
     let redirect_to = super::login_view::admin_landing(state, next);
     let mut resp = Redirect::to(&redirect_to).into_response();
@@ -411,7 +411,7 @@ async fn signal_refused_user(username: &str, request: AuthRequestMeta, state: &A
 
 /// The bare admin's flow cookie: at `/`, so `__Host-` over HTTPS.
 fn flow_cookie(state: &AppState) -> crate::auth::sso::FlowCookie<'static> {
-    crate::auth::sso::FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies)
+    crate::auth::sso::FlowCookie::new(SSO_FLOW_COOKIE, "/", state.config.secure_cookies())
 }
 
 /// Expire the flow cookie.
@@ -472,7 +472,7 @@ mod second_factor {
         let cookie = format!(
             "{PENDING_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TTL_SECS}{s}",
             seal(secret, &pending),
-            s = cookie_attrs(state.config.secure_cookies),
+            s = cookie_attrs(state.config.secure_cookies()),
         );
         let mut resp =
             crate::admin::login_view::sso_totp_response(state, extensions, headers, None).await;

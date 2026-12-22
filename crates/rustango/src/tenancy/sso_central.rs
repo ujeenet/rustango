@@ -132,10 +132,10 @@ pub(crate) fn is_central_host(host: &str) -> bool {
     matches!(sso_central_host(), Ok(Some(c)) if c.host().eq_ignore_ascii_case(host))
 }
 
-/// Plain (non-`Secure`) cookies only on the dev tier: without `Secure`
+/// Plain (non-`Secure`) cookies only on a dev tier: without `Secure`
 /// the `__Host-` prefix is lost and a sibling host could plant a cookie.
 pub(crate) fn cookies_ok() -> bool {
-    secure_cookies() || crate::env::tier_from_env() == "dev"
+    secure_cookies() || crate::env::is_dev_tier(&crate::env::tier_from_env())
 }
 
 /// Boot checks for central sign-in: a usable host that is not the apex,

@@ -965,6 +965,7 @@ production-readiness checks.
 
 **With `--deploy`:**
 - `RUSTANGO_ENV` is `prod` or `production`
+- Tenancy: no `[tenancy]` pool cap is smaller than the number of active tenants ([Tenant-pool tuning](#tenant-pool-tuning))
 - `RUSTANGO_SESSION_SECRET` set and decoding to a ≥ 32-byte key, the same check the runtime applies (the HMAC key for
   cookies + JWTs; `SECRET_KEY` is never read by the framework)
 - `DATABASE_URL` set
@@ -1836,7 +1837,8 @@ replicas, each pod keeps its own copy:
 - **Cache.** The default `[cache] backend = "memory"` is one map per process.
   Use Redis or the database cache ([caching](caching.md)), so counters, locks
   and single-use marks are shared.
-- **Rate limits, login throttle, lockout, HMAC nonces.** `RateLimitLayer`, the
+- **Rate limits, login throttle, lockout, HMAC nonces.** `RateLimitLayer`,
+  [ViewSet throttles](viewsets.md#permissions-and-throttling), the
   per-IP and global login limits, the username lock and the HMAC nonce store
   count in the app's shared cache: `[cache] backend = "redis"` (the `Cli` connects
   it at `runserver`) or `cache::configure_shared(cache)` at boot. Without one they
@@ -2240,7 +2242,31 @@ stock Postgres (`max_connections = 100`); boot warns when the server allows fewe
 after its reserved slots, also before the first tenant exists.
 Raise them on a bigger server or behind PgBouncer.
 
-With `Cli`, pass the config through `Cli::with_tenant_pools(config)`.
+**In the settings.** Four of these can live in your config file, so you can change them
+without a new build:
+
+```toml
+# config/prod_settings.toml
+[tenancy]
+max_cached_database_pools     = 200
+database_pool_max_connections = 4
+max_cached_scoped_pools       = 30
+scoped_pool_max_connections   = 3
+```
+
+- A key you leave out keeps the default from the table.
+- An environment variable wins over the file: `RUSTANGO__TENANCY__MAX_CACHED_DATABASE_POOLS=300`.
+- `0`, a negative number or text stops the start, and the error names the key.
+- They need `Cli::with_settings`.
+
+**In code.** Pass a config with `Cli::with_tenant_pools(config)`. A number you change in code
+wins over the settings, and the log tells you. A number you leave at its default takes
+the setting. The order of the two calls does not matter.
+
+**Is the cap big enough?** Think of a car park. With 64 places and 100 cars, someone has to
+leave each time a new car comes. In the same way a small cap closes and opens pools all day.
+`check --deploy` counts your active tenants and warns when a cap is smaller. When you raise
+a cap, check that the database server allows that many connections.
 
 ### Pre-warm at boot
 

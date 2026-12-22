@@ -316,7 +316,7 @@ let app = Router::new()
     .layer(csrf::layer());
 ```
 
-`csrf::layer()` takes the cookie's `Secure` flag from `rustango::auth::signed_cookie::secure_cookies()`: the boot policy (`[security] secure_cookies`, which the `manage` path sets to `true` by default), else `Secure` on the prod tier. The `template_views` CBVs mint their cookie through `forms::csrf::ensure_token`, which follows the same policy. `csrf::with_config(CsrfConfig)` uses `CsrfConfig::secure` instead (default `true`); on `http://localhost` call `CsrfConfig::default().allow_insecure_for_dev()`, or the browser drops the cookie and every POST gets `403`. `with_config` also sets the cookie/header names and `trusted_origins` — extra origins allowed beside the request's own Host (`.trust_origin("https://app.example.com")`, `*.example.com` wildcards allowed). The Origin check runs even when it is empty: a foreign `Origin` gets `403`, and over TLS so does a POST with no `Origin`. In templates, `{{ csrf_token }}` gives you the raw token and `{{ csrf_input }}` a ready-made hidden `<input>` — write it as `{{ csrf_input | safe }}`, because templates autoescape and without the filter the page renders a visible literal `<input …>` and the form carries no `_csrf` field, so every POST 403s. Both variables are only in context for the `template_views` CBVs or after you call `forms::csrf::stamp_into_context` yourself — a hand-rolled handler has neither. It uses the double-submit cookie pattern. GET, HEAD, OPTIONS and TRACE are safe, and so is QUERY unless `require_csrf_on_query` is set. On every other method the layer checks the `X-CSRF-Token` header (or the `_csrf` form field) against the `rustango_csrf` cookie; a mismatch returns `403 Forbidden`.
+`csrf::layer()` takes the cookie's `Secure` flag from `rustango::auth::signed_cookie::secure_cookies()`: the boot policy (`[security] secure_cookies`, which the `manage` path sets to `true` by default), else `Secure` unless `RUSTANGO_ENV` is `dev` or `test` (see [Secure cookies](#secure-cookies)). The `template_views` CBVs mint their cookie through `forms::csrf::ensure_token`, which follows the same policy. `csrf::with_config(CsrfConfig)` uses `CsrfConfig::secure` instead (default `true`); on `http://localhost` call `CsrfConfig::default().allow_insecure_for_dev()`, or the browser drops the cookie and every POST gets `403`. `with_config` also sets the cookie/header names and `trusted_origins` — extra origins allowed beside the request's own Host (`.trust_origin("https://app.example.com")`, `*.example.com` wildcards allowed). The Origin check runs even when it is empty: a foreign `Origin` gets `403`, and over TLS so does a POST with no `Origin`. In templates, `{{ csrf_token }}` gives you the raw token and `{{ csrf_input }}` a ready-made hidden `<input>` — write it as `{{ csrf_input | safe }}`, because templates autoescape and without the filter the page renders a visible literal `<input …>` and the form carries no `_csrf` field, so every POST 403s. Both variables are only in context for the `template_views` CBVs or after you call `forms::csrf::stamp_into_context` yourself — a hand-rolled handler has neither. It uses the double-submit cookie pattern. GET, HEAD, OPTIONS and TRACE are safe, and so is QUERY unless `require_csrf_on_query` is set. On every other method the layer checks the `X-CSRF-Token` header (or the `_csrf` form field) against the `rustango_csrf` cookie; a mismatch returns `403 Forbidden`.
 
 **API routes.** The refusal is a plain-text `403` by default. Call
 `.json_rejection()` on the layer for the [`ApiError`](api-conventions.md) JSON
@@ -1019,12 +1019,37 @@ caller can tell "not there" from "not allowed" from "try later":
 These refuse the unsafe choice unless you opt out, so you do not have to remember them.
 
 - **`HeaderResolver` on prod.** With `RUSTANGO_ENV=prod`, a `HeaderResolver` with neither `.allow_only([..])` nor `.allow_any_tenant("reason")` stops the boot (`TenancyError::OpenHeaderResolver`). `ChainResolver::push` and `TenantAdminBuilder::build` panic for it too. A resolver that wraps another should forward `OrgResolver::check_boot`.
+- **Cookies.** Login, CSRF and single sign-on cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`. An unset variable is not development, but it does load `config/dev_settings.toml`, which may turn `Secure` off. See [Secure cookies](#secure-cookies).
 - **Tenant admin login.** `TenantAdminBuilder::build()` compiles only after `.with_session(secret)` or `.without_auth("reason")`; the reason is logged at boot. A non-superuser enters only with `auth.access_admin` (`ConsoleAccess`); a sign-in that lands on the admin without it gets no session. See [admin](admin.md).
 - **ViewSet bodies.** A create or update reads only `application/json`; anything else is a 415. `accept_forms()` reads urlencoded again, and then you add a CSRF layer for cookie or Basic auth. See [ViewSets](viewsets.md).
 - **Grant tables.** `rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles` and `rustango_user_permissions`, and the four agent skill tables, are admin-only: a ViewSet or template view panics at mount on them.
 - **Grants.** A non-superuser changes only codenames they hold, never their own, and every change is audited. See [auth backends](auth-backends.md#who-is-granting).
 - **MCP.** `mcp::router` and `mcp::tenant_router` must be wrapped in `McpAuth`, your own auth layer, or `.allow_unauthenticated("reason")`. See [MCP](mcp.md).
 - **JWT.** A key under 32 bytes is `JwtError::WeakKey`. A token with no `iat` is refused. `Jwks::decode` needs a `Validation` with an audience (`JwtError::AudienceRequired`). See [JWT](auth-jwt.md).
+
+### Secure cookies
+
+A `Secure` cookie travels over HTTPS only, so nobody on the network can read your login. The framework makes one choice for all its login cookies: the admin, the operator console, the tenant admin, single sign-on and `csrf::layer()`. The first rule that fits wins:
+
+1. `set_secure_cookies(true or false)`, called first in `main`.
+2. `[security] secure_cookies`, when your app loads settings with `Cli::with_settings`. A missing key means `true`.
+3. `RUSTANGO_ENV`: `dev` and `test` send plain cookies. Every other value, and no value, sends `Secure` ones.
+
+**You log in on your laptop and land on the login page again?** Your browser dropped the cookie, because the page came over plain HTTP. The log has a warning that says so. Pick one fix:
+
+- Your app does not load settings: set `RUSTANGO_ENV=dev`. This is the easy one.
+- Your app loads settings: put `secure_cookies = false` under `[security]` in `config/dev_settings.toml`. A new project already has it.
+- Or choose in code:
+
+```rust
+rustango::auth::signed_cookie::set_secure_cookies(false); // local work only
+```
+
+**Set `RUSTANGO_ENV` on every machine.** With no value, an app that loads settings reads `config/dev_settings.toml`, and in a new project that file says `secure_cookies = false`. So a server where you forgot the variable sends plain login cookies. The server warns about it at start. Use `RUSTANGO_ENV=prod` on a server and `RUSTANGO_ENV=dev` on your laptop.
+
+The admin can have its own answer: `admin::Builder::secure_cookies(..)` and `admin::Builder::from_settings` win over these rules for the admin's cookies.
+
+Some browsers accept `Secure` cookies on `http://localhost` and others do not, so do not count on it. Never use these fixes on a public server.
 
 ---
 
@@ -1051,6 +1076,7 @@ Additional `--deploy` (production-hardening) checks:
 - ✅ Under `GrantSource::replace`: no framework grant table still holds rows (on a single database, or in each tenant, inactive ones too); `clear-builtin-grants` empties them. SSO role settings and role landing rules it would refuse are reported too
 - ✅ A registered sealed job has a `RUSTANGO_SECRET_KEY` (32+ bytes on prod)
 - ⚠️ Job rows that still need `RUSTANGO_SECRET_KEY_PREVIOUS` (run `reseal-jobs --apply`)
+- ⚠️ A `[tenancy]` pool cap smaller than the number of active tenants (see [Tenant-pool tuning](manage.md#tenant-pool-tuning))
 
 `RUSTANGO_SECRET_KEY` is a different key: it encrypts stored secrets such as SSO client secrets and sealed job payloads (queued emails included; see [jobs](jobs.md#the-persistent-queue-production)). While `RUSTANGO_SECRET_KEY_PREVIOUS` is set, `check --deploy` warns about job rows that still need it until `reseal-jobs --apply` runs. When tenant provisioning is mounted, `check --deploy` warns if it is missing or shorter than 32 bytes.
 

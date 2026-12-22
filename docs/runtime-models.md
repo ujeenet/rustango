@@ -541,7 +541,7 @@ tenant data):
 | `limit_offset_pagination()` | page numbers | `?limit=&offset=` in place of `?page=`. |
 | `cursor_pagination(field)`, `cursor_pagination_desc(field)` | page numbers | `?cursor=` pages, for big tables. `field` must be NOT NULL, and the view must serve it and the primary key. |
 | `ordering(&[(field, desc)])` | the primary key | The order when the request names none. |
-| `throttle(ViewSetThrottle)`, `throttle_all(max, seconds)` | no limit | Requests per client, tenant and action. Counted in each process. Too many answer 429. |
+| `throttle(ViewSetThrottle)`, `throttle_all(max, seconds)` | no limit | Requests per signed-in user (else per IP), tenant, table and action. Counted in the shared cache when the app has one, so all servers share one limit; else in each process. With a shared cache, two routers over the same table name share one limit. Too many answer 429. |
 | `without(WriteAction)` | all writes | No route for this action: it answers 405. |
 | `max_bulk_create(n)` | 1000 | Most rows in one `POST` of a list. More answer 413. |
 | `filter_backend(filter)` | none | Your own row rule: other rows answer 404. It adds to `owned_by`. A `POST`, `PUT` or `PATCH` that would leave a row outside the rule answers 403 and saves nothing. Return the rule even with no query parameters: writes are checked without them. |

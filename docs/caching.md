@@ -319,6 +319,10 @@ and per-account lockout; `Cache::add` (set-if-absent) backs `DistributedLock`.
 does the test-and-set under row locks so a race resolves to exactly one winner.
 `Cache::incr` is atomic on all three too: `DatabaseCache` does it in one upsert.
 `FileCache` does both under a per-entry lock, which holds only on one host.
+`incr_within(key, by, max, ttl)` adds only when the result is at most `max`, and
+answers `None` when it is not: a full bus leaves nobody half inside.
+Inside a transaction on its own pool (`atomic_requests` opens one) `DatabaseCache`
+refuses these calls, so give the cache a pool of its own.
 So a `DistributedLock` or an exact counter works across replicas on Redis or
 the database. Every backend counts over the full `i64` range; an overflow is
 an error and leaves the counter as it was.
@@ -562,7 +566,7 @@ Under tenancy, mount the layer inside the tenancy layer; see
 ## Reference
 
 **`Cache` trait:** `get` · `set(key, value, ttl)` · `set_forever` · `delete` ·
-`exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` · `add`
+`exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` · `incr_within` · `add`
 (set-if-absent) · `touch` (new TTL) · `delete_if` / `touch_if` (only if the value matches) · `get_bytes` / `set_bytes` ·
 `get_many` / `set_many` / `delete_many` · `get_or(key, default)`.
 

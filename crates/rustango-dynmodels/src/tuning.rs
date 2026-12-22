@@ -143,7 +143,10 @@ impl DynTuning {
         })
     }
 
-    /// Requests per action, client and tenant. Counted in this process only.
+    /// Requests per table, action, tenant and signed-in user, else per IP.
+    /// Counted in the app's shared cache when there is one, else in this
+    /// process. With a shared cache, two `DynRouter`s over the same table name
+    /// share one limit.
     pub fn throttle(&mut self, throttle: ViewSetThrottle) -> &mut Self {
         self.step(move |vs| vs.throttle(throttle))
     }

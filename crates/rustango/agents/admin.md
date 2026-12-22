@@ -51,7 +51,7 @@ Make the first login: `cargo run -- create-admin alice --superuser`.
 ## Options
 
 - On the model, `admin(..)`: `list_display`, `search_fields`, `list_filter`, `ordering`, `readonly_fields`, `list_per_page`.
-- On the builder: `.secure_cookies(true)`, `.primary_color("#2c6fb0")`, `.theme_mode("auto")`, `.from_settings(pool, &settings)`.
+- On the builder: `.secure_cookies(true)` (the default unless `RUSTANGO_ENV` is `dev` or `test`), `.primary_color("#2c6fb0")`, `.theme_mode("auto")`, `.from_settings(pool, &settings)`.
 - `#[rustango(access = "own_pages")]`: no standard pages for this table.
 
 ## Errors

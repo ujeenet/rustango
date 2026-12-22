@@ -238,7 +238,9 @@ async fn an_app_code_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
 
     // Wrong tries do not spend the code.
     assert_eq!(redeem_on(&app, a, &code, "staff", "").await, "WrongBrowser");
-    let other = format!("{BROWSER_COOKIE}=another-browser");
+    // The real cookie's name: under `Secure` it has a `__Host-` prefix.
+    let (name, _) = done.browser.split_once('=').expect("a browser cookie");
+    let other = format!("{name}=another-browser");
     assert_eq!(
         redeem_on(&app, a, &code, "staff", &other).await,
         "WrongBrowser"

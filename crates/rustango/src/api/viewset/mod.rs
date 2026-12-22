@@ -133,6 +133,7 @@ use write_hooks::{Event, Failed};
 
 use crate::auth::access::Need;
 use crate::fk_target::{self, narrow, FkTarget};
+use crate::middleware::rate_limit::Bucket;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -252,7 +253,9 @@ impl ViewSetPerms {
 }
 
 /// A fixed-window throttle: at most `max` requests per `window_secs`.
+/// Built with [`ThrottleRule::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ThrottleRule {
     /// Max requests allowed within the window.
     pub max: u32,
@@ -268,12 +271,37 @@ impl ThrottleRule {
     }
 }
 
+/// Whose requests a ViewSet throttle counts together, in one tenant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ThrottleKey {
+    /// The signed-in user, else the client's IP (the default). A user who
+    /// changes address keeps one count, and users behind one address do not
+    /// spend each other's. Only a credential an auth layer has checked names
+    /// a user: a request with a bad one counts by IP. An agent token counts
+    /// as its owner. Where anyone can sign up, one person can hold many
+    /// accounts: throttle the sign-up route too, or use [`Self::Ip`].
+    ///
+    /// The user comes from the framework's auth layers (feature `tenancy`) or
+    /// from a `SessionLayer` login (feature `sessions`). Without `tenancy`,
+    /// any other login, such as your own JWT check, counts by IP.
+    #[default]
+    User,
+    /// The client's IP, signed in or not.
+    Ip,
+}
+
 /// Per-action request throttles for a ViewSet. Any action left `None`
 /// is unthrottled.
 ///
-/// Counters are **process-local**, like [`crate::middleware::rate_limit`]. Behind
-/// N replicas the real limit is N×. For a shared limit, put a gateway
-/// throttle in front.
+/// Counters live in the app's shared cache
+/// ([`cache::configure_shared`](crate::cache::configure_shared) or
+/// `[cache] backend = "redis"`), so all replicas share one limit. Without
+/// one, or while it fails, each process counts on its own: behind N
+/// replicas the real limit is N×. A `DatabaseCache` needs a pool of its own
+/// under `atomic_requests`: inside a request's transaction it cannot count.
+///
+/// Each mount has its own budget, by its full path with every `nest`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewSetThrottle {
@@ -289,6 +317,8 @@ pub struct ViewSetThrottle {
     pub destroy: Option<ThrottleRule>,
     /// Throttle for each extra action without a rule of its own.
     pub actions: Option<ThrottleRule>,
+    /// Whose requests count together, for every action and its own rule too.
+    pub key: ThrottleKey,
 }
 
 with_setters!(ViewSetThrottle {
@@ -298,6 +328,7 @@ with_setters!(ViewSetThrottle {
     with_update => update: Option<ThrottleRule>,
     with_destroy => destroy: Option<ThrottleRule>,
     with_actions => actions: Option<ThrottleRule>,
+    with_key => key: ThrottleKey,
 });
 
 impl ViewSetThrottle {
@@ -312,6 +343,7 @@ impl ViewSetThrottle {
             update: r,
             destroy: r,
             actions: r,
+            key: ThrottleKey::User,
         }
     }
 
@@ -1498,7 +1530,7 @@ impl ViewSet {
         self
     }
 
-    /// Set per-action request throttles. Counters are process-local —
+    /// Set per-action request throttles, per signed-in user, else per IP;
     /// see [`ViewSetThrottle`].
     #[must_use]
     pub fn throttle(mut self, throttle: ViewSetThrottle) -> Self {
@@ -1506,8 +1538,8 @@ impl ViewSet {
         self
     }
 
-    /// Throttle every action to `max` requests per `window_secs`.
-    /// Shorthand for `.throttle(ViewSetThrottle::all(max, window_secs))`.
+    /// Throttle every action to `max` requests per `window_secs`, per
+    /// signed-in user, else per IP. Shorthand for `.throttle(ViewSetThrottle::all(max, window_secs))`.
     #[must_use]
     pub fn throttle_all(mut self, max: u32, window_secs: u64) -> Self {
         self.throttle = ViewSetThrottle::all(max, window_secs);
@@ -2062,13 +2094,22 @@ impl ViewSet {
             &routes,
             OPEN_WRITES_FIX,
         );
+        let prefix = prefix.trim_end_matches('/').to_owned();
+        if self.throttles() {
+            crate::cache::note_on_shared(crate::cache::SecurityStore::RateLimit);
+        }
+        let budget = match &pool_source {
+            #[cfg(feature = "_dynmodels")]
+            PoolSource::Pinned => Budget::Table,
+            _ => Budget::Mount(prefix.as_str().into()),
+        };
         let state = Arc::new(ViewSetState {
             pool_source,
             vs: self.clone(),
             throttle_store,
+            budget,
             plans,
         });
-        let prefix = prefix.trim_end_matches('/').to_owned();
         let collection = prefix.clone();
         let item = format!("{prefix}/{{{}}}", self.pk_param);
 
@@ -2168,12 +2209,44 @@ pub(crate) struct PinnedRequest {
 struct ViewSetState {
     pool_source: PoolSource,
     vs: ViewSet,
-    /// Process-local fixed-window throttle counters, keyed by
-    /// `{table}:{action}:{tenant}:{client}` and shared across requests.
+    /// Fixed-window throttle counters of this process, used when there is no
+    /// shared cache: keyed by [`Budget::name`] and the client.
     throttle_store: Arc<ThrottleStore>,
+    /// Which mounts spend one throttle budget.
+    budget: Budget,
     /// What each shape loads, worked out at mount.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     plans: RenderPlans,
+}
+
+/// Which mounts of a table spend one throttle budget. The name is the same on
+/// every replica, and the same with a shared cache and without.
+#[derive(Clone)]
+enum Budget {
+    /// One per mount: its prefix, under every `nest` around it.
+    Mount(Arc<str>),
+    /// One per table, over every mount of a `DynRouter`.
+    #[cfg(feature = "_dynmodels")]
+    Table,
+}
+
+impl Budget {
+    fn name(
+        &self,
+        nested: Option<&axum::extract::NestedPath>,
+        table: &str,
+        action: &str,
+    ) -> String {
+        match self {
+            Self::Mount(prefix) => {
+                let nested = nested.map_or("", axum::extract::NestedPath::as_str);
+                format!("{nested}{prefix}:{table}:{action}")
+            }
+            // No path starts with `dyn`: each has a leading slash.
+            #[cfg(feature = "_dynmodels")]
+            Self::Table => format!("dyn:{table}:{action}"),
+        }
+    }
 }
 
 /// Distinct throttle keys kept before the store sweeps (#1999).
@@ -2285,14 +2358,17 @@ enum Scope {
 }
 
 impl Scope {
-    /// The tenant part of a throttle key. `?` cannot be in a slug.
-    fn throttle_label(&self) -> &str {
+    /// `key` in this scope. `?` cannot be in a slug.
+    fn bucket(&self, key: String) -> Bucket {
         match self {
-            Self::Static => "",
+            Self::Static => Bucket::Shared(key),
             #[cfg(feature = "tenancy")]
-            Self::Tenant(org) => &org.slug,
+            Self::Tenant(org) => match crate::core::tenant::TenantSlug::of(org) {
+                Some(t) => Bucket::Tenant(t, key),
+                None => Bucket::Shared(format!("{}|{key}", org.slug)),
+            },
             #[cfg(feature = "tenancy")]
-            Self::Unknown => "?",
+            Self::Unknown => Bucket::Shared(format!("?|{key}")),
         }
     }
 }
@@ -3576,7 +3652,7 @@ async fn enter(
         };
         parts.extensions.insert(marker);
     }
-    if let Some(resp) = check_throttle(state, action, &parts, &scope) {
+    if let Some(resp) = check_throttle(state, action, &parts, &scope).await {
         return Err(resp);
     }
     let mut acq = state.connect(scope, &parts).await?;
@@ -3614,26 +3690,37 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
 
 /// Per-action fixed-window throttle. Returns `Some(429)` when the
 /// client has gone over the action's [`ThrottleRule`] for this
-/// window. Counters are process-local — see [`ViewSetThrottle`].
-fn check_throttle(
+/// window. See [`ViewSetThrottle`] for where it counts.
+async fn check_throttle(
     state: &ViewSetState,
     action: &str,
     parts: &axum::http::request::Parts,
     scope: &Scope,
 ) -> Option<Response> {
     state.vs.throttle_rule(action)?;
-    spend_throttle(state, action, &ThrottleClient::new(parts, scope), 1)
+    let client = ThrottleClient::new(state.vs.throttle.key, parts, scope);
+    spend_throttle(state, action, &client, 1).await
 }
 
-/// Spend `cost` requests of `action`'s throttle for `client`.
-fn spend_throttle(
+/// Spend `cost` requests of `action`'s throttle for `client`: in the app's
+/// shared cache, else in this process.
+async fn spend_throttle(
     state: &ViewSetState,
     action: &str,
     client: &ThrottleClient,
     cost: u32,
 ) -> Option<Response> {
     let rule = state.vs.throttle_rule(action)?;
-    let key = format!("{}:{}:{}", state.vs.schema.table, action, client.0);
+    if cost == 0 {
+        return None;
+    }
+    let budget = state
+        .budget
+        .name(client.nested.as_ref(), state.vs.schema.table, action);
+    if let Some(spent) = spend_shared(&budget, client, rule, cost).await {
+        return spent.err().map(throttled_response);
+    }
+    let key = format!("{budget}:{}", client.who.local_key());
     state
         .throttle_store
         .spend(key, rule, cost, Instant::now())
@@ -3641,26 +3728,91 @@ fn spend_throttle(
         .map(throttled_response)
 }
 
+/// [`spend_throttle`] in the app's shared cache: `Err(retry_after_secs)` when
+/// over the rule. `None` without such a cache, or when it fails.
+async fn spend_shared(
+    budget: &str,
+    client: &ThrottleClient,
+    rule: ThrottleRule,
+    cost: u32,
+) -> Option<Result<(), u64>> {
+    let cache = crate::cache::shared_store()?;
+    let window = std::time::Duration::from_secs(rule.window_secs);
+    let limiter =
+        crate::middleware::rate_limit_cache::CacheRateLimitLayer::new(cache, rule.max, window)
+            .key_prefix(format!("viewset:{budget}"));
+    match limiter.try_spend(&client.who, cost).await {
+        Ok(spent) => Some(spent.map(|_| ()).map_err(|(retry_after, _)| retry_after)),
+        Err(e) => {
+            warn_counting_in_process(&e);
+            None
+        }
+    }
+}
+
+/// A refusal is how the app is set up, so it is said once; a failing cache
+/// is said every time.
+fn warn_counting_in_process(e: &crate::cache::CacheError) {
+    static REFUSED: std::sync::Once = std::sync::Once::new();
+    if matches!(e, crate::cache::CacheError::Refused(_)) {
+        REFUSED.call_once(|| {
+            tracing::warn!(target: "rustango::viewset", error = %e, "ViewSet throttles count per process: the cache cannot count inside the request's transaction (`atomic_requests`). Give the DatabaseCache a pool of its own");
+        });
+    } else {
+        tracing::warn!(target: "rustango::viewset", error = %e, "ViewSet throttle cache incr failed; counting in process");
+    }
+}
+
 /// Who a throttle budget belongs to: the tenant, then the client.
 /// Built only from a resolved [`Scope`], so no key can skip the tenant (#2076).
-struct ThrottleClient(String);
+struct ThrottleClient {
+    who: Bucket,
+    /// The `nest` the request came through, for [`Budget::name`].
+    nested: Option<axum::extract::NestedPath>,
+}
 
 impl ThrottleClient {
-    /// The scope's tenant label, then the trusted client IP
-    /// (IPv6 by /64), else one shared `"global"` bucket. Never a raw
-    /// forwarding header (#1745).
-    fn new(parts: &axum::http::request::Parts, scope: &Scope) -> Self {
-        let ip = crate::middleware::real_ip::client_ip(&parts.extensions, &parts.headers)
-            .map_or_else(
-                || {
-                    crate::middleware::rate_limit::warn_missing_discriminator(
-                        "IP (ConnectInfo missing)",
-                    );
-                    "global".to_owned()
-                },
-                crate::middleware::rate_limit::ip_bucket,
-            );
-        Self(format!("{}:{ip}", scope.throttle_label()))
+    /// The user under [`ThrottleKey::User`], else the trusted client IP
+    /// (IPv6 by /64), else one shared bucket. Never a raw forwarding
+    /// header (#1745).
+    fn new(by: ThrottleKey, parts: &axum::http::request::Parts, scope: &Scope) -> Self {
+        let user = match by {
+            ThrottleKey::User => Self::user(parts, scope),
+            ThrottleKey::Ip => None,
+        };
+        Self {
+            who: user.unwrap_or_else(|| {
+                scope.bucket(crate::middleware::rate_limit::client_ip_key(parts))
+            }),
+            nested: parts.extensions.get().cloned(),
+        }
+    }
+
+    /// The user an auth layer proved, in the tenant their id belongs to;
+    /// `None` when there is no user, or that tenant is not known.
+    fn user(parts: &axum::http::request::Parts, scope: &Scope) -> Option<Bucket> {
+        let key = crate::middleware::rate_limit::user_key(parts)?;
+        match scope {
+            // Shared rows, any tenant's caller: the credential names the tenant.
+            #[cfg(feature = "tenancy")]
+            Scope::Static => {
+                let bound = crate::auth::Principal::from_parts(parts)
+                    .and_then(|p| p.tenant_slug().cloned())
+                    .or_else(|| crate::auth::object_permissions::credential_tenant(parts));
+                match bound {
+                    Some(t) => Some(Bucket::Tenant(t, key)),
+                    None if crate::auth::access::routed_to_tenant(&parts.extensions) => None,
+                    None => Some(Bucket::Shared(key)),
+                }
+            }
+            #[cfg(not(feature = "tenancy"))]
+            Scope::Static => Some(Bucket::Shared(key)),
+            // `enter` refused a credential of another tenant, or of none.
+            #[cfg(feature = "tenancy")]
+            Scope::Tenant(_) => Some(scope.bucket(key)),
+            #[cfg(feature = "tenancy")]
+            Scope::Unknown => None,
+        }
     }
 }
 
@@ -4983,7 +5135,7 @@ async fn handle_create(
         .vs
         .throttle
         .create
-        .map(|_| ThrottleClient::new(&parts, &acq.scope));
+        .map(|_| ThrottleClient::new(state.vs.throttle.key, &parts, &acq.scope));
     // The detail route is the collection path plus the pk, nest prefix included.
     let collection = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
         .path()
@@ -5045,11 +5197,10 @@ async fn handle_create(
                 }
             }
             let extra = u32::try_from(rows.len().saturating_sub(1)).unwrap_or(u32::MAX);
-            if let Some(resp) = client
-                .as_ref()
-                .and_then(|c| spend_throttle(&state, "create", c, extra))
-            {
-                return resp;
+            if let Some(client) = &client {
+                if let Some(resp) = spend_throttle(&state, "create", client, extra).await {
+                    return resp;
+                }
             }
             let rows: Vec<_> = rows
                 .into_iter()
@@ -7097,6 +7248,175 @@ mod throttle_store_tests {
         let now = Instant::now();
         assert!(store.spend("k".into(), rule, 3, now).is_ok());
         assert!(store.spend("k".into(), rule, 1, now).is_err());
+    }
+}
+
+/// Replicas count in the app's shared cache, and in process while it is down.
+#[cfg(all(
+    test,
+    feature = "admin",
+    feature = "cache",
+    feature = "sqlite",
+    feature = "tenancy"
+))]
+mod shared_throttle_tests {
+    use super::*;
+    #[cfg(feature = "runtime")]
+    use crate::cache::CacheError;
+    use crate::cache::{testing, with_test_shared, BoxedCache};
+    #[cfg(feature = "runtime")]
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    /// One replica: an action that reads no table, at most 2 a minute.
+    async fn replica(mount: &str) -> Router {
+        use crate::core::Model as _;
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        ViewSet::for_model(crate::auth::User::SCHEMA, &["id"])
+            .allow_anonymous()
+            .list_action(
+                RouteAction::new("ping", axum::http::Method::GET),
+                |_: ListCtx<crate::auth::User>| async { Ok::<_, HookError>("pong") },
+            )
+            .throttle_all(2, 3600)
+            .router(mount, pool)
+    }
+
+    async fn hit(app: &Router, uri: &str, user: i64) -> StatusCode {
+        let mut req = axum::http::Request::get(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(crate::auth::AuthenticatedUser::new(
+                crate::auth::UserId::new(user),
+                "ann",
+            ));
+        app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn two_replicas_share_a_users_count() {
+        let cache: BoxedCache = Arc::new(testing::SharedMemory::default());
+        with_test_shared(Some(cache), async {
+            let (a, b) = (replica("/v1").await, replica("/v1").await);
+            assert_eq!(hit(&a, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(hit(&b, "/v1/ping", 7).await, StatusCode::OK);
+            for app in [&a, &b] {
+                assert_eq!(hit(app, "/v1/ping", 7).await, StatusCode::TOO_MANY_REQUESTS);
+            }
+            assert_eq!(hit(&a, "/v1/ping", 8).await, StatusCode::OK);
+            // Another mount of the same table has a budget of its own.
+            let other = replica("/v2").await;
+            assert_eq!(hit(&other, "/v2/ping", 7).await, StatusCode::OK);
+        })
+        .await;
+    }
+
+    /// The budget goes by the full path, with a shared cache and without.
+    #[tokio::test]
+    async fn nested_mounts_of_one_prefix_count_apart() {
+        for cache in [None, Some(Arc::new(testing::SharedMemory::default()) as _)] {
+            let shared = cache.is_some();
+            with_test_shared(cache, async {
+                let (one, two) = (replica("/posts").await, replica("/posts").await);
+                let same = replica("/posts").await;
+                let app = Router::new()
+                    .nest("/a", one)
+                    .nest("/b", two)
+                    .nest("/c", same.clone())
+                    .nest("/d", Router::new().nest("/e", same));
+                for uri in ["/a", "/b", "/c", "/d/e"] {
+                    let uri = format!("{uri}/posts/ping");
+                    assert_eq!(hit(&app, &uri, 7).await, StatusCode::OK, "{uri}");
+                    assert_eq!(hit(&app, &uri, 7).await, StatusCode::OK, "{uri}");
+                    assert_eq!(
+                        hit(&app, &uri, 7).await,
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "{uri}, shared cache: {shared}"
+                    );
+                }
+            })
+            .await;
+        }
+    }
+
+    /// A `DynRouter` has one budget per table, wherever its views are mounted.
+    #[cfg(feature = "_dynmodels")]
+    #[test]
+    fn a_table_budget_ignores_the_mount() {
+        assert_eq!(Budget::Table.name(None, "posts", "list"), "dyn:posts:list");
+        let mount = Budget::Mount("/posts".into());
+        assert_eq!(mount.name(None, "posts", "list"), "/posts:posts:list");
+    }
+
+    /// Refuses to count, as a `DatabaseCache` inside a transaction of its pool.
+    #[cfg(feature = "runtime")]
+    struct Refusing;
+
+    #[cfg(feature = "runtime")]
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for Refusing {
+        async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+            Ok(None)
+        }
+        async fn set(&self, _: &str, _: &str, _: Option<Duration>) -> Result<(), CacheError> {
+            Ok(())
+        }
+        async fn delete(&self, _: &str) -> Result<(), CacheError> {
+            Ok(())
+        }
+        async fn exists(&self, _: &str) -> Result<bool, CacheError> {
+            Ok(false)
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            Ok(())
+        }
+        async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
+            Ok(false)
+        }
+        async fn incr(&self, _: &str, _: i64, _: Option<Duration>) -> Result<i64, CacheError> {
+            Err(CacheError::Refused("in a transaction".into()))
+        }
+    }
+
+    /// A cache that refuses says so once, and the limit still holds.
+    #[cfg(feature = "runtime")]
+    #[tokio::test]
+    async fn a_refusing_cache_warns_once_and_still_limits() {
+        let logs = crate::testkit::CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _g = tracing::subscriber::set_default(subscriber);
+        let refusing: BoxedCache = Arc::new(Refusing);
+        with_test_shared(Some(refusing), async {
+            let app = replica("/v1").await;
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(
+                hit(&app, "/v1/ping", 7).await,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+        })
+        .await;
+        let logs = logs.contents();
+        assert_eq!(logs.matches("a pool of its own").count(), 1, "{logs}");
+    }
+
+    #[tokio::test]
+    async fn a_failing_cache_still_limits_in_process() {
+        let down: BoxedCache = Arc::new(testing::Down);
+        with_test_shared(Some(down), async {
+            let app = replica("/v1").await;
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(
+                hit(&app, "/v1/ping", 7).await,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+        })
+        .await;
     }
 }
 

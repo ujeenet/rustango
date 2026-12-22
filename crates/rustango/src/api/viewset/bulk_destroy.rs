@@ -103,8 +103,8 @@ pub(super) async fn handle(
             return json_error(StatusCode::PAYLOAD_TOO_LARGE, &msg);
         }
         let extra = u32::try_from(keys.len().saturating_sub(1)).unwrap_or(u32::MAX);
-        let client = ThrottleClient::new(&parts, &acq.scope);
-        if let Some(resp) = spend_throttle(&state, "destroy", &client, extra) {
+        let client = ThrottleClient::new(state.vs.throttle.key, &parts, &acq.scope);
+        if let Some(resp) = spend_throttle(&state, "destroy", &client, extra).await {
             return resp;
         }
     }

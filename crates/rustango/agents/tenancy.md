@@ -62,7 +62,7 @@ cargo run -- create-tenant acme --mode database --database-url "postgres://..."
 - A request finds its tenant by host (`acme.app.com`) or by path (`app.com/acme`).
 - `t.pool()` for queries; the `Tenant` extractor also holds one connection for the request.
 - Background loop: `Cli::tenant_tasks(|pools| ..)` and `pools.for_each_tenant(..)`.
-- Pool sizes: `Builder::tenant_pools(TenantPoolsConfig::default()..)`.
+- Pool sizes: `[tenancy] max_cached_database_pools` and three more, or `Cli::with_tenant_pools(TenantPoolsConfig::default()..)`; code wins.
 
 ## Errors
 
