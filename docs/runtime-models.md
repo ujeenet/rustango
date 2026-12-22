@@ -423,12 +423,15 @@ layer and say `.allow_anonymous()` ([ViewSet permissions](viewsets.md#permission
 the tenant, so a mistake here never opens a table:
 
 ```rust
+use rustango::api::viewset::WriteAction;
 use rustango_dynmodels::{DynModelError, DynTables, DynView};
 
 fn events(view: DynView) -> Result<DynView, DynModelError> {
     view.customize(|t| {
         t.cursor_pagination_desc("id") // newest first, fast on every page
             .page_size(50)
+            .without(WriteAction::Destroy) // nobody deletes: DELETE answers 405
+            .throttle_all(120, 60)         // 120 requests in 60 seconds
     })
 }
 
@@ -533,6 +536,10 @@ tenant data):
 | `limit_offset_pagination()` | page numbers | `?limit=&offset=` in place of `?page=`. |
 | `cursor_pagination(field)`, `cursor_pagination_desc(field)` | page numbers | `?cursor=` pages, for big tables. `field` must be NOT NULL, and the view must serve it and the primary key. |
 | `ordering(&[(field, desc)])` | the primary key | The order when the request names none. |
+| `throttle(ViewSetThrottle)`, `throttle_all(max, seconds)` | no limit | Requests per client, tenant and action. Counted in each process. Too many answer 429. |
+| `without(WriteAction)` | all writes | No route for this action: it answers 405. |
+| `max_bulk_create(n)` | 1000 | Most rows in one `POST` of a list. More answer 413. |
+| `filter_backend(filter)` | none | Your own row rule: other rows answer 404. It adds to `owned_by`. A `POST` may still write such a row; a filter with `write_pins` prevents this. |
 
 **`DynRouter`**: `new(resolver)`, `access(DynAccess)` (default `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (default 1024 views, least
 recently used goes), `invalidate(&pool, table)`, `router(prefix, pool)`,

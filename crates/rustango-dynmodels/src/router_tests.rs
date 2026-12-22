@@ -1027,6 +1027,72 @@ async fn http_writes_soft_delete_and_a_moved_column() {
     }
 }
 
+/// `customize` drops one write route, caps a bulk create, narrows the rows and
+/// limits the requests of one table, and leaves the codenames in place.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn customize_sets_writes_filters_and_throttles() {
+    use rustango::api::viewset::{ThrottleRule, ViewSetThrottle, WriteAction};
+    use rustango::core::{Filter, Op, SqlValue, WhereExpr};
+    use serde_json::json;
+
+    fn tuned(v: DynView) -> Result<DynView, DynModelError> {
+        v.customize(|t| {
+            let one_team = |_: &std::collections::HashMap<String, String>,
+                            _: &'static rustango::core::ModelSchema| {
+                let mine = Filter::new("team", Op::Eq, SqlValue::I64(7));
+                vec![WhereExpr::Predicate(mine)]
+            };
+            t.without(WriteAction::Destroy)
+                .max_bulk_create(2)
+                .filter_backend(one_team)
+                .throttle(
+                    ViewSetThrottle::default().with_retrieve(Some(ThrottleRule::new(2, 3600))),
+                )
+        })
+    }
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("customize_sets_writes_filters_and_throttles");
+            continue;
+        };
+        create(
+            &pool,
+            "dyn_tune",
+            &[("id", "BIGINT PRIMARY KEY"), ("team", "BIGINT NOT NULL")],
+        )
+        .await;
+        let tables = DynTables::allow(&[("dyn_tune", &["id", "team"])]).unwrap();
+        let app = DynRouter::new(tables.view(tuned)).router("/api", pool.clone());
+
+        let (anonymous, _) = send(&app, "/api/dyn_tune").await;
+        assert_eq!(anonymous, StatusCode::UNAUTHORIZED, "{b:?}");
+        let post = |body| call(&app, "POST", "/api/dyn_tune", Some(body));
+        for (id, team) in [(1, 7), (2, 8)] {
+            let (s, body) = post(json!({"id": id, "team": team})).await;
+            assert_eq!(s, StatusCode::CREATED, "{b:?}: {body}");
+        }
+        let three: Vec<_> = (3..6).map(|i| json!({"id": i, "team": 7})).collect();
+        let (s, _) = post(json!(three)).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b:?}");
+
+        let (_, body) = call(&app, "GET", "/api/dyn_tune", None).await;
+        assert_eq!(rows(body.to_string().as_bytes()).len(), 1, "{b:?}: {body}");
+        let (s, _) = call(&app, "DELETE", "/api/dyn_tune/1", None).await;
+        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{b:?}");
+        for (uri, want) in [
+            ("/api/dyn_tune/2", StatusCode::NOT_FOUND),
+            ("/api/dyn_tune/1", StatusCode::OK),
+            ("/api/dyn_tune/1", StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            let (s, body) = call(&app, "GET", uri, None).await;
+            assert_eq!(s, want, "{b:?} {uri}: {body}");
+        }
+        drop_table(&pool, "dyn_tune").await;
+    }
+}
+
 // The fixture macro's arms import `super::*` for scenarios that need it.
 #[cfg(feature = "tenancy")]
 #[allow(unused_imports)]

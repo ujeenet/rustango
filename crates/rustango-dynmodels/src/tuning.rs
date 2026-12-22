@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use super::{DynModel, DynModelError};
 use rustango::__dynmodels as seam;
-use rustango::api::viewset::ViewSet;
+use rustango::api::viewset::{ViewSet, ViewSetFilter, ViewSetThrottle, WriteAction};
 
 #[cfg(doc)]
 use super::DynView;
 
 pub(crate) type Step = Arc<dyn Fn(ViewSet) -> ViewSet + Send + Sync>;
 
-/// The settings a [`DynView::customize`] hook changes: pages and order. It never hands out the `ViewSet`,
+/// The settings a [`DynView::customize`] hook changes: pages, order,
+/// throttles, write routes and row filters. It never hands out the `ViewSet`,
 /// so no hook can drop the view's codenames or serve another pool.
 ///
 /// A wrong field name does not stop the chain: `customize` returns the first.
@@ -140,5 +141,32 @@ impl DynTuning {
             let order: Vec<(&str, bool)> = order.iter().map(|(f, d)| (f.as_str(), *d)).collect();
             vs.ordering(&order)
         })
+    }
+
+    /// Requests per action, client and tenant. Counted in this process only.
+    pub fn throttle(&mut self, throttle: ViewSetThrottle) -> &mut Self {
+        self.step(move |vs| vs.throttle(throttle))
+    }
+
+    /// The same limit for every action: `max` requests per `window_secs`.
+    pub fn throttle_all(&mut self, max: u32, window_secs: u64) -> &mut Self {
+        self.throttle(ViewSetThrottle::all(max, window_secs))
+    }
+
+    /// Mount no route for `action`: it answers 405.
+    pub fn without(&mut self, action: WriteAction) -> &mut Self {
+        self.step(move |vs| vs.without(action))
+    }
+
+    /// Most rows one `POST` of a JSON array may create (default 1000).
+    pub fn max_bulk_create(&mut self, n: usize) -> &mut Self {
+        self.step(move |vs| vs.max_bulk_create(n))
+    }
+
+    /// Serve only the rows this filter allows. It adds to `owned_by` and to
+    /// earlier filters. A create may still write another row, unless the
+    /// filter sets [`ViewSetFilter::write_pins`].
+    pub fn filter_backend(&mut self, backend: impl ViewSetFilter + Clone) -> &mut Self {
+        self.step(move |vs| vs.filter_backend(backend.clone()))
     }
 }

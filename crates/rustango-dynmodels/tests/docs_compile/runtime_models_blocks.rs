@@ -259,15 +259,18 @@ mod b_b15f05dd {
     }
 }
 
-// use rustango_dynmodels::{DynModelError, DynTables, DynView};
-mod b_46be9dbb {
+// use rustango::api::viewset::WriteAction;
+mod b_a17e5da3 {
     use crate::prelude::*;
+    use rustango::api::viewset::WriteAction;
     use rustango_dynmodels::{DynModelError, DynTables, DynView};
 
     fn events(view: DynView) -> Result<DynView, DynModelError> {
         view.customize(|t| {
             t.cursor_pagination_desc("id") // newest first, fast on every page
                 .page_size(50)
+                .without(WriteAction::Destroy) // nobody deletes: DELETE answers 405
+                .throttle_all(120, 60)         // 120 requests in 60 seconds
         })
     }
 
