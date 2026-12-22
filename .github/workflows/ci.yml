@@ -1932,6 +1932,8 @@ jobs:
           (binary(=rustango) & test(/^tenancy::pools::login_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::chains::tests::regenerated_chain_refuses_column_drift$/)) |
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
+          (binary(=rustango) & test(/^jobs::admin_ops::tests::/)) |
+          (binary(=rustango) & test(/^jobs::run_list::tests::/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
           binary(=mcp_add_skill_tools_tri) |
