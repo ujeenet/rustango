@@ -775,19 +775,18 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         .close()
         .await;
     // Pasted as they are, by a superuser in the database each one names.
-    let Pool::Postgres(pg) = &root else {
-        unreachable!()
-    };
-    let here: String = crate::sql::sqlx::query_scalar("SELECT current_database()::text")
-        .fetch_one(pg)
+    let here: Vec<(String,)> = raw_query_pool("SELECT current_database()::text", Vec::new(), &root)
         .await
         .unwrap();
     for g in &grants {
-        assert_eq!(g.database, here);
-        crate::testkit::sql::raw_sql(&g.sql)
-            .execute(pg)
-            .await
-            .unwrap();
+        assert_eq!(g.database, here[0].0);
+        // One statement a time, on one session: the pool's `execute` prepares.
+        let mut conn = root.acquire().await.unwrap();
+        for sql in g.sql.split_terminator(';') {
+            crate::sql::raw_execute_on(sql.trim(), Vec::new(), &mut conn)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
     }
     a.drop(&own, DropData::Keep)
         .await
