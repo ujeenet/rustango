@@ -9,7 +9,11 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 description = "Interval and cron schedules for rustango jobs, kept in the database."
-publish = false
+keywords = ["rustango", "cron", "scheduler", "jobs", "admin"]
+categories = ["asynchronous", "date-and-time", "web-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true
