@@ -1356,6 +1356,12 @@ pub fn config_default_toml(name: &str, backend: Backend) -> String {
 # pool_min_size = 2
 # pool_max_size = 20
 
+# [tenancy]                        # needs `Cli::tenancy()`
+# max_cached_database_pools     = 64   # tenants with their own database kept connected
+# database_pool_max_connections = 16   # per pool; on Postgres a tenant has two
+# max_cached_scoped_pools       = 16   # schema-mode tenants kept connected
+# scoped_pool_max_connections   = 3    # per schema-mode tenant
+
 # [admin]
 # allowed_tables   = []        # empty = every registered model
 # read_only_tables = []

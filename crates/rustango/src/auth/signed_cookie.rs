@@ -291,7 +291,7 @@ pub fn tier_from_env() -> String {
 }
 
 /// Explicit override for the console-cookie `Secure` policy, set once
-/// at boot by [`set_secure_cookies`]. It beats the tier default.
+/// at boot by [`set_secure_cookies`]. It beats the `RUSTANGO_ENV` default.
 static SECURE_COOKIES_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Set the console-cookie `Secure` policy. The first call wins, and
@@ -305,23 +305,50 @@ pub fn set_secure_cookies(secure: bool) -> bool {
     SECURE_COOKIES_OVERRIDE.set(secure).is_ok()
 }
 
-/// Pick the `Secure` policy: the override wins, else "secure on the
-/// prod tier". A pure helper, so tests can check the order without
-/// touching globals or the environment.
-fn resolve_secure_cookies(override_flag: Option<bool>, tier: &str) -> bool {
-    override_flag.unwrap_or_else(|| is_prod_tier(tier))
+/// Pick the `Secure` policy: the override wins, else secure unless `env`
+/// (`RUSTANGO_ENV`) names a development tier. A pure helper, so tests can
+/// check the order without touching globals or the environment.
+fn resolve_secure_cookies(override_flag: Option<bool>, env: Option<&str>) -> bool {
+    override_flag.unwrap_or_else(|| !crate::env::names_dev_tier(env))
+}
+
+/// What to log when cookies are `Secure` only because nobody chose: a login
+/// over plain HTTP then does not stick. `None` on prod and staging.
+fn plain_http_hint(env: Option<&str>) -> Option<String> {
+    let raw = env.map(str::trim).filter(|raw| !raw.is_empty());
+    let why = match raw.map(crate::env::canonical_tier).as_deref() {
+        Some("prod" | "staging") => return None,
+        Some(tier) => format!("RUSTANGO_ENV is `{tier}`, not a development tier"),
+        None => "RUSTANGO_ENV is unset".to_owned(),
+    };
+    Some(format!(
+        "{why}, so login and CSRF cookies are `Secure` and a browser may drop them over plain \
+         HTTP. For local work set RUSTANGO_ENV=dev, or call \
+         rustango::auth::signed_cookie::set_secure_cookies(false) first in `main`"
+    ))
 }
 
 /// Whether the operator and tenant console cookies get the `Secure`
 /// attribute. In order:
 ///
 /// 1. the policy set at boot by [`set_secure_cookies`], else
-/// 2. secure on the prod tier, read from `RUSTANGO_ENV`. This covers
-///    boots that skip `manage`: HTTPS prod still gets `Secure`, and
-///    plain-HTTP dev still works.
+/// 2. `true`, unless `RUSTANGO_ENV` is `dev` or `test`. Unset is not
+///    development, so an app that skips `manage` and forgets the variable
+///    still gets `Secure`. The first use then logs how to work over plain HTTP.
 #[must_use]
 pub fn secure_cookies() -> bool {
-    resolve_secure_cookies(SECURE_COOKIES_OVERRIDE.get().copied(), &tier_from_env())
+    static HINTED: std::sync::Once = std::sync::Once::new();
+    let env = std::env::var("RUSTANGO_ENV").ok();
+    let policy = SECURE_COOKIES_OVERRIDE.get().copied();
+    let secure = resolve_secure_cookies(policy, env.as_deref());
+    if secure && policy.is_none() {
+        HINTED.call_once(|| {
+            if let Some(hint) = plain_http_hint(env.as_deref()) {
+                tracing::warn!(target: "rustango::session", "{hint}");
+            }
+        });
+    }
+    secure
 }
 
 /// The `Set-Cookie` header of a console cookie: `HttpOnly`, `SameSite=Lax`, no
@@ -743,13 +770,37 @@ mod tests {
 
     #[test]
     fn resolve_secure_cookies_override_wins_else_tier() {
-        // The explicit policy wins over the tier. Fall back to
-        // "secure on the prod tier" only when nothing set it.
-        assert!(resolve_secure_cookies(Some(true), "dev")); // override on, even in dev
-        assert!(!resolve_secure_cookies(Some(false), "prod")); // override off, even in prod
-        assert!(resolve_secure_cookies(None, "prod")); // no override → tier
-        assert!(!resolve_secure_cookies(None, "dev")); // no override → tier
-        assert!(!resolve_secure_cookies(None, "")); // unset tier behaves as dev
+        assert!(resolve_secure_cookies(Some(true), Some("dev"))); // override on, even in dev
+        assert!(!resolve_secure_cookies(Some(false), Some("prod"))); // override off, even in prod
+
+        // No override: only a named development tier sends plain cookies.
+        for dev in ["dev", "test", " DEV "] {
+            assert!(!resolve_secure_cookies(None, Some(dev)), "{dev}");
+        }
+        for env in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("prod"),
+            Some("staging"),
+            Some("qa"),
+        ] {
+            assert!(resolve_secure_cookies(None, env), "{env:?}");
+        }
+    }
+
+    /// The hint names the fix where nobody chose; prod and staging stay quiet.
+    #[test]
+    fn the_plain_http_hint_names_the_fix() {
+        for env in [None, Some(""), Some("local")] {
+            let hint = plain_http_hint(env).expect("hinted");
+            assert!(
+                hint.contains("RUSTANGO_ENV=dev") && hint.contains("set_secure_cookies(false)"),
+                "{hint}"
+            );
+        }
+        assert_eq!(plain_http_hint(Some("Production")), None);
+        assert_eq!(plain_http_hint(Some("staging")), None);
     }
 
     #[test]

@@ -289,13 +289,13 @@ async fn in_callers_tenant(_: &mut Parts, key: String) -> Bucket {
 }
 
 #[cfg(feature = "tenancy")]
-fn user_key(parts: &Parts) -> Option<String> {
+pub(crate) fn user_key(parts: &Parts) -> Option<String> {
     let p = crate::auth::Principal::from_parts(parts)?;
     Some(format!("user:{}", p.user_id()))
 }
 
 #[cfg(not(feature = "tenancy"))]
-fn user_key(_: &Parts) -> Option<String> {
+pub(crate) fn user_key(_: &Parts) -> Option<String> {
     None
 }
 

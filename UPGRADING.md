@@ -153,6 +153,45 @@ untouched.
 
 ---
 
+## 0.99.0
+
+- **Cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`.** This is for apps that do not set `[security] secure_cookies`. Before, only `prod` had `Secure` cookies.
+
+  | `RUSTANGO_ENV` | Before | After |
+  |---|---|---|
+  | `prod` | `Secure` | `Secure` |
+  | unset, `staging`, any other name | plain | `Secure` |
+  | `dev`, `test` | plain | plain |
+
+  On a server with HTTPS you do nothing. If you work over plain HTTP and the login does not stick, set `RUSTANGO_ENV=dev`, or choose in code:
+
+  ```rust
+  // first in main, for local work only
+  rustango::auth::signed_cookie::set_secure_cookies(false);
+  ```
+
+  Where cookies become `Secure`, some get a `__Host-` name, so a login that is open during the change may have to be done again. Links from the operator console into a tenant use `https`, except on a loopback host.
+- **A ViewSet throttle counts per signed-in user**, no longer per IP. People behind one office address do not use up each other's limit, and one user cannot get a new limit from a new address. Requests with no login, or with a bad one, still count by IP. To keep the old way:
+
+  ```rust
+  // before
+  .throttle_all(60, 60)
+  // after, still by IP
+  .throttle(ViewSetThrottle::all(60, 60).with_key(ThrottleKey::Ip))
+  ```
+
+  Do this, or limit the sign-up route, if anyone can create accounts in your app.
+- **ViewSet throttles use the shared cache** if the app has one. The limit is then for all servers together, not for each. If you made the number smaller because you run several servers, set it back. Each request with a limit makes one more cache call.
+- **`ThrottleRule` is built with `new`:**
+
+  ```rust
+  // before
+  ThrottleRule { max: 10, window_secs: 60 }
+  // after
+  ThrottleRule::new(10, 60)
+  ```
+- **New `[tenancy]` pool settings.** Nothing changes until you set them. A number you changed in `TenantPoolsConfig` wins over the setting. `check --deploy` may show a new warning when you have more active tenants than cached pools.
+
 ## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.

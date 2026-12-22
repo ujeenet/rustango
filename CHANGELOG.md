@@ -4,6 +4,24 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.0] — unreleased
+
+### Breaking changes
+
+- Login, CSRF and single sign-on cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`, also in an app that does not use `manage`. Before, only the prod tier had them, so an unset variable sent plain cookies. `[security] secure_cookies` and `set_secure_cookies` still win. The log says how to work over plain HTTP. See UPGRADING.md.
+- A ViewSet throttle counts per signed-in user inside their tenant, else per IP. `ThrottleKey::Ip` keeps the old count per IP. See UPGRADING.md.
+- `ThrottleRule` is `#[non_exhaustive]`: build it with `ThrottleRule::new(max, window_secs)`.
+
+### Changed
+
+- ViewSet throttles count in the app's shared cache when there is one, so all servers share one limit. Without a shared cache each process counts alone, as before, and boot says so.
+- An app without `manage` that runs single sign-on on the central host may use plain cookies on the `test` tier too, not only on `dev`.
+
+### Added
+
+- `[tenancy]` settings `max_cached_database_pools`, `database_pool_max_connections`, `max_cached_scoped_pools` and `scoped_pool_max_connections` size the tenant pools without a new build. Unset keeps the defaults, `0` stops the start, and a number set in code wins. New projects have them in `config/default.toml`, commented out.
+- `check --deploy` warns when a tenant pool cap is smaller than the number of active tenants.
+
 ## [0.98.0] — 2026-12-21
 
 ### Breaking changes

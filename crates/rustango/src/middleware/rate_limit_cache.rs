@@ -215,16 +215,31 @@ impl CacheRateLimitLayer {
         &self,
         bucket: &Bucket,
     ) -> Result<Result<(u32, u64), (u64, u64)>, crate::cache::CacheError> {
+        self.try_spend(bucket, 1).await
+    }
+
+    /// [`Self::try_take`] of `cost` slots at once. When they do not fit they
+    /// are given back, so the slots that are left stay usable.
+    pub(crate) async fn try_spend(
+        &self,
+        bucket: &Bucket,
+        cost: u32,
+    ) -> Result<Result<(u32, u64), (u64, u64)>, crate::cache::CacheError> {
         let (now, window_start) = self.window_now();
+        let cache_key = self.bucket_cache_key(bucket, window_start);
         let count = self
             .cache
             .incr(
-                &self.bucket_cache_key(bucket, window_start),
-                1,
+                &cache_key,
+                i64::from(cost),
                 Some(Duration::from_secs(self.window_secs())),
             )
             .await?;
         Ok(if count > i64::from(self.capacity) {
+            // One slot that does not fit means the window is full anyway.
+            if cost > 1 {
+                self.refund(&cache_key, cost).await;
+            }
             Err((self.retry_after(now, window_start), window_start))
         } else {
             // Fits in u32: capacity is u32 and the check above passed.
@@ -259,16 +274,22 @@ impl CacheRateLimitLayer {
         if self.window_now().1 != window_start {
             return;
         }
-        let ttl = Some(Duration::from_secs(self.window_secs()));
         let cache_key = self.cache_key(key, window_start);
         let current = self.cache.get(&cache_key).await;
         if !matches!(&current, Ok(Some(v)) if v.parse::<i64>().is_ok_and(|n| n > 0)) {
             return;
         }
-        match self.cache.decr(&cache_key, 1, ttl).await {
-            // Evicted between the read and the decr: undo it.
-            Ok(n) if n < 0 => {
-                let _ = self.cache.incr(&cache_key, 1, ttl).await;
+        self.refund(&cache_key, 1).await;
+    }
+
+    /// Take `n` off the counter at `cache_key`, never below 0.
+    async fn refund(&self, cache_key: &str, n: u32) {
+        let ttl = Some(Duration::from_secs(self.window_secs()));
+        let n = i64::from(n);
+        match self.cache.decr(cache_key, n, ttl).await {
+            // Evicted since it was counted: undo it.
+            Ok(left) if left < 0 => {
+                let _ = self.cache.incr(cache_key, n, ttl).await;
             }
             Ok(_) => {}
             Err(e) => {
@@ -358,6 +379,17 @@ mod tests {
         let cache: BoxedCache = Arc::new(InMemoryCache::new());
         CacheRateLimitLayer::new(cache, capacity, Duration::from_secs(window_secs))
             .key_prefix("test")
+    }
+
+    /// A refused multi-slot spend is given back, so what is left stays usable.
+    #[tokio::test]
+    async fn a_refused_spend_of_many_slots_is_free() {
+        let l = layer(3, 3600);
+        let b = Bucket::Shared("k".into());
+        assert!(l.try_spend(&b, 1).await.unwrap().is_ok());
+        assert!(l.try_spend(&b, 50).await.unwrap().is_err());
+        assert!(l.try_spend(&b, 2).await.unwrap().is_ok());
+        assert!(l.try_spend(&b, 1).await.unwrap().is_err());
     }
 
     #[test]

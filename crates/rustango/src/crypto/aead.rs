@@ -51,11 +51,12 @@ fn status_of(env: Option<String>, dev_on: bool) -> KeyStatus {
     }
 }
 
-/// Whether an unset key falls back to the dev key file on this tier.
+/// Whether an unset key falls back to the dev key file on this tier;
+/// staging and prod may not seal with a key nobody set.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 fn dev_key_on() -> bool {
-    dev_key_tier(&crate::env::tier_from_env())
+    crate::env::is_dev_tier(&crate::env::tier_from_env())
 }
 
 #[cfg(not(any(feature = "admin", feature = "tenancy", feature = "csrf")))]
@@ -106,7 +107,7 @@ static DEV_KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new()
 /// Any other tier keeps requiring the env var.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
 fn dev_key() -> Option<String> {
-    if !dev_key_tier(&crate::env::tier_from_env()) {
+    if !crate::env::is_dev_tier(&crate::env::tier_from_env()) {
         return None;
     }
     DEV_KEY
@@ -140,12 +141,6 @@ fn dev_key_path(cwd: &std::path::Path) -> std::path::PathBuf {
         .map(|d| d.join(DEV_KEY_FILE))
         .find(|p| p.is_file())
         .unwrap_or_else(|| root.unwrap_or(cwd).join(DEV_KEY_FILE))
-}
-
-/// Only these tiers may seal with a key nobody set; staging and prod may not.
-#[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
-fn dev_key_tier(tier: &str) -> bool {
-    matches!(crate::env::canonical_tier(tier).as_str(), "dev" | "test")
 }
 
 /// The saved key as text, generated on first use; `None` when it cannot be saved.
@@ -382,12 +377,13 @@ mod tests {
     #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
     #[test]
     fn only_dev_and_test_generate_a_key() {
+        use crate::env::is_dev_tier;
         let dir = std::env::temp_dir().join(format!("rustango_aead_dev_{}", std::process::id()));
         let path = dir.join("var/.rustango_secret.key");
         for tier in ["prod", "Production", "staging"] {
-            assert!(!dev_key_tier(tier), "{tier}");
+            assert!(!is_dev_tier(tier), "{tier}");
         }
-        assert!(dev_key_tier("dev") && dev_key_tier("") && dev_key_tier("TEST"));
+        assert!(is_dev_tier("dev") && is_dev_tier("") && is_dev_tier("TEST"));
         let first = load_dev_key(&path).expect("generated");
         assert!(first.len() >= MIN_KEY_LEN, "short dev key");
         assert_eq!(

@@ -476,7 +476,7 @@ field and every POST 403s. The admin's own login form does exactly this — see
 `crates/rustango/src/admin/templates/login.html`. Override
 the cookie/header names or the `Secure` flag with `csrf::with_config(CsrfConfig)`.
 The plain `csrf::layer()` takes the cookie's `Secure` flag from the session
-policy; with `with_config` it is `CsrfConfig::secure` (default `true`;
+policy ([Secure cookies](security.md#secure-cookies)); with `with_config` it is `CsrfConfig::secure` (default `true`;
 `.allow_insecure_for_dev()` turns it off for plain-HTTP dev).
 The Origin-header check always runs and accepts the request's own Host; an SPA
 served from another origin adds it with `.trust_origin(..)` or

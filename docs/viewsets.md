@@ -801,7 +801,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `limit_offset_pagination()` | `?limit=&offset=` windowing. |
 | `pagination(PaginationStyle::…)` | Set the style explicitly. |
 | `filter_backend(closure)` | Add custom `WHERE` predicates beyond `filter_fields`. |
-| `throttle(…)` / `throttle_all(max, secs)` | Per-action fixed-window rate limits; `QUERY` spends the list budget. |
+| `throttle(…)` / `throttle_all(max, secs)` | Per-action rate limits, per signed-in user, else per IP (`ViewSetThrottle::with_key`); `QUERY` spends the list budget. |
 | `skip_object_permissions()` | Skip the app's object-permission hooks and queryset scopes, for an API that guards its rows itself. The framework's own hooks still run. |
 | `view_hook_scan_cap(n)` | Most rows a list reads to run the `"view"` hook (default 2 000, the admin's is 10 000; at most 100 000); past it a page or offset list is a `400` (cursor lists keep working). A serializer `nested` / `many` / `slug` field onto a table with a `view` hook panics at mount, unless `skip_object_permissions()`; queryset scopes apply to the related rows. |
 | `router(prefix, pool)` | Mount tri-dialect (PG / SQLite / MySQL). |
@@ -1178,11 +1178,11 @@ tables, `rustango_operators`,
 and the SSO tables are refused by
 `ViewSet::for_model` and by the five template views.
 
-**Throttling** applies fixed-window per-client limits, per action:
+**Throttling** limits how many requests one caller may send in a time window, per action:
 
 ```rust
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
-    .throttle_all(60, 60)              // 60 requests / 60s per client, every action
+    .throttle_all(60, 60)              // 60 requests / 60s per caller, every action
     .router("/api/posts", pool);
 ```
 
@@ -1196,9 +1196,32 @@ use rustango::api::viewset::{ThrottleRule, ViewSetThrottle};
     .with_actions(Some(ThrottleRule::new(30, 60)))) // your own actions, each its own count
 ```
 
-Over-limit → `429 Too Many Requests` + `Retry-After`. Counters are per-process;
-the client key is the trusted client IP (`TrustedRealIp`, else the socket; see [security.md](security.md)).
-Under `tenant_router` each tenant has its own budgets.
+Over the limit, the answer is `429 Too Many Requests` with `Retry-After`.
+
+**Who is one caller?** A signed-in user counts as that user, from any address. Think
+of a library card: it is yours in every branch. Everybody else counts by IP address
+(`TrustedRealIp`, else the socket; see [security.md](security.md)).
+
+- Only a login that an auth layer has checked counts as a user. Wrong tokens count by
+  IP, so sending a new bad token each time does not help. Put the auth layer around
+  the ViewSet, as you do for permissions.
+- Each tenant counts on its own. User 7 of `acme` and user 7 of `other` are two people.
+- An agent token counts as the user who owns it.
+- Can anyone sign up? Then one person can make many accounts. Limit the sign-up route
+  too, or count by IP only:
+
+```rust
+use rustango::api::viewset::{ThrottleKey, ViewSetThrottle};
+
+.throttle(ViewSetThrottle::all(60, 60).with_key(ThrottleKey::Ip))
+```
+
+**Several servers.** The counts live in the app's shared cache, so all servers share one
+limit: `[cache] backend = "redis"`, or any shared cache you give to
+`cache::configure_shared`, such as the database cache ([caching](caching.md)). Each
+request with a limit then costs one more cache call. Without a shared cache, or while it
+is down, each process counts alone, and boot logs a warning. A bulk create or a bulk delete
+spends one unit per row there too.
 
 ---
 

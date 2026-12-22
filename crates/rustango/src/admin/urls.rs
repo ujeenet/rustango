@@ -270,7 +270,7 @@ impl Builder {
         config.static_url = "/__static__".to_owned();
         config.access =
             super::access::AdminAccess::Rule(super::access::ConsoleAccess::SuperusersOnly);
-        // The process policy: `[security].secure_cookies`, else the prod tier.
+        // The process policy: `[security].secure_cookies`, else secure off dev.
         config.secure_cookies = crate::auth::signed_cookie::secure_cookies();
         let b = Self { pool, config };
         #[cfg(feature = "sso")]

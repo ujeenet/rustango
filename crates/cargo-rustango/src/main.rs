@@ -1314,6 +1314,30 @@ mod tests {
         }
     }
 
+    /// The tenant pool caps are in `default.toml`, off until uncommented.
+    #[test]
+    fn default_toml_offers_the_tenant_pool_caps() {
+        let body = templates::config_default_toml("acme", Backend::Postgres);
+        let tree: toml::Table = toml::from_str(&body).expect("default.toml parses");
+        assert!(!tree.contains_key("tenancy"), "{body}");
+        let on: String = body
+            .lines()
+            .skip_while(|l| !l.starts_with("# [tenancy]"))
+            .take_while(|l| !l.is_empty())
+            .map(|l| format!("{}\n", l.trim_start_matches("# ")))
+            .collect();
+        let tree: toml::Table = toml::from_str(&on).expect("the block parses");
+        let caps = [
+            ("max_cached_database_pools", 64),
+            ("database_pool_max_connections", 16),
+            ("max_cached_scoped_pools", 16),
+            ("scoped_pool_max_connections", 3),
+        ];
+        for (key, default) in caps {
+            assert_eq!(tree["tenancy"][key].as_integer(), Some(default), "{on}");
+        }
+    }
+
     /// Settings has no root keys, so a rendered tier with one fails to
     /// load under `RUSTANGO_CONFIG_STRICT`.
     #[test]

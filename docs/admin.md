@@ -686,8 +686,9 @@ A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 `[brand] primary_color` tints this admin, the operator console and the error
 pages. Through `Cli` and
 `Builder::from_settings` the session cookie is `Secure` unless
-`[security] secure_cookies = false`. A bare `Builder::new` is `Secure` only on
-the prod tier, so call `.secure_cookies(true)` there.
+`[security] secure_cookies = false`. A bare `Builder::new` is `Secure` too,
+unless `RUSTANGO_ENV` is `dev` or `test`. For local work without HTTPS see
+[Secure cookies](security.md#secure-cookies).
 
 The scaffold's `config/dev_settings.toml` sets `[brand] tagline = "dev"`,
 which shows here as the subtitle; see
@@ -836,7 +837,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `register_action(table, name, perm, handler)` | Register a bulk-action handler; its `ActionCtx` holds the write transaction (audit rows commit with it), the checked rows and the user. |
 | `with_session_auth(secret)` | Require cookie login (`/login` + `/logout`). |
 | `logout_url(u)` | POST target for the sidebar Logout button. Default `{admin_prefix}/logout`; tenant admins set it to their tenancy logout route. |
-| `secure_cookies(bool)` | Set the `Secure` (HTTPS-only) flag on the session cookie. `new` follows `[security].secure_cookies`, else secure on the prod tier. |
+| `secure_cookies(bool)` | Set the `Secure` (HTTPS-only) flag on the session cookie. `new` follows `[security].secure_cookies`, else secure unless `RUSTANGO_ENV` is `dev` or `test`. |
 | `theme_mode(m)` | `"light"` / `"dark"` / `"auto"`. |
 | `brand_logo_url(url)` | Logo above the title. |
 | `brand_favicon_url(url)` | Favicon URL; unset keeps the bundled icon. |

@@ -794,7 +794,7 @@ fn login_error(routes: &RouteConfig, code: &str) -> Response {
 }
 
 #[cfg(feature = "admin-sso")]
-/// `"; Secure"` on the prod tier (HTTPS), empty in dev so local-HTTP SSO
+/// `"; Secure"`, empty on a named development tier so local-HTTP SSO
 /// works — the framework's session-cookie posture (audit H2), same as
 /// the tenant login cookie.
 fn secure_suffix() -> &'static str {

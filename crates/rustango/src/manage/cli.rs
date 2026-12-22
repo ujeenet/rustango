@@ -898,11 +898,26 @@ impl Cli {
     /// Past `max_cached_database_pools` the most idle tenant is
     /// evicted and reconnects on its next request. Set it above your
     /// tenant count to avoid the churn.
+    ///
+    /// Four caps can also come from `[tenancy]` in the settings, in either
+    /// call order: a cap you changed here wins, one left at its default
+    /// takes the setting.
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn with_tenant_pools(mut self, config: crate::tenancy::TenantPoolsConfig) -> Self {
         self.tenant_pools = Some(config);
         self
+    }
+
+    /// [`Self::with_tenant_pools`]'s config with the `[tenancy]` caps in it.
+    #[cfg(feature = "tenancy")]
+    fn tenant_pools_config(&self) -> Option<crate::tenancy::TenantPoolsConfig> {
+        #[cfg(feature = "config")]
+        if let Some(s) = &self.settings_for_layers {
+            let config = self.tenant_pools.clone().unwrap_or_default();
+            return Some(config.with_settings(&s.tenancy));
+        }
+        self.tenant_pools.clone()
     }
 
     /// Send MCP list changes (a skill granted or revoked, a tool added to a
@@ -1399,6 +1414,8 @@ impl Cli {
     ///   [`Cli::bind`] call wins over both.
     /// - `Settings.tenancy.apex_domain` → the tenancy apex host.
     ///   `RUSTANGO_APEX_DOMAIN` still wins.
+    /// - The four pool caps of `Settings.tenancy` → the tenant pools, where
+    ///   [`Cli::with_tenant_pools`] left the default.
     /// - `Settings.database.url` → the database URL when no env var
     ///   names one (`DATABASE_URL`, `DB_*`, `RUSTANGO__DATABASE__URL`).
     ///
@@ -1900,7 +1917,7 @@ impl Cli {
         if self.require_sealed_secrets {
             pools = pools.require_sealed_secrets();
         }
-        if let Some(cfg) = self.tenant_pools.clone() {
+        if let Some(cfg) = self.tenant_pools_config() {
             pools = pools.config(cfg);
         }
         let pools = pools.with_migrated_hooks(&self.migrated_hooks);
@@ -2915,6 +2932,7 @@ impl Cli {
         // merged with the tenant admin and dispatched beside the
         // operator console, and layers applied now would reach neither.
         // The builder applies them to the outermost router instead.
+        let tenant_pools = self.tenant_pools_config();
         let apex_flag = self.apex.take();
         let apex = apex_flag
             .clone()
@@ -2950,7 +2968,7 @@ impl Cli {
             builder = builder.require_sealed_secrets();
         }
         // Same reason as the dispatch path above.
-        if let Some(cfg) = self.tenant_pools.clone() {
+        if let Some(cfg) = tenant_pools {
             builder = builder.tenant_pools(cfg);
         }
         #[cfg(feature = "jobs-postgres")]
@@ -4658,6 +4676,96 @@ mod tests {
         }
         let out = String::from_utf8_lossy(&out);
         assert!(out.contains("skipped (cap) 1"), "{out}");
+    }
+
+    /// `check --deploy` warns while a `[tenancy]` pool cap is below the
+    /// active tenants, whichever of settings and code named the cap.
+    #[cfg(all(feature = "tenancy", feature = "sqlite", feature = "config"))]
+    #[tokio::test]
+    async fn check_deploy_warns_about_a_pool_cap_below_the_tenants() {
+        use crate::core::tenant::StorageMode;
+        use crate::tenancy::TenantPoolsConfig;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
+        let registry = crate::sql::Pool::connect_sqlite(&url)
+            .await
+            .expect("connect");
+        let new = || {
+            Cli::new()
+                .tenancy()
+                .migrations_dir(tmp.path().join("migrations"))
+        };
+        let run = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        new()
+            .run_tenancy_verb_to(
+                registry.clone(),
+                &url,
+                run(&["migrate-registry"]),
+                &mut Vec::new(),
+            )
+            .await
+            .expect("migrate-registry");
+        for (slug, active) in [("a", true), ("b", true), ("gone", false)] {
+            let mut org = crate::testkit::org_with(|o| {
+                o.slug = slug.into();
+                o.storage_mode = StorageMode::Database;
+                o.database_url = Some(url.clone());
+                o.host_pattern = Some(format!("{slug}.localhost"));
+                o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+                o.active = active;
+            });
+            org.insert(&crate::sql::Pool::from(registry.clone()))
+                .await
+                .expect("org");
+        }
+        let settings = |cap| {
+            let mut s = crate::config::Settings::default();
+            s.tenancy.max_cached_database_pools = std::num::NonZeroUsize::new(cap);
+            s
+        };
+        let code = |cap| TenantPoolsConfig {
+            max_cached_database_pools: cap,
+            ..Default::default()
+        };
+        for (cli, warned) in [
+            (new(), false),
+            (new().with_settings(&settings(1)), true),
+            (new().with_settings(&settings(2)), false),
+            // Code wins over the setting, in either call order.
+            (
+                new().with_tenant_pools(code(5)).with_settings(&settings(1)),
+                false,
+            ),
+            (
+                new().with_settings(&settings(5)).with_tenant_pools(code(1)),
+                true,
+            ),
+            // The rest of a code config stays when a setting fills in a cap.
+            (
+                new()
+                    .with_settings(&settings(1))
+                    .with_tenant_pools(TenantPoolsConfig::default()),
+                true,
+            ),
+        ] {
+            let mut out: Vec<u8> = Vec::new();
+            // Errors on the test env's unset settings; the report is still written.
+            let _ = cli
+                .run_tenancy_verb_to(
+                    registry.clone(),
+                    &url,
+                    run(&["check", "--deploy"]),
+                    &mut out,
+                )
+                .await;
+            let out = String::from_utf8_lossy(&out);
+            assert_eq!(
+                out.contains("max_cached_database_pools is 1, but 2 tenants"),
+                warned,
+                "{out}"
+            );
+            assert!(!out.contains("max_cached_scoped_pools"), "{out}");
+        }
     }
 
     /// `check --deploy` reports the secret key only when provisioning is mounted.
