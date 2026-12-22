@@ -305,6 +305,29 @@ pub fn redact(url: &str) -> String {
         .collect()
 }
 
+/// The TLS query keys sqlx reads for Postgres and MySQL: the only ones a
+/// URL rewritten for another database keeps.
+pub(crate) const TLS_QUERY_KEYS: &[&str] = &[
+    "sslmode",
+    "ssl-mode",
+    "sslrootcert",
+    "ssl-root-cert",
+    "sslca",
+    "ssl-ca",
+    "sslcert",
+    "ssl-cert",
+    "sslkey",
+    "ssl-key",
+];
+
+/// Each `key=value` chunk of `query` with its decoded key.
+pub(crate) fn query_pairs(query: &str) -> impl Iterator<Item = (String, &str)> {
+    query.split('&').filter(|c| !c.is_empty()).map(|chunk| {
+        let key = chunk.split_once('=').map_or(chunk, |(k, _)| k);
+        (crate::http::url_codec::url_decode(key), chunk)
+    })
+}
+
 /// `url` as scheme, userinfo and the rest after the `@`, when it has a userinfo.
 pub(crate) fn split_userinfo(url: &str) -> Option<(&str, &str, &str)> {
     // `scheme://user:password@host:port/db?params`. Userinfo runs to the last

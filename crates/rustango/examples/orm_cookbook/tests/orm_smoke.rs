@@ -15,7 +15,7 @@ use rustango::sql::{CounterPool as _, FetcherPool as _, Pool};
 use rustango::Auto;
 
 fn url() -> String {
-    std::env::var("DATABASE_URL").expect("DATABASE_URL must point at a throwaway database")
+    rustango::env::database_url_from_env().expect("DB_* or DATABASE_URL must point at a throwaway database")
 }
 
 /// Recreate the model tables and seed a handful of posts.

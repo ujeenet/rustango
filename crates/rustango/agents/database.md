@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Options
 
-- Address: `DB_DRIVER` (`postgres`, `mysql`, `sqlite`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` or `DB_PASSWORD_FILE`, `DB_NAME`, `DB_PARAMS`. SQLite: `DB_NAME` is the file. Or one `DATABASE_URL`; a complete `DB_*` set wins over it.
+- Address: `DB_DRIVER` (`postgres`, `mysql`, `sqlite`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` or `DB_PASSWORD_FILE`, `DB_NAME`, `DB_PARAMS`. SQLite: `DB_NAME` is the file. Or one `DATABASE_URL`; a complete `DB_*` set wins over it, but a URL from the shell wins over `DB_*` from `.env` (loaded with `rustango::env::load_dotenv()`).
 - `[database]`: `pool_max_size` (10), `pool_min_size`, `pool_acquire_timeout_secs` (5), `sqlite_synchronous`. The environment names differ: `RUSTANGO_DB_MAX_CONNECTIONS`, `RUSTANGO_DB_MIN_CONNECTIONS`, `RUSTANGO_DB_ACQUIRE_TIMEOUT_SECS`, `RUSTANGO_DB_SQLITE_SYNCHRONOUS`.
 - `raw_query_on(.., &mut conn)` with `pool.acquire()`: several statements on one connection.
 - One driver only: `pool.as_postgres()`, `as_mysql()`, `as_sqlite()`.

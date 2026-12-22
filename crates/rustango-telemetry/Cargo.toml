@@ -45,7 +45,6 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json"] }
 
 [dev-dependencies]
-dotenvy = { workspace = true }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
 prost = "0.14"
 rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }

@@ -33,7 +33,8 @@ that has an address:
 
 1. `DB_*` and `DATABASE_URL`
 2. `RUSTANGO__DATABASE__HOST`, `RUSTANGO__DATABASE__URL` and the others
-3. `[database]` in the settings files. The prod tier refuses an address here
+3. `[database]` in the settings files. The prod tier refuses an address here,
+   and next to `RUSTANGO__DATABASE__*` it takes only the `driver` from the file
 
 If one place has both the parts and a URL, the parts win when they are
 **complete**:
@@ -44,7 +45,13 @@ If one place has both the parts and a URL, the parts win when they are
 | MySQL or SQLite | the same three and `DB_DRIVER` |
 | anything, and you want SQLite | `DB_DRIVER=sqlite` and `DB_NAME` |
 
-If a part is missing, the URL stays in use. So one forgotten `DB_HOST` cannot
+The parts must also cover what the URL has:
+
+- a password in the URL: set `DB_PASSWORD` or `DB_PASSWORD_FILE` too;
+- a URL that requires TLS (`sslmode=require` or stricter, or a certificate):
+  put the TLS option in `DB_PARAMS` too.
+
+If a part is missing, the URL stays in use, and the warning names the part. So one forgotten `DB_HOST` cannot
 send your app, or your migrations, to another database. Both ways the log has
 one warning that names the address in use, without the password, and
 `check --deploy` shows it too. `cargo run -- db:info` tells you where you are
@@ -53,8 +60,22 @@ connected.
 With no URL at all, `DB_USER` and `DB_NAME` are enough, and the host is
 `localhost`.
 
-> **A trap:** `DATABASE_URL=… cargo run` does nothing when your `.env` has a
-> complete `DB_*` set. Change one part instead: `DB_NAME=other cargo run`.
+**And the `.env` file?** `rustango::env::load_dotenv()` reads it at start. What
+you set in the shell, or in the container, is stronger than the file:
+
+| in the shell | in `.env` | used |
+|---|---|---|
+| `DATABASE_URL` | the parts | `DATABASE_URL` |
+| all the parts | `DATABASE_URL` | the parts |
+| `DB_NAME=other` | all the parts | the parts, with the name `other` |
+| `DB_PASSWORD` | the other parts | all of them together |
+
+So `DATABASE_URL=… cargo run -- migrate` changes the database you name, whatever
+the `.env` file says.
+
+> **Loading `.env` with another crate?** Then Rustango cannot see which values
+> came from the file, and treats all of them as set in the shell. Parts from the
+> file then win over a `DATABASE_URL` you type.
 
 ## Why tune at all
 

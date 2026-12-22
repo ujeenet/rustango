@@ -374,9 +374,11 @@ impl RightsReport {
         match (self.required, name) {
             (_, _) if self.backend == DialectKind::Sqlite => "The app".into(),
             (RequiredRights::NewSchema, Some(u)) => {
-                format!("The registry's login `{u}` (DATABASE_URL)")
+                format!("The registry's login `{u}` (DB_USER or DATABASE_URL)")
             }
-            (RequiredRights::NewSchema, None) => "The registry's login (DATABASE_URL)".into(),
+            (RequiredRights::NewSchema, None) => {
+                "The registry's login (DB_USER or DATABASE_URL)".into()
+            }
             (RequiredRights::Siblings, None) => "The tenant's login".into(),
             (_, Some(u)) => format!("The login `{u}`"),
             (_, None) => "The admin login".into(),
@@ -445,7 +447,7 @@ impl RightsReport {
             match (self.required, self.backend) {
                 (_, DialectKind::Sqlite) => "Let the app's user write to that directory.",
                 (RequiredRights::NewSchema, _) => {
-                    "Point DATABASE_URL at a login that has it, or run as a superuser or the \
+                    "Give the app a login that has it (DB_USER, or the one in DATABASE_URL), or run as a superuser or the \
                      database owner:"
                 }
                 (RequiredRights::Siblings, _) => {

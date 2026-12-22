@@ -336,7 +336,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
                 .ok_or_else(|| {
                     TenancyError::Validation(
                         "migrate-tenant-storage is Postgres-only (uses pg_dump | psql + \
-                         schema-mode dispatch). Re-run with a postgres:// DATABASE_URL."
+                         schema-mode dispatch). Re-run with a PostgreSQL database (DB_DRIVER=postgres, or a postgres:// DATABASE_URL)."
                             .into(),
                     )
                 })?;

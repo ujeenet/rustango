@@ -15,15 +15,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ThrottleRule` is `#[non_exhaustive]`: build it with `ThrottleRule::new(max, window_secs)`.
 - `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
 - A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
-- A complete set of separate database variables (`DB_HOST`, `DB_USER`, `DB_NAME`) now wins over `DATABASE_URL`. Before, `DATABASE_URL` won. An incomplete set beside a URL is ignored. One warning names the address in use, without the password. This also decides where migrations run: see UPGRADING.md.
+- A complete set of separate database variables (`DB_HOST`, `DB_USER`, `DB_NAME`) now wins over `DATABASE_URL`. Before, `DATABASE_URL` won. An incomplete set beside a URL is ignored, also one that lacks the password or the TLS option the URL has. A `DATABASE_URL` from the shell wins over `DB_*` from `.env`. One warning names the address in use, without the password. This also decides where migrations run: see UPGRADING.md.
 - `DbDriver::default_port` returns an `Option`: the new `DbDriver::Sqlite` has no port.
 - The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count, and so does a comma after a closure's last parameter. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
 
 ### Changed
 
 - A page load in a browser that ends in a 4xx or 5xx gets an HTML error page by default, in `server::Builder`, `AppBuilder` and `Cli`. API clients, `fetch`, htmx, `HEAD` and an app's own HTML errors do not change. `[errors] enabled = false` or `.error_pages(None)` turns it off. See UPGRADING.md.
-- Error pages cost a request that succeeds no allocation, and the built-in page no longer looks up the signed-in user.
-- New projects use `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, not `DATABASE_URL`.
+- The built-in error page costs a request that succeeds no allocation, and it no longer looks up the signed-in user. With your own `errors/*.html` a page load still copies the cookies.
+- New projects use `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, not `DATABASE_URL`, and no longer list `dotenvy`.
 - `about` prints the line `database:` instead of `DATABASE_URL:`, and the messages about a missing or local database name both styles.
 - ViewSet throttles count in the app's shared cache when there is one, so all servers share one limit. Without a shared cache each process counts alone, as before, and boot says so. This needs no new feature; Redis needs `cache-redis`. A database cache needs its own pool when `atomic_requests` is on.
 - A ViewSet throttle has one budget per mount, by the full path. Two copies of `/posts` nested under `/a` and `/b` no longer share a limit.
@@ -41,6 +41,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
 - A tenant's `database_url` can be `env://ACME_DB_*`: the address is built from `ACME_DB_HOST`, `ACME_DB_USER` and so on.
 - `DB_HOST` can be a socket path or an IPv6 address.
+- `rustango::env::load_dotenv()` reads the `.env` file and remembers which variables came from it. Use it in place of `dotenvy::dotenv()`: see UPGRADING.md.
 - `[tenancy]` settings `max_cached_database_pools`, `database_pool_max_connections`, `max_cached_scoped_pools` and `scoped_pool_max_connections` size the tenant pools without a new build. Unset keeps the defaults, `0` stops the start, and a number set in code wins. New projects have them in `config/default.toml`, commented out.
 - `Cache::incr_within(key, by, max, ttl)` adds to a counter only when the result is at most `max`. A cache of your own needs no change, but a wrapper around another cache should forward it.
 - `check --deploy` warns when a tenant pool cap is smaller than the number of active tenants.

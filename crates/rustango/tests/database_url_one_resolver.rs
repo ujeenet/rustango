@@ -3,7 +3,8 @@
 //! A raw `std::env::var("DATABASE_URL")` ignores `DB_HOST`, `DB_USER`
 //! and the rest, so `manage`, `migrate` and the server each refused a
 //! deployment configured with the separate vars. Test modules are exempt:
-//! they read a test database's URL, not the app's configuration.
+//! they read a test database's URL, not the app's configuration. The tests
+//! of the examples are not.
 
 use std::path::{Path, PathBuf};
 
@@ -41,7 +42,9 @@ fn crate_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
-fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// `tests` is for the examples: people copy their tests, and those read the
+/// app's own database. This crate's tests read a test database's URL.
+fn source_files(dir: &Path, tests: bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -49,11 +52,11 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            // Tests read a test database's URL.
-            if !matches!(name.as_str(), "tests" | "target" | "node_modules") {
-                source_files(&path, out);
+            let skip = matches!(name.as_str(), "target" | "node_modules");
+            if !skip && (tests || name != "tests") {
+                source_files(&path, tests, out);
             }
-        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+        } else if name.ends_with(".rs") && (tests || !name.ends_with("tests.rs")) {
             out.push(path);
         }
     }
@@ -119,11 +122,11 @@ fn without_test_modules(src: &str) -> String {
 fn production_code_resolves_the_database_url_in_one_place() {
     let root = crate_root();
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    source_files(&root.join("src"), false, &mut files);
     assert!(!files.is_empty(), "found no source files to scan");
     for other in OTHER_ROOTS {
         let before = files.len();
-        source_files(&root.join(other), &mut files);
+        source_files(&root.join(other), other.ends_with("examples"), &mut files);
         assert!(files.len() > before, "no source files in `{other}`");
     }
 

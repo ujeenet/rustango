@@ -70,7 +70,7 @@ connection check passes.</p>
           database of its own. Choose below where it comes from.</div>
           <div class="field-helper mode-schema" hidden>Schema: the data lives in a
           schema in the registry database. It uses the registry's login
-          (<code>DATABASE_URL</code>); tenants share it and get no login of their own.
+          (<code>DB_USER</code> or <code>DATABASE_URL</code>); tenants share it and get no login of their own.
           Needs: that login may create schemas there (<code>CREATE</code> on the database).</div>
           {% if not schema_mode_available %}
           <div class="field-helper">Schema mode needs a Postgres
@@ -108,7 +108,7 @@ connection check passes.</p>
                  {% if source == "registry" %}checked{% endif %}>
             A database on the registry's server (uses the registry's login — not isolated)</label>
           <div class="field-helper">Not isolated: the tenant uses the registry's login
-          (<code>DATABASE_URL</code>) and shares it. Nothing is created; the database
+          (<code>DB_USER</code> or <code>DATABASE_URL</code>) and shares it. Nothing is created; the database
           must exist.</div>
           {% if not servers %}
           <div class="field-helper">No saved database server yet —

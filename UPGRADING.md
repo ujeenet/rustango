@@ -164,6 +164,9 @@ untouched.
   | `DATABASE_URL`, and only some of the three | `DATABASE_URL` | `DATABASE_URL` |
   | a MySQL or SQLite `DATABASE_URL`, and the three without `DB_DRIVER` | `DATABASE_URL` | `DATABASE_URL` |
   | `DATABASE_URL`, `DB_DRIVER=sqlite` and `DB_NAME` | `DATABASE_URL` | the SQLite file |
+  | a `DATABASE_URL` with a password, and the three without `DB_PASSWORD` or `DB_PASSWORD_FILE` | `DATABASE_URL` | `DATABASE_URL` |
+  | a `DATABASE_URL` that requires TLS (`sslmode=require` or stricter, a certificate), and the three without TLS in `DB_PARAMS` | `DATABASE_URL` | `DATABASE_URL` |
+  | `DATABASE_URL` in the shell, and `DB_*` in `.env`, read by `load_dotenv()` | `DATABASE_URL` | `DATABASE_URL` |
 
   Some hosting platforms set both for you. Look at your server's variables, then ask the new version before you migrate:
 
@@ -184,7 +187,15 @@ untouched.
   DATABASE_URL=postgres://app:pw@db1/shop
   ```
 
-  A complete set with a mistake in it, such as a port that is no number or a password file that cannot be read, stops the start. It does not fall back to `DATABASE_URL`. `DATABASE_URL=… myapp migrate` has no effect while the `.env` file has a complete `DB_*` set. The environment still wins over `[database]` in the settings files.
+  A complete set with a mistake in it, such as a port that is no number or a password file that cannot be read, stops the start. It does not fall back to `DATABASE_URL`. The environment still wins over `[database]` in the settings files.
+- **Load `.env` with `rustango::env::load_dotenv()`.** Rustango then knows which values come from the file, so `DATABASE_URL=… myapp migrate` wins over `DB_*` in `.env`. With the old line it does not: a complete `DB_*` set in the file wins.
+
+  ```rust
+  // before
+  let _ = dotenvy::dotenv();
+  // after; the `dotenvy` line in Cargo.toml can go
+  rustango::env::load_dotenv();
+  ```
 - **SQLite with `DB_DRIVER=sqlite`: `DB_NAME` is the plain path.** A `?`, `%` or `#` in it is part of the file name. Move options out:
 
   ```sh

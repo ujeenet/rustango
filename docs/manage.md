@@ -27,7 +27,7 @@ your `src/main.rs` wires it up like this:
 ```rust
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new().api(urls::api()).run().await
 }
 ```
@@ -2093,7 +2093,8 @@ the database from `DB_DRIVER`, `DB_HOST`, `DB_PORT`, `DB_USER`,
 `DB_NAME` to the file path. Setting both `DB_PASSWORD` and
 `DB_PASSWORD_FILE` is an error. When both styles are set, a complete `DB_*`
 set wins, one warning (password hidden) says so, and `check --deploy` lists
-it, so keep one style. The full rule is in
+it, so keep one style. A `DATABASE_URL` you type before the command wins over
+everything in the `.env` file. The full rule is in
 [Where the database is](database-tuning.md#where-the-database-is).
 
 ---

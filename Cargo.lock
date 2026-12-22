@@ -2498,7 +2498,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "axum-otel-metrics",
- "dotenvy",
  "ipnet",
  "opentelemetry",
  "opentelemetry-appender-tracing",

@@ -5,7 +5,7 @@
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     // Link the lib's model inventory into the binary so `migrate` /
     // `makemigrations` see the `auth_users` table.
     let _ = std::any::type_name::<auth_demo::User>();

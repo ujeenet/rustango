@@ -47,7 +47,7 @@ cargo run -- --help                  # every command your features have
 
 ## Options
 
-- The database: `DB_HOST`, `DB_USER`, `DB_NAME`, `DB_PASSWORD_FILE` and so on, or `DATABASE_URL`. A complete `DB_*` set wins.
+- The database: `DB_HOST`, `DB_USER`, `DB_NAME`, `DB_PASSWORD_FILE` and so on, or `DATABASE_URL`. A complete `DB_*` set wins, except over a `DATABASE_URL` typed in the shell when `DB_*` comes from `.env`.
 - Settings: `config/default.toml`, then `config/<env>_settings.toml`, then `RUSTANGO__SECTION__KEY`. `RUSTANGO_ENV` picks the file.
 - `Cli`: `.nest_with("/admin", f)` (`f` gets the pool), `.jobs(..)`, `.scheduler(..)`, `.mailer(..)`, `.tenancy()`, `.with_csrf()`, `.error_format(..)`.
 - Tenants: `--tenant acme` or `--all-tenants` runs your own command for one or for all; read `ctx.tenant_pool()`.

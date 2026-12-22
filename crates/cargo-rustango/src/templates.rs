@@ -33,7 +33,6 @@ const DEPENDENCIES: &[(&str, &str)] = &[
         "tracing-subscriber",
         r#"{ version = "0.3", features = ["env-filter"] }"#,
     ),
-    ("dotenvy", r#""0.15""#),
     ("mimalloc", r#"{ version = "0.1", optional = true }"#),
 ];
 
@@ -176,7 +175,8 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
         "# Copy to .env and edit for your environment; src/main.rs loads it at startup.
 {host_note}
 # In production give the password as a file: DB_PASSWORD_FILE=/run/secrets/db.
-# These win over a DATABASE_URL.
+# Together they win over a DATABASE_URL in this file. A DATABASE_URL set in
+# your shell wins over this file.
 {database}{bind_note}
 # RUSTANGO_BIND=127.0.0.1:8080
 {apex}
@@ -970,7 +970,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new()
         .api(urls::api())
         .with_health() // /health + /ready; the Dockerfile HEALTHCHECK probes /health
@@ -1012,7 +1012,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     // config/*.toml for the RUSTANGO_ENV tier (default `dev`), then
     // RUSTANGO__* env overrides; loaded once for the server and the admin.
     // No config/ dir: a warning, and both run on defaults.
@@ -1058,7 +1058,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new()
         .tenancy()
         .api(urls::api())

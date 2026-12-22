@@ -531,7 +531,9 @@ fn compiled_feature_matches_the_build() {
 #[test]
 fn worker_loads_dotenv_before_reading_the_url() {
     let body = worker_template("Mailer", "mailer", "rustango", "my_app");
-    let dotenv = body.find("dotenvy::dotenv()").expect("loads .env");
+    let dotenv = body
+        .find("rustango::env::load_dotenv()")
+        .expect("loads .env");
     assert!(
         dotenv < body.find("database_url_from_env").unwrap(),
         "{body}"

@@ -272,7 +272,7 @@ this code in `run()`; keep everything else as it is. Two lines are new:
 
 ```rust
 // src/main.rs, inside run()
-let _ = dotenvy::dotenv();
+rustango::env::load_dotenv();
 let loaded = rustango::config::Settings::load_from_env();
 let settings = loaded.as_ref().cloned().unwrap_or_default();
 let admin_settings = settings.clone();
@@ -457,7 +457,7 @@ start the workers before `Cli` runs. Stop them in `on_shutdown`:
 //   use std::sync::Arc;
 //   use rustango::email::jobs::{register_email_job, EmailJobConfig};
 //   use rustango::jobs::{InMemoryJobQueue, JobQueue};
-let _ = dotenvy::dotenv();
+rustango::env::load_dotenv();
 let loaded = rustango::config::Settings::load_from_env();
 let settings = loaded.as_ref().cloned().unwrap_or_default();
 let admin_settings = settings.clone();

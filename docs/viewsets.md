@@ -387,7 +387,7 @@ use serde_json::json;
 /// is a foreign key, so an id with no row fails the insert).
 async fn app() -> (TestClient, i64) {
     // `cargo test` does not read `.env`; load it as main.rs does.
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     // `connect_from_env` reads `DB_*` or `DATABASE_URL`, so the
     // same test runs against sqlite, Postgres or MySQL.
     let pool = Pool::connect_from_env().await.unwrap();

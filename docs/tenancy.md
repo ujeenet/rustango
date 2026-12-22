@@ -266,7 +266,8 @@ The `env://` reference can also name a group of variables. Store
 `env://ACME_DB_*` and the tenant is found by `ACME_DB_HOST`, `ACME_DB_USER`,
 `ACME_DB_PASSWORD` (or `ACME_DB_PASSWORD_FILE`), `ACME_DB_NAME` and so on, with
 [the same rule](database-tuning.md#where-the-database-is) as the app's own
-address. `ACME_DATABASE_URL` works there too.
+address. `ACME_DATABASE_URL` works there too. For a database server
+`ACME_DB_HOST` is required: Rustango does not guess `localhost` for a tenant.
 
 ### Which one to choose
 

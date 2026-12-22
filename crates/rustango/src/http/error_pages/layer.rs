@@ -11,7 +11,7 @@ use axum::response::Response;
 use axum::Router;
 use tera::{Context, Tera};
 
-use super::{accepts_html, error_words, KeepBody, Message, MAX_MESSAGE_BYTES};
+use super::{accept_mentions, accepts_html, error_words, KeepBody, Message, MAX_MESSAGE_BYTES};
 
 /// Whose errors the layer dresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -216,13 +216,8 @@ fn is_page_load(headers: &HeaderMap) -> bool {
                 .is_ok_and(|v| wanted.iter().any(|w| v.eq_ignore_ascii_case(w)))
         })
     };
-    let wants_json = headers
-        .get_all(header::ACCEPT)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|a| a.to_ascii_lowercase().contains("json"));
     accepts_html(headers)
-        && !wants_json
+        && !accept_mentions(headers, "json")
         && !headers.contains_key("hx-request")
         && !headers.contains_key("x-requested-with")
         && is("sec-fetch-mode", &["navigate"])
@@ -904,6 +899,19 @@ mod tests {
 
         let json = call(app, get_req("/json", "text/html", false)).await;
         assert_eq!(json.body, r#"{"error":"x"}"#);
+    }
+
+    #[test]
+    fn accept_is_read_in_any_case() {
+        let accept = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT, HeaderValue::from_static(v));
+            h
+        };
+        assert!(is_page_load(&accept("Text/HTML, */*")));
+        assert!(!is_page_load(&accept("text/html, application/JSON")));
+        assert!(!is_page_load(&accept("text/ht")));
+        assert!(!is_page_load(&HeaderMap::new()));
     }
 
     /// What a browser sends for a link or the address bar.

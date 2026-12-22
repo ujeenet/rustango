@@ -723,7 +723,6 @@ tower          = { workspace = true }
 http-body-util = { workspace = true }
 axum           = { workspace = true }
 base64         = { workspace = true }
-dotenvy        = { workspace = true }
 # Signs id_tokens for the fake IdP in the SSO tests.
 ring           = { workspace = true }
 tempfile       = "3"

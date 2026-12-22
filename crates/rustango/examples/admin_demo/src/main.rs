@@ -7,7 +7,7 @@ use rustango::sql::Pool;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let pool = Pool::connect_from_env().await?;
 
     // Force the lib's inventory registrations (models + the comments inline)

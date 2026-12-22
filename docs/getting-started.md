@@ -492,7 +492,7 @@ use rustango::Auto;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let pool = Pool::connect_from_env().await?;
 
     // CREATE
@@ -580,7 +580,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1263,7 +1263,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1326,7 +1326,7 @@ async fn test_pool() -> Pool {
 async fn app() -> axum::Router {
     // A test in `tests/` is a separate crate and never runs `main`, so
     // nothing has loaded `.env` for it. This line loads `JWT_SECRET` (Step 14b).
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
     axum::Router::new().nest("/api", urls::rest_api(test_pool().await))
 }
@@ -1374,7 +1374,7 @@ async fn a_signed_in_user_can_write_a_post() {
 
 Three things in that snippet are easy to get wrong:
 
-- **`dotenvy::dotenv()`** — omit it and signing in fails, because `JWT_SECRET` is missing.
+- **`rustango::env::load_dotenv()`** — omit it and signing in fails, because `JWT_SECRET` is missing.
 - **`sqlite::memory:` needs the SQLite backend.** Build the tests with the same feature flags as `cargo run`; on a project you switched to SQLite that is `--no-default-features --features sqlite`.
 - **`content`, not `body`** — the serializer accepts either here, since `source = "body"` keeps the model's name working on input, but `content` is the name your API actually publishes.
 

@@ -21,7 +21,7 @@ const SESSION_SECRET: &str = "cookbook-chapter8b-test-32bytes-please!!!!";
 const DB_NAME: &str = "cookbook_ch8b_dev";
 
 fn url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    rustango::env::database_url_from_env().ok()
 }
 
 async fn db_url() -> Option<String> {
