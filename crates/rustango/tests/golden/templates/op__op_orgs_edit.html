@@ -343,8 +343,10 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   <form method="post" action="/op/orgs/acme/purge" class="edit-form">
     <input type="hidden" name="csrf_token" value="TOKEN">
     <p class="danger-lead"><strong>Purge — permanent.</strong>
-    Drops this tenant's schema or database and removes its registry row.
-    There is no undo and no backup taken.</p>
+    Deletes this tenant's schema or database, <strong>also a database you made
+    yourself</strong> and only gave the URL of, its sibling databases, its media
+    files and its registry row. There is no undo and no backup is made: take a
+    backup first.</p>
     <table>
       <tr>
         <th><label for="confirm">type the slug</label></th>
