@@ -10,7 +10,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
 - A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
-- The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
+- The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count, and so does a comma after a closure's last parameter. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
 
 ### Added
 

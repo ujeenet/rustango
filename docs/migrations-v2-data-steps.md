@@ -244,7 +244,8 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
   Fix the code and `apply` again.
 - The ledger keeps a hash of the code of each step's `impl` block. It reads the code word by word, so comments,
   doc comments, spaces, line breaks, trailing commas and another Rust compiler do not change it. Braces are code:
-  when a formatter puts them around a match arm or takes them away, the step counts as changed. Change the code of a
+  when a formatter puts them around a match arm or takes them away, the step counts as changed. The same goes
+  for a comma after a closure's last parameter. Change the code of a
   step that is applied and `apply` only warns. Change one that is partial or failed and `apply` refuses
   (`MV2-E032`): read the change, then `apply --accept-step-change <step id> --reason "<why>"`. Helpers the step
   calls are not part of the hash.
