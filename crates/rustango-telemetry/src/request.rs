@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime};
 
 use ipnet::IpNet;
@@ -25,7 +26,7 @@ use tracing_subscriber::layer::Context as Scope;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
-use crate::queries::{Finished, Queries};
+use crate::queries::{self, Finished, Queries};
 
 /// What a request needs from [`Setup`](crate::Setup).
 pub(crate) struct Rules {
@@ -172,8 +173,9 @@ pub(crate) fn of(cx: &Context) -> Option<Arc<Request>> {
     cx.get::<Current>().and_then(|c| c.0.upgrade())
 }
 
-/// Queries before `trace` said whether there is a span for them.
-const WAITING: usize = 32;
+/// Queries before `trace` said whether there is a span for them. All of a page
+/// of rustango's wait when some callers are trusted.
+const WAITING: usize = 200;
 
 pub(crate) struct Request {
     rules: Arc<Rules>,
@@ -200,8 +202,8 @@ struct State {
     status: Option<u16>,
     sizes: [Option<u64>; 2],
     error: Option<&'static str>,
-    /// When it was cut off. A time limit may still give it an answer.
-    cut: Option<Duration>,
+    /// When it was cut off, and where. A time limit may still give it an answer.
+    cut: Option<(Duration, ThreadId)>,
     waiting: Vec<Finished>,
     /// The last error of a query, told by the app.
     db_error: Option<String>,
@@ -243,7 +245,11 @@ impl Request {
         if let Some(page) = Pages::find(&request.rules.pages.named, &request.facts.path) {
             let mut state = request.state();
             state.route = Some(page.to_owned());
-            request.open_span(&mut state, Caller::Nobody);
+            // It may be the app's own route, called by one of these: wait for
+            // `trace`, or for the end.
+            if request.rules.trusted.is_empty() {
+                request.open_span(&mut state, Caller::Nobody);
+            }
         }
         if let Some(numbers) = &request.rules.numbers {
             numbers.open.add(1, &request.labels());
@@ -276,13 +282,24 @@ impl Request {
         if let Some(route) = route {
             state.route = Some(route.to_owned());
             state.own = true;
-            if state.context.has_active_span() {
-                // The app's own route under a prefix of rustango.
-                state.context.span().update_name(self.name(route));
-            } else {
-                self.open_span(&mut state, caller);
-            }
         }
+        if state.context.has_active_span() {
+            // The app's own route under a prefix of rustango.
+            let span = state.context.span();
+            if let Some(route) = route {
+                span.update_name(self.name(route));
+            }
+            if let Caller::Outside(from) = caller {
+                span.add_link(from, Vec::new());
+            }
+        } else {
+            self.open_span(&mut state, caller);
+        }
+        Some(self.decided(state))
+    }
+
+    /// The span is there, or there will be none: the queries that waited follow.
+    fn decided(&self, mut state: MutexGuard<'_, State>) -> Context {
         let (context, waiting) = (state.context.clone(), std::mem::take(&mut state.waiting));
         drop(state);
         if let Some(queries) = &self.rules.queries {
@@ -290,7 +307,7 @@ impl Request {
                 queries.send(query, &context, Some(self));
             }
         }
-        Some(context)
+        context
     }
 
     /// Now, by the clock of this request: the computer's may jump meanwhile.
@@ -378,13 +395,14 @@ impl Request {
 
     /// The handler is gone without an answer.
     pub(crate) fn cut(&self) {
-        self.state().cut = Some(self.clock.elapsed());
+        self.state().cut = Some((self.clock.elapsed(), thread::current().id()));
     }
 
-    /// The end of one step: a cut request that has no answer by now gets none.
+    /// The end of one step: a request cut in it that has no answer by now gets
+    /// none. A step of a task it started, on another thread, does not count.
     fn end_if_cut(&self) {
         let cut = self.state().cut;
-        if cut.is_some() {
+        if cut.is_some_and(|(_, on)| on == thread::current().id()) {
             self.end(None);
         }
     }
@@ -396,8 +414,12 @@ impl Request {
             return;
         }
         state.status = status.or(state.status);
+        if !state.claimed && !state.context.has_active_span() {
+            // A page of rustango's own, after all.
+            self.open_span(&mut state, Caller::Nobody);
+        }
         let took = match (state.status, state.cut) {
-            (None, Some(cut)) => cut,
+            (None, Some((cut, _))) => cut,
             _ => self.clock.elapsed(),
         };
         let failed = state.error.is_some() || state.status.is_some_and(|s| s >= 500);
@@ -416,9 +438,9 @@ impl Request {
         }
         let is_a_status = state.error.is_none() && state.status.is_some();
         let tenant = self.tenant_name(&state.tenant);
-        let (context, route, sizes) = (state.context.clone(), state.route.take(), state.sizes);
+        let (route, sizes) = (state.route.take(), state.sizes);
         let (own, db_error) = (state.own, state.db_error.take());
-        drop(state);
+        let context = self.decided(state);
 
         let span = context.span();
         span.set_attributes(found.iter().cloned());
@@ -555,12 +577,17 @@ where
     }
 
     fn on_exit(&self, id: &Id, scope: Scope<'_, S>) {
-        let guard = INSIDE.with(|inside| {
+        let (guard, is_still_inside) = INSIDE.with(|inside| {
             let mut inside = inside.borrow_mut();
-            let at = inside.iter().rposition(|(inner, _)| inner == id)?;
-            Some(inside.remove(at))
+            let at = inside.iter().rposition(|(inner, _)| inner == id);
+            let guard = at.map(|at| inside.remove(at));
+            (guard, inside.iter().any(|(inner, _)| inner == id))
         });
         drop(guard);
+        if is_still_inside {
+            return;
+        }
+        queries::step_is_over();
         if let Some(request) = Self::find(id, &scope) {
             request.end_if_cut();
         }
@@ -622,6 +649,27 @@ impl Visit for Seen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A task the request started ends its steps while the 504 is on its way.
+    #[test]
+    fn only_the_thread_that_cut_a_request_ends_it() {
+        let rules = Rules {
+            tracer: None,
+            numbers: None,
+            trusted: Vec::new(),
+            tenant: TenantField::Off,
+            pages: Pages::new(&RoutesSettings::default()),
+            queries: None,
+        };
+        let request = Request::start(Arc::new(rules), Facts::default()).unwrap();
+        request.cut();
+        thread::scope(|s| {
+            s.spawn(|| request.end_if_cut());
+        });
+        assert!(!request.state().done);
+        request.end_if_cut();
+        assert!(request.state().done);
+    }
 
     #[test]
     fn a_page_is_found_by_whole_words() {

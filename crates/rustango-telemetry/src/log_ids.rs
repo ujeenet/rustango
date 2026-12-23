@@ -97,13 +97,13 @@ fn with_ids(line: &str, json: bool, ours: Option<(&str, &str)>, caller: Option<&
     };
     let text = out.trim_end_matches('\n').len();
     let end = out.split_off(text);
-    if json && out.ends_with('}') {
+    let ids = if json && out.ends_with('}') {
         out.pop();
-        out.push_str(&format!(r#","trace_id":"{trace}","span_id":"{span}"}}"#));
+        format!(r#","trace_id":"{trace}","span_id":"{span}"}}"#)
     } else {
-        out.push_str(&format!(" trace_id={trace} span_id={span}"));
-    }
-    out + &end
+        format!(" trace_id={trace} span_id={span}")
+    };
+    out + &ids + &end
 }
 
 #[cfg(test)]

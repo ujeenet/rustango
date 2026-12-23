@@ -51,6 +51,7 @@ opentelemetry-proto = { version = "0.33.1", default-features = false, features =
 prost = "0.14"
 rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
 serde_json = { workspace = true }
+stats_alloc = "0.1"
 tempfile = "3"
 tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

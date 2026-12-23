@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{Stream, StreamExt as _};
 use opentelemetry::metrics::{Histogram, Meter};
@@ -16,7 +16,6 @@ use opentelemetry::trace::{
 };
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_sdk::trace::{SdkTracer, SpanData};
-use rustango::middleware::tenant_log;
 use rustango::sql::{sqlx, ExecError, RetryError};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
@@ -29,8 +28,16 @@ use tracing_subscriber::Layer;
 use crate::request::{self, Request};
 use crate::statement::{Kind, Statement, Tables};
 
-/// What sqlx calls the line of a finished query.
-const FINISHED: &str = "sqlx::query";
+/// sqlx's line for each query, and for a slow one at `warn`: it quotes the SQL.
+pub(crate) fn holds_sql(target: &str) -> bool {
+    target == "sqlx::query"
+}
+
+/// An error is told within this time after its query, or it marks the span
+/// around it.
+const FRESH: Duration = Duration::from_millis(10);
+/// How long the sending thread waits for such an error: longer than `FRESH`.
+const HOLD: Duration = Duration::from_millis(20);
 /// Query spans in one second, of the whole process.
 const PER_SECOND: u64 = 2_000;
 
@@ -71,7 +78,7 @@ pub(crate) struct Queries {
 pub(crate) struct Finished {
     statement: Statement,
     system: String,
-    /// The main database's address, when the query surely went there.
+    /// It surely went to the main database, so its address may be named.
     server: bool,
     rows: Option<u64>,
     end: SystemTime,
@@ -137,8 +144,9 @@ impl Queries {
         };
         let query = Finished {
             system: system.to_owned(),
-            // A tenant can have a database of its own, and a job does not say.
-            server: !on_sqlite && request.is_some() && tenant_log::current().is_none(),
+            // A job may use any database, and so may an app with tenants: a
+            // spawned task or a streamed answer no longer knows its tenant.
+            server: !on_sqlite && request.is_some() && !self.tables.has_tenants(),
             rows: (seen.rows > 0 || statement.summary.starts_with("SELECT")).then_some(seen.rows),
             end: request.as_ref().map_or_else(SystemTime::now, |r| r.now()),
             took: seen.took,
@@ -160,8 +168,12 @@ impl Queries {
         }
         // One with rows did not fail, nor did a `COMMIT` the app never sees.
         let may_fail = seen.rows + seen.affected == 0 && query.statement.kind == Kind::Work;
-        if let Some(sent) = self.send(query, &cx, request.as_deref()) {
-            LAST.set((may_fail && !on_sqlite).then_some((asked.span_id(), sent)));
+        if let Some(query) = self.send(query, &cx, request.as_deref()) {
+            LAST.set((may_fail && !on_sqlite).then(|| Last {
+                asked: asked.span_id(),
+                query,
+                at: Instant::now(),
+            }));
         }
     }
 
@@ -244,9 +256,12 @@ struct Database {
 
 impl Database {
     fn main() -> Self {
-        // A line logged from inside a line would confuse the other layers.
-        let quiet = tracing::subscriber::NoSubscriber::default();
-        let url = tracing::subscriber::with_default(quiet, rustango::env::database_url_from_env);
+        // On a thread of its own: reading it can log, and here a line is open.
+        let read = std::thread::Builder::new().spawn(|| {
+            let quiet = tracing::subscriber::NoSubscriber::default();
+            tracing::subscriber::with_default(quiet, rustango::env::database_url_from_env)
+        });
+        let url = read.ok().and_then(|r| r.join().ok()?.ok());
         Self::at(&url.unwrap_or_default())
     }
 
@@ -292,6 +307,10 @@ struct Hears(Arc<Queries>);
 
 impl<S: Subscriber> Layer<S> for Hears {
     fn on_event(&self, event: &Event<'_>, _: Scope<'_, S>) {
+        // The filter said so too, but a line logged inside this one undoes that.
+        if !holds_sql(event.metadata().target()) {
+            return;
+        }
         let mut seen = Seen {
             tables: &self.0.tables,
             statement: None,
@@ -309,11 +328,11 @@ struct OnlyQueries(Arc<Queries>);
 
 impl<S> Filter<S> for OnlyQueries {
     fn enabled(&self, meta: &Metadata<'_>, _: &Scope<'_, S>) -> bool {
-        meta.target() == FINISHED && self.0.is_wanted()
+        holds_sql(meta.target()) && self.0.is_wanted()
     }
 
     fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
-        if meta.target() == FINISHED {
+        if holds_sql(meta.target()) {
             Interest::sometimes()
         } else {
             Interest::never()
@@ -364,10 +383,23 @@ impl Visit for Seen<'_> {
     fn record_debug(&mut self, _: &Field, _: &dyn Debug) {}
 }
 
+#[derive(Clone, Copy)]
+struct Last {
+    /// The span the query ran in.
+    asked: SpanId,
+    query: SpanId,
+    at: Instant,
+}
+
 thread_local! {
-    /// The last query of this thread that may have failed, and who asked for it.
-    /// An error comes back in the same step as the query's line.
-    static LAST: Cell<Option<(SpanId, SpanId)>> = const { Cell::new(None) };
+    /// The last query of this thread that may have failed. An error comes back in
+    /// the same step as the query's line.
+    static LAST: Cell<Option<Last>> = const { Cell::new(None) };
+}
+
+/// A step of a request is over: this thread may go on with another one.
+pub(crate) fn step_is_over() {
+    LAST.set(None);
 }
 
 /// Failed queries whose span is on its way out already.
@@ -385,7 +417,7 @@ pub(crate) fn mark_failed(batch: &mut [SpanData]) {
         );
     }
     // The last query may have ended this moment, and its error is a step behind.
-    std::thread::sleep(Duration::from_millis(5));
+    std::thread::sleep(HOLD);
     let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
     if failed.is_empty() {
         return;
@@ -412,8 +444,8 @@ fn facts(what: &str) -> Vec<KeyValue> {
 const WORDS: [&str; 3] = ["pool_timeout", "connection", "_OTHER"];
 
 /// Say that a query failed. Call it where you get the error, before the next
-/// query: then it marks that query's span. Later, and always on `SQLite`, it marks
-/// the span around it.
+/// `.await`: then it marks that query's span. Later, and always on `SQLite`, it
+/// marks the span around it.
 ///
 /// Only the database's error code is sent, never its text. "No row found" is not
 /// an error.
@@ -430,21 +462,24 @@ pub fn record_db_error(err: &impl RetryError) {
         _ => WORDS[2].to_owned(),
     };
     let cx = Context::current();
-    if let Some((asked, query)) = last {
-        if asked == cx.span().span_context().span_id() && err.db_code().is_some() {
+    let request = request::of(&cx);
+    if let Some(request) = &request {
+        // It shows the code if its answer is an error.
+        request.db_error(what.clone());
+    }
+    if let Some(last) = last.filter(|l| l.at.elapsed() < FRESH) {
+        if last.asked == cx.span().span_context().span_id() && err.db_code().is_some() {
             let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
             // Of spans that were dropped on the way.
             while failed.len() >= MOST {
                 failed.pop_front();
             }
-            failed.push_back((query, what));
+            failed.push_back((last.query, what));
             return;
         }
     }
-    match request::of(&cx) {
-        // Its own `error.type` is set at the end, if the answer is an error.
-        Some(request) if request.is_span_of(&cx) => request.db_error(what),
-        _ => cx.span().set_attributes(facts(&what)),
+    if !request.is_some_and(|r| r.is_span_of(&cx)) {
+        cx.span().set_attributes(facts(&what));
     }
 }
 

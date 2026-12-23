@@ -34,6 +34,7 @@ fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/only-get", get(calls))
         .route("/audit/mine", get(calls))
         .route("/queries/{n}", get(queries))
+        .route("/list/{n}", get(list))
         .route("/stream", get(stream))
         .route("/refused", get(refused))
 }
@@ -54,6 +55,21 @@ async fn queries(Path(n): Path<u32>) -> &'static str {
             .await
             .unwrap();
     }
+    "ok"
+}
+
+/// The same in one span, so nothing but queries ends meanwhile.
+async fn list(Path(n): Path<u32>) -> &'static str {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    async {
+        for _ in 0..n {
+            raw_execute_pool("SELECT 'zzsql' AS n", Vec::new(), &pool)
+                .await
+                .unwrap();
+        }
+    }
+    .instrument(tracing::info_span!("list"))
+    .await;
     "ok"
 }
 
@@ -231,6 +247,15 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     let telemetry = setup.init()?;
     println!("{telemetry:?}");
+    if has("scoped-logs") {
+        // As a library or a test may do on a thread of its own.
+        std::thread::spawn(|| {
+            let quiet = tracing::subscriber::NoSubscriber::default();
+            let _guard = tracing::subscriber::set_default(quiet);
+            std::thread::sleep(Duration::from_secs(600));
+        });
+        std::thread::sleep(Duration::from_millis(50));
+    }
     if has("twice") {
         let _second = rustango_telemetry::init()?;
     }
@@ -451,6 +476,39 @@ fn a_full_queue_costs_queries_and_no_request() {
     let sent = names(&collector, "SELECT").len();
     assert!(sent > 0 && sent < pages * queries, "{sent} queries");
     assert_eq!(names(&collector, "GET ").len(), pages);
+}
+
+/// A full queue is said once, and not in the middle of a query's line: that would
+/// make the logs and the span events take the line, with its SQL.
+#[test]
+fn a_full_queue_lets_no_sql_out() {
+    let collector = Collector::answering(Answer::Slow(Duration::from_millis(300)));
+    let server = App::new(&collector.url)
+        .with("TEL_SETUP", "span-events")
+        .with("OTEL_LOGS_EXPORTER", "otlp")
+        .with("OTEL_BSP_MAX_QUEUE_SIZE", "8")
+        .with("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "4")
+        .serve();
+    assert_eq!(server.get("/list/150", &[]), "ok");
+    let ended = server.stop();
+    assert!(!collector.has("zzsql"));
+    let sent = names(&collector, "SELECT").len();
+    assert!(sent > 0 && sent < 150, "{sent} queries");
+    let said = ended.err.matches("some spans are not sent").count();
+    assert_eq!(said, 1, "{}", ended.err);
+    assert!(!ended.err.contains("BatchSpanProcessor"), "{}", ended.err);
+}
+
+/// Somebody else's `set_default`, on any thread, changes how each line travels.
+#[test]
+fn a_scoped_subscriber_breaks_no_query() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "scoped-logs");
+    let server = app.serve();
+    assert_eq!(server.get("/queries/2", &[]), "ok");
+    let ended = server.stop();
+    assert!(!ended.err.contains("panicked"), "{}", ended.err);
+    assert_eq!(names(&collector, "SELECT").len(), 2);
 }
 
 /// The names of the spans that start with `start`.
@@ -758,13 +816,18 @@ fn hex(bytes: &[u8]) -> String {
 fn an_outside_trace_is_linked_and_not_joined() {
     let collector = Collector::start();
     let server = App::new(&collector.url).serve();
-    server.get("/posts/7", &[OUTSIDE, "tracestate: vendor=zzleak"]);
+    // The second is the app's own, under a name of the operator console.
+    for path in ["/posts/7", "/audit/mine"] {
+        server.get(path, &[OUTSIDE, "tracestate: vendor=zzleak"]);
+    }
     server.stop();
-    let request = collector.span("GET /posts/{id}");
-    assert_ne!(hex(&request.trace_id), OUTSIDE_TRACE);
-    assert!(request.parent_span_id.is_empty());
-    let links: Vec<_> = request.links.iter().map(|l| hex(&l.trace_id)).collect();
-    assert_eq!(links, [OUTSIDE_TRACE]);
+    for name in ["GET /posts/{id}", "GET /audit/mine"] {
+        let request = collector.span(name);
+        assert_ne!(hex(&request.trace_id), OUTSIDE_TRACE);
+        assert!(request.parent_span_id.is_empty());
+        let links: Vec<_> = request.links.iter().map(|l| hex(&l.trace_id)).collect();
+        assert_eq!(links, [OUTSIDE_TRACE], "{name}");
+    }
     // The rest of the header is free text.
     assert!(!collector.has("zzleak"));
 }
@@ -798,6 +861,7 @@ fn a_trusted_caller_is_joined() {
     let collector = Collector::start();
     let server = App::new(&collector.url).with("TEL_SETUP", "trust").serve();
     server.get("/posts/7", &[OUTSIDE]);
+    server.get("/audit/mine", &[OUTSIDE]);
     let proxies = [
         "X-Forwarded-For: 203.0.113.9",
         "X-Forwarded-Proto: https",
@@ -808,10 +872,12 @@ fn a_trusted_caller_is_joined() {
         server.get("/calls", &[OUTSIDE, header]);
     }
     server.stop();
-    let joined = collector.span("GET /posts/{id}");
-    assert_eq!(hex(&joined.trace_id), OUTSIDE_TRACE);
-    assert_eq!(hex(&joined.parent_span_id), "00f067aa0ba902b7");
-    assert!(joined.links.is_empty());
+    for name in ["GET /posts/{id}", "GET /audit/mine"] {
+        let joined = collector.span(name);
+        assert_eq!(hex(&joined.trace_id), OUTSIDE_TRACE, "{name}");
+        assert_eq!(hex(&joined.parent_span_id), "00f067aa0ba902b7");
+        assert!(joined.links.is_empty());
+    }
     let spans = collector.spans();
     let forwarded: Vec<_> = spans.iter().filter(|s| s.name == "GET /calls").collect();
     assert_eq!(forwarded.len(), proxies.len());
@@ -1026,7 +1092,7 @@ fn a_span_filter_chooses_only_your_own_spans() {
 /// The span names the tenant, a metric never does.
 #[test]
 fn a_tenants_request_names_it() {
-    for (options, named) in [("tenants", true), ("tenants no-tenant", false)] {
+    for (options, named) in [("tenants", true), ("tenants trust no-tenant", false)] {
         let collector = Collector::start();
         let app = App::new(&collector.url).with("TEL_SETUP", options);
         let registry = app.run("dbmigrate apply");
@@ -1040,7 +1106,13 @@ fn a_tenants_request_names_it() {
         let server = app.serve();
         assert_eq!(server.get("/posts/7", &["Host: acme.localhost"]), "ok");
         server.get("/boom", &["Host: acme.localhost"]);
+        // A page of rustango's own never comes to `trace`.
+        server.get("/login", &[OUTSIDE]);
         server.stop();
+        let page = collector.span("GET /login");
+        assert_ne!(hex(&page.trace_id), OUTSIDE_TRACE);
+        let queries = names(&collector, "SELECT rustango_");
+        assert!(!queries.is_empty(), "{:?}", names(&collector, ""));
         for name in ["GET /posts/{id}", "GET /boom"] {
             let tenant = attribute(&collector.span(name), "tenant");
             assert_eq!(tenant.as_deref(), named.then_some("acme"), "{name}");

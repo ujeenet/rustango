@@ -22,7 +22,7 @@ use tracing_subscriber::{EnvFilter, Layer as _};
 use crate::console;
 use crate::export;
 use crate::layer;
-use crate::queries::{self, Queries};
+use crate::queries::{self, holds_sql, Queries};
 use crate::request::{is_the_request, Numbers, Pages, Requests, Rules};
 use crate::resource;
 use crate::target::{self, Plan, Signal};
@@ -161,15 +161,7 @@ impl Setup {
         if tracing::dispatcher::has_been_set() {
             return Err(Error::LogsAlreadySetUp);
         }
-        let settings = match self.settings {
-            Some(s) => s,
-            None => match Settings::load_from_env() {
-                Ok(s) => s,
-                // `Cli::with_settings_from_env` warns about it.
-                Err(e) if e.is_missing_config() => Settings::default(),
-                Err(e) => return Err(Error::Settings(e.location())),
-            },
-        };
+        let settings = self.settings.map_or_else(load_settings, Ok)?;
         let plans = Plans {
             traces: target::plan(Signal::Traces)?,
             metrics: target::plan(Signal::Metrics)?,
@@ -215,14 +207,12 @@ impl Setup {
             let requests = Requests(Arc::clone(&rules));
             console.layers.push(requests.with_filter(only).boxed());
         }
-        if let Some(queries) = queries {
-            console.layers.push(queries::layer(queries));
-        }
         if let Some(traces) = &senders.traces {
             // Whatever the filter says: rustango's own spans name operators and
             // double the request span.
-            let ours =
-                filter_fn(move |m| (m.is_span() || events) && !is_rustangos(m) && !holds_sql(m));
+            let ours = filter_fn(move |m| {
+                (m.is_span() || events) && !is_rustangos(m) && !holds_sql(m.target())
+            });
             console.layers.push(
                 tracing_opentelemetry::layer()
                     .with_threads(false)
@@ -240,9 +230,16 @@ impl Setup {
             let level = console::level(&settings.logging);
             console.layers.push(
                 OpenTelemetryTracingBridge::new(logs)
-                    .with_filter(level.and(filter_fn(|m| !is_the_exports(m) && !holds_sql(m))))
+                    .with_filter(
+                        level.and(filter_fn(|m| !is_the_exports(m) && !holds_sql(m.target()))),
+                    )
                     .boxed(),
             );
+        }
+        // Last: what it does with a query must not come between a line and the
+        // layers that refused it.
+        if let Some(queries) = queries {
+            console.layers.push(queries::layer(queries));
         }
         tracing_subscriber::registry()
             .with(console.layers)
@@ -339,6 +336,14 @@ impl Senders {
     }
 }
 
+fn load_settings() -> Result<Settings, Error> {
+    match Settings::load_from_env() {
+        // `Cli::with_settings_from_env` warns about it.
+        Err(e) if e.is_missing_config() => Ok(Settings::default()),
+        loaded => loaded.map_err(|e| Error::Settings(e.location())),
+    }
+}
+
 fn network(raw: &str) -> Result<IpNet, Error> {
     raw.parse::<IpNet>()
         .or_else(|_| raw.parse::<std::net::IpAddr>().map(IpNet::from))
@@ -347,11 +352,6 @@ fn network(raw: &str) -> Result<IpNet, Error> {
 
 fn is_rustangos(meta: &Metadata<'_>) -> bool {
     meta.target() == "rustango" || meta.target().starts_with("rustango::")
-}
-
-/// sqlx's line for each query, and for a slow one at `warn`: it quotes the SQL.
-fn holds_sql(meta: &Metadata<'_>) -> bool {
-    meta.target() == "sqlx::query"
 }
 
 /// Lines written while sending: sending them would write more.

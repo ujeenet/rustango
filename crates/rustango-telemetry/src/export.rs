@@ -2,7 +2,7 @@
 //! failure is said once.
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,10 +14,13 @@ use opentelemetry_sdk::logs::{LogBatch, LogExporter};
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::Temporality;
-use opentelemetry_sdk::trace::{BatchSpanProcessor, Span, SpanData, SpanExporter, SpanProcessor};
+use opentelemetry_sdk::trace::{
+    BatchConfigBuilder, BatchSpanProcessor, Span, SpanData, SpanExporter, SpanProcessor,
+    OTEL_BSP_MAX_QUEUE_SIZE, OTEL_BSP_MAX_QUEUE_SIZE_DEFAULT,
+};
 use opentelemetry_sdk::Resource;
 
-use crate::queries;
+use crate::queries::{self, holds_sql};
 use crate::target::Target;
 use crate::Error;
 
@@ -31,6 +34,40 @@ pub(crate) struct Watched<E> {
     events: bool,
     /// Queries are among these spans: one may be marked as failed.
     queries: bool,
+    waiting: Arc<Waiting>,
+}
+
+/// The spans in one queue. The SDK logs when its queue is full, and a line logged
+/// inside another line makes the filters forget what they refused, so the SDK
+/// never gets a span it has no room for.
+#[derive(Debug, Default)]
+struct Waiting {
+    now: AtomicUsize,
+    dropped: AtomicBool,
+}
+
+impl Waiting {
+    /// Room for one more; `false` when `most` wait already.
+    fn one_more(&self, most: usize) -> bool {
+        let has_room = self.now.fetch_add(1, Ordering::AcqRel) < most;
+        if !has_room {
+            self.now.fetch_sub(1, Ordering::AcqRel);
+            self.dropped.store(true, Ordering::Relaxed);
+        }
+        has_room
+    }
+
+    /// The sending thread took so many out. It can log: no line is open there.
+    fn left(&self, spans: usize) {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        self.now.fetch_sub(spans, Ordering::AcqRel);
+        if self.dropped.load(Ordering::Relaxed) && !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                target: "rustango_telemetry",
+                "some spans are not sent: more were made than the collector took; raise `OTEL_BSP_MAX_QUEUE_SIZE` or send only a part"
+            );
+        }
+    }
 }
 
 impl<E> Watched<E> {
@@ -41,6 +78,7 @@ impl<E> Watched<E> {
             failing: Arc::default(),
             events: false,
             queries: false,
+            waiting: Arc::default(),
         }
     }
 
@@ -64,6 +102,7 @@ impl<E> Watched<E> {
 
 impl SpanExporter for Watched<opentelemetry_otlp::SpanExporter> {
     async fn export(&self, mut batch: Vec<SpanData>) -> OTelSdkResult {
+        self.waiting.left(batch.len());
         if self.queries {
             queries::mark_failed(&mut batch);
         }
@@ -106,7 +145,11 @@ impl PushMetricExporter for Watched<opentelemetry_otlp::MetricExporter> {
 
 impl LogExporter for Watched<opentelemetry_otlp::LogExporter> {
     async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
-        self.note(self.inner.export(batch).await)
+        let may_leave = batch
+            .iter()
+            .filter(|(r, _)| !r.target().is_some_and(|t| holds_sql(t)));
+        let batch: Vec<_> = may_leave.collect();
+        self.note(self.inner.export(LogBatch::new(&batch)).await)
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
@@ -138,9 +181,34 @@ macro_rules! exporter {
 #[derive(Debug)]
 pub(crate) struct Queues {
     /// Requests, jobs, and whatever else starts a trace here.
-    whole: BatchSpanProcessor,
+    whole: Queue,
     /// Queries and the app's own spans.
-    parts: BatchSpanProcessor,
+    parts: Queue,
+}
+
+#[derive(Debug)]
+struct Queue {
+    sdk: BatchSpanProcessor,
+    waiting: Arc<Waiting>,
+    most: usize,
+}
+
+impl Queue {
+    fn new(exporter: Watched<opentelemetry_otlp::SpanExporter>) -> Self {
+        // As the SDK reads it, which does not tell.
+        let most = std::env::var(OTEL_BSP_MAX_QUEUE_SIZE).ok();
+        let most = most
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(OTEL_BSP_MAX_QUEUE_SIZE_DEFAULT);
+        let config = BatchConfigBuilder::default().with_max_queue_size(most);
+        Self {
+            waiting: Arc::clone(&exporter.waiting),
+            sdk: BatchSpanProcessor::builder(exporter)
+                .with_batch_config(config.build())
+                .build(),
+            most,
+        }
+    }
 }
 
 pub(crate) fn spans(target: &Target, events: bool) -> Result<Queues, Error> {
@@ -156,8 +224,8 @@ pub(crate) fn spans(target: &Target, events: bool) -> Result<Queues, Error> {
         ..exporter!(SpanExporter, target)?
     };
     Ok(Queues {
-        whole: BatchSpanProcessor::builder(whole).build(),
-        parts: BatchSpanProcessor::builder(parts).build(),
+        whole: Queue::new(whole),
+        parts: Queue::new(parts),
     })
 }
 
@@ -167,27 +235,28 @@ impl SpanProcessor for Queues {
     fn on_end(&self, span: SpanData) {
         let is_whole = span.parent_span_id == SpanId::INVALID
             || matches!(span.span_kind, SpanKind::Server | SpanKind::Consumer);
-        if is_whole {
-            self.whole.on_end(span);
-        } else {
-            self.parts.on_end(span);
+        let queue = if is_whole { &self.whole } else { &self.parts };
+        // The SDK leaves out one that is not sampled, so it takes no room.
+        if span.span_context.is_sampled() && queue.waiting.one_more(queue.most) {
+            queue.sdk.on_end(span);
         }
     }
 
     fn force_flush(&self) -> OTelSdkResult {
-        self.whole.force_flush().and(self.parts.force_flush())
+        let whole = self.whole.sdk.force_flush();
+        whole.and(self.parts.sdk.force_flush())
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         let start = Instant::now();
-        let whole = self.whole.shutdown_with_timeout(timeout);
+        let whole = self.whole.sdk.shutdown_with_timeout(timeout);
         let left = timeout.saturating_sub(start.elapsed());
-        whole.and(self.parts.shutdown_with_timeout(left))
+        whole.and(self.parts.sdk.shutdown_with_timeout(left))
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        self.whole.set_resource(resource);
-        self.parts.set_resource(resource);
+        self.whole.sdk.set_resource(resource);
+        self.parts.sdk.set_resource(resource);
     }
 }
 
@@ -222,6 +291,12 @@ fn client(target: &Target) -> Result<reqwest::blocking::Client, Error> {
 /// What comes out of the app's own span before it leaves. The request's span is
 /// built from a list, see `request.rs`.
 fn scrub(span: &mut SpanData, events: bool) {
+    // The filters keep SQL out already; this is the last door.
+    span.events.events.retain(|e| {
+        !e.attributes
+            .iter()
+            .any(|a| a.key.as_str() == "target" && holds_sql(&a.value.as_str()))
+    });
     if !events {
         span.events.events.clear();
         span.attributes.retain(|a| !is_error_text(a.key.as_str()));

@@ -17,7 +17,8 @@ The first version, 0.1.0. It needs rustango 0.99.
   static files have none. A wrong method, a refused form token, a panic and a time limit are counted.
 - Each database query has a span inside its request, named after its words and tables, such as `SELECT posts`. The SQL is
   never sent. One request sends 200 at most, and says how many it left out. What is inside a request waits in a queue
-  of its own, so it cannot push a request out.
+  of its own, so it cannot push a request out. When a queue is full the log says once
+  that some spans are not sent.
 - `record_db_error` puts the database's error code on the query that failed. `in_request` keeps the queries of a streamed
   answer in their request.
 - Log lines in the terminal and the log file name their `trace_id` and `span_id`. The id a visitor sent is on the line as

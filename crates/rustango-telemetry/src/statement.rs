@@ -24,6 +24,11 @@ impl Tables {
         )
     }
 
+    /// The app is built with tenants: each can have a database of its own.
+    pub(crate) fn has_tenants(&self) -> bool {
+        self.0.contains("rustango_orgs")
+    }
+
     fn knows(&self, name: &str) -> bool {
         self.0.contains(name) || OURS.contains(&name)
     }

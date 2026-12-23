@@ -2476,6 +2476,7 @@ name = "rustango-telemetry"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "flate2",
  "futures-util",
  "ipnet",
  "log",
@@ -2490,6 +2491,7 @@ dependencies = [
  "reqwest",
  "rustango",
  "serde_json",
+ "stats_alloc",
  "tempfile",
  "thiserror",
  "tokio",

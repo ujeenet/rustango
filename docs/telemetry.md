@@ -280,8 +280,8 @@ async fn save(post: &mut Post, pool: &Pool) -> Result<(), ExecError> {
 ```
 
 The span of that query then turns red and holds the database's error code, such as `23505`. The error's text stays home.
-Call it right after the query. If you call it later, or your database is SQLite, the span *around* the query gets the code.
-A request that ends with a 500 shows the code as well.
+Call it right after the query, before the next `.await`. If you call it later, or your database is SQLite, the span
+*around* the query gets the code. A request that ends with a 500 shows the code as well.
 
 **A streamed answer** runs its queries after your handler has ended. Wrap the stream, and they stay in the request:
 
@@ -301,7 +301,7 @@ Such a page mostly has a query in a loop: that is worth a look.
 | `db.system.name` | `postgresql` | Also `mysql`, `sqlite`. For `mariadb` use the option [`database_system`](#options) |
 | `db.query.summary` | `SELECT posts` | The same as the name |
 | `db.response.returned_rows` | `20` | |
-| `server.address`, `server.port`, `db.namespace` | `db.internal`, `shop` | Only in a request without a tenant, because a tenant can have a database of its own |
+| `server.address`, `server.port`, `db.namespace` | `db.internal`, `shop` | Only in a request, and only in an app built without the `tenancy` feature: a tenant can have a database of its own |
 | `error.type`, `db.response.status_code` | `23505` | With `record_db_error` |
 
 **What it costs:** a few millionths of a second for each query, and almost nothing for a request that is
@@ -702,6 +702,7 @@ The usual `Variable` messages:
 | My spans are there, but not inside a request | The work runs in `tokio::spawn`. Make the span in the handler and hand it over: `tokio::spawn(work().instrument(info_span!("work")))` |
 | A request has no query spans | Its queries run in `tokio::spawn`, or in a [streamed answer](#database-queries) |
 | `some query spans are not sent` | A page makes more than 200 queries, or the app more than 2,000 in a second. See [Database queries](#database-queries) |
+| `some spans are not sent` | The app makes more spans than the collector takes. [Send only a part](#send-only-a-part), or set `OTEL_BSP_MAX_QUEUE_SIZE` higher than 2048 |
 | `OTEL_PROPAGATORS asks for another header` | This crate knows `traceparent` only, which nearly every tool speaks. Set `OTEL_PROPAGATORS=tracecontext` or remove it |
 | I see nothing for ten seconds | That is normal. Spans leave every 5 seconds, metrics every 60 |
 
@@ -717,6 +718,9 @@ The usual `Variable` messages:
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
 - Background jobs and the connection pool have no spans of their own yet. Your own spans work in a job, and the queries
   inside them are sent.
+- On SQLite, a query inside a span that your `spans` filter leaves out has no span either. On other databases it does.
+- Put `trace()` around your other layers: `trace(api.layer(auth))`, not `trace(api).layer(auth)`. A span that a layer
+  outside of it opens becomes a trace of its own.
 - The time a query waits for a free connection is not in its span. Look for a gap before it.
 - The start of a transaction (`BEGIN`) has no span on PostgreSQL. On SQLite its end has none either.
 - A query in `tokio::spawn` has a span only when you hand the span over, see [It does not work](#it-does-not-work).
