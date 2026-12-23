@@ -54,7 +54,10 @@ async fn main() {
 - Each process gets its own `service.instance.id` at every start; many pods or processes share one `OTEL_SERVICE_NAME`. Pod facts on Kubernetes: `OTEL_RESOURCE_ATTRIBUTES=k8s.pod.name=$(POD_NAME)` from the downward API.
 - Each ORM query is a span named `SELECT posts`, never with its SQL. After a failed query call `rustango_telemetry::record_db_error(&err)`; wrap a streamed body that queries: `Body::from_stream(rustango_telemetry::in_request(stream))`.
 - Log lines inside a request end with its `trace_id` and `span_id` (top-level fields in JSON). `caller_trace_id` is what the visitor sent.
-- Calls to other services: `rustango_telemetry::inject(&mut headers)`, never automatic.
+- Calls to other services: `inject(&mut headers)`, never automatic. With rustango's `HttpClient`: `send(&client, Method::GET, url, "prices", with_trace).await?` makes a span and sends the trace id; `Ok` in place of `with_trace` sends none.
+- Work outside a request: `task("import", work()).await`, or `tokio::spawn(task("import", work()))`.
+- Wrap once where you build it, with the crate's feature of that name: `jobs`: `traced_queue(queue)`, `cache`: `traced_cache(Arc::new(cache))`, `storage`: `traced_storage(..)`, `email`: `traced_mailer(..)`, `login`: `trace_logins()` after `init()`. For the cache also `postgres`, `mysql` or `sqlite`.
+- Tenants: `traced_queue(jobs.clone()).register::<J>().await`, then `traced_queue(jobs.on(&tenant)).dispatch(&job).await?`.
 
 ## Errors
 
@@ -66,6 +69,8 @@ async fn main() {
 - Never list a network with your proxy or load balancer in `trust_callers`: every visitor would be trusted.
 - Never set a fixed `service.instance.id` for several copies: their metrics overwrite each other.
 - Your own routes need `trace()`, a router for `nest_with` too. The admin, login and operator console are traced without it, as `GET /admin`. `/health`, `/ready` and static files never are.
+- After `traced_queue` handlers take `Extension<Arc<TracedQueue<DatabaseJobQueue>>>`; the old type compiles and answers 500.
+- Register and send jobs through the wrapper: the payload gets a key `_trace`. In a running app deploy `traced_queue(q).without_key()` first, then without it; the reverse to remove it. Else strict payloads fail on old workers.
 
 ## Full guide
 

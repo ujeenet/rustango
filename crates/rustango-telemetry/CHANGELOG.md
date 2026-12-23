@@ -33,3 +33,9 @@ The first version, 0.1.0. It needs rustango 0.99.
   the SQL text that sqlx logs never leaves.
 - `init` warns when `OTEL_PROPAGATORS` asks for another header than `traceparent`.
 - The value of `init` sends what is left when `main` ends, in three seconds at most.
+- `traced_queue` (feature `jobs`) gives each run of a job a span, linked to the request that sent it. A run is recorded when
+  its request was. A sealed job stays sealed. Works with every queue, also a tenant's. `without_key` is for the first deploy with it and the last.
+- `send` calls another service in a span of its own. It sends no trace id; `with_trace` adds it.
+- `task` puts a span around work outside a request.
+- `traced_cache`, `traced_storage`, `traced_mailer` and `trace_logins` (features `cache`, `storage`, `email`, `login`): time,
+  hit and size, or the result of a sign-in. Never a key, a name, an address or an error text.

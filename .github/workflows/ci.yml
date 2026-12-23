@@ -1298,7 +1298,12 @@ jobs:
               cargo check -p rustango-telemetry --features sqlite --all-targets &&
               cargo check -p rustango-telemetry --features postgres --all-targets &&
               cargo check -p rustango-telemetry --features mysql --all-targets &&
-              cargo test -p rustango-telemetry --features sqlite,tenancy
+              cargo check -p rustango-telemetry --features sqlite,jobs --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,cache --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,storage --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,email --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,login --all-targets &&
+              cargo test -p rustango-telemetry --features sqlite,tenancy,jobs,cache,storage,email,login
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1838,6 +1843,7 @@ jobs:
           binary(=jobs_tenant_tri) |
           binary(=schedules_engine_tri) |
           binary(=schedules_pages_tri) |
+          binary(=telemetry_jobs_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
           binary(=tenant_migrated_hook_tri) |

@@ -13,7 +13,7 @@ keywords = ["rustango", "opentelemetry", "tracing", "metrics", "otlp"]
 categories = ["development-tools::profiling", "web-programming"]
 
 [package.metadata.docs.rs]
-features = ["sqlite", "tenancy"]
+features = ["sqlite", "tenancy", "jobs", "cache", "storage", "email", "login"]
 
 [lints]
 workspace = true
@@ -25,10 +25,18 @@ mysql = ["rustango/mysql"]
 sqlite = ["rustango/sqlite"]
 # Only for the tests and the example: the crate itself needs no feature for tenants.
 tenancy = ["rustango/tenancy"]
+# Spans for one part of rustango each: `traced_queue`, `traced_cache` and so on.
+jobs = ["rustango/jobs", "dep:chrono", "dep:serde", "dep:serde_json"]
+cache = ["rustango/cache", "dep:bytes"]
+storage = ["rustango/storage"]
+email = ["rustango/email"]
+login = ["rustango/signals"]
 
 [dependencies]
 rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["config", "http-client", "manage"] }
 axum = { workspace = true, features = ["matched-path"] }
+bytes = { version = "1", optional = true }
+chrono = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 ipnet = "2"
 opentelemetry = "0.33.1"
@@ -38,6 +46,8 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry-resource-detectors = "0.13.1"
 opentelemetry_sdk = "0.33.1"
 reqwest = { workspace = true, features = ["blocking"] }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
@@ -49,7 +59,7 @@ flate2 = "1"
 log = "0.4"
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
 prost = "0.14"
-rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
+rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["jobs-postgres", "testkit"] }
 serde_json = { workspace = true }
 stats_alloc = "0.1"
 tempfile = "3"
@@ -60,6 +70,11 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 [[example]]
 name = "app"
 required-features = ["sqlite"]
+
+# One trace with every wrapper in it.
+[[example]]
+name = "wrappers"
+required-features = ["sqlite", "jobs", "cache", "storage", "email", "login"]
 
 [[bench]]
 name = "query_spans"
