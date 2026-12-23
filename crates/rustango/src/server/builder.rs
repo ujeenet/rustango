@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::{Extension, Router};
 use tower::ServiceExt as _;
 
+use crate::server::shutdown::BuiltRouter;
 use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
     admin::TenantAdminBuilder, operator_console, ChainResolver, HeaderResolver, ListenerPort,
@@ -1199,7 +1200,9 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
-        let tenant_app = crate::http::error_format::tag_framework_fallbacks(seeded(tenant_app));
+        let tenant_app = BuiltRouter::new(crate::http::error_format::tag_framework_fallbacks(
+            seeded(tenant_app),
+        ));
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
         let prefixed = crate::http::error_format::tag_framework_fallbacks(build_admin_routes(
@@ -1212,7 +1215,7 @@ impl<DB: TenantDb> Builder<DB> {
             self.body_limit.clone(),
             self.request_timeout.clone(),
         );
-        let prefix_app = prefix_app(prefixed, &tenant_app);
+        let prefix_app = BuiltRouter::new(prefix_app(prefixed, &tenant_app));
         let registry_pool = DB::into_pool(self.registry.clone());
         // Health too: a load balancer probes by IP, which resolves no tenant.
         let unresolved = self.unresolved.map(|r| {
@@ -1222,12 +1225,12 @@ impl<DB: TenantDb> Builder<DB> {
             // In front, not merged: a router with its own `/health` panicked at build.
             let r = match &health {
                 Some(h) => crate::http::error_format::tag_framework_fallbacks(h.clone())
-                    .fallback_service(r),
+                    .fallback_service(BuiltRouter::new(r)),
                 None => r,
             };
             #[cfg(feature = "_http_layers")]
             let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
-            r
+            BuiltRouter::new(r)
         });
 
         // An editable console, so it exposes /orgs/{slug}/edit. The pool handle is needed
@@ -1278,7 +1281,7 @@ impl<DB: TenantDb> Builder<DB> {
             .layer(Extension(central_apex.clone()));
             #[cfg(feature = "_http_layers")]
             let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
-            (host, r)
+            (host, BuiltRouter::new(r))
         });
         warn_if_prefix_tenants_share_the_console(&registry_pool).await;
         // Links are signed with the tenant admin's own secret and path.
@@ -1338,16 +1341,16 @@ impl<DB: TenantDb> Builder<DB> {
                 let resolver = dispatch_resolver.clone();
                 let registry = registry_pool.clone();
                 move |req: axum::http::Request<axum::body::Body>| {
-                    let mut prefixed = prefixed.clone();
+                    let prefixed = prefixed.clone();
                     let unresolved = unresolved.clone();
                     let (resolver, registry) = (resolver.clone(), registry.clone());
                     async move {
                         let (req, resolution) = resolve(req, &resolver, &registry).await;
                         let unresolved = unresolved.filter(|_| resolution == Resolution::None);
                         let mut resp = if resolution == Resolution::PrefixTenant {
-                            prefixed.as_service().oneshot(req).await?
-                        } else if let Some(mut unresolved) = unresolved {
-                            unresolved.as_service().oneshot(global(req)).await?
+                            prefixed.oneshot(req).await?
+                        } else if let Some(unresolved) = unresolved {
+                            unresolved.oneshot(global(req)).await?
                         } else if resolution == Resolution::Failed {
                             // A path of a tenant, perhaps: an outage is no 404.
                             crate::core::tenant::refusal(req.extensions())
@@ -1362,6 +1365,7 @@ impl<DB: TenantDb> Builder<DB> {
         let shadow_checked: Arc<ShadowChecked> = Arc::default();
         // The central SSO host: its own routes only, never a tenant.
 
+        let operator_admin = BuiltRouter::new(operator_admin);
         let app = Router::new().fallback_service(tower::service_fn({
             let operator = operator_admin.clone();
             let tenants = tenant_app.clone();
@@ -1373,9 +1377,9 @@ impl<DB: TenantDb> Builder<DB> {
             move |req: axum::http::Request<axum::body::Body>| {
                 #[cfg(feature = "sso")]
                 let central = central.clone();
-                let mut operator = operator.clone();
-                let mut tenants = tenants.clone();
-                let mut prefixed = prefixed.clone();
+                let operator = operator.clone();
+                let tenants = tenants.clone();
+                let prefixed = prefixed.clone();
                 let unresolved = unresolved.clone();
                 let apex = apex.clone();
                 let registry = registry_pool.clone();
@@ -1386,8 +1390,7 @@ impl<DB: TenantDb> Builder<DB> {
                     #[cfg(feature = "sso")]
                     if let Some((host, router)) = &central {
                         if host.serves(req.headers(), req.uri()) {
-                            let mut router = router.clone();
-                            return router.as_service().oneshot(global(req)).await.map_err(
+                            return router.clone().oneshot(global(req)).await.map_err(
                                 |e| -> std::convert::Infallible {
                                     panic!("axum router service is Infallible: {e}")
                                 },
@@ -1396,7 +1399,7 @@ impl<DB: TenantDb> Builder<DB> {
                     }
                     if crate::tenancy::host_is_apex(req.headers(), req.uri(), &apex) {
                         let path = req.uri().path().to_owned();
-                        let resp = operator.as_service().oneshot(global(req)).await;
+                        let resp = operator.oneshot(global(req)).await;
                         if let Ok(r) = &resp {
                             if r.extensions().get::<ConsoleUnmatched>().is_none() {
                                 spawn_shadow_check(&shadow_checked, &path, &registry);
@@ -1408,13 +1411,11 @@ impl<DB: TenantDb> Builder<DB> {
                     }
                     let (req, resolution) = resolve(req, &resolver, &registry).await;
                     let response = if resolution == Resolution::PrefixTenant {
-                        prefixed.as_service().oneshot(req).await
-                    } else if let (Resolution::None, Some(mut unresolved)) =
-                        (resolution, unresolved)
-                    {
-                        unresolved.as_service().oneshot(global(req)).await
+                        prefixed.oneshot(req).await
+                    } else if let (Resolution::None, Some(unresolved)) = (resolution, unresolved) {
+                        unresolved.oneshot(global(req)).await
                     } else {
-                        tenants.as_service().oneshot(req).await
+                        tenants.oneshot(req).await
                     };
                     response.map_err(|e| -> std::convert::Infallible {
                         panic!("axum router service is Infallible: {e}")
@@ -2074,12 +2075,12 @@ fn schema_seed(ext: &axum::http::Extensions) -> crate::sql::schema_alias::Seed {
 /// tenant app, else the tenant app. The app's own routes see the
 /// tenant-relative path (`/about`, not `/acme/about`); `OriginalUri` and
 /// `TenantPathPrefix` keep the prefix.
-fn prefix_app(prefixed: Router, tenant_app: &Router) -> Router {
+fn prefix_app(prefixed: Router, tenant_app: &BuiltRouter) -> Router {
     seeded(prefixed).fallback_service(tower::service_fn({
         let tenant_app = tenant_app.clone();
         move |req: axum::http::Request<axum::body::Body>| {
-            let mut app = tenant_app.clone();
-            async move { app.as_service().oneshot(strip_tenant_prefix(req)).await }
+            let app = tenant_app.clone();
+            async move { app.oneshot(strip_tenant_prefix(req)).await }
         }
     }))
 }
@@ -2183,6 +2184,7 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
     // Each `.route` call consumes its handler — `make` returns a
     // fresh closure-handler each time. The inner service is cheap
     // to clone (just an Arc-of-router under the hood).
+    let tenant_admin = BuiltRouter::new(tenant_admin.clone());
     let make = || {
         let svc = tenant_admin.clone();
         move |req: axum::http::Request<axum::body::Body>| {
@@ -2532,6 +2534,41 @@ pub(crate) mod resolver_tests {
             get(&app, "10.0.0.5:8080", "/setup").await,
             (200, "setup".into())
         );
+    }
+
+    /// Every host branch builds the app's route layers once, so a layer's
+    /// state (a concurrency limit, say) is shared by every request.
+    #[tokio::test]
+    async fn every_branch_builds_its_layers_once() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = hosted_registry(true).await;
+        let built = crate::server::shutdown::CountBuilds::default();
+        let api = Router::new()
+            .route("/page", axum::routing::get(|| async { "tenant" }))
+            .layer(built.clone());
+        let setup = setup_router().layer(built.clone());
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .api(api)
+            .with_health()
+            .unresolved_tenant(setup)
+            .into_router()
+            .await
+            .unwrap();
+        let hits = [
+            ("acme.localhost", "/page"),
+            ("ghost.localhost", "/page"),
+            ("10.0.0.5:8080", "/health"),
+        ];
+        for (host, path) in hits {
+            assert_eq!(get(&app, host, path).await.0, 200, "{host}{path}");
+        }
+        let once = built.count();
+        for _ in 0..3 {
+            for (host, path) in hits {
+                assert_eq!(get(&app, host, path).await.0, 200, "{host}{path}");
+            }
+        }
+        assert_eq!(built.count(), once, "layers rebuilt per request");
     }
 
     /// An extra-host row equal to the apex does not make the apex a tenant.
@@ -3088,7 +3125,7 @@ mod seed_tests {
         };
         let admin = axum::Router::new().route("/{prefix}/admin", axum::routing::get(names));
         let app = seeded(axum::Router::new().route("/about", axum::routing::get(names)));
-        let routed = prefix_app(admin, &app);
+        let routed = prefix_app(admin, &crate::server::shutdown::BuiltRouter::new(app));
         for path in ["/acme/admin", "/acme/about"] {
             let mut req = Request::builder().uri(path).body(Body::empty()).unwrap();
             let org = crate::testkit::org_with(|o| {
