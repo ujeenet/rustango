@@ -333,24 +333,29 @@ fn gates_on_pg_extension(src: &str, name: &str) -> bool {
 /// Only top-level `.rs` files, which is exactly Cargo's auto-target rule.
 fn suites_with_a_mysql_arm() -> BTreeSet<String> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    ["rustango", "rustango-schedules", "rustango-dynmodels"]
-        .iter()
-        .flat_map(|name| {
-            let dir = crates.join(name).join("tests");
-            std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
-        })
-        .map(|e| e.expect("directory entry").path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
-        .filter_map(|p| {
-            let stem = p.file_stem()?.to_str()?.to_owned();
-            // This file names the pattern in order to look for it.
-            if stem == "every_live_suite_runs_in_ci" {
-                return None;
-            }
-            let src = std::fs::read_to_string(&p).unwrap_or_default();
-            (has_a_mysql_arm(&stem) || calls_the_mysql_backend(&src)).then_some(stem)
-        })
-        .collect()
+    [
+        "rustango",
+        "rustango-schedules",
+        "rustango-dynmodels",
+        "rustango-telemetry",
+    ]
+    .iter()
+    .flat_map(|name| {
+        let dir = crates.join(name).join("tests");
+        std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+    })
+    .map(|e| e.expect("directory entry").path())
+    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
+    .filter_map(|p| {
+        let stem = p.file_stem()?.to_str()?.to_owned();
+        // This file names the pattern in order to look for it.
+        if stem == "every_live_suite_runs_in_ci" {
+            return None;
+        }
+        let src = std::fs::read_to_string(&p).unwrap_or_default();
+        (has_a_mysql_arm(&stem) || calls_the_mysql_backend(&src)).then_some(stem)
+    })
+    .collect()
 }
 
 fn mysql_live_job() -> String {
