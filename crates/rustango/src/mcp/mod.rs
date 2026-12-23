@@ -18,7 +18,8 @@
 //! // Many tenants, every request with an agent token:
 //! let api = axum::Router::new().nest("/mcp", rustango::mcp::secure_tenant_router());
 //!
-//! // One tenant, for signed-in users:
+//! // One tenant, signed-in users only; transport only (`initialize`, `ping`):
+//! // tools need an agent token.
 //! let mcp = rustango::mcp::router(pool).with_auth(rustango::mcp::McpAuth::signed_in());
 //! let api = axum::Router::new().nest("/mcp", mcp);
 //! rustango::manage::Cli::new().api(api).run().await?;
