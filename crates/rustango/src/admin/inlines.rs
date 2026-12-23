@@ -2194,16 +2194,17 @@ async fn plan_target(
             let claims =
                 crate::tenancy::org_host::AdminClaims::of(table, &mut values, Some(&before))
                     .map_err(|e| InlinePlanError::Rejected(format!("{name} row {raw_pk}: {e}")))?;
+            super::views::keep_echoed_lossy(target.child, &row, Some(&before), &mut values);
             if target.unchanged(&before, &values) {
                 continue;
             }
-            super::views::keep_echoed_lossy(target.child, &row, Some(&before), &mut values);
             if state.is_read_only(table) {
                 return Err(read_only().into());
             }
             if !crate::auth::object_permissions::is_allowed(table, "change", parts, Some(&before)) {
                 return Err(refused("change").into());
             }
+            crate::forms::stamp_auto_now(target.child, &mut values);
             target
                 .derive(state, parts, Some(&before), &mut values)
                 .await

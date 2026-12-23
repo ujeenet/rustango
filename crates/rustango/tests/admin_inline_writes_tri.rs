@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use rustango::prelude::*;
 use rustango::sql::{Auto, Pool};
-use rustango::testkit::matrix::fresh_table;
+use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
@@ -65,6 +65,36 @@ rustango::register_admin_inline!(
     extra = 1,
 );
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aiw_post")]
+pub struct Post {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+    pub notes: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aiw_comment")]
+pub struct Comment {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "aiw_post", on = "id")]
+    pub post_id: i64,
+    pub body: String,
+    #[rustango(auto_now)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
+rustango::register_admin_inline!(
+    parent = "aiw_post",
+    child = "aiw_comment",
+    fk = "post_id",
+    fields = &["body"],
+    extra = 1,
+);
+
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool)
@@ -73,7 +103,10 @@ async fn setup(pool: &Pool) {
     rustango::testkit::add_missing_columns::<Member>(pool)
         .await
         .expect("admin user columns");
+    drop_table(pool, "aiw_comment").await;
     fresh_table::<Team>(pool).await;
+    fresh_table::<Post>(pool).await;
+    fresh_table::<Comment>(pool).await;
 }
 
 /// Encode a form as a browser does.
@@ -201,9 +234,88 @@ async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
     );
 }
 
+/// A post with one comment per body; their keys.
+async fn seed_post(pool: &Pool, notes: &str, bodies: &[&str]) -> (i64, Vec<String>) {
+    let mut p = Post {
+        id: Auto::default(),
+        name: "p".into(),
+        notes: notes.into(),
+    };
+    p.insert(pool).await.expect("post");
+    let post_id = *p.id.get().expect("pk");
+    let mut ids = Vec::new();
+    for body in bodies {
+        let mut c = Comment {
+            id: Auto::default(),
+            post_id,
+            body: (*body).into(),
+            updated_at: Auto::default(),
+        };
+        c.insert(pool).await.expect("comment");
+        ids.push(c.id.get().expect("pk").to_string());
+    }
+    // An old stamp, so a new one shows.
+    Comment::objects()
+        .filter("post_id", post_id)
+        .update()
+        .set("updated_at", old_stamp())
+        .execute(pool)
+        .await
+        .expect("age the rows");
+    (post_id, ids)
+}
+
+fn old_stamp() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_000_000_000, 0).unwrap()
+}
+
+async fn comments(pool: &Pool, post_id: i64) -> Vec<Comment> {
+    Comment::objects()
+        .filter("post_id", post_id)
+        .order_by(&[("id", false)])
+        .fetch(pool)
+        .await
+        .expect("comments")
+}
+
+/// The post's form with two comment rows.
+fn two_rows<'a>(
+    name: &'a str,
+    notes: &'a str,
+    ids: &'a [String],
+    bodies: [&'a str; 2],
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("name", name),
+        ("notes", notes),
+        ("aiw_comment-TOTAL_FORMS", "2"),
+        ("aiw_comment-INITIAL_FORMS", "2"),
+        ("aiw_comment-0-id", &ids[0]),
+        ("aiw_comment-0-body", bodies[0]),
+        ("aiw_comment-1-id", &ids[1]),
+        ("aiw_comment-1-body", bodies[1]),
+    ]
+}
+
+/// An inline edit moves the child's `auto_now` column; a row nobody edited keeps it.
+async fn inline_edit_restamps_auto_now(pool: &Pool) {
+    let (post_id, ids) = seed_post(pool, "n", &["a", "b"]).await;
+    let form = two_rows("p", "n", &ids, ["a2", "b"]);
+    let (status, body) = post(pool, &format!("/aiw_post/{post_id}"), &form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let rows = comments(pool, post_id).await;
+    assert_eq!(rows[0].body, "a2");
+    assert!(
+        rows[0].updated_at.get().is_some_and(|t| *t > old_stamp()),
+        "the edited row kept its old stamp"
+    );
+    assert_eq!(rows[1].updated_at.get(), Some(&old_stamp()));
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
         inline_user_rows_run_the_derived_field_hooks,
+        inline_edit_restamps_auto_now,
     ],
 }
