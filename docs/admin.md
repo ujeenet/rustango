@@ -917,7 +917,10 @@ All paths are relative to `admin_prefix`:
 | `/account/totp/disable` | POST | Turn TOTP off with a current code. |
 
 Custom routes registered with `register_admin_view!` mount at
-`/<table>/<suffix>`.
+`/<table>/<suffix>`. A GET view with a label gets a button in the top bar:
+on the list page when its suffix has no path param, such as `"stats"`; on a
+row's page when it is one param and a path, such as `"{id}/history"`. An
+empty label adds no button. The button shows only to users the view admits.
 
 With `jobs-postgres`, a model whose table is named `__jobs` makes `build()` panic,
 because the Jobs page has that path. Rename the table.

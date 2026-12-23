@@ -21,7 +21,7 @@
 //!     "blog_post",          // ModelSchema::table
 //!     "duplicate",          // URL suffix → mounted at /<admin>/blog_post/duplicate
 //!     Method::POST,         // HTTP method
-//!     "Duplicate post",     // human label (used by future UI surfaces)
+//!     "Duplicate post",     // button label; "" for none (GET views only)
 //!     duplicate,            // async fn(Pool, Request<Body>) -> Response
 //! );
 //! ```
@@ -81,8 +81,9 @@ pub struct AdminCustomView {
     pub suffix: &'static str,
     /// HTTP method the route answers on.
     pub method: Method,
-    /// Short label for UI surfaces. An empty string means no UI entry;
-    /// the route still mounts.
+    /// The text of the view's button in the top bar of its table's list
+    /// page, or of a row's page for a `{param}/path` suffix. GET views
+    /// only. An empty string means no button; the route still mounts.
     pub label: &'static str,
     /// The handler. [`crate::register_admin_view!`] wraps a plain
     /// `async fn(Pool, Request) -> Response` into the boxed-future
@@ -151,6 +152,39 @@ pub fn for_table(table: &str) -> Vec<&'static AdminCustomView> {
         .into_iter()
         .filter(|v| v.table == table)
         .collect()
+}
+
+/// The labelled GET views of `table`, as links for its pages: those
+/// without a path param on the list (`pk` `None`), and those of the form
+/// `{param}/rest` on a row's page, with the row's key in the param.
+pub(crate) fn view_links(
+    table: &str,
+    pk: Option<&str>,
+    allowed: &dyn Fn(&AdminCustomView) -> bool,
+) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for v in for_table(table) {
+        if v.label.is_empty() || v.mount_method() != Method::GET || !allowed(v) {
+            continue;
+        }
+        let suffix = v.suffix.trim_matches('/');
+        let path = match pk {
+            None if !suffix.contains('{') && !suffix.is_empty() => suffix.to_owned(),
+            Some(pk) => {
+                let Some((param, rest)) = suffix.split_once('/') else {
+                    continue;
+                };
+                let is_param = param.starts_with('{') && param.ends_with('}');
+                if !is_param || rest.contains('{') {
+                    continue;
+                }
+                format!("{}/{rest}", crate::http::url_codec::url_encode(pk))
+            }
+            None => continue,
+        };
+        out.push((v.label, path));
+    }
+    out
 }
 
 /// URL suffixes the admin Builder mounts under `/{table}/`, in the

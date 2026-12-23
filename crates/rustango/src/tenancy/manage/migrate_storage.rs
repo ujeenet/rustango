@@ -183,6 +183,11 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     // The database rustango made for the tenant stays behind; its record
     // goes with the move, so purge and rotate never act on it again.
     let made = TenantDatabase::of_org(&pools.registry_pool(), &org).await?;
+    // Checked again in the switch: a setup rerun may make one meanwhile.
+    refuse_app_databases(
+        &parsed.slug,
+        &TenantDatabase::app_databases(&pools.registry_pool(), &org).await?,
+    )?;
     if matches!(parsed.target, StorageMode::Database) && parsed.database_url.is_some() {
         crate::tenancy::provision::registry_alias(&target_url, &pools.registry_pool()).await?;
     }
@@ -684,6 +689,14 @@ impl MoveCtx<'_> {
         let mut tx = self.pools.pg_registry(&self.parsed.slug)?.begin().await?;
         let n = update.execute_on(&mut *tx).await?;
         expect_one(n, &self.parsed.slug)?;
+        // The update holds the tenant's row, which a setup locks to record a
+        // database: none can come after this read.
+        let extra = TenantDatabase::objects()
+            .where_(TenantDatabase::org_id.eq(Some(self.id)))
+            .where_(TenantDatabase::made_by_app.eq(true))
+            .fetch_on(&mut *tx)
+            .await?;
+        refuse_app_databases(&self.parsed.slug, &extra)?;
         if let Some(id) = self.made.and_then(|r| r.id.get().copied()) {
             TenantDatabase::objects()
                 .where_(TenantDatabase::id.eq(id))
@@ -693,6 +706,20 @@ impl MoveCtx<'_> {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// A move takes the tenant's own database only: `extra` would stay behind,
+/// linked to a tenant that lives elsewhere.
+fn refuse_app_databases(slug: &str, extra: &[TenantDatabase]) -> Result<(), TenancyError> {
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = extra.iter().map(|d| d.database_name.as_str()).collect();
+    Err(TenancyError::Validation(format!(
+        "tenant `{slug}` has databases its app made ({}); a move would leave them behind. \
+         Purge the tenant, or keep it on its saved server",
+        names.join(", ")
+    )))
 }
 
 /// Set the tenant's `active` column alone, and drop this process's caches.
@@ -1668,6 +1695,60 @@ mod tests {
         sqlx::query(drop_db).execute(&admin).await.unwrap();
     }
 
+    /// A tenant with a database its app made cannot move: the app record
+    /// would outlive the own one and read as the tenant's database.
+    #[tokio::test]
+    async fn a_tenant_with_app_databases_is_not_moved() {
+        use crate::sql::{sqlx, Auto};
+        let Ok(admin_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let admin = crate::sql::PgPool::connect(&admin_url).await.unwrap();
+        let drop_db = "DROP DATABASE IF EXISTS rustango_t_appmove WITH (FORCE)";
+        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE rustango_t_appmove")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let (base, _) = admin_url.rsplit_once('/').unwrap();
+        let url = format!("{base}/rustango_t_appmove");
+        let pg = crate::sql::PgPool::connect(&url).await.unwrap();
+        let registry = crate::sql::Pool::Postgres(pg.clone());
+        crate::testkit::migrate_framework(&registry).await.unwrap();
+        let mut org = crate::testkit::org_with(|o| {
+            o.database_url = Some(url.clone());
+        });
+        org.insert(&registry).await.unwrap();
+        let id = *org.id.get().unwrap();
+        for (name, login) in [("acme", Some("acme")), ("acme_extra", None)] {
+            let mut record = TenantDatabase {
+                id: Auto::default(),
+                org_slug: "acme".into(),
+                org_id: Some(id),
+                server_name: "s".into(),
+                database_name: name.into(),
+                login_name: login.map(Into::into),
+                created: true,
+                made_by_app: login.is_none(),
+                created_at: Auto::default(),
+            };
+            record.insert(&registry).await.unwrap();
+        }
+        let pools = TenantPools::new(pg.clone());
+        let mut out = Vec::new();
+        let moved = migrate_tenant_storage_cmd(
+            &pools,
+            &url,
+            &s(&["acme", "--to", "schema", "--dry-run"]),
+            &mut out,
+        )
+        .await;
+        pg.close().await;
+        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        let e = moved.expect_err("refused");
+        assert!(e.to_string().contains("acme_extra"), "{e}");
+    }
+
     /// A move away from a database rustango made deletes its record with the
     /// switch, and the advice names the login left on the server.
     #[tokio::test]
@@ -1702,6 +1783,7 @@ mod tests {
             database_name: "acme".into(),
             login_name: Some("acme".into()),
             created: true,
+            made_by_app: false,
             created_at: Auto::default(),
         };
         record.insert(&registry).await.unwrap();
@@ -1722,11 +1804,21 @@ mod tests {
             generation: crate::tenancy::logins::LoginGeneration::ZERO,
             made,
         };
+        // A setup rerun made a database after the move's first check.
+        let mut late = TenantDatabase::new("acme", "s", "acme_late");
+        (late.org_id, late.made_by_app) = (Some(id), true);
+        late.insert(&registry).await.unwrap();
+        let refused = ctx(Some(&record)).switch().await;
+        let kept = TenantDatabase::of_org(&registry, &org).await.unwrap();
+        late.delete(&registry).await.unwrap();
         ctx(Some(&record)).switch().await.unwrap();
         let left = TenantDatabase::of_org(&registry, &org).await.unwrap();
         let moved: Vec<Org> = Org::objects().fetch_on(&pg).await.unwrap();
         pg.close().await;
         sqlx::query(drop_db).execute(&admin).await.unwrap();
+        let e = refused.expect_err("an app database would stay behind");
+        assert!(e.to_string().contains("acme_late"), "{e}");
+        assert_eq!(kept.unwrap().database_name, "acme");
         assert!(left.is_none(), "the record is still linked");
         assert_eq!(moved[0].storage_mode, StorageMode::Schema);
         let advice = old_copy_advice(None, "postgres://acme:pw@db.example/acme", Some(&record));
@@ -1747,6 +1839,7 @@ mod tests {
             database_name: "acme".into(),
             login_name: Some("acme".into()),
             created: false,
+            made_by_app: false,
             created_at: crate::sql::Auto::default(),
         };
         let advice = old_copy_advice(None, "postgres://acme@db.example/acme", Some(&record));

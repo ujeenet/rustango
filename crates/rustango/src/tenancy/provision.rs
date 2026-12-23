@@ -104,6 +104,11 @@ pub struct ProvisionRequest {
     pub preflight: preflight::Preflight,
     /// A superuser to create after the migrations, before the tenant goes live.
     pub first_admin: Option<super::first_admin::FirstAdmin>,
+    /// The database to create on a saved server. `None` takes the app's
+    /// rule (`[tenancy.provision] database_name`, or
+    /// [`TenantPools::tenant_database_name`](super::TenantPools::tenant_database_name)),
+    /// else the slug.
+    pub database_name: Option<String>,
 }
 
 with_setters!(ProvisionRequest {
@@ -117,6 +122,7 @@ with_setters!(ProvisionRequest {
     with_run_migrations => run_migrations: bool,
     with_preflight => preflight: preflight::Preflight,
     with_first_admin => first_admin: Option<super::first_admin::FirstAdmin>,
+    with_database_name => database_name: Option<String>,
 });
 
 /// Where a tenant's tables live.
@@ -135,8 +141,11 @@ pub enum TenantStorage {
 pub enum DatabaseSource {
     /// One that exists: a connection URL or a secret reference.
     Url(String),
-    /// Create one named exactly as the slug, with its own login, on the
-    /// saved [`DbServer`](super::DbServer) of this name.
+    /// Create one, with its own login, on the saved
+    /// [`DbServer`](super::DbServer) of this name. It is named by
+    /// [`ProvisionRequest::database_name`], the app's rule, else the slug.
+    /// An empty name means the default server: `[tenancy.provision]
+    /// default_server`, or the only active one.
     Server(String),
 }
 
@@ -177,6 +186,23 @@ impl ProvisionRequest {
             run_migrations: true,
             preflight: preflight::Preflight::default(),
             first_admin: None,
+            database_name: None,
+        }
+    }
+
+    /// A tenant called `display_name`, with everything else filled in when
+    /// it runs: a free slug made from the name ([`slug_from_name`](super::provision_hooks::slug_from_name)),
+    /// a new database on the default saved server (`[tenancy.provision]
+    /// default_server`, or the only active one), named by the app's rule.
+    /// With no server to use, a Postgres registry gives a schema instead.
+    #[must_use]
+    pub fn named(display_name: impl Into<String>) -> Self {
+        Self {
+            display_name: Some(display_name.into()),
+            ..Self::new(
+                String::new(),
+                TenantStorage::Database(DatabaseSource::Server(String::new())),
+            )
         }
     }
 
@@ -262,6 +288,15 @@ pub enum ProvisionStep {
     /// Undo a failed run on a saved server: drop the database and login
     /// it made, and the tenant row.
     Rollback,
+    /// The app's [`on_tenant_provisioned`](super::TenantPools::on_tenant_provisioned)
+    /// hooks, after the first admin and before `Activate`. Each of their
+    /// own steps is logged as `app:<name>`.
+    AppSetup,
+    /// A database a setup hook made with
+    /// [`ProvisionContext::create_database`](super::provision_hooks::ProvisionContext::create_database).
+    AppDatabase,
+    /// Undo what the setup hooks made, when the run fails after them.
+    AppRollback,
 }
 
 /// How a step went.
@@ -292,6 +327,10 @@ pub enum ProvisionEvent {
     /// A migration event from the tenant's own run, passed straight
     /// through, so a watcher sees what `manage migrate` prints.
     Migration(tenant_migrate::TenantMigrationEvent),
+    /// A step of an app's setup hook: `app:<name>`, or `app_database`.
+    App { step: String, status: StepStatus },
+    /// The name the new database on a saved server gets, before it is made.
+    DatabaseNamed { name: String },
 }
 
 /// Receives [`ProvisionEvent`]s as a run progresses.
@@ -575,6 +614,26 @@ impl Reporter<'_> {
         }
     }
 
+    /// A step an app's setup hook reported. A failure's cause is logged
+    /// and withheld, as a provisioning step's is.
+    pub(super) async fn app_event(&self, ev: super::provision_hooks::HookEvent) {
+        let failed = matches!(ev.status, StepStatus::Failed(_));
+        let text = match (&ev.cause, &self.store) {
+            (Some(cause), Some(store)) => store.log.withheld(&store.slug, "App step failed", cause),
+            _ => RunText::app(ev.text),
+        };
+        self.write(&ev.step, ev.status.as_str(), &text).await;
+        if let (true, Some(store)) = (failed, &self.store) {
+            if let Ok(mut last) = store.failure.lock() {
+                *last = Some(text);
+            }
+        }
+        self.notify(ProvisionEvent::App {
+            step: ev.step,
+            status: ev.status,
+        });
+    }
+
     /// A migration event from the tenant's own run. Buffered rather
     /// than written — see the type docs.
     fn migration(&self, event: tenant_migrate::TenantMigrationEvent) {
@@ -605,6 +664,9 @@ impl ProvisionStep {
             Self::CreateAdmin => "create_admin",
             Self::Activate => "activate",
             Self::Rollback => "rollback",
+            Self::AppSetup => "app_setup",
+            Self::AppDatabase => "app_database",
+            Self::AppRollback => "app_rollback",
         }
     }
 }
@@ -653,7 +715,8 @@ pub async fn provision_tenant<DB: TenantDb>(
     observer: Option<&dyn ProvisionObserver>,
 ) -> Result<ProvisionOutcome, TenancyError> {
     let rep = Reporter::new(observer);
-    provision_reported(pools, registry_url, dir, request, &rep).await
+    let request = complete_request(&pools.registry_pool(), request).await?;
+    provision_reported(pools, registry_url, dir, &request, &rep).await
 }
 
 /// [`provision_tenant`], with the run persisted to
@@ -699,6 +762,91 @@ pub(crate) async fn provision_tenant_recorded_or_resume<DB: TenantDb>(
     recorded(pools, registry_url, dir, request, observer, by, resume).await
 }
 
+/// `request` with what a name-only request leaves out filled in: a free
+/// slug made from its display name, and the default saved server for an
+/// empty server name. A request with a slug and a named server comes back
+/// unchanged.
+///
+/// # Errors
+/// No slug and no display name; or no default server to use on a
+/// registry without schemas.
+pub async fn complete_request(
+    registry: &crate::sql::Pool,
+    request: &ProvisionRequest,
+) -> Result<ProvisionRequest, TenancyError> {
+    let mut out = request.clone();
+    if out.slug.trim().is_empty() {
+        let name = out
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or(super::error::NamingError::NoName)?;
+        out.slug = super::provision_hooks::free_slug(registry, name).await?;
+    }
+    if out.server() == Some("") {
+        out.storage = match default_server(registry).await? {
+            DefaultServer::One(name) => TenantStorage::Database(DatabaseSource::Server(name)),
+            DefaultServer::NoneSaved if BackendKind::of(registry) == BackendKind::Postgres => {
+                TenantStorage::Schema(None)
+            }
+            DefaultServer::NoneSaved => return Err(super::error::NamingError::NoServer.into()),
+            DefaultServer::Ambiguous { saved } => {
+                return Err(super::error::NamingError::NoDefaultServer { saved }.into())
+            }
+        };
+    }
+    Ok(out)
+}
+
+/// The saved server a name-only tenant goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DefaultServer {
+    /// `[tenancy.provision] default_server`, else the only active one.
+    One(String),
+    /// No server on the registry's backend is saved: a Postgres registry
+    /// uses a schema.
+    NoneSaved,
+    /// Servers are saved, but none or several are active and none is the
+    /// default. Never a silent schema.
+    Ambiguous { saved: usize },
+}
+
+impl DefaultServer {
+    /// The server, when there is one.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::One(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
+/// [`DefaultServer`] for `registry`.
+///
+/// # Errors
+/// The setting names a server that is not saved, or the registry failed.
+pub async fn default_server(registry: &crate::sql::Pool) -> Result<DefaultServer, TenancyError> {
+    if let Some(name) = super::provision_hooks::default_server_setting() {
+        super::db_server::get(registry, &name).await?;
+        return Ok(DefaultServer::One(name));
+    }
+    let backend = BackendKind::of(registry);
+    let saved: Vec<super::DbServer> = super::db_server::list(registry)
+        .await?
+        .into_iter()
+        .filter(|s| s.backend == backend)
+        .collect();
+    let active: Vec<&super::DbServer> = saved.iter().filter(|s| s.active).collect();
+    Ok(match (saved.len(), active.as_slice()) {
+        (0, _) => DefaultServer::NoneSaved,
+        (_, [only]) => DefaultServer::One(only.name.clone()),
+        (n, _) => DefaultServer::Ambiguous { saved: n },
+    })
+}
+
 /// Who asked for a recorded run.
 struct RunBy<'a> {
     requested_by: Option<&'a str>,
@@ -721,6 +869,8 @@ async fn recorded<DB: TenantDb>(
     } = by;
 
     let registry = pools.registry_pool();
+    let completed = complete_request(&registry, request).await?;
+    let request = &completed;
     // A taken slug leaves no failed run behind. A lookup error falls
     // through, so Validate records it; Validate also checks again.
     // Resuming, an inactive row goes on to Validate, which decides.
@@ -779,7 +929,22 @@ pub async fn provision_tenant_in_run<DB: TenantDb>(
     observer: Option<&dyn ProvisionObserver>,
     run_id: i64,
 ) -> Result<ProvisionOutcome, TenancyError> {
-    in_run(pools, registry_url, dir, request, observer, run_id, true).await
+    let registry = pools.registry_pool();
+    let request = match complete_request(&registry, request).await {
+        Ok(r) => r,
+        Err(e) => {
+            let text = RunText::user_facing(&e);
+            let state = super::provision_store::RunState::Failed;
+            if let Err(e) =
+                super::provision_store::finish_run_text(&registry, run_id, state, text.as_ref())
+                    .await
+            {
+                tracing::warn!(target: "rustango::tenancy::provision", error = %e, "could not close provisioning run");
+            }
+            return Err(e);
+        }
+    };
+    in_run(pools, registry_url, dir, &request, observer, run_id, true).await
 }
 
 async fn in_run<DB: TenantDb>(
@@ -869,10 +1034,12 @@ async fn provision_reported<DB: TenantDb>(
         .await;
         let org_id = org.id.require()?;
         rep.registered(org_id).await;
-        return migrate_and_activate(pools, registry_url, dir, request, &org, rep).await;
+        return migrate_and_activate(pools, registry_url, dir, request, &org, true, rep).await;
     }
 
-    let checked = match checked_request(&registry, pools.secrets(), registry_url, request).await {
+    // A database on a saved server gets its name now, so every check sees it.
+    let (named, redraw) = named_on_server(pools.provision_hooks(), request);
+    let checked = match checked_request(&registry, pools.secrets(), registry_url, &named).await {
         Ok(r) => r,
         Err(e) => return rep.fail(ProvisionStep::Validate, e).await,
     };
@@ -881,7 +1048,7 @@ async fn provision_reported<DB: TenantDb>(
     rep.step(ProvisionStep::Validate, Progress::Ok).await;
 
     if let Some(server) = checked.server() {
-        return provision_on_server(pools, registry_url, dir, &checked, server, rep).await;
+        return provision_on_server(pools, registry_url, dir, &checked, server, redraw, rep).await;
     }
 
     // ---- 2. Check the connection ----
@@ -922,7 +1089,69 @@ async fn provision_reported<DB: TenantDb>(
     };
     registered(org_id, rep).await;
 
-    migrate_and_activate(pools, registry_url, dir, request, &org, rep).await
+    migrate_and_activate(pools, registry_url, dir, request, &org, false, rep).await
+}
+
+/// `request` with the name of its saved server's new database filled in,
+/// and whether a taken name may be drawn again. Other sources pass as
+/// they are.
+pub(crate) fn named_on_server(
+    hooks: &super::provision_hooks::ProvisionHooks,
+    request: &ProvisionRequest,
+) -> (ProvisionRequest, bool) {
+    if request.server().is_none() || request.database_name.is_some() {
+        return (request.clone(), false);
+    }
+    let (name, redraw) = hooks.database_name_for(request);
+    (
+        ProvisionRequest {
+            database_name: Some(name),
+            ..request.clone()
+        },
+        redraw,
+    )
+}
+
+/// A name for the new database that is free on `admin`'s server and in the
+/// registry, drawing again from the app's rule while one is taken.
+async fn free_database_name<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    admin: &super::server_admin::ServerAdmin,
+    server: &super::DbServer,
+    request: &ProvisionRequest,
+    first: &str,
+) -> Result<String, TenancyError> {
+    let registry = pools.registry_pool();
+    let deriver = || pools.login_deriver().cloned();
+    let mut name = first.to_owned();
+    for _ in 0..super::provision_hooks::NAME_TRIES {
+        let db =
+            super::provision_hooks::check_database_name(&name).map_err(TenancyError::Validation)?;
+        let recorded = super::TenantDatabase::objects()
+            .where_(super::TenantDatabase::server_name.eq(server.name.clone()))
+            .where_(super::TenantDatabase::database_name.eq(name.clone()))
+            .first(&registry)
+            .await?
+            .is_some();
+        if !recorded {
+            use super::server_admin::TenantDbError as E;
+            let login = match derived_login(admin, &db, &deriver)? {
+                Some((l, _, _)) => l.login().clone(),
+                None => crate::sql::Login::new(super::server_admin::tenant_login_name(&db)),
+            };
+            match admin.names_free(&db, &login).await {
+                Ok(()) => return Ok(name),
+                Err(E::DatabaseExists(_) | E::LoginExists(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        name = pools.provision_hooks().database_name_for(request).0;
+    }
+    Err(super::error::NamingError::DatabaseNamesTaken {
+        server: server.name.clone(),
+        tries: super::provision_hooks::NAME_TRIES,
+    }
+    .into())
 }
 
 /// Announce a new `Org` row.
@@ -943,6 +1172,7 @@ async fn provision_on_server<DB: TenantDb>(
     dir: &Path,
     checked: &CheckedRequest,
     server: &super::DbServer,
+    redraw: bool,
     rep: &Reporter<'_>,
 ) -> Result<ProvisionOutcome, TenancyError> {
     let request = &checked.request;
@@ -959,11 +1189,27 @@ async fn provision_on_server<DB: TenantDb>(
         Err(e) => return rep.fail(ProvisionStep::CheckConnection, e).await,
     };
 
+    // A random name that is taken is drawn again, before anything is made.
+    let mut database = checked.database_name().to_owned();
+    if redraw {
+        match free_database_name(pools, &admin, server, request, &database).await {
+            Ok(free) => database = free,
+            Err(e) => {
+                admin.close().await;
+                return rep.fail(ProvisionStep::CreateDatabase, e).await;
+            }
+        }
+    }
+    rep.notify(ProvisionEvent::DatabaseNamed {
+        name: database.clone(),
+    });
+
     let mut db = ServerDatabase::create(
         admin,
         server,
         &request.slug,
-        &registry,
+        &database,
+        &pools.tenant_urls(),
         &|| pools.login_deriver().cloned(),
         rep,
     )
@@ -1004,7 +1250,7 @@ async fn provision_on_server<DB: TenantDb>(
         return failed.map_err(|e| with_undone(e, &undone));
     }
 
-    match migrate_and_activate(pools, registry_url, dir, request, &org, rep).await {
+    match migrate_and_activate(pools, registry_url, dir, request, &org, false, rep).await {
         Ok(outcome) if !matches!(outcome.migrations, MigrationsOutcome::Failed(_)) => {
             db.keep().await;
             Ok(outcome)
@@ -1031,6 +1277,7 @@ async fn migrate_and_activate<DB: TenantDb>(
     dir: &Path,
     request: &ProvisionRequest,
     org: &Org,
+    rerun: bool,
     rep: &Reporter<'_>,
 ) -> Result<ProvisionOutcome, TenancyError> {
     let registry = pools.registry_pool();
@@ -1076,7 +1323,12 @@ async fn migrate_and_activate<DB: TenantDb>(
         Some(admin) => {
             rep.step(ProvisionStep::CreateAdmin, Progress::Started)
                 .await;
-            match super::first_admin::create(pools, org, admin).await {
+            let created = if pools.provision_hooks().has_first_admin() {
+                app_first_admin(pools, org, admin, rerun).await
+            } else {
+                super::first_admin::create(pools, org, admin).await
+            };
+            match created {
                 Ok(created) => {
                     rep.step(ProvisionStep::CreateAdmin, Progress::Ok).await;
                     Some(created)
@@ -1086,13 +1338,38 @@ async fn migrate_and_activate<DB: TenantDb>(
         }
     };
 
+    // ---- 6b. The app's own setup ----
+    //
+    // After the first admin, so a hook can see it, and before activation,
+    // so a failure rolls back like any other step.
+    let failed = matches!(migrations, MigrationsOutcome::Failed(_));
+    let setup = if !pools.provision_hooks().has_setup() {
+        None
+    } else if failed {
+        rep.step(
+            ProvisionStep::AppSetup,
+            Progress::Skipped("migrations failed"),
+        )
+        .await;
+        None
+    } else {
+        rep.step(ProvisionStep::AppSetup, Progress::Started).await;
+        match run_setup(pools, org, request.first_admin.clone(), rerun, rep).await {
+            Ok(ctx) => {
+                rep.step(ProvisionStep::AppSetup, Progress::Ok).await;
+                Some(ctx)
+            }
+            Err(e) => return rep.fail(ProvisionStep::AppSetup, e).await,
+        }
+    };
+
     // ---- 7. Activate ----
     //
     // The row went in inactive, so until now the tenant does not
     // resolve. A migration failure leaves it that way on purpose: the
     // row stays so an operator can see what was half-made, but nothing
     // routes to it.
-    if matches!(migrations, MigrationsOutcome::Failed(_)) {
+    if failed {
         rep.step(
             ProvisionStep::Activate,
             Progress::Skipped("migrations failed; the tenant stays inactive"),
@@ -1105,10 +1382,17 @@ async fn migrate_and_activate<DB: TenantDb>(
             Err(e) => Err(e),
         };
         if let Err(e) = activated {
-            return rep.fail(ProvisionStep::Activate, e).await;
+            let failed = rep.fail(ProvisionStep::Activate, e).await;
+            if let Some(ctx) = &setup {
+                undo_setup(&org.slug, ctx, rep).await;
+            }
+            return failed;
         }
         super::invalidate_org_cache();
         rep.step(ProvisionStep::Activate, Progress::Ok).await;
+    }
+    if let Some(ctx) = &setup {
+        ctx.keep();
     }
 
     Ok(ProvisionOutcome {
@@ -1118,6 +1402,149 @@ async fn migrate_and_activate<DB: TenantDb>(
         migrations,
         first_admin,
     })
+}
+
+/// The first admin, made by the app's [`on_first_admin`](super::TenantPools::on_first_admin) hook.
+async fn app_first_admin<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    org: &Org,
+    admin: &super::first_admin::FirstAdmin,
+    rerun: bool,
+) -> Result<super::first_admin::CreatedAdmin, TenancyError> {
+    use super::provision_hooks::FirstAdminRequest;
+    let pool = pools.operator_pool_dyn(org).await?.0;
+    let request = FirstAdminRequest::new(org.clone(), pool.clone(), admin.clone(), rerun);
+    let hooks = pools.provision_hooks();
+    let made = super::sweep::tenant_scope(org.slug.clone(), &pool, hooks.first_admin(request))
+        .await
+        .unwrap_or_else(|| Err("no first admin hook".to_owned()));
+    match made {
+        Ok(app) => {
+            let created = super::first_admin::CreatedAdmin::by_app(admin, app);
+            super::first_admin::audit(&pools.registry_pool(), org, &created).await;
+            Ok(created)
+        }
+        Err(reason) => Err(TenancyError::ProvisionHook {
+            slug: org.slug.clone(),
+            hook: "on_first_admin",
+            reason,
+        }),
+    }
+}
+
+/// The saved server `org`'s database was made on, with its login, for a
+/// setup hook; `None` when there is none or it cannot be read.
+async fn server_access(
+    registry: &crate::sql::Pool,
+    org: &Org,
+) -> Option<super::provision_hooks::ServerAccess> {
+    let record = match super::TenantDatabase::of_org(registry, org).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return None,
+        Err(e) => {
+            tracing::warn!(target: "rustango::tenancy::provision", org = %org.slug, error = %e, "could not read the tenant's database record");
+            return None;
+        }
+    };
+    let server = match super::db_server::get(registry, &record.server_name).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(target: "rustango::tenancy::provision", org = %org.slug, error = %e, "could not read the tenant's saved server");
+            return None;
+        }
+    };
+    let login = record.login().ok().flatten();
+    Some(super::provision_hooks::ServerAccess {
+        server,
+        login,
+        own: record.database_name,
+    })
+}
+
+/// Run the app's setup hooks on `org`, streaming their steps into the run.
+/// On failure what they made is undone, and the error names the hook.
+pub(super) async fn run_setup<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    org: &Org,
+    first_admin: Option<super::first_admin::FirstAdmin>,
+    rerun: bool,
+    rep: &Reporter<'_>,
+) -> Result<super::provision_hooks::ProvisionContext, TenancyError> {
+    use super::provision_hooks::{ContextParts, ProvisionContext};
+    let registry = pools.registry_pool();
+    let pool = pools.operator_pool_dyn(org).await?.0;
+    let tenant_url = match org.storage_mode {
+        StorageMode::Database => pools.pool_login(org).await.ok().map(|l| l.url().to_owned()),
+        StorageMode::Schema => None,
+    };
+    let (ctx, mut events) = ProvisionContext::new(ContextParts {
+        org: org.clone(),
+        pool: pool.clone(),
+        registry: registry.clone(),
+        urls: pools.tenant_urls(),
+        first_admin,
+        rerun,
+        server: server_access(&registry, org).await,
+        tenant_url,
+    });
+    let hooks = pools.provision_hooks();
+    let result = {
+        let run = super::sweep::tenant_scope(org.slug.clone(), &pool, hooks.run_provisioned(&ctx));
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                biased;
+                Some(ev) = events.recv() => rep.app_event(ev).await,
+                r = &mut run => break r,
+            }
+        }
+    };
+    while let Ok(ev) = events.try_recv() {
+        rep.app_event(ev).await;
+    }
+    match result {
+        Ok(()) => Ok(ctx),
+        Err(reason) => {
+            undo_setup(&org.slug, &ctx, rep).await;
+            Err(TenancyError::ProvisionHook {
+                slug: org.slug.clone(),
+                hook: "on_tenant_provisioned",
+                reason,
+            })
+        }
+    }
+}
+
+/// Undo what the setup hooks registered, newest first, as one step.
+async fn undo_setup(
+    slug: &str,
+    ctx: &super::provision_hooks::ProvisionContext,
+    rep: &Reporter<'_>,
+) {
+    let undos = ctx.take_undos();
+    if undos.is_empty() {
+        return;
+    }
+    rep.step(ProvisionStep::AppRollback, Progress::Started)
+        .await;
+    match super::provision_hooks::run_undos(slug, undos).await {
+        0 => {
+            rep.step(
+                ProvisionStep::AppRollback,
+                Progress::Done(RunText::fixed("undid what the app's setup made")),
+            )
+            .await;
+        }
+        _ => {
+            rep.failed_with(
+                ProvisionStep::AppRollback,
+                RunText::fixed(
+                    "some of what the app's setup made could not be undone; see the server log",
+                ),
+            )
+            .await;
+        }
+    }
 }
 
 /// Reach the tenant's own database before anything is written.
@@ -1284,6 +1711,20 @@ fn validate_slug(slug: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The slug rule, plus what the schema and database checks refuse
+/// (`public`, `postgres`, …), so a slug made from a name works in any mode.
+pub(crate) fn validate_slug_for_new(slug: &str) -> Result<(), String> {
+    validate_slug(slug)?;
+    validate_schema_name(slug)?;
+    crate::sql::DatabaseName::new(slug).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Whether `s` passes the slug rule.
+pub(crate) fn is_legal_slug(s: &str) -> bool {
+    validate_slug(s).is_ok()
+}
+
 /// Check every operator-supplied field and return the request with the
 /// host pattern normalized.
 ///
@@ -1356,7 +1797,8 @@ pub(crate) fn unroutable(slug: &str) -> String {
 /// The host a tenant created without one answers to: `<slug>.<apex>`.
 /// A path-prefix tenant lives on the apex itself, so it gets none.
 fn default_host_pattern(request: &ProvisionRequest, apex: Option<String>) -> Option<String> {
-    if request.path_prefix.is_some() {
+    // No slug yet: the host waits for the one a name gives.
+    if request.path_prefix.is_some() || request.slug.is_empty() {
         return None;
     }
     apex.map(|apex| format!("{}.{apex}", request.slug))
@@ -1571,6 +2013,15 @@ enum CheckedSource {
 }
 
 impl CheckedRequest {
+    /// The database a saved server creates: the name filled in before the
+    /// checks, else the slug.
+    pub(crate) fn database_name(&self) -> &str {
+        self.request
+            .database_name
+            .as_deref()
+            .unwrap_or(&self.request.slug)
+    }
+
     /// What goes in `Org.database_url` for an existing database.
     pub(crate) fn stored_database_url(&self) -> Option<String> {
         match &self.source {
@@ -1612,7 +2063,10 @@ impl CheckedRequest {
                 super::db_identity::url_database(&u.resolved)?,
                 false,
             ),
-            CheckedSource::Server(s) => (ServerPlace::of_server(s, &slug)?, slug.clone(), false),
+            CheckedSource::Server(s) => {
+                let own = self.database_name().to_owned();
+                (ServerPlace::of_server(s, &own)?, own, false)
+            }
         };
         Some(NewTenant {
             slug,
@@ -1677,7 +2131,17 @@ pub(crate) async fn checked_request(
             vet_database_url(reference, secrets, registry, Some(registry_url)).await?,
         ),
         TenantStorage::Database(DatabaseSource::Server(name)) => CheckedSource::Server(Box::new(
-            checked_server(registry, secrets, name, &normalized.slug, backend).await?,
+            checked_server(
+                registry,
+                secrets,
+                name,
+                normalized
+                    .database_name
+                    .as_deref()
+                    .unwrap_or(&normalized.slug),
+                backend,
+            )
+            .await?,
         )),
     };
     if let Some(clash) = routing_clash(registry, &normalized).await? {
@@ -1702,7 +2166,7 @@ async fn checked_server(
     registry: &crate::sql::Pool,
     secrets: &TenantSecrets,
     name: &str,
-    slug: &str,
+    database: &str,
     backend: BackendKind,
 ) -> Result<super::DbServer, TenancyError> {
     let server = super::db_server::get(registry, name).await?;
@@ -1718,7 +2182,7 @@ async fn checked_server(
             server.name, server.backend
         )));
     }
-    crate::sql::DatabaseName::new(slug).map_err(|e| TenancyError::Validation(e.to_string()))?;
+    super::provision_hooks::check_database_name(database).map_err(TenancyError::Validation)?;
     // Before any DDL: the login rustango mints is stored only sealed,
     // whatever the registry's strictness.
     if backend != BackendKind::Sqlite {
@@ -1728,7 +2192,7 @@ async fn checked_server(
                 crate::crypto::aead::KEY_VAR
             )));
         }
-        let probe = format!("{backend}://tenant:password@localhost/{slug}");
+        let probe = format!("{backend}://tenant:password@localhost/{database}");
         super::secrets::stored_form(&probe, &probe, &secrets.clone().require_sealed())
             .await
             .map_err(TenancyError::Validation)?;
@@ -2314,9 +2778,6 @@ pub(crate) async fn activate(registry: &crate::sql::Pool, org_id: i64) -> Result
     Ok(())
 }
 
-/// How long a saved server's admin login gets to connect.
-const ADMIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// A record with no tenant this young may belong to a run in progress, so
 /// it is neither reclaimed nor ignored by `used_by`.
 pub(crate) const RECORD_IN_PROGRESS: std::time::Duration = std::time::Duration::from_secs(600);
@@ -2417,8 +2878,13 @@ pub(crate) async fn dry_run(
         return Ok(checked.probe_target().map(ToOwned::to_owned));
     };
     let (admin, _) = ServerDatabase::open(server, registry).await?;
-    let name = crate::sql::DatabaseName::new(request.slug.as_str())
-        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let name = match crate::sql::DatabaseName::new(checked.database_name()) {
+        Ok(n) => n,
+        Err(e) => {
+            admin.close().await;
+            return Err(TenancyError::Validation(e.to_string()));
+        }
+    };
     let login = match derived_login(&admin, &name, deriver) {
         Ok(Some((l, _, _))) => l.login().clone(),
         Ok(None) => crate::sql::Login::new(super::server_admin::tenant_login_name(&name)),
@@ -2549,83 +3015,167 @@ async fn mark_created(record: &mut super::TenantDatabase, registry: &crate::sql:
     }
 }
 
-/// Deal with a record an interrupted run left for `name` on `server`
-/// before creating it again. A database the record says rustango created
-/// is dropped; one it may not have created is refused, never dropped.
+/// What [`reclaim_record`] did.
+pub(super) enum Reclaimed {
+    /// The database and the record are gone.
+    Dropped(Option<crate::sql::LoginName>),
+    /// There was no database: only the record went.
+    Nothing,
+    /// A database of that name exists that rustango may not have made.
+    /// Nothing was touched.
+    Unsure,
+}
+
+impl Reclaimed {
+    /// Refuse to go on with `name` when what is there may not be ours.
+    pub(super) fn or_refuse(self, name: &crate::sql::DatabaseName) -> Result<Self, TenancyError> {
+        match self {
+            Self::Unsure => Err(TenancyError::Validation(format!(
+                "a run was interrupted while creating database `{name}`, and a database of that \
+                 name exists that may not be rustango's; choose another slug, or drop it on the \
+                 server and retry"
+            ))),
+            done => Ok(done),
+        }
+    }
+}
+
+/// Clear what interrupted runs left for `name` on `server`, and for `slug`
+/// under other names (a random name differs on each try), before creating
+/// `name` again.
 async fn reclaim(
     admin: &super::server_admin::ServerAdmin,
     server: &super::DbServer,
+    slug: &str,
     name: &crate::sql::DatabaseName,
-    registry: &crate::sql::Pool,
+    urls: &super::pools::TenantUrls,
     rep: &Reporter<'_>,
 ) -> Result<(), TenancyError> {
-    let Some(record) = super::TenantDatabase::objects()
-        .where_(super::TenantDatabase::server_name.eq(server.name.clone()))
-        .where_(super::TenantDatabase::database_name.eq(name.to_string()))
-        .first(registry)
-        .await?
-    else {
-        return Ok(());
-    };
-    let tenant = match record.org_id {
-        Some(id) => {
-            Org::objects()
-                .where_(Org::id.eq(id))
-                .first(registry)
-                .await?
-        }
-        None => None,
-    };
-    if let Some(org) = tenant {
+    type T = super::TenantDatabase;
+    let registry = urls.registry();
+    let mut left: Vec<T> = T::objects()
+        .where_(T::server_name.eq(server.name.clone()))
+        .where_(T::database_name.eq(name.to_string()))
+        .fetch(registry)
+        .await?;
+    let of_slug: Vec<T> = T::objects()
+        .where_(T::org_slug.eq(slug.to_owned()))
+        .where_(T::org_id.is_null())
+        .where_(T::made_by_app.eq(false))
+        .fetch(registry)
+        .await?;
+    left.extend(
+        of_slug
+            .into_iter()
+            .filter(|r| r.server_name != server.name || r.database_name != name.as_str()),
+    );
+    for record in left {
+        let bad = |e: crate::sql::InvalidName| TenancyError::Validation(e.to_string());
+        let old = crate::sql::DatabaseName::new(record.database_name.clone()).map_err(bad)?;
+        let same = record.server_name == server.name;
+        let done = if same {
+            reclaim_record(admin, server, record, urls).await?
+        } else {
+            let other = super::db_server::get(registry, &record.server_name).await?;
+            let admin = other
+                .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+                .await?;
+            let done = reclaim_record(&admin, &other, record, urls).await;
+            admin.close().await;
+            done?
+        };
+        // Only the name this run is about to take blocks it.
+        let done = if same && old == *name {
+            done.or_refuse(name)?
+        } else {
+            done
+        };
+        let text = match &done {
+            Reclaimed::Nothing => continue,
+            Reclaimed::Dropped(login) => RunText::about_database(
+                "dropped what an interrupted run left",
+                &old,
+                login.as_ref(),
+            ),
+            Reclaimed::Unsure => RunText::about_database(
+                "left alone, as an interrupted run may not have made it",
+                &old,
+                None,
+            ),
+        };
+        rep.step(ProvisionStep::Rollback, Progress::Started).await;
+        rep.step(ProvisionStep::Rollback, Progress::Done(text))
+            .await;
+    }
+    Ok(())
+}
+
+/// Deal with a `record` an interrupted run left on `admin`'s server. A
+/// database the record says rustango created is dropped; one it may not
+/// have created is never dropped. Refused while its tenant or run lives, or
+/// while any tenant's URL may name it: a failed link and a changed slug
+/// leave a live tenant's record looking dead.
+pub(super) async fn reclaim_record(
+    admin: &super::server_admin::ServerAdmin,
+    saved: &super::DbServer,
+    record: super::TenantDatabase,
+    urls: &super::pools::TenantUrls,
+) -> Result<Reclaimed, TenancyError> {
+    let registry = urls.registry();
+    let name = crate::sql::DatabaseName::new(record.database_name.clone())
+        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let server = &record.server_name;
+    if let Some(org) = record.live_org(registry).await? {
         return Err(TenancyError::Validation(format!(
-            "database `{name}` on server `{}` belongs to tenant `{}`",
-            server.name, org.slug
+            "database `{name}` on server `{server}` belongs to tenant `{}`",
+            org.slug
         )));
     }
     let cutoff =
         chrono::Utc::now() - chrono::Duration::from_std(RECORD_IN_PROGRESS).unwrap_or_default();
     if record.org_id.is_none() && record.created_at.get().is_some_and(|t| *t > cutoff) {
         return Err(TenancyError::Validation(format!(
-            "another run is creating database `{name}` on server `{}`; try again in a few minutes",
-            server.name
+            "another run is creating database `{name}` on server `{server}`; try again in a few \
+             minutes"
         )));
     }
-    // The login the record names; a SQLite registry records none, so the
-    // one this run would have made.
-    let login = record
-        .login()?
-        .unwrap_or_else(|| crate::sql::Login::new(super::server_admin::tenant_login_name(name)));
-    if record.created {
-        rep.step(ProvisionStep::Rollback, Progress::Started).await;
-        if let Err(e) = admin.drop_tenant_database(name, &login).await {
-            tracing::error!(target: "rustango::tenancy::provision", database = %name, error = %e, "could not drop what an interrupted run left");
-            return Err(TenancyError::Validation(format!(
-                "an interrupted run left database `{name}` and login `{}`, and they could not be \
-                 dropped; drop them on the server, then retry",
-                login.name()
-            )));
+    if !record.created {
+        // The run stopped around its `CREATE`: it may be someone else's.
+        if admin.database_exists(&name).await? {
+            return Ok(Reclaimed::Unsure);
         }
         record.delete(registry).await?;
-        let text = RunText::about_database(
-            "dropped what an interrupted run left",
-            name,
-            Some(login.name()),
-        );
-        rep.step(ProvisionStep::Rollback, Progress::Done(text))
-            .await;
-        return Ok(());
+        return Ok(Reclaimed::Nothing);
     }
-    // The run stopped around its `CREATE`: the database may be someone else's.
-    let free = admin.names_free(name, &login).await;
-    if let Err(super::server_admin::TenantDbError::DatabaseExists(_)) = free {
+    let what = format!("database `{name}` on server `{server}`");
+    super::decommission::refuse_named_elsewhere(urls, None, saved, &name, &what).await?;
+    // The login the record names; a SQLite registry records none, so the
+    // one this run would have made. An app's database has no login of its own.
+    let login = match record.login()? {
+        Some(l) => Some(l),
+        None if record.made_by_app => None,
+        None => Some(crate::sql::Login::new(
+            super::server_admin::tenant_login_name(&name),
+        )),
+    };
+    let dropped = match (&login, record.org_id) {
+        (Some(login), _) => admin.drop_tenant_database(&name, login).await,
+        (None, Some(org)) => {
+            let tag = super::pools::tenant_session_tag(org);
+            admin.drop_database(&name, Some(&tag)).await
+        }
+        (None, None) => admin.drop_database(&name, None).await,
+    };
+    if let Err(e) = dropped {
+        tracing::error!(target: "rustango::tenancy::provision", database = %name, error = %e, "could not drop what an interrupted run left");
+        let login = login.map_or_else(String::new, |l| format!(" and login `{}`", l.name()));
         return Err(TenancyError::Validation(format!(
-            "a run was interrupted while creating database `{name}`, and a database of that \
-             name exists that may not be rustango's; choose another slug, or drop it on the \
-             server and retry"
+            "an interrupted run left database `{name}`{login}, which could not be dropped; drop \
+             it on the server, then retry"
         )));
     }
     record.delete(registry).await?;
-    Ok(())
+    Ok(Reclaimed::Dropped(login.map(|l| l.name().clone())))
 }
 
 /// Why the new login could not sign in, and where to look.
@@ -2656,7 +3206,9 @@ impl ServerDatabase {
         server: &super::DbServer,
         registry: &crate::sql::Pool,
     ) -> Result<(super::server_admin::ServerAdmin, Option<&'static str>), TenancyError> {
-        let admin = server.connect(ADMIN_TIMEOUT).await?;
+        let admin = server
+            .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+            .await?;
         let (collation, warning) = collation_for(&admin, registry, &server.name).await;
         let admin = admin.with_collation(collation);
         let report = match admin.probe().await {
@@ -2677,8 +3229,8 @@ impl ServerDatabase {
         Ok((admin, warning))
     }
 
-    /// Create a database named `slug` and its own login with a random
-    /// password, reporting each stage. The record is written first, so an
+    /// Create database `database` for tenant `slug` and its own login with
+    /// a random password, reporting each stage. The record is written first, so an
     /// interrupted run leaves a database that is always findable. An
     /// existing database or login is refused; a failed create leaves
     /// nothing behind.
@@ -2686,11 +3238,12 @@ impl ServerDatabase {
         admin: super::server_admin::ServerAdmin,
         server: &super::DbServer,
         slug: &str,
-        registry: &crate::sql::Pool,
+        database: &str,
+        urls: &super::pools::TenantUrls,
         deriver: &super::logins::fleet::Deriver<'_>,
         rep: &Reporter<'_>,
     ) -> Result<Self, TenancyError> {
-        match Self::create_inner(&admin, server, slug, registry, deriver, rep).await {
+        match Self::create_inner(&admin, server, slug, database, urls, deriver, rep).await {
             Ok((created, record)) => Ok(Self {
                 admin,
                 created,
@@ -2708,17 +3261,19 @@ impl ServerDatabase {
         admin: &super::server_admin::ServerAdmin,
         server: &super::DbServer,
         slug: &str,
-        registry: &crate::sql::Pool,
+        database: &str,
+        urls: &super::pools::TenantUrls,
         deriver: &super::logins::fleet::Deriver<'_>,
         rep: &Reporter<'_>,
     ) -> Result<(super::server_admin::Created, super::TenantDatabase), TenancyError> {
         use super::server_admin::CreateStage;
+        let registry = urls.registry();
         let stage_step = |s: CreateStage| match s {
             CreateStage::Login => ProvisionStep::CreateLogin,
             CreateStage::Grant => ProvisionStep::Grant,
             _ => ProvisionStep::CreateDatabase,
         };
-        let name = match crate::sql::DatabaseName::new(slug) {
+        let name = match crate::sql::DatabaseName::new(database) {
             Ok(n) => n,
             Err(e) => {
                 return rep
@@ -2738,7 +3293,7 @@ impl ServerDatabase {
             || crate::sql::Login::new(super::server_admin::tenant_login_name(&name)),
             |(l, _, _)| l.login().clone(),
         );
-        if let Err(e) = reclaim(admin, server, &name, registry, rep).await {
+        if let Err(e) = reclaim(admin, server, slug, &name, urls, rep).await {
             return rep.fail(ProvisionStep::CreateDatabase, e).await;
         }
         let mut record = super::TenantDatabase {
@@ -2749,6 +3304,7 @@ impl ServerDatabase {
             database_name: name.to_string(),
             login_name: derived.as_ref().map(|(l, _, _)| l.name().to_owned()),
             created: false,
+            made_by_app: false,
             created_at: Auto::default(),
         };
         if let Err(e) = record.insert(registry).await {
@@ -2869,7 +3425,9 @@ impl ServerDatabase {
         rep.step(ProvisionStep::CreateLogin, Progress::Started)
             .await;
         let ensured = async {
-            let own = server.connect(ADMIN_TIMEOUT).await?;
+            let own = server
+                .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+                .await?;
             super::logins::fleet::create_tenant_login(own, slug, tenant, scope, url)
                 .await
                 .map_err(TenancyError::from)
@@ -2884,7 +3442,7 @@ impl ServerDatabase {
                     | super::logins::LoginError::ProbeFailed { .. },
                 ) => match crate::sql::Pool::connect_diagnosed(
                     url.with_login(tenant).expose(),
-                    ADMIN_TIMEOUT,
+                    super::db_server::ADMIN_CONNECT_TIMEOUT,
                 )
                 .await
                 {
@@ -2938,7 +3496,12 @@ impl ServerDatabase {
         if let Err(e) = injected_failure(ProvisionStep::CheckLogin) {
             return rep.fail(ProvisionStep::CheckLogin, e).await;
         }
-        match crate::sql::Pool::connect_diagnosed(self.created.url(), ADMIN_TIMEOUT).await {
+        match crate::sql::Pool::connect_diagnosed(
+            self.created.url(),
+            super::db_server::ADMIN_CONNECT_TIMEOUT,
+        )
+        .await
+        {
             Ok(pool) => {
                 pool.close().await;
                 rep.step(ProvisionStep::CheckLogin, Progress::Ok).await;
@@ -3189,6 +3752,24 @@ async fn migrate_new_tenant<DB: TenantDb>(
     }
 }
 
+/// What a create would use, from [`TenantProvisioner::dry_run`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DryRun {
+    /// An existing database's resolved URL, to probe. It may hold a
+    /// password: never show it.
+    pub url: Option<String>,
+    /// The slug, made from the name when the request had none.
+    pub slug: String,
+    /// The saved server a new database goes on.
+    pub server: Option<String>,
+    /// The new database's name, for a saved server. A random rule draws a
+    /// fresh one at create time.
+    pub database_name: Option<String>,
+    /// The host the tenant answers on.
+    pub host: Option<String>,
+}
+
 /// Provisioning for surfaces that have erased the backend type.
 ///
 /// The operator console holds its pools as
@@ -3275,6 +3856,182 @@ pub trait TenantProvisioner: Send + Sync + super::__sealed::Sealed {
     fn first_admin_handover(&self) -> Option<&super::first_admin::FirstAdminHandover> {
         None
     }
+
+    /// `request` with a name-only request's slug and default server filled
+    /// in, as a run would: see [`complete_request`].
+    fn complete<'a>(&'a self, request: &'a ProvisionRequest) -> BoxFuture<'a, ProvisionRequest> {
+        Box::pin(async move { complete_request(&self.registry(), request).await })
+    }
+
+    /// Every check a create runs before it makes anything, making nothing,
+    /// and the names the create would use. The default refuses.
+    fn dry_run<'a>(&'a self, request: &'a ProvisionRequest) -> BoxFuture<'a, DryRun> {
+        let _ = request;
+        Box::pin(async {
+            Err(TenancyError::Validation(
+                "this provisioner cannot check a request".into(),
+            ))
+        })
+    }
+
+    /// Run the app's setup hooks again on tenant `slug`, into an open run of
+    /// kind [`RunKind::Setup`](super::provision_store::RunKind::Setup). The
+    /// default refuses and closes the run.
+    fn setup_in_run<'a>(&'a self, run_id: i64, slug: &'a str) -> BoxFuture<'a, ()> {
+        let _ = slug;
+        Box::pin(async move { Err(unsupported_run(&self.registry(), run_id).await) })
+    }
+
+    /// Whether the app has setup hooks, so "Rerun setup" has work to do.
+    fn has_setup(&self) -> bool {
+        false
+    }
+
+    /// The lines of tenant `slug`'s status panel; `None` when the app
+    /// fills none.
+    fn tenant_status<'a>(
+        &'a self,
+        slug: &'a str,
+    ) -> BoxFuture<'a, Option<Vec<super::provision_hooks::StatusLine>>> {
+        let _ = slug;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The rule new databases on a saved server are named by, as text for
+    /// a form; `None` when they take the slug.
+    fn database_name_rule(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The provisioner the admin's tenant pages use.
+static ADMIN_PROVISIONER: std::sync::RwLock<Option<std::sync::Arc<dyn TenantProvisioner>>> =
+    std::sync::RwLock::new(None);
+
+/// Let the admin's tenant pages (New tenant, Rerun setup, Purge) use
+/// `provisioner`. The server does this when tenant provisioning is on; an
+/// app that mounts its own registry admin calls it once at boot. A later
+/// call replaces the earlier one.
+pub fn set_admin_provisioner(provisioner: std::sync::Arc<dyn TenantProvisioner>) {
+    *ADMIN_PROVISIONER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(provisioner);
+}
+
+/// The provisioner [`set_admin_provisioner`] installed.
+pub(crate) fn admin_provisioner() -> Option<std::sync::Arc<dyn TenantProvisioner>> {
+    ADMIN_PROVISIONER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Run the app's setup hooks again on tenant `slug`, recording into the
+/// open run `run_id`. What a failed rerun made is undone; the tenant stays
+/// as it was.
+///
+/// # Errors
+/// No such tenant, no setup hooks, or a hook failed. The run is closed
+/// either way.
+pub async fn rerun_setup_in_run<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    run_id: i64,
+    slug: &str,
+) -> Result<(), TenancyError> {
+    use super::provision_store::{self as store, RunState};
+    let registry = pools.registry_pool();
+    let rep = Reporter::new(None).persisting(&registry, run_id, slug);
+    let result = async {
+        let org = Org::objects()
+            .where_(Org::slug.eq(slug.to_owned()))
+            .first(&registry)
+            .await?
+            .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+        if !pools.provision_hooks().has_setup() {
+            return Err(TenancyError::Validation(
+                "this app has no setup hooks to run".to_owned(),
+            ));
+        }
+        rep.step(ProvisionStep::AppSetup, Progress::Started).await;
+        match run_setup(pools, &org, None, true, &rep).await {
+            Ok(ctx) => {
+                ctx.keep();
+                rep.step(ProvisionStep::AppSetup, Progress::Ok).await;
+                Ok(())
+            }
+            Err(e) => rep.fail(ProvisionStep::AppSetup, e).await,
+        }
+    }
+    .await;
+    let (state, error) = match &result {
+        Ok(()) => (RunState::Succeeded, None),
+        Err(e) => (RunState::Failed, rep.run_error(Some(e))),
+    };
+    if let Err(e) = store::finish_run_text(&registry, run_id, state, error.as_ref()).await {
+        tracing::warn!(target: "rustango::tenancy::provision", error = %e, "could not close the setup run");
+    }
+    result
+}
+
+/// [`rerun_setup_in_run`] in a new run of kind
+/// [`RunKind::Setup`](super::provision_store::RunKind::Setup).
+///
+/// # Errors
+/// As [`rerun_setup_in_run`], or the run could not be opened.
+pub async fn rerun_setup<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    slug: &str,
+    requested_by: Option<&str>,
+) -> Result<super::provision_store::ProvisioningRun, TenancyError> {
+    use super::provision_store as store;
+    let registry = pools.registry_pool();
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
+        .first(&registry)
+        .await?
+        .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+    let run =
+        store::open_operation_run(&registry, store::RunKind::Setup, &org, requested_by).await?;
+    let run_id = run.id.require()?;
+    rerun_setup_in_run(pools, run_id, slug).await?;
+    Ok(store::run_by_id(&registry, run_id).await?.unwrap_or(run))
+}
+
+/// The status lines the app's [`tenant_status`](super::TenantPools::tenant_status)
+/// hook gives for `slug`; `None` without one. Waits five seconds at most.
+///
+/// # Errors
+/// No such tenant, or the hook failed, panicked or took too long.
+pub async fn tenant_status<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    slug: &str,
+) -> Result<Option<Vec<super::provision_hooks::StatusLine>>, TenancyError> {
+    if !pools.provision_hooks().has_status() {
+        return Ok(None);
+    }
+    let registry = pools.registry_pool();
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
+        .first(&registry)
+        .await?
+        .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
+    let pool = pools.operator_pool_dyn(&org).await.ok().map(|(p, _)| p);
+    let request = super::provision_hooks::StatusRequest::new(org.clone(), pool);
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        pools.provision_hooks().status(request),
+    )
+    .await
+    .unwrap_or_else(|_| Some(Err("it took longer than five seconds".to_owned())));
+    match read {
+        None => Ok(None),
+        Some(Ok(lines)) => Ok(Some(lines)),
+        Some(Err(reason)) => Err(TenancyError::ProvisionHook {
+            slug: org.slug,
+            hook: "tenant_status",
+            reason,
+        }),
+    }
 }
 
 /// Close `run_id` as failed: this provisioner cannot do that work.
@@ -3333,18 +4090,25 @@ impl<DB: TenantDb> Provisioner<DB> {
         &self,
         request: &'r ProvisionRequest,
     ) -> std::borrow::Cow<'r, ProvisionRequest> {
-        match (
-            &request.host_pattern,
-            default_host_pattern(request, self.apex.clone()),
-        ) {
-            (None, Some(host)) => std::borrow::Cow::Owned(ProvisionRequest {
-                host_pattern: Some(host),
-                ..request.clone()
-            }),
-            _ => std::borrow::Cow::Borrowed(request),
-        }
+        with_default_host(request, self.apex.clone())
     }
+}
 
+/// `request` with a blank host set to `<slug>.<apex>`.
+fn with_default_host(
+    request: &ProvisionRequest,
+    apex: Option<String>,
+) -> std::borrow::Cow<'_, ProvisionRequest> {
+    match (&request.host_pattern, default_host_pattern(request, apex)) {
+        (None, Some(host)) => std::borrow::Cow::Owned(ProvisionRequest {
+            host_pattern: Some(host),
+            ..request.clone()
+        }),
+        _ => std::borrow::Cow::Borrowed(request),
+    }
+}
+
+impl<DB: TenantDb> Provisioner<DB> {
     /// Let callers ask for a first admin, handed over by `handover`.
     #[must_use]
     pub fn with_first_admin_handover(
@@ -3376,11 +4140,15 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
         // and the rows that record it. The caller still waits for it.
         let pools = self.pools.clone();
         let (url, dir) = (self.registry_url.clone(), self.migrations_dir.clone());
-        let request = self.with_default_host(request).into_owned();
+        let request = request.clone();
+        let apex = self.apex.clone();
         let requested_by = requested_by.map(ToOwned::to_owned);
         let idempotency_key = idempotency_key.map(ToOwned::to_owned);
         Box::pin(async move {
             tokio::spawn(async move {
+                // The slug first: the default host is made from it.
+                let request = complete_request(&pools.registry_pool(), &request).await?;
+                let request = with_default_host(&request, apex).into_owned();
                 provision_tenant_recorded(
                     pools.as_ref(),
                     &url,
@@ -3484,6 +4252,63 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
 
     fn first_admin_handover(&self) -> Option<&super::first_admin::FirstAdminHandover> {
         self.first_admin.as_ref()
+    }
+
+    fn complete<'a>(&'a self, request: &'a ProvisionRequest) -> BoxFuture<'a, ProvisionRequest> {
+        Box::pin(async move {
+            let completed = complete_request(&self.pools.registry_pool(), request).await?;
+            Ok(self.with_default_host(&completed).into_owned())
+        })
+    }
+
+    fn dry_run<'a>(&'a self, request: &'a ProvisionRequest) -> BoxFuture<'a, DryRun> {
+        Box::pin(async move {
+            let registry = self.pools.registry_pool();
+            let completed = complete_request(&registry, request).await?;
+            let completed = self.with_default_host(&completed);
+            let (named, _) = named_on_server(self.pools.provision_hooks(), &completed);
+            let url = dry_run(
+                &registry,
+                self.pools.secrets(),
+                &|| self.pools.login_deriver().cloned(),
+                &self.registry_url,
+                &named,
+            )
+            .await?;
+            Ok(DryRun {
+                url,
+                slug: named.slug.clone(),
+                server: named.server().map(ToOwned::to_owned),
+                database_name: named.database_name.clone(),
+                host: named.host_pattern.clone(),
+            })
+        })
+    }
+
+    fn setup_in_run<'a>(&'a self, run_id: i64, slug: &'a str) -> BoxFuture<'a, ()> {
+        // Detached, as `provision` is: undo must not stop halfway.
+        let pools = self.pools.clone();
+        let slug = slug.to_owned();
+        Box::pin(async move {
+            tokio::spawn(async move { rerun_setup_in_run(pools.as_ref(), run_id, &slug).await })
+                .await
+                .map_err(|e| TenancyError::Validation(format!("the setup task stopped: {e}")))?
+        })
+    }
+
+    fn has_setup(&self) -> bool {
+        self.pools.provision_hooks().has_setup()
+    }
+
+    fn tenant_status<'a>(
+        &'a self,
+        slug: &'a str,
+    ) -> BoxFuture<'a, Option<Vec<super::provision_hooks::StatusLine>>> {
+        Box::pin(async move { tenant_status(self.pools.as_ref(), slug).await })
+    }
+
+    fn database_name_rule(&self) -> Option<String> {
+        self.pools.provision_hooks().template_text()
     }
 }
 

@@ -22,6 +22,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count, and so does a comma after a closure's last parameter. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
 - Wrong arguments to a `manage` command always exit with 65. Tenant commands, `run-server`, `run-workers` and commands built with `ArgSpec` used to exit with 1. The error is the new `TenancyError::Usage` or `MigrateError::Usage`. See UPGRADING.md.
 - Commands that take no arguments, such as `status`, `about` and `createeventstable`, refuse one. Before, they ignored it and ran.
+- `RunKind::ALL` is `[RunKind; 7]`: it gains `RunKind::Setup`, the run of **Rerun setup**. See UPGRADING.md.
+- `DatabaseNameTemplate::parse` returns `TemplateError`, and a name-only create that finds no slug, no database name or no server returns `TenancyError::Naming(NamingError)`, not `Validation(String)`. `provision::default_server` returns `DefaultServer`. See UPGRADING.md.
 
 ### Changed
 
@@ -45,6 +47,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Two purges or password changes of one tenant opened at the same moment no longer both start: the second waits for the first and is refused. Before, a double-clicked purge on PostgreSQL or MySQL could run twice.
 - A purge waits for other servers to see the tenant switched off (10 seconds by default, `RUSTANGO_HOST_GEN_CHECK_SECS` times two) before it lists the media files. Before, a file saved on another server in that time stayed in storage. Keys of uploads still pending are in the new `Report::media_pending`: their file may still arrive.
 - The job queue builds its tables and statements with the ORM. Tables, columns, indexes, locks and round trips stay as they were, so there is nothing to migrate, and workers of 0.98.0 and 0.99.0 can share a database.
+- A database name on a saved server may hold `_`, for names such as `app_0a1b2c3d4e5f_web`. MySQL grants escape it.
+- `create-tenant <slug>` on MySQL or SQLite with no `--database-url` or `--server` uses the default saved server instead of refusing.
+- The console's New tenant form asks for the name first; the slug is optional, under **Advanced**.
+- With two or more saved servers and no `default_server`, a name-only create is refused (`NamingError::NoDefaultServer`) instead of falling back to a schema.
+- `migrate-tenant-storage` refuses a tenant that has databases its app made.
 
 ### Security
 
@@ -78,6 +85,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin forms show a foreign key as a `<select>` of the target's rows, in inline rows too. Only rows the user may see are listed, and more than 100 rows give the search input of `autocomplete_fields`. `autocomplete_fields` of an inline's child model works too.
 - `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
 - Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
+- Tenants from a name only: `ProvisionRequest::named("Acme Corp")`, `create-tenant "Acme Corp"`, a webhook payload with `display_name` and no `slug`, and the console and admin forms all make the slug from the name (lowercase ASCII, accents dropped, `-2`, `-3` … when taken) and use the default saved server. `tenancy::slug_from_name` makes the same slug. A slug you give still wins. `create-tenant` gains `--slug`; a name without a storage flag goes to the default saved server on PostgreSQL too.
+- `[tenancy.provision]`: `database_name` names a new tenant database on a saved server from a template (`{slug}`, `{slug_underscored}`, `{random:N}`), such as `app_{random:12}_web`; `default_server` picks the server a request without one uses. In code: `tenant_database_name` on `Cli`, `Builder` and `TenantPools`, and `TenantPools::tenant_database_name_template`. A taken random name is drawn again; with `[tenancy.schema_aliases]` the name must match its pattern, checked before anything is made.
+- App setup hooks: `on_tenant_provisioned(|ctx: ProvisionContext| …)` runs after the migrations and the first admin, before the tenant goes live. `ProvisionContext::step` logs a step in the run, `create_database` makes another database on the tenant's server (recorded, dropped on rollback and purge), `on_rollback` registers an undo. `on_tenant_purged` runs in a purge, `tenant_status` fills a status panel, and `on_first_admin` lets the app create the first admin and give its own set-password link (`AppAdmin`, `Handover::ByApp`).
+- **Rerun setup**: a button on the tenant's console page and its admin page, `rerun_setup` and `TenantProvisioner::setup_in_run` run the setup hooks again on a live tenant, in a run of kind `setup`.
+- Registry admin: **New tenant** on the Organizations list and **Tenant actions** (status, the app's databases, Rerun setup, Purge) on a tenant's page, through the same provisioner as the console. `provision::set_admin_provisioner` installs it for an app that mounts its own registry admin; the server does it when provisioning is on.
+- Admin: a labelled GET custom view gets a button in the top bar of its table's list page, or of a row's page for a `{param}/path` suffix.
+- `TenantProvisioner::complete`, `dry_run` (returns `DryRun`: slug, server, database name, host), `has_setup`, `tenant_status`, `database_name_rule`. The console's **Test connection** shows the names a create would use.
+- `ProvisionEvent::App` and `ProvisionEvent::DatabaseNamed`; `ProvisionStep::AppSetup`, `AppDatabase`, `AppRollback`; `OperationStep::AppCleanup`, `DropAppDatabases`; `TenancyError::ProvisionHook`; `decommission::Report::app_databases_dropped`; `TenantDatabase::made_by_app`.
 
 ### Fixed
 
@@ -123,6 +138,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `hmac_auth::sign_now` gives every request its own date, with nanoseconds. Before, two equal requests signed in the same second had the same signature, and a server with a nonce store refused the second one as a replay.
 - Shared Microsoft SSO: a tenant override without `allowed_idp_tenants` keeps the provider's directory pin, so its emails stay verified. Before, every first sign-in through such an override, and every sign-in under its `allowed_email_domains`, was refused as `email_unverified`.
 - Central SSO: a sign-in begun under the path prefix of a tenant that also has its own host is handed back to the apex it began on. Before, it went to the tenant's host with the prefixed path, so it never finished.
+- The admin's tenant pages keep to the row scope and object permissions of `rustango_orgs`.
+- A purge checks the databases an app's setup made as it checks the tenant's own, before it changes anything, and drops them after the tenant's own database. It ends the tenant's sessions in them, and on MySQL and MariaDB takes back every grant on them; so does a failed setup's undo.
+- A database that a stopped setup may have left is named in the purge's report and run, never dropped. `create_database` asked again grants the rights again, and makes a database that is gone.
+- A purge waits for a running setup, and a setup for a running purge.
+- A run that died before the tenant's row existed no longer keeps its slug or its database: the next run for that slug drops it, also when databases get random names. A database that any tenant's URL may name is never dropped there.
+- The provisioning webhook answers 403, not 500, when no slug is free, and 503 when a database is in use, so a sender repeats only what can work later.
+- A slug made from a name skips slugs of open runs and names the schema or database checks refuse; a webhook retry whose slug was taken makes a new one.
+- `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
+- `on_first_admin` gets `FirstAdminRequest::is_rerun` on a resume, and the app's admin gets an audit entry.
 
 ## [0.98.0] — 2026-12-21
 

@@ -748,6 +748,23 @@ impl SchemaAliasRule {
         self.pattern.is_match(name)
     }
 
+    /// The pattern as written.
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The named captures of `name`, or `None` when the pattern misses it.
+    pub(crate) fn captures(&self, name: &str) -> Option<BTreeMap<String, String>> {
+        let caps = self.pattern.captures(name)?;
+        Some(
+            self.pattern
+                .capture_names()
+                .flatten()
+                .filter_map(|n| Some((n.to_owned(), caps.name(n)?.as_str().to_owned())))
+                .collect(),
+        )
+    }
+
     /// Every model's `schema` must be in the map: a missing one is an
     /// error at boot rather than on the first query.
     ///

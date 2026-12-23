@@ -1216,10 +1216,12 @@ HTTP listener. It waits for migrations like `[migrate] boot = "wait"` (engine v2
 cargo run -- run-workers
 ```
 
-### `create-tenant <slug> [options]`
+### `create-tenant <slug | "Name"> [options]`
 
 Sets up a new tenant (customer/org) and applies the tenant migrations to
-it. The `<slug>` is its short identifier. **Not** safe to re-run: calling it
+it. The `<slug>` is its short identifier. Give a name instead, such as
+`"Acme Corp"`, and the slug is made from it (`acme-corp`, or `acme-corp-2`
+when taken); see [Create a tenant from its name](tenant-databases.md#7-create-a-tenant-from-its-name). **Not** safe to re-run: calling it
 again on an existing slug is refused up front with ``tenant slug `<slug>`
 already exists`` (`tenancy::provision::provision_tenant`), before anything else happens.
 
@@ -1227,12 +1229,14 @@ already exists`` (`tenancy::provision::provision_tenant`), before anything else 
 cargo run -- create-tenant acme --display-name "ACME Corp"
 cargo run -- create-tenant beta --mode database --database-url postgres://...
 cargo run -- create-tenant gamma --mode database --server main
+cargo run -- create-tenant "Delta Labs"        # slug delta-labs, default server
 ```
 
 | Flag | Description |
 |---|---|
 | `--display-name <name>` | Human-readable label shown in admin sidebars |
-| `--mode schema \| database` | Storage mode (default: schema, or database when `--database-url` or `--server` is given) |
+| `--slug <s>` | The slug, when the first argument is a name |
+| `--mode schema \| database` | Storage mode (default for a slug: schema, or database when `--database-url` or `--server` is given; default for a name such as `"Acme Corp"`, and on MySQL and SQLite: database on the default saved server. With no server saved, a name on PostgreSQL gets a schema) |
 | `--database-url <url>` | An existing database for the tenant |
 | `--server <name>` | Create the database on this [saved server](#database-servers) instead |
 | `--host-pattern <pattern>` | Override the host pattern used by `SubdomainResolver` |
@@ -1242,7 +1246,7 @@ cargo run -- create-tenant gamma --mode database --server main
 | `--port <n>` | Port in the tenant's links; alone it routes nothing (see below) |
 | `--path-prefix <s>` | Path prefix the tenant is reachable under, for routing |
 | `--admin-email <e>` / `--admin-username <u>` | Create the tenant's first superuser (see **First admin** above) |
-| `--resume` | Finish a tenant an earlier run left inactive because its migrations failed; give the same flags again |
+| `--resume` | Finish a tenant an earlier run left inactive because its migrations failed; give the same flags again, and the slug |
 
 If the tenant's migrations fail, `create-tenant` exits non-zero and the
 tenant stays inactive. Fix the migration, then rerun the same command

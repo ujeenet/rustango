@@ -47,6 +47,10 @@ pub enum OperationStep {
     HandOver,
     /// Store the raised `login_generation`.
     StoreGeneration,
+    /// The app's [`on_tenant_purged`](super::TenantPools::on_tenant_purged) hooks.
+    AppCleanup,
+    /// Drop the databases an app's setup hook made, and their records.
+    DropAppDatabases,
 }
 
 impl OperationStep {
@@ -74,6 +78,8 @@ impl OperationStep {
             Self::Settle => "settle",
             Self::HandOver => "hand_over",
             Self::StoreGeneration => "store_generation",
+            Self::AppCleanup => "app_cleanup",
+            Self::DropAppDatabases => "drop_app_databases",
         }
     }
 }
@@ -203,7 +209,6 @@ impl<'a> OpReporter<'a> {
     }
 
     /// `step` is still running and this far; also shows that the run lives.
-    #[cfg(feature = "media")]
     pub(crate) async fn progress(&self, step: OperationStep, text: RunText) {
         self.emit(step, StepStatus::Started, &text).await;
     }
@@ -232,6 +237,32 @@ impl<'a> OpReporter<'a> {
     pub(crate) async fn started(&self, step: OperationStep) {
         self.emit(step, StepStatus::Started, &RunText::default())
             .await;
+    }
+
+    /// [`Self::started`] for a step of a purge, which a test can stop here.
+    pub(crate) async fn begin(&self, step: OperationStep) -> Result<(), TenancyError> {
+        self.started(step).await;
+        self.stop_before(step, 0).await
+    }
+
+    /// Fail before item `n` of `step`, so tests can stop a purge anywhere
+    /// (`RUSTANGO_PURGE_FAIL_AT=<step>:<n>`).
+    pub(crate) async fn stop_before(
+        &self,
+        step: OperationStep,
+        n: usize,
+    ) -> Result<(), TenancyError> {
+        #[cfg(feature = "testkit")]
+        {
+            let here = format!("{}:{n}", step.as_str());
+            if std::env::var("RUSTANGO_PURGE_FAIL_AT").is_ok_and(|s| s == here) {
+                let e = TenancyError::Validation(format!("injected failure at {here}"));
+                return self.fail(step, e).await;
+            }
+        }
+        #[cfg(not(feature = "testkit"))]
+        let _ = (step, n);
+        Ok(())
     }
 
     pub(crate) async fn ok(&self, step: OperationStep) {

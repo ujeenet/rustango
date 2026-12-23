@@ -70,6 +70,24 @@ pub enum TenancyError {
         reason: String,
     },
 
+    /// An app's provisioning hook failed or panicked:
+    /// [`on_tenant_provisioned`](super::TenantPools::on_tenant_provisioned),
+    /// [`on_first_admin`](super::TenantPools::on_first_admin) or
+    /// [`on_tenant_purged`](super::TenantPools::on_tenant_purged). The run
+    /// shows a reference; `reason` is in the server log.
+    #[error("tenant `{slug}`: the app's {hook} hook failed: {reason}")]
+    #[non_exhaustive]
+    ProvisionHook {
+        slug: String,
+        hook: &'static str,
+        reason: String,
+    },
+
+    /// A name-only tenant could not be given a slug, a database name or a
+    /// server.
+    #[error("tenancy validation: {0}")]
+    Naming(#[from] NamingError),
+
     /// I/O failure when writing user-facing output through the
     /// `manage` runner's writer (broken pipe etc.).
     #[error(transparent)]
@@ -271,6 +289,7 @@ impl TenancyError {
             | Self::OpenHeaderResolver { .. }
             | Self::InUse { .. }
             | Self::SchemaAlias(_)
+            | Self::Naming(_)
             | Self::SiblingRights { .. } => {
                 let text = self.to_string();
                 Some(
@@ -287,6 +306,35 @@ impl TenancyError {
             _ => None,
         }
     }
+}
+
+/// Why a tenant made from a name alone could not be filled in.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum NamingError {
+    /// Neither a slug nor a display name.
+    #[error("a new tenant needs a name or a slug")]
+    NoName,
+    /// `base`, `base-2` … `base-99` and five random suffixes are all taken.
+    #[error("every slug made from `{base}` is taken; give the tenant a slug")]
+    SlugsTaken { base: String },
+    /// The app's rule gave only taken database names.
+    #[error(
+        "no free database name after {tries} tries on server `{server}`; check \
+         [tenancy.provision] database_name"
+    )]
+    DatabaseNamesTaken { server: String, tries: usize },
+    /// Several saved servers fit and none is the default.
+    #[error(
+        "{saved} database servers are saved and none is the default: set [tenancy.provision] \
+         default_server, keep exactly one active, or name a server"
+    )]
+    NoDefaultServer { saved: usize },
+    /// No saved server, on a registry without schemas.
+    #[error(
+        "no saved database server for the tenant's database: save one, or name a database URL"
+    )]
+    NoServer,
 }
 
 impl From<crate::core::tenant::BadOrgRow> for TenancyError {

@@ -99,16 +99,19 @@ pub enum RunKind {
     AdoptLogin,
     /// A tenant's `login_generation` raised: a new password for its login.
     RotateLogin,
+    /// The app's setup hooks run again on a live tenant.
+    Setup,
 }
 
 impl RunKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Provision,
         Self::Migrate,
         Self::Purge,
         Self::RotatePassword,
         Self::AdoptLogin,
         Self::RotateLogin,
+        Self::Setup,
     ];
 
     #[must_use]
@@ -120,6 +123,7 @@ impl RunKind {
             Self::RotatePassword => "rotate_password",
             Self::AdoptLogin => "adopt_login",
             Self::RotateLogin => "rotate_login",
+            Self::Setup => "setup",
         }
     }
 
@@ -133,6 +137,7 @@ impl RunKind {
             "rotate_password" => Self::RotatePassword,
             "adopt_login" => Self::AdoptLogin,
             "rotate_login" => Self::RotateLogin,
+            "setup" => Self::Setup,
             _ => Self::Provision,
         }
     }
@@ -147,6 +152,7 @@ impl RunKind {
             Self::RotatePassword => "Rotating the database password of",
             Self::AdoptLogin => "Moving to its own login",
             Self::RotateLogin => "Rotating the login of",
+            Self::Setup => "Rerunning the setup of",
         }
     }
 }
@@ -415,6 +421,11 @@ impl RunText {
         Self(format!(
             "the set-password link was not mailed; run `set-password-link {slug} {username}`"
         ))
+    }
+
+    /// Text an app's step reported: validated names only.
+    pub(crate) fn app(text: String) -> Self {
+        Self(text)
     }
 
     /// A validation (or busy) error's own text; `None` for a cause to withhold.
@@ -914,13 +925,17 @@ pub async fn open_operation_run(
     for other in earlier {
         let operation = matches!(
             RunKind::parse(&other.kind),
-            RunKind::Purge | RunKind::RotatePassword | RunKind::AdoptLogin | RunKind::RotateLogin
+            RunKind::Purge
+                | RunKind::RotatePassword
+                | RunKind::AdoptLogin
+                | RunKind::RotateLogin
+                | RunKind::Setup
         );
         if operation && !close_if_stale(registry, &other).await? {
             let run = other.id.require()?;
             let mut why = format!(
-                "another purge or password change (run {run}) is running for this tenant; wait \
-                 for it"
+                "another purge or password change, or a setup (run {run}), is running for this \
+                 tenant; wait for it"
             );
             if let Some(last) = last_sign_of(registry, &other).await? {
                 let retry = last + stale_after(STALE_RUN_AFTER);
@@ -1116,6 +1131,21 @@ pub async fn reap_stale_runs(
         }
     }
     Ok(closed)
+}
+
+/// Whether a provision run for `slug` is still running, so a name-only
+/// create must not pick that slug too.
+///
+/// # Errors
+/// A registry read failure.
+pub(crate) async fn slug_has_open_run(registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
+    Ok(ProvisioningRun::objects()
+        .where_(ProvisioningRun::slug.eq(slug.to_owned()))
+        .where_(ProvisioningRun::kind.eq(RunKind::Provision.as_str().to_owned()))
+        .where_(ProvisioningRun::state.eq(RunState::Running.as_str().to_owned()))
+        .first(registry)
+        .await?
+        .is_some())
 }
 
 /// Whether a delivery carrying `run`'s idempotency key may start over:

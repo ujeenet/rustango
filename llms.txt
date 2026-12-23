@@ -100,7 +100,7 @@ Good to know before you write code:
 - [The admin](https://github.com/ujeenet/rustango/blob/main/docs/admin.md): lists, forms, filters, actions, own pages, staff access
 - [Multi-tenancy](https://github.com/ujeenet/rustango/blob/main/docs/tenancy.md): registry, tenants, storage modes, pools
 - [The operator console](https://github.com/ujeenet/rustango/blob/main/docs/operator-console.md): the page where you manage tenants
-- [Tenant databases](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md): create databases on a saved server
+- [Tenant databases](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md): create databases on a saved server, tenants from a name only, database name templates, your own setup steps for each new tenant
 
 ## Login and security
 

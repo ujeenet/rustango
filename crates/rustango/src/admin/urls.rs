@@ -1425,6 +1425,23 @@ impl AppState {
         }
     }
 
+    /// The custom views of `table` this user may open, as `{label, url}`
+    /// links: the list's with `pk` `None`, a row's with its key.
+    pub(crate) fn view_links(&self, table: &str, pk: Option<&str>) -> Vec<serde_json::Value> {
+        let allowed = |v: &super::custom_views::AdminCustomView| {
+            (v.perm.is_none() && !self.grant.is_scoped()) || self.allows(table, v.required_perm())
+        };
+        super::custom_views::view_links(table, pk, &allowed)
+            .into_iter()
+            .map(|(label, path)| {
+                serde_json::json!({
+                    "label": label,
+                    "url": format!("{}/{table}/{path}", self.config.admin_prefix),
+                })
+            })
+            .collect()
+    }
+
     /// Look up a registered action handler. Returns `None` for the
     /// built-in `delete_selected`, which the caller handles itself,
     /// and for any unregistered name.

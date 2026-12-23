@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::sql::connect_diagnosis::{ConnectDiagnosis, ConnectFault};
 use crate::sql::logins::{
-    has_delete_history, version_at_least, At, Grant, GrantTarget, ServerCaps,
+    has_delete_history, version_at_least, AdminStmt, At, Grant, GrantTarget, ServerCaps,
     MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES,
 };
 use crate::sql::server::{mysql_global_privileges, DbIdent, LoginScope, Rights, ServerHost};
@@ -613,16 +613,7 @@ impl ServerAdmin {
         let logins = d
             .logins()
             .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
-        let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
-            "the admin URL has no host to reuse",
-        ))?;
-        let own = Grant::new(
-            GrantTarget::Own(LoginScope::database(server, name.into())),
-            Rights::Migrate,
-        );
-        let grants = logins
-            .grant_sql(caps, &own, &login.account())
-            .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
+        let grants = own_database_grants(pool, url, caps, name, login)?;
         let sql = d.create_database_sql(name, self.collation.as_ref()).ok_or(
             TenantDbError::Unsupported("this backend has no databases to create"),
         )?;
@@ -653,25 +644,15 @@ impl ServerAdmin {
             }
             login_made = true;
             on_stage(CreateStage::Grant).await;
-            let (on_server, inside): (Vec<_>, Vec<_>) =
-                grants.iter().partition(|g| g.at == At::Server);
-            for g in &on_server {
-                step(pool, &g.sql, "grant a login its database").await?;
-            }
-            if !inside.is_empty() {
-                let db = connect_to(url, name.as_str(), timeout).await?;
-                let mut res = Ok(());
-                for g in &inside {
-                    res = step(&db, &g.sql, "grant a login its database").await;
-                    if res.is_err() {
-                        break;
-                    }
-                }
-                // Closed before any rollback: a session inside blocks the drop.
-                db.close().await;
-                res?;
-            }
-            Ok::<_, TenantDbError>(())
+            run_grants(
+                pool,
+                url,
+                timeout,
+                name,
+                &grants,
+                "grant a login its database",
+            )
+            .await
         }
         .await;
 
@@ -727,6 +708,77 @@ impl ServerAdmin {
         step(pool, &sql, "create a database")
             .await
             .map_err(|e| exists_as(e, || TenantDbError::DatabaseExists(name.clone())))
+    }
+
+    /// Create `name` for a tenant's app, then grant `login` all rights on it,
+    /// as on the tenant's own database. SQLite makes the file and grants
+    /// nothing. A failed grant drops the new database again.
+    ///
+    /// # Errors
+    /// [`TenantDbError::DatabaseExists`], a missing right, or the step's error.
+    pub(crate) async fn create_app_database(
+        &self,
+        name: &DatabaseName,
+        login: Option<&Login>,
+    ) -> Result<(), TenantDbError> {
+        if let Target::Sqlite { dir } = &self.target {
+            return create_sqlite(dir, name).map(drop);
+        }
+        self.create_database_alone(name).await?;
+        let Err(cause) = self.grant_app_database(name, login).await else {
+            return Ok(());
+        };
+        match self.drop_database(name, None).await {
+            Ok(()) => Err(cause),
+            Err(undo) => Err(TenantDbError::RollbackFailed {
+                cause: Box::new(cause),
+                undo: Box::new(undo),
+                leftover: format!("database `{name}`"),
+            }),
+        }
+    }
+
+    /// Grant `login` all rights on `name`, an app's database that exists.
+    /// Granting again changes nothing; SQLite grants nothing.
+    ///
+    /// # Errors
+    /// A missing right, or the step's error.
+    pub(crate) async fn grant_app_database(
+        &self,
+        name: &DatabaseName,
+        login: Option<&Login>,
+    ) -> Result<(), TenantDbError> {
+        let (pool, url, timeout, caps) = match &self.target {
+            Target::Sqlite { .. } => return Ok(()),
+            Target::Server {
+                pool,
+                origin: Origin::Url { url, timeout },
+                caps,
+            } => (pool, url, *timeout, caps),
+            Target::Server { .. } => return Err(TenantDbError::Unsupported(BORROWED)),
+        };
+        let Some(login) = login else {
+            return Ok(());
+        };
+        let grants = own_database_grants(pool, url, caps, name, login)?;
+        let what = "grant a login an app database";
+        run_grants(pool, url, timeout, name, &grants, what).await
+    }
+
+    /// Whether database `name` is on the server, or its file in the directory.
+    ///
+    /// # Errors
+    /// A failed catalog read.
+    pub(crate) async fn database_exists(&self, name: &DatabaseName) -> Result<bool, TenantDbError> {
+        let pool = match &self.target {
+            Target::Sqlite { dir } => return Ok(sqlite_file(dir, name).exists()),
+            Target::Server { pool, .. } => pool,
+        };
+        let Some(stmt) = pool.dialect().database_exists_sql(name) else {
+            return Ok(false);
+        };
+        let rows: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool).await?;
+        Ok(rows.first().is_some_and(|(n,)| *n > 0))
     }
 
     /// The admin URL a server admin logged in with.
@@ -933,24 +985,12 @@ impl ServerAdmin {
         name: &DatabaseName,
         login: &Login,
     ) -> Result<(), TenantDbError> {
-        let pool = match &self.target {
-            Target::Sqlite { dir } => {
-                return if sqlite_file(dir, name).exists() {
-                    Err(TenantDbError::DatabaseExists(name.clone()))
-                } else {
-                    Ok(())
-                };
-            }
-            Target::Server { pool, .. } => pool,
-        };
-        if let Some(stmt) = pool.dialect().database_exists_sql(name) {
-            let rows: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool)
-                .await
-                .unwrap_or_default();
-            if rows.first().is_some_and(|(n,)| *n > 0) {
-                return Err(TenantDbError::DatabaseExists(name.clone()));
-            }
+        if self.database_exists(name).await.unwrap_or(false) {
+            return Err(TenantDbError::DatabaseExists(name.clone()));
         }
+        let Target::Server { pool, .. } = &self.target else {
+            return Ok(());
+        };
         if login_exists(pool, login).await == Some(true) {
             return Err(TenantDbError::LoginExists(login.name().clone()));
         }
@@ -1210,6 +1250,59 @@ pub(crate) async fn drop_together(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// The statements that give `login` [`Rights::Migrate`] on database `name`.
+fn own_database_grants(
+    pool: &Pool,
+    url: &str,
+    caps: &ServerCaps,
+    name: &DatabaseName,
+    login: &Login,
+) -> Result<Vec<AdminStmt>, TenantDbError> {
+    let logins = pool
+        .dialect()
+        .logins()
+        .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+    let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
+        "the admin URL has no host to reuse",
+    ))?;
+    let own = Grant::new(
+        GrantTarget::Own(LoginScope::database(server, name.into())),
+        Rights::Migrate,
+    );
+    logins
+        .grant_sql(caps, &own, &login.account())
+        .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))
+}
+
+/// Run `grants`: server-level ones on `pool`, the rest on a session inside
+/// `name`, closed before returning, since a session inside blocks a drop.
+async fn run_grants(
+    pool: &Pool,
+    url: &str,
+    timeout: Duration,
+    name: &DatabaseName,
+    grants: &[AdminStmt],
+    what: &'static str,
+) -> Result<(), TenantDbError> {
+    let (on_server, inside): (Vec<_>, Vec<_>) = grants.iter().partition(|g| g.at == At::Server);
+    for g in &on_server {
+        step(pool, &g.sql, what).await?;
+    }
+    if inside.is_empty() {
+        return Ok(());
+    }
+    let db = connect_to(url, name.as_str(), timeout).await?;
+    let mut res = Ok(());
+    for g in &inside {
+        res = step(&db, &g.sql, what).await;
+        if res.is_err() {
+            break;
+        }
+    }
+    db.close().await;
+    res
 }
 
 /// Drop `db`, ending the sessions tagged `tag` (the tenant's pools on any

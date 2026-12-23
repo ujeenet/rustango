@@ -181,8 +181,13 @@ Tenants created from the CLI are recorded too, tagged `requested_by = cli`, so t
 
 ### Creating a tenant
 
-**Organizations → New tenant**. Each option says on the form where the data
-lives, which login is used and which rights it needs:
+**Organizations → New tenant**. Type the tenant's name; that is all a create
+needs. The slug is made from it and shown under the field; **Advanced** lets
+you type your own. Storage defaults to a new database on the default saved
+server. Details: [Create a tenant from its name](tenant-databases.md#7-create-a-tenant-from-its-name).
+
+Each option says on the form where the data lives, which login is used and
+which rights it needs:
 
 - **Schema** (PostgreSQL registry only): a schema in the registry database.
   It uses the registry's login (`DB_USER`); tenants share it and get no
@@ -192,7 +197,8 @@ In database mode, pick one:
 
 - **Create a new database on a saved server**: choose the server. It uses the
   server's admin login once; the tenant gets its own login. The
-  database is named exactly as the slug and gets a login of its own with a
+  database is named as the slug, or by
+  [`[tenancy.provision] database_name`](tenant-databases.md#8-database-names-tenancyprovision), and gets a login of its own with a
   a password derived from the fleet secret, granted that database only. The run shows
   `create_database`, `create_login`, `grant` and `check_login` (the new login
   signs in). An existing database of that name is refused. If a later step
@@ -206,6 +212,8 @@ In database mode, pick one:
   other. Nothing is created.
 
 **Test connection** checks what the chosen option needs and creates nothing.
+With a name or a slug it also shows the slug, database name, server and host
+the create would use.
 On a saved server it runs every check a submit runs before creating anything
 (slug free, routing, admin rights, no database or login of that name) and
 lists each right as yes, no or unknown. In schema mode it checks the

@@ -482,7 +482,38 @@ pub struct TenancySettings {
     pub max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
     /// Most connections of one schema-mode tenant's queries pool. `None` means 3.
     pub scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    /// How new tenants are named and placed. Applied by `Cli::with_settings`;
+    /// see [`ProvisionSettings`].
+    pub provision: Option<ProvisionSettings>,
 }
+
+/// `[tenancy.provision]`: defaults for a new tenant, so an operator types
+/// only its name.
+///
+/// ```toml
+/// [tenancy.provision]
+/// # The database a saved server creates; `{random:N}` is N lowercase hex.
+/// database_name = "app_{random:12}_web"
+/// # The saved server a name-only tenant goes to when several are saved.
+/// default_server = "main"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ProvisionSettings {
+    /// The name of a database made on a saved server. Placeholders:
+    /// `{slug}`, `{slug_underscored}` and `{random:N}` (N lowercase hex
+    /// digits, 1 to 32). Unset: the slug.
+    pub database_name: Option<String>,
+    /// The saved server a tenant created by name only goes to. Unset: the
+    /// only active one, when exactly one is saved.
+    pub default_server: Option<String>,
+}
+
+with_setters!(ProvisionSettings {
+    with_database_name => database_name: Option<String>,
+    with_default_server => default_server: Option<String>,
+});
 
 /// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
 /// mode: schema) name is matched against `pattern`, and every logical
@@ -547,6 +578,7 @@ with_setters!(TenancySettings {
     with_database_pool_max_connections => database_pool_max_connections: Option<std::num::NonZeroU32>,
     with_max_cached_scoped_pools => max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
     with_scoped_pool_max_connections => scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    with_provision => provision: Option<ProvisionSettings>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no
