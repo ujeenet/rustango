@@ -6,29 +6,37 @@ use rustango::sql::query_counter::QueryCounter;
 use rustango::sql::{raw_execute_pool, Dialect, Pool};
 use rustango::testkit::matrix::{drop_table, live_lock, Backend};
 
-const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
+pub(super) const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 
-fn id(s: &str) -> DynIdent {
+pub(super) fn id(s: &str) -> DynIdent {
     DynIdent::new(s).unwrap()
 }
 
-async fn exec(pool: &Pool, sql: &str, binds: Vec<SqlValue>) {
+pub(super) async fn exec(pool: &Pool, sql: &str, binds: Vec<SqlValue>) {
     raw_execute_pool(sql, binds, pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
 /// The live type `ty` reflects as; SQLite reads declared names.
-fn live_type(d: &dyn Dialect, ty: F) -> String {
-    match (d.kind(), ty) {
-        (rustango::sql::DialectKind::Sqlite, F::Json) => "JSON".into(),
-        (rustango::sql::DialectKind::Sqlite, F::DateTime) => "DATETIME".into(),
+pub(super) fn live_type(d: &dyn Dialect, ty: F) -> String {
+    let lite = match ty {
+        F::Json => "JSON",
+        F::DateTime => "DATETIME",
+        F::Date => "DATE",
+        F::Time => "TIME",
+        F::Uuid => "UUID",
+        F::Bool => "BOOLEAN",
+        _ => return d.column_type(ty, None),
+    };
+    match d.kind() {
+        rustango::sql::DialectKind::Sqlite => lite.into(),
         _ => d.column_type(ty, None),
     }
 }
 
 /// `INSERT INTO table (cols) VALUES (binds)` with `pool`'s placeholders.
-async fn insert(pool: &Pool, table: &str, cols: &[&str], binds: Vec<SqlValue>) {
+pub(super) async fn insert(pool: &Pool, table: &str, cols: &[&str], binds: Vec<SqlValue>) {
     let d = pool.dialect();
     let names: Vec<String> = cols.iter().map(|c| d.quote_ident(c)).collect();
     let marks: Vec<String> = (1..=cols.len()).map(|i| d.placeholder(i)).collect();
@@ -605,14 +613,7 @@ async fn values_round_trip_through_strict_reads() {
             continue;
         };
         let d = pool.dialect();
-        let lite = d.kind() == rustango::sql::DialectKind::Sqlite;
-        let ty = |t: F| match (lite, t) {
-            (true, F::Date) => "DATE".to_owned(),
-            (true, F::Time) => "TIME".to_owned(),
-            (true, F::Uuid) => "UUID".to_owned(),
-            (true, F::Bool) => "BOOLEAN".to_owned(),
-            _ => d.column_type(t, None),
-        };
+        let ty = |t| live_type(d, t);
         let q = |s: &str| d.quote_ident(s);
         drop_table(&pool, "dyn_rt").await;
         exec(

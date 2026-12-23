@@ -199,6 +199,48 @@ mod b_9d0e8317 {
     }
 }
 
+// use std::collections::HashMap;
+mod b_82e8b32b {
+    use crate::prelude::*;
+    use std::collections::HashMap;
+    use rustango::core::{Op, SqlValue};
+    use rustango::sql::Pool;
+    use rustango_dynmodels::aggregates::{count_all, max, sum};
+    use rustango_dynmodels::{DynModel, DynModelError};
+
+    /// Orders and items per status, the biggest status first.
+    pub async fn per_status(
+        orders: &DynModel,
+        pool: &Pool,
+    ) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+        orders
+            .objects()
+            .filter("status__ne", "draft")          // 1. choose the rows
+            .values(&["status"])                    // 2. one pile per status
+            .annotate("orders", count_all())        // 3. name each total
+            .annotate("items", sum("qty"))
+            .having("items", Op::Gt, 10_i64)        // 4. keep only the big piles
+            .order_by(&[("items", true)])           // 5. `true` means the largest first
+            .limit(10)
+            .fetch(pool)
+            .await
+    }
+
+    /// One result row for the whole table: `aggregate` in place of `values`.
+    pub async fn whole_table(
+        orders: &DynModel,
+        pool: &Pool,
+    ) -> Result<HashMap<String, SqlValue>, DynModelError> {
+        let totals = orders
+            .objects()
+            .aggregate()
+            .annotate("orders", count_all())
+            .annotate("biggest", max("qty"));
+        // Always one row, also for an empty table.
+        Ok(totals.fetch(pool).await?.remove(0))
+    }
+}
+
 // use rustango_dynmodels::{DynIdent, DynModel};
 mod b_0512dcb7 {
     use crate::prelude::*;

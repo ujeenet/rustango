@@ -7,6 +7,7 @@ A normal model is a Rust struct. A runtime model has no struct: it reads the col
 same queries, the same writes and the same REST endpoints, and you write no SQL.
 
 - Built from the live table, or from a spec that is checked against it
+- Totals and groups: count, sum, average, smallest and largest, per column value
 - Table and column names are checked before any SQL runs
 - Password and token columns are hidden, and never filtered on or written
 - REST endpoints for one table, or for all tables a rule allows, each action behind its own permission

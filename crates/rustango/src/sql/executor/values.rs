@@ -168,6 +168,20 @@ pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
     .await
 }
 
+/// [`fetch_aggregate_dict_on`], where a cell that does not read is an error.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn fetch_aggregate_strict_on<'c, E: SqlExecutor<'c>>(
+    exec: E,
+    query: &AggregateQuery,
+) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
+    let stmt = exec.render(|d| d.compile_aggregate(query))?;
+    let mut reader = RowReader::new(|| aggregate_cols(query), usize::MAX);
+    run_on(exec, &stmt.sql, stmt.params, move |row| {
+        Ok(reader.strict_dict(row)?)
+    })
+    .await
+}
+
 /// Run a [`SelectQuery`] with a projection and return each row as a
 /// `Vec<SqlValue>` in the projection's column order. Backs
 /// [`crate::query::ValuesListQuerySet::fetch`].
