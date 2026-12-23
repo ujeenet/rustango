@@ -550,7 +550,7 @@ let pair = jwt.issue_pair_with(user_id, json!({
 }).as_object().unwrap().clone())?;
 ```
 
-"Claims" are the key/value facts you embed in the token (roles, scope, and so on); the client sends them back and you read them without hitting the database. Reserved claim names (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are written or trusted by the framework and can't appear in your custom claims — trying returns `JwtIssueError::ReservedClaim`. Bind a token to a tenant with `issue_pair_for_tenant(user_id, &tenant, custom)`.
+"Claims" are the key/value facts you embed in the token (roles, scope, and so on); the client sends them back and you read them without hitting the database. Reserved claim names (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`, `sxp`) are written or trusted by the framework and can't appear in your custom claims — trying returns `JwtIssueError::ReservedClaim`. Bind a token to a tenant with `issue_pair_for_tenant(user_id, &tenant, custom)`.
 
 ### Verifying a token
 

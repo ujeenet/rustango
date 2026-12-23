@@ -153,11 +153,20 @@ pub struct AppSignIn {
     pub page: crate::auth::sso::policy::LoginPage,
     /// The checked `?next` from the start URL.
     pub next: Option<String>,
-    /// The longest session the provider allows, in seconds.
+    /// The longest session the provider allows, in seconds. An app that
+    /// issues its own tokens must end them, and their refreshes, by then.
     pub session_ttl: i64,
+    /// The provider's rules as of the redeem.
+    policy: crate::auth::sso::policy::EffectivePolicy,
 }
 
 impl AppSignIn {
+    /// A session of `base` seconds, cut to what the provider allows this
+    /// user, by the rule the cookie sign-ins use.
+    pub(crate) fn session_ttl_within(&self, base: i64) -> i64 {
+        self.policy.session_ttl(base, self.user.is_superuser)
+    }
+
     /// `Set-Cookie` values that remove the browser cookie; send them with
     /// the redeem's answer.
     #[must_use]
@@ -238,13 +247,14 @@ async fn open_app_code(
     // Still offered here, from the same side: a tenant row that now hides
     // a shared one, a disabled row or a narrowed page refuses.
     let registry = c.shared.then_some(&keys.registry);
-    match super::sso::resolve_provider(&pool, registry, &c.provider, Some(page), String::new())
-        .await
-    {
-        Ok(Some(p)) if (p.key.source() == LinkSource::Shared) == c.shared => {}
-        Ok(_) => return Err(HandoffError::ProviderGone),
-        Err(_) => return Err(HandoffError::StoreUnavailable),
-    }
+    let policy =
+        match super::sso::resolve_provider(&pool, registry, &c.provider, Some(page), String::new())
+            .await
+        {
+            Ok(Some(p)) if (p.key.source() == LinkSource::Shared) == c.shared => p.policy,
+            Ok(_) => return Err(HandoffError::ProviderGone),
+            Err(_) => return Err(HandoffError::StoreUnavailable),
+        };
     if spend {
         JtiBlacklist::with_store(super::used_jti::default_store(keys.registry.clone()))
             .mark_used(&format!("{JTI_PREFIX}{}", c.jti), c.exp)
@@ -262,6 +272,7 @@ async fn open_app_code(
         page,
         next: c.next,
         session_ttl: c.ttl,
+        policy,
     })
 }
 
