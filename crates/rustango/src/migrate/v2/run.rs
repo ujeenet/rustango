@@ -2136,9 +2136,10 @@ async fn batch_keys(
     let t = bp.table.quoted(d);
     let kind = d.kind();
     let as_text = match (kind, bp.key_ty.as_str()) {
-        (crate::sql::DialectKind::Postgres, "uuid") => format!("CAST({k} AS TEXT)"),
         (crate::sql::DialectKind::Postgres, "i16" | "i32") => format!("CAST({k} AS BIGINT)"),
         (crate::sql::DialectKind::Mysql, "uuid") => format!("CAST({k} AS CHAR)"),
+        // PG's uuid type and SQLite's 16-byte blob, as text.
+        (_, "uuid") => d.like_operand(&k, Some(crate::core::FieldType::Uuid)),
         (crate::sql::DialectKind::Mysql, "i16" | "i32") => format!("CAST({k} AS SIGNED)"),
         _ => k.clone(),
     };
