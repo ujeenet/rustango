@@ -1141,7 +1141,7 @@ key, never the key. The framework's email job is sealed.
   `MAX_ATTEMPTS` it is dead-lettered.
 - `last_error` and the dead row's `error` hold only the length and a hash of
   your handler's error, unless `HISTORY_ERRORS` is `true`: the text can quote
-  the payload. The framework's own fixed texts, such as a missing key, stay. `on_dead_letter` gets the full text and `{"$rustango_sealed":1}`.
+  the payload. The framework's own fixed texts, such as a missing key, stay. The log line of a dead job with no callback follows the same rule. `on_dead_letter` gets the full text and `{"$rustango_sealed":1}`.
   Dead rows stay sealed.
 - The job name and unique key stay plain. The in-memory queue keeps payloads in
   memory and does not seal them.

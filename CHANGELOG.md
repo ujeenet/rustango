@@ -57,6 +57,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `POST <prefix>/logout` ends the session also when the request has a JSON content type and no body, or a body it cannot read. A body it cannot read still gets a 4xx answer, after the logout.
 - The media router's permission check reads `POST /uploads/begin`, `POST /collections` and `POST /media/{id}/move` bodies the same way the handler does. Before, a body with a repeated key showed the check no `uploaded_by_id`, `collection_id` or `parent_id`, so a non-superuser could file an upload as another user, or into a collection they may not view.
 - Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
+- Jobs: with no dead-letter callback, the worker logs a dead sealed job's error as the dead row keeps it, its length and hash unless the job sets `HISTORY_ERRORS`. Before, the log had the full text.
 
 ### Added
 

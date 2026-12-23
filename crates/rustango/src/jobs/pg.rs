@@ -3128,7 +3128,8 @@ async fn handle_dead_letter(
         tracing::error!(
             target: "rustango::jobs::pg", job = entry.name,
             attempts = job.attempt,
-            error,
+            // As the dead row keeps it: a sealed job's text can quote its payload.
+            error = kept.as_str(),
             "job dead-lettered into rustango_jobs_failed (no callback configured)"
         );
     }

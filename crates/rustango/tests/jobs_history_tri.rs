@@ -844,17 +844,47 @@ async fn a_sealed_jobs_error_is_withheld(pool: &Pool) {
     }
 }
 
+/// Without a dead-letter callback the worker logs a dead job's error: a
+/// sealed job's only as its length and hash, unless it asks.
+async fn a_sealed_jobs_error_stays_out_of_the_log(pool: &Pool) {
+    std::env::set_var(
+        "RUSTANGO_SECRET_KEY",
+        "history-sealed-key-0123456789abcdef0123456789",
+    );
+    let _ = tracing::subscriber::set_global_default(Statements);
+    WORKER_LOG.lock().unwrap().clear();
+    let q = recording(pool).await;
+    q.dispatch(&Sealed(Do::Fatal)).await.unwrap();
+    q.dispatch(&SealedOpen(Do::Fatal)).await.unwrap();
+    drain(&q, pool).await;
+    let dead: Vec<String> = WORKER_LOG
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("no callback configured"))
+        .cloned()
+        .collect();
+    assert_eq!(dead.len(), 2, "{dead:#?}");
+    let open = dead.iter().filter(|l| l.contains("broken: customer 42"));
+    assert_eq!(open.count(), 1, "{dead:#?}");
+    let withheld = dead.iter().filter(|l| l.contains("withheld: "));
+    assert_eq!(withheld.count(), 1, "{dead:#?}");
+}
+
 // ------------------------------------------------------------ off
 
 static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
 static HISTORY_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
 
-/// Counts what the driver sends.
+/// The worker's log lines, for what they quote.
+static WORKER_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Counts what the driver sends and keeps the worker's lines.
 struct Statements;
 
 impl tracing::Subscriber for Statements {
     fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
-        m.target() == "sqlx::query"
+        m.target() == "sqlx::query" || m.target() == "rustango::jobs::pg"
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -870,6 +900,10 @@ impl tracing::Subscriber for Statements {
         }
         let mut text = Text(String::new());
         e.record(&mut text);
+        if e.metadata().target() != "sqlx::query" {
+            WORKER_LOG.lock().unwrap().push(text.0);
+            return;
+        }
         STATEMENTS.fetch_add(1, Ordering::SeqCst);
         if text.0.contains("rustango_job_runs") {
             HISTORY_STATEMENTS.fetch_add(1, Ordering::SeqCst);
@@ -1270,6 +1304,7 @@ tri_dialect_test!(
         older_workers_and_tables_go_on,
         the_stricter_mode_wins,
         a_sealed_jobs_error_is_withheld,
+        a_sealed_jobs_error_stays_out_of_the_log,
         off_sends_the_same_statements,
         each_outcome_has_its_age,
         a_queue_deletes_only_its_own_old_rows,
