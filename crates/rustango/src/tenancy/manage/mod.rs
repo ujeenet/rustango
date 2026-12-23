@@ -562,9 +562,7 @@ async fn access_verb<W: Write + Send, DB: TenantDb>(
     writer: &mut W,
 ) -> Option<Result<(), TenancyError>> {
     let done = match cmd {
-        "create-user" => {
-            boxed(|| users::create_user_cmd(pools, registry_url, rest, writer)).await
-        }
+        "create-user" => boxed(|| users::create_user_cmd(pools, registry_url, rest, writer)).await,
         "create-superuser" => {
             boxed(|| users::create_superuser_cmd(pools, registry_url, rest, writer)).await
         }
@@ -582,9 +580,7 @@ async fn access_verb<W: Write + Send, DB: TenantDb>(
         "reset-password" => {
             boxed(|| users::reset_password_cmd(pools, registry_url, rest, writer)).await
         }
-        "set-password-link" => {
-            boxed(|| tenants::set_password_link(pools, rest, writer)).await
-        }
+        "set-password-link" => boxed(|| tenants::set_password_link(pools, rest, writer)).await,
         "reset-operator-password" => {
             boxed(|| users::reset_operator_password_cmd(pools, rest, writer)).await
         }
@@ -614,25 +610,19 @@ async fn access_verb<W: Write + Send, DB: TenantDb>(
             boxed(|| agents::rotate_agent_secret_cmd(pools, registry_url, rest, writer)).await
         }
         #[cfg(feature = "mcp")]
-        "list-agents" => {
-            boxed(|| agents::list_agents_cmd(pools, registry_url, rest, writer)).await
-        }
+        "list-agents" => boxed(|| agents::list_agents_cmd(pools, registry_url, rest, writer)).await,
         #[cfg(feature = "mcp")]
         "create-skill" => {
             boxed(|| agents::create_skill_cmd(pools, registry_url, rest, writer)).await
         }
         #[cfg(feature = "mcp")]
-        "grant-skill" => {
-            boxed(|| agents::grant_skill_cmd(pools, registry_url, rest, writer)).await
-        }
+        "grant-skill" => boxed(|| agents::grant_skill_cmd(pools, registry_url, rest, writer)).await,
         #[cfg(feature = "mcp")]
         "revoke-skill" => {
             boxed(|| agents::revoke_skill_cmd(pools, registry_url, rest, writer)).await
         }
         #[cfg(feature = "mcp")]
-        "list-skills" => {
-            boxed(|| agents::list_skills_cmd(pools, registry_url, rest, writer)).await
-        }
+        "list-skills" => boxed(|| agents::list_skills_cmd(pools, registry_url, rest, writer)).await,
         #[cfg(feature = "mcp")]
         "create-user-key" => {
             boxed(|| agents::create_user_key_cmd(pools, registry_url, rest, writer)).await
@@ -647,13 +637,11 @@ async fn access_verb<W: Write + Send, DB: TenantDb>(
         }
         #[cfg(feature = "mcp")]
         "map-skill-permission" => {
-            boxed(|| agents::map_skill_permission_cmd(pools, registry_url, rest, writer))
-                .await
+            boxed(|| agents::map_skill_permission_cmd(pools, registry_url, rest, writer)).await
         }
         #[cfg(feature = "mcp")]
         "unmap-skill-permission" => {
-            boxed(|| agents::unmap_skill_permission_cmd(pools, registry_url, rest, writer))
-                .await
+            boxed(|| agents::unmap_skill_permission_cmd(pools, registry_url, rest, writer)).await
         }
         _ => return None,
     };

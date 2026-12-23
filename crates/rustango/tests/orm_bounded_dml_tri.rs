@@ -686,7 +686,11 @@ async fn distinct_on_dml_is_refused(pool: &Pool) {
     assert_eq!(gone, keys.len() as u64);
 
     // Plain `distinct` drops no whole row, with a limit too.
-    let one = Item::objects().distinct().limit(1).compile_delete().unwrap();
+    let one = Item::objects()
+        .distinct()
+        .limit(1)
+        .compile_delete()
+        .unwrap();
     assert_eq!(rustango::sql::delete_pool(&one, pool).await.unwrap(), 1);
 }
 

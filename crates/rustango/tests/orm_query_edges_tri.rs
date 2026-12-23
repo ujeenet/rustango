@@ -1927,7 +1927,10 @@ async fn calls_after_a_set_operation(pool: &Pool) {
     let ids = |rows: Vec<Item>| rows.iter().map(|i| i.id).collect::<Vec<_>>();
     let refused = |what: &str, e: Option<ExecError>| {
         assert!(
-            matches!(e, Some(ExecError::Query(QueryError::AfterSetOperation { .. }))),
+            matches!(
+                e,
+                Some(ExecError::Query(QueryError::AfterSetOperation { .. }))
+            ),
             "{what}: {e:?}"
         );
     };
@@ -1938,8 +1941,14 @@ async fn calls_after_a_set_operation(pool: &Pool) {
         ("distinct", of("a").union_all(of("a")).distinct()),
         ("distinct_on", both().distinct_on(&["category"])),
         ("scopes", both().without_global_scopes()),
-        ("difference", of("a").difference(of("b")).filter("id", 1_i64)),
-        ("intersection", of("a").intersection(of("a")).filter("id", 1_i64)),
+        (
+            "difference",
+            of("a").difference(of("b")).filter("id", 1_i64),
+        ),
+        (
+            "intersection",
+            of("a").intersection(of("a")).filter("id", 1_i64),
+        ),
         ("between", both().filter("id", 1_i64).union(of("a"))),
     ];
     for (what, qs) in late {
@@ -1953,7 +1962,11 @@ async fn calls_after_a_set_operation(pool: &Pool) {
     refused("in_bulk", bulk.err());
     refused("latest", both().latest("middle", pool).await.err());
     let pets = || Pet::objects();
-    let e = pets().union(pets()).select_related("owner").fetch(pool).await;
+    let e = pets()
+        .union(pets())
+        .select_related("owner")
+        .fetch(pool)
+        .await;
     refused("select_related", e.err());
     // A typo keeps its own error.
     let e = both().filter("nope", 1_i64).compile().unwrap_err();

@@ -3472,11 +3472,7 @@ where
         } else {
             self.filter(&format!("{field}__isnull"), false)
         };
-        let rows = set
-            .reorder(&[(field, desc)])
-            .limit(1)
-            .fetch(pool)
-            .await?;
+        let rows = set.reorder(&[(field, desc)]).limit(1).fetch(pool).await?;
         Ok(rows.into_iter().next())
     }
 

@@ -364,7 +364,9 @@ async fn set_expressions_read_old_values(pool: &Pool) {
 async fn nested_set_expressions_read_old_values(pool: &Pool) {
     use rustango::core::{case, Expr, JsonAs};
     author(1, "none", "free")
-        .insert(pool).await.expect("author");
+        .insert(pool)
+        .await
+        .expect("author");
     let write = |name: Expr| {
         Author::objects()
             .filter("id", 1_i64)
@@ -455,7 +457,11 @@ async fn nested_set_expressions_read_old_values(pool: &Pool) {
         ("aliased", own, 5),
         ("subquery", Expr::Subquery(Box::new(weight())), 50),
         ("exists", flag(WhereExpr::Exists(exists(50))).into(), 1),
-        ("not exists", flag(WhereExpr::NotExists(exists(100))).into(), 1),
+        (
+            "not exists",
+            flag(WhereExpr::NotExists(exists(100))).into(),
+            1,
+        ),
         (
             "in subquery",
             flag(WhereExpr::InSubquery {

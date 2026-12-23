@@ -369,8 +369,7 @@ async fn into_public(
     check_public_is_replaceable(target_url).await?;
     // The dump names their objects where the registry has them; they
     // move with the tables into `public` (#2210).
-    let used =
-        extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
+    let used = extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
     refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
     let pool = crate::sql::PgPoolOptions::new()
         .max_connections(1)
@@ -390,8 +389,7 @@ async fn into_public(
     refused?;
     // One in the tenant's schema comes with the dump, which creates
     // that schema; `before` cannot (#2386).
-    let (own, other): (Vec<&Extension>, _) =
-        used.iter().partition(|e| e.schema == schema.as_str());
+    let (own, other): (Vec<&Extension>, _) = used.iter().partition(|e| e.schema == schema.as_str());
     let extensions = own.iter().map(|e| e.name.clone()).collect();
     let before = other.iter().flat_map(|e| e.create_in(&e.schema)).collect();
     let mut after: Vec<String> = used
