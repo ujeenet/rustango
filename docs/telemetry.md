@@ -268,7 +268,7 @@ help very little. **Look for the longest bar that has nothing inside it.** That 
 Open <http://acme.localhost:8080/broken>. The browser shows an error, and that is right. Find `GET /broken` and click its
 first row:
 
-[![The trace of GET /broken: the request has a red mark and the status 500, and its last step is save_article with INSERT article](img/telemetry-error.png)](img/telemetry-error.png)
+[![The trace of GET /broken: the request has a red mark and error.type 23505, and in its last step, save_article, the query INSERT article has a red mark too](img/telemetry-error.png)](img/telemetry-error.png)
 
 - The red mark says that the request failed. `error.type` says how: `23505`, the database's code for "this value is taken".
 - `SELECT article` went well. The last step before the end was `save_article`, with the query `INSERT article`. The query
