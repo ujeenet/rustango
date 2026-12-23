@@ -720,11 +720,14 @@ fn unique_now() -> chrono::DateTime<chrono::Utc> {
         0..=SECOND => last.saturating_add(1),
         _ => nanos,
     };
-    let last = LAST
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
-            Some(next(last))
-        })
-        .unwrap_or_default();
+    // A CAS loop: `fetch_update` is deprecated on newer toolchains, `try_update` is past the MSRV.
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        match LAST.compare_exchange_weak(last, next(last), Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(seen) => last = seen,
+        }
+    }
     chrono::DateTime::from_timestamp_nanos(next(last))
 }
 

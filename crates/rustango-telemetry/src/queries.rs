@@ -222,16 +222,17 @@ impl Queries {
     fn has_room(&self) -> bool {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let second = now.unwrap_or_default().as_secs() << 32;
-        let counted = self
-            .window
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |w| {
-                Some(if w >> 32 << 32 == second {
-                    w + 1
-                } else {
-                    second + 1
-                })
-            });
-        let before = counted.unwrap_or_default();
+        let next = |w: u64| if w >> 32 << 32 == second { w + 1 } else { second + 1 };
+        // A CAS loop: `fetch_update` is deprecated on newer toolchains, `try_update` is past the MSRV.
+        let mut before = self.window.load(Ordering::Relaxed);
+        while let Err(seen) = self.window.compare_exchange_weak(
+            before,
+            next(before),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            before = seen;
+        }
         before >> 32 << 32 != second || before - second < PER_SECOND
     }
 }
