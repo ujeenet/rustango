@@ -113,6 +113,7 @@ async fn records_of(
 
 /// Whether the run that had `slug` before may not have it back. A record
 /// with no live tenant is what that run left: the new run reclaims it.
+#[cfg(feature = "webhook")]
 pub(crate) async fn slug_lost(registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
     for record in records_of(registry, slug).await? {
         if record.live_org(registry).await?.is_some() {

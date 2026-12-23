@@ -54,6 +54,7 @@ pub struct Rate {
 }
 
 /// JSON key `path`, model field `slug`.
+#[cfg(feature = "serializer")]
 #[derive(rustango::Serializer, serde::Deserialize, Default)]
 #[serializer(model = Page)]
 struct PageByPath {
@@ -412,6 +413,11 @@ async fn a_strict_put_creates_and_replaces(pool: &Pool) {
 }
 
 /// The key goes in under the name the serializer reads it by.
+#[cfg(not(feature = "serializer"))]
+async fn a_renamed_key_comes_from_the_url(_pool: &Pool) {}
+
+/// The key goes in under the name the serializer reads it by.
+#[cfg(feature = "serializer")]
 async fn a_renamed_key_comes_from_the_url(pool: &Pool) {
     for strict in [false, true] {
         let app = pages()

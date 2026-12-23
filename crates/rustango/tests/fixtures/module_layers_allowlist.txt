@@ -15,6 +15,7 @@ i18n -> admin: i18n admin editor uses admin session/CSRF
 auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
 panic_guard -> middleware::request_id: panic log carries RequestId
+panic_guard -> middleware::access_log: the panic line hides what redact_paths lists
 panic_guard -> http::error_format: the panic 500 is tagged for the error renderer
 panic_guard -> http::api_errors: the tag carries the panic 500 as an ApiError
 auth::permissions -> tenancy: the engine returns TenancyError
