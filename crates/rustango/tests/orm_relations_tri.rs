@@ -1015,16 +1015,6 @@ async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
     let sliced = [
         ("limit", Row::objects().limit(5), 5),
         ("offset", Row::objects().offset(5), 5),
-        (
-            "head limit",
-            Row::objects().limit(5).union(Row::objects()),
-            10,
-        ),
-        (
-            "head offset",
-            Row::objects().offset(5).union(Row::objects()),
-            10,
-        ),
     ];
     for (what, qs, want) in sliced {
         let got = qs
@@ -1033,6 +1023,20 @@ async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
             .unwrap_or_else(|e| panic!("{what}: one list bind: {e}"));
         assert_eq!(got.len(), want, "{what}");
     }
+    // The key list would filter the first queryset only.
+    let err = Row::objects()
+        .limit(5)
+        .union(Row::objects())
+        .in_bulk(Row::id, 0..70_000_i64, |r| r.id, pool)
+        .await
+        .expect_err("keys after a set operation");
+    assert!(
+        matches!(
+            err,
+            ExecError::Query(rustango::core::QueryError::AfterSetOperation { .. })
+        ),
+        "{err}"
+    );
 }
 
 const KEYS: i64 = 70_000;

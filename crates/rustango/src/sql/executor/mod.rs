@@ -3447,7 +3447,8 @@ where
     /// nothing matches. It replaces any `order_by` already set.
     ///
     /// # Errors
-    /// As [`FetcherPool::fetch`].
+    /// As [`FetcherPool::fetch`]. After a set operation a nullable `field`
+    /// is refused: [`QueryError::AfterSetOperation`](crate::core::QueryError).
     pub async fn earliest(self, field: &str, pool: &Pool) -> Result<Option<T>, ExecError> {
         self.end_by(field, false, pool).await
     }
@@ -3456,7 +3457,7 @@ where
     /// nothing matches. It replaces any `order_by` already set.
     ///
     /// # Errors
-    /// As [`FetcherPool::fetch`].
+    /// As [`Self::earliest`].
     pub async fn latest(self, field: &str, pool: &Pool) -> Result<Option<T>, ExecError> {
         self.end_by(field, true, pool).await
     }
@@ -3464,8 +3465,14 @@ where
     /// One end of `field`. NULLs are skipped, as each backend sorts them
     /// to a different end.
     async fn end_by(self, field: &str, desc: bool, pool: &Pool) -> Result<Option<T>, ExecError> {
-        let rows = self
-            .filter(&format!("{field}__isnull"), false)
+        // Merged rows take no filter; a column with no NULLs needs none.
+        let no_nulls = T::SCHEMA.field(field).is_some_and(|f| !f.nullable);
+        let set = if self.has_set_operation() && no_nulls {
+            self
+        } else {
+            self.filter(&format!("{field}__isnull"), false)
+        };
+        let rows = set
             .reorder(&[(field, desc)])
             .limit(1)
             .fetch(pool)

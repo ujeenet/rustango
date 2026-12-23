@@ -68,6 +68,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- MySQL and MariaDB: an `update` that sets a column and also reads it through a JSON path, a subquery or the table's own name reads the old value, as on PostgreSQL and SQLite. Before, it stored the new one. Two such values that need each other's column are refused, as a plain swap is.
+- After `union`, `union_all`, `intersection` or `difference`, a filter, a join, `distinct`, `select_related` or a scope change fails with the new `QueryError::AfterSetOperation`. Before, it reached only the first queryset, so `find` and `contains_pk` could answer for the wrong row. `earliest` and `latest` read the merged rows; on a nullable column they fail too. `none()` before a set operation empties only that queryset.
+- `delete` and `update` on a `distinct_on` queryset fail with the new `QueryError::DistinctOnDml`, also with a limit, and so do `prune` and `prune --pretend`. Before, the `distinct_on` was dropped and every matching row was written.
 - The two-factor pages of a tenant user work in an app with its own routes, as every new project has: `/account/totp`, `/account/totp/disable` and the code step `/login/totp` answered 404. See UPGRADING.md if your app has a page of its own there.
 - A `sum` over a decimal or float column of a joined model keeps its fraction. Before, the total was rounded to a whole number on every database: `13.15` came back as `13`. Relation totals (`annotate_sum` and the like) over a `Decimal` read back as `Decimal` on SQLite too. See UPGRADING.md.
 - MySQL and MariaDB: `x IN (...) AND y >= ...` uses an index on `(x, y)` for the range again. A list of up to 128 values goes as plain values, padded to 1, 4, 16, 64 or 128 so few statement texts exist; a longer one is still one JSON value. With 300,000 rows and four values the read took 13 ms in place of 36, and MariaDB no longer scans the table.
