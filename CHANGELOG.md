@@ -76,6 +76,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- Route layers are built once on every serve path, also behind the engine v2 boot gate and on each host branch of a tenancy server. Before, there they were built again per request, so a layer's own state, such as a `ConcurrencyLimitLayer`'s limit, was not shared.
 - With a custom user model on `rustango_users`, FK write checks, `where_has` scopes, template views, fixtures and content types use it, not the framework `User`. The admin and the migrations now pick a table's model by the same rule.
 - SQLite: a batched migration step whose batch key is a uuid runs. Before, it failed with a decoding error, as SQLite stores a uuid as a blob.
 - MySQL and MariaDB: an `update` that sets a column and also reads it through a JSON path, a subquery or the table's own name reads the old value, as on PostgreSQL and SQLite. Before, it stored the new one. Two such values that need each other's column are refused, as a plain swap is.
