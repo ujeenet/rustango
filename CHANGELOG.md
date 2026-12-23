@@ -73,6 +73,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- ViewSet: without `ordering_fields`, `?ordering=` no longer sorts on a `requires_perm` field the caller lacks the codename for. Before, the hidden column's order showed through the rows.
 - SQLite: a batched migration step whose batch key is a uuid runs. Before, it failed with a decoding error, as SQLite stores a uuid as a blob.
 - MySQL and MariaDB: an `update` that sets a column and also reads it through a JSON path, a subquery or the table's own name reads the old value, as on PostgreSQL and SQLite. Before, it stored the new one. Two such values that need each other's column are refused, as a plain swap is.
 - After `union`, `union_all`, `intersection` or `difference`, a filter, a join, `distinct`, `select_related` or a scope change fails with the new `QueryError::AfterSetOperation`. Before, it reached only the first queryset, so `find` and `contains_pk` could answer for the wrong row. `earliest` and `latest` read the merged rows; on a nullable column they fail too. `none()` before a set operation empties only that queryset.

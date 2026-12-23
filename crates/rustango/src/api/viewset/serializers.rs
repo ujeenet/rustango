@@ -74,6 +74,9 @@ pub(super) struct RenderPlan {
     /// The `many(writable)` fields it shows.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     pub(super) links: Vec<MountedLink>,
+    /// The fields it shows only to holders of one of these codenames.
+    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    pub(super) hidden_unless: Vec<(String, Vec<&'static str>)>,
 }
 
 /// The two shapes a ViewSet answers with, and the links its writes store.
@@ -298,6 +301,7 @@ impl ViewSet {
             joins,
             prefetch,
             links: self.mounted_links(Some(bridge)),
+            hidden_unless: bridge.hidden_unless(),
         }
     }
 }
