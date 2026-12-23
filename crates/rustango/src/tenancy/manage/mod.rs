@@ -287,6 +287,9 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         pools,
         registry_url,
     };
+    if let Some(done) = boxed(|| access_verb(pools, registry_url, cmd, &args[1..], writer)).await {
+        return done;
+    }
 
     match cmd {
         "" | "help" | "--help" | "-h" => {
@@ -404,38 +407,6 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         "list-runs" => boxed(|| inspect::list_runs(pools, &args[1..], writer)).await,
         "show-run" => boxed(|| inspect::show_run(pools, &args[1..], writer)).await,
         "audit-log" => boxed(|| inspect::audit_log(pools, &args[1..], writer)).await,
-        "create-user" => {
-            boxed(|| users::create_user_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "create-superuser" => {
-            boxed(|| users::create_superuser_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "set-superuser" => {
-            boxed(|| users::set_superuser_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "passkey")]
-        "revoke-passkey" => {
-            boxed(|| users::revoke_passkey_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "totp")]
-        "reset-user-totp" => {
-            boxed(|| users::reset_user_totp_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "reset-password" => {
-            boxed(|| users::reset_password_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "set-password-link" => {
-            boxed(|| tenants::set_password_link(pools, &args[1..], writer)).await
-        }
-        "reset-operator-password" => {
-            boxed(|| users::reset_operator_password_cmd(pools, &args[1..], writer)).await
-        }
-        "change-password" => {
-            boxed(|| users::change_password_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "change-operator-password" => {
-            boxed(|| users::change_operator_password_cmd(pools, &args[1..], writer)).await
-        }
         "run-server" | "runserver" => server::run_server_cmd(),
         "init-tenancy" => {
             args::no_args(&args[1..], cmd)?;
@@ -498,67 +469,6 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             "db:restore --clean is refused in a tenancy project: schema `public` is the registry"
                 .into(),
         )),
-        "create-role" => boxed(|| roles::create_role_cmd(pools, &args[1..], writer)).await,
-        "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, &args[1..], writer)).await,
-        "clear-builtin-grants" => {
-            boxed(|| roles::clear_builtin_grants_cmd(pools, &args[1..], writer)).await
-        }
-        "list-roles" => boxed(|| roles::list_roles_cmd(pools, &args[1..], writer)).await,
-        "assign-role" => boxed(|| roles::assign_role_cmd(pools, &args[1..], writer)).await,
-        "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, &args[1..], writer)).await,
-        "grant-perm" => boxed(|| roles::grant_perm_cmd(pools, &args[1..], writer)).await,
-        "revoke-perm" => boxed(|| roles::revoke_perm_cmd(pools, &args[1..], writer)).await,
-        "create-api-key" => boxed(|| roles::create_api_key_cmd(pools, &args[1..], writer)).await,
-        #[cfg(feature = "mcp")]
-        "create-agent" => {
-            boxed(|| agents::create_agent_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "rotate-agent-secret" => {
-            boxed(|| agents::rotate_agent_secret_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "list-agents" => {
-            boxed(|| agents::list_agents_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "create-skill" => {
-            boxed(|| agents::create_skill_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "grant-skill" => {
-            boxed(|| agents::grant_skill_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "revoke-skill" => {
-            boxed(|| agents::revoke_skill_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "list-skills" => {
-            boxed(|| agents::list_skills_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "create-user-key" => {
-            boxed(|| agents::create_user_key_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "list-user-keys" => {
-            boxed(|| agents::list_user_keys_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "revoke-user-key" => {
-            boxed(|| agents::revoke_user_key_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "map-skill-permission" => {
-            boxed(|| agents::map_skill_permission_cmd(pools, registry_url, &args[1..], writer))
-                .await
-        }
-        #[cfg(feature = "mcp")]
-        "unmap-skill-permission" => {
-            boxed(|| agents::unmap_skill_permission_cmd(pools, registry_url, &args[1..], writer))
-                .await
-        }
         // The SSO providers live per tenant, which the registry pool can't see (#2359).
         // Tenant-scoped files are compared with each tenant's ledger.
         "check" => {
@@ -641,6 +551,113 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         .await
         .map_err(TenancyError::Migrate),
     }
+}
+
+/// The user, role, permission and agent verbs; `None` for any other verb.
+async fn access_verb<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    cmd: &str,
+    rest: &[String],
+    writer: &mut W,
+) -> Option<Result<(), TenancyError>> {
+    let done = match cmd {
+        "create-user" => {
+            boxed(|| users::create_user_cmd(pools, registry_url, rest, writer)).await
+        }
+        "create-superuser" => {
+            boxed(|| users::create_superuser_cmd(pools, registry_url, rest, writer)).await
+        }
+        "set-superuser" => {
+            boxed(|| users::set_superuser_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "passkey")]
+        "revoke-passkey" => {
+            boxed(|| users::revoke_passkey_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "totp")]
+        "reset-user-totp" => {
+            boxed(|| users::reset_user_totp_cmd(pools, registry_url, rest, writer)).await
+        }
+        "reset-password" => {
+            boxed(|| users::reset_password_cmd(pools, registry_url, rest, writer)).await
+        }
+        "set-password-link" => {
+            boxed(|| tenants::set_password_link(pools, rest, writer)).await
+        }
+        "reset-operator-password" => {
+            boxed(|| users::reset_operator_password_cmd(pools, rest, writer)).await
+        }
+        "change-password" => {
+            boxed(|| users::change_password_cmd(pools, registry_url, rest, writer)).await
+        }
+        "change-operator-password" => {
+            boxed(|| users::change_operator_password_cmd(pools, rest, writer)).await
+        }
+        "create-role" => boxed(|| roles::create_role_cmd(pools, rest, writer)).await,
+        "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, rest, writer)).await,
+        "clear-builtin-grants" => {
+            boxed(|| roles::clear_builtin_grants_cmd(pools, rest, writer)).await
+        }
+        "list-roles" => boxed(|| roles::list_roles_cmd(pools, rest, writer)).await,
+        "assign-role" => boxed(|| roles::assign_role_cmd(pools, rest, writer)).await,
+        "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, rest, writer)).await,
+        "grant-perm" => boxed(|| roles::grant_perm_cmd(pools, rest, writer)).await,
+        "revoke-perm" => boxed(|| roles::revoke_perm_cmd(pools, rest, writer)).await,
+        "create-api-key" => boxed(|| roles::create_api_key_cmd(pools, rest, writer)).await,
+        #[cfg(feature = "mcp")]
+        "create-agent" => {
+            boxed(|| agents::create_agent_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "rotate-agent-secret" => {
+            boxed(|| agents::rotate_agent_secret_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "list-agents" => {
+            boxed(|| agents::list_agents_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "create-skill" => {
+            boxed(|| agents::create_skill_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "grant-skill" => {
+            boxed(|| agents::grant_skill_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "revoke-skill" => {
+            boxed(|| agents::revoke_skill_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "list-skills" => {
+            boxed(|| agents::list_skills_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "create-user-key" => {
+            boxed(|| agents::create_user_key_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "list-user-keys" => {
+            boxed(|| agents::list_user_keys_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "revoke-user-key" => {
+            boxed(|| agents::revoke_user_key_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "map-skill-permission" => {
+            boxed(|| agents::map_skill_permission_cmd(pools, registry_url, rest, writer))
+                .await
+        }
+        #[cfg(feature = "mcp")]
+        "unmap-skill-permission" => {
+            boxed(|| agents::unmap_skill_permission_cmd(pools, registry_url, rest, writer))
+                .await
+        }
+        _ => return None,
+    };
+    Some(done)
 }
 
 use crate::migrate::boxed;

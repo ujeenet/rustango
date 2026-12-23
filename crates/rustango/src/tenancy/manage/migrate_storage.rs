@@ -247,51 +247,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             )
         }
         // A database-mode tenant lives in `public` (#2189).
-        (None, Some(schema)) => {
-            check_public_is_replaceable(&target_url).await?;
-            // The dump names their objects where the registry has them; they
-            // move with the tables into `public` (#2210).
-            let used =
-                extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
-            refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
-            let pool = crate::sql::PgPoolOptions::new()
-                .max_connections(1)
-                .connect(&target_url)
-                .await?;
-            // Only what the target lacks needs trust to create (#2385).
-            let refused = async {
-                let missing = missing_on(&pool, &used, schema.as_str()).await?;
-                let present = used
-                    .iter()
-                    .filter(|e| !missing.iter().any(|m| m.name == e.name));
-                refuse_foreign_owned(&pool, present).await?;
-                refuse_untrusted(&pool, &missing, &parsed.allow_extensions, "the target").await
-            }
-            .await;
-            pool.close().await;
-            refused?;
-            // One in the tenant's schema comes with the dump, which creates
-            // that schema; `before` cannot (#2386).
-            let (own, other): (Vec<&Extension>, _) =
-                used.iter().partition(|e| e.schema == schema.as_str());
-            let extensions = own.iter().map(|e| e.name.clone()).collect();
-            let before = other.iter().flat_map(|e| e.create_in(&e.schema)).collect();
-            let mut after: Vec<String> = used
-                .iter()
-                .flat_map(|e| e.move_to(schema.as_str()))
-                .collect();
-            // `--no-acl` drops the default grant, which other app roles need.
-            after.extend([
-                "DROP SCHEMA public".to_owned(),
-                format!("ALTER SCHEMA {} RENAME TO public", schema.quoted()),
-                "GRANT USAGE ON SCHEMA public TO PUBLIC".to_owned(),
-            ]);
-            Restore::Dump {
-                extensions,
-                before,
-                after,
-            }
-        }
+        (None, Some(schema)) => into_public(pools, &parsed, &target_url, schema).await?,
         (None, None) => Restore::Dump {
             extensions: Vec::new(),
             before: Vec::new(),
@@ -401,6 +357,58 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         old_copy_advice(source_schema.as_ref(), &source_ref, made.as_ref())
     )?;
     Ok(())
+}
+
+/// The plan for a schema-mode tenant moving into `public` of its own database.
+async fn into_public(
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
+    parsed: &MigrateStorageArgs,
+    target_url: &str,
+    schema: &SchemaName,
+) -> Result<Restore, TenancyError> {
+    check_public_is_replaceable(target_url).await?;
+    // The dump names their objects where the registry has them; they
+    // move with the tables into `public` (#2210).
+    let used =
+        extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
+    refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
+    let pool = crate::sql::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(target_url)
+        .await?;
+    // Only what the target lacks needs trust to create (#2385).
+    let refused = async {
+        let missing = missing_on(&pool, &used, schema.as_str()).await?;
+        let present = used
+            .iter()
+            .filter(|e| !missing.iter().any(|m| m.name == e.name));
+        refuse_foreign_owned(&pool, present).await?;
+        refuse_untrusted(&pool, &missing, &parsed.allow_extensions, "the target").await
+    }
+    .await;
+    pool.close().await;
+    refused?;
+    // One in the tenant's schema comes with the dump, which creates
+    // that schema; `before` cannot (#2386).
+    let (own, other): (Vec<&Extension>, _) =
+        used.iter().partition(|e| e.schema == schema.as_str());
+    let extensions = own.iter().map(|e| e.name.clone()).collect();
+    let before = other.iter().flat_map(|e| e.create_in(&e.schema)).collect();
+    let mut after: Vec<String> = used
+        .iter()
+        .flat_map(|e| e.move_to(schema.as_str()))
+        .collect();
+    // `--no-acl` drops the default grant, which other app roles need.
+    after.extend([
+        "DROP SCHEMA public".to_owned(),
+        format!("ALTER SCHEMA {} RENAME TO public", schema.quoted()),
+        "GRANT USAGE ON SCHEMA public TO PUBLIC".to_owned(),
+    ]);
+    Ok(Restore::Dump {
+        extensions,
+        before,
+        after,
+    })
 }
 
 /// How the data moves, decided before the tenant goes offline.
