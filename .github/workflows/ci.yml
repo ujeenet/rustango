@@ -1836,6 +1836,7 @@ jobs:
           binary(=jobs_tenant_tri) |
           binary(=schedules_engine_tri) |
           binary(=schedules_pages_tri) |
+          binary(=telemetry_jobs_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
           binary(=tenant_migrated_hook_tri) |

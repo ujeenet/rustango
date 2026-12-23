@@ -389,6 +389,94 @@ async fn a_key_of_the_apps_own_stays() {
     assert!(span("process number").links.links.is_empty());
 }
 
+/// Refuses a key it does not know; one try, so it is dead at once.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Strict {
+    n: i64,
+}
+
+impl Job for Strict {
+    const NAME: &'static str = "strict";
+    const MAX_ATTEMPTS: u32 = 1;
+    async fn run(&self) -> Result<(), JobError> {
+        RAN.lock().unwrap().push(format!("strict {}", self.n));
+        Ok(())
+    }
+}
+
+/// Sent through the wrapper and run by a worker without it: what a rolling
+/// deploy does, and why `without_key` goes first.
+#[tokio::test]
+async fn a_worker_without_the_wrapper() {
+    let _one = recorder().await;
+    let entry = serde_json::json!({ "a": 1 });
+    for key in [true, false] {
+        OPEN.lock().unwrap().clear();
+        RAN.lock().unwrap().clear();
+        let pool = Backend::Sqlite.pool().await.unwrap();
+        DatabaseJobQueue::ensure_table(&pool).await.unwrap();
+        let mut sender =
+            traced_queue(DatabaseJobQueue::new(pool.clone()).allow_unregistered_dispatch());
+        if !key {
+            sender = sender.without_key();
+        }
+        request(async {
+            sender.dispatch(&plain()).await.unwrap();
+            sender.dispatch(&Strict { n: 7 }).await.unwrap();
+            let map = entry.as_object().unwrap().clone();
+            sender.dispatch(&Open(map)).await.unwrap();
+        })
+        .await;
+        let worker =
+            DatabaseJobQueue::with_workers(pool, 1).poll_interval(Duration::from_millis(20));
+        worker.register::<Plain>().await;
+        worker.register::<Strict>().await;
+        worker.register::<Open>().await;
+        worker.start().await;
+        until("the last job", || !OPEN.lock().unwrap().is_empty()).await;
+        worker.shutdown().await;
+        let open = OPEN.lock().unwrap()[0].clone();
+        assert_eq!(open.get("_trace").is_some(), key, "{open}");
+        if key {
+            assert_eq!(ran(), [PLANTED], "the strict one never ran");
+        } else {
+            assert_eq!(ran(), [PLANTED, "strict 7"]);
+            assert_eq!(open, entry);
+        }
+    }
+}
+
+/// With `without_key` a worker still takes the key out and makes the link.
+#[tokio::test]
+async fn without_key_still_reads_it() {
+    let _one = recorder().await;
+    RAN.lock().unwrap().clear();
+    let pool = Backend::Sqlite.pool().await.unwrap();
+    DatabaseJobQueue::ensure_table(&pool).await.unwrap();
+    let sender = traced_queue(DatabaseJobQueue::new(pool.clone()).allow_unregistered_dispatch());
+    let worker = traced_queue(
+        DatabaseJobQueue::with_workers(pool, 1).poll_interval(Duration::from_millis(20)),
+    )
+    .without_key();
+    worker.register::<Strict>().await;
+    request(async {
+        sender.dispatch(&Strict { n: 1 }).await.unwrap();
+        worker.dispatch(&Strict { n: 2 }).await.unwrap();
+    })
+    .await;
+    worker.start().await;
+    until("both runs", || {
+        names().iter().filter(|n| *n == "process strict").count() == 2
+    })
+    .await;
+    worker.shutdown().await;
+    assert_eq!(ran(), ["strict 1", "strict 2"]);
+    let runs = spans().into_iter().filter(|s| s.name == "process strict");
+    let links: Vec<usize> = runs.map(|s| s.links.links.len()).collect();
+    assert_eq!(links, [1, 0]);
+}
+
 #[derive(Serialize, Deserialize)]
 struct Reset {
     link: String,

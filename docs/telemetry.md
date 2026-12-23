@@ -345,7 +345,21 @@ and a spawned block has already forgotten the request.
 
 ### A background job
 
-Wrap the queue. Then register and send through the wrapped one:
+Wrap the queue. Then register and send through the wrapped one.
+
+> **Your app already runs? Then deploy two times.** During a deploy old servers still work, and an old worker does not know
+> the key that the wrapper puts into a job.
+>
+> 1. First deploy: `traced_queue(..).without_key()`, on every server. It reads the key, but puts none in.
+> 2. Second deploy: remove `.without_key()`. Now the runs have links.
+>
+> **To remove the wrapper**, or to go back to a version without it, do the same in reverse. Deploy `.without_key()`. Wait
+> until no older job is left: delayed jobs, jobs that wait for the next try, and failed jobs you may start again. Then remove
+> the wrapper.
+>
+> **What happens if you do it in one step?** An old worker gets a job with the key. Most jobs ignore it. A job with
+> `deny_unknown_fields` or an enum cannot be read: it fails, and after its last try it is dead (after about 15 seconds with
+> the normal settings). A map, or a field with `#[serde(flatten)]`, gets one entry more, `_trace`.
 
 ```rust
 Cli::new().jobs(|init| async move {
@@ -390,10 +404,15 @@ sampler that starts with `parentbased_`.
 **How does the job know?** The wrapper adds one key to the stored payload, `_trace`, with the ids. The worker takes it out
 before your job sees it. A sealed job stays sealed, and the key is sealed with it. Three things to know:
 
-- **Give all workers this version first**, then send through the wrapper. A worker without the wrapper sees the key. Most
-  jobs ignore it. A job with `deny_unknown_fields`, an enum and a map do not.
+- A worker without the wrapper sees the key. That is why you deploy two times, as above.
 - A payload that is not an object, such as `struct Resize(i64)`, has no place for the key. The run has a span, but no link.
 - A payload that has a key `_trace` of its own keeps it, and has no link.
+
+A job whose stored payload cannot be read has no span: it fails before the wrapper knows about it. Look for it on the Jobs
+page of the admin.
+
+Do you use [schedules](schedules.md)? Install them on the queue inside: `schedules.install(queue.inner())`. Their pages work
+with the wrapper.
 
 `register_email_job`, `dispatch_email` and webhooks take the wrapped queue as well. The warning about two mailers on one job
 table does not see through the wrapper. For what only the inner queue can do, write `queue.inner()`, for example
@@ -444,9 +463,9 @@ async fn cache() -> Result<(), CacheError> {
 
 - Only calls inside a request, a job or a task make a span. Rate limits and locks use a cache all day long.
 - A cache that rustango builds from `[cache]` in the settings has no spans. Build it in your code and wrap it.
-- Switch on this crate's feature for your database (`postgres`, `mysql` or `sqlite`). rustango checks that workers do not use
-  the cache of the main database, and with the wrong feature that check cannot look through the wrapper. With none of the
-  three, `cargo build` stops and says so.
+- Switch on one of this crate's database features: `postgres`, `mysql` or `sqlite`. rustango checks that workers do not use
+  the cache of the main database, and that check needs any one of the three to look through the wrapper. With none,
+  `cargo build` stops and says so.
 
 ### Files
 
@@ -481,6 +500,8 @@ Now each sign-in on a page of rustango, good or refused, makes a short span `log
 `inactive`, `locked`, `no_access` or `other`. `login.source` says which page: `admin`, `jwt` and so on. If you check
 passwords in your own code, call `send_user_logged_in` and `send_user_login_failed` from
 `rustango::orm::signals::auth` there too.
+
+A sign-in on the admin stands alone, in a trace of its own: `trace()` does not go around the admin's pages.
 
 ### Too many spans?
 

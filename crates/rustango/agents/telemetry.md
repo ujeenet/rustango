@@ -66,7 +66,7 @@ async fn main() {
 - Never list a network with your proxy or load balancer in `trust_callers`: every visitor would be trusted.
 - Only routes given to `trace()` are traced, not the admin or `nest_with`.
 - After `traced_queue` handlers take `Extension<Arc<TracedQueue<DatabaseJobQueue>>>`; the old type compiles and answers 500.
-- Register and send jobs through the wrapper, and update workers before senders: the payload gets a key `_trace`.
+- Register and send jobs through the wrapper: the payload gets a key `_trace`. In a running app deploy `traced_queue(q).without_key()` first, then without it; the reverse to remove it. Else strict payloads fail on old workers.
 
 ## Full guide
 

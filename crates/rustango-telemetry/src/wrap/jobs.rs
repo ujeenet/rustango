@@ -29,6 +29,14 @@ use super::{failed, part_span, watched};
 /// carries a key `_trace` in its payload, which only a handler registered
 /// through it takes out again.
 ///
+/// **Two deploys.** A worker that does not have the wrapper yet sees the key.
+/// Deploy [`without_key`](TracedQueue::without_key) first, to all servers, and
+/// without it second. To remove the wrapper, or go back to a version without
+/// it, deploy `without_key` again and wait until no older job is left, also
+/// delayed, retried and failed ones. Otherwise a job with
+/// `deny_unknown_fields`, or an enum, fails until its tries are used up, and a
+/// map or a field with `#[serde(flatten)]` gets one entry more.
+///
 /// ```
 /// use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry as _, JobSink as _};
 /// use rustango_telemetry::traced_queue;
@@ -54,13 +62,18 @@ use super::{failed, part_span, watched};
 /// # }
 /// ```
 pub fn traced_queue<Q>(queue: Q) -> TracedQueue<Q> {
-    TracedQueue { inner: queue }
+    TracedQueue {
+        inner: queue,
+        key: true,
+    }
 }
 
 /// A queue whose jobs are traced; see [`traced_queue`].
 #[derive(Clone, Debug)]
 pub struct TracedQueue<Q> {
     inner: Q,
+    /// Whether a job sent through it carries [`KEY`].
+    key: bool,
 }
 
 impl<Q> TracedQueue<Q> {
@@ -68,6 +81,25 @@ impl<Q> TracedQueue<Q> {
     /// `on_dead_letter`. A job sent straight to it has no link.
     pub fn inner(&self) -> &Q {
         &self.inner
+    }
+
+    /// Put no key into the jobs it sends, and still take it out of those it
+    /// runs: the first deploy with the wrapper, and the last. The runs have
+    /// their spans; those of jobs it sent have no link.
+    ///
+    /// ```
+    /// # use rustango::jobs::InMemoryJobQueue;
+    /// # use rustango_telemetry::traced_queue;
+    /// let queue = traced_queue(InMemoryJobQueue::new()).without_key();
+    /// ```
+    #[must_use]
+    pub fn without_key(mut self) -> Self {
+        self.key = false;
+        self
+    }
+
+    fn with_sender<T: Job>(&self, payload: &T) -> Option<Traced<T>> {
+        self.key.then(|| Traced::with_sender(payload)).flatten()
     }
 }
 
@@ -97,14 +129,14 @@ impl<Q: JobRegistry> JobRegistry for TracedQueue<Q> {
 
 impl<Q: JobSink> JobSink for TracedQueue<Q> {
     async fn dispatch<T: Job>(&self, payload: &T) -> Result<(), JobError> {
-        match Traced::with_sender(payload) {
+        match self.with_sender(payload) {
             Some(traced) => self.inner.dispatch(&traced).await,
             None => self.inner.dispatch(payload).await,
         }
     }
 
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
-        match Traced::with_sender(payload) {
+        match self.with_sender(payload) {
             Some(traced) => self.inner.enqueue(&traced, opts).await,
             None => self.inner.enqueue(payload, opts).await,
         }
@@ -115,7 +147,7 @@ impl<Q: JobSink> JobSink for TracedQueue<Q> {
         payload: &T,
         when: chrono::DateTime<chrono::Utc>,
     ) -> Result<JobId, JobError> {
-        match Traced::with_sender(payload) {
+        match self.with_sender(payload) {
             Some(traced) => self.inner.dispatch_at(&traced, when).await,
             None => self.inner.dispatch_at(payload, when).await,
         }
