@@ -821,6 +821,12 @@ pub trait ViewSetFilter: Send + Sync + 'static {
     ) -> Vec<WritePin> {
         Vec::new()
     }
+
+    /// The fields [`Self::write_pins`] sets on every write it allows, for any
+    /// caller. The OpenAPI request bodies leave them out. Default: none.
+    fn pinned_fields(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
 }
 
 /// A value a [`ViewSetFilter`] forces on writes. See
@@ -1033,6 +1039,15 @@ impl ViewSetFilter for OwnedBy {
             Ownership::All => Vec::new(),
             Ownership::Nobody => vec![WritePin::Deny],
             Ownership::Owner(id) => vec![WritePin::field(self.column, id)],
+        }
+    }
+
+    fn pinned_fields(&self) -> Vec<&'static str> {
+        // A superuser let through may set the owner.
+        if self.superuser_sees_all {
+            Vec::new()
+        } else {
+            vec![self.column]
         }
     }
 }

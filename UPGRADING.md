@@ -155,6 +155,7 @@ untouched.
 
 ## 0.99.0
 
+- **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
 - **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.
 - **A text array in a JSON body takes only strings.** `{"tags": ["a", null]}` and `{"tags": [5]}` are now a `400`; before, they stored `"null"` and `"5"`. Leave the `null` out, or send `"5"`. This is PostgreSQL only, and rows saved before keep their value.
 - **MySQL and MariaDB: queue names match exactly.** If the app dispatches on `.queue_name("Reports")` but its workers run `.queue_name("reports")`, the jobs now wait: before, the database ignored case and accents. Use the same spelling on both sides. Upper-case names are fine.

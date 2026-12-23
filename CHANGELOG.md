@@ -80,6 +80,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- OpenAPI: the request bodies leave out a field the server always sets: the parent's key of a nested ViewSet, and the owner column of `OwnedBy`. Before, the document required it, and with `strict_bodies(true)` the server then refused every such body. A filter backend of your own names its fields in the new `ViewSetFilter::pinned_fields`. See UPGRADING.md.
 - `ModelForm::for_update(..).save(..)` and `PreparedSave::commit` fail when the row to edit is gone. Before, they returned the key as if the edit was saved. See UPGRADING.md.
 - A text array in a JSON body takes only strings. Before, `["a", null]` stored the text `null`, and a number or `true` was stored as text. An array column never takes a `null` item, also from a form.
 - MySQL and MariaDB: job queues whose names differ only in case or accents, such as "Reports" and "reports", no longer take each other's jobs. Names match exactly, as on PostgreSQL and SQLite. See UPGRADING.md.

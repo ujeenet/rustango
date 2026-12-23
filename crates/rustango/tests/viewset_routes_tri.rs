@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{header, request::Parts, Method, Request};
 use axum::Json;
 use rustango::api::viewset::{
-    DetailCtx, HookError, ListCtx, Nested, OnMissing, RouteAction, ThrottleRule, ViewSet,
+    DetailCtx, HookError, ListCtx, Nested, OnMissing, OwnedBy, RouteAction, ThrottleRule, ViewSet,
     ViewSetFilter, ViewSetPerms, ViewSetThrottle, WriteCtx, WriteHooks,
 };
 use rustango::auth::{AuthenticatedUser, UserId};
@@ -701,6 +701,48 @@ async fn nested_routes_check_the_parent_first(pool: &Pool) {
     assert_eq!(status, 404);
 }
 
+/// A client that sends just what the document asks for is served, also by
+/// `strict_bodies`: the parent's key comes from the URL.
+async fn a_documented_nested_body_is_accepted(pool: &Pool) {
+    let vs = under_boards(
+        ViewSet::for_model(Card::SCHEMA, &["id", "board", "slug", "title"])
+            .allow_anonymous()
+            .strict_bodies(true),
+    );
+    #[cfg(feature = "openapi")]
+    let paths = vs.openapi_paths("/boards/{board_id}/cards", "Card");
+    let app = vs.router("/boards/{board_id}/cards", pool.clone());
+    for (at, method, line, expected) in [
+        (0, "post", "POST /boards/1/cards", 201),
+        (1, "put", "PUT /boards/1/cards/1", 200),
+        (1, "patch", "PATCH /boards/1/cards/1", 200),
+    ] {
+        #[cfg(feature = "openapi")]
+        let keys: Vec<String> = {
+            let item = serde_json::to_value(&paths[at].1).unwrap();
+            let schema = &item[method]["requestBody"]["content"]["application/json"]["schema"];
+            let props = schema["properties"].as_object().unwrap();
+            props.keys().cloned().collect()
+        };
+        #[cfg(not(feature = "openapi"))]
+        let keys = {
+            let _ = at;
+            ["slug", "title"].map(str::to_owned)
+        };
+        let mut body = serde_json::Map::new();
+        for k in keys {
+            let value = match k.as_str() {
+                "slug" | "title" => json!(format!("{method}-{k}")),
+                _ => json!(1),
+            };
+            body.insert(k, value);
+        }
+        let (status, v) = send(&app, line, &[], Value::Object(body)).await;
+        assert_eq!(status, expected, "{line}: {v}");
+        assert_eq!(v["board"], 1, "{line}: {v}");
+    }
+}
+
 /// A child with codenames needs the parent's `view` codename too.
 async fn nested_checks_the_parents_codename(pool: &Pool) {
     let cn = |c: &str| vec![format!("vrt_card.{c}")];
@@ -1021,6 +1063,7 @@ tri_dialect_test! {
         actions_fall_under_the_throttle,
         nested_routes_check_the_parent_first,
         nested_checks_the_parents_codename,
+        a_documented_nested_body_is_accepted,
         bulk_delete_is_all_or_nothing,
         bulk_delete_skips_when_the_hook_says_so,
         bulk_delete_runs_a_fixed_number_of_queries,
@@ -1219,6 +1262,23 @@ async fn wrong_setups_do_not_mount() {
             |_: DetailCtx<Memo>| async move { Ok::<_, HookError>("") },
         );
     assert_eq!(mounts(optional, "/x").await, "");
+}
+
+/// The server sets the owner, so no body shows it, unless a superuser may.
+#[cfg(feature = "openapi")]
+#[test]
+fn the_openapi_bodies_leave_out_an_owned_by_column() {
+    let shown = |by: OwnedBy| {
+        let paths = ViewSet::for_model(Card::SCHEMA, &["id", "title", "owner_id"])
+            .filter_backend(by)
+            .openapi_paths("/cards", "Card");
+        let post = &serde_json::to_value(&paths[0].1).unwrap()["post"];
+        let schema = &post["requestBody"]["content"]["application/json"]["schema"];
+        assert!(schema["properties"]["title"].is_object(), "{schema}");
+        schema["properties"]["owner_id"].is_object()
+    };
+    assert!(!shown(OwnedBy::column("owner_id")));
+    assert!(shown(OwnedBy::column("owner_id").superuser_sees_all()));
 }
 
 /// The document lists each action, the parent parameter and the bulk delete.

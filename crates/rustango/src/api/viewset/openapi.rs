@@ -103,8 +103,9 @@ impl ViewSet {
     /// spec's `components.schemas` (typically the model name, e.g. `"Post"`).
     /// Responses reference it. Request bodies are inlined from the
     /// fields the ViewSet writes, so `Auto` ids and read-only fields are
-    /// left out, and a PATCH body requires nothing. Filter-backend pins are
-    /// per request, so a pinned field still shows (the server ignores it).
+    /// left out, and a PATCH body requires nothing. Also left out: the key of a
+    /// nested ViewSet's parent and a filter backend's
+    /// [`pinned_fields`](super::ViewSetFilter::pinned_fields).
     #[must_use]
     pub fn openapi_paths(&self, prefix: &str, item_schema_ref: &str) -> Vec<(String, PathItem)> {
         let prefix = prefix.trim_end_matches('/').to_owned();
@@ -560,7 +561,7 @@ impl ViewSet {
         let mut s = Schema::object();
         let mut required = Vec::new();
         for f in self.body_fields(kind) {
-            if !f.accepts_input(kind) {
+            if !f.accepts_input(kind) || self.is_pinned(f.name) {
                 continue;
             }
             let key = self.body_key(f.name, kind);
