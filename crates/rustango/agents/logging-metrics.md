@@ -44,6 +44,7 @@ async fn main() {
 - `[logging]` in the settings: level, format (text or JSON), file, rotation.
 - `RouteAccess::superuser()` (`tenancy`) for `/metrics`.
 - `AccessLogLayer::default().redact_additional("session_id")`; `RequestIdLayer` gives each request an id.
+- `[audit] redact_paths = ["/t/{token}"]` or `.redact_path("/t/{token}")` logs `/t/abc` as `/t/[redacted]`, on the line and the span.
 
 ## Errors
 

@@ -470,7 +470,7 @@ the whole list with `.redact(vec![...])`; the credential words (`password`, `pas
 `token`, `secret`, `api_key`, `encryption_key`, ...), `signature` and `code`
 stay masked either way, also inside a joined key (`secretary` contains
 `secret`), and a custom list cannot undo that. The request span's `url.query` is masked the same way.
-This covers **query strings only**; see
+This covers query strings, and the path parts you list (next section); see
 [security.md](security.md#keeping-secrets-out-of-your-logs) for the rest.
 
 ### Masking more query parameters from settings
@@ -483,6 +483,30 @@ redact_query_params = ["ref", "invite"]
 ```
 
 These names are added to the built-in list, never in place of it. Pass the loaded settings to the layer with `AccessLogLayer::default().with_audit_settings(&settings.audit)`. The request span's `url.query` uses the same list.
+
+### Hiding secrets in the path
+
+Some links carry a secret inside the path, not after the `?`. Think of an
+unsubscribe link like `/t/abc123secret`: anyone who reads the log can click it.
+List the path shape, written like the route, and each `{…}` part is logged as
+`[redacted]`:
+
+```toml
+[audit]
+redact_paths = ["/t/{token}", "/files/{id}/{signature}", "/dl/{*path}"]
+```
+
+Now `/t/abc123secret` is logged as `/t/[redacted]`. Plain parts like `t` must
+match exactly. `{*path}` hides everything after it. A path that matches no
+shape is logged as it is. In code, use
+`AccessLogLayer::default().redact_path("/t/{token}")`. The request span's
+`url.path` hides the same parts, also when the access log is off.
+
+The list is not taken from your routes: the log runs before the router picks
+one. So add a shape here when you add a route with a secret in its path.
+
+Only these two places use the list. The error line of a handler that panics
+still shows the full path, and so do your own `tracing` calls.
 
 ## Which tenant was that?
 
