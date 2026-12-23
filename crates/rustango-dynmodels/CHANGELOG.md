@@ -23,6 +23,11 @@ The first version as a crate of its own. It needs rustango 0.99.
 - A table with a composite key or no key gives a query-only model: queries, counts and filtered deletes work, and a call
   by key is `NoSinglePrimaryKey`.
 
+### Fixed
+
+- A resolver that decides per caller no longer has one caller's view (fields, write routes, row filters) served to the
+  next one. The router now compares everything in a view, and keeps up to 8 different views per table.
+
 ### Changed
 
 - The code moved here from `rustango::dynmodel` (feature `dyn_models`). Names stay the same.
