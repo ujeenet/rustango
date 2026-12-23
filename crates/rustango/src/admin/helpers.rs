@@ -815,6 +815,27 @@ pub(crate) fn form_write(pk_locked: bool) -> crate::auth::object_permissions::Ad
     }
 }
 
+/// A `range` or `color` input has no empty state, so an untouched empty one
+/// posts a value nobody chose.
+pub(crate) fn always_posts(cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
+    cfg.formfield_overrides
+        .iter()
+        .any(|(name, widget)| *name == field.name && matches!(*widget, "range" | "color"))
+}
+
+/// Whether `form` ticks the "No value" box of such a nullable `field`.
+/// `prefix` is what its key starts with, an inline row's.
+pub(crate) fn says_no_value(
+    cfg: &crate::core::AdminConfig,
+    field: &FieldSchema,
+    form: &HashMap<String, String>,
+    prefix: &str,
+) -> bool {
+    field.nullable
+        && always_posts(cfg, field)
+        && form.contains_key(&format!("{prefix}{}", render::empty_key(field)))
+}
+
 /// Whether the form shows `f` without taking it: the server never reads it.
 pub(crate) fn input_locked(
     f: &FieldSchema,

@@ -2696,7 +2696,7 @@ pub(crate) async fn create_submit(
     }
 
     let pk_field = primary_key_or_internal(model)?;
-    settle_line_breaks(model, &mut form, None);
+    settle_posted(model, &mut form, None);
     // A refused save shows the form again with what was typed.
     let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
     let refused = |why: FormRefusal| async move {
@@ -3077,14 +3077,23 @@ pub(super) fn lf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// What the browser posted, as the user meant it; run before `form` is parsed.
+/// A ticked "No value" box empties its input, a colour or a slider.
+///
 /// A browser submits CRLF line breaks, and drops the first one of a textarea.
 /// Text that differs from the stored one only so becomes the stored text;
-/// any other text is saved with LF. Run before `form` is parsed.
-pub(super) fn settle_line_breaks(
+/// any other text is saved with LF.
+pub(super) fn settle_posted(
     model: &'static crate::core::ModelSchema,
     form: &mut HashMap<String, String>,
     before: Option<&serde_json::Value>,
 ) {
+    let cfg = admin_config_or_default(model);
+    for f in model.scalar_fields() {
+        if super::helpers::says_no_value(&cfg, f, form, "") {
+            form.insert(f.name.to_owned(), String::new());
+        }
+    }
     for f in model
         .scalar_fields()
         .filter(|f| f.ty == crate::core::FieldType::String)
@@ -3319,7 +3328,7 @@ pub(crate) async fn update_submit(
         });
     }
 
-    settle_line_breaks(model, &mut form, pre_update_row.as_ref());
+    settle_posted(model, &mut form, pre_update_row.as_ref());
     // A refused save shows the form again with what was typed.
     let again_pk = (pk_value.clone(), pk_raw.clone());
     let (state_ref, parts_ref, form_ref, again_pk_ref) = (&state, &parts, &form, &again_pk);

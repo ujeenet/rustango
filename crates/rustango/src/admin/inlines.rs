@@ -56,7 +56,9 @@ use super::account_guard::{AccountRemoval, AccountsLeft};
 use super::errors::AdminError;
 use super::fk_choices::{FkChoices, FkWidget};
 use super::form_refusal::FormRefusal;
-use super::helpers::{admin_config_or_default, is_secret_field, lookup_model};
+use super::helpers::{
+    admin_config_or_default, always_posts, is_secret_field, lookup_model, says_no_value,
+};
 use super::queryset_hooks::RowScope;
 use super::urls::AppState;
 use axum::http::request::Parts;
@@ -1055,6 +1057,9 @@ fn form_panel_rows(
     // `slot` is the posted index; `None` keeps the stored value.
     let typed = |slot: Option<usize>, f: &FieldSchema, kind: WriteKind| -> Option<String> {
         let form = submitted.filter(|_| f.accepts_input(kind) && !locked.contains(&f.name))?;
+        if says_no_value(child_cfg, f, form, &format!("{prefix}-{}-", slot?)) {
+            return Some(String::new());
+        }
         // An unchecked box is not sent: missing means blank.
         Some(
             form.get(&format!("{prefix}-{}-{}", slot?, f.name))
@@ -1265,14 +1270,6 @@ fn shown_mark(field: &FieldSchema, raw: Option<&str>) -> String {
     crate::hex::hex_encode(&Sha256::digest(text.as_bytes())[..16])
 }
 
-/// A `range` or `color` input has no empty state, so an untouched add row
-/// posts its default: that value is no sign the row was filled in.
-fn always_posts(cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
-    cfg.formfield_overrides
-        .iter()
-        .any(|(name, widget)| *name == field.name && matches!(*widget, "range" | "color"))
-}
-
 /// Whether posted slot `idx` is a new row: past INITIAL_FORMS, or without
 /// it, one with no PK.
 fn slot_is_new(initial: Option<usize>, idx: usize, raw_pk: &str) -> bool {
@@ -1326,8 +1323,14 @@ fn render_prefixed_input(
     let new_name = format!(r#"name="{prefix}-{idx}-{}""#, field.name);
     let target_id = format!(r#"id="{}""#, field.name);
     let new_id = format!(r#"id="{prefix}-{idx}-{}""#, field.name);
+    let empty = crate::admin::render::empty_key(field);
     base.replacen(&target_name, &new_name, 1)
         .replacen(&target_id, &new_id, 1)
+        .replacen(
+            &format!(r#"name="{empty}""#),
+            &format!(r#"name="{prefix}-{idx}-{empty}""#),
+            1,
+        )
 }
 
 // ============================================================ POST processing
@@ -2156,7 +2159,7 @@ async fn plan_target(
                     return Err(refused("add").into());
                 }
                 let shown = (idx + 1).to_string();
-                super::views::settle_line_breaks(target.child, &mut row, None);
+                super::views::settle_posted(target.child, &mut row, None);
                 let mut values = target.values(&row, false).map_err(|e| bad_row(idx, e))?;
                 #[cfg(feature = "tenancy")]
                 let claims = crate::tenancy::org_host::AdminClaims::of(table, &mut values, None)
@@ -2268,7 +2271,7 @@ async fn plan_target(
                 continue;
             }
 
-            super::views::settle_line_breaks(target.child, &mut row, own.stored(&pk));
+            super::views::settle_posted(target.child, &mut row, own.stored(&pk));
             let mut values = target.values(&row, true).map_err(|e| bad_row(idx, e))?;
             let shown = target.writable.iter().any(|f| target.untouched(f, &row));
             if values.is_empty() && !shown {
