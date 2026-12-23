@@ -15,10 +15,19 @@ spec:
     metadata: { labels: { app: collector } }
     spec:
       enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: collector
           image: otel/opentelemetry-collector-contrib:0.167.0
           args: ["--config=/etc/otel/collector.yaml"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: config, mountPath: /etc/otel }
       volumes:

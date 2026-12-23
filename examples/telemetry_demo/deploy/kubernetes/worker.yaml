@@ -11,10 +11,19 @@ spec:
       # Room for open requests, running jobs and the last telemetry.
       terminationGracePeriodSeconds: 60
       enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: worker
           image: rustango-telemetry-demo
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           args: ["telemetry_demo", "run-workers", "--probe-addr", "0.0.0.0:8080"]
           envFrom:
             - configMapRef: { name: app }

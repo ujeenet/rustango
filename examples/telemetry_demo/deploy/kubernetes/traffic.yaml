@@ -8,10 +8,19 @@ spec:
     metadata: { labels: { app: traffic } }
     spec:
       enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: traffic
           image: rustango-telemetry-demo
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           args: ["telemetry_demo", "traffic", "--url", "http://web:8080"]
           envFrom:
             - configMapRef: { name: app }
