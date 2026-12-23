@@ -27,6 +27,7 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 - A resolver that decides per caller no longer has one caller's view (fields, write routes, row filters) served to the
   next one. The router now compares everything in a view, and keeps up to 8 different views per table.
+- One `DynRouter` mounted at two prefixes serves both. The second one answered 404.
 
 ### Changed
 

@@ -321,6 +321,8 @@ impl DynView {
 /// One mounted view. It holds no pool: each request brings its own.
 struct Mounted {
     view: DynView,
+    /// `router` has its full path, so it answers under this prefix only.
+    prefix: String,
     router: Router,
     last_used: u64,
 }
@@ -331,7 +333,7 @@ type Key = (usize, Option<String>, String);
 /// How long a name that resolved to nothing answers 404 without a resolve.
 const MISS_TTL: Duration = Duration::from_secs(5);
 const MISS_CAP: usize = 4096;
-/// Different views kept for one table, for a resolver that decides per caller.
+/// Different views kept for one table and prefix, for a resolver that decides per caller.
 const VIEWS_PER_TABLE: usize = 8;
 
 #[derive(Default)]
@@ -359,9 +361,11 @@ impl Cache {
     fn keep(&mut self, key: &Key, new: Mounted, cap: usize) {
         self.retain(|m| !m.view.model.pin.is_closed());
         let views = self.entries.entry(key.clone()).or_default();
+        let prefix = new.prefix.clone();
         views.push(new);
-        if views.len() > VIEWS_PER_TABLE {
-            let oldest = views.iter().map(|m| m.last_used).min();
+        let here = || views.iter().filter(|m| m.prefix == prefix);
+        if here().count() > VIEWS_PER_TABLE {
+            let oldest = here().map(|m| m.last_used).min();
             views.retain(|m| Some(m.last_used) != oldest);
         }
         while self.mounted() > cap {
@@ -606,7 +610,7 @@ impl DynRouter {
         cache.tick += 1;
         let tick = cache.tick;
         let mut views = cache.entries.get_mut(key).into_iter().flatten();
-        if let Some(m) = views.find(|m| m.view.same(&view)) {
+        if let Some(m) = views.find(|m| m.prefix == prefix && m.view.same(&view)) {
             m.last_used = tick;
             return Ok(Some(m.router.clone()));
         }
@@ -625,6 +629,7 @@ impl DynRouter {
         }
         let new = Mounted {
             view,
+            prefix: prefix.to_owned(),
             router: router.clone(),
             last_used: tick,
         };

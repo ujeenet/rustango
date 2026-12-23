@@ -927,6 +927,36 @@ async fn a_view_for_one_caller_is_not_served_to_another() {
     assert_eq!(router.cached(), 2, "one mount per view");
 }
 
+/// One router at two prefixes serves both; a missing table and an
+/// `invalidate` count for both.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn one_router_serves_two_prefixes() {
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
+    let id = [("id", "INTEGER PRIMARY KEY")];
+    create(&pool, "dyn_px", &id).await;
+    let tables = DynTables::allow(&[("dyn_px", &["id"]), ("dyn_later", &["id"])]).unwrap();
+    let router = open_router(tables.view(public));
+    let app = Router::new()
+        .merge(router.router("/v1", pool.clone()))
+        .merge(router.router("/v2", pool.clone()));
+    for uri in ["/v1/dyn_px", "/v2/dyn_px", "/v1/dyn_px", "/v2/dyn_px"] {
+        assert_eq!(send(&app, uri).await.0, StatusCode::OK, "{uri}");
+    }
+    assert_eq!(router.cached(), 2);
+    router.invalidate(&pool, "dyn_px");
+    assert_eq!(router.cached(), 0, "an invalidate drops every prefix");
+
+    assert_eq!(send(&app, "/v1/dyn_later").await.0, StatusCode::NOT_FOUND);
+    create(&pool, "dyn_later", &id).await;
+    let miss = send(&app, "/v2/dyn_later").await.0;
+    assert_eq!(miss, StatusCode::NOT_FOUND, "a miss is shared");
+    router.invalidate(&pool, "dyn_later");
+    for uri in ["/v2/dyn_later", "/v1/dyn_later"] {
+        assert_eq!(send(&app, uri).await.0, StatusCode::OK, "{uri}");
+    }
+}
+
 /// More kinds of callers than are kept: each still gets its own view.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
