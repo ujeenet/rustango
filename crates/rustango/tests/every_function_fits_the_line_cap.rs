@@ -61,11 +61,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
     ),
     (
         "rustango/src/admin/views.rs",
-        "action_submit",
-        "one arm per bulk action",
-    ),
-    (
-        "rustango/src/admin/views.rs",
         "table_view",
         "filters, page and context of the list",
     ),
