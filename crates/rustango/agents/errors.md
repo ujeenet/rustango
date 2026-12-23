@@ -55,6 +55,7 @@ async fn main() {
 
 - `ErrorFormat::Rustango` (default): `{"error", "message", "status", "details"}`. `ProblemDetails`: RFC 7807. `ErrorFormat::custom(renderer)`: your own.
 - `.with_retry_after(30)` sends `Retry-After`.
+- `ApiError::unavailable("back at 10:00", 600)`: a 503 whose text the client gets. Every other 5xx text goes to the log only.
 - `RustangoResult<T>`: `?` works on every error of the framework.
 - HTML error pages: on for page loads in a browser. `[errors] enabled = true` adds htmx fragments, `false` turns them off.
 

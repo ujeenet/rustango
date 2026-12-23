@@ -470,6 +470,8 @@ let app = Router::new()
 
 The middleware tries each backend in order. The first one that succeeds wins; the first one that returns a hard error stops the chain. `require_perm` answers `401` without a user, `403` without the codename and `503` when the permission read fails. `optional_auth(backends)` resolves the user the same way but lets anonymous requests through. All three need the tenancy layer mounted outside them; without a `TenantContext` they fail closed with `500`.
 
+The tenant comes before the sign-in. So on a host that belongs to no tenant, the gates of `auth::decorators` answer `404` `unknown tenant`, also to a visitor who is not signed in. This means a stranger can find out if a tenant's host name exists; do not treat the name as a secret.
+
 ### Writing your own backend
 
 ```rust

@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::http::request::Parts;
+use axum::http::{request::Parts, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 
 use super::links::SentLinks;
@@ -492,22 +492,27 @@ impl From<Response> for Failed {
 impl Failed {
     /// A failed statement of the write itself.
     pub(super) fn write(context: &str, e: &ExecError, entry: Option<usize>) -> Self {
-        let resp = write_failure(context, e)
-            .map_message(|m| prefixed(entry, m))
-            .into_response();
+        Self::answer(
+            e,
+            write_failure(context, e).map_message(|m| prefixed(entry, m)),
+        )
+    }
+
+    /// A failed read or app query: a refusal by the database is the app's fault.
+    pub(super) fn query(context: &str, e: &ExecError) -> Self {
+        Self::answer(
+            e,
+            ApiError::database(context, e, StatusCode::INTERNAL_SERVER_ERROR),
+        )
+    }
+
+    fn answer(e: &ExecError, sent: ApiError) -> Self {
+        let resp = sent.into_response();
         if e.is_deadlock() {
             Self::Deadlock(resp)
         } else {
             Self::Answer(resp)
         }
-    }
-
-    /// A failed read or app query: the client's doing only as a lost conflict.
-    pub(super) fn query(context: &str, e: &ExecError) -> Self {
-        if e.is_transient() {
-            return Self::write(context, e, None);
-        }
-        Self::Answer(json_server_error(context, e))
     }
 
     /// A failed read of a write: as [`Self::query`] with app code in it, and

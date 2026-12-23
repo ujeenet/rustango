@@ -38,7 +38,7 @@ use axum::Router;
 
 use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
-use crate::tenancy::extractors::MountedTenantContext;
+use crate::tenancy::extractors::{MountedTenantContext, TenantRejection};
 
 pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 
@@ -59,17 +59,29 @@ pub(crate) async fn request_org(
 }
 
 /// [`request_org`] for `core::tenant::RequestTenant`, which cannot name
-/// [`TenancyError`].
+/// [`TenantRejection`].
 impl crate::core::tenant::MountedLookup for crate::core::tenant::Mounted {
+    type Error = TenantRejection;
+
     fn resolve(parts: &Parts) -> Option<crate::core::tenant::Resolving<'_>> {
         let ctx = MountedTenantContext::of(&parts.extensions)?;
         Some(Box::pin(async move {
-            ctx.resolve(parts).await.map_err(|e| e.to_string())
+            ctx.resolve(parts).await.map_err(TenantRejection::from)
         }))
     }
 
     fn mounted(ext: &axum::http::Extensions) -> bool {
         MountedTenantContext::of(ext).is_some()
+    }
+
+    fn no_id(org: &Org) -> TenantRejection {
+        TenantRejection::Internal(format!("tenant `{}` has no id", org.slug))
+    }
+
+    fn refusal(why: Option<&TenantRejection>) -> Response {
+        why.cloned()
+            .unwrap_or_else(|| TenantRejection::Unavailable("the tenant is unknown".into()))
+            .into_response()
     }
 }
 

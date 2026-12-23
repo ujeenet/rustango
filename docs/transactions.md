@@ -723,7 +723,8 @@ effects.
 
 | Cause | Response |
 |---|---|
-| Serialization failure (40001), deadlock, MySQL lock-wait timeout (1205), `SQLITE_BUSY`, no free connection | 503 with `Retry-After: 1` |
+| Serialization failure (40001), deadlock, a lock wait that ran out, `SQLITE_BUSY`, no free connection | 503 with `Retry-After: 1` |
+| A unique value is taken, found only at `COMMIT` | 409 |
 | `AtomicAborted`, `AtomicEndedEarly`, any other error | 500, logged with the request id |
 
 The same 503 replaces a response that rolls back after a statement in the

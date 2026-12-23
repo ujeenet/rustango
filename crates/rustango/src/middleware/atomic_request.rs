@@ -50,6 +50,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use tower::{Layer, Service, ServiceExt as _};
 
+use crate::http::api_errors::ApiError;
 use crate::sql::{AtomicOptions, ExecError, Pool};
 
 /// What the server builders wrap the app's routes with. Its only knob is
@@ -253,7 +254,7 @@ fn conflict(request_id: &str, method: &Method, path: &str, e: &dyn std::fmt::Dis
         request_id, method = %method, path, error = %e,
         "request transaction lost a conflict; answered 503"
     );
-    crate::http::api_errors::ApiError::unavailable("conflict, try again", 1).into_response()
+    ApiError::unavailable("conflict, try again", 1).into_response()
 }
 
 fn request_id(req: &Request<Body>) -> String {
@@ -271,20 +272,8 @@ fn request_id(req: &Request<Body>) -> String {
 /// The response for a block that could not begin or commit. The handler's
 /// response describes writes that did not happen, so it is dropped.
 fn failed(e: &ExecError, request_id: &str, method: &Method, path: &str) -> Response {
-    if e.is_transient() {
-        return conflict(request_id, method, path, e);
-    }
-    tracing::error!(
-        target: "rustango::error",
-        request_id, method = %method, path, error = %e,
-        "request transaction failed; its writes were rolled back"
-    );
-    let body = if crate::error::body::disclose_server_errors() {
-        e.to_string()
-    } else {
-        crate::error::body::OPAQUE_SERVER_ERROR.to_owned()
-    };
-    crate::http::api_errors::ApiError::internal(body).into_response()
+    let context = format!("request transaction {request_id} {method} {path}");
+    ApiError::database(&context, e, StatusCode::INTERNAL_SERVER_ERROR).into_response()
 }
 
 #[cfg(feature = "tenancy")]
@@ -311,7 +300,7 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
             return Choice::Pass(Request::from_parts(parts, body));
         }
         Some(RequestTenant::Unknown) => {
-            return refuse(TenantRejection::Unavailable("the tenant is unknown".into()))
+            return Choice::Refuse(crate::core::tenant::refusal(&parts.extensions));
         }
         _ => {}
     }
@@ -390,10 +379,21 @@ mod tests {
                 }),
             )
             .layer(AtomicRequestLayer::tenant())
-            .layer(axum::Extension(ctx));
-        let req = Request::post("/").body(Body::empty()).unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            .layer(axum::Extension(ctx.clone()));
+        // Resolved here, and by a layer further out: the same answer.
+        let outer = app.clone().layer(axum::middleware::from_fn(
+            |req: Request<Body>, next: axum::middleware::Next| async move {
+                let (mut parts, body) = req.into_parts();
+                crate::core::tenant::RequestTenant::resolve(&mut parts).await;
+                next.run(Request::from_parts(parts, body)).await
+            },
+        ));
+        let outer = outer.layer(axum::Extension(ctx.clone()));
+        for app in [app, outer] {
+            let req = Request::post("/").body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        }
         assert!(
             !ran.load(Ordering::SeqCst),
             "the handler ran without a block"

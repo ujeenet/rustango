@@ -47,7 +47,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
-- `ErrorCode`: the list of all error codes, with `ApiError::from_code` and `ApiError::with_retry_after`. The docs have the table.
+- `ErrorCode`: the list of all error codes, with `ApiError::from_code` and `ApiError::with_retry_after`. `ApiError::unavailable` sends a 503 with your own text. The docs have the table.
 - `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
 - A tenant's `database_url` can be `env://ACME_DB_*`: the address is built from `ACME_DB_HOST`, `ACME_DB_USER` and so on.
 - `DB_HOST` can be a socket path or an IPv6 address.

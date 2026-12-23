@@ -513,7 +513,7 @@ tenant_conn!("sqlite", sqlx::Sqlite, sqlx::SqliteConnection, Sqlite);
 
 /// Why a request has no tenant, or not its pool. The one answer for it: every
 /// extractor, gate and layer that needs the tenant sends this.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum TenantRejection {
     /// No `TenantContext` extension, so the server was not built with
@@ -570,7 +570,14 @@ impl IntoResponse for TenantRejection {
             Self::Internal(msg) => {
                 ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "extractors::tenant", msg)
             }
-            Self::Unavailable(cause) => ApiError::tenant_unresolved(cause),
+            // One line per request while it lasts, so a warning.
+            Self::Unavailable(cause) => {
+                tracing::warn!(target: "rustango::tenancy", error = %cause, "tenant lookup failed");
+                ApiError::unavailable(
+                    "tenant could not be resolved, try again",
+                    crate::tenancy::resolver::REGISTRY_RETRY_AFTER.as_secs(),
+                )
+            }
             Self::Busy => return TenancyError::pool_busy_response(),
             Self::Maintenance => return TenancyError::maintenance_response(),
         }

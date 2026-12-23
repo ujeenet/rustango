@@ -1128,7 +1128,7 @@ fn host_of(headers: &http::HeaderMap, uri: &http::Uri) -> Option<String> {
 /// delaying recovery: at most one probe per second reaches a registry
 /// that is still down, and a registry that has come back is picked up
 /// within a second of the next request.
-const REGISTRY_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const REGISTRY_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// True when a recent registry lookup failed and the retry window has
 /// not elapsed.

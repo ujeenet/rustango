@@ -239,7 +239,7 @@ pub(crate) enum Scope {
     Session,
 }
 
-/// A lock wait that ran out: PG `lock_timeout` (55P03), MySQL 1205.
+/// A lock wait that ran out, or a `NOWAIT` miss: PG 55P03, MySQL 1205 and 3572.
 #[cfg_attr(
     not(any(feature = "postgres", feature = "mysql")),
     allow(unused_variables)
@@ -250,7 +250,7 @@ pub(crate) fn is_lock_wait(e: &sqlx::Error) -> bool {
     };
     #[cfg(feature = "mysql")]
     if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
-        return m.number() == 1205;
+        return matches!(m.number(), 1205 | 3572);
     }
     #[cfg(feature = "postgres")]
     if db

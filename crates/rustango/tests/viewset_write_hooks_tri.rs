@@ -13,7 +13,9 @@ use rustango::api::serializer::ValidateCtx;
 use rustango::api::viewset::{HookError, ViewSet, ViewSetFilter, WriteCtx, WriteHooks, WritePin};
 use rustango::core::{Column as _, Filter, Model as _, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::http::api_errors::ApiError;
-use rustango::sql::{Auto, CounterPool as _, DialectKind, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{
+    Auto, CounterPool as _, DialectKind, FetcherPool as _, FetcherTx as _, ForeignKey, Pool,
+};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::{tri_dialect_test, Model, Serializer};
 use serde_json::{json, Value};
@@ -144,6 +146,10 @@ impl Hooks {
             "busy" => {
                 let lost = rustango::sql::sqlx::Error::PoolTimedOut;
                 return Err(rustango::sql::ExecError::Driver(lost).into());
+            }
+            "locked" => {
+                let row = Post::objects().filter("id", 1_i64).nowait();
+                row.silent_on_sqlite().fetch_tx(ctx.tx()).await?;
             }
             "late" => ctx.after_commit(async { Err::<(), _>("the mail server is down") }),
             "long" => ctx.set(Post::title, "x".repeat(21))?,
@@ -441,6 +447,21 @@ async fn a_failed_hook_undoes_the_whole_write(pool: &Pool) {
     }
 }
 
+/// A hook's query that misses a lock is a lost conflict. SQLite has no row locks.
+async fn a_lock_a_hook_misses_is_a_503(pool: &Pool) {
+    if pool.dialect().kind() == DialectKind::Sqlite {
+        return;
+    }
+    let app = app(&Hooks::default(), pool);
+    let mut held = rustango::sql::transaction_pool(pool).await.unwrap();
+    let row = Post::objects().filter("id", 1_i64).select_for_update();
+    assert_eq!(row.fetch_tx(&mut held).await.unwrap().len(), 1);
+    let new = json!({"title": "new"});
+    let (status, v) = send(&app, "POST /posts", "before_save:locked", new).await;
+    held.rollback().await.unwrap();
+    assert_eq!(status, 503, "{v}");
+}
+
 /// What a hook stores passes the same rules as what a client sends.
 async fn values_a_hook_sets_are_checked_again(pool: &Pool) {
     let hooks = Hooks::default();
@@ -723,6 +744,7 @@ tri_dialect_test! {
     scenarios: [
         hooks_run_in_order_around_every_write,
         a_failed_hook_undoes_the_whole_write,
+        a_lock_a_hook_misses_is_a_503,
         values_a_hook_sets_are_checked_again,
         a_row_moved_out_of_reach_is_refused,
         after_commit_waits_for_the_outer_commit,

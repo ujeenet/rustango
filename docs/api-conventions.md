@@ -244,8 +244,12 @@ use rustango::http::api_errors::{ApiError, ErrorCode};
 let clash = ApiError::from_code(ErrorCode::Conflict, "this name is taken");
 let own = ApiError::new(StatusCode::PAYMENT_REQUIRED, "plan_expired", "please renew your plan");
 // "Try again in 30 seconds", as the header `Retry-After: 30`:
-let busy = ApiError::service_unavailable("the printer is busy").with_retry_after(30);
+let busy = ApiError::service_unavailable("printer 7: no route to host").with_retry_after(30);
+// A note your users should read, with `Retry-After: 600`:
+let note = ApiError::unavailable("We are back at 10:00.", 600);
 ```
+
+Mind who reads the text. The text of a `5xx` goes to your log, and the client gets a general one, because such a text is often an error with a host or a table in it. `ApiError::unavailable` is the exception: its text **is sent to the client**. So write a sentence there, never put an error in it.
 
 ### Database errors in a handler
 
@@ -260,7 +264,7 @@ A handler that returns `RustangoResult<T>` can use `?` on a database call. The a
 
 `find` gives you an `Option`, so there you say it yourself: `.ok_or_else(|| ApiError::not_found("no such post"))`.
 
-A ViewSet uses the same rules for its writes. There, a value the database refuses is the client's fault, so it is a 400.
+A ViewSet uses the same rules for its writes. There, a value the database refuses (too long, a broken rule, no such parent row) is the client's fault, so it is a 400. A server that is in trouble (a full disk, a statement that ran too long, a missing column) is still a 500.
 
 ### One error format
 

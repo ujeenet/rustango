@@ -254,9 +254,10 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
         }
     };
     // Org id and slug, not the slug alone: a reused slug must not replay the old org's.
-    let Ok(space) = KeySpace::of_request(&mut parts).await else {
-        // Running it unkeyed could charge twice; the client retries later.
-        return ApiError::tenant_unresolved("no idempotency key space").into_response();
+    let space = match KeySpace::of_request(&mut parts).await {
+        Ok(space) => space,
+        // Running it unkeyed could charge twice.
+        Err(refused) => return refused,
     };
     let digest = key_digest(&cfg.scope, &parts, space.namespace().as_deref(), &key);
     let cache_key = space.key(Area::Idem, &digest);

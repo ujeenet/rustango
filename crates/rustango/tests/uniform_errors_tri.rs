@@ -8,11 +8,18 @@
     feature = "testkit"
 ))]
 
+use axum::body::Body;
+use axum::http::Request;
 use axum::response::IntoResponse as _;
-use rustango::sql::{raw_execute_tx, transaction_pool, DialectKind, FetcherTx as _, Pool};
+use rustango::api::viewset::ViewSet;
+use rustango::core::Model as _;
+use rustango::sql::{
+    raw_execute_pool, raw_execute_tx, transaction_pool, DialectKind, FetcherTx as _, Pool,
+};
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::{tri_dialect_test, Model, RustangoError};
-use serde_json::Value;
+use serde_json::{json, Value};
+use tower::ServiceExt as _;
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "uerr_team")]
@@ -81,15 +88,62 @@ async fn a_lock_timeout_is_a_503(pool: &Pool) {
     let mut late = transaction_pool(pool).await.unwrap();
     raw_execute_tx(wait, vec![], &mut late).await.unwrap();
     let e = row().fetch_tx(&mut late).await.unwrap_err();
+    if pool.dialect().kind() == DialectKind::Mysql {
+        // A session setting outlives the transaction and goes back to the pool.
+        let reset = "SET SESSION innodb_lock_wait_timeout = DEFAULT";
+        raw_execute_tx(reset, vec![], &mut late).await.unwrap();
+    }
     let _ = late.rollback().await;
+    // `NOWAIT` on the same row says the same at once.
+    let mut now = transaction_pool(pool).await.unwrap();
+    let missed = row().nowait().fetch_tx(&mut now).await.unwrap_err();
+    let _ = now.rollback().await;
     held.rollback().await.unwrap();
-    assert_eq!(
-        answer(e).await,
-        (503, "service_unavailable".into(), Some("1".into()))
-    );
+    for e in [e, missed] {
+        assert_eq!(
+            answer(e).await,
+            (503, "service_unavailable".into(), Some("1".into()))
+        );
+    }
+}
+
+/// A ViewSet write: a value the database refuses is a 400, a server that is
+/// set up wrong (here a column that is gone) a 500.
+async fn only_a_refused_value_is_a_400(pool: &Pool) {
+    let app = ViewSet::for_model(Team::SCHEMA, &["id", "name"])
+        .allow_anonymous()
+        .router("/teams", pool.clone());
+    let create = |id: i64, name: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = Request::post("/teams")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"id": id, "name": name}).to_string()))
+                .unwrap();
+            app.oneshot(req).await.unwrap().status().as_u16()
+        }
+    };
+    let gone = "ALTER TABLE uerr_team DROP COLUMN note";
+    let check = "ALTER TABLE uerr_team ADD COLUMN note INT NOT NULL";
+    if pool.dialect().kind() != DialectKind::Sqlite {
+        // A NOT NULL column the model does not know.
+        raw_execute_pool("DELETE FROM uerr_team", vec![], pool)
+            .await
+            .unwrap();
+        raw_execute_pool(check, vec![], pool).await.unwrap();
+        assert_eq!(create(2, "blue").await, 400);
+        raw_execute_pool(gone, vec![], pool).await.unwrap();
+    }
+    let renamed = "ALTER TABLE uerr_team RENAME COLUMN name TO title";
+    raw_execute_pool(renamed, vec![], pool).await.unwrap();
+    assert_eq!(create(3, "green").await, 500);
 }
 
 tri_dialect_test! {
     setup: setup,
-    scenarios: [each_error_has_its_status, a_lock_timeout_is_a_503]
+    scenarios: [
+        each_error_has_its_status,
+        a_lock_timeout_is_a_503,
+        only_a_refused_value_is_a_400,
+    ]
 }

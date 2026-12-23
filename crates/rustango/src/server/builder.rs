@@ -1350,9 +1350,7 @@ impl<DB: TenantDb> Builder<DB> {
                             unresolved.as_service().oneshot(global(req)).await?
                         } else if resolution == Resolution::Failed {
                             // A path of a tenant, perhaps: an outage is no 404.
-                            use axum::response::IntoResponse as _;
-                            crate::http::api_errors::ApiError::tenant_unresolved("registry")
-                                .into_response()
+                            crate::core::tenant::refusal(req.extensions())
                         } else {
                             crate::http::error_format::not_found_response()
                         };
@@ -2053,6 +2051,7 @@ pub(crate) async fn resolve(
         }
     };
     // Layers further in read this answer instead of resolving again.
+    let found = found.map_err(crate::tenancy::extractors::TenantRejection::from);
     crate::core::tenant::store_dispatched(&mut parts.extensions, found, prefix.as_deref());
     (axum::http::Request::from_parts(parts, body), resolution)
 }
@@ -2653,6 +2652,49 @@ pub(crate) mod resolver_tests {
         assert_eq!(status, 503, "{body}");
     }
 
+    /// A tenant row that cannot be read is a 500, and a resolver's "no such
+    /// tenant" a 404: trying again helps neither.
+    #[tokio::test]
+    async fn a_failed_lookup_that_stays_is_not_a_503() {
+        use crate::tenancy::{ChainResolver, OrgResolver, TenancyError};
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = hosted_registry(false).await;
+        let pool = crate::sql::Pool::Sqlite(sq.clone());
+        let mut org = crate::testkit::org_with(|o| {
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+            o.path_prefix = Some("/acme".into());
+        });
+        org.insert(&pool).await.unwrap();
+        let bad = "UPDATE rustango_orgs SET storage_mode = 'nope'";
+        crate::sql::raw_execute_pool(bad, vec![], &pool)
+            .await
+            .unwrap();
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .into_router()
+            .await
+            .unwrap();
+        let (status, body) = get(&app, "localhost", "/acme/posts").await;
+        assert_eq!(status, 500, "{body}");
+
+        struct Refuses;
+        #[async_trait::async_trait]
+        impl OrgResolver for Refuses {
+            async fn resolve(
+                &self,
+                _: &axum::http::request::Parts,
+                _: &crate::sql::Pool,
+            ) -> Result<Option<Org>, TenancyError> {
+                Err(TenancyError::Resolution("no such customer".into()))
+            }
+        }
+        let chain = ChainResolver::new().push(Refuses);
+        let req = axum::http::Request::new(axum::body::Body::empty());
+        let (req, found) = super::resolve(req, &chain, &pool).await;
+        assert_eq!(found, super::Resolution::Failed);
+        let sent = crate::core::tenant::refusal(req.extensions());
+        assert_eq!(sent.status(), 404);
+    }
+
     /// A failed lookup leaves the segment unchecked, so a later request retries.
     #[tokio::test]
     async fn a_failed_shadow_lookup_is_retried() {
@@ -3010,7 +3052,7 @@ mod strip_prefix_tests {
     fn stripped(uri: &str, prefix: Option<&str>) -> String {
         let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
         let org = crate::testkit::org_with(|o| o.slug = "acme".into());
-        crate::core::tenant::store_dispatched::<()>(
+        crate::core::tenant::store_dispatched(
             req.extensions_mut(),
             Ok(Some(std::sync::Arc::new(org))),
             prefix,
@@ -3054,7 +3096,7 @@ mod seed_tests {
                 o.storage_mode = crate::core::tenant::StorageMode::Schema;
                 o.schema_name = Some("app_aaaaaaaaaaaa_web".into());
             });
-            crate::core::tenant::store_dispatched::<()>(
+            crate::core::tenant::store_dispatched(
                 req.extensions_mut(),
                 Ok(Some(std::sync::Arc::new(org))),
                 Some("/acme"),

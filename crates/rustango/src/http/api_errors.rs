@@ -153,7 +153,7 @@ pub struct ApiError {
     code: String,
     message: String,
     details: Option<Value>,
-    /// The message is a framework constant, safe to send on a 5xx too.
+    /// The message was written for the client: a 5xx sends it too.
     fixed: bool,
     /// Seconds for the `Retry-After` header.
     retry_after: Option<u64>,
@@ -189,10 +189,22 @@ impl ApiError {
         }
     }
 
-    /// A `503` with a constant message and `Retry-After`.
+    /// A `503` with `Retry-After`, such as a maintenance note. `message` **is
+    /// sent to the client**, so never put an error's text in it; for that, see
+    /// [`logged`](Self::logged).
+    ///
+    /// ```
+    /// use rustango::http::api_errors::ApiError;
+    /// let e = ApiError::unavailable("back at 10:00", 600);
+    /// assert_eq!(e.message(), "back at 10:00");
+    /// ```
     #[must_use]
-    pub(crate) fn unavailable(message: &'static str, retry_after_secs: u64) -> Self {
-        Self::fixed(StatusCode::SERVICE_UNAVAILABLE, message).with_retry_after(retry_after_secs)
+    pub fn unavailable(message: impl Into<String>, retry_after_secs: u64) -> Self {
+        Self {
+            fixed: true,
+            ..Self::from_status(StatusCode::SERVICE_UNAVAILABLE, message)
+        }
+        .with_retry_after(retry_after_secs)
     }
 
     /// A failed read of something the request needs: a [`logged`](Self::logged)
@@ -203,19 +215,10 @@ impl ApiError {
         Self::logged(StatusCode::SERVICE_UNAVAILABLE, context, cause).with_retry_after(1)
     }
 
-    /// The request's tenant could not be looked up: a logged `503`.
-    #[cfg(any(feature = "tenancy", feature = "cache", feature = "sessions"))]
-    #[must_use]
-    pub(crate) fn tenant_unresolved(cause: impl std::fmt::Display) -> Self {
-        tracing::error!(target: "rustango::tenancy", error = %cause, "tenant lookup failed");
-        Self::unavailable("tenant could not be resolved, try again", 1)
-    }
-
     /// A failed database call: a lost conflict (deadlock, lock timeout,
     /// serialization failure, `SQLITE_BUSY`, no free connection) is a `503`, a
-    /// duplicate key a `409`, any other refusal by the database `rejected`,
-    /// the rest a `500`. Driver text is logged, not sent.
-    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    /// duplicate key a `409`, any other value or constraint the database
+    /// refuses `rejected`, the rest a `500`. Driver text is logged, not sent.
     #[must_use]
     pub(crate) fn database(context: &str, e: &crate::sql::ExecError, rejected: StatusCode) -> Self {
         crate::sql::note_stale(e);
@@ -225,7 +228,7 @@ impl ApiError {
         }
         let status = if e.is_unique_violation() {
             StatusCode::CONFLICT
-        } else if matches!(e, crate::sql::ExecError::Driver(sqlx::Error::Database(_))) {
+        } else if e.is_refused_value() {
             rejected
         } else {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -382,6 +385,8 @@ impl ApiError {
     }
 
     /// `503 Service Unavailable` — `code = "service_unavailable"`.
+    /// The client gets a generic text and the log gets `message`; to send
+    /// your own text, use [`unavailable`](Self::unavailable).
     #[must_use]
     pub fn service_unavailable(message: impl Into<String>) -> Self {
         Self::from_status(StatusCode::SERVICE_UNAVAILABLE, message)
@@ -595,6 +600,9 @@ mod tests {
         let (text, retry) = sent(ApiError::unavailable("busy, try again", 3)).await;
         assert_eq!(text, "busy, try again");
         assert_eq!(retry.unwrap(), "3");
+        let note = format!("back at {}", "10:00");
+        let (text, _) = sent(ApiError::unavailable(note, 600)).await;
+        assert_eq!(text, "back at 10:00");
         let (text, _) = sent(ApiError::bad_request("no such filter")).await;
         assert_eq!(text, "no such filter");
     }

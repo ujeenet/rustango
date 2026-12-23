@@ -767,8 +767,26 @@ impl ExecError {
         matches!(self, Self::Driver(e) if is_deadlock_driver(e))
     }
 
-    /// A lock another session holds: MySQL 1205, PG 55P03.
-    #[cfg(any(feature = "admin", feature = "tenancy", feature = "jobs-postgres"))]
+    /// The database refused the values of a write: the data and constraint
+    /// classes only, so a timeout or a full disk is not one.
+    #[cfg(feature = "_axum")]
+    pub(crate) fn is_refused_value(&self) -> bool {
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return false;
+        };
+        #[cfg(feature = "mysql")]
+        if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+            return refused_value_mysql(m.number(), m.code());
+        }
+        #[cfg(feature = "sqlite")]
+        if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+            return sqlite_code(db.as_ref()).is_some_and(refused_value_sqlite);
+        }
+        db.code().as_deref().is_some_and(refused_value_sqlstate)
+    }
+
+    /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
+    #[cfg(any(feature = "_axum", feature = "jobs-postgres"))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
     }
@@ -780,8 +798,8 @@ impl ExecError {
     }
 
     /// A conflict a retry can win: a deadlock, a serialization failure
-    /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY`, or no free
-    /// pool connection. Repeat the whole transaction, not the one statement:
+    /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY` or
+    /// `SQLITE_LOCKED`, or no free pool connection. Repeat the whole transaction, not the one statement:
     /// [`atomic_retry`](crate::sql::atomic_retry) does.
     #[must_use]
     pub fn is_transient(&self) -> bool {
@@ -820,13 +838,40 @@ pub(crate) fn is_transient_driver(e: &sqlx::Error) -> bool {
     }
     #[cfg(feature = "sqlite")]
     if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
-        // Every extended code of SQLITE_BUSY (5).
-        return db
-            .code()
-            .and_then(|c| c.parse::<i32>().ok())
-            .is_some_and(|c| c & 0xff == 5);
+        return sqlite_code(db.as_ref()).is_some_and(transient_sqlite);
     }
     db.code().as_deref() == Some("40001")
+}
+
+/// SQLite's extended result code.
+#[cfg(feature = "sqlite")]
+fn sqlite_code(db: &dyn sqlx::error::DatabaseError) -> Option<i32> {
+    db.code()?.parse().ok()
+}
+
+/// Any extended code of BUSY (5) or LOCKED (6).
+#[cfg(any(feature = "sqlite", test))]
+const fn transient_sqlite(code: i32) -> bool {
+    matches!(code & 0xff, 5 | 6)
+}
+
+/// SQLSTATE class 22 (data) or 23 (integrity).
+#[cfg(any(feature = "_axum", test))]
+fn refused_value_sqlstate(state: &str) -> bool {
+    state.starts_with("22") || state.starts_with("23")
+}
+
+/// The same classes, and those MySQL files under a general SQLSTATE: truncated
+/// (1265), no default (1364), wrong value (1366), CHECK (3819).
+#[cfg(any(all(feature = "mysql", feature = "_axum"), test))]
+fn refused_value_mysql(number: u16, state: Option<&str>) -> bool {
+    matches!(number, 1265 | 1364 | 1366 | 3819) || state.is_some_and(refused_value_sqlstate)
+}
+
+/// Any extended code of CONSTRAINT (19) or MISMATCH (20).
+#[cfg(any(all(feature = "sqlite", feature = "_axum"), test))]
+const fn refused_value_sqlite(code: i32) -> bool {
+    matches!(code & 0xff, 19 | 20)
 }
 
 /// The one answer to "was this refused for want of rights": PG `42501`;
@@ -839,10 +884,7 @@ pub(crate) fn is_permission_denied(d: &dyn sqlx::error::DatabaseError) -> bool {
     }
     #[cfg(feature = "sqlite")]
     if d.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
-        return d
-            .code()
-            .and_then(|c| c.parse::<i32>().ok())
-            .is_some_and(permission_denied_sqlite);
+        return sqlite_code(d).is_some_and(permission_denied_sqlite);
     }
     d.code().as_deref() == Some("42501")
 }
@@ -1086,7 +1128,7 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 }
 
 /// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
-#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[cfg(feature = "_axum")]
 pub(crate) fn note_stale(e: &ExecError) {
     #[cfg(feature = "_dynmodels")]
     if e.is_stale_schema() {
@@ -1273,6 +1315,52 @@ mod driver_message_tests {
             driver_message(&sqlx::Error::RowNotFound),
             sqlx::Error::RowNotFound.to_string()
         );
+    }
+}
+
+#[cfg(test)]
+mod error_class_tests {
+    use super::{refused_value_mysql, refused_value_sqlite, refused_value_sqlstate};
+
+    /// A server fault is never the client's: codes no test server can raise
+    /// on demand.
+    #[test]
+    fn only_data_and_constraint_codes_refuse_a_value() {
+        for s in ["22001", "22P02", "23502", "23514"] {
+            assert!(refused_value_sqlstate(s), "{s}");
+        }
+        for s in ["57014", "53100", "57P01", "XX000", "42703"] {
+            assert!(!refused_value_sqlstate(s), "{s}");
+        }
+        for (n, s) in [
+            (1048, "23000"),
+            (1062, "23000"),
+            (1406, "22001"),
+            (1452, "23000"),
+            (3819, "HY000"),
+        ] {
+            assert!(refused_value_mysql(n, Some(s)), "{n}");
+        }
+        for (n, s) in [(3024, "HY000"), (1054, "42S22"), (1021, "HY000")] {
+            assert!(!refused_value_mysql(n, Some(s)), "{n}");
+        }
+        // CONSTRAINT_NOTNULL, CONSTRAINT_TRIGGER, MISMATCH.
+        for c in [1299, 1811, 20] {
+            assert!(refused_value_sqlite(c), "{c}");
+        }
+        // ERROR, IOERR_WRITE, FULL.
+        for c in [1, 778, 13] {
+            assert!(!refused_value_sqlite(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn sqlite_busy_and_locked_can_be_tried_again() {
+        // BUSY, BUSY_SNAPSHOT, LOCKED, LOCKED_SHAREDCACHE.
+        for c in [5, 517, 6, 262] {
+            assert!(super::transient_sqlite(c), "{c}");
+        }
+        assert!(!super::transient_sqlite(1));
     }
 }
 

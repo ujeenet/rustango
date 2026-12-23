@@ -227,10 +227,9 @@ where
             }
             #[cfg(not(feature = "tenancy"))]
             let _ = allow_global;
-            let Ok(space) = KeySpace::of_request(&mut parts).await else {
-                return Ok(axum::response::IntoResponse::into_response(
-                    crate::http::api_errors::ApiError::tenant_unresolved("no session key space"),
-                ));
+            let space = match KeySpace::of_request(&mut parts).await {
+                Ok(space) => space,
+                Err(refused) => return Ok(refused),
             };
             let store = store.in_space(space);
             let sent = crate::http::cookies::cookie_from_headers(&parts.headers, &cookie.name)
