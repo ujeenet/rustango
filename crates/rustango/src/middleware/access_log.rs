@@ -415,8 +415,9 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, req: Request<Body>) -> Self::Future {
+    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
         use futures_util::future::Either;
+        self.log.paths.share(req.extensions_mut());
         let cfg = &self.log.cfg;
         // Skipped paths still run the handler, with no line and no tenant scope.
         if cfg.is_skipped(req.uri().path()) {
@@ -645,7 +646,8 @@ pub(crate) fn redact_query<'a>(
 }
 
 /// Path templates whose `{…}` segments are logged as `[redacted]`, split
-/// once per layer. The span and the access log both redact through it.
+/// once per layer. The span, the access log and the panic line all redact
+/// through it.
 #[derive(Debug, Default)]
 pub(crate) struct RedactPaths(Vec<Vec<PathSeg>>);
 
@@ -675,6 +677,20 @@ impl RedactPaths {
                 .collect()
         };
         Self(templates.iter().map(split).collect())
+    }
+
+    /// Leave the list on the request for the panic guard inside, also one the
+    /// app mounts itself. No cost when the list is empty.
+    pub(crate) fn share(self: &Arc<Self>, extensions: &mut axum::http::Extensions) {
+        if !self.0.is_empty() && extensions.get::<Arc<Self>>().is_none() {
+            extensions.insert(Arc::clone(self));
+        }
+    }
+
+    /// The list [`Self::share`] left, if any.
+    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+    pub(crate) fn shared(extensions: &axum::http::Extensions) -> Option<Arc<Self>> {
+        extensions.get::<Arc<Self>>().cloned()
     }
 
     /// `path` with the hidden segments of the first matching template

@@ -505,8 +505,8 @@ shape is logged as it is. In code, use
 The list is not taken from your routes: the log runs before the router picks
 one. So add a shape here when you add a route with a secret in its path.
 
-Only these two places use the list. The error line of a handler that panics
-still shows the full path, and so do your own `tracing` calls.
+The error line of a handler that panics hides the same parts. Your own
+`tracing` calls do not use the list: don't log the path there.
 
 ## Which tenant was that?
 

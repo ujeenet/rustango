@@ -163,7 +163,8 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, req: Request<Body>) -> Self::Future {
+    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
+        self.redact_paths.share(req.extensions_mut());
         let span = build_request_span(&req, &self.redact_query_params, &self.redact_paths);
         // A disabled span records nothing, so it reads no clock.
         let started = (!span.is_disabled()).then(Instant::now);

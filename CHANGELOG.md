@@ -61,7 +61,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log and the request span write `/t/[redacted]`. `{*rest}` hides the rest of the path.
+- `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
 - `ErrorCode`: the list of all error codes, with `ApiError::from_code` and `ApiError::with_retry_after`. `ApiError::unavailable` sends a 503 with your own text. The docs have the table.
