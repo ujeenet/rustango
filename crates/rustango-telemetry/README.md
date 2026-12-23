@@ -4,11 +4,15 @@ See inside a [rustango](https://github.com/ujeenet/rustango) app while it runs: 
 goes. This crate sends traces, metrics and, if you want, logs to any collector that speaks OpenTelemetry.
 
 - One span for each request, named after the route, with your own spans inside it
-- Four metrics: how many requests, how long, how many are open, how big
+- One span for each database query, named after its tables, and never the SQL
+- Metrics: how many requests, how long, how many are open and, if you want, how big
+- The trace's id on each log line
 - Traces that go on into the services you call, and join those of callers you trust
 - Private by default: no error texts, no log lines, no real paths, no queries
+- Any number of pods or processes under one service name: each has an id of its own
 - A dead collector never slows a request, and holds up a stop for three seconds at most
 - The tenant on each request span, in an app with tenants
+- With one line each: spans for background jobs, calls to other services, the cache, files, mail and sign-ins
 
 ## Start
 
@@ -54,6 +58,8 @@ Without an address nothing is sent, and the app works as before.
   what to do when nothing arrives
 - [The example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app): runs with one
   SQLite file
+- [The telemetry demo](https://github.com/ujeenet/rustango/tree/main/examples/telemetry_demo): a site with Jaeger,
+  Prometheus and Grafana, started with one command
 - [Changelog](https://github.com/ujeenet/rustango/blob/main/crates/rustango-telemetry/CHANGELOG.md)
 
 ## License

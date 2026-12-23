@@ -24,13 +24,21 @@ mod console;
 mod error;
 mod export;
 mod layer;
+mod log_ids;
+mod queries;
+mod request;
+mod resource;
 mod setup;
+mod statement;
 mod target;
+mod wrap;
 
 pub use error::Error;
 pub use layer::trace;
+pub use queries::{in_request, record_db_error};
 pub use rustango::middleware::access_log::TenantField;
 pub use setup::{Setup, Telemetry};
+pub use wrap::*;
 
 /// Set up the logs and the export with the default options. Call it once,
 /// before anything else logs, and keep the value until the app is done.

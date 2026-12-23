@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Newsletter</h1>
+{% if queued %}<p>It is in the queue. A worker sends it in a moment.</p>{% endif %}
+<form method="post"><button>Send the newsletter</button></form>
+{% endblock %}

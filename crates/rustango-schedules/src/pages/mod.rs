@@ -4,7 +4,7 @@
 mod form;
 mod show;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Body;
 use axum::extract::{FromRequest as _, FromRequestParts as _, Path};
@@ -14,6 +14,7 @@ use axum::response::{IntoResponse as _, Redirect, Response};
 use chrono::Utc;
 use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
 use rustango::core::{Column as _, Model as _};
+use rustango::jobs::DatabaseJobQueue;
 use rustango::sql::Pool;
 use serde_json::{json, Value};
 
@@ -23,23 +24,40 @@ use form::{Form, Posted};
 const TABLE: &str = ScheduleRow::SCHEMA.table;
 
 /// What `install` and `install_tenant` were called with: the code's
-/// declarations, the same for every tenant, never a tenant's data.
+/// declarations, the same for every tenant, never a tenant's data. The app's
+/// come with a way to its queue, for one wrapped in a type this crate cannot name.
 static INSTALLED: Mutex<Installed> = Mutex::new(Installed {
-    app: None,
+    apps: Vec::new(),
     #[cfg(feature = "tenancy")]
     tenants: None,
 });
 
 struct Installed {
-    app: Option<Schedules>,
+    /// One for each database, by its [`Pool::scope_key`].
+    apps: Vec<(u64, Schedules, Home)>,
     #[cfg(feature = "tenancy")]
     tenants: Option<Schedules>,
 }
 
-/// Show `schedules` on the pages of an app's one database.
-pub(crate) fn offer_app(schedules: &Schedules) {
+impl Installed {
+    fn put(&mut self, schedules: &Schedules, home: Home) {
+        let database = home.pool().scope_key();
+        self.apps.retain(|app| app.0 != database);
+        self.apps.push((database, schedules.clone(), home));
+    }
+
+    /// Those of the database `pool` leads to, never another one's.
+    fn on(&self, pool: &Pool) -> Option<(Schedules, Home)> {
+        let database = pool.scope_key();
+        let (_, schedules, home) = self.apps.iter().find(|app| app.0 == database)?;
+        Some((schedules.clone(), home.clone()))
+    }
+}
+
+/// Show `schedules` on the pages of the app's admin on the database of `home`.
+pub(crate) fn offer_app(schedules: &Schedules, home: Home) {
     let mut slot = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
-    slot.app = Some(schedules.clone());
+    slot.put(schedules, home);
 }
 
 /// Show `schedules` on every tenant's pages.
@@ -53,8 +71,8 @@ macro_rules! routes {
     ($($method:ident $suffix:literal $perm:literal $label:literal => $handler:path;)*) => {$(
         rustango::register_admin_view!(
             "sched_schedule", $suffix, Method::$method, $label,
-            |_pool: Pool, req: Request<Body>| async move {
-                match Page::open(req).await {
+            |pool: Pool, req: Request<Body>| async move {
+                match Page::open(&pool, req).await {
                     Ok(page) => $handler(page).await.unwrap_or_else(|refused| refused),
                     Err(refused) => refused,
                 }
@@ -146,11 +164,11 @@ struct Page {
 type Answer = Result<Response, Response>;
 
 impl Page {
-    async fn open(req: Request<Body>) -> Result<Self, Response> {
+    async fn open(pool: &Pool, req: Request<Body>) -> Result<Self, Response> {
         let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
             return Err(StatusCode::FORBIDDEN.into_response());
         };
-        let Some((schedules, home)) = installed(&ctx, &req) else {
+        let Some((schedules, home)) = installed(&ctx, pool, &req) else {
             let why =
                 "This server runs no schedules for this database. Install them where the app \
                  sets up its jobs: `Schedules::install`, or `install_tenant` with tenants.";
@@ -250,7 +268,12 @@ impl Page {
 
 /// The schedules and database of this admin: a tenant admin's are its
 /// tenant's, and never the app's own.
-fn installed(ctx: &AdminViewCtx, req: &Request<Body>) -> Option<(Schedules, Home)> {
+///
+/// The app's own queue comes first: it wakes a worker at once and refuses a job
+/// without a handler. Wrapped in another type it is not found, and what
+/// `install` kept for the admin's database stands in.
+#[cfg_attr(not(feature = "tenancy"), allow(unused_variables))]
+fn installed(ctx: &AdminViewCtx, pool: &Pool, req: &Request<Body>) -> Option<(Schedules, Home)> {
     let slot = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
     #[cfg(feature = "tenancy")]
     if ctx.is_tenant_admin() {
@@ -259,11 +282,13 @@ fn installed(ctx: &AdminViewCtx, req: &Request<Body>) -> Option<(Schedules, Home
         queue.tenant()?;
         return Some((slot.tenants.clone()?, Home::from(queue)));
     }
-    let _ = ctx;
-    let queue = req
-        .extensions()
-        .get::<std::sync::Arc<rustango::jobs::DatabaseJobQueue>>()?;
-    Some((slot.app.clone()?, Home::from(queue.clone())))
+    let queue = req.extensions().get::<Arc<DatabaseJobQueue>>();
+    // Only with schedules of the queue's own database.
+    let own = queue.and_then(|queue| {
+        let (schedules, _) = slot.on(queue.pool())?;
+        Some((schedules, Home::from(Arc::clone(queue))))
+    });
+    own.or_else(|| slot.on(pool))
 }
 
 fn alert(ctx: &AdminViewCtx, status: StatusCode, why: &str) -> Response {
@@ -500,5 +525,32 @@ async fn delete(mut page: Page) -> Answer {
     match done {
         Ok(()) => Ok(Redirect::to(&page.url("?_notice=deleted")).into_response()),
         Err(e) => finished::<()>(page, row, Err(e)).await,
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+
+    /// An admin gets the schedules of its own database, or none.
+    #[tokio::test]
+    async fn an_admin_gets_its_own_database() {
+        let lazy = |name| Pool::connect_lazy(&format!("sqlite://{name}.db")).unwrap();
+        let mut slot = Installed {
+            apps: Vec::new(),
+            #[cfg(feature = "tenancy")]
+            tenants: None,
+        };
+        assert!(slot.on(&lazy("one")).is_none());
+        for name in ["one", "two", "two"] {
+            let queue = DatabaseJobQueue::new(lazy(name));
+            slot.put(&Schedules::new(), Arc::new(queue).into());
+        }
+        assert_eq!(slot.apps.len(), 2);
+        for name in ["one", "two"] {
+            let (_, home) = slot.on(&lazy(name)).unwrap();
+            assert_eq!(home.pool().scope_key(), lazy(name).scope_key());
+        }
+        assert!(slot.on(&lazy("three")).is_none());
     }
 }

@@ -148,7 +148,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core",
- "axum-macros",
  "base64 0.22.1",
  "bytes",
  "form_urlencoded",
@@ -194,32 +193,6 @@ dependencies = [
  "sync_wrapper",
  "tower-layer",
  "tower-service",
-]
-
-[[package]]
-name = "axum-macros"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7aa268c23bfbbd2c4363b9cd302a4f504fb2a9dfe7e3451d66f35dd392e20aca"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "axum-otel-metrics"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5177a7bf1a4140445f9918582834fda43bd7c24683442cbce51bf3789ea4129f"
-dependencies = [
- "axum",
- "bytes",
- "http-body",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "pin-project-lite",
- "tower",
 ]
 
 [[package]]
@@ -1151,6 +1124,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostname"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617aaa3557aef3810a6369d0a99fac8a080891b68bd9f9812a1eeda0c0730cbd"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-link",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1869,23 +1853,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opentelemetry-instrumentation-tower"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e7006f3b1853d315462a7237c81eec3d7adfa5b70975a02b19e92d045bc22d7"
-dependencies = [
- "axum",
- "http",
- "http-body",
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-semantic-conventions",
- "pin-project-lite",
- "tower-layer",
- "tower-service",
-]
-
-[[package]]
 name = "opentelemetry-otlp"
 version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1911,6 +1878,18 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "prost",
+]
+
+[[package]]
+name = "opentelemetry-resource-detectors"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfe8108824d824e717166f131c9d3d7e23fa268bc3b989dbf48343da9bde54a3"
+dependencies = [
+ "hostname",
+ "opentelemetry",
+ "opentelemetry-semantic-conventions",
+ "opentelemetry_sdk",
 ]
 
 [[package]]
@@ -2497,21 +2476,29 @@ name = "rustango-telemetry"
 version = "0.1.0"
 dependencies = [
  "axum",
- "axum-otel-metrics",
+ "bytes",
+ "chrono",
+ "flate2",
+ "futures-util",
  "ipnet",
+ "log",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-http",
- "opentelemetry-instrumentation-tower",
  "opentelemetry-otlp",
  "opentelemetry-proto",
+ "opentelemetry-resource-detectors",
  "opentelemetry_sdk",
  "prost",
  "reqwest",
  "rustango",
+ "serde",
+ "serde_json",
+ "stats_alloc",
  "tempfile",
  "thiserror",
  "tokio",
+ "tower",
  "tracing",
  "tracing-appender",
  "tracing-opentelemetry",

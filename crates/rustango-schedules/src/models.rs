@@ -178,6 +178,22 @@ impl ScheduleRun {
     }
 }
 
+/// A waiting job, in rustango's own table. Not exported: `Model` wants it `pub`.
+#[cfg(feature = "admin")]
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "rustango_jobs",
+    app = "sched",
+    access = "never",
+    managed = false
+)]
+pub struct JobRow {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub queue_name: Option<String>,
+    pub unique_key: Option<String>,
+}
+
 /// The clock's row: a clock job runs only while it holds this epoch.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "sched_clock", app = "sched", access = "never")]

@@ -319,6 +319,103 @@ async fn open_orders(
 }
 ```
 
+### Totals and groups
+
+"How many orders are open, and how many items are in them?" The database can
+count that for you, so you do not load the rows. A **total** is one number made
+from many rows: a count, a sum, an average, the smallest or the largest value. A
+**group** is a pile of rows that have the same value in a column. You get one
+result row for each pile.
+
+```rust
+use std::collections::HashMap;
+use rustango::core::{Op, SqlValue};
+use rustango::sql::Pool;
+use rustango_dynmodels::aggregates::{count_all, max, sum};
+use rustango_dynmodels::{DynModel, DynModelError};
+
+/// Orders and items per status, the biggest status first.
+pub async fn per_status(
+    orders: &DynModel,
+    pool: &Pool,
+) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+    orders
+        .objects()
+        .filter("status__ne", "draft")          // 1. choose the rows
+        .values(&["status"])                    // 2. one pile per status
+        .annotate("orders", count_all())        // 3. name each total
+        .annotate("items", sum("qty"))
+        .having("items", Op::Gt, 10_i64)        // 4. keep only the big piles
+        .order_by(&[("items", true)])           // 5. `true` means the largest first
+        .limit(10)
+        .fetch(pool)
+        .await
+}
+
+/// One result row for the whole table: `aggregate` in place of `values`.
+pub async fn whole_table(
+    orders: &DynModel,
+    pool: &Pool,
+) -> Result<HashMap<String, SqlValue>, DynModelError> {
+    let totals = orders
+        .objects()
+        .aggregate()
+        .annotate("orders", count_all())
+        .annotate("biggest", max("qty"));
+    // Always one row, also for an empty table.
+    Ok(totals.fetch(pool).await?.remove(0))
+}
+```
+
+With two open orders of 4 and 8 items, `per_status` gives one row:
+`{"status": String("open"), "orders": I64(2), "items": I64(12)}`.
+
+Everything before `values` or `aggregate` works as in `count`: filters, search,
+hidden soft-deleted rows, the tenant's own table. A `limit` there limits the
+rows that are counted. A `limit` after it limits the result rows.
+
+| Total | Column | Result |
+|---|---|---|
+| `count_all()` | | `I64`, the number of rows |
+| `count(col)` | any | `I64`, the rows where `col` is not NULL |
+| `count_distinct(col)` | not JSON, binary or PostgreSQL-only | `I64`, the number of different values, without NULL |
+| `sum(col)` | a number | `I64` for integers, `Decimal` for decimals, `F64` for floats |
+| `avg(col)` | a number | always `F64` |
+| `min(col)`, `max(col)` | as `count_distinct`, but no bool and no UUID | the type of the column, see below |
+
+Good to know:
+
+- **Nothing to add up.** On an empty set a count is `0`, and `sum`, `avg`, `min`
+  and `max` are `Null`, not `0`. NULL values are never added.
+- **One type everywhere.** In the result, each whole number is an `I64` and each float an
+  `F64`, also in a group column. A bool, date, time, UUID, text or decimal keeps its
+  type. So the same code reads the result on every database.
+- **NULL is a group too.** Rows with no status are one pile, with the key
+  `Null`.
+- **Order.** `order_by` takes your names and the group columns. NULL counts as the
+  smallest value on every database: first when ascending, last when descending.
+  Two groups with the same total come in any order, so add a second key:
+  `.order_by(&[("items", true), ("status", false)])`.
+- **`having`** filters the groups by a total, `filter` filters the rows. It takes
+  `Eq`, `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `NotIn`, `Between`, `NotBetween` and
+  `IsNull`, and for a text `min` or `max` also `Like`, `NotLike`, `ILike` and `NotILike`.
+  Two calls must both match.
+- **Secret columns** cannot be counted, summed, grouped or named here, unless you
+  call `.with_secrets()` before `values` or `aggregate`.
+- **Big sums.** An integer sum that does not fit in 64 bits is an error, never a wrong
+  number. A decimal that is too long for `Decimal` (about 28 digits) is also an
+  error, never `Null`.
+- **Decimals on SQLite.** SQLite stores and adds decimals as floating-point numbers. So
+  a very large or very exact sum is only approximate there, and `having` with `Eq` can
+  miss it: use `Gte` or `Between`.
+- **UUIDs on MySQL.** MySQL has no UUID type, so a `CHAR(36)` column reads as text. For
+  a UUID, say so: `ReflectOptions::default().ty("u", FieldType::Uuid)`.
+- **Text** groups follow the database. MySQL usually sees `Open` and `open` as one
+  value, PostgreSQL and SQLite see two.
+
+There is no REST endpoint for totals. Call them in your own handler, and send only
+the names you chose.
+
 ### Tables without a single key column
 
 Some tables have a key made of several columns, such as `(owner_id, name)`. Some
@@ -327,7 +424,7 @@ model is **query-only**. `orders.pk()` is then `None`.
 
 | Works | Gives `NoSinglePrimaryKey` |
 |---|---|
-| `objects()` with every filter and order, then `fetch`, `first`, `count`, `exists`, and `delete` of the matching rows | `get`, `insert`, `update` and `delete` by key, `viewset`, `DynView::new` |
+| `objects()` with every filter and order, then `fetch`, `first`, `count`, `exists`, [totals](#totals-and-groups), and `delete` of the matching rows | `get`, `insert`, `update` and `delete` by key, `viewset`, `DynView::new` |
 
 Without an order, `first` gives any one row. So name an order:
 `orders.objects().order_by_asc("name").first(&pool)`.
@@ -485,8 +582,9 @@ with the reason in the log. Everything you can set is in
 **Limits.** A runtime model has no migrations, no admin pages, no signals, no
 audit trail and no OpenAPI entry. It does not take database views or
 relation spans (`author__name`), `select_related` or `prefetch_related`. A
-foreign key is served as its id. Aggregates and an update of many rows at once
-are not there either: use [raw SQL](orm.md#raw-sql-escape-hatch).
+foreign key is served as its id. An update of many rows at once is not there
+either: use [raw SQL](orm.md#raw-sql-escape-hatch). [Totals](#totals-and-groups)
+have no REST endpoint.
 
 ## Reference
 
@@ -517,6 +615,19 @@ tenant data):
 `order_by_asc`, `order_by_desc`, `limit`, `offset`, `with_secrets`, then
 `fetch`, `first`, `count`, `exists` or `delete` (each with an `_on` form).
 `DynModel` adds `get`, `insert`, `update` and `delete` by key.
+
+**Totals** (`DynAggregateBuilder`, from `DynQuerySet::values(&[..])` or
+`aggregate()`):
+
+| Method | Default | What it does |
+|---|---|---|
+| `annotate(alias, total)` | at least one is needed | Add a total from `rustango_dynmodels::aggregates`. The alias is a plain name of at most 63 bytes. |
+| `group_by(col)` | none | Group by one more column. |
+| `having(alias, op, value)` | none | Keep the groups whose total matches. |
+| `order_by(&[(name, desc)])` | any order | Order by aliases and group columns. |
+| `limit(n)`, `offset(n)` | all | Which result rows. |
+| `fetch(&pool)`, `fetch_on(exec)` | | Run it: one map per result row. |
+| `compile()` | | The query, not run. Its totals have internal names. |
 
 **`DynView`** (built with `DynView::new(&model, &fields)`):
 
@@ -549,6 +660,11 @@ tenant data):
 **`DynRouter`**: `new(resolver)`, `access(DynAccess)` (default `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (default 1024 views, least
 recently used goes), `invalidate(&pool, table)`, `router(prefix, pool)`,
 `tenant_router(prefix)`. A missing table is remembered for 5 seconds.
+Your own `DynResolve` may give each caller another view, for example fewer
+columns. `cached` is then maybe the view of another caller: take only
+`cached.model()` from it (no catalog read) and build the view anew. The router
+keeps up to 8 different views per table. A view with `customize` counts as new each time
+you build it, so keep such views in your resolver and return clones.
 `DynTables::allow`, `all_columns` (every non-credential column, new ones too)
 and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 `DynSpecSource` reads the fields `name`, `spec` and `version`; override
@@ -558,7 +674,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 
 | Variant | When |
 |---|---|
-| `InvalidName` | A table, column or prefix that is not a plain identifier, or a column with `__`. |
+| `InvalidName` | A table, column, alias or prefix that is not a plain identifier, or a column with `__`. |
 | `NotFound` | No such table on this pool. |
 | `RegisteredTable` / `ReservedTable` | A table a derived model owns, or a framework (`rustango_*`, `__rustango_*`), temporary, junction or SQLite table. |
 | `UnsupportedType` | A column type no field type carries; `skip` it. |
@@ -566,10 +682,11 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`, `KeyType`). |
 | `UnknownField` | A field the model does not have. |
 | `InternLimit` | The 16 MiB budget for new shapes is spent. |
-| `NotFilterable` | A plain filter or order on a JSON, binary or PostgreSQL-only column. |
+| `NotFilterable` | A plain filter, order or group on a JSON, binary or PostgreSQL-only column, or a total that does not take the column's type, such as `sum` of text. |
+| `Totals { why }` | Totals that cannot be built (`why` is a `TotalsError`): `NoGroupColumn` (`values(&[])`), `NoTotal` (no `annotate`), `DuplicateName`, `UnknownOrderKey`, `UnknownAlias`, `Having` (the operator or value does not fit the total). |
 | `WrongTarget` | The pool is not the one the model was read from. |
 | `UntaggedTenantPool` | A schema-mode tenant pool that does not name its schema. |
-| `CredentialField` | A view or write that names a credential column. |
+| `CredentialField` | A view, write, filter or total that names a credential column. |
 | `SharedSchemaWrite` | A writable model in a shared schema alias. |
 | `JsonPath` | A bad JSON key path. |
 | `Cursor` | A column a view cannot page by with a cursor. |

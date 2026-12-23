@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{block, store, Error};
 use crate::home::Home;
+#[cfg(feature = "admin")]
+use crate::models::JobRow;
 use crate::models::{ClockRow, Outcome, ScheduleRow, ScheduleRun};
 use crate::schedule::next_shifted;
 use crate::task::NotStarted;
@@ -210,6 +212,26 @@ pub(crate) async fn queue_clock(
         .await
         .map_err(store)?;
     Ok(due)
+}
+
+/// The name of `queue`, which only its rows tell: read off a clock that is not
+/// due and holds no epoch, so one left behind by a crash does nothing.
+#[cfg(feature = "admin")]
+pub(crate) async fn queue_name(
+    queue: &rustango::jobs::DatabaseJobQueue,
+) -> Result<Option<String>, Error> {
+    let due = Utc::now() + MAX_WAIT;
+    let nanos = due.timestamp_nanos_opt().unwrap_or_default();
+    let key = format!("{}:name:{}:{nanos}", Clock::NAME, std::process::id());
+    let probe = Dispatch::at(due).unique(UniqueKey::new(key.clone()).map_err(store)?);
+    let sent = queue.enqueue(&Clock { epoch: -1, due }, probe).await;
+    let id = sent.map_err(store)?.into_id();
+    let row = JobRow::objects()
+        .where_(JobRow::unique_key.eq(Some(key)))
+        .first(queue.pool())
+        .await;
+    queue.cancel(&id).await.map_err(store)?;
+    Ok(row?.and_then(|row| row.queue_name))
 }
 
 /// Take the clock's row lock, which every change of a schedule holds, and

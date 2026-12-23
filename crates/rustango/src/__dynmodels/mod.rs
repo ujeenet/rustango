@@ -5,14 +5,15 @@
 //! schema a statement names is never handed out, and only `TenantPin::on`
 //! gives a way to run one.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::Value;
 
 use crate::core::{
-    intern, is_framework_table, is_temp_table_name, CountQuery, DecimalSpec, DeleteQuery,
-    FieldSchema, FieldType, GenericM2MEntry, InsertQuery, Model, ModelEntry, ModelSchema,
-    SelectQuery, SqlValue, UpdateQuery,
+    intern, is_framework_table, is_temp_table_name, AggregateQuery, CountQuery, DecimalSpec,
+    DeleteQuery, FieldSchema, FieldType, GenericM2MEntry, InsertQuery, Model, ModelEntry,
+    ModelSchema, SelectQuery, SqlValue, UpdateQuery,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding, FormError};
@@ -105,6 +106,18 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
     /// [`ExecError`].
     pub async fn count(self, query: &CountQuery) -> Result<i64, ExecError> {
         in_tenant_schema(self.schema, crate::sql::count_rows_on(self.exec, query)).await
+    }
+
+    /// Totals, one map per group; a cell that does not decode is an error.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn aggregate(
+        self,
+        query: &AggregateQuery,
+    ) -> Result<Vec<HashMap<String, SqlValue>>, ExecError> {
+        let run = crate::sql::executor::fetch_aggregate_strict_on(self.exec, query);
+        in_tenant_schema(self.schema, run).await
     }
 
     /// Insert one row; returns its key.

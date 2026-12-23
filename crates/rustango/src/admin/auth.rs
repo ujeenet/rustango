@@ -17,6 +17,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use base64::Engine;
 
+use crate::http::error_pages::with_page_words;
+
 #[derive(Clone)]
 struct Creds {
     username: String,
@@ -53,7 +55,7 @@ async fn basic_auth_middleware(
         .await
     {
         Ok(attempt) => attempt,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return with_page_words(refused.into_response()),
     };
     // Both compares always run, so the timing does not say which field is wrong.
     let user_ok =
@@ -75,7 +77,7 @@ fn challenge() -> Response {
         header::WWW_AUTHENTICATE,
         HeaderValue::from_static(r#"Basic realm="Rustango Admin""#),
     );
-    resp
+    with_page_words(resp)
 }
 
 /// Wrap `router` so every request needs HTTP Basic Auth with these

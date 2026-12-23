@@ -1,0 +1,134 @@
+{
+  "app": "project",
+  "engine": 2,
+  "format": 1,
+  "id": "0001_initial",
+  "operations": [
+    {
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "name",
+            "max_length": 80,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "author",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "author"
+          ],
+          "name": "article_author_idx"
+        },
+        {
+          "columns": [
+            "slug"
+          ],
+          "constraint": true,
+          "name": "article_slug_key",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "author",
+            "fk": {
+              "name": "article_author_fkey",
+              "on": "id",
+              "to": "author"
+            },
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "body",
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "slug",
+            "max_length": 80,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "title",
+            "max_length": 120,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "article",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "article"
+          ],
+          "name": "comment_article_idx"
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "article",
+            "fk": {
+              "name": "comment_article_fkey",
+              "on": "id",
+              "to": "article"
+            },
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "text",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "comment",
+        "scope": "tenant"
+      },
+      "v": 1
+    }
+  ],
+  "parents": [],
+  "target": "tenant"
+}

@@ -2768,6 +2768,8 @@ where
 
 // `.values_dict()` / `.values_list()` projection.
 mod values;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use values::fetch_aggregate_strict_on;
 #[allow(unused_imports)]
 pub use values::{
     column_takes, fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list,

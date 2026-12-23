@@ -5,15 +5,37 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [Unreleased]
 
-The first version, 0.1.0. It needs rustango 0.98.
+The first version, 0.1.0. It needs rustango 0.99.
 
 ### Added
 
 - `init` sets up the logs from `[logging]` and sends traces and metrics to an OpenTelemetry collector over HTTP. The
   standard `OTEL_*` variables say where. Without an address nothing is sent.
-- `trace` gives each request of a router one span, named after its route, and four metrics.
+- `trace` gives each request of a router one span, named after its route. How long requests take and how many are open
+  are metrics; how big they are is one with `body_sizes(true)`.
+- The admin, the login and the operator console have a span under a short name, such as `GET /admin`. Health checks and
+  static files have none. A wrong method, a refused form token, a panic and a time limit are counted.
+- Each database query has a span inside its request, named after its words and tables, such as `SELECT posts`. The SQL is
+  never sent. One request sends 200 at most, and says how many it left out. What is inside a request waits in a queue
+  of its own, so it cannot push a request out. When a queue is full the log says once
+  that some spans are not sent.
+- `record_db_error` puts the database's error code on the query that failed. `in_request` keeps the queries of a streamed
+  answer in their request.
+- Log lines in the terminal and the log file name their `trace_id` and `span_id`. The id a visitor sent is on the line as
+  `caller_trace_id`.
 - `inject` writes the current trace into the headers of a call to another service.
-- `Setup` has the options `settings`, `spans`, `tenant`, `trust_callers` and `span_events`.
+- `Setup` has the options `settings`, `spans`, `tenant`, `trust_callers`, `span_events`, `body_sizes`,
+  `query_spans`, `query_metrics`, `max_queries`, `database_system` and `resource`.
+- Each process has its own `service.instance.id`, so any number of pods or processes can share one service name. The host
+  on a server, the container and the Kubernetes namespace are found without setup. The command line is never sent.
 - A caller that is not trusted gets a new trace with a link to its own, and cannot decide what is recorded.
-- Error texts and log lines stay out unless you ask for them. A span never holds the real path or the query.
+- Error texts and log lines stay out unless you ask for them. A span never holds the real path or the query, and
+  the SQL text that sqlx logs never leaves.
+- `init` warns when `OTEL_PROPAGATORS` asks for another header than `traceparent`.
 - The value of `init` sends what is left when `main` ends, in three seconds at most.
+- `traced_queue` (feature `jobs`) gives each run of a job a span, linked to the request that sent it. A run is recorded when
+  its request was. A sealed job stays sealed. Works with every queue, also a tenant's. `without_key` is for the first deploy with it and the last.
+- `send` calls another service in a span of its own. It sends no trace id; `with_trace` adds it.
+- `task` puts a span around work outside a request.
+- `traced_cache`, `traced_storage`, `traced_mailer` and `trace_logins` (features `cache`, `storage`, `email`, `login`): time,
+  hit and size, or the result of a sign-in. Never a key, a name, an address or an error text.

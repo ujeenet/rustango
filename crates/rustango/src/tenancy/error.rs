@@ -229,7 +229,7 @@ impl TenancyError {
         .into_response();
         resp.headers_mut()
             .insert(axum::http::header::RETRY_AFTER, 1u64.into());
-        resp
+        crate::http::error_pages::with_page_words(resp)
     }
 
     /// The 503 a tenant in maintenance answers, with `Retry-After`.
@@ -242,7 +242,7 @@ impl TenancyError {
         .into_response();
         resp.headers_mut()
             .insert(axum::http::header::RETRY_AFTER, 60u64.into());
-        resp
+        crate::http::error_pages::with_page_words(resp)
     }
 
     /// What a purge that stopped had already removed.

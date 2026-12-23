@@ -172,17 +172,18 @@ impl Schedules {
     /// clock, write the seeds and start the clock if none waits. Call it in
     /// `Cli::jobs`, where the database is migrated.
     ///
-    /// The in-memory queue has no database, so it does not fit here.
+    /// The in-memory queue has no database, so it does not fit here. Pass the
+    /// queue itself, not a wrapper around it; the app may wrap it before or after.
     ///
     /// # Errors
     /// A seed that cannot run, or [`Error::Store`] when the tables are missing.
     pub async fn install(&self, queue: &DatabaseJobQueue) -> Result<(), Error> {
         let now = Utc::now();
         self.register(queue, now).await?;
-        #[cfg(feature = "admin")]
-        pages::offer_app(self);
         self.write_seeds(queue.pool(), None, now).await?;
         clock::queue_clock(queue.pool(), queue, clock::epoch(queue.pool()).await?, now).await?;
+        #[cfg(feature = "admin")]
+        pages::offer_app(self, Home::beside(queue).await?);
         Ok(())
     }
 

@@ -876,6 +876,121 @@ async fn a_refusal_for_one_caller_is_not_cached() {
     );
 }
 
+/// Every column for a request with `x-role: hr`, two for the rest.
+#[cfg(feature = "sqlite")]
+struct PerCaller;
+
+#[cfg(feature = "sqlite")]
+#[async_trait::async_trait]
+impl DynResolve for PerCaller {
+    async fn resolve(
+        &self,
+        name: &str,
+        req: &axum::http::request::Parts,
+        pool: &Pool,
+        cached: Option<&DynView>,
+    ) -> Result<Option<DynView>, DynModelError> {
+        let model = match cached {
+            Some(v) => v.model().clone(),
+            None => DynModel::reflect(&DynIdent::new(name)?, pool).await?,
+        };
+        let hr = req.headers.contains_key("x-role");
+        let fields: &[&str] = if hr { &["id", "pay"] } else { &["id"] };
+        public(DynView::new(&model, fields)?).map(Some)
+    }
+}
+
+/// Two callers in turn each get their own view, and neither is mounted twice.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_view_for_one_caller_is_not_served_to_another() {
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
+    let cols = [("id", "INTEGER PRIMARY KEY"), ("pay", "INTEGER")];
+    create(&pool, "dyn_pc", &cols).await;
+    exec(&pool, "INSERT INTO dyn_pc VALUES (1, 900)").await;
+    let router = open_router(PerCaller);
+    let app = router.router("/api", pool.clone());
+    for (turn, hr) in [true, false, true, false, false, true]
+        .into_iter()
+        .enumerate()
+    {
+        let mut req = Request::get("/api/dyn_pc");
+        if hr {
+            req = req.header("x-role", "hr");
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let body = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let row = &rows(&body)[0];
+        assert_eq!(row.get("pay").is_some(), hr, "turn {turn}: {row}");
+    }
+    assert_eq!(router.cached(), 2, "one mount per view");
+}
+
+/// One router at two prefixes serves both; a missing table and an
+/// `invalidate` count for both.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn one_router_serves_two_prefixes() {
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
+    let id = [("id", "INTEGER PRIMARY KEY")];
+    create(&pool, "dyn_px", &id).await;
+    let tables = DynTables::allow(&[("dyn_px", &["id"]), ("dyn_later", &["id"])]).unwrap();
+    let router = open_router(tables.view(public));
+    let app = Router::new()
+        .merge(router.router("/v1", pool.clone()))
+        .merge(router.router("/v2", pool.clone()));
+    for uri in ["/v1/dyn_px", "/v2/dyn_px", "/v1/dyn_px", "/v2/dyn_px"] {
+        assert_eq!(send(&app, uri).await.0, StatusCode::OK, "{uri}");
+    }
+    assert_eq!(router.cached(), 2);
+    router.invalidate(&pool, "dyn_px");
+    assert_eq!(router.cached(), 0, "an invalidate drops every prefix");
+
+    assert_eq!(send(&app, "/v1/dyn_later").await.0, StatusCode::NOT_FOUND);
+    create(&pool, "dyn_later", &id).await;
+    let miss = send(&app, "/v2/dyn_later").await.0;
+    assert_eq!(miss, StatusCode::NOT_FOUND, "a miss is shared");
+    router.invalidate(&pool, "dyn_later");
+    for uri in ["/v2/dyn_later", "/v1/dyn_later"] {
+        assert_eq!(send(&app, uri).await.0, StatusCode::OK, "{uri}");
+    }
+}
+
+/// More kinds of callers than are kept: each still gets its own view.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn views_per_table_and_in_all_are_capped() {
+    struct Versions;
+    #[async_trait::async_trait]
+    impl DynResolve for Versions {
+        async fn resolve(
+            &self,
+            name: &str,
+            req: &axum::http::request::Parts,
+            pool: &Pool,
+            _: Option<&DynView>,
+        ) -> Result<Option<DynView>, DynModelError> {
+            let model = DynModel::reflect(&DynIdent::new(name)?, pool).await?;
+            let version = req.headers["x-v"].to_str().unwrap().parse().unwrap();
+            public(DynView::new(&model, &["id"])?.with_version(version)).map(Some)
+        }
+    }
+    let pool = rustango::testkit::matrix::sqlite_file_pool().await;
+    create(&pool, "dyn_cp", &[("id", "INTEGER PRIMARY KEY")]).await;
+    for (cap, kept) in [(1024, 8), (3, 3)] {
+        let router = open_router(Versions).cache_cap(cap);
+        let app = router.router("/api", pool.clone());
+        for v in 0..12 {
+            let req = Request::get("/api/dyn_cp").header("x-v", v);
+            let req = req.body(Body::empty()).unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        assert_eq!(router.cached(), kept, "cap {cap}");
+    }
+}
+
 /// A 400 for an unknown field names no table.
 #[tokio::test]
 async fn an_unknown_field_names_no_table() {

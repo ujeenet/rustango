@@ -26,7 +26,8 @@ use rustango::sql::Pool;
 #[async_trait::async_trait]
 pub trait DynResolve: Send + Sync + 'static {
     /// `None` answers 404 and must read no catalog. `cached` is the view
-    /// this router holds for the pool and name: hand it back while current.
+    /// this router served last for the pool and name: hand it back while
+    /// current. If you decide by `req`, it may be another caller's view.
     async fn resolve(
         &self,
         name: &str,
@@ -233,34 +234,50 @@ impl DynView {
         self.version
     }
 
-    /// The same view: same model shape, version and pool.
+    /// The same view in everything it serves. No `..`: a new field must be
+    /// compared too, or one caller gets another's view.
     fn same(&self, other: &Self) -> bool {
-        std::ptr::eq(self.model.schema(), other.model.schema())
-            && self.version == other.version
-            && self.model.pin.same(&other.model.pin)
+        let Self {
+            model,
+            fields,
+            filter,
+            search,
+            ordering,
+            json_paths,
+            perms,
+            read_only,
+            #[cfg(feature = "tenancy")]
+            owned_by,
+            tuning,
+            version,
+        } = self;
+        // A hook has no equality, so only a clone's hooks are the same.
+        let same_tuning = tuning.len() == other.tuning.len()
+            && tuning
+                .iter()
+                .zip(&other.tuning)
+                .all(|(a, b)| Arc::ptr_eq(a, b));
+        #[cfg(feature = "tenancy")]
+        let same_owner = *owned_by == other.owned_by;
+        #[cfg(not(feature = "tenancy"))]
+        let same_owner = true;
+        std::ptr::eq(model.schema(), other.model.schema())
+            && model.pin.same(&other.model.pin)
+            && *fields == other.fields
+            && *filter == other.filter
+            && *search == other.search
+            && *ordering == other.ordering
+            && *json_paths == other.json_paths
+            && *perms == other.perms
+            && *read_only == other.read_only
+            && same_owner
+            && same_tuning
+            && *version == other.version
     }
 
     /// The codenames `new` set, which `DynAccess::Codenames` checks up front.
     fn has_default_perms(&self) -> bool {
-        let (p, d) = (&self.perms, default_perms(self.model.table()));
-        [
-            (&p.list, &d.list),
-            (&p.retrieve, &d.retrieve),
-            (&p.create, &d.create),
-            (&p.update, &d.update),
-            (&p.destroy, &d.destroy),
-        ]
-        .iter()
-        .all(|(a, b)| a == b)
-            && [
-                &p.list_any,
-                &p.retrieve_any,
-                &p.create_any,
-                &p.update_any,
-                &p.destroy_any,
-            ]
-            .iter()
-            .all(|v| v.is_empty())
+        self.perms == default_perms(self.model.table())
     }
 
     /// Every name was checked when set, so no builder below panics.
@@ -304,6 +321,8 @@ impl DynView {
 /// One mounted view. It holds no pool: each request brings its own.
 struct Mounted {
     view: DynView,
+    /// `router` has its full path, so it answers under this prefix only.
+    prefix: String,
     router: Router,
     last_used: u64,
 }
@@ -314,14 +333,54 @@ type Key = (usize, Option<String>, String);
 /// How long a name that resolved to nothing answers 404 without a resolve.
 const MISS_TTL: Duration = Duration::from_secs(5);
 const MISS_CAP: usize = 4096;
+/// Different views kept for one table and prefix, for a resolver that decides per caller.
+const VIEWS_PER_TABLE: usize = 8;
 
 #[derive(Default)]
 struct Cache {
-    entries: HashMap<Key, Mounted>,
+    entries: HashMap<Key, Vec<Mounted>>,
     misses: HashMap<Key, Instant>,
     tick: u64,
     /// Bumped by every invalidation, so a resolve that raced one is not kept.
     generation: u64,
+}
+
+impl Cache {
+    fn mounted(&self) -> usize {
+        self.entries.values().map(Vec::len).sum()
+    }
+
+    /// The view of `key` served last.
+    fn latest(&self, key: &Key) -> Option<&DynView> {
+        let views = self.entries.get(key)?;
+        let m = views.iter().max_by_key(|m| m.last_used)?;
+        Some(&m.view)
+    }
+
+    /// Keep `new`; past a cap the least recently used view goes.
+    fn keep(&mut self, key: &Key, new: Mounted, cap: usize) {
+        self.retain(|m| !m.view.model.pin.is_closed());
+        let views = self.entries.entry(key.clone()).or_default();
+        let prefix = new.prefix.clone();
+        views.push(new);
+        let here = || views.iter().filter(|m| m.prefix == prefix);
+        if here().count() > VIEWS_PER_TABLE {
+            let oldest = here().map(|m| m.last_used).min();
+            views.retain(|m| Some(m.last_used) != oldest);
+        }
+        while self.mounted() > cap {
+            // Each use has its own tick, so this drops one view.
+            let oldest = self.entries.values().flatten().map(|m| m.last_used).min();
+            self.retain(|m| Some(m.last_used) != oldest);
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Mounted) -> bool) {
+        self.entries.retain(|_, views| {
+            views.retain(&keep);
+            !views.is_empty()
+        });
+    }
 }
 
 /// Who reaches the resolver. Checked before any catalog read, so a caller
@@ -525,10 +584,7 @@ impl DynRouter {
             {
                 return Ok(None);
             }
-            (
-                cache.entries.get(key).map(|m| m.view.clone()),
-                cache.generation,
-            )
+            (cache.latest(key).cloned(), cache.generation)
         };
         let view = match self
             .resolver
@@ -553,7 +609,8 @@ impl DynRouter {
         let mut cache = self.lock();
         cache.tick += 1;
         let tick = cache.tick;
-        if let Some(m) = cache.entries.get_mut(key).filter(|m| m.view.same(&view)) {
+        let mut views = cache.entries.get_mut(key).into_iter().flatten();
+        if let Some(m) = views.find(|m| m.prefix == prefix && m.view.same(&view)) {
             m.last_used = tick;
             return Ok(Some(m.router.clone()));
         }
@@ -570,26 +627,13 @@ impl DynRouter {
         if cache.generation != generation {
             return Ok(Some(router));
         }
-        cache.entries.retain(|_, m| !m.view.model.pin.is_closed());
-        while cache.entries.len() >= self.cap {
-            let Some(old) = cache
-                .entries
-                .iter()
-                .min_by_key(|(_, m)| m.last_used)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            cache.entries.remove(&old);
-        }
-        cache.entries.insert(
-            key.clone(),
-            Mounted {
-                view,
-                router: router.clone(),
-                last_used: tick,
-            },
-        );
+        let new = Mounted {
+            view,
+            prefix: prefix.to_owned(),
+            router: router.clone(),
+            last_used: tick,
+        };
+        cache.keep(key, new, self.cap);
         Ok(Some(router))
     }
 
@@ -621,7 +665,7 @@ impl DynRouter {
 
     #[cfg(test)]
     pub(crate) fn cached(&self) -> usize {
-        self.lock().entries.len()
+        self.lock().mounted()
     }
 }
 
@@ -674,6 +718,8 @@ impl From<DynModelError> for ApiError {
             DynModelError::Form(_) | DynModelError::NotFilterable { .. } => {
                 Self::bad_request(e.to_string())
             }
+            // Without the table name.
+            DynModelError::Totals { why, .. } => Self::bad_request(why.to_string()),
             other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, other),
         }
     }
@@ -682,6 +728,47 @@ impl From<DynModelError> for ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever shapes a view makes it another one; a clone stays the same.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_view_is_the_same_only_when_everything_is() {
+        let pool = rustango::testkit::matrix::sqlite_file_pool().await;
+        let ddl = "CREATE TABLE dyn_same (id INTEGER PRIMARY KEY, name VARCHAR(9), meta JSON)";
+        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
+            .await
+            .unwrap();
+        let table = crate::DynIdent::new("dyn_same").unwrap();
+        let model = DynModel::reflect(&table, &pool).await.unwrap();
+        let base = || DynView::new(&model, &["id", "name", "meta"]).unwrap();
+        let path = |as_| base().filter_json_paths(&[("meta__a", as_)]).unwrap();
+        let page = |n| base().customize(|t| t.page_size(n)).unwrap();
+        let views = [
+            base(),
+            DynView::new(&model, &["id", "name"]).unwrap(),
+            base().filter_fields(&["name"]).unwrap(),
+            base().search_fields(&["name"]).unwrap(),
+            base().ordering_fields(&["name"]).unwrap(),
+            path(JsonAs::Number),
+            path(JsonAs::String),
+            base().permissions(ViewSetPerms::default().with_list(vec!["x".into()])),
+            base().public_reads(),
+            base().read_only(),
+            #[cfg(feature = "tenancy")]
+            base()
+                .owned_by(rustango::api::viewset::OwnedBy::column("id"))
+                .unwrap(),
+            page(5),
+            page(9),
+            base().with_version(1),
+        ];
+        for (i, a) in views.iter().enumerate() {
+            for (j, b) in views.iter().enumerate() {
+                assert_eq!(a.same(&b.clone()), i == j, "views {i} and {j}");
+            }
+        }
+        assert!(base().same(&base()), "built twice alike");
+    }
 
     struct Nothing;
 

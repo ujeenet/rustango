@@ -666,7 +666,8 @@ impl Writes {
 
 /// Refuse a view nobody decided access for, then check its gate before
 /// every handler. `pool` is `None` on a tenant router: the request's
-/// tenant pool reads the codenames.
+/// tenant pool reads the codenames. A browser gets a refusal, and any other
+/// JSON error of the view, as an error page.
 fn guarded(
     router: Router<()>,
     surface: &str,
@@ -680,9 +681,6 @@ fn guarded(
         routes.push(("POST", &access.write));
     }
     crate::auth::access::require_decided(surface, schema.table, &routes, VIEW_ACCESS_FIX);
-    if access.read == Gate::Anonymous && (writes == Writes::No || access.write == Gate::Anonymous) {
-        return router;
-    }
     let deletes = (writes == Writes::Deletes).then_some(schema);
     let state = Arc::new(GateState {
         access,
@@ -726,6 +724,14 @@ fn cascade_denied(
 
 async fn gate_request(
     State(g): State<Arc<GateState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    crate::http::error_pages::with_page_words(gated_answer(&g, req, next).await)
+}
+
+async fn gated_answer(
+    g: &GateState,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {

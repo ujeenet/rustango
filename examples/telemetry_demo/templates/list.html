@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Articles and their authors</h1>
+<p><b>{{ queries }}</b> {% if queries == 1 %}query{% else %}queries{% endif %} in {{ millis }} ms.
+{% if queries == 1 %}<a href="/n-plus-one">Compare with the wrong way</a>{% else %}<a href="/one-query">Compare with the right way</a>{% endif %}</p>
+<ul>{% for row in rows %}<li>{{ row[0] }}, {{ row[1] }}</li>{% endfor %}</ul>
+{% endblock %}

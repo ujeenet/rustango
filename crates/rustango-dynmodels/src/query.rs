@@ -25,10 +25,10 @@ impl Model for Unbound {
 /// read nor matched unless [`Self::with_secrets`] is set.
 #[derive(Clone)]
 pub struct DynQuerySet {
-    model: DynModel,
+    pub(super) model: DynModel,
     qs: QuerySet<Unbound>,
     search: Option<(Vec<&'static str>, String)>,
-    secrets: bool,
+    pub(super) secrets: bool,
     error: Option<Refused>,
     /// Credential fields a filter, search or order named.
     touched: Option<String>,
@@ -175,7 +175,7 @@ impl DynQuerySet {
         Ok(select)
     }
 
-    fn compile_parts(self) -> Result<(SelectQuery, DynModel), DynModelError> {
+    pub(super) fn compile_parts(self) -> Result<(SelectQuery, DynModel), DynModelError> {
         if let Some(e) = self.error {
             return Err(e.into());
         }
@@ -305,16 +305,20 @@ impl DynQuerySet {
 
 /// Types a plain comparison or `ORDER BY` cannot use on `kind`.
 pub(crate) fn not_filterable(kind: DialectKind, ty: FieldType) -> bool {
-    match ty {
+    // A Uuid binds as a BLOB; a stored text uuid never equals it.
+    no_plain_use(ty) || (ty == FieldType::Uuid && kind == DialectKind::Sqlite)
+}
+
+/// Types no backend compares, orders or groups alike.
+pub(crate) fn no_plain_use(ty: FieldType) -> bool {
+    matches!(
+        ty,
         FieldType::Json
-        | FieldType::Binary
-        | FieldType::Array(_)
-        | FieldType::Range(_)
-        | FieldType::HStore
-        | FieldType::Vector(_)
-        | FieldType::Geometry(_) => true,
-        // A Uuid binds as a BLOB; a stored text uuid never equals it.
-        FieldType::Uuid => kind == DialectKind::Sqlite,
-        _ => false,
-    }
+            | FieldType::Binary
+            | FieldType::Array(_)
+            | FieldType::Range(_)
+            | FieldType::HStore
+            | FieldType::Vector(_)
+            | FieldType::Geometry(_)
+    )
 }

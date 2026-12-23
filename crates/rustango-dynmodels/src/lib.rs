@@ -6,6 +6,7 @@
 //!
 //! Guide: <https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md>
 
+mod aggregate;
 mod error;
 mod ident;
 mod model;
@@ -22,7 +23,8 @@ mod tuning;
 mod view;
 mod write;
 
-pub use error::{CatalogFailure, DynModelError, SpecMismatchKind};
+pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder};
+pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
 pub use ident::DynIdent;
 pub use model::DynModel;
 pub use query::DynQuerySet;
@@ -35,6 +37,8 @@ pub use spec::{DynColumn, DynModelSpec, DynType, ReflectOptions};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;
 
+#[cfg(test)]
+mod aggregate_tests;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]

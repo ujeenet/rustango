@@ -5,6 +5,12 @@ All notable changes to `rustango-schedules`. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The pages work when the app wraps its queue in a type of its own, such as `traced_queue`. They said that the server runs
+  no schedules. With a wrapped queue a worker takes a "Run now" at its next poll, a job without a handler is stored and
+  waits, and the admin needs the same database address as the queue.
+
 ## [0.1.0] — 2026-12-22
 
 The first version. It needs rustango 0.98.

@@ -19,6 +19,9 @@ include!("docs_compile/runtime_models_blocks.rs");
 /// The "A complete example" fence. Editing it changes its hash: update this line.
 use b_2ad17a76 as example;
 
+/// The "Totals and groups" fence, by its hash too.
+use b_82e8b32b as totals;
+
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
 use tower::ServiceExt as _;
@@ -67,6 +70,22 @@ async fn the_complete_example_runs() {
     let (_, none) = get(&app, "/api/orders?status=open&qty__gte=5").await;
     let count = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap()["count"].clone();
     assert_eq!((count(&open), count(&none)), (1.into(), 0.into()));
+
+    // The page's totals: two open orders of 4 and 8 items, and a draft left out.
+    let whole = totals::whole_table(&orders, &pool).await.unwrap();
+    assert_eq!(whole["orders"], rustango::core::SqlValue::I64(1));
+    for (status, qty) in [("open", 8), ("draft", 50), ("done", 1)] {
+        let row = serde_json::json!({"status": status, "qty": qty});
+        orders
+            .insert(row.as_object().unwrap(), &pool)
+            .await
+            .unwrap();
+    }
+    let groups = totals::per_status(&orders, &pool).await.unwrap();
+    let shown = |k: &str| format!("\"{k}\": {:?}", groups[0][k]);
+    let row = ["status", "orders", "items"].map(shown).join(", ");
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert!(page.contains(&format!("{{{row}}}")), "the page shows {row}");
 
     // Read-only: no write route.
     let req = Request::post("/api/orders").body(Body::from("{}")).unwrap();

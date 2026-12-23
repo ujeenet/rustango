@@ -1,0 +1,70 @@
+# Only to try things out: the data is gone with the pod.
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec:
+  selector: { app: postgres }
+  ports: [{ name: p5432, port: 5432 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: postgres
+          image: postgres:16.16-alpine
+          env:
+            - { name: POSTGRES_USER, value: rustango }
+            - { name: POSTGRES_DB, value: telemetry_demo }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: telemetry-demo, key: DB_PASSWORD } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: jaeger }
+spec:
+  selector: { app: jaeger }
+  ports: [{ name: p16686, port: 16686 }, { name: p4318, port: 4318 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: jaeger }
+spec:
+  selector: { matchLabels: { app: jaeger } }
+  template:
+    metadata: { labels: { app: jaeger } }
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: jaeger
+          image: jaegertracing/jaeger:2.23.0
+---
+apiVersion: v1
+kind: Service
+metadata: { name: prometheus }
+spec:
+  selector: { app: prometheus }
+  ports: [{ name: p9090, port: 9090 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: prometheus }
+spec:
+  selector: { matchLabels: { app: prometheus } }
+  template:
+    metadata: { labels: { app: prometheus } }
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.17.0
+          args: ["--config.file=/etc/prometheus/prometheus.yml", "--web.enable-otlp-receiver"]
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+      volumes:
+        - { name: config, configMap: { name: prometheus } }
