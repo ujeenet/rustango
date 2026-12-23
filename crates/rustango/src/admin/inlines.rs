@@ -1502,6 +1502,22 @@ impl InlineTarget {
             .collect()
     }
 
+    /// The step a row's own page runs before its write. A hook sees the parent
+    /// pins, but cannot move the row to another parent.
+    async fn derive(
+        &self,
+        state: &AppState,
+        parts: &Parts,
+        before: Option<&serde_json::Value>,
+        values: &mut Vec<(&'static str, SqlValue)>,
+    ) -> Result<(), String> {
+        let pins = self.scope.columns();
+        values.extend(self.scope.0.iter().cloned());
+        super::views::derive_and_check(state, parts, self.child, before, values).await?;
+        values.retain(|(c, _)| !pins.contains(c));
+        Ok(())
+    }
+
     /// The stored rows for `pks` in two reads at most: those under
     /// this parent, then which of the rest exist under another.
     async fn fetch_own_many(
@@ -2025,7 +2041,8 @@ async fn plan_target(
     let mut deleted: HashSet<String> = HashSet::new();
     // FK links to check, in row order: one read per target after the loop.
     let mut links: Vec<PendingLink> = Vec::new();
-    let plan_rows = || -> Result<(), InlinePlanError> {
+    // Async: a derived-field hook may hash a password off the runtime.
+    let planned: Result<(), InlinePlanError> = async {
         for (idx, row) in rows.into_iter().enumerate() {
             let raw_pk = row.get(target.pk.name).cloned().unwrap_or_default();
             let delete_flag = row
@@ -2065,6 +2082,12 @@ async fn plan_target(
                     &target.add_locked,
                     &mut values,
                 );
+                target
+                    .derive(state, parts, None, &mut values)
+                    .await
+                    .map_err(|e| {
+                        InlinePlanError::Rejected(format!("{name} row {}: {e}", idx + 1))
+                    })?;
                 links.push(PendingLink {
                     row: (idx + 1).to_string(),
                     values: values.clone(),
@@ -2181,6 +2204,10 @@ async fn plan_target(
             if !crate::auth::object_permissions::is_allowed(table, "change", parts, Some(&before)) {
                 return Err(refused("change").into());
             }
+            target
+                .derive(state, parts, Some(&before), &mut values)
+                .await
+                .map_err(|e| InlinePlanError::Rejected(format!("{name} row {raw_pk}: {e}")))?;
             links.push(PendingLink {
                 row: raw_pk.clone(),
                 values: values.clone(),
@@ -2207,8 +2234,8 @@ async fn plan_target(
             });
         }
         Ok(())
-    };
-    let planned = plan_rows();
+    }
+    .await;
     // Rows before a refused one were checked first, so check their links first.
     let writes: Vec<super::queryset_hooks::LinkedWrite<'_>> = links
         .iter()

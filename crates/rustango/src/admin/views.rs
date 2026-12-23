@@ -2727,16 +2727,7 @@ pub(crate) async fn create_submit(
         &locked.superuser_only,
         &mut collected,
     );
-    if let Err(e) = super::derived_fields::apply(model.table, &mut collected, None).await {
-        return Ok(refused(e.as_str().to_owned()).await);
-    }
-    #[cfg(feature = "sso")]
-    if let Some(msg) = crate::auth::sso::link::admin_source_refusal(
-        model.table,
-        state.config.database,
-        &collected,
-        None,
-    ) {
+    if let Err(msg) = derive_and_check(&state, &parts, model, None, &mut collected).await {
         return Ok(refused(msg).await);
     }
     let write = LinkedWrite {
@@ -3033,6 +3024,36 @@ fn deactivates_self(
             .any(|(c, v)| *c == "active" && *v == SqlValue::Bool(false))
 }
 
+/// The last step on a row's `values` before an admin write, on its own page
+/// and inline: refuse a self-deactivation, run the derived-field hooks, then
+/// check an SSO link's source. `Err` is shown on the form.
+pub(super) async fn derive_and_check(
+    #[cfg_attr(not(feature = "sso"), allow(unused_variables))] state: &AppState,
+    parts: &axum::http::request::Parts,
+    model: &'static crate::core::ModelSchema,
+    before: Option<&serde_json::Value>,
+    values: &mut Vec<(&'static str, SqlValue)>,
+) -> Result<(), String> {
+    if deactivates_self(parts, model, before, values) {
+        return Err(
+            "You cannot deactivate yourself: your next request would be refused. \
+             Ask another admin to do it."
+                .to_owned(),
+        );
+    }
+    super::derived_fields::apply(model.table, values, before).await?;
+    #[cfg(feature = "sso")]
+    if let Some(msg) = crate::auth::sso::link::admin_source_refusal(
+        model.table,
+        state.config.database,
+        values,
+        before,
+    ) {
+        return Err(msg);
+    }
+    Ok(())
+}
+
 /// On update: a lossy prefill the form echoed back as it was shown is not
 /// rewritten; other fields are, so a stale form still wins.
 /// `auto_now` columns are restamped.
@@ -3301,23 +3322,8 @@ pub(crate) async fn update_submit(
         }
     };
     keep_unchanged(model, &form, pre_update_row.as_ref(), &mut collected);
-    if deactivates_self(&parts, model, pre_update_row.as_ref(), &collected) {
-        let msg = "You cannot deactivate yourself: your next request would be refused. \
-                   Ask another admin to do it.";
-        return Ok(refused(msg.to_owned()).await);
-    }
-    if let Err(e) =
-        super::derived_fields::apply(model.table, &mut collected, pre_update_row.as_ref()).await
-    {
-        return Ok(refused(e.as_str().to_owned()).await);
-    }
-    #[cfg(feature = "sso")]
-    if let Some(msg) = crate::auth::sso::link::admin_source_refusal(
-        model.table,
-        state.config.database,
-        &collected,
-        pre_update_row.as_ref(),
-    ) {
+    let before = pre_update_row.as_ref();
+    if let Err(msg) = derive_and_check(&state, &parts, model, before, &mut collected).await {
         return Ok(refused(msg).await);
     }
     let write = LinkedWrite {
