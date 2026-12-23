@@ -660,6 +660,11 @@ tenant data):
 **`DynRouter`**: `new(resolver)`, `access(DynAccess)` (default `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (default 1024 views, least
 recently used goes), `invalidate(&pool, table)`, `router(prefix, pool)`,
 `tenant_router(prefix)`. A missing table is remembered for 5 seconds.
+Your own `DynResolve` may give each caller another view, for example fewer
+columns. `cached` is then maybe the view of another caller: take only
+`cached.model()` from it (no catalog read) and build the view anew. The router
+keeps up to 8 different views per table. A view with `customize` counts as new each time
+you build it, so keep such views in your resolver and return clones.
 `DynTables::allow`, `all_columns` (every non-credential column, new ones too)
 and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 `DynSpecSource` reads the fields `name`, `spec` and `version`; override
