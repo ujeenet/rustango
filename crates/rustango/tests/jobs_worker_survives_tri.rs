@@ -580,6 +580,9 @@ async fn a_row_out_of_attempts_is_dead_lettered_not_run(pool: &Pool) {
     q.shutdown().await;
     assert_eq!(counts(&boom).0, 0, "not run again");
     assert_eq!(job_rows(pool).await, 0);
+    // The refused pickup is not a run.
+    assert_eq!(failed_rows(pool).await[0].1, 1, "attempts in the dead row");
+    assert_eq!(dead.lock().unwrap()[0].attempts, 1, "the callback's count");
 }
 
 /// A job dispatched in a rolled-back `atomic` block is rolled back with it.
@@ -2532,13 +2535,21 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     q.shutdown().await;
     let q = q.reclaim_stuck_after(Duration::from_millis(50));
     q.start().await;
-    // A reclaim freed it and it was claimed again, each claim an attempt.
+    // A reclaim freed it, and it was claimed and refused again.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while the_row(pool).await.0 <= spent {
+    loop {
+        let sql = "SELECT COALESCE(last_error, '') FROM rustango_jobs";
+        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+            .await
+            .expect("last_error");
+        if rows[0].0.starts_with("no attempts left") {
+            break;
+        }
         assert!(Instant::now() < deadline, "no reclaim took the job");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     q.shutdown().await;
+    assert_eq!(the_row(pool).await.0, spent, "a refused pickup was counted");
     assert_eq!(counts(&tok).0, 1, "a reclaim ran the fatal job again");
     assert_eq!(job_rows(pool).await, 1, "the dead job vanished");
 }
