@@ -136,11 +136,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
     ),
     (
         "rustango/src/tenancy/manage/mod.rs",
-        "dispatch_with",
-        "one arm per command",
-    ),
-    (
-        "rustango/src/tenancy/manage/mod.rs",
         "write_help",
         "help text",
     ),
