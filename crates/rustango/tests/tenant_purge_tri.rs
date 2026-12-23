@@ -164,6 +164,80 @@ tri_dialect_test!(
     ]
 );
 
+/// Files saved while other pods still serve the tenant are deleted: the
+/// purge waits for them to see it off before it lists. A pending upload's
+/// key is reported, as its file may arrive later.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+#[tokio::test]
+async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
+    use rustango::media::{Media, MediaManager, SaveOpts};
+    use rustango::sql::UpdaterPool as _;
+    use rustango::storage::Storage as _;
+    use rustango::tenancy::TenantPoolsConfig;
+    // Short settle time, if this process has not read it yet.
+    std::env::set_var("RUSTANGO_HOST_GEN_CHECK_SECS", "1");
+    let dir = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite://{}?mode=rwc", dir.path().join(n).display());
+    let registry = rustango::sql::SqlitePool::connect(&url("reg.db"))
+        .await
+        .unwrap();
+    let reg = Pool::Sqlite(registry.clone());
+    setup(&reg).await;
+    let (disk, storage) = media_disk();
+    // The other pod: its pool stays open on the tenant's file.
+    let other = Pool::connect(&url("t.db")).await.unwrap();
+    let kept = upload(&other, &storage).await;
+    Media::objects()
+        .where_(Media::storage_key.eq(kept[0].clone()))
+        .update()
+        .set("status", "pending")
+        .execute(&other)
+        .await
+        .unwrap();
+    let slug = format!("purge-drain-{}", std::process::id());
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.display_name = slug.clone();
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.database_url = Some(url("t.db"));
+    });
+    org.save(&reg).await.unwrap();
+    let pools = TenantPools::new(registry.clone())
+        .config(TenantPoolsConfig::default().with_media_storage(Some(storage.clone())));
+    let purge = tokio::spawn({
+        let slug = slug.clone();
+        async move {
+            let action = Action::Purge {
+                purge_database: true,
+            };
+            decommission(&pools, &slug, action).await
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while org_active(&reg, &slug).await {
+        assert!(std::time::Instant::now() < deadline, "never deactivated");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let late = MediaManager::new(other.clone(), storage.clone())
+        .save_bytes(
+            SaveOpts::new("default", b"late".to_vec(), "text/plain", "late.txt")
+                .with_uploaded_by_id(None)
+                .with_collection_id(None)
+                .with_metadata(serde_json::json!({})),
+        )
+        .await
+        .expect("the other pod saves");
+    let report = purge.await.unwrap().expect("purge");
+    assert!(
+        !disk.exists(&late.storage_key).await.unwrap(),
+        "a file saved before the list stayed: {:?}",
+        report.notes
+    );
+    let pending: Vec<&String> = report.media_pending.iter().map(|(_, k)| k).collect();
+    assert_eq!(pending, vec![&kept[0]], "{:?}", report.notes);
+    other.close().await;
+}
+
 /// #2569 — purge deletes the tenant's media objects, lists what it had
 /// to leave, and never touches a database it may share.
 #[cfg(all(feature = "sqlite", feature = "media"))]
@@ -1508,7 +1582,7 @@ async fn database_purge_does_not_end_another_tenants_tagged_session() {
         .unwrap();
 }
 
-#[cfg(any(feature = "postgres", all(feature = "mysql", feature = "media")))]
+#[cfg(any(feature = "postgres", feature = "media"))]
 async fn org_active(pool: &Pool, slug: &str) -> bool {
     let rows: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))

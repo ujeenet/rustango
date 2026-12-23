@@ -42,6 +42,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
 - A purge or password change refused because another one runs says when that one was last seen and when to try again.
 - Two purges or password changes of one tenant opened at the same moment no longer both start: the second waits for the first and is refused. Before, a double-clicked purge on PostgreSQL or MySQL could run twice.
+- A purge waits for other servers to see the tenant switched off (10 seconds by default, `RUSTANGO_HOST_GEN_CHECK_SECS` times two) before it lists the media files. Before, a file saved on another server in that time stayed in storage. Keys of uploads still pending are in the new `Report::media_pending`: their file may still arrive.
 - The job queue builds its tables and statements with the ORM. Tables, columns, indexes, locks and round trips stay as they were, so there is nothing to migrate, and workers of 0.98.0 and 0.99.0 can share a database.
 
 ### Security

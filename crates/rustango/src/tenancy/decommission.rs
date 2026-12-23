@@ -122,6 +122,9 @@ pub struct Report {
     /// `(disk, key)` of each media object left in storage: no disk
     /// configured, or a failed delete. Unknowable once the rows are gone.
     pub media_left: Vec<(String, String)>,
+    /// `(disk, key)` of each upload still pending at the purge: its upload
+    /// URL may still put the file there after the purge.
+    pub media_pending: Vec<(String, String)>,
     /// Anything the operator still has to do by hand.
     pub notes: Vec<String>,
 }
@@ -925,6 +928,9 @@ async fn destroy<DB: TenantDb>(
             "a tenant connection was still in use; the drop goes on without waiting for it".into(),
         );
     }
+    // Other pods serve it until they see `active = false`: their writes
+    // must land before the media list, or their files stay unlisted.
+    tokio::time::sleep(super::resolver::org_change_settles_within()).await;
     rep.ok(Step::Deactivate).await;
 
     #[cfg(feature = "media")]
