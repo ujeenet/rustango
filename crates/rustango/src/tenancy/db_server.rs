@@ -156,6 +156,14 @@ pub struct TenantDatabase {
     )]
     #[rustango(verbose_name = "Created")]
     pub created: bool,
+    /// Set for a database the app's setup hook made beside the tenant's
+    /// own one. Rows from before 0.99.0 are own rows.
+    #[rustango(default = "false")]
+    #[rustango(
+        help_text = "On for a database the app's setup made. Off for the tenant's own database."
+    )]
+    #[rustango(verbose_name = "Made by the app")]
+    pub made_by_app: bool,
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
@@ -791,6 +799,7 @@ impl TenantDatabase {
             database_name: database_name.into(),
             login_name: None,
             created: false,
+            made_by_app: false,
             created_at: crate::sql::Auto::Unset,
         }
     }
@@ -809,58 +818,63 @@ impl TenantDatabase {
             .map_err(|e| super::TenancyError::Validation(e.to_string()))
     }
 
-    /// The databases an app's setup hook made for `org`: its records
-    /// other than `own`, the record of its own database.
+    /// The databases an app's setup hook made for `org`.
     ///
     /// # Errors
     /// A registry read failure.
     pub(crate) async fn app_databases(
         registry: &Pool,
         org: &Org,
-        own: Option<i64>,
     ) -> Result<Vec<Self>, crate::sql::ExecError> {
         let Some(id) = org.id.get().copied() else {
             return Ok(Vec::new());
         };
-        let own = match own {
-            Some(own) => Some(own),
-            None => Self::of_org(registry, org)
-                .await?
-                .and_then(|r| r.id.get().copied()),
-        };
-        let rows: Vec<Self> = Self::objects()
+        Self::objects()
             .where_(Self::org_id.eq(Some(id)))
+            .where_(Self::made_by_app.eq(true))
+            .order_by_asc("id")
             .fetch(registry)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|r| r.id.get().copied() != own)
-            .collect())
+            .await
     }
 
     /// The record of the database rustango made for `org`: by tenant id,
-    /// else by slug while the record was never linked.
+    /// else by slug while the record was never linked. Never one of
+    /// the databases the app's setup made.
     ///
     /// # Errors
     /// A registry read failure.
     pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
+        let own = || Self::objects().where_(Self::made_by_app.eq(false));
         if let Some(id) = org.id.get().copied() {
-            // The first row is its own database; later ones an app made.
-            let linked = Self::objects()
+            let linked = own()
                 .where_(Self::org_id.eq(Some(id)))
-                .order_by_asc("id")
                 .first(registry)
                 .await?;
             if linked.is_some() {
                 return Ok(linked);
             }
         }
-        Self::objects()
+        own()
             .where_(Self::org_slug.eq(org.slug.clone()))
             .where_(Self::org_id.is_null())
-            .order_by_asc("id")
             .first(registry)
             .await
+    }
+
+    /// The tenant this record belongs to, while its row exists: by id, else
+    /// by slug, as a failed link leaves the id empty.
+    ///
+    /// # Errors
+    /// A registry read failure.
+    pub(crate) async fn live_org(
+        &self,
+        registry: &Pool,
+    ) -> Result<Option<Org>, crate::sql::ExecError> {
+        let row = match self.org_id {
+            Some(id) => Org::objects().where_(Org::id.eq(id)),
+            None => Org::objects().where_(Org::slug.eq(self.org_slug.clone())),
+        };
+        row.first(registry).await
     }
 }
 
@@ -1512,6 +1526,7 @@ mod tests {
             database_name: "acme".into(),
             login_name: Some("acme".into()),
             created: true,
+            made_by_app: false,
             created_at: crate::sql::Auto::Unset,
         };
         assert_eq!(

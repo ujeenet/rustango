@@ -112,7 +112,7 @@ pub(super) async fn list<DB: TenantDb>(
     report: &mut Report,
     rep: &OpReporter<'_>,
 ) -> Result<Doomed, TenancyError> {
-    rep.started(Step::ListMedia).await;
+    rep.begin(Step::ListMedia).await?;
     match list_all(pools, registry, org, pg_exclusive, report, rep).await {
         Ok(doomed) => Ok(doomed),
         Err(e) => rep.fail(Step::ListMedia, e).await,
@@ -323,7 +323,7 @@ pub(super) async fn delete<DB: TenantDb>(
     report: &mut Report,
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
-    rep.started(Step::PurgeMedia).await;
+    rep.begin(Step::PurgeMedia).await?;
     let storage = pools.pool_config().media_storage.as_ref();
     if let Err(e) = delete_all(storage, registry, doomed, report, rep).await {
         return rep.fail(Step::PurgeMedia, e).await;

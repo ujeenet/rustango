@@ -4310,6 +4310,7 @@ mod tests {
             database_name: slug.into(),
             login_name: Some(login),
             created: true,
+            made_by_app: false,
             created_at: crate::sql::Auto::Unset,
         };
         let (beta, gamma) = (

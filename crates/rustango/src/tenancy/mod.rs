@@ -57,6 +57,8 @@ pub mod __sealed {
 pub mod admin;
 /// Tenant pages in the registry admin: new tenant, rerun setup, purge.
 mod admin_tenants;
+/// The databases an app's setup made, as a purge checks and drops them.
+mod app_databases;
 /// Who may enter the tenant console, and where its sessions are minted.
 pub(crate) mod console_access;
 /// The tenant console's two-factor steps: the code after sign-in, and enrolment.

@@ -172,6 +172,7 @@ const SHIPPED_APPS: &[&str] = &[
     "rustango_tenancy_sso_registry_central",
     "rustango_tenancy_sso_registry_pages",
     "rustango_tenancy_sso_signup_approval_registry",
+    "rustango_tenancy_tenant_database_app",
     "rustango_tenancy_used_jti_registry",
     "rustango_tenancy_user_totp",
 ];

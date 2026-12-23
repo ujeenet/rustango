@@ -2184,6 +2184,7 @@ async fn a_purge_keeps_an_app_database_it_did_not_make(pool: &Pool) {
     left.database_name = theirs.clone();
     left.login_name = None;
     left.created = false;
+    left.made_by_app = true;
     left.insert(&env.registry).await.expect("a left record");
     let report = typed!(env.registry, p => decommission(&p, &a, Action::Purge { purge_database: true }).await)
         .expect("purge");
@@ -2192,6 +2193,12 @@ async fn a_purge_keeps_an_app_database_it_did_not_make(pool: &Pool) {
         "{:?}",
         report.app_databases_dropped
     );
+    assert!(
+        report.notes.iter().any(|n| n.contains(&theirs)),
+        "the operator is not told of {theirs}: {:?}",
+        report.notes
+    );
+    assert!(env.trail().await.contains(&theirs), "nor in the run");
     assert!(
         named_database_exists(&env, &theirs).await,
         "a foreign database was dropped"
@@ -2348,6 +2355,628 @@ async fn a_name_skips_open_runs_and_reserved_slugs(pool: &Pool) {
     assert_eq!(slug_of("Postgres".into()).await, "postgres-2");
 }
 
+/// What a tenant with app databases is made with: the pools' hooks are the
+/// test's.
+async fn provision_with<DB: rustango::tenancy::TenantDb>(
+    env: &Env,
+    pools: &TenantPools<DB>,
+    slug: &str,
+) -> Result<(), TenancyError> {
+    provision::provision_tenant_recorded(
+        pools,
+        &env.url,
+        &env.dir("good"),
+        &rustango::testkit::routed(ProvisionRequest::on_server(slug, "main")),
+        None,
+        None,
+        None,
+    )
+    .await
+    .map(drop)
+}
+
+/// Drop database `name` behind rustango's back.
+async fn drop_by_hand(env: &Env, name: &str) {
+    let admin = env.admin().await;
+    admin
+        .drop_database(&db_name(name), None)
+        .await
+        .expect("drop by hand");
+    admin.close().await;
+}
+
+const PURGE: rustango::tenancy::decommission::Action =
+    rustango::tenancy::decommission::Action::Purge {
+        purge_database: true,
+    };
+
+/// The tenant's own record stays the own one when its link to the tenant
+/// was lost, or when it was deleted by hand: a purge drops the tenant's
+/// database and the app's, each for what it is.
+async fn an_app_database_is_never_taken_for_the_own_one(pool: &Pool) {
+    use rustango::sql::UpdaterPool as _;
+    if Needs::TenantDatabases
+        .unmet(pool, "an_app_database_is_never_taken_for_the_own_one")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let (a, b, c) = (slug("unlinked"), slug("norow"), slug("undone"));
+    let extra = |s: &str| format!("{s}_extra");
+    env.clean(&[&a, &b, &c, &extra(&a), &extra(&b), &extra(&c)])
+        .await;
+    env.add_server("main").await;
+    typed!(env.registry, p => {
+        let p = p.on_tenant_provisioned(|ctx| async move {
+            ctx.create_database("{own}_extra").await.map(drop)
+        });
+        for s in [&a, &b, &c] {
+            provision_with(&env, &p, s).await.expect("provisioned");
+        }
+        // The link could not be written: the app's record is linked, the own not.
+        TenantDatabase::objects()
+            .where_(TenantDatabase::database_name.eq(a.clone()))
+            .update()
+            .set("org_id", None::<i64>)
+            .execute(&env.registry)
+            .await
+            .unwrap();
+        assert_eq!(main_database(&env, &a).await, a);
+        let done = rustango::tenancy::decommission::decommission(&p, &a, PURGE)
+            .await
+            .expect("purge");
+        assert_eq!(done.app_databases_dropped, vec![extra(&a)]);
+
+        // The operator deleted the own row, as a refused purge says to.
+        for r in env.records(&b).await {
+            if r.database_name == b {
+                r.delete(&env.registry).await.unwrap();
+            }
+        }
+        let org = env.org(&b).await.unwrap();
+        let own = TenantDatabase::of_org(&env.registry, &org).await.unwrap();
+        assert!(own.is_none(), "{own:?}");
+        let done = rustango::tenancy::decommission::decommission(&p, &b, PURGE)
+            .await
+            .expect("purge");
+        assert_eq!(done.app_databases_dropped, vec![extra(&b)]);
+
+        // A rollback that dropped the own database, but neither the app's
+        // nor the tenant's row.
+        for r in env.records(&c).await {
+            if r.database_name == c {
+                r.delete(&env.registry).await.unwrap();
+            }
+        }
+        Org::objects()
+            .where_(Org::slug.eq(c.clone()))
+            .update()
+            .set("database_url", None::<String>)
+            .set("active", false)
+            .execute(&env.registry)
+            .await
+            .unwrap();
+        p.close_tenant(&c).await;
+        drop_by_hand(&env, &c).await;
+        let done = rustango::tenancy::decommission::decommission(&p, &c, PURGE)
+            .await
+            .expect("purge");
+        assert_eq!(done.app_databases_dropped, vec![extra(&c)]);
+        // The rollback's login, which nothing records any more.
+        env.clean(&[&c]).await;
+    });
+    for s in [&a, &b, &c] {
+        assert!(!named_database_exists(&env, s).await, "{s} left");
+        assert!(!named_database_exists(&env, &extra(s)).await, "{s} extra");
+        assert!(env.records(s).await.is_empty());
+        assert!(env.org(s).await.is_none());
+    }
+}
+
+/// A purge stopped before any of its steps runs again to the end, and a
+/// database it has nothing to do with stays. The hook gets a pool that
+/// works, or none.
+async fn a_purge_stopped_at_any_step_finishes_later(pool: &Pool) {
+    use rustango::tenancy::decommission::decommission;
+    if Needs::TenantDatabases
+        .unmet(pool, "a_purge_stopped_at_any_step_finishes_later")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    env.add_server("main").await;
+    let theirs = slug("bystander");
+    env.clean(&[&theirs]).await;
+    env.bare_database(&theirs).await;
+    if !env.server_backend() {
+        std::fs::write(env.dir("tenants").join(format!("{theirs}.db")), b"").unwrap();
+    }
+    let mut stops = vec![
+        "deactivate:0",
+        "app_cleanup:0",
+        "drop_database:0",
+        "drop_app_databases:0",
+        "drop_app_databases:1",
+        "remove_org:0",
+    ];
+    if cfg!(feature = "media") {
+        stops.extend(["list_media:0", "purge_media:0"]);
+    }
+    if env.server_backend() {
+        stops.push("drop_login:0");
+    }
+    typed!(env.registry, p => {
+        let p = p
+            .on_tenant_provisioned(|ctx| async move {
+                ctx.create_database("{own}_one").await?;
+                ctx.create_database("{own}_two").await.map(drop)
+            })
+            .on_tenant_purged(|t| async move {
+                if let Some(pool) = t.pool() {
+                    count(pool, "SELECT COUNT(*) FROM tp_notes").await;
+                }
+                Ok(())
+            });
+        for (n, stop) in stops.iter().enumerate() {
+            let a = slug(&format!("stop{n}"));
+            let all = [a.clone(), format!("{a}_one"), format!("{a}_two")];
+            env.clean(&[&all[0], &all[1], &all[2]]).await;
+            provision_with(&env, &p, &a).await.expect("provisioned");
+
+            std::env::set_var("RUSTANGO_PURGE_FAIL_AT", stop);
+            let stopped = decommission(&p, &a, PURGE).await;
+            std::env::remove_var("RUSTANGO_PURGE_FAIL_AT");
+            let e = stopped.expect_err(stop).to_string();
+            assert!(e.contains("injected failure"), "{stop}: {e}");
+            // What is gone is said, so the operator knows.
+            if *stop == "drop_app_databases:1" {
+                assert!(e.contains(&format!("app database `{}`", all[1])), "{e}");
+            }
+            // The own database goes first, the app's after it.
+            if *stop == "drop_app_databases:0" {
+                assert!(!named_database_exists(&env, &all[0]).await);
+                assert!(named_database_exists(&env, &all[1]).await);
+            }
+
+            decommission(&p, &a, PURGE)
+                .await
+                .unwrap_or_else(|e| panic!("again after {stop}: {e}"));
+            for name in &all {
+                assert!(!named_database_exists(&env, name).await, "{stop}: {name} left");
+            }
+            assert!(env.org(&a).await.is_none(), "{stop}: the tenant is left");
+            assert!(env.records(&a).await.is_empty(), "{stop}: a record is left");
+        }
+        // The record goes after the tenant: what a stop there leaves is a
+        // record of nothing, which a new tenant of that name clears.
+        let a = slug("stoprec");
+        env.clean(&[&a, &format!("{a}_one"), &format!("{a}_two")]).await;
+        provision_with(&env, &p, &a).await.expect("provisioned");
+        std::env::set_var("RUSTANGO_PURGE_FAIL_AT", "delete_record:0");
+        let stopped = decommission(&p, &a, PURGE).await;
+        std::env::remove_var("RUSTANGO_PURGE_FAIL_AT");
+        stopped.expect_err("stopped");
+        assert!(env.org(&a).await.is_none());
+        assert_eq!(env.records(&a).await.len(), 1);
+        provision_with(&env, &p, &a).await.expect("the name is free");
+        decommission(&p, &a, PURGE).await.expect("purge");
+        assert!(env.records(&a).await.is_empty());
+    });
+    assert!(
+        named_database_exists(&env, &theirs).await,
+        "a purge dropped a database that is not the tenant's"
+    );
+    env.clean(&[&theirs]).await;
+}
+
+/// The checks look at the app's databases too: one in use elsewhere stops
+/// the purge before the tenant is switched off and before the app's hook.
+async fn a_shared_app_database_stops_the_purge_early(pool: &Pool) {
+    use rustango::tenancy::decommission::decommission;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if Needs::TenantDatabases
+        .unmet(pool, "a_shared_app_database_stops_the_purge_early")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let (a, b) = (slug("early"), slug("sharer"));
+    let extra = format!("{a}_extra");
+    env.clean(&[&a, &extra]).await;
+    env.add_server("main").await;
+    let hooked = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = hooked.clone();
+    typed!(env.registry, p => {
+        let p = p
+            .on_tenant_provisioned(|ctx| async move {
+                ctx.create_database("{own}_extra").await.map(drop)
+            })
+            .on_tenant_purged(move |_| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async { Ok(()) }
+            });
+        provision_with(&env, &p, &a).await.expect("provisioned");
+        // Another tenant was pointed at the app's database.
+        let mut other = env.org(&a).await.unwrap();
+        other.id = rustango::sql::Auto::default();
+        other.slug = b.clone();
+        other.host_pattern = Some(format!("{b}.localhost"));
+        other.database_url = Some(if env.server_backend() {
+            on_db(&env.url, &extra)
+        } else {
+            let file = env.dir("tenants").join(format!("{extra}.db"));
+            format!("sqlite://{}?mode=rwc", file.display())
+        });
+        other.insert(&env.registry).await.unwrap();
+        let e = decommission(&p, &a, PURGE).await.expect_err("shared").to_string();
+        assert!(e.contains(&b), "{e}");
+        assert!(env.org(&a).await.unwrap().active, "the tenant was switched off");
+        assert_eq!(hooked.load(Ordering::SeqCst), 0, "the app's hook ran");
+        assert!(named_database_exists(&env, &a).await);
+        assert!(named_database_exists(&env, &extra).await);
+        env.org(&b).await.unwrap().delete(&env.registry).await.unwrap();
+
+        // A session that is not the tenant's (Postgres can tell).
+        if env.backend() == BackendKind::Postgres {
+            let foreign = Pool::connect(&on_db(&env.url, &extra)).await.unwrap();
+            assert_eq!(count(&foreign, "SELECT COUNT(*) FROM pg_class WHERE false").await, 0);
+            let e = decommission(&p, &a, PURGE).await.expect_err("in use").to_string();
+            assert!(e.contains(&extra) && e.contains("sessions"), "{e}");
+            assert!(env.org(&a).await.unwrap().active, "the tenant was switched off");
+            assert_eq!(hooked.load(Ordering::SeqCst), 0, "the app's hook ran");
+            foreign.close().await;
+        }
+        decommission(&p, &a, PURGE).await.expect("purge");
+    });
+    assert!(!named_database_exists(&env, &extra).await);
+}
+
+/// A setup that died around its `CREATE`: the next one makes the database
+/// when it is absent, and refuses with a way out when one is there.
+async fn an_interrupted_app_database_can_be_made_again(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "an_interrupted_app_database_can_be_made_again")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let a = slug("halfapp");
+    let (gone, there) = (format!("{a}_gone"), format!("{a}_there"));
+    env.clean(&[&a, &gone, &there]).await;
+    env.add_server("main").await;
+    let ask = std::sync::Arc::new(std::sync::Mutex::new(None::<&'static str>));
+    let asked = ask.clone();
+    typed!(env.registry, p => {
+        let p = p.on_tenant_provisioned(move |ctx| {
+            let name = *asked.lock().unwrap();
+            async move {
+                match name {
+                    Some(n) => ctx.create_database(n).await.map(drop),
+                    None => Ok(()),
+                }
+            }
+        });
+        provision_with(&env, &p, &a).await.expect("provisioned");
+        for name in [&gone, &there] {
+            let mut left = env.records(&a).await.into_iter().find(|r| r.database_name == a).unwrap();
+            left.id = rustango::sql::Auto::default();
+            left.database_name = name.clone();
+            left.login_name = None;
+            left.created = false;
+            left.made_by_app = true;
+            left.insert(&env.registry).await.unwrap();
+        }
+        env.bare_database(&there).await;
+        if !env.server_backend() {
+            std::fs::write(env.dir("tenants").join(format!("{there}.db")), b"").unwrap();
+        }
+
+        *ask.lock().unwrap() = Some("{own}_gone");
+        provision::rerun_setup(&p, &a, Some("test")).await.expect("made now");
+        assert!(named_database_exists(&env, &gone).await);
+
+        *ask.lock().unwrap() = Some("{own}_there");
+        provision::rerun_setup(&p, &a, Some("test")).await.expect_err("not ours for sure");
+        assert!(named_database_exists(&env, &there).await, "it was dropped");
+        drop_by_hand(&env, &there).await;
+        provision::rerun_setup(&p, &a, Some("test")).await.expect("free now");
+        let done = rustango::tenancy::decommission::decommission(&p, &a, PURGE)
+            .await
+            .expect("purge");
+        assert_eq!(done.app_databases_dropped.len(), 2, "{done:?}");
+    });
+    env.clean(&[&a, &gone, &there]).await;
+}
+
+/// Asking again repairs: rights that are missing are granted, and a
+/// database that is gone is made.
+async fn asking_again_repairs_an_app_database(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "asking_again_repairs_an_app_database")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let a = slug("repair");
+    let extra = format!("{a}_extra");
+    env.clean(&[&a, &extra]).await;
+    env.add_server("main").await;
+    let works = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = works.clone();
+    typed!(env.registry, p => {
+        let p = p.on_tenant_provisioned(move |ctx| {
+            let seen = seen.clone();
+            async move {
+                let name = ctx.create_database("{own}_extra").await?;
+                let url = ctx.database_url(&name).ok_or("no url")?;
+                let ok = match Pool::connect(&url).await {
+                    Ok(db) => {
+                        let ok = count(&db, "SELECT COUNT(*) FROM (SELECT 1 AS x) t").await == 1;
+                        db.close().await;
+                        ok
+                    }
+                    Err(_) => false,
+                };
+                seen.store(ok, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        });
+        let ok = || works.swap(false, std::sync::atomic::Ordering::SeqCst);
+        provision_with(&env, &p, &a).await.expect("provisioned");
+        assert!(ok(), "the login uses its new database");
+
+        // As after a grant that failed and could not be undone.
+        if let Some(login) = env.derived_login(&a) {
+            let user = login.name().as_str();
+            let sql = if env.backend() == BackendKind::Postgres {
+                format!("REVOKE ALL ON DATABASE \"{extra}\" FROM \"{user}\"")
+            } else {
+                let pattern = extra.replace('_', "\\_");
+                format!("REVOKE ALL PRIVILEGES ON `{pattern}`.* FROM '{user}'@'%'")
+            };
+            exec_text(&env.registry, &sql).await;
+        }
+        provision::rerun_setup(&p, &a, Some("test")).await.expect("rerun");
+        assert!(ok(), "the rights were not granted again");
+
+        drop_by_hand(&env, &extra).await;
+        provision::rerun_setup(&p, &a, Some("test")).await.expect("rerun");
+        assert!(named_database_exists(&env, &extra).await, "{extra} was not made again");
+        assert!(ok(), "the login uses the new database");
+        rustango::tenancy::decommission::decommission(&p, &a, PURGE).await.expect("purge");
+    });
+    assert!(!named_database_exists(&env, &extra).await);
+}
+
+/// A run with a random database name died before its tenant row: the next
+/// run for that slug drops what it left, under whatever name.
+async fn a_leftover_under_another_name_is_reclaimed(pool: &Pool) {
+    use rustango::tenancy::DatabaseNameTemplate;
+    if Needs::TenantDatabases
+        .unmet(pool, "a_leftover_under_another_name_is_reclaimed")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let a = slug("relic");
+    let (old, kept) = (format!("{a}_old"), format!("{a}_kept"));
+    env.clean(&[&a, &old, &kept]).await;
+    env.add_server("main").await;
+    for (name, created) in [(&old, true), (&kept, false)] {
+        env.bare_database(name).await;
+        if !env.server_backend() {
+            std::fs::write(env.dir("tenants").join(format!("{name}.db")), b"").unwrap();
+        }
+        let mut left = TenantDatabase::new(a.clone(), "main", name.clone());
+        left.created = created;
+        left.login_name = env
+            .server_backend()
+            .then(|| tenant_login_name(&db_name(name)).to_string());
+        left.insert(&env.registry).await.unwrap();
+    }
+    {
+        use rustango::sql::UpdaterPool as _;
+        TenantDatabase::objects()
+            .where_(TenantDatabase::org_slug.eq(a.clone()))
+            .update()
+            .set(
+                "created_at",
+                chrono::Utc::now() - chrono::Duration::hours(1),
+            )
+            .execute(&env.registry)
+            .await
+            .unwrap();
+    }
+    typed!(env.registry, p => {
+        let p = p.tenant_database_name_template(
+            DatabaseNameTemplate::parse("tpl_{random:10}").unwrap(),
+        );
+        provision_with(&env, &p, &a).await.expect("provisioned");
+        assert!(!named_database_exists(&env, &old).await, "{old} left");
+        assert!(
+            named_database_exists(&env, &kept).await,
+            "a database it may not have made was dropped"
+        );
+        rustango::tenancy::decommission::decommission(&p, &a, PURGE).await.expect("purge");
+    });
+    env.clean(&[&old, &kept]).await;
+}
+
+/// The only saved server is switched off: a name-only create is refused,
+/// not put in a schema.
+async fn the_only_server_turned_off_is_no_default(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "the_only_server_turned_off_is_no_default")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    env.add_server("main").await;
+    let mut server = db_server::get(&env.registry, "main").await.unwrap();
+    server.active = false;
+    server.save(&env.registry).await.unwrap();
+    let done =
+        provision::complete_request(&env.registry, &ProvisionRequest::named("Server Off")).await;
+    assert!(
+        matches!(
+            done,
+            Err(TenancyError::Naming(
+                rustango::tenancy::NamingError::NoDefaultServer { saved: 1, .. }
+            ))
+        ),
+        "{done:?}"
+    );
+}
+
+/// Undos run newest first: one registered after a database still finds it,
+/// one registered before it does not.
+async fn a_failed_create_undoes_newest_first(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "a_failed_create_undoes_newest_first")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = std::sync::Arc::new(Env::new(pool).await);
+    let a = slug("undos");
+    let extra = format!("{a}_extra");
+    env.clean(&[&a, &extra]).await;
+    env.add_server("main").await;
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(&str, bool)>::new()));
+    let (out, url, dir) = (log.clone(), env.url.clone(), env.dir("tenants"));
+    let on_server = env.server_backend();
+    typed!(env.registry, p => {
+        let p = p.on_tenant_provisioned(move |ctx| {
+            let (out, url, dir) = (out.clone(), url.clone(), dir.clone());
+            async move {
+                let own = ctx.database_name().ok_or("no database")?.to_owned();
+                let name = format!("{own}_extra");
+                let undo = |tag: &'static str| {
+                    let (out, url, name) = (out.clone(), url.clone(), name.clone());
+                    let file = dir.join(format!("{name}.db"));
+                    move || async move {
+                        let there = if on_server {
+                            match Pool::connect_admin(&url, Some(&name), T).await {
+                                Ok(p) => {
+                                    p.close().await;
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        } else {
+                            file.exists()
+                        };
+                        out.lock().unwrap().push((tag, there));
+                        Ok(())
+                    }
+                };
+                ctx.on_rollback(undo("first"));
+                ctx.create_database("{own}_extra").await?;
+                ctx.on_rollback(undo("last"));
+                Err("injected setup failure".into())
+            }
+        });
+        provision_with(&env, &p, &a).await.expect_err("the setup fails");
+    });
+    assert_eq!(*log.lock().unwrap(), vec![("last", true), ("first", false)]);
+    assert!(env.records(&a).await.is_empty());
+    assert!(env.org(&a).await.is_none());
+}
+
+/// A resumed tenant asks the app for its first admin again and says so, and
+/// each answer is in the registry's audit log.
+async fn a_resumed_first_admin_is_a_rerun(pool: &Pool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if Needs::TenantDatabases
+        .unmet(pool, "a_resumed_first_admin_is_a_rerun")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("again");
+    env.clean(&[&a]).await;
+    let url = env.bare_database(&a).await;
+    let good = env.dir("good");
+    let reruns = std::sync::Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
+    let fail = std::sync::Arc::new(AtomicBool::new(true));
+    let (seen, failing) = (reruns.clone(), fail.clone());
+    typed!(env.registry, p => {
+        let p = p
+            .on_first_admin(move |req| {
+                seen.lock().unwrap().push(req.is_rerun());
+                async { Ok(rustango::tenancy::AppAdmin::new().user_id(41)) }
+            })
+            .on_tenant_provisioned(move |_| {
+                let fail = failing.load(Ordering::SeqCst);
+                async move {
+                    if fail { Err("injected setup failure".into()) } else { Ok(()) }
+                }
+            });
+        let args = |resume: bool| {
+            let mut args = vec![
+                "create-tenant", &a, "--mode", "database", "--database-url", &url,
+                "--admin-email", "owner@example.com",
+            ];
+            if resume {
+                args.push("--resume");
+            }
+            rustango::testkit::routed_args(&args)
+        };
+        let mut out = Vec::new();
+        rustango::tenancy::manage::run_with_writer(&p, &env.url, &good, args(false), &mut out)
+            .await
+            .expect_err("the setup fails");
+        assert!(!env.org(&a).await.expect("left to resume").active);
+        fail.store(false, Ordering::SeqCst);
+        rustango::tenancy::manage::run_with_writer(&p, &env.url, &good, args(true), &mut out)
+            .await
+            .expect("resumed");
+    });
+    assert_eq!(*reruns.lock().unwrap(), vec![false, true]);
+    let audit = rustango::orm::audit::list(&env.registry, &Default::default(), 500, 0)
+        .await
+        .unwrap();
+    let made: Vec<_> = audit
+        .iter()
+        .filter(|e| e.changes["made_by_app"] == serde_json::json!(true))
+        .collect();
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert!(made.iter().all(|e| e.entity_pk == format!("{a}:41")));
+    env.clean(&[&a]).await;
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -2379,5 +3008,14 @@ tri_dialect_test! {
         a_name_alone_creates_a_tenant_with_app_setup,
         a_failing_app_hook_rolls_back,
         the_app_makes_the_first_admin,
+        an_app_database_is_never_taken_for_the_own_one,
+        a_purge_stopped_at_any_step_finishes_later,
+        a_shared_app_database_stops_the_purge_early,
+        an_interrupted_app_database_can_be_made_again,
+        asking_again_repairs_an_app_database,
+        a_leftover_under_another_name_is_reclaimed,
+        the_only_server_turned_off_is_no_default,
+        a_failed_create_undoes_newest_first,
+        a_resumed_first_admin_is_a_rerun,
     ],
 }

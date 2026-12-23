@@ -289,7 +289,7 @@ run page; the CLI prints the same steps. Every refusal comes first, in
 - another tenant's URL names the same database, or can't be read to rule
   it out (on MySQL and SQLite each one is checked by the live server and
   file, so an alias counts), or it is the registry's;
-- another purge or password change is running for the tenant;
+- another purge or password change, or a setup, is running for the tenant;
 - the admin does not own the database (Postgres: it was made by another
   admin), or may not drop the login (see
   [PostgreSQL notes](#postgresql-notes)); on MySQL it needs global `DROP`
@@ -302,7 +302,8 @@ Then, in this order:
 1. `deactivate`: the tenant is switched off.
 2. `app_cleanup`: with [app setup](#9-app-setup-after-a-create), the app's
    `on_tenant_purged` hook. No server serves the tenant any more, and its
-   database is still there.
+   database is still there. When an earlier purge stopped after the drop, the
+   hook runs again and `t.pool()` is `None`: expect both.
 3. `list_media`: the purge writes down which media files the tenant has. The
    list is kept with the run, because the rows that name the files go next.
 4. `drop_database`, or `drop_schema` in schema mode: the tenant's own storage
@@ -310,7 +311,10 @@ Then, in this order:
    then this tenant's own sessions on every pod are ended. A failed drop sets
    it back as it was; a crash in between leaves it refusing connections until
    the purge runs again.
-5. `drop_app_databases`: the databases the app's `create_database` made.
+5. `drop_app_databases`: the databases the app's `create_database` made. They
+   pass the same checks as the tenant's own one before anything starts. If a
+   setup stopped in the middle of making one, rustango cannot know whose it is:
+   it stays, and the run and the report name it, so you can look and drop it.
 6. `drop_login`: the database's own login.
 7. `purge_media`: the files on the list are deleted. Only now, so a drop that
    fails never costs you a file. A long delete shows how far it is on the run
@@ -508,6 +512,7 @@ let app = rustango::server::Builder::new()
         Ok(())
     })
     .on_tenant_purged(|t| async move {
+        // May run twice, when a purge stopped and you run it again.
         search::delete_index_of(&t.org().slug).await
     })
     .tenant_status(|s| async move {
@@ -539,7 +544,8 @@ only for a tenant made on a saved server.
 
 **Hooks run again.** **Rerun setup** on the tenant's console page or its
 admin page, and a resumed run, call the hook on a live tenant. Make each step
-safe to repeat: `create_database` returns a database the tenant already has;
+safe to repeat: `create_database` returns a database the tenant already has,
+grants the rights again, and makes it again when it is gone;
 check before you make anything else. A rerun that fails undoes what it made
 and leaves the tenant live.
 

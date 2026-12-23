@@ -95,25 +95,46 @@ where
 }
 
 /// Whether a new tenant may not take `slug`.
-pub(crate) async fn slug_taken(registry: &Pool, slug: String) -> Result<bool, TenancyError> {
-    if super::provision::validate_slug_for_new(&slug).is_err() {
+async fn slug_taken(registry: &Pool, slug: String) -> Result<bool, TenancyError> {
+    let recorded = !records_of(registry, &slug).await?.is_empty();
+    Ok(recorded || slug_in_use(registry, &slug).await?)
+}
+
+async fn records_of(
+    registry: &Pool,
+    slug: &str,
+) -> Result<Vec<super::TenantDatabase>, crate::sql::ExecError> {
+    use crate::sql::FetcherPool as _;
+    super::TenantDatabase::objects()
+        .where_(super::TenantDatabase::org_slug.eq(slug.to_owned()))
+        .fetch(registry)
+        .await
+}
+
+/// Whether the run that had `slug` before may not have it back. A record
+/// with no live tenant is what that run left: the new run reclaims it.
+pub(crate) async fn slug_lost(registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
+    for record in records_of(registry, slug).await? {
+        if record.live_org(registry).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    slug_in_use(registry, slug).await
+}
+
+/// Whether a tenant or an open run has `slug`, or a rule refuses it.
+async fn slug_in_use(registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
+    if super::provision::validate_slug_for_new(slug).is_err() {
         return Ok(true);
     }
     let org = Org::objects()
-        .where_(Org::slug.eq(slug.clone()))
+        .where_(Org::slug.eq(slug.to_owned()))
         .first(registry)
         .await?;
     if org.is_some() {
         return Ok(true);
     }
-    let record = super::TenantDatabase::objects()
-        .where_(super::TenantDatabase::org_slug.eq(slug.clone()))
-        .first(registry)
-        .await?;
-    if record.is_some() {
-        return Ok(true);
-    }
-    super::provision_store::slug_has_open_run(registry, &slug).await
+    super::provision_store::slug_has_open_run(registry, slug).await
 }
 
 // ---------------------------------------------------------------- names
@@ -759,7 +780,8 @@ impl ProvisionContext {
     ///
     /// The database is recorded with the tenant: a rollback of this run and
     /// a purge drop it. Asking again for a database this tenant already has
-    /// returns it, so a rerun is safe.
+    /// grants the rights again and returns it, or makes it again when it is
+    /// gone, so a rerun is safe.
     ///
     /// # Errors
     /// The tenant was not made on a saved server, the name is bad or taken,
@@ -843,55 +865,75 @@ impl ProvisionContext {
         access: &ServerAccess,
         db: &DatabaseName,
     ) -> Result<bool, HookError> {
+        let admin = access
+            .server
+            .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+            .await?;
+        let done = self.create_as(&admin, access, db).await;
+        admin.close().await;
+        done
+    }
+
+    async fn create_as(
+        &self,
+        admin: &super::server_admin::ServerAdmin,
+        access: &ServerAccess,
+        db: &DatabaseName,
+    ) -> Result<bool, HookError> {
+        use super::server_admin::TenantDbError as E;
         let registry = &self.inner.registry;
         let org_id = self.inner.org.id.require()?;
+        let server = &access.server.name;
         let existing = super::TenantDatabase::objects()
-            .where_(super::TenantDatabase::server_name.eq(access.server.name.clone()))
+            .where_(super::TenantDatabase::server_name.eq(server.clone()))
             .where_(super::TenantDatabase::database_name.eq(db.to_string()))
             .first(registry)
             .await?;
-        if let Some(record) = existing {
-            if record.org_id == Some(org_id) && record.created {
+        let (record, again) = match existing {
+            Some(r) if r.org_id == Some(org_id) && r.made_by_app => (r, true),
+            other => {
+                // Refused while its tenant lives; else a dead run's, dropped.
+                if let Some(left) = other {
+                    super::provision::reclaim_record(admin, left, registry)
+                        .await?
+                        .or_refuse(db)?;
+                }
+                (self.record_database(access, db, org_id).await?, false)
+            }
+        };
+        if admin.database_exists(db).await? {
+            if record.created {
+                // The create that made it may have failed at its grant.
+                admin.grant_app_database(db, access.login.as_ref()).await?;
                 return Ok(false);
             }
+            if !again {
+                forget_record(registry, &record).await;
+                return Err(E::DatabaseExists(db.clone()).into());
+            }
             return Err(format!(
-                "database `{db}` on server `{}` belongs to another tenant or run",
-                access.server.name
+                "a setup was interrupted while creating database `{db}`, and a database of that \
+                 name is on server `{server}` that may not be rustango's; drop it there if \
+                 nothing uses it, then run the setup again"
             )
             .into());
         }
-        let mut record = super::TenantDatabase {
-            id: crate::sql::Auto::default(),
-            org_slug: self.inner.org.slug.clone(),
-            org_id: Some(org_id),
-            server_name: access.server.name.clone(),
-            database_name: db.to_string(),
-            login_name: None,
-            created: false,
-            created_at: crate::sql::Auto::default(),
-        };
-        record.insert(registry).await?;
-        let admin = match access
-            .server
-            .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
-            .await
-        {
-            Ok(a) => a,
-            Err(e) => {
-                forget_record(registry, &record).await;
-                return Err(e.into());
-            }
-        };
+        if record.created {
+            // Gone: until this create succeeds, one of that name is not ours.
+            set_created(registry, &record, false).await?;
+        }
         let made = admin.create_app_database(db, access.login.as_ref()).await;
-        admin.close().await;
         match made {
             Ok(()) => {}
-            // The database may be there: keep the record as made, so a
-            // purge drops it.
-            Err(e @ super::server_admin::TenantDbError::RollbackFailed { .. }) => {
-                mark_created(registry, &record).await?;
+            // The database may be there: keep the record as made, so the
+            // undo or a purge drops it.
+            Err(e @ E::RollbackFailed { .. }) => {
+                self.undo_database(access, db, &record, org_id);
+                set_created(registry, &record, true).await?;
                 return Err(e.into());
             }
+            // Someone else was quicker: a first ask leaves no record.
+            Err(e @ E::DatabaseExists(_)) if again => return Err(e.into()),
             Err(e) => {
                 forget_record(registry, &record).await;
                 return Err(e.into());
@@ -899,24 +941,74 @@ impl ProvisionContext {
         }
         // The undo first: a failed registry write below must not leave a
         // database nothing drops.
+        self.undo_database(access, db, &record, org_id);
+        set_created(registry, &record, true).await?;
+        Ok(true)
+    }
+
+    /// Record `db` before its create, under the tenant row's lock: a storage
+    /// move holds that row while it deletes the tenant's own record.
+    async fn record_database(
+        &self,
+        access: &ServerAccess,
+        db: &DatabaseName,
+        org_id: i64,
+    ) -> Result<super::TenantDatabase, HookError> {
+        use crate::sql::FetcherTx as _;
+        let mut tx = crate::sql::own_transaction(&self.inner.registry).await?;
+        Org::objects()
+            .where_(Org::id.eq(org_id))
+            .select_for_update()
+            .fetch_tx(&mut tx)
+            .await?;
+        let own = super::TenantDatabase::objects()
+            .where_(super::TenantDatabase::server_name.eq(access.server.name.clone()))
+            .where_(super::TenantDatabase::database_name.eq(access.own.clone()))
+            .where_(super::TenantDatabase::made_by_app.eq(false))
+            .fetch_tx(&mut tx)
+            .await?;
+        if own.is_empty() {
+            tx.rollback().await?;
+            return Err(
+                "the tenant's own database is no longer on its saved server; it was moved".into(),
+            );
+        }
+        let mut record = super::TenantDatabase::new(
+            self.inner.org.slug.clone(),
+            access.server.name.clone(),
+            db.to_string(),
+        );
+        record.org_id = Some(org_id);
+        record.made_by_app = true;
+        record.insert_tx(&mut tx).await?;
+        tx.commit().await?;
+        Ok(record)
+    }
+
+    /// Undo a create: drop the database, then its record.
+    fn undo_database(
+        &self,
+        access: &ServerAccess,
+        db: &DatabaseName,
+        record: &super::TenantDatabase,
+        org_id: i64,
+    ) {
         let server = access.server.clone();
-        let login = access.login.clone();
+        let slug = self.inner.org.slug.clone();
         let tag = super::pools::tenant_session_tag(org_id);
-        let undo_registry = registry.clone();
-        let name = db.clone();
-        let undo_record = record.clone();
+        let registry = self.inner.registry.clone();
+        let (name, record) = (db.clone(), record.clone());
         self.on_rollback(move || async move {
             let admin = server
                 .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
                 .await?;
-            let dropped = admin.drop_app_database(&name, login.as_ref(), &tag).await;
+            let admin = super::decommission::DropAdmin::of(&slug, admin)?;
+            let dropped = admin.drop_app_database(&name, &tag).await;
             admin.close().await;
             dropped?;
-            undo_record.delete(&undo_registry).await?;
+            record.delete(&registry).await?;
             Ok(())
         });
-        mark_created(registry, &record).await?;
-        Ok(true)
     }
 
     fn emit(&self, step: &str, status: StepStatus, text: String, cause: Option<String>) {
@@ -948,12 +1040,16 @@ impl ProvisionContext {
 }
 
 /// Set `created` on an app database's record.
-async fn mark_created(registry: &Pool, record: &super::TenantDatabase) -> Result<(), HookError> {
+async fn set_created(
+    registry: &Pool,
+    record: &super::TenantDatabase,
+    created: bool,
+) -> Result<(), HookError> {
     use crate::sql::UpdaterPool as _;
     super::TenantDatabase::objects()
         .where_(super::TenantDatabase::id.eq(record.id.require()?))
         .update()
-        .set("created", true)
+        .set("created", created)
         .execute(registry)
         .await?;
     Ok(())
@@ -981,7 +1077,9 @@ pub(crate) async fn run_undos(slug: &str, undos: Vec<Undo>) -> usize {
 
 /// A tenant being purged: what an
 /// [`on_tenant_purged`](super::TenantPools::on_tenant_purged) hook gets.
-/// It runs after the tenant stops serving and before its storage goes.
+/// It runs after the tenant stops serving, on every pod, and before its
+/// storage goes. A purge that stopped later and is run again calls it again:
+/// then the storage may be gone, so expect [`Self::pool`] to be `None`.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct TenantPurged {
@@ -1000,8 +1098,8 @@ impl TenantPurged {
         &self.org
     }
 
-    /// The tenant's schema or database, still there; `None` when it could
-    /// not be opened.
+    /// The tenant's schema or database. `None` when it could not be opened,
+    /// or when an earlier purge of this tenant already dropped it.
     #[must_use]
     pub fn pool(&self) -> Option<&Pool> {
         self.pool.as_ref()

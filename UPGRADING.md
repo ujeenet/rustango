@@ -459,6 +459,7 @@ untouched.
 - **The registry admin's Organizations page has New tenant and Tenant actions** when tenant provisioning is on. To hide them from a user, do not grant `rustango_orgs.add`, `change` or `delete`.
 - **`DatabaseName` accepts `_`** (`app_0a1b2c3d4e5f_web`); it still needs a letter or digit at each end. Code that relied on `_` being refused must check itself.
 - **Typed naming errors.** `DatabaseNameTemplate::parse` returns `TemplateError` (was `String`). A name-only create returns `TenancyError::Naming(NamingError::…)` for no name, no free slug, no free database name or no default server; match it instead of `Validation`. `provision::default_server` returns `DefaultServer` instead of `Option<String>`: use `.name()`.
+- **`migrate` adds a column to `rustango_tenant_databases`.** `made_by_app` is on for a database an app's setup made, and off for every row you have now: those are the tenants' own databases. Run `migrate` (engine v1: `makemigrations`, then `migrate`) on the registry before you start the new version. It adds one column with a default and changes no row. Without the column, creating or purging a tenant on a saved server fails.
 - **Two saved servers and no default refuse a name-only create.** Set `[tenancy.provision] default_server`, keep one server active, or name a server. Only a registry with no saved server falls back to schema mode.
 
 ## 0.98.0

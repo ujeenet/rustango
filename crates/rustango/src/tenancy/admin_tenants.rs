@@ -435,7 +435,7 @@ async fn tenant_page(pool: Pool, req: Request<Body>) -> Response {
             }
         }
     }
-    let extra = super::TenantDatabase::app_databases(&pool, &org, None)
+    let extra = super::TenantDatabase::app_databases(&pool, &org)
         .await
         .unwrap_or_default();
     if !extra.is_empty() {

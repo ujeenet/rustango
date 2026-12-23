@@ -3014,83 +3014,160 @@ async fn mark_created(record: &mut super::TenantDatabase, registry: &crate::sql:
     }
 }
 
-/// Deal with a record an interrupted run left for `name` on `server`
-/// before creating it again. A database the record says rustango created
-/// is dropped; one it may not have created is refused, never dropped.
+/// What [`reclaim_record`] did.
+pub(super) enum Reclaimed {
+    /// The database and the record are gone.
+    Dropped(Option<crate::sql::LoginName>),
+    /// There was no database: only the record went.
+    Nothing,
+    /// A database of that name exists that rustango may not have made.
+    /// Nothing was touched.
+    Unsure,
+}
+
+impl Reclaimed {
+    /// Refuse to go on with `name` when what is there may not be ours.
+    pub(super) fn or_refuse(self, name: &crate::sql::DatabaseName) -> Result<Self, TenancyError> {
+        match self {
+            Self::Unsure => Err(TenancyError::Validation(format!(
+                "a run was interrupted while creating database `{name}`, and a database of that \
+                 name exists that may not be rustango's; choose another slug, or drop it on the \
+                 server and retry"
+            ))),
+            done => Ok(done),
+        }
+    }
+}
+
+/// Clear what interrupted runs left for `name` on `server`, and for `slug`
+/// under other names (a random name differs on each try), before creating
+/// `name` again.
 async fn reclaim(
     admin: &super::server_admin::ServerAdmin,
     server: &super::DbServer,
+    slug: &str,
     name: &crate::sql::DatabaseName,
     registry: &crate::sql::Pool,
     rep: &Reporter<'_>,
 ) -> Result<(), TenancyError> {
-    let Some(record) = super::TenantDatabase::objects()
-        .where_(super::TenantDatabase::server_name.eq(server.name.clone()))
-        .where_(super::TenantDatabase::database_name.eq(name.to_string()))
-        .first(registry)
-        .await?
-    else {
-        return Ok(());
-    };
-    let tenant = match record.org_id {
-        Some(id) => {
-            Org::objects()
-                .where_(Org::id.eq(id))
-                .first(registry)
-                .await?
-        }
-        None => None,
-    };
-    if let Some(org) = tenant {
+    type T = super::TenantDatabase;
+    let mut left: Vec<T> = T::objects()
+        .where_(T::server_name.eq(server.name.clone()))
+        .where_(T::database_name.eq(name.to_string()))
+        .fetch(registry)
+        .await?;
+    let of_slug: Vec<T> = T::objects()
+        .where_(T::org_slug.eq(slug.to_owned()))
+        .where_(T::org_id.is_null())
+        .where_(T::made_by_app.eq(false))
+        .fetch(registry)
+        .await?;
+    left.extend(
+        of_slug
+            .into_iter()
+            .filter(|r| r.server_name != server.name || r.database_name != name.as_str()),
+    );
+    for record in left {
+        let bad = |e: crate::sql::InvalidName| TenancyError::Validation(e.to_string());
+        let old = crate::sql::DatabaseName::new(record.database_name.clone()).map_err(bad)?;
+        let same = record.server_name == server.name;
+        let done = if same {
+            reclaim_record(admin, record, registry).await?
+        } else {
+            let other = super::db_server::get(registry, &record.server_name).await?;
+            let admin = other
+                .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+                .await?;
+            let done = reclaim_record(&admin, record, registry).await;
+            admin.close().await;
+            done?
+        };
+        // Only the name this run is about to take blocks it.
+        let done = if same && old == *name {
+            done.or_refuse(name)?
+        } else {
+            done
+        };
+        let text = match &done {
+            Reclaimed::Nothing => continue,
+            Reclaimed::Dropped(login) => RunText::about_database(
+                "dropped what an interrupted run left",
+                &old,
+                login.as_ref(),
+            ),
+            Reclaimed::Unsure => RunText::about_database(
+                "left alone, as an interrupted run may not have made it",
+                &old,
+                None,
+            ),
+        };
+        rep.step(ProvisionStep::Rollback, Progress::Started).await;
+        rep.step(ProvisionStep::Rollback, Progress::Done(text))
+            .await;
+    }
+    Ok(())
+}
+
+/// Deal with a `record` an interrupted run left on `admin`'s server. A
+/// database the record says rustango created is dropped; one it may not
+/// have created is never dropped. Refused while its tenant or run lives.
+pub(super) async fn reclaim_record(
+    admin: &super::server_admin::ServerAdmin,
+    record: super::TenantDatabase,
+    registry: &crate::sql::Pool,
+) -> Result<Reclaimed, TenancyError> {
+    let name = crate::sql::DatabaseName::new(record.database_name.clone())
+        .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    let server = &record.server_name;
+    if let Some(org) = record.live_org(registry).await? {
         return Err(TenancyError::Validation(format!(
-            "database `{name}` on server `{}` belongs to tenant `{}`",
-            server.name, org.slug
+            "database `{name}` on server `{server}` belongs to tenant `{}`",
+            org.slug
         )));
     }
     let cutoff =
         chrono::Utc::now() - chrono::Duration::from_std(RECORD_IN_PROGRESS).unwrap_or_default();
     if record.org_id.is_none() && record.created_at.get().is_some_and(|t| *t > cutoff) {
         return Err(TenancyError::Validation(format!(
-            "another run is creating database `{name}` on server `{}`; try again in a few minutes",
-            server.name
+            "another run is creating database `{name}` on server `{server}`; try again in a few \
+             minutes"
         )));
     }
-    // The login the record names; a SQLite registry records none, so the
-    // one this run would have made.
-    let login = record
-        .login()?
-        .unwrap_or_else(|| crate::sql::Login::new(super::server_admin::tenant_login_name(name)));
-    if record.created {
-        rep.step(ProvisionStep::Rollback, Progress::Started).await;
-        if let Err(e) = admin.drop_tenant_database(name, &login).await {
-            tracing::error!(target: "rustango::tenancy::provision", database = %name, error = %e, "could not drop what an interrupted run left");
-            return Err(TenancyError::Validation(format!(
-                "an interrupted run left database `{name}` and login `{}`, and they could not be \
-                 dropped; drop them on the server, then retry",
-                login.name()
-            )));
+    if !record.created {
+        // The run stopped around its `CREATE`: it may be someone else's.
+        if admin.database_exists(&name).await? {
+            return Ok(Reclaimed::Unsure);
         }
         record.delete(registry).await?;
-        let text = RunText::about_database(
-            "dropped what an interrupted run left",
-            name,
-            Some(login.name()),
-        );
-        rep.step(ProvisionStep::Rollback, Progress::Done(text))
-            .await;
-        return Ok(());
+        return Ok(Reclaimed::Nothing);
     }
-    // The run stopped around its `CREATE`: the database may be someone else's.
-    let free = admin.names_free(name, &login).await;
-    if let Err(super::server_admin::TenantDbError::DatabaseExists(_)) = free {
+    // The login the record names; a SQLite registry records none, so the
+    // one this run would have made. An app's database has no login of its own.
+    let login = match record.login()? {
+        Some(l) => Some(l),
+        None if record.made_by_app => None,
+        None => Some(crate::sql::Login::new(
+            super::server_admin::tenant_login_name(&name),
+        )),
+    };
+    let dropped = match (&login, record.org_id) {
+        (Some(login), _) => admin.drop_tenant_database(&name, login).await,
+        (None, Some(org)) => {
+            let tag = super::pools::tenant_session_tag(org);
+            admin.drop_database(&name, Some(&tag)).await
+        }
+        (None, None) => admin.drop_database(&name, None).await,
+    };
+    if let Err(e) = dropped {
+        tracing::error!(target: "rustango::tenancy::provision", database = %name, error = %e, "could not drop what an interrupted run left");
+        let login = login.map_or_else(String::new, |l| format!(" and login `{}`", l.name()));
         return Err(TenancyError::Validation(format!(
-            "a run was interrupted while creating database `{name}`, and a database of that \
-             name exists that may not be rustango's; choose another slug, or drop it on the \
-             server and retry"
+            "an interrupted run left database `{name}`{login}, which could not be dropped; drop \
+             it on the server, then retry"
         )));
     }
     record.delete(registry).await?;
-    Ok(())
+    Ok(Reclaimed::Dropped(login.map(|l| l.name().clone())))
 }
 
 /// Why the new login could not sign in, and where to look.
@@ -3207,7 +3284,7 @@ impl ServerDatabase {
             || crate::sql::Login::new(super::server_admin::tenant_login_name(&name)),
             |(l, _, _)| l.login().clone(),
         );
-        if let Err(e) = reclaim(admin, server, &name, registry, rep).await {
+        if let Err(e) = reclaim(admin, server, slug, &name, registry, rep).await {
             return rep.fail(ProvisionStep::CreateDatabase, e).await;
         }
         let mut record = super::TenantDatabase {
@@ -3218,6 +3295,7 @@ impl ServerDatabase {
             database_name: name.to_string(),
             login_name: derived.as_ref().map(|(l, _, _)| l.name().to_owned()),
             created: false,
+            made_by_app: false,
             created_at: Auto::default(),
         };
         if let Err(e) = record.insert(registry).await {

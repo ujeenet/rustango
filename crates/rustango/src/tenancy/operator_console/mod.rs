@@ -2060,7 +2060,7 @@ async fn org_edit_form(
         &provisioning::status_lines(&state, &slug).await,
     );
     let app_databases: Vec<serde_json::Value> = if state.provisioner.is_some() {
-        super::TenantDatabase::app_databases(&state.registry, &org_row, None)
+        super::TenantDatabase::app_databases(&state.registry, &org_row)
             .await
             .unwrap_or_default()
             .into_iter()

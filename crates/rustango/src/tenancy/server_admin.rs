@@ -721,8 +721,35 @@ impl ServerAdmin {
         name: &DatabaseName,
         login: Option<&Login>,
     ) -> Result<(), TenantDbError> {
+        if let Target::Sqlite { dir } = &self.target {
+            return create_sqlite(dir, name).map(drop);
+        }
+        self.create_database_alone(name).await?;
+        let Err(cause) = self.grant_app_database(name, login).await else {
+            return Ok(());
+        };
+        match self.drop_database(name, None).await {
+            Ok(()) => Err(cause),
+            Err(undo) => Err(TenantDbError::RollbackFailed {
+                cause: Box::new(cause),
+                undo: Box::new(undo),
+                leftover: format!("database `{name}`"),
+            }),
+        }
+    }
+
+    /// Grant `login` all rights on `name`, an app's database that exists.
+    /// Granting again changes nothing; SQLite grants nothing.
+    ///
+    /// # Errors
+    /// A missing right, or the step's error.
+    pub(crate) async fn grant_app_database(
+        &self,
+        name: &DatabaseName,
+        login: Option<&Login>,
+    ) -> Result<(), TenantDbError> {
         let (pool, url, timeout, caps) = match &self.target {
-            Target::Sqlite { dir } => return create_sqlite(dir, name).map(drop),
+            Target::Sqlite { .. } => return Ok(()),
             Target::Server {
                 pool,
                 origin: Origin::Url { url, timeout },
@@ -730,34 +757,28 @@ impl ServerAdmin {
             } => (pool, url, *timeout, caps),
             Target::Server { .. } => return Err(TenantDbError::Unsupported(BORROWED)),
         };
-        self.create_database_alone(name).await?;
         let Some(login) = login else {
             return Ok(());
         };
-        let granted = async {
-            let grants = own_database_grants(pool, url, caps, name, login)?;
-            run_grants(
-                pool,
-                url,
-                timeout,
-                name,
-                &grants,
-                "grant a login an app database",
-            )
-            .await
-        }
-        .await;
-        if let Err(cause) = granted {
-            if let Err(undo) = self.drop_database(name, None).await {
-                return Err(TenantDbError::RollbackFailed {
-                    cause: Box::new(cause),
-                    undo: Box::new(undo),
-                    leftover: format!("database `{name}`"),
-                });
-            }
-            return Err(cause);
-        }
-        Ok(())
+        let grants = own_database_grants(pool, url, caps, name, login)?;
+        let what = "grant a login an app database";
+        run_grants(pool, url, timeout, name, &grants, what).await
+    }
+
+    /// Whether database `name` is on the server, or its file in the directory.
+    ///
+    /// # Errors
+    /// A failed catalog read.
+    pub(crate) async fn database_exists(&self, name: &DatabaseName) -> Result<bool, TenantDbError> {
+        let pool = match &self.target {
+            Target::Sqlite { dir } => return Ok(sqlite_file(dir, name).exists()),
+            Target::Server { pool, .. } => pool,
+        };
+        let Some(stmt) = pool.dialect().database_exists_sql(name) else {
+            return Ok(false);
+        };
+        let rows: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool).await?;
+        Ok(rows.first().is_some_and(|(n,)| *n > 0))
     }
 
     /// The admin URL a server admin logged in with.
@@ -828,47 +849,6 @@ impl ServerAdmin {
         drop_closed(pool, &name.into(), tag, fks)
             .await
             .map_err(|e| e.for_database(name))
-    }
-
-    /// Drop a database an app made for a tenant, ending the tenant's
-    /// sessions (`tag`) first, then take back `login`'s grant on it: MySQL
-    /// keeps database grants after the drop, Postgres does not.
-    ///
-    /// # Errors
-    /// As [`Self::drop_database`], or a failed revoke.
-    pub(crate) async fn drop_app_database(
-        &self,
-        name: &DatabaseName,
-        login: Option<&Login>,
-        tag: &str,
-    ) -> Result<(), TenantDbError> {
-        // Its tables may point at the tenant's own database, and back.
-        self.drop_database_with(name, Some(tag), ForeignKeys::Ignored)
-            .await?;
-        let (Some(login), Target::Server { pool, origin, caps }) = (login, &self.target) else {
-            return Ok(());
-        };
-        if pool.dialect().kind() != DialectKind::Mysql {
-            return Ok(());
-        }
-        let Origin::Url { url, .. } = origin else {
-            return Err(TenantDbError::Unsupported(BORROWED));
-        };
-        let logins = pool
-            .dialect()
-            .logins()
-            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
-        let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
-            "the admin URL has no host to reuse",
-        ))?;
-        let on = GrantTarget::Own(LoginScope::database(server, name.into()));
-        let revokes = logins
-            .revoke_sql(caps, &on, &login.account())
-            .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
-        for r in &revokes {
-            step(pool, &r.sql, "revoke a login's app database").await?;
-        }
-        Ok(())
     }
 
     /// Drop `login` if it exists. Nothing on SQLite.
@@ -1005,24 +985,12 @@ impl ServerAdmin {
         name: &DatabaseName,
         login: &Login,
     ) -> Result<(), TenantDbError> {
-        let pool = match &self.target {
-            Target::Sqlite { dir } => {
-                return if sqlite_file(dir, name).exists() {
-                    Err(TenantDbError::DatabaseExists(name.clone()))
-                } else {
-                    Ok(())
-                };
-            }
-            Target::Server { pool, .. } => pool,
-        };
-        if let Some(stmt) = pool.dialect().database_exists_sql(name) {
-            let rows: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool)
-                .await
-                .unwrap_or_default();
-            if rows.first().is_some_and(|(n,)| *n > 0) {
-                return Err(TenantDbError::DatabaseExists(name.clone()));
-            }
+        if self.database_exists(name).await.unwrap_or(false) {
+            return Err(TenantDbError::DatabaseExists(name.clone()));
         }
+        let Target::Server { pool, .. } = &self.target else {
+            return Ok(());
+        };
         if login_exists(pool, login).await == Some(true) {
             return Err(TenantDbError::LoginExists(login.name().clone()));
         }
