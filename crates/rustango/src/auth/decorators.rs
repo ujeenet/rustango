@@ -71,9 +71,9 @@ use axum::extract::Request;
 use axum::http::{header, HeaderValue, StatusCode};
 #[cfg(feature = "tenancy")]
 use axum::middleware::Next;
-use axum::response::Response;
 #[cfg(feature = "tenancy")]
-use {crate::http::api_errors::ApiError, axum::response::IntoResponse as _};
+use axum::response::IntoResponse as _;
+use axum::response::Response;
 
 /// Where the redirecting gates send anonymous users. Pass it, or just a
 /// login URL, to [`login_required`] and its siblings. Defaults:
@@ -557,7 +557,7 @@ async fn user_row(
 }
 
 /// The tenant pool the perm engine reads, on any backend. An unresolved
-/// tenant cannot be authorised, so it fails closed with 500.
+/// tenant cannot be authorised, so it is refused.
 #[cfg(feature = "tenancy")]
 async fn tenant_scope(
     parts: &mut axum::http::request::Parts,
@@ -565,7 +565,7 @@ async fn tenant_scope(
     use axum::extract::FromRequestParts as _;
     crate::tenancy::extractors::TenantScope::from_request_parts(parts, &())
         .await
-        .map_err(|_| ApiError::internal("tenant unavailable").into_response())
+        .map_err(|r| crate::http::error_pages::with_page_words(r.into_response()))
 }
 
 /// A failed permission read is an outage, not a missing permission:

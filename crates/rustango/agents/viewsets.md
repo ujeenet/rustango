@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Errors
 
-- JSON `{"error", "message", "status"}`: 400 bad filter or body, 403 missing permission, 404, 415 not JSON, 422 validation with a `details` map, 429 too many requests.
+- JSON `{"error", "message", "status"}`: 400 bad filter or body, 403 missing permission, 404, 415 not JSON, 422 validation with a `details` map, 429 too many requests, 503 with `Retry-After` for a lost conflict.
 
 ## Traps
 

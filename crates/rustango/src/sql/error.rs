@@ -768,7 +768,7 @@ impl ExecError {
     }
 
     /// A lock another session holds: MySQL 1205, PG 55P03.
-    #[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "jobs-postgres"))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
     }

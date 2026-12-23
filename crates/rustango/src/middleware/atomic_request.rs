@@ -45,7 +45,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
-use axum::http::{header, HeaderValue, Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use tower::{Layer, Service, ServiceExt as _};
 
@@ -231,14 +231,7 @@ fn conflict(request_id: &str, method: &Method, path: &str, e: &dyn std::fmt::Dis
         request_id, method = %method, path, error = %e,
         "request transaction lost a conflict; answered 503"
     );
-    let mut resp = crate::http::api_errors::ApiError::fixed(
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        "conflict, try again",
-    )
-    .into_response();
-    resp.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-    resp
+    crate::http::api_errors::ApiError::unavailable("conflict, try again", 1).into_response()
 }
 
 fn request_id(req: &Request<Body>) -> String {
@@ -269,13 +262,7 @@ fn failed(e: &ExecError, request_id: &str, method: &Method, path: &str) -> Respo
     } else {
         crate::error::body::OPAQUE_SERVER_ERROR.to_owned()
     };
-    let mut resp = Response::new(Body::from(body));
-    *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    resp
+    crate::http::api_errors::ApiError::internal(body).into_response()
 }
 
 #[cfg(feature = "tenancy")]
@@ -292,20 +279,18 @@ enum Choice {
 async fn tenant_pool(req: Request<Body>) -> Choice {
     use crate::core::tenant::RequestTenant;
     use crate::core::tenant::{store_org, DispatchedOrg, RequestPool};
-    use crate::tenancy::extractors::MountedTenantContext;
+    use crate::tenancy::extractors::{MountedTenantContext, TenantRejection};
 
-    let refuse = |what: &str| {
-        tracing::error!(target: "rustango::atomic_request", "{what}; refused the write");
-        Choice::Refuse(
-            crate::http::api_errors::ApiError::internal("tenant unavailable").into_response(),
-        )
-    };
+    let refuse = |r: TenantRejection| Choice::Refuse(r.into_response());
+    let fault = |what: String| refuse(TenantRejection::Internal(what));
     let (mut parts, body) = req.into_parts();
     match RequestTenant::get(&parts.extensions) {
         Some(RequestTenant::Global | RequestTenant::Unmatched) => {
             return Choice::Pass(Request::from_parts(parts, body));
         }
-        Some(RequestTenant::Unknown) => return refuse("tenant resolution failed"),
+        Some(RequestTenant::Unknown) => {
+            return refuse(TenantRejection::Unavailable("the tenant is unknown".into()))
+        }
         _ => {}
     }
     let Some(mounted) = MountedTenantContext::of(&parts.extensions) else {
@@ -317,24 +302,22 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
         let org = match mounted.resolve(&parts).await {
             Ok(Some(org)) => org,
             Ok(None) => return Choice::Pass(Request::from_parts(parts, body)),
-            Err(e) => return refuse(&format!("tenant resolution failed: {e}")),
+            Err(e) => return refuse(e.into()),
         };
         store_org(&mut parts.extensions, org);
     }
     let Some(org) = parts.extensions.get::<DispatchedOrg>().map(|d| d.0.clone()) else {
-        return refuse("no tenant org");
+        return fault("no tenant org".into());
     };
     if !RequestPool::stored(&parts.extensions) {
-        return refuse(&format!("tenant `{}` has no stored pool", org.slug));
+        return fault(format!("tenant `{}` has no stored pool", org.slug));
     }
     let Some(mounted) = MountedTenantContext::of(&parts.extensions) else {
-        return refuse("tenant context gone");
+        return refuse(TenantRejection::MissingContext);
     };
     match mounted.pool_for(&parts.extensions, &org).await {
         Ok(pool) => Choice::Pool(Request::from_parts(parts, body), pool),
-        Err(e) => {
-            Choice::Refuse(crate::tenancy::extractors::TenantRejection::from(e).into_response())
-        }
+        Err(e) => refuse(e.into()),
     }
 }
 

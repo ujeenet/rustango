@@ -248,6 +248,29 @@ untouched.
   // after (the old code would leave the default on when the setting is `false`)
   builder = builder.error_pages(ErrorPagesLayer::from_settings(&s));
   ```
+- **Some API errors have another status or code.** Look for clients and tests that check the old one:
+
+  | What happened | Before | After |
+  |---|---|---|
+  | `RustangoError` from a database call: no row | 500 | 404 `not_found` |
+  | the same: a unique value is taken | 500 | 409 `conflict` |
+  | the same: deadlock, lock timeout, no free connection | 500 | 503 with `Retry-After` |
+  | A ViewSet write on PostgreSQL whose lock wait ran out | 400 | 503 with `Retry-After` |
+  | The tenant's database, the registry or the secret store is down | 500 | 503 with `Retry-After` |
+  | A path on the main host that no console page has, while the registry is down | 404 | 503 with `Retry-After` |
+  | A `*_or_401` or `*_or_403` gate on a host of no tenant | 500 | 404 `not_found` |
+  | Media: a unique value is taken, such as a collection's `slug` | 500 | 409 `conflict` |
+  | Media: the body is too large to check the rights | 403 | 413 `payload_too_large` |
+  | The request timeout, code only | 504 `internal_error` | 504 `gateway_timeout` |
+  | MCP `/token`, `atomic_requests` that cannot commit, a broken body under `etag` | plain text or empty | the JSON error |
+  | The MCP endpoint, a 500 before the call | plain text | a JSON-RPC error |
+  | The list of sign-in providers is down | `{"error": "unavailable"}` | 503 `service_unavailable` |
+
+  - `RustangoError::Forms` now has `details` with the messages of each field.
+  - The text of an app's 5xx `ApiError` is no longer sent on a router without an error format either. It goes to the log.
+  - The text for an unknown tenant is always `unknown tenant`. Before, some routes said `tenant not found`.
+  - Media: a row that is not there is `MediaError::NotFound { what, id }`, not `MediaError::Other("... not found")`.
+  - `TenantRejection` has the new variant `Unavailable`. `Internal` now means a wrong setup only.
 - **Scripts that read the output of `about`:** the line `DATABASE_URL:` is now `database:`.
 - **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
 

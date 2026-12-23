@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::request::Parts;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 
 use super::links::SentLinks;
-use super::{json_error, json_server_error, write_failure, ViewSet, WriteAction};
+use super::{json_server_error, write_failure, ViewSet, WriteAction};
 use crate::core::{Column, Model, ModelSchema, SelectQuery, SqlValue, UserId};
 use crate::http::api_errors::ApiError;
 use crate::sql::{AfterCommit, DecodeModel, ExecError, PoolTx};
@@ -168,9 +167,7 @@ impl From<ExecError> for HookError {
 /// A `422` with the errors by field, as a serializer answers.
 impl From<crate::forms::FormErrors> for HookError {
     fn from(errs: crate::forms::FormErrors) -> Self {
-        Self::Api(
-            ApiError::validation("invalid input").with_details(super::form_errors_details(&errs)),
-        )
+        Self::Api(ApiError::validation("invalid input").with_details(errs.to_details()))
     }
 }
 
@@ -495,8 +492,9 @@ impl From<Response> for Failed {
 impl Failed {
     /// A failed statement of the write itself.
     pub(super) fn write(context: &str, e: &ExecError, entry: Option<usize>) -> Self {
-        let (status, msg) = write_failure(context, e);
-        let resp = json_error(status, &prefixed(entry, &msg));
+        let resp = write_failure(context, e)
+            .map_message(|m| prefixed(entry, m))
+            .into_response();
         if e.is_deadlock() {
             Self::Deadlock(resp)
         } else {
@@ -527,10 +525,7 @@ impl Failed {
             Self::Answer(r) | Self::Deadlock(r) => r,
             Self::TimedOut => {
                 tracing::error!(target: "rustango::viewset", "write hooks ran past their time limit");
-                json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the write took too long, try again",
-                )
+                ApiError::unavailable("the write took too long, try again", 1).into_response()
             }
         }
     }

@@ -46,11 +46,26 @@ async fn create(mgr: &MediaManager, slug: &str, parent: Option<i64>) -> i64 {
     id
 }
 
-/// The router answers 404 for "not found", so a bad `parent_id` avoids it (400).
+/// `Other`, a 400: `NotFound` would be the router's 404.
 fn is_dead_parent<T>(r: &Result<T, MediaError>) -> bool {
-    matches!(r, Err(MediaError::Other(m))
-        if m.contains("missing or deleted") && !m.contains("not found"))
+    matches!(r, Err(MediaError::Other(m)) if m.contains("missing or deleted"))
 }
+
+/// The router's answers: a taken slug is a 409, a row that is not there a 404.
+#[cfg(feature = "admin")]
+async fn the_router_answers_by_what_failed(pool: &Pool) {
+    use axum::response::IntoResponse as _;
+    let mgr = manager(pool);
+    create(&mgr, "taken", None).await;
+    let taken = mgr.create_collection("b", "taken", None, "").await;
+    let gone = mgr.finalize_upload(i64::MAX).await;
+    assert!(matches!(gone, Err(MediaError::NotFound { .. })), "{gone:?}");
+    let status = |e: MediaError| e.into_response().status().as_u16();
+    assert_eq!(status(taken.unwrap_err()), 409);
+    assert_eq!(status(gone.unwrap_err()), 404);
+}
+#[cfg(not(feature = "admin"))]
+async fn the_router_answers_by_what_failed(_: &Pool) {}
 
 /// MySQL 1213 / PG 40P01: the server rolled one side back.
 fn is_deadlock(e: &MediaError) -> bool {
@@ -458,6 +473,7 @@ tri_dialect_test!(
         concurrent_writes_stay_consistent,
         parallel_creates_do_not_deadlock,
         dead_parent_is_refused,
+        the_router_answers_by_what_failed,
         delete_takes_a_child_created_meanwhile,
         create_waits_and_sees_the_deleted_parent,
         media_cannot_go_into_a_dead_collection,

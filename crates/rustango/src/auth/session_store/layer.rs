@@ -228,9 +228,8 @@ where
             #[cfg(not(feature = "tenancy"))]
             let _ = allow_global;
             let Ok(space) = KeySpace::of_request(&mut parts).await else {
-                return Ok(status(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "tenant could not be resolved",
+                return Ok(axum::response::IntoResponse::into_response(
+                    crate::http::api_errors::ApiError::tenant_unresolved("no session key space"),
                 ));
             };
             let store = store.in_space(space);

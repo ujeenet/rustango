@@ -819,11 +819,7 @@ async fn sso_providers_in(
     .await;
     let mut resp = match listed {
         Ok(buttons) => axum::Json(buttons).into_response(),
-        Err(e) => {
-            tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "SSO provider list failed");
-            let body = axum::Json(serde_json::json!({ "error": "unavailable" }));
-            (StatusCode::SERVICE_UNAVAILABLE, body).into_response()
-        }
+        Err(e) => crate::http::api_errors::ApiError::outage("SSO provider list", e).into_response(),
     };
     let h = resp.headers_mut();
     h.insert(

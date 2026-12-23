@@ -108,7 +108,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
-use crate::http::api_errors::ApiError;
+use crate::http::api_errors::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -928,15 +928,26 @@ pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: 
                             // Over the cap, or the stream failed. Refusing
                             // keeps the gate from being a place to make a
                             // server buffer.
-                            let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
-                                tracing::debug!(
-                                    target: "rustango::media::auth",
-                                    path = %parts.uri.path(),
-                                    "refused: request body could not be read within the \
-                                     gate's limit"
-                                );
-                                return ApiError::forbidden("request body too large to authorize")
-                                    .into_response();
+                            let read = axum::body::to_bytes(body, limit).await;
+                            let bytes = match read {
+                                Ok(bytes) => bytes,
+                                Err(e) => {
+                                    tracing::debug!(
+                                        target: "rustango::media::auth",
+                                        path = %parts.uri.path(),
+                                        "refused: request body could not be read within the \
+                                         gate's limit"
+                                    );
+                                    let err = if crate::middleware::body_limit::over_cap(&e) {
+                                        ApiError::from_code(
+                                            ErrorCode::PayloadTooLarge,
+                                            "request body too large",
+                                        )
+                                    } else {
+                                        ApiError::bad_request("request body could not be read")
+                                    };
+                                    return err.into_response();
+                                }
                             };
                             // `Bytes` clones by refcount, not by copy.
                             (Some(bytes.clone()), axum::body::Body::from(bytes))
@@ -1312,11 +1323,15 @@ struct ContentsQuery {
 
 impl IntoResponse for MediaError {
     fn into_response(self) -> Response {
-        let status = match &self {
+        let status = match self {
+            MediaError::Db(e) => {
+                let e = crate::sql::ExecError::Driver(e);
+                return ApiError::database("media", &e, StatusCode::INTERNAL_SERVER_ERROR)
+                    .into_response();
+            }
             MediaError::UnknownDisk(_) => StatusCode::BAD_REQUEST,
             MediaError::Storage(_) => StatusCode::BAD_GATEWAY,
-            MediaError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            MediaError::Other(m) if m.contains("not found") => StatusCode::NOT_FOUND,
+            MediaError::NotFound { .. } => StatusCode::NOT_FOUND,
             MediaError::Other(_) => StatusCode::BAD_REQUEST,
         };
         ApiError::logged(status, "media", &self).into_response()
@@ -1388,7 +1403,7 @@ async fn get_media_handler(
     let m = manager
         .get(id)
         .await?
-        .ok_or_else(|| MediaError::Other(format!("media {id} not found")))?;
+        .ok_or_else(|| MediaError::not_found("media", id))?;
     let resp = MediaResponse::from_row(&manager, m).await?;
     Ok(Json(resp))
 }
@@ -1400,7 +1415,7 @@ async fn delete_media_handler(
     let m = manager
         .get(id)
         .await?
-        .ok_or_else(|| MediaError::Other(format!("media {id} not found")))?;
+        .ok_or_else(|| MediaError::not_found("media", id))?;
     manager.delete(&m).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1471,7 +1486,7 @@ async fn get_collection_handler(
     let c = manager
         .get_collection(id)
         .await?
-        .ok_or_else(|| MediaError::Other(format!("collection {id} not found")))?;
+        .ok_or_else(|| MediaError::not_found("collection", id))?;
     Ok(Json(c.into()))
 }
 

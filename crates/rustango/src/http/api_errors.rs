@@ -36,10 +36,116 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
+macro_rules! error_codes {
+    ($($(#[$doc:meta])+ $name:ident = $code:literal, $status:ident;)+) => {
+        /// The `error` codes the framework sends, one status each. They are
+        /// frozen for 1.x; new ones can be added. Any other 4xx has the code
+        /// `error`. An app may send codes of its own with [`ApiError::new`].
+        ///
+        /// ```
+        /// use rustango::http::api_errors::ErrorCode;
+        ///
+        /// let retry = match ErrorCode::parse("rate_limited") {
+        ///     Some(ErrorCode::RateLimited | ErrorCode::ServiceUnavailable) => true,
+        ///     _ => false,
+        /// };
+        /// assert!(retry);
+        /// ```
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        pub enum ErrorCode { $($(#[$doc])+ $name,)+ }
+
+        impl ErrorCode {
+            /// Every code, ordered by status.
+            pub const ALL: &'static [Self] = &[$(Self::$name,)+];
+
+            /// The code as sent, such as `"not_found"`.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$name => $code,)+ }
+            }
+
+            /// The status the framework sends it with.
+            #[must_use]
+            pub const fn status(self) -> StatusCode {
+                match self { $(Self::$name => StatusCode::$status,)+ }
+            }
+        }
+    };
+}
+
+// The first code of a status is the one `ErrorCode::of_status` gives.
+error_codes! {
+    /// The request is malformed.
+    BadRequest = "bad_request", BAD_REQUEST;
+    /// No sign-in, or a credential that is not valid.
+    Unauthorized = "unauthorized", UNAUTHORIZED;
+    /// The sign-in needs a two-factor code.
+    TotpRequired = "totp_required", UNAUTHORIZED;
+    /// The two-factor code is wrong or was used before.
+    TotpInvalid = "totp_invalid", UNAUTHORIZED;
+    /// The caller may not do this.
+    Forbidden = "forbidden", FORBIDDEN;
+    /// The CSRF token or the `Origin` is wrong.
+    CsrfFailed = "csrf_failed", FORBIDDEN;
+    /// Nothing there, or nothing the caller may see.
+    NotFound = "not_found", NOT_FOUND;
+    /// The path exists, the method does not.
+    MethodNotAllowed = "method_not_allowed", METHOD_NOT_ALLOWED;
+    /// It clashes with a row that exists.
+    Conflict = "conflict", CONFLICT;
+    /// The first request with this idempotency key still runs.
+    IdempotencyKeyInUse = "idempotency_key_in_use", CONFLICT;
+    /// The body is over a limit.
+    PayloadTooLarge = "payload_too_large", PAYLOAD_TOO_LARGE;
+    /// The endpoint does not read this `Content-Type`.
+    UnsupportedMediaType = "unsupported_media_type", UNSUPPORTED_MEDIA_TYPE;
+    /// A field is missing or wrong; `details` names the fields.
+    ValidationFailed = "validation_failed", UNPROCESSABLE_ENTITY;
+    /// The idempotency key was used with another body.
+    IdempotencyKeyReused = "idempotency_key_reused", UNPROCESSABLE_ENTITY;
+    /// Too many requests; `Retry-After` says when to try again.
+    RateLimited = "rate_limited", TOO_MANY_REQUESTS;
+    /// The server failed; the cause is in its log.
+    InternalError = "internal_error", INTERNAL_SERVER_ERROR;
+    /// A service behind the server failed.
+    BadGateway = "bad_gateway", BAD_GATEWAY;
+    /// An outage or a lost conflict: the same request can work later.
+    ServiceUnavailable = "service_unavailable", SERVICE_UNAVAILABLE;
+    /// The request ran past its time limit.
+    GatewayTimeout = "gateway_timeout", GATEWAY_TIMEOUT;
+}
+
+/// The code of a 4xx no [`ErrorCode`] names; read the status.
+const OTHER_CLIENT_ERROR: &str = "error";
+
+impl ErrorCode {
+    /// The code `s` names, or `None` for one the framework does not send.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|c| c.as_str() == s)
+    }
+
+    /// The general code of `status`; `InternalError` for a 5xx without its
+    /// own, `None` for any other status.
+    #[must_use]
+    pub fn of_status(status: StatusCode) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|c| c.status() == status)
+            .or_else(|| status.is_server_error().then_some(Self::InternalError))
+    }
+}
+
+impl std::fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// An API error. Every field is sent to the client, except a 5xx
-/// message, which the error renderer replaces unless disclosure is on.
-/// `Cli`, the tenancy builder and `AppBuilder` mount the renderer; on a
-/// router of your own, see [`ErrorFormatRouterExt`](super::error_format::ErrorFormatRouterExt).
+/// message, which is logged and replaced unless disclosure is on.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ApiError {
@@ -49,6 +155,8 @@ pub struct ApiError {
     details: Option<Value>,
     /// The message is a framework constant, safe to send on a 5xx too.
     fixed: bool,
+    /// Seconds for the `Retry-After` header.
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -61,7 +169,14 @@ impl ApiError {
             message: message.into(),
             details: None,
             fixed: false,
+            retry_after: None,
         }
+    }
+
+    /// Build an error from one of the framework's codes, with its status.
+    #[must_use]
+    pub fn from_code(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::new(code.status(), code.as_str(), message)
     }
 
     /// A framework error whose constant message a client may see, 5xx
@@ -72,6 +187,71 @@ impl ApiError {
             fixed: true,
             ..Self::from_status(status, message)
         }
+    }
+
+    /// A `503` with a constant message and `Retry-After`.
+    #[must_use]
+    pub(crate) fn unavailable(message: &'static str, retry_after_secs: u64) -> Self {
+        Self::fixed(StatusCode::SERVICE_UNAVAILABLE, message).with_retry_after(retry_after_secs)
+    }
+
+    /// A failed read of something the request needs: a [`logged`](Self::logged)
+    /// `503` with `Retry-After: 1`.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
+    #[must_use]
+    pub(crate) fn outage(context: &str, cause: impl std::fmt::Display) -> Self {
+        Self::logged(StatusCode::SERVICE_UNAVAILABLE, context, cause).with_retry_after(1)
+    }
+
+    /// The request's tenant could not be looked up: a logged `503`.
+    #[cfg(any(feature = "tenancy", feature = "cache", feature = "sessions"))]
+    #[must_use]
+    pub(crate) fn tenant_unresolved(cause: impl std::fmt::Display) -> Self {
+        tracing::error!(target: "rustango::tenancy", error = %cause, "tenant lookup failed");
+        Self::unavailable("tenant could not be resolved, try again", 1)
+    }
+
+    /// A failed database call: a lost conflict (deadlock, lock timeout,
+    /// serialization failure, `SQLITE_BUSY`, no free connection) is a `503`, a
+    /// duplicate key a `409`, any other refusal by the database `rejected`,
+    /// the rest a `500`. Driver text is logged, not sent.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[must_use]
+    pub(crate) fn database(context: &str, e: &crate::sql::ExecError, rejected: StatusCode) -> Self {
+        crate::sql::note_stale(e);
+        if e.is_transient() || e.is_lock_wait() {
+            tracing::warn!(target: "rustango::error", context, error = %e, "lost a conflict; answered 503");
+            return Self::unavailable("conflict, try again", 1);
+        }
+        let status = if e.is_unique_violation() {
+            StatusCode::CONFLICT
+        } else if matches!(e, crate::sql::ExecError::Driver(sqlx::Error::Database(_))) {
+            rejected
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        if status.is_server_error() {
+            return Self::logged(status, context, e);
+        }
+        Self::from_status(
+            status,
+            crate::error::body::client_error_body(context, e, true),
+        )
+    }
+
+    /// Reword the message, such as to name the bulk entry it is about.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[must_use]
+    pub(crate) fn map_message(mut self, f: impl FnOnce(&str) -> String) -> Self {
+        self.message = f(&self.message);
+        self
+    }
+
+    /// Send `Retry-After: secs` with the error.
+    #[must_use]
+    pub fn with_retry_after(mut self, secs: u64) -> Self {
+        self.retry_after = Some(secs);
+        self
     }
 
     /// The HTTP status.
@@ -115,22 +295,7 @@ impl ApiError {
     /// framework surface names the same status the same way (#1193).
     #[must_use]
     pub fn from_status(status: StatusCode, message: impl Into<String>) -> Self {
-        let code = match status {
-            StatusCode::BAD_REQUEST => "bad_request",
-            StatusCode::UNAUTHORIZED => "unauthorized",
-            StatusCode::FORBIDDEN => "forbidden",
-            StatusCode::NOT_FOUND => "not_found",
-            StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
-            StatusCode::CONFLICT => "conflict",
-            StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
-            StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
-            StatusCode::UNPROCESSABLE_ENTITY => "validation_failed",
-            StatusCode::TOO_MANY_REQUESTS => "rate_limited",
-            StatusCode::BAD_GATEWAY => "bad_gateway",
-            StatusCode::SERVICE_UNAVAILABLE => "service_unavailable",
-            s if s.is_server_error() => "internal_error",
-            _ => "error",
-        };
+        let code = ErrorCode::of_status(status).map_or(OTHER_CLIENT_ERROR, ErrorCode::as_str);
         Self::new(status, code, message)
     }
 
@@ -200,19 +365,17 @@ impl ApiError {
         let message = message.into();
         // The words let an error page dress this JSON for a browser.
         let words = crate::http::error_pages::Message::new(message.clone());
-        let mut resp = (
+        (
             words,
-            Self::rate_limited(message).with_details(json!({ "retry_after": retry_after_secs })),
+            Self::rate_limited(message)
+                .with_details(json!({ "retry_after": retry_after_secs }))
+                .with_retry_after(retry_after_secs),
         )
-            .into_response();
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, retry_after_secs.into());
-        resp
+            .into_response()
     }
 
     /// `500 Internal Server Error` — `code = "internal_error"`.
-    /// Pass a generic message; log the real cause instead of sending
-    /// it to the client.
+    /// The client gets a generic text and the log gets `message`.
     #[must_use]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::from_status(StatusCode::INTERNAL_SERVER_ERROR, message)
@@ -228,27 +391,32 @@ impl ApiError {
     /// sends while its cache is down.
     #[cfg(all(feature = "cache", any(feature = "hmac-auth", feature = "admin")))]
     pub(crate) fn store_unavailable_response() -> Response {
-        let mut resp = Self::fixed(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "temporarily unavailable, try again",
-        )
-        .into_response();
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, 1u64.into());
-        resp
+        Self::unavailable("temporarily unavailable, try again", 1).into_response()
     }
 
-    /// What a client may see: an app's 5xx message becomes fixed text
-    /// unless disclosure is on. `details` is kept; code puts it there on purpose.
+    /// What a client may see: an app's 5xx message is logged and becomes fixed
+    /// text unless disclosure is on. `details` is kept; code puts it there on
+    /// purpose. A second call changes nothing.
     pub(crate) fn for_client(mut self) -> Self {
         if self.status.is_server_error()
             && !self.fixed
             && !crate::error::body::disclose_server_errors()
         {
-            self.message = self.status.canonical_reason().map_or_else(
-                || crate::error::body::OPAQUE_SERVER_ERROR.to_owned(),
-                str::to_ascii_lowercase,
-            );
+            let opaque = crate::error::body::OPAQUE_SERVER_ERROR;
+            let sent = self
+                .status
+                .canonical_reason()
+                .map_or_else(|| opaque.to_owned(), str::to_ascii_lowercase);
+            // `logged` wrote its cause already and left the opaque text.
+            if self.message != sent && !self.message.ends_with(opaque) {
+                tracing::error!(
+                    target: "rustango::error",
+                    status = self.status.as_u16(),
+                    error = %self.message,
+                    "server error"
+                );
+            }
+            self.message = sent;
         }
         self
     }
@@ -293,12 +461,18 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
-/// Tagged, so the error renderer can answer it in the app's format.
+/// Tagged, so the error renderer can answer it in the app's format. The
+/// body is the same with and without the renderer.
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut resp = (self.status, Json(self.to_json())).into_response();
+        let err = self.for_client();
+        let mut resp = (err.status, Json(err.to_json())).into_response();
+        if let Some(secs) = err.retry_after {
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, secs.into());
+        }
         resp.extensions_mut()
-            .insert(crate::http::error_format::FrameworkError(self));
+            .insert(crate::http::error_format::FrameworkError(err));
         resp
     }
 }
@@ -402,6 +576,46 @@ mod tests {
         let r = ApiError::rate_limited_response("slow down", 7);
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "7");
+    }
+
+    /// A 5xx text is the log's, on a router without the renderer too; a
+    /// constant of the framework and its `Retry-After` are kept.
+    #[tokio::test]
+    async fn a_5xx_text_never_leaves_a_bare_router() {
+        let _env = crate::error::test_env::lock();
+        let sent = |e: ApiError| async {
+            let r = e.into_response();
+            let retry = r.headers().get(axum::http::header::RETRY_AFTER).cloned();
+            let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            (v["message"].as_str().unwrap().to_owned(), retry)
+        };
+        let (text, retry) = sent(ApiError::internal("db: password=hunter2")).await;
+        assert_eq!((text.as_str(), retry), ("internal server error", None));
+        let (text, retry) = sent(ApiError::unavailable("busy, try again", 3)).await;
+        assert_eq!(text, "busy, try again");
+        assert_eq!(retry.unwrap(), "3");
+        let (text, _) = sent(ApiError::bad_request("no such filter")).await;
+        assert_eq!(text, "no such filter");
+    }
+
+    #[test]
+    fn every_status_has_one_general_code() {
+        let code = |s: u16| ApiError::from_status(StatusCode::from_u16(s).unwrap(), "x").code;
+        for (status, want) in [
+            (401, "unauthorized"),
+            (403, "forbidden"),
+            (409, "conflict"),
+            (422, "validation_failed"),
+            (410, "error"),
+            (501, "internal_error"),
+            (504, "gateway_timeout"),
+        ] {
+            assert_eq!(code(status), want, "{status}");
+        }
+        for c in ErrorCode::ALL {
+            assert_eq!(ErrorCode::parse(c.as_str()), Some(*c));
+        }
     }
 
     /// A rejection can quote the request; its message is capped on a

@@ -222,27 +222,19 @@ impl TenancyError {
     /// The 503 for [`Self::PoolBusy`], with `Retry-After`.
     pub(crate) fn pool_busy_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
-        let mut resp = crate::http::api_errors::ApiError::fixed(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "tenant is starting up, try again",
-        )
-        .into_response();
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, 1u64.into());
-        crate::http::error_pages::with_page_words(resp)
+        let err =
+            crate::http::api_errors::ApiError::unavailable("tenant is starting up, try again", 1);
+        crate::http::error_pages::with_page_words(err.into_response())
     }
 
     /// The 503 a tenant in maintenance answers, with `Retry-After`.
     pub(crate) fn maintenance_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
-        let mut resp = crate::http::api_errors::ApiError::fixed(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        let err = crate::http::api_errors::ApiError::unavailable(
             "this tenant is in maintenance: migrations must be run",
-        )
-        .into_response();
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, 60u64.into());
-        crate::http::error_pages::with_page_words(resp)
+            60,
+        );
+        crate::http::error_pages::with_page_words(err.into_response())
     }
 
     /// What a purge that stopped had already removed.

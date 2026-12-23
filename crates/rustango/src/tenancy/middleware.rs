@@ -31,7 +31,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::request::Parts;
-use axum::http::{Request, StatusCode};
+use axum::http::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
@@ -105,31 +105,18 @@ async fn tenant_pool(
     parts: &Parts,
     ext: &axum::http::Extensions,
 ) -> Result<(Arc<Org>, Pool), Response> {
-    let org = match request_org(parts, ext).await {
-        Some(Ok(Some(org))) => org,
-        Some(Ok(None)) => return Err(ApiError::not_found("unknown tenant").into_response()),
-        Some(Err(e)) => {
-            tracing::error!(target: "rustango::tenancy::middleware", error = %e, "require_auth: tenant resolution failed");
-            return Err(ApiError::internal("tenant resolution failed").into_response());
-        }
-        None => {
-            tracing::error!(
-                target: "rustango::tenancy::middleware", "require_auth ran without a tenant context in request extensions — \
-                 mount the tenancy layer (server::Builder::tenant_pools) ahead of it"
-            );
-            return Err(ApiError::internal("tenant context missing").into_response());
-        }
+    use crate::tenancy::extractors::TenantRejection;
+    let resolved = async {
+        let org = request_org(parts, ext)
+            .await
+            .ok_or(TenantRejection::MissingContext)??
+            .ok_or(TenantRejection::NotFound)?;
+        let pool = request_pool(ext, &org)
+            .await
+            .ok_or(TenantRejection::MissingContext)??;
+        Ok::<_, TenantRejection>((org, pool))
     };
-    match request_pool(ext, &org).await {
-        Some(Ok(pool)) => Ok((org, pool)),
-        Some(Err(TenancyError::PoolBusy)) => Err(TenancyError::pool_busy_response()),
-        Some(Err(TenancyError::Maintenance { .. })) => Err(TenancyError::maintenance_response()),
-        Some(Err(e)) => {
-            tracing::error!(target: "rustango::tenancy::middleware", error = %e, slug = %org.slug, "require_auth: tenant pool failed");
-            Err(ApiError::internal("tenant pool unavailable").into_response())
-        }
-        None => Err(ApiError::internal("tenant context missing").into_response()),
-    }
+    resolved.await.map_err(IntoResponse::into_response)
 }
 
 /// [`tenant_pool`] when a tenant context is mounted; `None` when none is,
@@ -219,8 +206,7 @@ async fn auth_middleware(
             // A failed lookup is an outage, not a bad credential: a 401
             // would make clients drop a valid token.
             Err(e @ (AuthError::Database(_) | AuthError::Exec(_))) => {
-                let status = StatusCode::SERVICE_UNAVAILABLE;
-                error_response = Some(ApiError::logged(status, "require_auth", e).into_response());
+                error_response = Some(ApiError::outage("require_auth", e).into_response());
                 break;
             }
             Err(e @ AuthError::InvalidToken) => {
@@ -311,9 +297,7 @@ async fn read_perms(
 ) -> Result<permissions::CallerPerms, Response> {
     permissions::CallerPerms::read(&mut parts.extensions, uid, pool)
         .await
-        .map_err(|e| {
-            ApiError::logged(StatusCode::SERVICE_UNAVAILABLE, "require_perm", e).into_response()
-        })
+        .map_err(|e| ApiError::outage("require_perm", e).into_response())
 }
 
 /// The handler's caller is the auth layer's user, else the tenant session's,

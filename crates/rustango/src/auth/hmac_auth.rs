@@ -537,13 +537,7 @@ async fn bound_tenant_matches(
             Ok(())
         }
         Ok(_) => Err(refuse()),
-        Err(e) => {
-            tracing::warn!(target: "rustango::hmac_auth", error = %e, "tenant lookup failed");
-            Err(
-                ApiError::fixed(StatusCode::SERVICE_UNAVAILABLE, "tenant lookup failed")
-                    .into_response(),
-            )
-        }
+        Err(e) => Err(crate::tenancy::extractors::TenantRejection::from(e).into_response()),
     }
 }
 

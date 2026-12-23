@@ -21,6 +21,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- API errors say what happened: a missing row is a 404, a duplicate a 409, and a lost conflict or an outage a 503 with `Retry-After`, in handlers, ViewSets, media and tenant lookups. A timeout has the code `gateway_timeout`. See the table in UPGRADING.md.
+- The text of a 5xx `ApiError` goes to the log and never to the client, also on a router without an error format.
 - A page load in a browser that ends in a 4xx or 5xx gets an HTML error page by default, in `server::Builder`, `AppBuilder` and `Cli`. API clients, `fetch`, htmx, `HEAD` and an app's own HTML errors do not change. `[errors] enabled = false` or `.error_pages(None)` turns it off. See UPGRADING.md.
 - The generated HTML views, the admin, the operator console, the `*_or_401` and `*_or_403` gates, the IP filter and maintenance mode answer a refused page load with an error page, not with JSON. The status stays, and API clients still get JSON. A page for a logged error shows its id (`error_id` in your own templates).
 - The built-in error page costs a request that succeeds no allocation, and it no longer looks up the signed-in user. With your own `errors/*.html` a page load still copies the cookies.
@@ -39,6 +41,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
+- `ErrorCode`: the list of all error codes, with `ApiError::from_code` and `ApiError::with_retry_after`. The docs have the table.
 - `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
 - A tenant's `database_url` can be `env://ACME_DB_*`: the address is built from `ACME_DB_HOST`, `ACME_DB_USER` and so on.
 - `DB_HOST` can be a socket path or an IPv6 address.

@@ -1348,6 +1348,11 @@ impl<DB: TenantDb> Builder<DB> {
                             prefixed.as_service().oneshot(req).await?
                         } else if let Some(mut unresolved) = unresolved {
                             unresolved.as_service().oneshot(global(req)).await?
+                        } else if resolution == Resolution::Failed {
+                            // A path of a tenant, perhaps: an outage is no 404.
+                            use axum::response::IntoResponse as _;
+                            crate::http::api_errors::ApiError::tenant_unresolved("registry")
+                                .into_response()
                         } else {
                             crate::http::error_format::not_found_response()
                         };
@@ -2657,6 +2662,23 @@ pub(crate) mod resolver_tests {
         );
         let _ = get(&app, "localhost", "/no-such-tenant").await;
         assert!(prefix_looked_up(&registry, "/no-such-tenant"));
+    }
+
+    /// With the registry down, a path no console route serves is a 503: it may
+    /// be a tenant's. A 404 would say it is not there.
+    #[tokio::test]
+    async fn an_unread_registry_is_a_503_not_a_404() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let tmp = tempfile::tempdir().unwrap();
+        // No `rustango_orgs` table: every lookup fails.
+        let url = format!("sqlite://{}?mode=rwc", tmp.path().join("e.db").display());
+        let sq = crate::sql::SqlitePool::connect(&url).await.unwrap();
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .into_router()
+            .await
+            .unwrap();
+        let (status, body) = get(&app, "localhost", "/acme/posts").await;
+        assert_eq!(status, 503, "{body}");
     }
 
     /// A failed lookup leaves the segment unchecked, so a later request retries.

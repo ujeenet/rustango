@@ -1038,13 +1038,14 @@ your own handlers send:
 {"error": "<machine code>", "message": "<sentence>", "status": 400}
 ```
 
-- `error` is a stable code (`bad_request`, `unauthorized`, `not_found`,
-  `validation_failed`, `rate_limited`, `internal_error`, …). Branch on it.
+- `error` is a stable code, see [all codes](api-conventions.md#error-codes).
+  Branch on it.
 - Serializer validation is a `422` `validation_failed`, with the field map in
   `details`:
   `{"title": ["Ensure this value has at most 200 characters."], "non_field_errors": [ … ]}`.
   The type-coercion and required `400`s above are `bad_request` with the reason
   in `message`; a database-constraint `400` withholds the driver text.
+- A write that lost a conflict is a `503` with `Retry-After`. Send it again.
 - A `5xx` never carries the cause unless `RUSTANGO_DISCLOSE_ERRORS` is set. It
   is logged; `message` is generic.
 

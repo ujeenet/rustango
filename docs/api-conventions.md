@@ -200,11 +200,67 @@ async fn handler() -> Result<Json<Post>, ApiError> {
 }
 ```
 
-Don't put `e.to_string()` into `ApiError::internal`: that sends the database error to the client. `ApiError::logged` logs a 5xx cause and sends a generic message (unless `RUSTANGO_DISCLOSE_ERRORS` allows it).
+The text you give to a 5xx, such as `ApiError::internal("...")`, goes to the log. The client gets a generic message, unless `RUSTANGO_DISCLOSE_ERRORS` allows more. `ApiError::logged` does the same and adds a word that says where it happened. Never put `e.to_string()` of a database error into a 4xx: that text is sent.
 
 `ApiError` implements `IntoResponse`, so returning it produces its JSON shape automatically: `{"error": <machine code>, "message": …, "status": …, "details": …}`. Read its parts with `status()`, `code()`, `message()` and `details()`.
 
 The framework's own JSON errors use the same shape: ViewSets, tenant and `Principal` rejections, media, the admin's JSON endpoints, body limits, rate limits and maintenance mode. A `5xx` logs its cause and sends a generic `message`. See [ViewSets — error response shapes](viewsets.md#error-response-shapes).
+
+### Error codes
+
+The key `error` holds a code: a short word that never changes, made for programs. The `message` is for people and may change. So let your client look at the code.
+
+| Code | Status | When |
+|---|---|---|
+| `bad_request` | 400 | The request is malformed |
+| `unauthorized` | 401 | No sign-in, or a credential that is not valid |
+| `totp_required` | 401 | The sign-in needs a two-factor code |
+| `totp_invalid` | 401 | The two-factor code is wrong or was used before |
+| `forbidden` | 403 | The caller may not do this |
+| `csrf_failed` | 403 | The CSRF token or the `Origin` is wrong |
+| `not_found` | 404 | Nothing there, or nothing the caller may see |
+| `method_not_allowed` | 405 | The path exists, the method does not |
+| `conflict` | 409 | It clashes with a row that exists |
+| `idempotency_key_in_use` | 409 | The first request with this idempotency key still runs |
+| `payload_too_large` | 413 | The body is over a limit |
+| `unsupported_media_type` | 415 | The endpoint does not read this `Content-Type` |
+| `validation_failed` | 422 | A field is missing or wrong; `details` names the fields |
+| `idempotency_key_reused` | 422 | The idempotency key was used with another body |
+| `rate_limited` | 429 | Too many requests; `Retry-After` says when to try again |
+| `internal_error` | 500 | The server failed; the cause is in its log |
+| `bad_gateway` | 502 | A service behind the server failed |
+| `service_unavailable` | 503 | An outage or a lost conflict: the same request can work later |
+| `gateway_timeout` | 504 | The request ran past its time limit |
+| `error` | other 4xx | Any other 4xx. Read `status` |
+
+The codes are frozen for 1.x: none goes away and none changes its status. A 1.x release can add a new one, and it can give a 4xx that has the code `error` today a code of its own. So keep a "something else" case in your client.
+
+In Rust the codes are the enum `ErrorCode`, and `ApiError::from_code` makes an error with the right status. For a code of your own, use `ApiError::new`:
+
+```rust
+use axum::http::StatusCode;
+use rustango::http::api_errors::{ApiError, ErrorCode};
+
+let clash = ApiError::from_code(ErrorCode::Conflict, "this name is taken");
+let own = ApiError::new(StatusCode::PAYMENT_REQUIRED, "plan_expired", "please renew your plan");
+// "Try again in 30 seconds", as the header `Retry-After: 30`:
+let busy = ApiError::service_unavailable("the printer is busy").with_retry_after(30);
+```
+
+### Database errors in a handler
+
+A handler that returns `RustangoResult<T>` can use `?` on a database call. The answer says what went wrong, and the database's own text stays in the log:
+
+| What happened | Answer |
+|---|---|
+| the row is not there, such as a `save` of a deleted row | 404 `not_found` |
+| a unique value is taken | 409 `conflict` |
+| two writes blocked each other, a lock wait ran out, or no free connection | 503 `service_unavailable` with `Retry-After: 1` |
+| anything else, such as a wrong query | 500 `internal_error` |
+
+`find` gives you an `Option`, so there you say it yourself: `.ok_or_else(|| ApiError::not_found("no such post"))`.
+
+A ViewSet uses the same rules for its writes. There, a value the database refuses is the client's fault, so it is a 400.
 
 ### One error format
 

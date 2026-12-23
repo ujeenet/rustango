@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::core::tenant::Org;
 use crate::sql::sqlx;
+use crate::tenancy::secrets::SecretsError;
 use crate::tenancy::TenantDb;
 use crate::tenancy::{
     session::SessionSecret, ChainResolver, TenancyError, TenantConn, TenantPools,
@@ -510,7 +511,8 @@ tenant_conn!("postgres", sqlx::Postgres, sqlx::PgConnection, Postgres);
 tenant_conn!("mysql", sqlx::MySql, sqlx::MySqlConnection, Mysql);
 tenant_conn!("sqlite", sqlx::Sqlite, sqlx::SqliteConnection, Sqlite);
 
-/// Why the [`Tenant`] extractor failed.
+/// Why a request has no tenant, or not its pool. The one answer for it: every
+/// extractor, gate and layer that needs the tenant sends this.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TenantRejection {
@@ -520,8 +522,11 @@ pub enum TenantRejection {
     MissingContext,
     /// No tenant matches the request's host, header or path.
     NotFound,
-    /// The resolver or the pool acquire failed in the driver.
+    /// The tenant or the server is set up wrong: a logged 500.
     Internal(String),
+    /// The registry, the tenant's database or the secrets store did not
+    /// answer: a logged 503 with `Retry-After`.
+    Unavailable(String),
     /// Too many tenant pools are being built: a 503 with `Retry-After`.
     Busy,
     /// The tenant's migrations failed: a 503 maintenance answer (8.3).
@@ -533,6 +538,19 @@ impl From<TenancyError> for TenantRejection {
         match e {
             TenancyError::PoolBusy | TenancyError::TenantConnBusy { .. } => Self::Busy,
             TenancyError::Maintenance { .. } => Self::Maintenance,
+            // A resolver's "no such tenant" with a reason, for the log only.
+            TenancyError::Resolution(why) => {
+                tracing::warn!(target: "rustango::tenancy", reason = %why, "no tenant");
+                Self::NotFound
+            }
+            // The tenant's row does not decode: retrying does not help.
+            TenancyError::Driver(sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_)) => {
+                Self::Internal(e.to_string())
+            }
+            TenancyError::Exec(ref x) if x.is_row_decode() => Self::Internal(e.to_string()),
+            TenancyError::Driver(_)
+            | TenancyError::Exec(_)
+            | TenancyError::Secrets(SecretsError::Backend(_)) => Self::Unavailable(e.to_string()),
             e => Self::Internal(e.to_string()),
         }
     }
@@ -548,10 +566,11 @@ impl IntoResponse for TenantRejection {
                 "rustango::server::Builder did not run — Tenant extractor cannot find \
                  TenantContext for its backend",
             ),
-            Self::NotFound => ApiError::not_found("tenant not found"),
+            Self::NotFound => ApiError::not_found("unknown tenant"),
             Self::Internal(msg) => {
                 ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "extractors::tenant", msg)
             }
+            Self::Unavailable(cause) => ApiError::tenant_unresolved(cause),
             Self::Busy => return TenancyError::pool_busy_response(),
             Self::Maintenance => return TenancyError::maintenance_response(),
         }
@@ -571,7 +590,41 @@ mod rejection_tests {
         assert!(r.headers().contains_key(axum::http::header::RETRY_AFTER));
     }
 
-    /// A resolver failure is a 500 that withholds the driver text (#1193).
+    /// An outage is a 503 to try again; a tenant that is set up wrong a 500.
+    #[tokio::test]
+    async fn an_outage_is_a_503_and_a_wrong_setup_a_500() {
+        let _env = crate::error::test_env::lock();
+        let down = || sqlx::Error::Io(std::io::Error::other("registry-db:5432 refused"));
+        for (e, status) in [
+            (TenancyError::Driver(down()), 503),
+            (TenancyError::Exec(down().into()), 503),
+            (
+                TenancyError::Secrets(SecretsError::Backend("registry-db vault".into())),
+                503,
+            ),
+            (
+                TenancyError::Driver(sqlx::Error::Decode("registry-db".into())),
+                500,
+            ),
+            (TenancyError::Validation("registry-db".into()), 500),
+            (TenancyError::Resolution("registry-db".into()), 404),
+            (
+                TenancyError::MissingDatabaseUrl {
+                    slug: "registry-db".into(),
+                },
+                500,
+            ),
+        ] {
+            let r = TenantRejection::from(e).into_response();
+            assert_eq!(r.status().as_u16(), status);
+            let retry = r.headers().contains_key(axum::http::header::RETRY_AFTER);
+            assert_eq!(retry, status == 503);
+            let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            assert!(!String::from_utf8_lossy(&b).contains("registry-db"));
+        }
+    }
+
+    /// A wrong setup is a 500 that withholds its cause (#1193).
     #[tokio::test]
     async fn an_internal_rejection_withholds_its_cause() {
         let _env = crate::error::test_env::lock();

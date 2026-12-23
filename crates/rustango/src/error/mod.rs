@@ -526,46 +526,44 @@ mod into_response {
     }
 
     /// A server fault: logged, and its text withheld from the body.
-    fn server_fault(status: StatusCode, err: &RustangoError) -> ApiError {
-        let code = if status == StatusCode::SERVICE_UNAVAILABLE {
-            "service_unavailable"
-        } else {
-            "internal_error"
-        };
-        ApiError::new(
-            status,
-            code,
-            super::body::server_error_body("RustangoError", err),
-        )
+    fn server_fault(err: &RustangoError) -> ApiError {
+        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "RustangoError", err)
     }
 
-    /// Pick an HTTP status and JSON body for an error: 422 for
-    /// validation, 401 for auth, 400 for bad input, 5xx for server faults.
+    /// Pick an HTTP status and JSON body for an error: 404 for no row, 409
+    /// for a duplicate, 503 for a lost conflict, 422 for validation, 401 for auth, 400 for bad input, 5xx for server faults.
     fn map_to_api_error(err: RustangoError) -> ApiError {
         let msg = err.to_string();
         match err {
+            // A row that is not there is the client's; a query the database
+            // refuses is the handler's own fault.
+            RustangoError::Sql(e) if e.is_not_found() => ApiError::not_found("not found"),
+            RustangoError::Sql(e) => {
+                ApiError::database("RustangoError", &e, StatusCode::INTERNAL_SERVER_ERROR)
+            }
+
             // Server faults first, so a client arm below never shows their text.
             #[cfg(feature = "tenancy")]
             RustangoError::Auth(
                 crate::tenancy::auth_backends::AuthError::Database(_)
                 | crate::tenancy::auth_backends::AuthError::Exec(_),
-            ) => server_fault(StatusCode::INTERNAL_SERVER_ERROR, &err),
+            ) => server_fault(&err),
             #[cfg(feature = "auth_flows")]
             RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(_)) => {
-                server_fault(StatusCode::INTERNAL_SERVER_ERROR, &err)
+                server_fault(&err)
             }
             #[cfg(feature = "passwords")]
             RustangoError::Password(crate::auth::passwords::PasswordError::Busy) => {
-                server_fault(StatusCode::SERVICE_UNAVAILABLE, &err)
+                ApiError::outage("RustangoError", &err)
             }
             #[cfg(feature = "api_keys")]
             RustangoError::ApiKey(crate::auth::api_keys::ApiKeyError::Busy) => {
-                server_fault(StatusCode::SERVICE_UNAVAILABLE, &err)
+                ApiError::outage("RustangoError", &err)
             }
 
             // Validation: 422
             #[cfg(feature = "forms")]
-            RustangoError::Forms(_) => ApiError::validation(msg),
+            RustangoError::Forms(errs) => ApiError::validation(msg).with_details(errs.to_details()),
             #[cfg(feature = "auth_flows")]
             RustangoError::AuthFlow(_) => ApiError::bad_request(msg),
             #[cfg(feature = "signed_url")]
@@ -580,7 +578,7 @@ mod into_response {
             RustangoError::IpFilter(_) => ApiError::bad_request(msg),
 
             // Server-side: 500. Hashing, JWT issue and env errors are the server's.
-            other => server_fault(StatusCode::INTERNAL_SERVER_ERROR, &other),
+            other => server_fault(&other),
         }
     }
 
@@ -614,6 +612,32 @@ mod into_response {
                     "{refused:?}"
                 );
             }
+        }
+
+        /// Form errors name their fields in `details`, as a ViewSet's do.
+        #[cfg(feature = "forms")]
+        #[tokio::test]
+        async fn form_errors_have_details_per_field() {
+            let mut errs = crate::forms::FormErrors::default();
+            errs.add("title", "is required");
+            errs.add_non_field("too late");
+            let r = RustangoError::from(errs).into_response();
+            assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(
+                v["details"],
+                serde_json::json!({"title": ["is required"], "non_field_errors": ["too late"]})
+            );
+        }
+
+        /// No free connection: a 503 with `Retry-After`.
+        #[test]
+        fn a_full_pool_is_a_503() {
+            let e = crate::sql::ExecError::Driver(sqlx::Error::PoolTimedOut);
+            let r = RustangoError::from(e).into_response();
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "1");
         }
 
         /// Server faults are 5xx and withhold their text (#1955).
