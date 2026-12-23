@@ -699,7 +699,7 @@ impl<'a> QueueFilter<'a> {
         match self {
             Self::All => None,
             Self::Unnamed => Some(is_null("queue_name")),
-            Self::Named(name) => Some(is("queue_name", name.to_owned())),
+            Self::Named(name) => Some(exactly("queue_name", name)),
         }
     }
 

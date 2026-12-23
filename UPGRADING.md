@@ -155,6 +155,7 @@ untouched.
 
 ## 0.99.0
 
+- **MySQL and MariaDB: queue names match exactly.** If the app dispatches on `.queue_name("Reports")` but its workers run `.queue_name("reports")`, the jobs now wait: before, the database ignored case and accents. Use the same spelling on both sides. Upper-case names are fine.
 - **A sealed job's error is withheld in its job and dead rows too.** `last_error` and `rustango_jobs_failed.error` now hold only its length and hash, as the history did, so the Jobs page no longer shows text that can quote the payload. `on_dead_letter` still gets the full text; set `HISTORY_ERRORS = true` on the job to keep it stored.
 - **A failed job insert is `JobError::Store`.** `enqueue` and `dispatch` on a database or tenant queue return `JobError::Store` when the database fails. If you matched `JobError::Queue` for that, match `Store` now. `Queue` now means only a job the queue refused, such as one without a handler.
 - **Two ViewSet setups no longer mount.** A `cursor_pagination` on a column (or primary key) the list serializer guards with `requires_perm`: page on a column every caller sees. A `many(writable)` over a `through = "table"` model with a soft delete or global scopes: drop those from the link model, or serve it with its own ViewSet.

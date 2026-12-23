@@ -1209,6 +1209,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         format!("{col} = {rhs}")
     }
 
+    /// Whether [`Self::exact_text_eq`] may not use an index on the column,
+    /// so a filter also needs a plain `col = rhs` beside it.
+    #[doc(hidden)]
+    fn exact_text_hides_index(&self) -> bool {
+        false
+    }
+
     /// POSIX regex match, for the `__regex` and `__iregex` lookups.
     ///
     /// The default is Postgres' `~`, `!~`, `~*` and `!~*`. MySQL and

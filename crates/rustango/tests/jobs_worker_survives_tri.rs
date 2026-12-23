@@ -1713,6 +1713,62 @@ async fn named_queues_run_only_their_own_jobs(pool: &Pool) {
     assert!(strays.is_empty(), "jobs ran on another queue: {strays:?}");
 }
 
+/// Names that differ only in case or accents are different queues, on every
+/// database: neither runs nor reclaims the other's jobs.
+async fn queue_names_match_exactly(pool: &Pool) {
+    let tok = token(pool, "exact_names");
+    let owner = routed_queue(pool, "Reports").await;
+    for _ in 0..5 {
+        let job = Routed {
+            token: tok.clone(),
+            meant_for: "Reports".to_owned(),
+        };
+        owner.dispatch(&job).await.unwrap();
+    }
+    let held = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'gone:w0'",
+        pool.dialect().placeholder(1)
+    );
+    let long_ago = chrono::Utc::now() - chrono::Duration::hours(1);
+    rustango::sql::raw_execute_pool(&held, vec![SqlValue::DateTime(long_ago)], pool)
+        .await
+        .expect("lock as a dead worker");
+    let locked = || async {
+        let sql = "SELECT COUNT(locked_by) FROM rustango_jobs";
+        let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+            .await
+            .expect("locked");
+        rows[0].0
+    };
+    let near = [
+        routed_queue(pool, "reports").await,
+        routed_queue(pool, "Réports").await,
+    ];
+    for q in &near {
+        q.start().await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(locked().await, 5, "a near name reclaimed the rows");
+    let free = "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL";
+    rustango::sql::raw_execute_pool(free, Vec::new(), pool)
+        .await
+        .expect("free");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for q in &near {
+        q.shutdown().await;
+    }
+    let mine = || {
+        let runs = routed_runs().lock().unwrap();
+        let mine = runs.iter().filter(|r| r.0 == tok);
+        mine.map(|r| r.2.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(mine(), Vec::<String>::new(), "a near name ran the jobs");
+    owner.start().await;
+    wait_for("the owner's runs", || mine().len() == 5).await;
+    owner.shutdown().await;
+    assert!(mine().iter().all(|on| on == "Reports"), "{:?}", mine());
+}
+
 /// An older table gets `queue_name` and its pickup index from `ensure_table`.
 async fn an_older_table_gets_the_queue_index(pool: &Pool) {
     PgJobQueue::ensure_table(pool).await.expect("ensure");
@@ -1987,6 +2043,7 @@ tri_dialect_test! {
         an_undecodable_payload_is_retried,
         a_dispatch_in_a_block_wakes_the_worker_after_commit,
         named_queues_run_only_their_own_jobs,
+        queue_names_match_exactly,
         an_older_table_gets_the_queue_index,
         a_retry_keeps_the_job_id_and_counts_the_attempt,
         shutdown_fires_a_running_jobs_stop_signal,
