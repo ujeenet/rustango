@@ -165,7 +165,6 @@ matches on. Framework events live under the `rustango::` root, so
 
 | Target | What it covers |
 |---|---|
-| `rustango::access` | Route access checks that failed on a database error |
 | `rustango::admin` | Admin routing and registration |
 | `rustango::admin::audit` | Audit-log writes |
 | `rustango::admin::sso` | Admin SSO |
@@ -176,7 +175,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango_dynmodels` | Runtime models: a view whose own codenames the router's codename check still gates |
 | `rustango::email::smtp` | SMTP transport |
 | `rustango::email_jobs` | Two queues on one jobs table given different mailers |
-| `rustango::error` | The cause behind a 5xx, which the response body withholds |
+| `rustango::error` | The cause behind a 5xx, which the response body withholds, such as an access check that failed on a database error |
 | `rustango::errors` | An error-page template that failed to render, or a template dir that did not load |
 | `rustango::http` | A failed renewal of an outgoing API's access token |
 | `rustango::http::errors` | A framework error rendered in the app's error format (`debug`) |

@@ -425,10 +425,14 @@ let mixed = qs_a
 **Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL.
 
 ```rust
+let mine = Post::objects().where_(Post::author_id.eq(42));
+let shared = Post::objects().where_(Post::published.eq(true));
 // Wrong: an error.
-let drafts = mine.union(shared).filter("status", "draft");
+let drafts = mine.clone().union(shared.clone()).where_(Post::status.eq("draft"));
 // Right.
-let drafts = mine.filter("status", "draft").union(shared.filter("status", "draft"));
+let drafts = mine
+    .where_(Post::status.eq("draft"))
+    .union(shared.where_(Post::status.eq("draft")));
 ```
 
 **A bad branch is an error, not a panic.** When the queryset you pass to `.union(..)`, `.union_all(..)`, `.intersection(..)` or `.difference(..)` has a mistake, such as a misspelled column or a negative limit, the combined query keeps that error. You get it from `.fetch(..)`, `.count(..)` or `.compile()`. The first mistake wins. If you already hold a compiled query, pass it with `.with_compound(SetOp::Union, branch)`.
@@ -439,12 +443,13 @@ let drafts = mine.filter("status", "draft").union(shared.filter("status", "draft
 
 ```rust
 // The newest draft of each author.
-let newest = Draft::objects()
+let newest = Post::objects()
+    .where_(Post::status.eq("draft"))
     .distinct_on(&["author_id"])
     .order_by(&[("author_id", false), ("created_at", true)])
     .values_list_flat("id")
     .fetch::<i64>(&pool).await?;
-Draft::destroy(newest, &pool).await?;
+Post::destroy(newest, &pool).await?;
 ```
 
 ### Streaming large result sets
