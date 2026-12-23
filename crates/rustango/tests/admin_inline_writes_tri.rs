@@ -83,6 +83,8 @@ pub struct Comment {
     #[rustango(fk = "aiw_post", on = "id")]
     pub post_id: i64,
     pub body: String,
+    pub rating: Option<i64>,
+    pub pinned: bool,
     #[rustango(auto_now)]
     pub updated_at: Auto<DateTime<Utc>>,
 }
@@ -91,7 +93,28 @@ rustango::register_admin_inline!(
     parent = "aiw_post",
     child = "aiw_comment",
     fk = "post_id",
-    fields = &["body"],
+    fields = &["body", "rating", "pinned"],
+    extra = 1,
+);
+
+/// A child tied to a team by a generic foreign key.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aiw_tag")]
+pub struct Tag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub content_type_id: i64,
+    pub object_pk: i64,
+    #[rustango(max_length = 40)]
+    pub name: String,
+}
+
+rustango::register_admin_inline_generic!(
+    parent = "aiw_team",
+    child = "aiw_tag",
+    ct = "content_type_id",
+    pk = "object_pk",
+    fields = &["name"],
     extra = 1,
 );
 
@@ -109,6 +132,10 @@ async fn setup(pool: &Pool) {
         .expect("totp table");
     drop_table(pool, "aiw_comment").await;
     fresh_table::<Team>(pool).await;
+    fresh_table::<Tag>(pool).await;
+    rustango::orm::contenttypes::ensure_seeded(pool)
+        .await
+        .expect("content types");
     fresh_table::<Post>(pool).await;
     fresh_table::<Comment>(pool).await;
 }
@@ -330,6 +357,8 @@ async fn seed_post(pool: &Pool, notes: &str, bodies: &[&str]) -> (i64, Vec<Strin
             id: Auto::default(),
             post_id,
             body: (*body).into(),
+            rating: None,
+            pinned: false,
             updated_at: Auto::default(),
         };
         c.insert(pool).await.expect("comment");
@@ -507,6 +536,258 @@ async fn edited_text_is_saved_with_lf(pool: &Pool) {
     assert_eq!(made.notes, "m1\nm2");
 }
 
+/// What a browser submits for the edit page at `uri` as it was shown.
+async fn shown_form(pool: &Pool, uri: &str) -> Form {
+    Site::open(pool).shown_form(uri).await
+}
+
+impl Site {
+    async fn shown_form(&self, uri: &str) -> Form {
+        let (status, html) = self.request("GET", &format!("{uri}/edit"), "").await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        browser_form(&html)
+    }
+}
+
+/// The controls of `html`, with CRLF line breaks and without unticked boxes.
+fn browser_form(html: &str) -> Form {
+    let unescape = |s: &str| {
+        s.replace("&quot;", "\"")
+            .replace("&#x27;", "'")
+            .replace("&#39;", "'")
+            .replace("&#x2F;", "/")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    };
+    let attr = |tag: &str, name: &str| {
+        let open = format!(" {name}=\"");
+        let v = &tag[tag.find(&open)? + open.len()..];
+        Some(unescape(&v[..v.find('"')?]))
+    };
+    let mut out = Vec::new();
+    for (at, _) in html.match_indices('<') {
+        let rest = &html[at..];
+        let Some(end) = rest.find('>') else { continue };
+        let tag = &rest[..end];
+        let Some(name) = attr(tag, "name") else {
+            continue;
+        };
+        let value = if tag.starts_with("<textarea") {
+            let body = &rest[end + 1..rest.find("</textarea>").expect("closed")];
+            unescape(body.strip_prefix('\n').unwrap_or(body))
+        } else if tag.starts_with("<input") {
+            if tag.contains(r#"type="checkbox""#) && !tag.contains(" checked") {
+                continue;
+            }
+            attr(tag, "value").unwrap_or_else(|| "on".into())
+        } else {
+            continue;
+        };
+        // The parser reads CRLF as LF; a submit sends CRLF.
+        let value = value.replace("\r\n", "\n").replace('\n', "\r\n");
+        out.push((name, value));
+    }
+    Form(out)
+}
+
+#[derive(Clone)]
+struct Form(Vec<(String, String)>);
+
+impl Form {
+    fn set(mut self, name: &str, value: &str) -> Self {
+        self.0.retain(|(k, _)| k != name);
+        self.0.push((name.into(), value.into()));
+        self
+    }
+
+    fn without(mut self, part: &str) -> Self {
+        self.0.retain(|(k, _)| !k.contains(part));
+        self
+    }
+
+    async fn post(&self, pool: &Pool, uri: &str) -> (StatusCode, String) {
+        let body = serde_urlencoded::to_string(&self.0).unwrap();
+        Site::open(pool).request("POST", uri, &body).await
+    }
+}
+
+/// Another user changes one comment on its own page.
+async fn other_edit(pool: &Pool, id: &str, body: &str) {
+    let n = Comment::objects()
+        .filter("id", id.parse::<i64>().unwrap())
+        .update()
+        .set("body", body)
+        .execute(pool)
+        .await
+        .expect("other edit");
+    assert_eq!(n, 1);
+}
+
+/// A row this form did not touch keeps what another user saved meanwhile: no
+/// write, audit entry, signal or hook call, and a row they locked is no 403.
+async fn untouched_inline_row_keeps_another_users_edit(pool: &Pool) {
+    use rustango::orm::audit;
+    use rustango::orm::signals::admin as sig;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    audit::ensure_table(pool).await.expect("audit table");
+    let (post_id, ids) = seed_post(pool, "n", &["\na\r\nb", "c"]).await;
+    let uri = format!("/aiw_post/{post_id}");
+    let form = shown_form(pool, &uri).await.set("name", "p2");
+    other_edit(pool, &ids[0], "keep out").await;
+    let audited = |id: String| async move {
+        audit::fetch_for_entity(pool, "aiw_comment", &id)
+            .await
+            .expect("audit")
+            .len()
+    };
+    let before = audited(ids[0].clone()).await;
+    let _guard = global_lock().lock().await;
+    sig::clear_all();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    sig::connect_admin_pre_save(move |x| {
+        log.lock().unwrap().push(x.table.to_owned());
+        async {}
+    });
+    HOOK_CALLS.store(0, Ordering::SeqCst);
+    let (status, body) = form.post(pool, &uri).await;
+    let calls = HOOK_CALLS.load(Ordering::SeqCst);
+    sig::clear_all();
+    assert!(status.is_redirection(), "{status}: {body}");
+    let rows = comments(pool, post_id).await;
+    assert_eq!(rows[0].body, "keep out", "the other edit was undone");
+    assert_eq!(rows[0].updated_at.get(), Some(&old_stamp()));
+    assert_eq!(calls, 0, "the change hook ran");
+    assert_eq!(*seen.lock().unwrap(), ["aiw_post"]);
+    assert_eq!(audited(ids[0].clone()).await, before);
+    assert_eq!(the_post(pool, post_id).await.name, "p2");
+}
+
+/// Only the fields this form changed are written; on the same field it wins.
+async fn inline_row_writes_only_the_changed_fields(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (post_id, ids) = seed_post(pool, "n", &["a", "b"]).await;
+    let uri = format!("/aiw_post/{post_id}");
+    let form = shown_form(pool, &uri)
+        .await
+        .set("aiw_comment-0-rating", "5")
+        .set("aiw_comment-0-pinned", "true")
+        .set("aiw_comment-1-body", "mine");
+    other_edit(pool, &ids[0], "theirs").await;
+    other_edit(pool, &ids[1], "theirs").await;
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let rows = comments(pool, post_id).await;
+    assert_eq!(rows[0].body, "theirs", "an unchanged field was written");
+    assert_eq!((rows[0].rating, rows[0].pinned), (Some(5), true));
+    assert_eq!(rows[1].body, "mine");
+
+    // Emptying a field and unticking a box are changes too.
+    let form = shown_form(pool, &uri)
+        .await
+        .set("aiw_comment-0-rating", "")
+        .without("aiw_comment-0-pinned");
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let rows = comments(pool, post_id).await;
+    assert_eq!((rows[0].rating, rows[0].pinned), (None, false));
+}
+
+/// After a refused save the form still compares with what was shown first.
+async fn reshown_form_keeps_its_first_baseline(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (post_id, ids) = seed_post(pool, "n", &["a", "b"]).await;
+    let uri = format!("/aiw_post/{post_id}");
+    let form = shown_form(pool, &uri)
+        .await
+        .set("aiw_comment-1-rating", "many");
+    other_edit(pool, &ids[0], "theirs").await;
+    let (status, html) = form.post(pool, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let form = browser_form(&html).set("aiw_comment-1-rating", "3");
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let rows = comments(pool, post_id).await;
+    assert_eq!(rows[0].body, "theirs", "the other edit was undone");
+    assert_eq!(rows[1].rating, Some(3));
+}
+
+/// A missing or forged baseline means a plain write, with every check.
+async fn forged_baseline_is_a_plain_checked_write(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (post_id, ids) = seed_post(pool, "n", &["a", "b"]).await;
+    let uri = format!("/aiw_post/{post_id}");
+    let shown = shown_form(pool, &uri).await;
+    let marks = shown.0.iter().filter(|(k, _)| k.contains("-shown-"));
+    assert_eq!(marks.count(), 6, "one mark per editable field");
+    let forged = shown.clone().set("aiw_comment-0-shown-body", "\"><script>");
+    for form in [shown.without("-shown-"), forged.clone()] {
+        other_edit(pool, &ids[0], "theirs").await;
+        let (status, body) = form.post(pool, &uri).await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        assert_eq!(comments(pool, post_id).await[0].body, "a");
+        // The change hook still refuses.
+        other_edit(pool, &ids[0], "keep out").await;
+        let (status, _) = form.post(pool, &uri).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(comments(pool, post_id).await[0].body, "keep out");
+    }
+    // A forged mark comes back escaped.
+    other_edit(pool, &ids[0], "theirs").await;
+    let (status, html) = forged
+        .set("aiw_comment-1-rating", "many")
+        .post(pool, &uri)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!html.contains("\"><script>"), "{html}");
+}
+
+/// A secret has no baseline in the page: a digest would let it be guessed.
+async fn secret_inline_field_has_no_baseline(pool: &Pool) {
+    let team = seed_team(pool).await;
+    Member::objects()
+        .filter("team_id", team)
+        .delete_on(pool)
+        .await
+        .expect("clear");
+    let mut m = member_row(&unique_name(), "stored".into(), Some(team));
+    m.insert(pool).await.expect("member");
+    let site = Site::signed_in(pool).await;
+    let form = site.shown_form(&format!("/aiw_team/{team}")).await;
+    let has = |k: &str| form.0.iter().any(|(n, _)| n == k);
+    assert!(has("rustango_admin_users-0-shown-username"));
+    assert!(!has("rustango_admin_users-0-shown-password_hash"));
+}
+
+/// Inlines of a generic foreign key keep the other edit too.
+async fn untouched_generic_inline_row_keeps_another_users_edit(pool: &Pool) {
+    let team = seed_team(pool).await;
+    let uri = format!("/aiw_team/{team}");
+    let form = shown_form(pool, &uri).await.set("aiw_tag-0-name", "a");
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let form = shown_form(pool, &uri).await.set("name", "t2");
+    let n = Tag::objects()
+        .filter("object_pk", team)
+        .update()
+        .set("name", "theirs")
+        .execute(pool)
+        .await
+        .expect("other edit");
+    assert_eq!(n, 1);
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let tags = Tag::objects()
+        .filter("object_pk", team)
+        .fetch(pool)
+        .await
+        .expect("tags");
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[0].name, "theirs", "the other edit was undone");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -514,5 +795,11 @@ tri_dialect_test! {
         inline_edit_restamps_auto_now,
         untouched_line_breaks_change_no_row,
         edited_text_is_saved_with_lf,
+        untouched_inline_row_keeps_another_users_edit,
+        inline_row_writes_only_the_changed_fields,
+        reshown_form_keeps_its_first_baseline,
+        forged_baseline_is_a_plain_checked_write,
+        secret_inline_field_has_no_baseline,
+        untouched_generic_inline_row_keeps_another_users_edit,
     ],
 }

@@ -1063,7 +1063,7 @@ fn form_panel_rows(
                 // what each `<input>` accepts.
                 let raw_str = typed(slot, f, WriteKind::Update)
                     .unwrap_or_else(|| crate::admin::render::render_value_for_input_json(row, f));
-                let input_html = render_prefixed_input(
+                let mut input_html = render_prefixed_input(
                     child_cfg,
                     f,
                     &raw_str,
@@ -1071,6 +1071,24 @@ fn form_panel_rows(
                     locked.contains(&f.name),
                     fk(f),
                 );
+                // After a refused save, the mark of what was shown first.
+                let mark = match (slot, submitted) {
+                    (Some(slot), Some(form)) => form
+                        .get(&format!("{prefix}-{slot}-{}", mark_key(f)))
+                        .cloned(),
+                    _ => Some(shown_mark(f, Some(&raw_str))),
+                };
+                let editable = f.accepts_input(WriteKind::Update)
+                    && !locked.contains(&f.name)
+                    && !is_secret_field(child_cfg, f);
+                if let Some(mark) = mark.filter(|_| editable) {
+                    input_html.push_str(&format!(
+                        r#"<input type="hidden" name="{}-{idx}-{}" value="{}">"#,
+                        html_escape(prefix),
+                        mark_key(f),
+                        html_escape(&mark),
+                    ));
+                }
                 serde_json::json!({
                     "label": crate::admin::render::caption(f),
                     "input_html": input_html,
@@ -1202,6 +1220,27 @@ impl<'a> PostedSlots<'a> {
             .get(&format!("{}-{slot}-DELETE", self.prefix))
             .is_some_and(|v| !v.is_empty())
     }
+}
+
+/// The key of a field's mark in a posted row; no field name holds a `-`.
+fn mark_key(field: &FieldSchema) -> String {
+    format!("shown-{}", field.name)
+}
+
+/// A digest of what an existing row's input shows, posted back beside it: the
+/// same digest of the posted value means the user did not touch the field.
+/// Unsigned: a forged one only makes the user's own field written or not.
+fn shown_mark(field: &FieldSchema, raw: Option<&str>) -> String {
+    use sha2::{Digest as _, Sha256};
+    let text = super::views::lf(raw.unwrap_or_default());
+    let text = if field.ty == crate::core::FieldType::String {
+        // A textarea drops its first line break.
+        text.strip_prefix('\n').unwrap_or(&text).to_owned()
+    } else {
+        // A browser may spell the same value another way.
+        crate::forms::parse_form_value(field, raw).map_or(text, |v| format!("{v:?}"))
+    };
+    crate::hex::hex_encode(&Sha256::digest(text.as_bytes())[..16])
 }
 
 /// A `range` or `color` input has no empty state, so an untouched add row
@@ -1478,8 +1517,14 @@ impl InlineTarget {
             .constrain(self.scope.row_where(self.pk.column, pk))
     }
 
-    /// `edit` drops an empty secret, so the stored one stays; an add
-    /// leaves an unsent defaulted field to its column default.
+    /// Whether the user left `field` of an existing row as it was shown.
+    fn untouched(&self, field: &FieldSchema, row: &HashMap<String, String>) -> bool {
+        row.get(&mark_key(field))
+            .is_some_and(|mark| *mark == shown_mark(field, row.get(field.name).map(String::as_str)))
+    }
+
+    /// `edit` drops an empty secret and each untouched field, so what is
+    /// stored now stays; an add leaves an unsent defaulted field to its column default.
     fn values(
         &self,
         row: &HashMap<String, String>,
@@ -1489,8 +1534,9 @@ impl InlineTarget {
             .iter()
             .filter(|f| {
                 if edit {
-                    !(self.secrets.contains(&f.name)
-                        && row.get(f.name).is_none_or(String::is_empty))
+                    !(self.untouched(f, row)
+                        || self.secrets.contains(&f.name)
+                            && row.get(f.name).is_none_or(String::is_empty))
                 } else {
                     !crate::forms::blank_takes_default(f, row.get(f.name).map(String::as_str))
                 }
@@ -1885,6 +1931,7 @@ struct ChildAudit {
 /// DELETE, without it → UPDATE. A row whose values fail to parse
 /// refuses the whole POST.
 ///
+/// Only the fields the user changed are written, see [`shown_mark`].
 /// An unchanged existing row is skipped: no gate, no write. Deleting a
 /// row that is already gone counts as done.
 ///
@@ -2192,7 +2239,8 @@ async fn plan_target(
 
             super::views::settle_line_breaks(target.child, &mut row, own.stored(&pk));
             let mut values = target.values(&row, true).map_err(|e| bad_row(idx, e))?;
-            if values.is_empty() {
+            let shown = target.writable.iter().any(|f| target.untouched(f, &row));
+            if values.is_empty() && !shown {
                 continue;
             }
             let Some(before) = own.get(target.child, &pk, &raw_pk)? else {
@@ -2200,6 +2248,10 @@ async fn plan_target(
                 "{name} row {raw_pk} was deleted after this page loaded. Reload the page and try again."
             )));
             };
+            // Nothing touched: another user's edit meanwhile stays.
+            if values.is_empty() {
+                continue;
+            }
             #[cfg(feature = "tenancy")]
             let claims =
                 crate::tenancy::org_host::AdminClaims::of(table, &mut values, Some(&before))

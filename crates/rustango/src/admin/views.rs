@@ -3069,7 +3069,7 @@ fn keep_unchanged(
 }
 
 /// `s` with every line break as LF.
-fn lf(s: &str) -> String {
+pub(super) fn lf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 

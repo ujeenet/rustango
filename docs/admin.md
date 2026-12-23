@@ -319,6 +319,13 @@ it is refused), and `readonly_fields`. Inline rows pass the child's `view` hook,
 secret fields are never shown, and an extra row with a typed natural PK inserts.
 A row is saved as on the child's own page: a typed password is checked and hashed.
 
+**Two people at once.** In an existing inline row only the fields you changed are saved.
+If a colleague edits a comment while you have its post open, your save of the post keeps
+their edit. If you both changed the same field, the last save wins. A row your colleague
+deleted meanwhile stops your save with a message. The page carries a digest of each shown
+value for this (`<prefix>-<n>-shown-<field>`, never for a secret). A script that posts the
+form without it writes every field it sends.
+
 [![A post's detail page: read-only fields, the Comments inline table, and the audit-trail card showing the create entry as a JSON diff](img/admin-detail.png)](img/admin-detail.png)
 
 For child rows attached by a generic foreign key (content-type + object-pk pair)
