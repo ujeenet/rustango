@@ -42,16 +42,16 @@ rm secrets/.env
 
 | Page | What it shows |
 |---|---|
-| `/articles/7` | A normal page with three steps |
+| `/articles/7` | A normal page with three steps, and the query in each |
 | `/n-plus-one` | One query for each row: 51 queries where one is enough |
 | `/one-query` | The same page done right |
 | `/report` | A slow page, and which step is slow |
-| `/broken` | A failed request. It is red |
+| `/broken` | A failed request. It is red, and so is the query that failed |
 | `/price/7` | A second service answers inside the same trace |
 | `/newsletter` | A job in the background. Another program runs it, so it has a trace of its own |
 
-You see queries here only where the app gives them a span of its own, such as `load_author`. The crate has no spans for
-queries.
+Each query is there without a line in the app, such as `SELECT comment`. You never see its SQL, or a value from it. The
+steps with names like `load_comments` are the app's own spans.
 
 ## The lesson: a few lines in `main.rs`
 
@@ -90,6 +90,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 Where to send it is not in the code. It is in two variables in `docker-compose.yml`: `OTEL_SERVICE_NAME` and
 `OTEL_EXPORTER_OTLP_ENDPOINT`. The rest is normal `tracing`: `.instrument(tracing::info_span!("load_comments"))`.
+
+## Check it
+
+[`check.py`](check.py) makes a known number of visits and asks Jaeger and Prometheus if all of them arrived, from both
+copies. Our CI runs it. It needs Python and nothing else, and a fresh start without the traffic program:
+
+```bash
+docker compose down --volumes
+docker compose up --detach --scale traffic=0
+python3 check.py
+```
 
 ## How it fits together
 

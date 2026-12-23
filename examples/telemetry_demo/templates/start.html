@@ -12,13 +12,13 @@
 
 <article>
   <h2><a href="/articles/7">A normal page</a></h2>
-  <p>Jaeger: open <code>GET /articles/{id}</code>. It has three steps, one after the other, and <code>tenant={{ tenant }}</code>.</p>
+  <p>Jaeger: open <code>GET /articles/{id}</code>. It has three steps, one after the other, with a query in each, and <code>tenant={{ tenant }}</code>.</p>
   <p>Grafana: this page is the busiest line.</p>
 </article>
 <article>
   <h2><a href="/n-plus-one">A page that asks too often</a></h2>
-  <p>Jaeger: under <code>GET /n-plus-one</code> you see <code>load_author</code> 50 times. That stair is the mistake.</p>
-  <p>Now open <a href="/one-query">the same page done right</a>: one step instead of 51.</p>
+  <p>Jaeger: under <code>GET /n-plus-one</code> you see <code>load_author</code> 50 times, and in each one <code>SELECT author</code>. That stair is the mistake.</p>
+  <p>Now open <a href="/one-query">the same page done right</a>: one query, <code>SELECT article author</code>, instead of 51.</p>
 </article>
 <article>
   <h2><a href="/report">A slow page</a></h2>
@@ -27,7 +27,7 @@
 </article>
 <article>
   <h2><a href="/broken">A page that fails</a></h2>
-  <p>Jaeger: <code>GET /broken</code> is red and has the status 500. The reason is in the app's log, not here: an error text can hold private data.</p>
+  <p>Jaeger: <code>GET /broken</code> is red and has the status 500. The query <code>INSERT article</code> is red too: <code>23505</code> is the database's code for "this value is taken". The text of the error is in the app's log, not here: it can hold private data.</p>
   <p>Grafana: it is the line in "Errors".</p>
 </article>
 <article>

@@ -216,9 +216,15 @@ pub async fn broken(t: TenantScope) -> Page {
         body: String::new(),
         author: ForeignKey::new(*first.author.key()),
     };
-    copy.insert(t.pool())
-        .instrument(tracing::info_span!("save_article"))
-        .await?;
+    let save = async {
+        let saved = copy.insert(t.pool()).await;
+        if let Err(e) = &saved {
+            // Marks the query, with the database's code and without its text.
+            rustango_telemetry::record_db_error(e);
+        }
+        saved
+    };
+    save.instrument(tracing::info_span!("save_article")).await?;
     Ok("saved, and that is wrong".into_response())
 }
 

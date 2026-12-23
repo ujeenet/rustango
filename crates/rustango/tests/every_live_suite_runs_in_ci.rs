@@ -333,7 +333,12 @@ fn gates_on_pg_extension(src: &str, name: &str) -> bool {
 /// Only top-level `.rs` files, which is exactly Cargo's auto-target rule.
 fn suites_with_a_mysql_arm() -> BTreeSet<String> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    ["rustango", "rustango-schedules", "rustango-dynmodels"]
+    [
+        "rustango",
+        "rustango-schedules",
+        "rustango-dynmodels",
+        "rustango-telemetry",
+    ]
         .iter()
         .flat_map(|name| {
             let dir = crates.join(name).join("tests");
