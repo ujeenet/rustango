@@ -2630,7 +2630,7 @@ async fn run_one(
     let runs = u32::try_from(job.attempt).unwrap_or(0);
     let max_attempts = u32::try_from(job.max_attempts).unwrap_or(0);
     if super::attempts_spent(runs.saturating_sub(1), max_attempts) {
-        let msg = "no attempts left: an earlier run stopped without finishing";
+        let msg = NO_ATTEMPTS_LEFT;
         // No row: the run that stopped is in the history as lost.
         let end = DeadEnd {
             error: msg,
@@ -2685,7 +2685,7 @@ async fn run_one(
         let finished_at = started_at
             .checked_add_signed(chrono::Duration::from_std(since_claim).unwrap_or_default())
             .map_or(started_at, whole_micros);
-        let error = error.map(|e| entry.history_error(e));
+        let error = error.map(|e| entry.kept_error(e));
         Some(run.ended(outcome, finished_at, took, error.as_deref()))
     };
     match outcome.next(runs, max_attempts) {
@@ -2694,7 +2694,15 @@ async fn run_one(
             let backoff = chrono::Duration::from_std(wait).unwrap_or_default();
             let next_run: DateTime<Utc> = local_now() + backoff;
             let row = row(RunOutcome::Retry, Some(&error));
-            schedule_retry(pool, worker, job.id, next_run, &error, row).await;
+            schedule_retry(
+                pool,
+                worker,
+                job.id,
+                next_run,
+                &entry.kept_error(&error),
+                row,
+            )
+            .await;
         }
         Next::DeadLetter(msg) => {
             let end = DeadEnd {
@@ -3052,6 +3060,10 @@ async fn schedule_retry(
     log_finish("retry", id, worker, done);
 }
 
+/// The error of a job whose earlier runs spent its attempts.
+pub(super) const NO_ATTEMPTS_LEFT: &str =
+    "no attempts left: an earlier run stopped without finishing";
+
 /// How a job died: its error, and the history row of its last run.
 struct DeadEnd<'a> {
     error: &'a str,
@@ -3075,9 +3087,10 @@ async fn handle_dead_letter(
     // Kept before the callback runs, which may panic or be unset. The
     // callback is at most once: a crash after the move skips it.
     let row = row.as_ref();
+    let kept = &entry.kept_error(error);
     let write = || async move {
         let columns = worker.shape.get(pool).await?;
-        bury(pool, worker, job, columns, error, row).await
+        bury(pool, worker, job, columns, kept, row).await
     };
     match finish_write(pool, worker, job.id, "dead letter", write).await {
         Ok(true) => {}
@@ -3086,7 +3099,7 @@ async fn handle_dead_letter(
         Err(e) => {
             // Left in place, its attempts spent: a reclaim dead-letters it
             // again instead of running it.
-            spend_attempts(pool, worker, job.id, error, row).await;
+            spend_attempts(pool, worker, job.id, kept, row).await;
             tracing::error!(
                 target: "rustango::jobs::pg", id = job.id, job = entry.name, error = %e,
                 "keeping a dead job failed; it stays in rustango_jobs. \

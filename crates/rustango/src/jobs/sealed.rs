@@ -23,6 +23,26 @@ const OTHER_KEY: &str =
     "sealed payload is under a key this worker does not have; left for a worker that has it";
 const UNDECODABLE: &str = "sealed payload does not decode as this job";
 
+/// Whether `error` is one of the fixed texts above, bare or as [`JobError`]
+/// shows it: these never quote the payload, so they stay readable.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) fn is_fixed(error: &str) -> bool {
+    [
+        FORGED,
+        PLAIN_ROW,
+        NEWER_FORMAT,
+        NO_KEY,
+        OTHER_KEY,
+        UNDECODABLE,
+    ]
+    .iter()
+    .any(|t| {
+        error == *t
+            || error == JobError::Fatal((*t).to_owned()).to_string()
+            || error == JobError::Retryable((*t).to_owned()).to_string()
+    })
+}
+
 /// Sealed job names registered in this process, for `check --deploy`.
 static REGISTERED: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());

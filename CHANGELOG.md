@@ -52,6 +52,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - An error about an unknown database driver no longer shows a URL that was put there by mistake, and one about an unreadable password file no longer shows the path.
 - The session limit of an SSO provider (`session_ttl_secs`, `superuser_session_ttl_secs`) also counts for the tokens of `POST <prefix>/sso/redeem` and all their refreshes. See UPGRADING.md.
 - `POST <prefix>/logout` ends the session also when the request has a JSON content type and no body, or a body it cannot read. A body it cannot read still gets a 4xx answer, after the logout.
+- Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
 
 ### Added
 
@@ -106,6 +107,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
 - `hmac_auth::sign_now` gives every request its own date, with nanoseconds. Before, two equal requests signed in the same second had the same signature, and a server with a nonce store refused the second one as a replay.
 - Shared Microsoft SSO: a tenant override without `allowed_idp_tenants` keeps the provider's directory pin, so its emails stay verified. Before, every first sign-in through such an override, and every sign-in under its `allowed_email_domains`, was refused as `email_unverified`.
+- Central SSO: a sign-in begun under the path prefix of a tenant that also has its own host is handed back to the apex it began on. Before, it went to the tenant's host with the prefixed path, so it never finished.
 
 ## [0.98.0] — 2026-12-21
 

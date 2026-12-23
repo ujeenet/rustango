@@ -222,9 +222,9 @@ pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     /// until the queue has a `RunHistory`.
     const HISTORY: HistoryMode = HistoryMode::All;
 
-    /// Whether the history keeps the error text of a sealed job. By default
-    /// it keeps only the length and a hash: the text can quote the payload.
-    /// Without effect on a plain job.
+    /// Whether the database keeps the error text of a sealed job: history,
+    /// `last_error` and the dead row. By default it keeps only the length
+    /// and a hash: the text can quote the payload. Without effect on a plain job.
     const HISTORY_ERRORS: bool = false;
 
     /// Cap on **total** runs, not extra retries. The default of 5 is
@@ -1240,11 +1240,12 @@ fn current_shape<T: Job>(payload: serde_json::Value) -> serde_json::Value {
 }
 
 impl Registered {
-    /// `error` as the history keeps it: a sealed job's text is withheld, as
-    /// it can quote the payload and outlives the job.
+    /// `error` as the database keeps it (history, job and dead rows): a sealed
+    /// job's text is withheld, as it can quote the payload the Jobs page hides.
     #[cfg(feature = "jobs-postgres")]
-    fn history_error(&self, error: &str) -> String {
-        if self.codec == PayloadCodec::Sealed && !self.history_errors {
+    fn kept_error(&self, error: &str) -> String {
+        let fixed = sealed::is_fixed(error) || error == pg::NO_ATTEMPTS_LEFT;
+        if self.codec == PayloadCodec::Sealed && !self.history_errors && !fixed {
             let hash = crate::crypto::internal::sha256_hex(error.as_bytes());
             return format!("withheld: {} bytes, sha256 {hash}", error.len());
         }

@@ -900,8 +900,8 @@ The history never stores the payload. It does store the error text, cut at 4 KB,
 and an error can quote anything: "no mailbox for ann@example.com".
 
 - A [sealed job](#sealed-payloads-keep-a-jobs-data-secret) keeps its secrets: the
-  history shows only the length and a hash of its error. If the texts are
-  harmless, set `const HISTORY_ERRORS: bool = true` on the job.
+  history, `last_error` and the dead row show only the length and a hash of its
+  error. If the texts are harmless, set `const HISTORY_ERRORS: bool = true` on the job.
 - Somebody asks you to delete their data? `DatabaseJobQueue::forget_runs(&pool, &job_id)`
   blanks the errors of that job. **Delete** on the Jobs page does the same.
   **Cancel** does not: a try that failed before you cancelled is still true, so
@@ -1139,8 +1139,10 @@ key, never the key. The framework's email job is sealed.
 - A plain row for a sealed job (queued by an older release) is never run: it
   is retried, so a worker of that release can still take it, and after
   `MAX_ATTEMPTS` it is dead-lettered.
-- `last_error` holds fixed text, never the payload, and `on_dead_letter` gets
-  `{"$rustango_sealed":1}`. Dead rows stay sealed.
+- `last_error` and the dead row's `error` hold only the length and a hash of
+  your handler's error, unless `HISTORY_ERRORS` is `true`: the text can quote
+  the payload. The framework's own fixed texts, such as a missing key, stay. `on_dead_letter` gets the full text and `{"$rustango_sealed":1}`.
+  Dead rows stay sealed.
 - The job name and unique key stay plain. The in-memory queue keeps payloads in
   memory and does not seal them.
 - Sealing needs the `email` feature; a sealed job in a build without it does
@@ -1688,7 +1690,7 @@ workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_let
 | `NAME` | required | Routes a row to its handler. Unique per queue. |
 | `MAX_ATTEMPTS` | `5` | One run plus four retries, then dead-letter. |
 | `HISTORY` | `HistoryMode::All` | Which runs the [run history](#run-history-when-did-it-run-and-how-long) keeps: `All`, `FailuresOnly` or `Never`. |
-| `HISTORY_ERRORS` | `false` | `true` keeps a sealed job's error text in the history. |
+| `HISTORY_ERRORS` | `false` | `true` keeps a sealed job's error text in the history, `last_error` and the dead row. |
 | `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)). |
 
 **`Cli` hooks**

@@ -826,6 +826,22 @@ async fn a_sealed_jobs_error_is_withheld(pool: &Pool) {
             assert!(error.contains(" bytes, sha256 ") && !error.contains("customer"));
         }
     }
+    // The dead row, which the Jobs page shows, withholds it too.
+    let dead: Vec<(String, String)> = rustango::sql::raw_query_pool(
+        "SELECT name, error FROM rustango_jobs_failed ORDER BY name",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dead.len(), 2, "{dead:?}");
+    for (name, error) in &dead {
+        if name == "history:sealed_open" {
+            assert!(error.contains("broken: customer 42"), "{error}");
+        } else {
+            assert!(error.starts_with("withheld: "), "{name}: {error}");
+        }
+    }
 }
 
 // ------------------------------------------------------------ off
