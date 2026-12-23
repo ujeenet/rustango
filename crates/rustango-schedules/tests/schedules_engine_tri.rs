@@ -198,6 +198,49 @@ async fn a_failed_clock_leaves_nothing(pool: &Pool) {
     assert_eq!(started(s.clock(&home, before.0, due).await.unwrap()), 1);
 }
 
+/// The database refuses one task's job, then takes it again: the slot waits
+/// for the next clock and starts once, never "Task missing".
+async fn a_store_error_starting_a_task_keeps_the_slot(pool: &Pool) {
+    let s = pings();
+    let (_q, home) = home(pool, &s).await;
+    s.create(&home, hourly("flaky"), at("2026-01-01T00:30:00Z"))
+        .await
+        .unwrap();
+    let before = state(pool, "flaky").await;
+    let due = at("2026-01-01T01:00:00Z");
+    let (refuse, allow) = match pool.dialect().kind() {
+        rustango::sql::DialectKind::Sqlite => (
+            format!(
+                "CREATE TRIGGER sched_flaky BEFORE INSERT ON rustango_jobs \
+                 WHEN NEW.name = '{}' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                Ping::NAME
+            ),
+            "DROP TRIGGER sched_flaky".to_owned(),
+        ),
+        _ => (
+            format!(
+                "ALTER TABLE rustango_jobs ADD CONSTRAINT sched_flaky CHECK (name <> '{}')",
+                Ping::NAME
+            ),
+            "ALTER TABLE rustango_jobs DROP CONSTRAINT sched_flaky".to_owned(),
+        ),
+    };
+    run_sql(pool, &refuse).await;
+    let failed = s.clock(&home, before.0, due).await;
+    run_sql(pool, &allow).await;
+    assert!(matches!(failed, Err(Error::Store(_))), "{failed:?}");
+    assert_eq!(state(pool, "flaky").await, before, "the slot is kept");
+    assert_eq!(row(pool, "flaky").await.last_outcome, None);
+
+    assert_eq!(started(s.clock(&home, before.0, due).await.unwrap()), 1);
+    let r = row(pool, "flaky").await;
+    assert_eq!(
+        (r.last_outcome, r.last_due_at),
+        (Some(Outcome::Started), Some(due))
+    );
+    assert_eq!(jobs(pool, Ping::NAME).await, 1);
+}
+
 /// An edit, a switch and a delete each retire the waiting clock.
 async fn a_change_retires_the_waiting_clock(pool: &Pool) {
     let s = pings();
@@ -699,6 +742,7 @@ tri_dialect_test! {
         racing_clocks_start_a_period_once,
         a_clock_runs_once,
         a_failed_clock_leaves_nothing,
+        a_store_error_starting_a_task_keeps_the_slot,
         a_change_retires_the_waiting_clock,
         a_change_beside_a_running_clock_is_kept,
         a_lost_clock_is_repaired_once,

@@ -1297,7 +1297,8 @@ impl QueueCore {
                             return Ok(Enqueued::Duplicate(holder));
                         }
                     }
-                    _ => return Err(JobError::Queue(e.to_string())),
+                    // Typed, so a caller tells a failed write from a refused job.
+                    _ => return Err(JobError::Store(e)),
                 },
             }
         }
@@ -1395,7 +1396,7 @@ async fn unique_holder(
         crate::sql::select_rows_on(&holder, pool).await
     };
     Ok(found
-        .map_err(|e| JobError::Queue(e.to_string()))?
+        .map_err(JobError::Store)?
         .into_iter()
         .next()
         .map(|(id, at)| JobId::of_row(id, Some(at))))
