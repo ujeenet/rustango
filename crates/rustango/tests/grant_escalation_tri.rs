@@ -390,6 +390,30 @@ async fn over_long_names_are_refused_before_any_write(pool: &Pool) {
         .expect("codename at the limit");
 }
 
+/// A second seed of a codename writes nothing and keeps the first name; the
+/// same codename under another table is its own row.
+async fn a_reseeded_codename_keeps_its_row(pool: &Pool) {
+    use rustango::auth::permissions::{seed_reserved_codename, Permission};
+    use rustango::sql::FetcherPool as _;
+    let codename = unique("ges.");
+    for (table, name) in [("auth", "First"), ("auth", "Second"), ("other", "Third")] {
+        seed_reserved_codename(pool, table, &codename, name)
+            .await
+            .expect("seed");
+    }
+    let rows: Vec<Permission> = Permission::objects()
+        .filter("codename", codename.clone())
+        .fetch(pool)
+        .await
+        .unwrap();
+    let mut got: Vec<_> = rows
+        .iter()
+        .map(|r| (r.perm_table.as_str(), r.name.as_str()))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [("auth", "First"), ("other", "Third")]);
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -400,6 +424,7 @@ tri_dialect_test!(
         racing_writes_audit_one_create,
         seeds_find_only_managed_roles,
         over_long_names_are_refused_before_any_write,
+        a_reseeded_codename_keeps_its_row,
     ],
 );
 
