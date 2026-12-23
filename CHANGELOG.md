@@ -98,6 +98,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- Rows an MCP tool changes are in the audit log under the agent (`mcp:agent:<id>`). Before, they were logged as `system`.
 - The role and grant functions refuse a name longer than its column with the new `GrantRefusal::TooLong`, before they open a transaction. Before, a grant failed with a general query error, a revoke did nothing and returned `Ok`, and `seed_reserved_codename` left it to the database, where MySQL without strict mode cuts the name. `max_codename_len()` and `max_role_name_len()` give the limits.
 - ViewSet `upsert_on_put()`: a body that leaves the key out keeps the digits of its decimals. Before, `12345678901234567.89` sent as a number was rounded. With `strict_bodies(true)` a `PUT` can replace a row whose key is the primary key; before, it answered `400` for a key the client did not send. A key the serializer renames is filled in under its new name.
 - OpenAPI: the request bodies leave out a field the server always sets: the parent's key of a nested ViewSet, and the owner column of `OwnedBy`. Before, the document required it, and with `strict_bodies(true)` the server then refused every such body. A filter backend of your own names its fields in the new `ViewSetFilter::pinned_fields`. See UPGRADING.md.
