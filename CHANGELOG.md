@@ -63,6 +63,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `delete` and `update` on a `distinct_on` queryset fail with the new `QueryError::DistinctOnDml`, also with a limit, and so do `prune` and `prune --pretend`. Before, the `distinct_on` was dropped and every matching row was written.
 - MySQL and MariaDB: `x IN (...) AND y >= ...` uses an index on `(x, y)` for the range again. A list of up to 128 values goes as plain values, padded to 1, 4, 16, 64 or 128 so few statement texts exist; a longer one is still one JSON value. With 300,000 rows and four values the read took 13 ms in place of 36, and MariaDB no longer scans the table.
 - MySQL and MariaDB: a `sum` over an integer column that is too big for an `i64` is an error, as on PostgreSQL and SQLite. Before, it returned the largest `i64`. See UPGRADING.md.
 - `==` on two `SelectQuery` values compares `distinct` too.

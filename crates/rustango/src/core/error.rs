@@ -159,6 +159,15 @@ pub enum QueryError {
     #[non_exhaustive]
     JoinDml { model: &'static str },
 
+    /// `update()`/`delete()` on a `distinct_on` queryset: the statement has no
+    /// "first row per group", so it is refused, not widened.
+    #[error(
+        "`{model}`: update()/delete() refused: the queryset has `distinct_on`; \
+         read its keys first and write with `filter(\"<pk>__in\", keys)`"
+    )]
+    #[non_exhaustive]
+    DistinctOnDml { model: &'static str },
+
     /// The value does not fit the lookup: `__in` without a list,
     /// `__isnull` without a bool, `__between` without exactly two
     /// elements.

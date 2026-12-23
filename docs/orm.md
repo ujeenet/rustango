@@ -424,6 +424,20 @@ let mixed = qs_a
 
 **A bad branch is an error, not a panic.** When the queryset you pass to `.union(..)`, `.union_all(..)`, `.intersection(..)` or `.difference(..)` has a mistake, such as a misspelled column or a negative limit, the combined query keeps that error. You get it from `.fetch(..)`, `.count(..)` or `.compile()`. The first mistake wins. If you already hold a compiled query, pass it with `.with_compound(SetOp::Union, branch)`.
 
+### Queries you cannot write with
+
+`delete()` and `update()` need a plain list of rows. A queryset with a set operation, a `join` or a `distinct_on` is refused: `QueryError::SetOperationDml`, `JoinDml` or `DistinctOnDml`. Nothing is written. Read the keys first, then write by key:
+
+```rust
+// The newest draft of each author.
+let newest = Draft::objects()
+    .distinct_on(&["author_id"])
+    .order_by(&[("author_id", false), ("created_at", true)])
+    .values_list_flat("id")
+    .fetch::<i64>(&pool).await?;
+Draft::destroy(newest, &pool).await?;
+```
+
 ### Streaming large result sets
 
 Process a huge table without loading it all into memory. Call `.iterator(chunk_size)`; it fetches `chunk_size` rows at a time (via `LIMIT N OFFSET M`) and never buffers the whole result set. Reach for it on million-row exports, ETL pipelines, and batch jobs.

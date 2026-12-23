@@ -383,6 +383,7 @@ untouched.
 - **A purge has a new order.** The steps are now `deactivate`, `list_media`, the drop, `drop_login`, `purge_media`, `remove_org`, `delete_record`. Media files go after the drop, not before. Change code that reads the step names of a run. `decommission` now records its purge as a run too, so the registry needs its migrations applied first. If 0.99.0 stopped a purge, finish it with 0.99.0: 0.98 does not know the media list, so the files would stay in storage.
 - **`LoginError` has the new variants `GrantedByOthers` and `Kept`.** A login's drop returns `GrantedByOthers` when rights stay that your admin login may not take back. Each `KeptGrant` has the `database`, the `grantor` and the `sql` to paste. `Kept` means that a purge or a storage move left the login on the server, turned off when `off` is true. If `off` is false, the login still works: either turning it off failed, or it owns a database or data that another app may use. Run `off_sql` when nothing else logs in as it.
 - **A too big integer `sum` fails on MySQL and MariaDB.** `sum` over an integer column returned 9223372036854775807 when the real total was larger. Now the query fails, as on PostgreSQL and SQLite. If your totals can get that big, store the column as a `Decimal`: its sum is exact.
+- **`delete()` and `update()` refuse a `distinct_on` queryset** with `QueryError::DistinctOnDml`. They used to write every matching row. Read the keys first, then write with `filter("id__in", keys)`. A `Prunable` that returns such a queryset fails too, also with `--pretend`.
 
 ## 0.98.0
 

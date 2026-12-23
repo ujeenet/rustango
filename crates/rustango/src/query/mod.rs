@@ -350,16 +350,48 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// UPDATE/DELETE carry no set operation or join; dropping one widens the write.
+    /// UPDATE/DELETE carry no set operation, join or `distinct_on`; dropping
+    /// one widens the write.
     fn refuse_unwritable_shape(&self) -> Result<(), QueryError> {
-        let model = self.model.name;
-        if !self.compound.as_ref().map_err(Clone::clone)?.is_empty() {
+        // No `..`: a new part does not compile until a write carries,
+        // refuses or knowingly ignores it.
+        let Self {
+            compound,
+            ad_hoc_joins,
+            subquery_joins,
+            distinct,
+            // Carried by the statement.
+            pending: _,
+            limit: _,
+            offset: _,
+            order_by: _,
+            reversed: _,
+            is_none: _,
+            disabled_global_scopes: _,
+            disable_all_global_scopes: _,
+            trashed: _,
+            // Set only with a set operation.
+            head_order_by: _,
+            head_limit: _,
+            head_offset: _,
+            // Choose no rows.
+            select_related: _,
+            lock_mode: _,
+            model,
+            _model: _,
+        } = self;
+        let model = model.name;
+        if !compound.as_ref().map_err(Clone::clone)?.is_empty() {
             return Err(QueryError::SetOperationDml { model });
         }
-        if !self.ad_hoc_joins.is_empty() || !self.subquery_joins.is_empty() {
+        if !ad_hoc_joins.is_empty() || !subquery_joins.is_empty() {
             return Err(QueryError::JoinDml { model });
         }
-        Ok(())
+        match distinct {
+            Some(crate::core::DistinctMode::On(_)) => Err(QueryError::DistinctOnDml { model }),
+            // Whole rows with their key: no two are equal.
+            Some(crate::core::DistinctMode::All) | None => Ok(()),
+        }
     }
 
     /// A queryset that matches zero rows. Handy as a
@@ -2269,8 +2301,9 @@ impl<T: Model> QuerySet<T> {
     /// # Errors
     /// As [`QuerySet::compile`], plus [`QueryError::BoundedDmlUnsupported`]
     /// when a limit or offset cannot be bounded,
-    /// [`QueryError::SetOperationDml`] on a set operation and
-    /// [`QueryError::JoinDml`] on a `join`/`join_sub`/`join_lateral`.
+    /// [`QueryError::SetOperationDml`] on a set operation,
+    /// [`QueryError::JoinDml`] on a `join`/`join_sub`/`join_lateral` and
+    /// [`QueryError::DistinctOnDml`] on a [`Self::distinct_on`].
     pub fn compile_delete(mut self) -> Result<DeleteQuery, QueryError> {
         // Fold global scopes into the WHERE, so a bulk delete honours
         // the same filters as a fetch. A `published_only` scope means
@@ -2550,8 +2583,9 @@ impl<T: Model> UpdateBuilder<T> {
     /// type doesn't match the field's declared type, and
     /// [`QueryError::BoundedDmlUnsupported`] if the queryset's limit or
     /// offset cannot be bounded by primary key,
-    /// [`QueryError::SetOperationDml`] on a set operation, or
-    /// [`QueryError::JoinDml`] on a `join`/`join_sub`/`join_lateral`.
+    /// [`QueryError::SetOperationDml`] on a set operation,
+    /// [`QueryError::JoinDml`] on a `join`/`join_sub`/`join_lateral`, or
+    /// [`QueryError::DistinctOnDml`] on a `distinct_on`.
     pub fn compile(mut self) -> Result<UpdateQuery, QueryError> {
         // As on the SELECT and DELETE paths: an `.update().set(...)`
         // must not escape the model's global scopes.
