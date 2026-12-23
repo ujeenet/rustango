@@ -48,7 +48,7 @@ rm secrets/.env
 | `/report` | A slow page, and which step is slow |
 | `/broken` | A failed request. It is red, and so is the query that failed |
 | `/price/7` | A second service answers inside the same trace |
-| `/newsletter` | A job in the background. Another program runs it, so it has a trace of its own |
+| `/newsletter` | A job in the background. Another program runs it, so it has a trace of its own, with a link to the request |
 
 Each query is there without a line in the app, such as `SELECT comment`. You never see its SQL, or a value from it. The
 steps with names like `load_comments` are the app's own spans.

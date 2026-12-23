@@ -2036,6 +2036,7 @@ name = "rustango-telemetry"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "futures-util",
  "ipnet",
  "opentelemetry",
@@ -2046,6 +2047,8 @@ dependencies = [
  "opentelemetry_sdk",
  "reqwest",
  "rustango",
+ "serde",
+ "serde_json",
  "thiserror",
  "tracing",
  "tracing-appender",

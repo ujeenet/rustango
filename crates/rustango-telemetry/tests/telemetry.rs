@@ -201,14 +201,16 @@ fn child() {
     let Ok(args) = std::env::var("TEL_CHILD") else {
         return;
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    if let Err(e) = runtime.block_on(run(&args)) {
-        eprintln!("Error: {e:?}");
-        std::process::exit(3);
-    }
+    let app = move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        if let Err(e) = runtime.block_on(run(&args)) {
+            eprintln!("Error: {e:?}");
+            std::process::exit(3);
+        }
+    };
+    // As big as the main thread's stack: a test's own is a quarter of it.
+    let main = std::thread::Builder::new().stack_size(8 << 20);
+    main.spawn(app).unwrap().join().unwrap();
 }
 
 async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {

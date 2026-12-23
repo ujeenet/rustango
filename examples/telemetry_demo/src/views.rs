@@ -4,16 +4,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::Extension;
 use rustango::http::http_client::HttpClient;
+use rustango::http::reqwest::Method;
 use rustango::jobs::{JobSink as _, TenantJobs};
 use rustango::prelude::*;
 use rustango::sql::{ExecError, ForeignKey, Pool};
 use rustango::templates::extensions::html_tera_from_glob;
 use rustango::templates::tera::{Context, Tera};
 use rustango::tenancy::extractors::TenantScope;
+use rustango_telemetry::{send, traced_queue, with_trace};
 use tracing::Instrument as _;
 
 use crate::jobs::SendNewsletter;
@@ -230,9 +232,7 @@ pub async fn broken(t: TenantScope) -> Page {
 
 /// Asks the second service, and hands it the trace.
 pub async fn price(State(site): State<Site>, t: TenantScope, Path(id): Path<i64>) -> Page {
-    let price = ask_price(&site, id)
-        .instrument(tracing::info_span!("ask_price_service"))
-        .await?;
+    let price = ask_price(&site, id).await?;
     let mut cx = Context::new();
     cx.insert("article", &price.article);
     cx.insert(
@@ -243,15 +243,8 @@ pub async fn price(State(site): State<Site>, t: TenantScope, Path(id): Path<i64>
 }
 
 async fn ask_price(site: &Site, article: i64) -> Result<Price, Failed> {
-    let mut headers = HeaderMap::new();
-    rustango_telemetry::inject(&mut headers);
-    let mut request = site
-        .http
-        .get(format!("{}/prices/{article}", site.prices_url));
-    if let Some(trace) = headers.get("traceparent") {
-        request = request.header("traceparent", trace.to_str()?)?;
-    }
-    let answer = request.send().await?;
+    let url = format!("{}/prices/{article}", site.prices_url);
+    let answer = send(&site.http, Method::GET, url, "prices", with_trace).await?;
     if !answer.status().is_success() {
         return Err(format!("the price service answered {}", answer.status()).into());
     }
@@ -271,7 +264,7 @@ pub async fn send_newsletter(
     t: TenantScope,
     Extension(jobs): Extension<TenantJobs>,
 ) -> Page {
-    jobs.on(&t)
+    traced_queue(jobs.on(&t))
         .dispatch(&SendNewsletter { article: 1 })
         .instrument(tracing::info_span!("queue_newsletter"))
         .await?;

@@ -12,6 +12,7 @@ It compares whole numbers, so it needs a fresh start.
 
 import collections
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -19,9 +20,8 @@ import urllib.parse
 import urllib.request
 
 SITE, JAEGER, PROMETHEUS = (
-    "http://127.0.0.1:8080",
-    "http://127.0.0.1:16686",
-    "http://127.0.0.1:9090",
+    "http://127.0.0.1:" + os.environ.get(name, usual)
+    for name, usual in [("SITE_PORT", "8080"), ("JAEGER_PORT", "16686"), ("PROMETHEUS_PORT", "9090")]
 )
 VISITS = 60
 SECRET = "zzleak"
@@ -176,7 +176,7 @@ def main():
         "one trace goes over both services",
         lambda: [t for t in traces("GET /price/{id}") if len({who for who, _, _ in t}) == 2],
     )[0]
-    asked = named(price, "ask_price_service")[0]
+    asked = named(price, "GET prices")[0]
     answered = named(price, "GET /prices/{article}")[0]
     ids = {s["spanId"]: s for _, _, s in price}
     above = answered
@@ -191,14 +191,18 @@ def main():
     check("the failed request is an error",
           named(broken, "GET /broken")[0]["status"].get("code") in (2, "STATUS_CODE_ERROR"))
 
-    job = wait_for("Jaeger has the job", lambda: traces("send_newsletter"))[0]
+    job = wait_for("Jaeger has the job", lambda: traces("process send_newsletter"))[0]
+    links = named(job, "process send_newsletter")[0].get("links", [])
+    sent = wait_for("Jaeger has /newsletter", lambda: traces("POST /newsletter"))[0]
+    check("the job is linked to its request",
+          [link["traceId"] for link in links] == [sent[0][2]["traceId"]], links)
     web = {i for t in traces("GET /articles/{id}") for _, i, _ in t}
     worker = {i for _, i, _ in job}
     check("two copies and the worker have three ids",
           len(web) == 2 and len(worker) == 1 and not web & worker, (web, worker))
 
     everything = json.dumps([traces(op) for op in (
-        "GET /articles/{id}", "GET /n-plus-one", "GET /broken", "send_newsletter")])
+        "GET /articles/{id}", "GET /n-plus-one", "GET /broken", "process send_newsletter")])
     for word in (SECRET, "news-1", "SELECT \\\"", "INSERT INTO", "duplicate key"):
         check(f"nobody sees {word!r}", word not in everything)
 

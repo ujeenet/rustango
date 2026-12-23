@@ -30,6 +30,8 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 - [Read your first trace](#read-your-first-trace)
 - [What is sent](#what-is-sent)
 - [Your own spans](#your-own-spans)
+- [Database queries](#database-queries)
+- [From a log line to its trace](#from-a-log-line-to-its-trace)
 - [Calls to other services](#calls-to-other-services)
 - [Calls from other services](#calls-from-other-services)
 - [Jobs, cache, files, mail and sign-ins](#jobs-cache-files-mail-and-sign-ins)
@@ -43,6 +45,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 - [Options](#options)
 - [Variables](#variables)
 - [Errors and what to do](#errors-and-what-to-do)
+- [What you wrap yourself](#what-you-wrap-yourself)
 - [It does not work](#it-does-not-work)
 - [Limits](#limits)
 
@@ -86,7 +89,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 rustango-telemetry = "0.1"
 ```
 
-It needs rustango 0.98. It has no features you must choose. Some add [more spans](#jobs-cache-files-mail-and-sign-ins).
+It needs rustango 0.99. It has no features you must choose. Some add [more spans](#jobs-cache-files-mail-and-sign-ins).
 
 ### 2. Change `main`
 
@@ -267,13 +270,13 @@ first row:
 
 [![The trace of GET /broken: the request has a red mark and the status 500, and its last step is save_article with INSERT article](img/telemetry-error.png)](img/telemetry-error.png)
 
-- The red mark says that the request failed. `error.type` says how: `500`.
-- `SELECT article` went well. The last step before the end was `save_article`, with the query `INSERT article`. So the app
-  failed while it saved.
+- The red mark says that the request failed. `error.type` says how: `23505`, the database's code for "this value is taken".
+- `SELECT article` went well. The last step before the end was `save_article`, with the query `INSERT article`. The query
+  has a red mark too. So the app failed while it saved.
 - The text of the error is not here. It can hold private data, so it stays in the app's log. `docker compose logs app`
   shows it: the page tried to save a name that is already taken.
 
-The query itself can have a red mark too, with the code of the database. See [Database queries](#database-queries).
+The query is red because the page told the crate about the error, with one line. See [Database queries](#database-queries).
 
 ### 6. Follow a request into another service
 
@@ -317,6 +320,7 @@ What went wrong is in `error.type`:
 | `500`, `503`, `504` and so on | The app answered with this status. `504` is your time limit |
 | `panic` | The handler panicked |
 | `cancelled` | The visitor left before the answer was ready |
+| `23505` and other codes | A 500 after a database error that you [told the crate about](#database-queries) |
 
 **rustango's own pages** have a span too, with a short name. Every page of the admin is `GET /admin`: the name of a table
 or the key of a row does not leave your server. The same goes for the login and the operator console.
@@ -714,7 +718,7 @@ Now each sign-in on a page of rustango, good or refused, makes a short span `log
 passwords in your own code, call `send_user_logged_in` and `send_user_login_failed` from
 `rustango::orm::signals::auth` there too.
 
-A sign-in on the admin stands alone, in a trace of its own: `trace()` does not go around the admin's pages.
+The span is inside the request that signed in. For the admin that is `POST /admin` or `POST /login`.
 
 ### Too many spans?
 
@@ -777,7 +781,7 @@ let _telemetry = Setup::new().tenant(TenantField::Id).init()?;
 `TenantField` can be `Slug` (the default), `Id`, `Both` or `Off`. Metrics never name a tenant: a thousand tenants would
 make a thousand copies of every number.
 
-The tenant comes from the access log's memory. With `[logging] access_log = false` the spans have no tenant.
+The tenant comes from the access log's memory. With `[logging] access_log = false` a span may have no tenant.
 
 ---
 
@@ -984,6 +988,7 @@ The crate uses the standard OpenTelemetry variables. These are the useful ones:
 | `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp` | `none` switches one kind off |
 | `OTEL_LOGS_EXPORTER` | off | `otlp` sends the logs, `none` keeps them home |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between two reports of the metrics |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` | `delta` counts since the last report, not since the start. Datadog wants that |
 | `OTEL_BSP_SCHEDULE_DELAY` | `5000` | Milliseconds that spans wait before they leave |
 | `OTEL_SDK_DISABLED` | `false` | `true` switches everything off |
 
@@ -993,6 +998,30 @@ One kind of data can go to its own place: put `TRACES`, `METRICS` or `LOGS` in t
 Three variables you may meet in other guides do not work here. `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and
 `OTEL_EXPORTER_OTLP_CLIENT_KEY` stop the start with an error. `OTEL_PROPAGATORS` is ignored: the crate always uses the
 header `traceparent`.
+
+### Which tools work
+
+The crate speaks OTLP over HTTP, the common language of these tools. Most take it directly. When a tool takes only a part,
+put an OpenTelemetry Collector between: it is a post office that takes everything and hands each kind to the right place.
+
+| Tool | Address | It does not take |
+|---|---|---|
+| OpenTelemetry Collector | `http://host:4318` | |
+| Jaeger 2 | `http://host:4318` | metrics, logs |
+| Prometheus 3 | Metrics only: `http://host:9090/api/v1/otlp/v1/metrics`. Start it with `--web.enable-otlp-receiver` | traces, logs |
+| Tempo | `http://host:4318`. Write `endpoint: 0.0.0.0:4318` in its settings | metrics, logs |
+| Loki 3 | Logs only: `http://host:3100/otlp/v1/logs`, with `OTEL_LOGS_EXPORTER=otlp` | traces, metrics |
+| Grafana Cloud | `https://otlp-gateway-<region>.grafana.net/otlp`, header `Authorization=Basic%20<key>` | |
+| Honeycomb | `https://api.honeycomb.io`, header `x-honeycomb-team=<key>` | |
+| Datadog | Its Agent or a Collector. Set the variable for `delta` above, or the metrics vanish without an error | |
+| Sentry | Traces and logs: its own address for each, header `x-sentry-auth=sentry sentry_key=<key>` | metrics |
+| Zipkin | Through a Collector | metrics, logs |
+
+We test the Collector, Jaeger and Prometheus in each release. The others follow their own guides, so look there when
+something is refused. For "only" and "for each" use the variables with `METRICS`, `TRACES` or `LOGS` in the name, and set
+the kinds a tool does not take to `none`.
+
+### In a `.env` file
 
 Do you keep the variables in a `.env` file? Then load the file before `init()`, with `rustango::env::load_dotenv()` as in
 [Set it up](#set-it-up).
@@ -1026,6 +1055,23 @@ The usual `Variable` messages:
 | `holds no readable PEM certificate` | The file is empty, or in another format. PEM starts with `-----BEGIN CERTIFICATE-----` |
 | `this crate cannot show a client certificate` | Remove the variable. If your collector asks for a client certificate, run a small collector near the app and let that one show it |
 | `write milliseconds, like 10000` | A time has no unit: not `10s` |
+
+---
+
+## What you wrap yourself
+
+Requests to rustango's own pages, database queries and the ids on log lines need nothing from you. These do:
+
+| You write | You forget it |
+|---|---|
+| `trace(api())` around the routes for `Cli::api` | Your pages are counted, but they have no span and no route |
+| `nest_with(trace(shop()))` for a router beside them | The same, for that router |
+| `record_db_error(&err)` after a failed query | The query is there, but it does not look failed |
+| `in_request(stream)` around a streamed answer | Its queries are missing in the trace |
+| `.instrument(span)` or `task(..)` in `tokio::spawn` | The work and its queries are missing in the request |
+| `inject(&mut headers)` or `with_trace` for a call | The other service starts a trace of its own |
+
+For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-files-mail-and-sign-ins).
 
 ---
 
@@ -1073,4 +1119,6 @@ The usual `Variable` messages:
   does not say when it tries again.
 - `send` ends when the headers of the answer are there, and `load_stream` when the file opens. Reading the rest is not in
   the time.
+- With [`trust_callers`](#calls-from-other-services) a page of rustango's own gets its span when it ends. Its queries are
+  there, but your own spans in it, such as `login`, are traces of their own, and its log lines have no `trace_id`.
 - It speaks HTTP, not gRPC.
