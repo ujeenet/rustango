@@ -113,6 +113,9 @@ pub struct Builder<DB: TenantDb> {
     /// whenever `observability()` was called without this setter,
     /// the same silent drop, now with the access log *on*.
     span_redact: Option<Vec<String>>,
+    /// Path templates the span redacts; `None` derives them from
+    /// `access_log` as `span_redact` does.
+    span_redact_paths: Option<Vec<String>>,
     /// Applied to the outermost router, so the tenant login, tenant
     /// admin and operator console carry them too.
     #[cfg(feature = "admin")]
@@ -227,6 +230,7 @@ impl<DB: TenantDb> Builder<DB> {
             observability: false,
             access_log: None,
             span_redact: None,
+            span_redact_paths: None,
             request_id: None,
             #[cfg(feature = "admin")]
             security_headers: None,
@@ -465,6 +469,15 @@ impl<DB: TenantDb> Builder<DB> {
     #[must_use]
     pub fn span_redact(mut self, params: Vec<String>) -> Self {
         self.span_redact = Some(params);
+        self
+    }
+
+    /// Override the path templates (`/t/{token}`) the request span
+    /// hides. Without it the span uses the access-log layer's
+    /// `redact_paths`. `Cli` calls this for you.
+    #[must_use]
+    pub fn span_redact_paths(mut self, templates: Vec<String>) -> Self {
+        self.span_redact_paths = Some(templates);
         self
     }
 
@@ -1590,6 +1603,15 @@ impl<DB: TenantDb> Builder<DB> {
             if !redact.iter().any(|p| p == "next") {
                 redact.push("next".to_owned());
             }
+            let paths = self
+                .span_redact_paths
+                .clone()
+                .or_else(|| access_log.as_ref().map(|l| l.redact_paths.clone()))
+                .unwrap_or_default();
+            let redact = crate::middleware::access_log::SpanRedact {
+                query: redact,
+                paths,
+            };
             // One definition, shared with `Cli::mount_observability` —
             // see `access_log::mount_observability` for the ordering
             // rules and why they live in one place.

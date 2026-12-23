@@ -248,6 +248,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("routes.impersonation_handoff_url", TENANCY),
     key("audit.retention_days", F),
     key("audit.redact_query_params", F),
+    key("audit.redact_paths", F),
     key("logging.level", F),
     key("logging.format", F),
     key("logging.color", F),

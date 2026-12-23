@@ -4,7 +4,8 @@
 //! Wraps each request in a `tracing::info_span!` carrying:
 //!
 //! - `http.request.method`         — `GET` / `POST` / ...
-//! - `url.path`                    — request path (no query)
+//! - `url.path`                    — request path (no query), with the
+//!   `{…}` segments of a `redact_paths` template hidden
 //! - `url.query`                   — **redacted** query string (omitted when empty)
 //! - `network.protocol.version`    — `HTTP/1.1`, `HTTP/2`, etc.
 //! - `user_agent.original`         — User-Agent header
@@ -83,6 +84,9 @@ pub struct TracingLayer {
     /// use the same set: the span renders on the same line as the
     /// event, so a key hidden in one and shown in the other leaks.
     redact_query_params: std::sync::Arc<crate::secret_keys::SecretNames>,
+    /// Path templates hidden in `url.path`, as the access log's
+    /// `redact_paths`. Empty by default.
+    redact_paths: std::sync::Arc<crate::middleware::access_log::RedactPaths>,
 }
 
 impl Default for TracingLayer {
@@ -98,6 +102,7 @@ impl TracingLayer {
             redact_query_params: std::sync::Arc::new(crate::middleware::access_log::query_names(
                 &crate::middleware::access_log::default_redact_params(),
             )),
+            redact_paths: std::sync::Arc::default(),
         }
     }
 
@@ -111,6 +116,15 @@ impl TracingLayer {
             std::sync::Arc::new(crate::middleware::access_log::query_names(&params));
         self
     }
+
+    /// Hide the `{…}` segments of paths matching these templates, e.g.
+    /// `/t/{token}`. Pass `AccessLogLayer::redact_paths` so both agree.
+    #[must_use]
+    pub fn redact_paths(mut self, templates: Vec<String>) -> Self {
+        self.redact_paths =
+            std::sync::Arc::new(crate::middleware::access_log::RedactPaths::new(&templates));
+        self
+    }
 }
 
 impl<S> tower::Layer<S> for TracingLayer {
@@ -119,6 +133,7 @@ impl<S> tower::Layer<S> for TracingLayer {
         TracingService {
             inner,
             redact_query_params: std::sync::Arc::clone(&self.redact_query_params),
+            redact_paths: std::sync::Arc::clone(&self.redact_paths),
         }
     }
 }
@@ -132,6 +147,7 @@ impl<S> tower::Layer<S> for TracingLayer {
 pub struct TracingService<S> {
     inner: S,
     redact_query_params: std::sync::Arc<crate::secret_keys::SecretNames>,
+    redact_paths: std::sync::Arc<crate::middleware::access_log::RedactPaths>,
 }
 
 impl<S> Service<Request<Body>> for TracingService<S>
@@ -148,7 +164,7 @@ where
     }
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
-        let span = build_request_span(&req, &self.redact_query_params);
+        let span = build_request_span(&req, &self.redact_query_params, &self.redact_paths);
         // A disabled span records nothing, so it reads no clock.
         let started = (!span.is_disabled()).then(Instant::now);
         // Call the readied service now, no clone; the span covers the call too.
@@ -194,9 +210,10 @@ const MAX_USER_AGENT_LEN: usize = 512;
 fn build_request_span(
     req: &Request<Body>,
     redact: &crate::secret_keys::SecretNames,
+    paths: &crate::middleware::access_log::RedactPaths,
 ) -> tracing::Span {
     let method = req.method().as_str();
-    let path = req.uri().path();
+    let path = paths.apply(req.uri().path());
     let query = req.uri().query().unwrap_or_default();
     let proto = http_version_str(req.version());
     // Client-sized: cut it so it cannot bloat every event under the span.
@@ -210,7 +227,7 @@ fn build_request_span(
     let span = info_span!(
         target: "rustango::tracing_layer", "http.request",
         "http.request.method" = method,
-        "url.path" = path,
+        "url.path" = path.as_ref(),
         "url.query" = field::Empty,
         "network.protocol.version" = proto,
         "user_agent.original" = user_agent,
@@ -448,6 +465,7 @@ mod tests {
             &crate::middleware::access_log::query_names(
                 &crate::middleware::access_log::default_redact_params(),
             ),
+            &Default::default(),
         );
         let _enter = span.enter();
         let mut resp: Response<Body> = Response::builder()
@@ -469,7 +487,11 @@ mod tests {
             .uri("/cb?client_secret=shhh&page=2")
             .body(Body::empty())
             .unwrap();
-        let span = build_request_span(&req, &crate::middleware::access_log::query_names(&redact));
+        let span = build_request_span(
+            &req,
+            &crate::middleware::access_log::query_names(&redact),
+            &Default::default(),
+        );
         drop(span);
 
         let out =
@@ -527,6 +549,7 @@ mod tests {
                 &crate::middleware::access_log::query_names(
                     &crate::middleware::access_log::default_redact_params(),
                 ),
+                &Default::default(),
             );
             let _e = span.enter();
             // Any event inside the span renders the span's context,
@@ -570,7 +593,11 @@ mod tests {
                 .header(header::USER_AGENT, ua.as_str())
                 .body(Body::empty())
                 .unwrap();
-            let span = build_request_span(&req, &crate::middleware::access_log::query_names(&[]));
+            let span = build_request_span(
+                &req,
+                &crate::middleware::access_log::query_names(&[]),
+                &Default::default(),
+            );
             let _e = span.enter();
             tracing::info!(target: "rustango::tracing_layer::tests", "handled");
         });

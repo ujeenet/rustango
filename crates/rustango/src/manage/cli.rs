@@ -2566,6 +2566,7 @@ impl Cli {
         let mut builder = builder
             .observability(self.access_log_layer())
             .span_redact(self.span_redact_params())
+            .span_redact_paths(self.configured_access_log().redact_paths)
             .drain_timeout(self.drain_timeout());
         if let Some(r) = &self.request_id {
             builder = builder.request_id(r.clone());
@@ -2714,7 +2715,10 @@ impl Cli {
             )
             .layer(crate::middleware::access_log::observability(
                 self.access_log_layer(),
-                self.span_redact_params(),
+                crate::middleware::access_log::SpanRedact {
+                    query: self.span_redact_params(),
+                    paths: self.configured_access_log().redact_paths,
+                },
                 self.request_id.clone(),
             ))
             .layer(crate::http::error_format::RenderErrorsLayer::new(
@@ -3416,6 +3420,9 @@ fn inert_layer_settings(s: &crate::config::Settings) -> Vec<&'static str> {
     // The access log is mounted either way, but reads these only from applied settings.
     if !s.audit.redact_query_params.is_empty() {
         inert.push("audit.redact_query_params");
+    }
+    if !s.audit.redact_paths.is_empty() {
+        inert.push("audit.redact_paths");
     }
     if s.logging.access_log == Some(false) {
         inert.push("logging.access_log");

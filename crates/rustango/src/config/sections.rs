@@ -1167,11 +1167,15 @@ pub struct AuditSettings {
     /// built-in list already covers `password`, `token`, `secret`,
     /// `api_key`, `access_token`, `refresh_token` and `signature`.
     pub redact_query_params: Vec<String>,
+    /// Path templates whose `{…}` segments are logged as `[redacted]`,
+    /// e.g. `/t/{token}`. Used by the access log and the request span.
+    pub redact_paths: Vec<String>,
 }
 
 with_setters!(AuditSettings {
     with_retention_days => retention_days: Option<u32>,
     with_redact_query_params => redact_query_params: Vec<String>,
+    with_redact_paths => redact_paths: Vec<String>,
 });
 
 /// Logging: level, format and an optional rolling file. Feeds
