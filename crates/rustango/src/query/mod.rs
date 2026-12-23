@@ -77,6 +77,9 @@ pub struct QuerySet<T: Model> {
     /// Head-branch `OFFSET`, frozen at the first set-op call.
     /// See [`Self::head_order_by`].
     head_offset: Option<i64>,
+    /// The first queryset's shape, frozen at the first set-op call.
+    /// See [`Self::refuse_late_calls`].
+    head_shape: Option<HeadShape>,
     /// `.none()` short-circuit. When `true`, every terminal op
     /// compiles to a statement that matches nothing: SELECT gets
     /// `LIMIT 0`; UPDATE / DELETE get an `IS NULL` test against the
@@ -99,6 +102,18 @@ pub struct QuerySet<T: Model> {
     /// `T::SCHEMA`, or a runtime model's schema behind a marker type.
     model: &'static ModelSchema,
     _model: PhantomData<fn() -> T>,
+}
+
+/// What the first queryset of a set operation read when it was combined.
+#[derive(Debug, Clone)]
+struct HeadShape {
+    filters: usize,
+    select_related: usize,
+    joins: usize,
+    subquery_joins: usize,
+    distinct: Option<crate::core::DistinctMode>,
+    /// The scope opt-outs: names, all, and trashed rows.
+    scopes: (usize, bool, Trashed),
 }
 
 /// The rows of a `#[rustango(soft_delete)]` model a queryset reads; the
@@ -247,6 +262,7 @@ impl<T: Model> Clone for QuerySet<T> {
             head_order_by: self.head_order_by.clone(),
             head_limit: self.head_limit,
             head_offset: self.head_offset,
+            head_shape: self.head_shape.clone(),
             is_none: self.is_none,
             disabled_global_scopes: self.disabled_global_scopes.clone(),
             disable_all_global_scopes: self.disable_all_global_scopes,
@@ -275,6 +291,7 @@ impl<T: Model> QuerySet<T> {
             head_order_by: Vec::new(),
             head_limit: None,
             head_offset: None,
+            head_shape: None,
             is_none: false,
             disabled_global_scopes: Vec::new(),
             disable_all_global_scopes: false,
@@ -350,6 +367,77 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
+    /// After a set operation only the order, limit, offset, lock and `none`
+    /// reach the merged rows. Anything else would change the first queryset
+    /// alone, so it is refused. Call before the global scopes are folded in.
+    fn refuse_late_calls(&self) -> Result<(), QueryError> {
+        let Some(head) = &self.head_shape else {
+            return Ok(());
+        };
+        // No `..`, here and below: a new part does not compile until it is
+        // compared or known to reach the merged rows.
+        let Self {
+            pending,
+            distinct,
+            select_related,
+            ad_hoc_joins,
+            subquery_joins,
+            disabled_global_scopes,
+            disable_all_global_scopes,
+            trashed,
+            limit: _,
+            offset: _,
+            order_by: _,
+            reversed: _,
+            lock_mode: _,
+            is_none: _,
+            compound: _,
+            head_order_by: _,
+            head_limit: _,
+            head_offset: _,
+            head_shape: _,
+            model,
+            _model: _,
+        } = self;
+        let HeadShape {
+            filters,
+            select_related: head_related,
+            joins,
+            subquery_joins: head_subquery_joins,
+            distinct: head_distinct,
+            scopes,
+        } = head;
+        let late = pending.get(*filters..).unwrap_or_default();
+        // A call that failed on its own says more than this refusal.
+        if let Some(PendingFilter::Error(e)) =
+            late.iter().find(|p| matches!(p, PendingFilter::Error(_)))
+        {
+            return Err(e.clone());
+        }
+        let opt_outs = (
+            disabled_global_scopes.len(),
+            *disable_all_global_scopes,
+            *trashed,
+        );
+        let call = if !late.is_empty() {
+            "a filter"
+        } else if distinct != head_distinct {
+            "`distinct`"
+        } else if select_related.len() != *head_related {
+            "`select_related`"
+        } else if ad_hoc_joins.len() != *joins || subquery_joins.len() != *head_subquery_joins {
+            "a join"
+        } else if opt_outs != *scopes {
+            "a scope or trashed-rows change"
+        } else {
+            return Ok(());
+        };
+        Err(QueryError::AfterSetOperation {
+            model: model.name,
+            call,
+        })
+    }
+
     /// UPDATE/DELETE carry no set operation, join or `distinct_on`; dropping
     /// one widens the write.
     fn refuse_unwritable_shape(&self) -> Result<(), QueryError> {
@@ -374,6 +462,7 @@ impl<T: Model> QuerySet<T> {
             head_order_by: _,
             head_limit: _,
             head_offset: _,
+            head_shape: _,
             // Choose no rows.
             select_related: _,
             lock_mode: _,
@@ -451,6 +540,11 @@ impl<T: Model> QuerySet<T> {
     pub fn select_for_update(mut self) -> Self {
         self.lock_mode = Some(crate::core::LockMode::default());
         self
+    }
+
+    /// Whether a `union`, `intersection` or `difference` was called.
+    pub(crate) fn has_set_operation(&self) -> bool {
+        self.head_shape.is_some()
     }
 
     /// Whether a row lock (`FOR UPDATE` / `FOR SHARE`) is set.
@@ -542,6 +636,10 @@ impl<T: Model> QuerySet<T> {
     ///
     /// Works on every supported backend.
     ///
+    /// A filter, join, `distinct`, `select_related` or scope change AFTER it
+    /// fails `compile()` with [`QueryError::AfterSetOperation`], as it would
+    /// reach the first queryset only: call it on each queryset first.
+    ///
     /// A branch that does not compile, such as one with a misspelled
     /// column or a negative limit, fails this queryset's `compile()`.
     #[must_use]
@@ -620,6 +718,22 @@ impl<T: Model> QuerySet<T> {
             self.head_order_by = std::mem::take(&mut self.order_by);
             self.head_limit = self.limit.take();
             self.head_offset = self.offset.take();
+            // `none` before the set operation empties the first queryset only.
+            if std::mem::take(&mut self.is_none) {
+                self.head_limit = Some(0);
+            }
+            self.head_shape = Some(HeadShape {
+                filters: self.pending.len(),
+                select_related: self.select_related.len(),
+                joins: self.ad_hoc_joins.len(),
+                subquery_joins: self.subquery_joins.len(),
+                distinct: self.distinct.clone(),
+                scopes: (
+                    self.disabled_global_scopes.len(),
+                    self.disable_all_global_scopes,
+                    self.trashed,
+                ),
+            });
         }
         if let Ok(branches) = &mut self.compound {
             branches.push(crate::core::CompoundBranch {
@@ -2055,8 +2169,11 @@ impl<T: Model> QuerySet<T> {
     /// present on the model, [`QueryError::TypeMismatch`] if the bound
     /// value's type does not match the field's declared type, and
     /// [`QueryError::NegativeSlice`] for a negative limit or offset.
+    /// [`QueryError::AfterSetOperation`] for a filter, join, `distinct` or
+    /// `select_related` added after a set operation.
     pub fn compile(mut self) -> Result<SelectQuery, QueryError> {
         let compound = std::mem::replace(&mut self.compound, Ok(Vec::new()))?;
+        self.refuse_late_calls()?;
         check_slice(self.model, self.head_limit, self.head_offset)?;
         check_slice(self.model, self.limit, self.offset)?;
         // Fold the schema's global scopes into the pending list, minus

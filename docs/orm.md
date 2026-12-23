@@ -422,6 +422,15 @@ let mixed = qs_a
 
 **Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time — there's no client-side gate.
 
+**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL.
+
+```rust
+// Wrong: an error.
+let drafts = mine.union(shared).filter("status", "draft");
+// Right.
+let drafts = mine.filter("status", "draft").union(shared.filter("status", "draft"));
+```
+
 **A bad branch is an error, not a panic.** When the queryset you pass to `.union(..)`, `.union_all(..)`, `.intersection(..)` or `.difference(..)` has a mistake, such as a misspelled column or a negative limit, the combined query keeps that error. You get it from `.fetch(..)`, `.count(..)` or `.compile()`. The first mistake wins. If you already hold a compiled query, pass it with `.with_compound(SetOp::Union, branch)`.
 
 ### Queries you cannot write with

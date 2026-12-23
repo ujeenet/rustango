@@ -1917,6 +1917,74 @@ async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
     assert_eq!((far.0.len(), far.1), (0, 3));
 }
 
+/// What follows a set operation reaches the merged rows or is refused; it
+/// used to reach the first queryset alone.
+async fn calls_after_a_set_operation(pool: &Pool) {
+    use rustango::sql::ExistsPool as _;
+    seed_scores(pool).await;
+    let of = |c: &str| Item::objects().filter("category", c);
+    let both = || of("a").union(of("b"));
+    let ids = |rows: Vec<Item>| rows.iter().map(|i| i.id).collect::<Vec<_>>();
+    let refused = |what: &str, e: Option<ExecError>| {
+        assert!(
+            matches!(e, Some(ExecError::Query(QueryError::AfterSetOperation { .. }))),
+            "{what}: {e:?}"
+        );
+    };
+    let late: Vec<(&str, rustango::query::QuerySet<Item>)> = vec![
+        ("filter", both().filter("id", 1_i64)),
+        ("where_", both().where_(Item::id.eq(1_i64))),
+        ("exclude", both().exclude("id", 1_i64)),
+        ("distinct", of("a").union_all(of("a")).distinct()),
+        ("distinct_on", both().distinct_on(&["category"])),
+        ("scopes", both().without_global_scopes()),
+        ("difference", of("a").difference(of("b")).filter("id", 1_i64)),
+        ("intersection", of("a").intersection(of("a")).filter("id", 1_i64)),
+        ("between", both().filter("id", 1_i64).union(of("a"))),
+    ];
+    for (what, qs) in late {
+        refused(what, qs.clone().count(pool).await.err());
+        refused(what, qs.fetch(pool).await.err());
+    }
+    // These add a filter themselves; an id of no row was found.
+    refused("find", both().find(99_i64, pool).await.err());
+    refused("contains_pk", both().contains_pk(pool, 99_i64).await.err());
+    let bulk = both().in_bulk(Item::id, vec![1_i64], |i| i.id, pool).await;
+    refused("in_bulk", bulk.err());
+    refused("latest", both().latest("middle", pool).await.err());
+    let pets = || Pet::objects();
+    let e = pets().union(pets()).select_related("owner").fetch(pool).await;
+    refused("select_related", e.err());
+    // A typo keeps its own error.
+    let e = both().filter("nope", 1_i64).compile().unwrap_err();
+    assert!(!e.to_string().is_empty());
+
+    let newest = both().latest("id", pool).await.expect("latest");
+    assert_eq!(newest.map(|i| i.id), Some(3));
+    let oldest = of("b").union(of("a")).earliest("id", pool).await;
+    assert_eq!(oldest.expect("earliest").map(|i| i.id), Some(1));
+    let page = both().order_by(&[("id", true)]).limit(2);
+    assert_eq!(ids(page.fetch(pool).await.expect("page")), [3, 2]);
+    let first = both().first(pool).await.expect("first");
+    assert_eq!(first.map(|i| i.id), Some(1));
+    // `none` empties the merged rows, or only the queryset it was called on.
+    assert_eq!(both().none().count(pool).await.expect("none after"), 0);
+    let kept = of("a").none().union(of("b"));
+    assert_eq!(kept.clone().count(pool).await.expect("count"), 1);
+    assert_eq!(ids(kept.fetch(pool).await.expect("fetch")), [3]);
+    let kept = of("a").union(of("b").none()).order_by(&[("id", false)]);
+    assert_eq!(ids(kept.fetch(pool).await.expect("fetch")), [1, 2]);
+
+    // Global scopes still apply to each queryset on its own.
+    for (id, shown) in [(1, true), (2, false), (3, true)] {
+        Doc { id, shown }.insert(pool).await.expect("doc");
+    }
+    let up_to = |n: i64| Doc::objects().filter("id__lte", n);
+    let docs = up_to(2).union(up_to(3)).order_by(&[("id", false)]);
+    let docs = docs.fetch(pool).await.expect("docs");
+    assert_eq!(docs.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 3]);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -1964,5 +2032,6 @@ tri_dialect_test! {
         a_misspelled_having_column_is_refused,
         good_aggregate_columns_still_work,
         a_negative_limit_or_offset_is_refused,
+        calls_after_a_set_operation,
     ],
 }
