@@ -14,7 +14,7 @@ use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 use opentelemetry_proto::tonic::common::v1::KeyValue;
 use opentelemetry_proto::tonic::logs::v1::LogRecord;
-use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+use opentelemetry_proto::tonic::metrics::v1::{metric::Data, AggregationTemporality};
 use opentelemetry_proto::tonic::trace::v1::Span;
 use prost::Message as _;
 
@@ -165,6 +165,22 @@ impl Collector {
         last
     }
 
+    /// How the histogram `name` counts: since the start, or since the last report.
+    pub fn is_delta(&self, name: &str) -> bool {
+        let batches = self.bodies("/v1/metrics", |b| {
+            ExportMetricsServiceRequest::decode(b).unwrap()
+        });
+        let resources = batches.into_iter().flat_map(|b| b.resource_metrics);
+        let scopes = resources.flat_map(|r| r.scope_metrics);
+        let metric = scopes.flat_map(|s| s.metrics).find(|m| m.name == name);
+        match metric.expect(name).data {
+            Some(Data::Histogram(h)) => {
+                h.aggregation_temporality == AggregationTemporality::Delta as i32
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
     /// `true` when `text` is anywhere in what the collector got.
     pub fn has(&self, text: &str) -> bool {
         let received = self.received.lock().unwrap();
@@ -199,7 +215,13 @@ fn serve(mut stream: TcpStream, answer: &Answer, store: &Mutex<Vec<Received>>) {
             if buf.len() < end + 4 + length {
                 break;
             }
-            let body = buf[end + 4..end + 4 + length].to_vec();
+            let mut body = buf[end + 4..end + 4 + length].to_vec();
+            if head.contains("content-encoding: gzip") {
+                let mut unpacked = Vec::new();
+                let mut packed = flate2::read::GzDecoder::new(&body[..]);
+                packed.read_to_end(&mut unpacked).unwrap();
+                body = unpacked;
+            }
             buf.drain(..end + 4 + length);
             let path = head.split(' ').nth(1).unwrap().to_owned();
             store.lock().unwrap().push(Received { path, head, body });

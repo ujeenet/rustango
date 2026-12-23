@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use ipnet::IpNet;
@@ -183,6 +183,8 @@ pub(crate) struct Request {
     /// Query spans sent, and those a limit kept back.
     queries: AtomicU32,
     left_out: AtomicU32,
+    /// Outside the lock: a line can be logged while it is held.
+    caller_trace: OnceLock<String>,
     state: Mutex<State>,
 }
 
@@ -219,6 +221,7 @@ impl Request {
             facts,
             queries: AtomicU32::new(0),
             left_out: AtomicU32::new(0),
+            caller_trace: OnceLock::new(),
             state: Mutex::new(State {
                 context: Context::new().with_value(Current(this.clone())),
                 claimed: false,
@@ -322,6 +325,11 @@ impl Request {
     /// `false` when `cx` is in a span of the app, inside this request.
     pub(crate) fn is_span_of(&self, cx: &Context) -> bool {
         self.state().context.span().span_context() == cx.span().span_context()
+    }
+
+    /// The trace the visitor said he is in, trusted or not.
+    pub(crate) fn caller_trace(&self) -> Option<&str> {
+        self.caller_trace.get().map(String::as_str)
     }
 
     pub(crate) fn db_error(&self, what: String) {
@@ -522,6 +530,9 @@ where
         };
         let mut seen = Seen::default();
         values.record(&mut seen);
+        if let Some(trace) = seen.caller_trace {
+            let _ = request.caller_trace.set(trace);
+        }
         let mut state = request.state();
         state.status = seen.status.or(state.status);
         state.sizes[1] = seen.size.or(state.sizes[1]);
@@ -570,6 +581,7 @@ struct Seen {
     size: Option<u64>,
     tenant: Option<String>,
     tenant_id: Option<i64>,
+    caller_trace: Option<String>,
     answered: bool,
 }
 
@@ -581,6 +593,7 @@ impl Visit for Seen {
             "network.protocol.version" => value.clone_into(&mut self.facts.protocol),
             "user_agent.original" => value.clone_into(&mut self.facts.agent),
             "tenant" => self.tenant = Some(value.to_owned()),
+            "trace_id" => self.caller_trace = Some(value.to_owned()),
             _ => {}
         }
     }

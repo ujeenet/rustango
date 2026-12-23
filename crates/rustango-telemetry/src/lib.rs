@@ -24,6 +24,7 @@ mod console;
 mod error;
 mod export;
 mod layer;
+mod log_ids;
 mod queries;
 mod request;
 mod resource;

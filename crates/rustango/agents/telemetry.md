@@ -53,6 +53,7 @@ async fn main() {
 - `Setup::new()`: `.trust_callers(["10.0.0.0/8"])`, `.tenant(TenantField::Id)`, `.spans("info,my_app=debug")`, `.span_events(true)`, `.body_sizes(true)` (two more metrics), `.query_spans(false)`, `.query_metrics(true)`, `.max_queries(500)` (default 200 for each request), `.database_system("mariadb")`, `.resource([("deployment.environment.name", "staging")])`, then `.init()?`.
 - Each process gets its own `service.instance.id` at every start; many pods or processes share one `OTEL_SERVICE_NAME`. Pod facts on Kubernetes: `OTEL_RESOURCE_ATTRIBUTES=k8s.pod.name=$(POD_NAME)` from the downward API.
 - Each ORM query is a span named `SELECT posts`, never with its SQL. After a failed query call `rustango_telemetry::record_db_error(&err)`; wrap a streamed body that queries: `Body::from_stream(rustango_telemetry::in_request(stream))`.
+- Log lines inside a request end with its `trace_id` and `span_id` (top-level fields in JSON). `caller_trace_id` is what the visitor sent.
 - Calls to other services: `rustango_telemetry::inject(&mut headers)`, never automatic.
 
 ## Errors

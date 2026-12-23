@@ -705,6 +705,46 @@ fn the_logs_carry_their_trace() {
     assert_eq!(line.trace_id, collector.span("GET /sign-up").trace_id);
 }
 
+/// The app's own log, in each format.
+#[test]
+fn a_log_line_names_its_trace() {
+    for format in ["json", "full", "compact", "pretty"] {
+        let collector = Collector::start();
+        let app = App::new(&collector.url)
+            .with("RUSTANGO__LOGGING__FORMAT", format)
+            // The caller's id is on the request's own span, at `info`.
+            .with("RUST_LOG", "info");
+        let server = app.serve();
+        server.get("/sign-up", &[OUTSIDE]);
+        let ended = server.stop();
+        let request = collector.span("GET /sign-up");
+        let (trace, span) = (hex(&request.trace_id), hex(&request.span_id));
+        assert!(
+            ended.err.contains("caller_trace_id"),
+            "{format}: {}",
+            ended.err
+        );
+        if format != "json" {
+            let ids = format!("trace_id={trace} span_id={span}");
+            assert!(ended.err.contains(&ids), "{format}: {}", ended.err);
+            continue;
+        }
+        let lines = ended.err.lines();
+        let lines = lines.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+        let line = lines
+            .into_iter()
+            .find(|l| l["fields"]["message"] == "insert failed")
+            .expect("the log line");
+        // `hex` writes lowercase, as the standard wants.
+        assert_eq!(line["trace_id"], trace.as_str());
+        assert!(line["span_id"].as_str().is_some_and(|s| s.len() == 16));
+        // Both ids of the caller's are still there, under a name of their own.
+        assert_eq!(line["span"]["trace_id"], serde_json::Value::Null);
+        let caller = line["spans"][0]["caller_trace_id"].as_str();
+        assert_eq!(caller, Some(OUTSIDE_TRACE), "{line}");
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, b| {
@@ -913,6 +953,36 @@ fn a_key_reaches_the_collector_only() {
     assert!(ended.out.contains("Telemetry {"), "{}", ended.out);
     assert!(!ended.out.contains("zzleak"), "{}", ended.out);
     assert!(!ended.err.contains("zzleak"), "{}", ended.err);
+}
+
+/// What the paid services want: a path of their own, a key, `gzip` and `delta`.
+#[test]
+fn a_paid_service_gets_its_path_key_gzip_and_delta() {
+    let collector = Collector::start();
+    let app = App::new(&format!("{}/otlp", collector.url))
+        .with(
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            &format!("{}/v1/metrics", collector.url),
+        )
+        .with("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Basic%20zzkey")
+        .with("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")
+        .with("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta");
+    let server = app.serve();
+    server.get("/posts/7", &[]);
+    server.stop();
+    let heads = collector.heads();
+    for path in ["post /otlp/v1/traces ", "post /v1/metrics "] {
+        let sent = heads.iter().find(|h| h.starts_with(path)).expect(path);
+        for header in [
+            "authorization: basic zzkey",
+            "content-encoding: gzip",
+            "content-type: application/x-protobuf",
+        ] {
+            assert!(sent.contains(header), "{header}: {sent}");
+        }
+    }
+    // Read after unpacking, so the body is what the header says.
+    assert!(collector.is_delta("http.server.request.duration"));
 }
 
 #[test]

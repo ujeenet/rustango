@@ -20,6 +20,8 @@ The first version, 0.1.0. It needs rustango 0.99.
   of its own, so it cannot push a request out.
 - `record_db_error` puts the database's error code on the query that failed. `in_request` keeps the queries of a streamed
   answer in their request.
+- Log lines in the terminal and the log file name their `trace_id` and `span_id`. The id a visitor sent is on the line as
+  `caller_trace_id`.
 - `inject` writes the current trace into the headers of a call to another service.
 - `Setup` has the options `settings`, `spans`, `tenant`, `trust_callers`, `span_events`, `body_sizes`,
   `query_spans`, `query_metrics`, `max_queries`, `database_system` and `resource`.

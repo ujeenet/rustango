@@ -309,6 +309,24 @@ Such a page mostly has a query in a loop: that is worth a look.
 
 ---
 
+## From a log line to its trace
+
+Each line your app logs inside a request gets two numbers at its end: `trace_id` and `span_id`.
+
+```text
+WARN shop::orders: the card was refused trace_id=8f1c0e6b27a94d53b1f0c2a7d9e4365b span_id=5b1a2c3d4e5f6071
+```
+
+Copy the `trace_id` into the search of Jaeger or Grafana and you see the whole request. You set up nothing for this. With
+`format = "json"` both are fields at the top level of the line, where log tools look for them.
+
+- Two lines with the same `trace_id` belong to the same request, also over several services.
+- If you [send only a part](#send-only-a-part) of the traces, the number is on every line, but not every trace was kept.
+- A visitor can send a trace id of his own. rustango writes it on the line as well. It is called `caller_trace_id` here, so
+  you do not mix it up with yours.
+
+---
+
 ## Calls to other services
 
 Your app calls the price service. To see both in one trace, the call must carry the trace's id. `inject` writes it into
