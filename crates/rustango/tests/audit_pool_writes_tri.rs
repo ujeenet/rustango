@@ -1062,7 +1062,7 @@ async fn secret_fields_are_masked_in_the_log(pool: &Pool) {
 /// A foreign key that stores another table's secret key is masked too.
 async fn a_foreign_key_to_a_secret_is_masked_in_the_log(pool: &Pool) {
     for token in ["badge-plain-1", "badge-plain-2"] {
-        let mut badge = Badge {
+        let badge = Badge {
             token: token.into(),
         };
         badge.insert(pool).await.expect("insert badge");
