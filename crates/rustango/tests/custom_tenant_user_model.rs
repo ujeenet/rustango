@@ -78,3 +78,10 @@ fn other_framework_tables_are_untouched() {
     sorted.dedup();
     assert_eq!(before, sorted.len(), "no table may appear twice: {names:?}");
 }
+
+/// A lookup by table sees the project's model, as the migration does.
+#[test]
+fn lookup_by_table_returns_the_project_model() {
+    let entry = rustango::core::ModelEntry::for_table("rustango_users").expect("registered");
+    assert_eq!(entry.schema.name, "AppUser");
+}
