@@ -714,12 +714,13 @@ async fn a_failed_clean_up_is_tried_again_soon(pool: &Pool) {
     q.dispatch(&Plain(Do::Fatal)).await.unwrap();
     drain(&q, pool).await;
     assert_eq!(count(pool, "rustango_jobs_failed").await, 1);
-    drop_runs(pool).await;
-    exec(
-        pool,
-        "CREATE TABLE rustango_job_runs (id INTEGER PRIMARY KEY)",
-    )
-    .await;
+    // The good table comes back whole: an empty one seen first ends the
+    // sweep well, and the next is an hour away.
+    DatabaseJobQueue::ensure_table(pool).await.unwrap();
+    old_runs(pool, None, "ok", 30 * DAY, 3).await;
+    exec(pool, "ALTER TABLE rustango_job_runs RENAME TO kept_runs").await;
+    // No key: PostgreSQL keeps the old key's name on the kept table.
+    exec(pool, "CREATE TABLE rustango_job_runs (id INTEGER)").await;
     let q = bare(pool)
         .run_history(RunHistory::new())
         .purge_failed_after(Duration::ZERO)
@@ -727,8 +728,7 @@ async fn a_failed_clean_up_is_tried_again_soon(pool: &Pool) {
     q.start().await;
     wait_count(pool, "rustango_jobs_failed", 0).await;
     drop_runs(pool).await;
-    DatabaseJobQueue::ensure_table(pool).await.unwrap();
-    old_runs(pool, None, "ok", 30 * DAY, 3).await;
+    exec(pool, "ALTER TABLE kept_runs RENAME TO rustango_job_runs").await;
     wait_count(pool, "rustango_job_runs", 0).await;
     q.shutdown().await;
 }
