@@ -33,7 +33,10 @@ pub struct Team {
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "rustango_admin_users",
-    admin(formfield_overrides = "password_hash: password")
+    admin(
+        formfield_overrides = "password_hash: password",
+        actions = "delete_selected"
+    )
 )]
 pub struct Member {
     #[rustango(primary_key)]
@@ -344,6 +347,45 @@ async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
         rustango::auth::passwords::verify(&second, &m.password_hash).unwrap_or(false),
         "an empty password box changed the password"
     );
+}
+
+/// `delete_selected` takes the users' SSO links along, as the delete page does.
+async fn bulk_delete_of_users_deletes_their_links(pool: &Pool) {
+    #[cfg(feature = "sso")]
+    {
+        use rustango::auth::sso::{link::key_sha256, SsoLink};
+        let site = Site::signed_in(pool).await;
+        let mut m = member_row(&unique_name(), "x".into(), None);
+        m.insert(pool).await.expect("member");
+        let id = *m.id.get().expect("pk");
+        let subject = unique_name();
+        let mut link = SsoLink {
+            id: Auto::default(),
+            provider_source: "admin".into(),
+            provider_id: 1,
+            issuer: "oidc".into(),
+            subject: subject.clone(),
+            key_sha256: key_sha256("oidc", &subject),
+            user_id: id,
+            created_at: Auto::default(),
+            provisioned: false,
+            last_used_at: None,
+        };
+        link.insert(pool).await.expect("link");
+        let form = encode(&[
+            ("action", "delete_selected"),
+            ("_selected", &id.to_string()),
+        ]);
+        let (status, body) = site
+            .request("POST", "/rustango_admin_users/__action", &form)
+            .await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        let gone = Member::objects().filter("id", id).fetch(pool).await;
+        assert!(gone.unwrap().is_empty(), "the user is still there");
+        let links = SsoLink::objects().filter("subject", subject).fetch(pool);
+        assert!(links.await.unwrap().is_empty(), "the link stayed");
+    }
+    let _ = pool;
 }
 
 /// A post with one comment per body; their keys.
@@ -888,6 +930,7 @@ tri_dialect_test! {
     setup: setup,
     scenarios: [
         inline_user_rows_run_the_derived_field_hooks,
+        bulk_delete_of_users_deletes_their_links,
         inline_edit_restamps_auto_now,
         untouched_line_breaks_change_no_row,
         edited_text_is_saved_with_lf,

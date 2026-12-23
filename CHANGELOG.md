@@ -58,6 +58,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Security
 
 - The sign-in hand-off value is now hidden in logs.
+- Deleting a user in an admin inline row deletes that user's SSO links, as the delete page does. Before, the links stayed, and a later user given the same id could be signed in through them. An inline row can no longer delete or deactivate the last active operator.
 - A user edited or added in an admin inline row gets a hashed password that passed the password policy, and unticking `active` there ends their sessions. Before, the typed password was stored as it was. Inline rows now run every `AdminDerivedField` hook, as the row's own page does. See UPGRADING.md.
 - The audit log stores `[set]` or `[changed]` for a foreign key whose target key is a secret, such as a session's token. Before, it stored the key itself. Rows written before keep it: remove them with `audit-cleanup` if you audit such a table.
 - The audit log masks a secret column that only a custom user model has, or any other model sharing a table. Before, it checked just the first model on the table, often the built-in `User`, and stored the value.

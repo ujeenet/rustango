@@ -52,6 +52,7 @@ use crate::core::{
 use crate::sql::{select_rows_as_json, ExecError, Pool};
 use std::collections::{HashMap, HashSet};
 
+use super::account_guard::{AccountRemoval, AccountsLeft};
 use super::errors::AdminError;
 use super::fk_choices::{FkChoices, FkWidget};
 use super::form_refusal::FormRefusal;
@@ -1753,6 +1754,7 @@ pub(crate) struct InlinePlan {
 struct TargetPlan {
     child: &'static ModelSchema,
     pk: &'static FieldSchema,
+    accounts: AccountRemoval,
     existing: Vec<InlineWrite>,
     inserts: Vec<InlineInsert>,
     /// `max_num` and every live row of the parent, recounted in the save tx.
@@ -1765,6 +1767,8 @@ enum InlineWrite {
         query: crate::core::UpdateQuery,
         /// Re-read after the write to check the row is still in scope.
         pk: SqlValue,
+        /// The row the plan was checked against.
+        before: serde_json::Value,
         audit: ChildAudit,
         /// An extra host's claim, as on its own page.
         #[cfg(feature = "tenancy")]
@@ -1772,8 +1776,7 @@ enum InlineWrite {
     },
     Delete {
         query: InlineRemove,
-        /// The entity PK the snapshot is filed under.
-        pk: String,
+        pk: SqlValue,
     },
 }
 
@@ -1859,7 +1862,7 @@ impl InlinePlan {
                     },
                     InlineWrite::Delete { pk, .. } => ChildSignal::Delete {
                         table,
-                        pk: pk.clone(),
+                        pk: pk.to_display_string(),
                     },
                 });
             }
@@ -2094,6 +2097,7 @@ async fn plan_target(
     let mut out = TargetPlan {
         child: target.child,
         pk: target.pk,
+        accounts: AccountRemoval::of(&state.pool, target.child).await?,
         existing: Vec::new(),
         inserts: Vec::new(),
         cap: None,
@@ -2245,7 +2249,6 @@ async fn plan_target(
                     return Err(refused("delete").into());
                 }
                 // `row_where` holds the live-rows scope, so a stamp lands once.
-                let pk_text = pk.to_display_string();
                 let query = match target.child.soft_delete_column {
                     Some(col) => {
                         let stamp = SqlValue::DateTime(chrono::Utc::now());
@@ -2253,16 +2256,15 @@ async fn plan_target(
                         InlineRemove::Soft(crate::core::UpdateQuery::new(
                             target.child,
                             set,
-                            target.row_where(pk),
+                            target.row_where(pk.clone()),
                         ))
                     }
                     None => InlineRemove::Hard {
-                        query: crate::core::DeleteQuery::new(target.child, target.row_where(pk)),
+                        query: crate::core::DeleteQuery::new(target.child, target.row_where(pk.clone())),
                         denied: super::views::cascade_denied(state, target.child),
                     },
                 };
-                out.existing
-                    .push(InlineWrite::Delete { query, pk: pk_text });
+                out.existing.push(InlineWrite::Delete { query, pk });
                 continue;
             }
 
@@ -2304,7 +2306,7 @@ async fn plan_target(
                 row: raw_pk.clone(),
                 slot: idx,
                 values: values.clone(),
-                stored: Some((pk.clone(), before)),
+                stored: Some((pk.clone(), before.clone())),
             });
             let audit = ChildAudit {
                 pk: pk.to_display_string(),
@@ -2320,6 +2322,7 @@ async fn plan_target(
             out.existing.push(InlineWrite::Update {
                 query,
                 pk,
+                before,
                 audit,
                 #[cfg(feature = "tenancy")]
                 claims,
@@ -2389,6 +2392,8 @@ pub(crate) enum InlineApplyError {
         child: &'static ModelSchema,
         action: &'static str,
     },
+    /// The save would leave no active operator.
+    Accounts(String),
     /// A child's hard delete would reach rows of `table` the user may not delete or change.
     Cascade { table: &'static str, how: Cascaded },
     /// A routing value another tenant holds.
@@ -2445,11 +2450,14 @@ pub(crate) async fn apply_plan_tx(
             ..SelectQuery::new(child)
         };
         let mut entries: Vec<crate::orm::audit::PendingEntry> = Vec::new();
+        // Judged after every write of this target: one row may replace another.
+        let mut left: Vec<AccountsLeft> = Vec::new();
         for write in target.existing {
             match write {
                 InlineWrite::Update {
                     query,
                     pk,
+                    before,
                     audit,
                     #[cfg(feature = "tenancy")]
                     claims,
@@ -2462,6 +2470,8 @@ pub(crate) async fn apply_plan_tx(
                     {
                         continue;
                     }
+                    let rows = std::slice::from_ref(&before);
+                    left.push(AccountsLeft::lock(tx, table, rows).await.map_err(refused)?);
                     let written = crate::orm::audit::update_one_with_row_diff_tx(
                         tx,
                         &query,
@@ -2498,9 +2508,18 @@ pub(crate) async fn apply_plan_tx(
                     {
                         return Err(InlineApplyError::Cascade { table, how });
                     }
+                    let (rows, pks) = (std::slice::from_ref(&row), std::slice::from_ref(&pk));
+                    left.push(
+                        target
+                            .accounts
+                            .before(tx, table, rows, pks)
+                            .await
+                            .map_err(refused)?,
+                    );
                     if query.run(tx).await.map_err(refused)? == 0 {
                         continue;
                     }
+                    let pk = pk.to_display_string();
                     entries.push(super::audit::admin_row_snapshot_entry(
                         child,
                         pk.clone(),
@@ -2560,6 +2579,11 @@ pub(crate) async fn apply_plan_tx(
                 pk: key,
                 change: false,
             });
+        }
+        for accounts in left {
+            if let Some(why) = accounts.check(tx).await.map_err(refused)? {
+                return Err(InlineApplyError::Accounts(why));
+            }
         }
         // As on the child's own page: in `tx` for an `audit(...)` child,
         // else best-effort after the commit.
