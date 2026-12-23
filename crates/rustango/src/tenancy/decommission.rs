@@ -812,21 +812,20 @@ fn unidentified(e: &str) -> TenancyError {
 const BROUGHT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Refuse database `database` on `server`, called `what`, when a tenant
-/// other than `id` may be using it, going by the URLs.
-pub(super) async fn refuse_named_elsewhere<DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    registry: &crate::sql::Pool,
-    id: i64,
+/// other than `id` (`None`: any tenant) may be using it, going by the URLs.
+pub(super) async fn refuse_named_elsewhere(
+    urls: &super::pools::TenantUrls,
+    id: Option<i64>,
     server: &super::DbServer,
     database: &crate::sql::DatabaseName,
     what: &str,
 ) -> Result<(), TenancyError> {
     let others: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Database))
-        .fetch(registry)
+        .fetch(urls.registry())
         .await?;
-    for other in others.iter().filter(|o| o.id.get().copied() != Some(id)) {
-        let url = pools.pool_login(other).await.map_err(|_| {
+    for other in others.iter().filter(|o| o.id.get().copied() != id) {
+        let url = urls.pool_login(other).await.map_err(|_| {
             TenancyError::Validation(format!(
                 "cannot resolve tenant `{}`'s database URL to rule out a shared database",
                 other.slug
@@ -862,9 +861,8 @@ async fn check_server_drop<DB: TenantDb>(
     let id = org.id.require()?;
     let backend = tenant.server.backend;
     refuse_named_elsewhere(
-        pools,
-        registry,
-        id,
+        &pools.tenant_urls(),
+        Some(id),
         &tenant.server,
         &tenant.database,
         "this tenant's database",

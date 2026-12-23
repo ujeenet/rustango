@@ -2826,6 +2826,60 @@ async fn a_leftover_under_another_name_is_reclaimed(pool: &Pool) {
     env.clean(&[&old, &kept]).await;
 }
 
+/// A live tenant whose link failed and whose slug changed looks like a dead
+/// run's record under the old slug: its database stays.
+async fn a_renamed_tenant_keeps_its_unlinked_database(pool: &Pool) {
+    use rustango::sql::UpdaterPool as _;
+    if Needs::TenantDatabases
+        .unmet(pool, "a_renamed_tenant_keeps_its_unlinked_database")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let (old, now) = (slug("oldname"), slug("newname"));
+    env.clean(&[&old, &now]).await;
+    env.add_server("main").await;
+    typed!(env.registry, p => {
+        provision_with(&env, &p, &now).await.expect("provisioned");
+    });
+    let of_old = || TenantDatabase::objects().where_(TenantDatabase::org_slug.eq(old.clone()));
+    let record = TenantDatabase::objects()
+        .where_(TenantDatabase::org_slug.eq(now.clone()))
+        .first(&env.registry)
+        .await
+        .unwrap()
+        .expect("record");
+    TenantDatabase::objects()
+        .where_(TenantDatabase::org_slug.eq(now.clone()))
+        .update()
+        .set("org_slug", old.clone())
+        .set("org_id", None::<i64>)
+        .set(
+            "created_at",
+            chrono::Utc::now() - chrono::Duration::hours(1),
+        )
+        .execute(&env.registry)
+        .await
+        .unwrap();
+    // Fresh pools: no open session protects the database.
+    typed!(env.registry, p => {
+        let err = provision_with(&env, &p, &old).await.expect_err("refused");
+        assert!(err.to_string().contains(now.as_str()), "{err}");
+    });
+    assert!(
+        named_database_exists(&env, &record.database_name).await,
+        "a live tenant's database was dropped"
+    );
+    let left = of_old().fetch(&env.registry).await.unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].created && left[0].org_id.is_none());
+    env.clean(&[&old, &now]).await;
+}
+
 /// The only saved server is switched off: a name-only create is refused,
 /// not put in a schema.
 async fn the_only_server_turned_off_is_no_default(pool: &Pool) {
@@ -3014,6 +3068,7 @@ tri_dialect_test! {
         an_interrupted_app_database_can_be_made_again,
         asking_again_repairs_an_app_database,
         a_leftover_under_another_name_is_reclaimed,
+        a_renamed_tenant_keeps_its_unlinked_database,
         the_only_server_turned_off_is_no_default,
         a_failed_create_undoes_newest_first,
         a_resumed_first_admin_is_a_rerun,

@@ -1209,7 +1209,7 @@ async fn provision_on_server<DB: TenantDb>(
         server,
         &request.slug,
         &database,
-        &registry,
+        &pools.tenant_urls(),
         &|| pools.login_deriver().cloned(),
         rep,
     )
@@ -1481,6 +1481,7 @@ pub(super) async fn run_setup<DB: TenantDb>(
         org: org.clone(),
         pool: pool.clone(),
         registry: registry.clone(),
+        urls: pools.tenant_urls(),
         first_admin,
         rerun,
         server: server_access(&registry, org).await,
@@ -3047,10 +3048,11 @@ async fn reclaim(
     server: &super::DbServer,
     slug: &str,
     name: &crate::sql::DatabaseName,
-    registry: &crate::sql::Pool,
+    urls: &super::pools::TenantUrls,
     rep: &Reporter<'_>,
 ) -> Result<(), TenancyError> {
     type T = super::TenantDatabase;
+    let registry = urls.registry();
     let mut left: Vec<T> = T::objects()
         .where_(T::server_name.eq(server.name.clone()))
         .where_(T::database_name.eq(name.to_string()))
@@ -3072,13 +3074,13 @@ async fn reclaim(
         let old = crate::sql::DatabaseName::new(record.database_name.clone()).map_err(bad)?;
         let same = record.server_name == server.name;
         let done = if same {
-            reclaim_record(admin, record, registry).await?
+            reclaim_record(admin, server, record, urls).await?
         } else {
             let other = super::db_server::get(registry, &record.server_name).await?;
             let admin = other
                 .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
                 .await?;
-            let done = reclaim_record(&admin, record, registry).await;
+            let done = reclaim_record(&admin, &other, record, urls).await;
             admin.close().await;
             done?
         };
@@ -3110,12 +3112,16 @@ async fn reclaim(
 
 /// Deal with a `record` an interrupted run left on `admin`'s server. A
 /// database the record says rustango created is dropped; one it may not
-/// have created is never dropped. Refused while its tenant or run lives.
+/// have created is never dropped. Refused while its tenant or run lives, or
+/// while any tenant's URL may name it: a failed link and a changed slug
+/// leave a live tenant's record looking dead.
 pub(super) async fn reclaim_record(
     admin: &super::server_admin::ServerAdmin,
+    saved: &super::DbServer,
     record: super::TenantDatabase,
-    registry: &crate::sql::Pool,
+    urls: &super::pools::TenantUrls,
 ) -> Result<Reclaimed, TenancyError> {
+    let registry = urls.registry();
     let name = crate::sql::DatabaseName::new(record.database_name.clone())
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
     let server = &record.server_name;
@@ -3141,6 +3147,8 @@ pub(super) async fn reclaim_record(
         record.delete(registry).await?;
         return Ok(Reclaimed::Nothing);
     }
+    let what = format!("database `{name}` on server `{server}`");
+    super::decommission::refuse_named_elsewhere(urls, None, saved, &name, &what).await?;
     // The login the record names; a SQLite registry records none, so the
     // one this run would have made. An app's database has no login of its own.
     let login = match record.login()? {
@@ -3231,11 +3239,11 @@ impl ServerDatabase {
         server: &super::DbServer,
         slug: &str,
         database: &str,
-        registry: &crate::sql::Pool,
+        urls: &super::pools::TenantUrls,
         deriver: &super::logins::fleet::Deriver<'_>,
         rep: &Reporter<'_>,
     ) -> Result<Self, TenancyError> {
-        match Self::create_inner(&admin, server, slug, database, registry, deriver, rep).await {
+        match Self::create_inner(&admin, server, slug, database, urls, deriver, rep).await {
             Ok((created, record)) => Ok(Self {
                 admin,
                 created,
@@ -3254,11 +3262,12 @@ impl ServerDatabase {
         server: &super::DbServer,
         slug: &str,
         database: &str,
-        registry: &crate::sql::Pool,
+        urls: &super::pools::TenantUrls,
         deriver: &super::logins::fleet::Deriver<'_>,
         rep: &Reporter<'_>,
     ) -> Result<(super::server_admin::Created, super::TenantDatabase), TenancyError> {
         use super::server_admin::CreateStage;
+        let registry = urls.registry();
         let stage_step = |s: CreateStage| match s {
             CreateStage::Login => ProvisionStep::CreateLogin,
             CreateStage::Grant => ProvisionStep::Grant,
@@ -3284,7 +3293,7 @@ impl ServerDatabase {
             || crate::sql::Login::new(super::server_admin::tenant_login_name(&name)),
             |(l, _, _)| l.login().clone(),
         );
-        if let Err(e) = reclaim(admin, server, slug, &name, registry, rep).await {
+        if let Err(e) = reclaim(admin, server, slug, &name, urls, rep).await {
             return rep.fail(ProvisionStep::CreateDatabase, e).await;
         }
         let mut record = super::TenantDatabase {

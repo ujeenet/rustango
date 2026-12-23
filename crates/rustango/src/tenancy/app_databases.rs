@@ -63,11 +63,12 @@ pub(super) async fn check<DB: TenantDb>(
 ) -> Result<Vec<TenantDatabase>, TenancyError> {
     let records = TenantDatabase::app_databases(registry, org).await?;
     let id = org.id.require()?;
+    let urls = pools.tenant_urls();
     for record in records.iter().filter(|r| r.created) {
         let server = db_server::get(registry, &record.server_name).await?;
         let database = name_of(record)?;
         let what = format!("app database `{database}`");
-        refuse_named_elsewhere(pools, registry, id, &server, &database, &what).await?;
+        refuse_named_elsewhere(&urls, Some(id), &server, &database, &what).await?;
         let admin = Admin::of(org, own, &server).await?;
         let doomed = Doomed {
             admin: admin.get().server(),

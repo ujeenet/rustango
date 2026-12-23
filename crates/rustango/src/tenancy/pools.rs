@@ -531,6 +531,68 @@ impl LoginSecrets {
             deriver: cell,
         }
     }
+
+    /// The deriver, its secrets read here on first use.
+    fn deriver(&self) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
+        self.deriver
+            .get_or_init(super::logins::LoginDeriver::from_env)
+            .as_ref()
+            .map_err(|e| super::logins::LoginError::Secret(e.clone()))
+    }
+}
+
+/// How a fleet's tenant URLs resolve, without its pools: owned, so an app's
+/// setup hook can ask too.
+#[derive(Clone)]
+pub(crate) struct TenantUrls {
+    registry: crate::sql::Pool,
+    template: Option<String>,
+    secrets: TenantSecrets,
+    logins: Arc<LoginSecrets>,
+}
+
+impl TenantUrls {
+    pub(crate) fn registry(&self) -> &crate::sql::Pool {
+        &self.registry
+    }
+
+    /// See [`TenantPools::pool_login`].
+    pub(crate) async fn pool_login(
+        &self,
+        org: &Org,
+    ) -> Result<super::logins::PoolLogin, TenancyError> {
+        let reference = self.database_url_ref(org)?;
+        let url = self.secrets.resolve(&reference).await?;
+        let generation = super::logins::LoginGeneration::of(org)?;
+        let login = super::logins::PoolLogin::resolve(
+            &org.slug,
+            url,
+            org.database_url.is_none(),
+            generation,
+            &|| self.logins.deriver(),
+        )?;
+        // Derived logins only: a cold build of any other reads no record.
+        if login.is_derived() {
+            let record = super::db_server::TenantDatabase::of_org(&self.registry, org).await?;
+            let recorded = record.and_then(|r| r.login_name);
+            login.check_record(&org.slug, recorded.as_deref())?;
+        }
+        Ok(login)
+    }
+
+    /// `org`'s `database_url` reference, else the template's.
+    fn database_url_ref<'o>(
+        &self,
+        org: &'o Org,
+    ) -> Result<std::borrow::Cow<'o, str>, TenancyError> {
+        match (org.database_url.as_deref(), &self.template) {
+            (Some(url), _) => Ok(url.into()),
+            (None, Some(template)) => Ok(template.replace("{slug}", &org.slug).into()),
+            (None, None) => Err(TenancyError::MissingDatabaseUrl {
+                slug: org.slug.clone(),
+            }),
+        }
+    }
 }
 
 /// A schema role's refused connect, typed. The pool set the role up, so a
@@ -1107,6 +1169,16 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self.registry
     }
 
+    /// How this fleet's tenant URLs resolve.
+    pub(crate) fn tenant_urls(&self) -> TenantUrls {
+        TenantUrls {
+            registry: self.registry.clone(),
+            template: self.url_template.clone(),
+            secrets: self.secrets.clone(),
+            logins: Arc::clone(&self.secrets_for_logins),
+        }
+    }
+
     /// How `database_url` references are opened and stored.
     pub(crate) fn secrets(&self) -> &TenantSecrets {
         &self.secrets
@@ -1131,11 +1203,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub(crate) fn login_deriver(
         &self,
     ) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
-        self.secrets_for_logins
-            .deriver
-            .get_or_init(super::logins::LoginDeriver::from_env)
-            .as_ref()
-            .map_err(|e| super::logins::LoginError::Secret(e.clone()))
+        self.secrets_for_logins.deriver()
     }
 
     /// Refuse to store a password URL that cannot be sealed.
@@ -2053,23 +2121,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self,
         org: &Org,
     ) -> Result<super::logins::PoolLogin, TenancyError> {
-        let reference = self.database_url_ref(org)?;
-        let url = self.resolve_secret(&reference).await?;
-        let generation = super::logins::LoginGeneration::of(org)?;
-        let login = super::logins::PoolLogin::resolve(
-            &org.slug,
-            url,
-            org.database_url.is_none(),
-            generation,
-            &|| self.login_deriver(),
-        )?;
-        // Derived logins only: a cold build of any other reads no record.
-        if login.is_derived() {
-            let record = super::db_server::TenantDatabase::of_org(&self.registry, org).await?;
-            let recorded = record.and_then(|r| r.login_name);
-            login.check_record(&org.slug, recorded.as_deref())?;
-        }
-        Ok(login)
+        self.tenant_urls().pool_login(org).await
     }
 
     /// Open a pool on `login`; when the server refuses its password, on the
@@ -2086,20 +2138,6 @@ impl<DB: TenantDb> TenantPools<DB> {
             build_database_pool::<DB>(&org.slug, &url, config, min).await
         };
         Ok(login.connect(&org.slug, open).await?)
-    }
-
-    /// `org`'s `database_url` reference, else [`Self::url_template`]'s.
-    fn database_url_ref<'o>(
-        &self,
-        org: &'o Org,
-    ) -> Result<std::borrow::Cow<'o, str>, TenancyError> {
-        match (org.database_url.as_deref(), &self.url_template) {
-            (Some(url), _) => Ok(url.into()),
-            (None, Some(template)) => Ok(template.replace("{slug}", &org.slug).into()),
-            (None, None) => Err(TenancyError::MissingDatabaseUrl {
-                slug: org.slug.clone(),
-            }),
-        }
     }
 
     /// A `database_url` value (literal or secret reference) as a literal URL.

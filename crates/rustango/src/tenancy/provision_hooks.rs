@@ -642,6 +642,7 @@ struct Inner {
     org: Org,
     pool: Pool,
     registry: Pool,
+    urls: super::pools::TenantUrls,
     first_admin: Option<FirstAdmin>,
     rerun: bool,
     server: Option<ServerAccess>,
@@ -664,6 +665,7 @@ pub(crate) struct ContextParts {
     pub(crate) org: Org,
     pub(crate) pool: Pool,
     pub(crate) registry: Pool,
+    pub(crate) urls: super::pools::TenantUrls,
     pub(crate) first_admin: Option<FirstAdmin>,
     pub(crate) rerun: bool,
     pub(crate) server: Option<ServerAccess>,
@@ -680,6 +682,7 @@ impl ProvisionContext {
                 org: parts.org,
                 pool: parts.pool,
                 registry: parts.registry,
+                urls: parts.urls,
                 first_admin: parts.first_admin,
                 rerun: parts.rerun,
                 server: parts.server,
@@ -894,7 +897,7 @@ impl ProvisionContext {
             other => {
                 // Refused while its tenant lives; else a dead run's, dropped.
                 if let Some(left) = other {
-                    super::provision::reclaim_record(admin, left, registry)
+                    super::provision::reclaim_record(admin, &access.server, left, &self.inner.urls)
                         .await?
                         .or_refuse(db)?;
                 }

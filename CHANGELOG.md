@@ -138,7 +138,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A purge checks the databases an app's setup made as it checks the tenant's own, before it changes anything, and drops them after the tenant's own database. It ends the tenant's sessions in them, and on MySQL and MariaDB takes back every grant on them; so does a failed setup's undo.
 - A database that a stopped setup may have left is named in the purge's report and run, never dropped. `create_database` asked again grants the rights again, and makes a database that is gone.
 - A purge waits for a running setup, and a setup for a running purge.
-- A run that died before the tenant's row existed no longer keeps its slug or its database: the next run for that slug drops it, also when databases get random names.
+- A run that died before the tenant's row existed no longer keeps its slug or its database: the next run for that slug drops it, also when databases get random names. A database that any tenant's URL may name is never dropped there.
 - The provisioning webhook answers 403, not 500, when no slug is free, and 503 when a database is in use, so a sender repeats only what can work later.
 - A slug made from a name skips slugs of open runs and names the schema or database checks refuse; a webhook retry whose slug was taken makes a new one.
 - `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
