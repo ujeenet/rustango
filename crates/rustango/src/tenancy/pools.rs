@@ -450,11 +450,14 @@ pub(super) enum PoolSource {
     },
 }
 
-/// Which derived login a pool logs in as, beside the name its URL or schema
-/// gives: the org's `login_generation` (a bump on any pod is a miss here)
-/// and the secrets it derives from. Two integers: compared per request.
+/// Whose pool it is and which derived login it logs in as, beside the name
+/// its URL or schema gives: the org row, its `login_generation` (a bump on
+/// any pod is a miss here) and the secrets it derives from. Compared per request.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct LoginFingerprint {
+    /// The org row: a tenant re-created under the slug elsewhere never
+    /// gets the old one's pool, which may still hold its dropped storage.
+    org: Option<i64>,
     generation: i32,
     secrets: u64,
 }
@@ -479,6 +482,7 @@ impl PoolSource {
 impl LoginFingerprint {
     fn of(org: &Org, secrets: &LoginSecrets) -> Self {
         Self {
+            org: org.id.get().copied(),
             generation: org.login_generation,
             secrets: secrets.id,
         }
@@ -3949,6 +3953,41 @@ mod tests {
         }
     }
 
+    /// A tenant purged and re-created under its slug by another process gets
+    /// a new pool: the old one still holds the deleted file open.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_re_created_tenant_never_gets_the_old_tenants_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let template = format!("sqlite:{}/{{slug}}.db", dir.path().display());
+        let pools = TenantPools::new(registry).url_template(template);
+        let org = |id: i64| {
+            crate::testkit::org_with(|o| {
+                o.id = crate::sql::Auto::Set(id);
+                o.slug = "reused".into();
+                o.backend_kind = BackendKind::Sqlite;
+            })
+        };
+        let file = dir.path().join("reused.db");
+        std::fs::File::create(&file).unwrap();
+        let old = pools.scoped_pool(&org(1)).await.unwrap();
+        crate::sql::raw_execute_pool("CREATE TABLE secret (v TEXT)", Vec::new(), &old)
+            .await
+            .unwrap();
+        // `purge-tenant` and `create-tenant` in another process.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::File::create(&file).unwrap();
+        let new = pools.scoped_pool(&org(2)).await.unwrap();
+        let tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
+            .fetch_one(new.as_sqlite().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(tables, 0, "the new tenant reads the purged tenant's file");
+    }
+
     /// Counts lookups and parks each one briefly, so concurrent misses overlap.
     #[cfg(feature = "sqlite")]
     struct CountingSecrets(Arc<std::sync::atomic::AtomicUsize>);
@@ -4169,6 +4208,17 @@ mod tests {
         assert!(PoolSource::database(&old, &s) == PoolSource::database(&old.clone(), &s));
     }
 
+    /// Another org row under the same slug is a miss, in either mode.
+    #[test]
+    fn another_org_under_the_slug_is_a_cache_miss() {
+        let old = crate::testkit::org_with(|o| o.id = crate::sql::Auto::Set(1));
+        let mut new = old.clone();
+        new.id = crate::sql::Auto::Set(2);
+        let s = LoginSecrets::new(None);
+        assert!(PoolSource::database(&old, &s) != PoolSource::database(&new, &s));
+        assert!(PoolSource::schema(&old, "acme", &s) != PoolSource::schema(&new, "acme", &s));
+    }
+
     /// Pools built on other login secrets are a miss, read or not.
     #[test]
     fn other_login_secrets_are_a_cache_miss() {
@@ -4185,6 +4235,7 @@ mod tests {
         let source = PoolSource::Database {
             url: None,
             login: LoginFingerprint {
+                org: None,
                 generation: 0,
                 secrets: 0,
             },
