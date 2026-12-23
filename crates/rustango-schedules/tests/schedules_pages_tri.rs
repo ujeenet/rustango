@@ -851,7 +851,7 @@ async fn a_read_only_admin_writes_nothing(pool: &Pool) {
 }
 
 /// As `traced_queue` gives an app: a queue whose type this crate cannot name.
-struct Wrapped(DatabaseJobQueue);
+struct Wrapped(#[allow(dead_code)] Arc<DatabaseJobQueue>);
 
 /// The pages and their buttons work however the app hands out its queue, and a
 /// job started there goes to the queue's own name.
@@ -873,13 +873,12 @@ async fn the_pages_work_with_a_wrapped_queue(pool: &Pool) {
         schedules().install(&queue).await.unwrap();
         // The look for the name left nothing behind.
         assert_eq!(jobs(pool, CLOCK).await, 1);
-        let queue = Arc::new(Wrapped(queue));
+        let queue = Arc::new(queue);
         let app = builder(pool).build();
         let app = if wrapped {
-            app.layer(Extension(Arc::clone(&queue)))
+            app.layer(Extension(Arc::new(Wrapped(Arc::clone(&queue)))))
         } else {
-            let plain = DatabaseJobQueue::new(pool.clone());
-            app.layer(Extension(Arc::new(plain)))
+            app.layer(Extension(Arc::clone(&queue)))
         };
         let (root, _) = login(&app, pool, None).await;
         let r = send(&app, "GET", "/sched_schedule", "", &root).await;
@@ -889,12 +888,72 @@ async fn the_pages_work_with_a_wrapped_queue(pool: &Pool) {
         assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
         assert_eq!(jobs(pool, Doomed::NAME).await, 1);
         // Only workers of the same name take it.
-        queue.0.start().await;
+        queue.start().await;
         until("the job ran", || async {
             jobs(pool, Doomed::NAME).await == 0
         })
         .await;
-        queue.0.shutdown().await;
+        queue.shutdown().await;
+    }
+}
+
+/// "Run now" for a job nobody handles: the app's own queue refuses it, behind a
+/// wrapper it is stored and waits.
+async fn run_now_needs_a_handler(pool: &Pool) {
+    for wrapped in [false, true] {
+        setup(pool).await;
+        let queue = DatabaseJobQueue::new(pool.clone());
+        schedules().install(&queue).await.unwrap();
+        let queue = Arc::new(queue);
+        let app = builder(pool).build();
+        let app = if wrapped {
+            app.layer(Extension(Arc::new(Wrapped(queue))))
+        } else {
+            app.layer(Extension(queue))
+        };
+        let (root, _) = login(&app, pool, None).await;
+        let uri = format!("/sched_schedule/{}/run", id_of(pool, "nightly").await);
+        let r = send(&app, "POST", &uri, "seen=0", &root).await;
+        if wrapped {
+            assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+        } else {
+            assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+            assert!(r.body.contains("has no handler"), "{}", r.body);
+        }
+        let stored = jobs(pool, Doomed::NAME).await;
+        assert_eq!(stored, i64::from(wrapped));
+    }
+}
+
+/// The admin reaches the queue's database by another address, and a queue
+/// without schedules never hides or replaces those of the admin's database.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_admin_may_use_another_address() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let open = |file: &str| {
+        let url = format!("sqlite://{}/{file}?mode=rwc", dir.path().display());
+        async move { Pool::connect(&url).await.unwrap() }
+    };
+    let (pool, other) = (open("app.db").await, open("sub/../app.db").await);
+    assert_ne!(pool.scope_key(), other.scope_key());
+    setup(&pool).await;
+    let queue = queue(&pool).await;
+    let app = builder(&other).build().layer(Extension(queue));
+    let (root, _) = login(&app, &other, None).await;
+    let r = send(&app, "GET", "/sched_schedule", "", &root).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("nightly"), "{}", r.body);
+
+    let empty = Arc::new(DatabaseJobQueue::new(open("empty.db").await));
+    for (admin, status) in [
+        (&pool, StatusCode::OK),
+        (&other, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let app = builder(admin).build().layer(Extension(Arc::clone(&empty)));
+        let r = send(&app, "GET", "/sched_schedule", "", &root).await;
+        assert_eq!(r.status, status, "{}", r.body);
     }
 }
 
@@ -926,6 +985,7 @@ tri_dialect_test! {
         opening_the_page_repairs_the_clock,
         a_read_only_admin_writes_nothing,
         the_pages_work_with_a_wrapped_queue,
+        run_now_needs_a_handler,
         without_schedules_the_page_says_so,
     ],
 }

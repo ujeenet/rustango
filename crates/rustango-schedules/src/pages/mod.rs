@@ -4,7 +4,7 @@
 mod form;
 mod show;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Body;
 use axum::extract::{FromRequest as _, FromRequestParts as _, Path};
@@ -14,6 +14,7 @@ use axum::response::{IntoResponse as _, Redirect, Response};
 use chrono::Utc;
 use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
 use rustango::core::{Column as _, Model as _};
+use rustango::jobs::DatabaseJobQueue;
 use rustango::sql::Pool;
 use serde_json::{json, Value};
 
@@ -23,8 +24,8 @@ use form::{Form, Posted};
 const TABLE: &str = ScheduleRow::SCHEMA.table;
 
 /// What `install` and `install_tenant` were called with: the code's
-/// declarations, the same for every tenant, never a tenant's data. Kept here,
-/// as the app may hand its queue to handlers as a type this crate cannot name.
+/// declarations, the same for every tenant, never a tenant's data. The app's
+/// come with a way to its queue, for one wrapped in a type this crate cannot name.
 static INSTALLED: Mutex<Installed> = Mutex::new(Installed {
     apps: Vec::new(),
     #[cfg(feature = "tenancy")]
@@ -267,6 +268,10 @@ impl Page {
 
 /// The schedules and database of this admin: a tenant admin's are its
 /// tenant's, and never the app's own.
+///
+/// The app's own queue comes first: it wakes a worker at once and refuses a job
+/// without a handler. Wrapped in another type it is not found, and what
+/// `install` kept for the admin's database stands in.
 #[cfg_attr(not(feature = "tenancy"), allow(unused_variables))]
 fn installed(ctx: &AdminViewCtx, pool: &Pool, req: &Request<Body>) -> Option<(Schedules, Home)> {
     let slot = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -277,7 +282,13 @@ fn installed(ctx: &AdminViewCtx, pool: &Pool, req: &Request<Body>) -> Option<(Sc
         queue.tenant()?;
         return Some((slot.tenants.clone()?, Home::from(queue)));
     }
-    slot.on(pool)
+    let queue = req.extensions().get::<Arc<DatabaseJobQueue>>();
+    // Only with schedules of the queue's own database.
+    let own = queue.and_then(|queue| {
+        let (schedules, _) = slot.on(queue.pool())?;
+        Some((schedules, Home::from(Arc::clone(queue))))
+    });
+    own.or_else(|| slot.on(pool))
 }
 
 fn alert(ctx: &AdminViewCtx, status: StatusCode, why: &str) -> Response {
@@ -520,8 +531,6 @@ async fn delete(mut page: Page) -> Answer {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use rustango::jobs::DatabaseJobQueue;
-    use std::sync::Arc;
 
     /// An admin gets the schedules of its own database, or none.
     #[tokio::test]
