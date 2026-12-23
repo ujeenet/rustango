@@ -74,8 +74,8 @@ pub(crate) fn main() -> ExitCode {
         Some("new") => match cmd_new(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("error: {e}");
-                ExitCode::from(1)
+                eprintln!("error: {}", e.message);
+                ExitCode::from(e.code)
             }
         },
         Some("--help") | Some("-h") | None => {
@@ -593,16 +593,34 @@ impl NewFlags {
     }
 }
 
-fn cmd_new(args: &[String]) -> Result<(), String> {
+/// Why `new` stopped: exit 2 for wrong arguments, 1 for a failure.
+struct NewError {
+    code: u8,
+    message: String,
+}
+
+impl NewError {
+    fn usage(message: String) -> Self {
+        Self { code: 2, message }
+    }
+}
+
+impl From<String> for NewError {
+    fn from(message: String) -> Self {
+        Self { code: 1, message }
+    }
+}
+
+fn cmd_new(args: &[String]) -> Result<(), NewError> {
     // A bare `new` on a terminal is a request for the wizard; piped or in CI
     // it stays the old "missing project name" error, so scripts don't hang on
     // a prompt nobody can answer.
     let asked = args.iter().any(|a| a == "-i" || a == "--interactive");
     let bare = args.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let mut flags = parse_new_flags(args, asked || bare)?;
+    let mut flags = parse_new_flags(args, asked || bare).map_err(NewError::usage)?;
     if let Some(raw) = flags.rustango_path.take() {
         let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
-        flags.rustango_path = Some(local_checkout(&raw, &cwd)?);
+        flags.rustango_path = Some(local_checkout(&raw, &cwd).map_err(NewError::usage)?);
     }
     let parsed = if flags.interactive {
         let named = !flags.name.is_empty();
@@ -610,16 +628,18 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     } else {
         flags.resolve()
     };
-    validate_features(&parsed.features, parsed.template)?;
-    validate_name(&parsed.name)?;
-    validate_alias(&parsed.name, parsed.dep)?;
+    validate_features(&parsed.features, parsed.template)
+        .and_then(|()| validate_name(&parsed.name))
+        .and_then(|()| validate_alias(&parsed.name, parsed.dep))
+        .map_err(NewError::usage)?;
 
     let root = PathBuf::from(&parsed.name);
     if root.exists() {
         return Err(format!(
             "destination directory `{}` already exists — pick a fresh name or remove it first",
             root.display()
-        ));
+        )
+        .into());
     }
 
     println!(

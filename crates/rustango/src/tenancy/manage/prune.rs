@@ -40,7 +40,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
         return Ok(());
     }
     if registry_only && slug.is_some() {
-        return Err(TenancyError::Validation(
+        return Err(super::args::usage_error(
             "--registry and --tenant name different databases — pass one".into(),
         ));
     }

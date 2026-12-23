@@ -10,6 +10,7 @@
 
 use std::io::Write;
 
+use crate::cli_args::ArgError;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::manage::args::next_value;
 
@@ -56,11 +57,12 @@ fn startapp_in<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
+    super::args::reject_leading_flag(args, "startapp", "app name", &usage())?;
     let mut iter = args.iter();
     let app_name = iter
         .next()
         .cloned()
-        .ok_or_else(|| TenancyError::Validation(usage()))?;
+        .ok_or_else(|| super::args::usage_error(usage()))?;
     let mut with_manage_bin = false;
     let mut with_bootstrap = false;
     let mut into: Option<String> = None;
@@ -81,9 +83,7 @@ fn startapp_in<W: Write>(
                 let _ = next_value(&mut iter, "--app-name")?;
             }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "startapp: unknown argument `{other}` (run --help for usage)"
-                )));
+                return Err(ArgError::unexpected("startapp", other, &usage()).into());
             }
         }
     }

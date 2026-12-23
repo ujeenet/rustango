@@ -18,6 +18,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A complete set of separate database variables (`DB_HOST`, `DB_USER`, `DB_NAME`) now wins over `DATABASE_URL`. Before, `DATABASE_URL` won. An incomplete set beside a URL is ignored, also one that lacks the password or the TLS option the URL has. A `DATABASE_URL` from the shell wins over `DB_*` from `.env`. One warning names the address in use, without the password. This also decides where migrations run: see UPGRADING.md.
 - `DbDriver::default_port` returns an `Option`: the new `DbDriver::Sqlite` has no port.
 - The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count, and so does a comma after a closure's last parameter. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
+- Wrong arguments to a `manage` command always exit with 65. Tenant commands, `run-server`, `run-workers` and commands built with `ArgSpec` used to exit with 1. The error is the new `TenancyError::Usage` or `MigrateError::Usage`. See UPGRADING.md.
+- Commands that take no arguments, such as `status`, `about` and `createeventstable`, refuse one. Before, they ignored it and ran.
 
 ### Changed
 
@@ -43,6 +45,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
 - `ErrorCode`: the list of all error codes, with `ApiError::from_code` and `ApiError::with_retry_after`. The docs have the table.
 - `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
@@ -74,11 +77,18 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - MySQL and MariaDB: an `update` that sets a column and also reads it through a JSON path, a subquery or the table's own name reads the old value, as on PostgreSQL and SQLite. Before, it stored the new one. Two such values that need each other's column are refused, as a plain swap is.
 - After `union`, `union_all`, `intersection` or `difference`, a filter, a join, `distinct`, `select_related` or a scope change fails with the new `QueryError::AfterSetOperation`. Before, it reached only the first queryset, so `find` and `contains_pk` could answer for the wrong row. `earliest` and `latest` read the merged rows; on a nullable column they fail too. `none()` before a set operation empties only that queryset.
 - `delete` and `update` on a `distinct_on` queryset fail with the new `QueryError::DistinctOnDml`, also with a limit, and so do `prune` and `prune --pretend`. Before, the `distinct_on` was dropped and every matching row was written.
+- `atomic_requests` reads a write's body, up to 2 MiB, before its block begins. Before, a client that sent its body slowly held a pool connection in an open transaction, so a few such clients could leave no connection for anyone else.
 - The two-factor pages of a tenant user work in an app with its own routes, as every new project has: `/account/totp`, `/account/totp/disable` and the code step `/login/totp` answered 404. See UPGRADING.md if your app has a page of its own there.
 - A `sum` over a decimal or float column of a joined model keeps its fraction. Before, the total was rounded to a whole number on every database: `13.15` came back as `13`. Relation totals (`annotate_sum` and the like) over a `Decimal` read back as `Decimal` on SQLite too. See UPGRADING.md.
+- `dbmigrate down` after a run that stopped part way undoes every operation that ran. On PostgreSQL and SQLite it could undo only the first of several schema changes made in one step.
+- `dbmigrate apply --resume-forward` brings back every operation the rollback undid. It could mark a migration as applied while its columns were missing.
+- `migrate-tenant-storage` refuses a tenant that has sibling schemas from `[tenancy.schema_aliases]`. It moved only the tenant's own schema or database and left the siblings and their data behind.
+- Rolling back a drop with `"restore": "archive"` is fast on a big table: `dbmigrate down` adds an index to the archive before it copies the values back. Before, each row read the whole archive.
 - MySQL and MariaDB: `x IN (...) AND y >= ...` uses an index on `(x, y)` for the range again. A list of up to 128 values goes as plain values, padded to 1, 4, 16, 64 or 128 so few statement texts exist; a longer one is still one JSON value. With 300,000 rows and four values the read took 13 ms in place of 36, and MariaDB no longer scans the table.
 - MySQL and MariaDB: a `sum` over an integer column that is too big for an `i64` is an error, as on PostgreSQL and SQLite. Before, it returned the largest `i64`. See UPGRADING.md.
 - `==` on two `SelectQuery` values compares `distinct` too.
+- `--help` exits with 0 on every `manage` command. Some ended with an error, `createeventstable --help` made the table, and `db:dump` and `db:restore` did not know it.
+- `cargo rustango new` exits with 2 for a wrong argument, as for an unknown command.
 - A worker keeps its hold on a job while it writes how the job ended. Before, a write that waited longer than `reclaim_stuck_after` for a locked table let a second worker run the job again. It does so for 30 minutes at most: a write that hangs longer gives the job up to the next reclaim.
 - The admin never names a row by a secret `display` field in lists, facets and suggestions: it shows the primary key. `with_fk_display(true)` on template views does the same in `<column>_display`. If the key is a secret too, both show `set`.
 - The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.

@@ -458,6 +458,82 @@ async fn a_dropped_request_rolls_back(pool: &Pool) {
     assert_eq!(items(pool).await, vec![99]);
 }
 
+/// Connections checked out of `pool` right now.
+fn checked_out(pool: &Pool) -> usize {
+    let count = |size: u32, idle: usize| (size as usize).saturating_sub(idle);
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool.as_postgres() {
+        return count(p.size(), p.num_idle());
+    }
+    #[cfg(feature = "mysql")]
+    if let Some(p) = pool.as_mysql() {
+        return count(p.size(), p.num_idle());
+    }
+    #[cfg(feature = "sqlite")]
+    if let Some(p) = pool.as_sqlite() {
+        return count(p.size(), p.num_idle());
+    }
+    unreachable!("a pool of a compiled backend")
+}
+
+/// Stores the id the body names.
+async fn put_body(State(c): State<Ctx>, body: axum::body::Bytes) -> StatusCode {
+    let id = if body.len() > 64 {
+        body.len() as i64
+    } else {
+        std::str::from_utf8(&body).unwrap().parse().unwrap()
+    };
+    put(&c.pool, id).await.unwrap();
+    StatusCode::CREATED
+}
+
+fn body_app(pool: &Pool) -> Router {
+    Router::new()
+        .route("/b", post(put_body))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state(ctx(pool))
+        .layer(AtomicRequestLayer::new(pool.clone()))
+}
+
+/// A client still sending its body holds no pool connection: the block
+/// begins once the body is in.
+async fn a_slow_body_holds_no_connection(pool: &Pool) {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(1);
+    let chunks =
+        futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
+    let req = Request::post("/b")
+        .header(header::CONTENT_LENGTH, "2")
+        .body(Body::from_stream(chunks))
+        .unwrap();
+    let before = checked_out(pool);
+    let call = tokio::spawn(body_app(pool).oneshot(req));
+    tx.send(Ok("4".into())).await.unwrap();
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert_eq!(
+            checked_out(pool),
+            before,
+            "a request still sending its body holds a connection"
+        );
+    }
+    tx.send(Ok("2".into())).await.unwrap();
+    drop(tx);
+    let resp = call.await.unwrap().unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(items(pool).await, vec![42]);
+}
+
+/// A body past what the layer reads ahead still reaches the handler whole.
+async fn a_large_body_reaches_the_handler_whole(pool: &Pool) {
+    let len = 3 << 20;
+    let req = Request::post("/b")
+        .body(Body::from(vec![b'x'; len]))
+        .unwrap();
+    let resp = body_app(pool).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(items(pool).await, vec![len as i64]);
+}
+
 /// A nested `atomic` in a handler is a savepoint of the request's block.
 async fn a_nested_block_is_a_savepoint(pool: &Pool) {
     let app = app(ctx(pool));
@@ -737,6 +813,8 @@ tri_dialect_test! {
         mysql_ddl_in_a_handler_is_a_500,
         a_serialization_failure_is_a_503,
         a_dropped_request_rolls_back,
+        a_slow_body_holds_no_connection,
+        a_large_body_reaches_the_handler_whole,
         a_nested_block_is_a_savepoint,
         a_spawned_write_escapes_the_block,
         an_outside_write_survives_a_500,

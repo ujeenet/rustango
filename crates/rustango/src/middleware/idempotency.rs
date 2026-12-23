@@ -79,8 +79,9 @@ use sha2::{Digest, Sha256};
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
 use crate::http::api_errors::{ApiError, ErrorCode};
+use crate::http::body::collect_capped;
 use crate::http::vary::CREDENTIAL_HEADERS;
-use crate::middleware::body_limit::{collect_capped, over_cap};
+use crate::middleware::body_limit::over_cap;
 
 const DEFAULT_HEADER: &str = "idempotency-key";
 const DEFAULT_BODY_CAP: usize = 4 * 1024 * 1024;
@@ -1606,7 +1607,7 @@ mod tests {
 
     #[tokio::test]
     async fn capped_collect_gives_back_every_frame() {
-        let whole = Body::new(crate::middleware::body_limit::Prefixed {
+        let whole = Body::new(crate::http::body::Prefixed {
             head: Some(axum::body::Bytes::from_static(b"abc")),
             rest: Body::from("defgh"),
         });

@@ -133,5 +133,7 @@ pub mod static_files;
 pub mod health;
 
 /// `Vary` header merging for the response layers.
+#[cfg(feature = "_axum")]
+pub(crate) mod body;
 #[cfg(all(feature = "_axum", feature = "_tower"))]
 pub(crate) mod vary;

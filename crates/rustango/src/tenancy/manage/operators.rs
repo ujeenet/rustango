@@ -75,11 +75,11 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Operator username: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation("set-operator-active requires a username".into())
+                super::args::usage_error("set-operator-active requires a username".into())
             })?,
     };
     let active = active.ok_or_else(|| {
-        TenancyError::Validation("set-operator-active requires --on or --off".into())
+        super::args::usage_error("set-operator-active requires --on or --off".into())
     })?;
 
     let registry = pools.registry_pool();

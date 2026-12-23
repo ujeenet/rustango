@@ -13,7 +13,7 @@ use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-use super::args::{parse, Spec};
+use super::args::{flag_error, parse, Spec};
 
 const REPAIR: Spec<'static> = Spec {
     verb: "repair-tenant",
@@ -126,7 +126,11 @@ fn repaired<E: TextEnum>(
         SqlValue::String(s) => s.as_str(),
         _ => "",
     };
-    let wanted = flag.map(E::from_db).transpose()?;
+    let wanted = flag
+        .map(|f| {
+            E::from_db(f).map_err(|e| flag_error(&format!("--{}", column.replace('_', "-")), &e))
+        })
+        .transpose()?;
     match (E::from_db(text), wanted) {
         (Ok(v), Some(w)) if v != w => Err(TenancyError::Validation(format!(
             "{column} reads as `{v}`, so repair-tenant leaves it; moving a tenant to \

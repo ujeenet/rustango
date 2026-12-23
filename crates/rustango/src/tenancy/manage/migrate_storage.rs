@@ -69,6 +69,7 @@ use crate::core::TextEnum as _;
 use std::io::Write;
 use std::process::Stdio;
 
+use crate::cli_args::ArgError;
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::Dialect as _;
@@ -80,7 +81,7 @@ use crate::tenancy::pools::TenantPools;
 use crate::tenancy::SchemaName;
 
 /// Parsed `migrate-tenant-storage` arguments.
-struct MigrateStorageArgs {
+pub(super) struct MigrateStorageArgs {
     slug: String,
     target: StorageMode,
     /// `Some` exactly when `target = Database`; [`parse_args`] refuses the rest.
@@ -119,6 +120,19 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         return Err(TenancyError::Validation(format!(
             "tenant `{}` is already in `{}` mode — nothing to do",
             parsed.slug, parsed.target
+        )));
+    }
+    // Only the tenant's own schema or database moves; siblings would stay behind.
+    let siblings = crate::tenancy::siblings::siblings_of(&pools.registry_pool(), &org.slug).await?;
+    if !siblings.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "tenant `{}` has sibling schemas from `[tenancy.schema_aliases]` ({}), and \
+             migrate-tenant-storage cannot move them. Nothing was changed. Keep the tenant \
+             where it is, or create a new tenant in `{}` mode and copy the data of all its \
+             schemas into it",
+            parsed.slug,
+            siblings.join(", "),
+            parsed.target
         )));
     }
     // Secret references (`env://…`) resolve to connect; only the
@@ -765,12 +779,17 @@ fn old_copy_advice(
     )
 }
 
-fn parse_args(args: &[String]) -> Result<MigrateStorageArgs, TenancyError> {
+const USAGE: &str = "migrate-tenant-storage <slug> --to schema|database \
+     [--database-url <conninfo>] [--schema-name <s>] \
+     [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]";
+
+pub(super) fn parse_args(args: &[String]) -> Result<MigrateStorageArgs, TenancyError> {
+    super::args::reject_leading_flag(args, "migrate-tenant-storage", "slug", USAGE)?;
     let mut iter = args.iter();
     let slug = iter
         .next()
         .cloned()
-        .ok_or_else(|| TenancyError::Validation("migrate-tenant-storage: missing <slug>".into()))?;
+        .ok_or_else(|| super::args::usage_error("migrate-tenant-storage: missing <slug>".into()))?;
     let mut target: Option<StorageMode> = None;
     let mut database_url: Option<String> = None;
     let mut schema_name: Option<String> = None;
@@ -791,30 +810,20 @@ fn parse_args(args: &[String]) -> Result<MigrateStorageArgs, TenancyError> {
             "--drain-secs" => {
                 let v = next_value(&mut iter, "--drain-secs")?;
                 drain_secs = v.parse().map_err(|_| {
-                    TenancyError::Validation(format!("--drain-secs must be a number, got `{v}`"))
+                    super::args::usage_error(format!("--drain-secs must be a number, got `{v}`"))
                 })?;
             }
             "--dry-run" => dry_run = true,
-            "--help" | "-h" => {
-                return Err(TenancyError::Validation(
-                    "migrate-tenant-storage <slug> --to schema|database \
-                     [--database-url <conninfo>] [--schema-name <s>] \
-                     [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]"
-                        .into(),
-                ));
-            }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "migrate-tenant-storage: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("migrate-tenant-storage", other, USAGE).into());
             }
         }
     }
     let target = target.ok_or_else(|| {
-        TenancyError::Validation("migrate-tenant-storage: --to schema|database is required".into())
+        super::args::usage_error("migrate-tenant-storage: --to schema|database is required".into())
     })?;
     let refuse = |m: &str| {
-        Err(TenancyError::Validation(format!(
+        Err(super::args::usage_error(format!(
             "migrate-tenant-storage: {m}"
         )))
     };
@@ -1479,7 +1488,7 @@ mod tests {
     #[test]
     fn parse_args_rejects_unknown_flag() {
         let err = parse_args(&s(&["acme", "--to", "schema", "--foo"])).unwrap_err();
-        assert!(format!("{err}").contains("unknown argument `--foo`"));
+        assert!(format!("{err}").contains("unknown flag `--foo`"));
     }
 
     #[test]

@@ -415,6 +415,33 @@ untouched.
 - **`delete()` and `update()` refuse a `distinct_on` queryset** with `QueryError::DistinctOnDml`. They used to write every matching row. Read the keys first, then write with `filter("id__in", keys)`. A `Prunable` that returns such a queryset fails too, also with `--pretend`.
 - **A filter after a set operation is an error.** `a.union(b).filter(..)` filtered only `a`. Now `compile()` and every call that runs the query return `QueryError::AfterSetOperation`; the same goes for `exclude`, joins, `distinct`, `select_related`, `with_trashed` and scope changes, and for `find`, `contains_pk` and `in_bulk`, which filter themselves, and for a set operation as the child queryset of a prefetch. Filter each queryset before you combine them: `a.filter(..).union(b.filter(..))`. And `a.none().union(b)` now returns the rows of `b`; it returned nothing.
 - **MySQL and MariaDB: an `update` that swaps values through JSON paths or subqueries is refused**, as a plain `a = b, b = a` swap already was. It used to store a wrong value. Write it in two updates.
+- **Finish a half-done migration before you upgrade, if you can.** On PostgreSQL and SQLite, 0.98 could undo too little after a run that stopped part way. 0.99 reads plans that 0.98 stored: it works out the missing part, or it refuses and names the command to run first. If 0.98 already planned the rollback, `dbmigrate down` finishes it and warns about the operations it left out; undo those by hand. To look for damage from an earlier `down`, run `dbmigrate check --drift`.
+- **`migrate-tenant-storage` refuses a tenant with sibling schemas.** This applies when you use `[tenancy.schema_aliases]`. The command cannot move those schemas, so it stops before it changes anything. Keep the tenant where it is, or create a new tenant in the other mode and copy the data of all its schemas into it. If you moved such a tenant with 0.98, its sibling data is still in the old database: copy it before you drop anything there.
+- **`dbmigrate down` runs one more statement for an archived column.** It adds an index to the archive table before it copies the values back. Archives made by 0.98 get it too. You do nothing, and no migration file or checksum changes.
+- **Wrong arguments exit with 65 in every command.** Some commands used to exit with 1. The message no longer starts with `tenancy validation:`. A script that looks for exit code 1 after a mistyped flag must look for 65. A Job with `podFailurePolicy` on `[65]` needs no change.
+
+  | You run | Before | After |
+  |---|---|---|
+  | a tenant command with an unknown flag, a missing argument or a bad value | 1 | 65 |
+  | `run-server`, `run-workers` or `dbshell` with an unknown flag | 1; `dbshell` ignored it | 65 |
+  | your own `ArgSpec` command, or `schedules`, with a wrong argument | 1 | 65 |
+  | `--all-tenants` with a wrong argument for your command | 1, once per tenant | 65, said once |
+  | `status`, `showmigrations`, `about`, `docs`, `version`, `db:info`, `createeventstable`, `init-tenancy`, `wizard` with any argument | ignored, the command ran | 65 |
+  | any built-in command with `--help` | 0, 1 or 65 | 0 |
+  | a refusal, such as a tenant that does not exist or a wrong `--confirm` | 1 | 1 |
+  | `cargo rustango new` with a wrong argument | 1 | 2 |
+
+- **`TenancyError::Usage` and `MigrateError::Usage` are new.** They hold the `ArgError` of a wrong argument. Code that matched `Validation` for one must match `Usage` now:
+
+  ```rust
+  // before
+  Err(TenancyError::Validation(why)) => eprintln!("{why}"),
+  // after
+  Err(TenancyError::Usage(e)) => eprintln!("{e}"),
+  Err(TenancyError::Validation(why)) => eprintln!("{why}"),
+  ```
+
+  A command of your own can return `ArgError::new("--days needs a number")` for the same exit code.
 
 ## 0.98.0
 

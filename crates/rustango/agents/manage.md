@@ -54,7 +54,8 @@ cargo run -- --help                  # every command your features have
 
 ## Errors
 
-- An unknown flag, or two commands with one name, stops with a message.
+- Wrong arguments exit 65 in every command, `--help` exits 0, another failure exits 1. In your own command return `ArgError::new("..")` for a bad value.
+- Two commands with one name stop the start with a message.
 
 ## Traps
 

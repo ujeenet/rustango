@@ -237,7 +237,35 @@ pub(super) async fn dispatch<W: Write + Send, DB: TenantDb>(
     .await
 }
 
+/// `--help` on any verb ends well, however deep the verb asked for it.
 async fn dispatch_with<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+    args: Vec<String>,
+    writer: &mut W,
+    init_fn: InitTenancyFn,
+    facts: CliFacts,
+) -> Result<(), TenancyError> {
+    let done = crate::migrate::boxed(|| {
+        dispatch_verb(pools, registry_url, dir, args, &mut *writer, init_fn, facts)
+    })
+    .await;
+    // A verb shared with the single-database mode wraps its usage error.
+    match done {
+        Err(
+            TenancyError::Usage(e) | TenancyError::Migrate(crate::migrate::MigrateError::Usage(e)),
+        ) => {
+            if e.is_help() {
+                return Ok(writeln!(writer, "{e}")?);
+            }
+            Err(TenancyError::Usage(e))
+        }
+        done => done,
+    }
+}
+
+async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -328,6 +356,8 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         }
         #[cfg(feature = "postgres")]
         "migrate-tenant-storage" => {
+            // Wrong arguments are wrong on every backend.
+            migrate_storage::parse_args(&args[1..])?;
             // PG-only: uses pg_dump | psql + schema-mode dispatch.
             // Downcast through `Any` so the generic dispatcher path
             // can still compile on multi-backend builds.
@@ -407,8 +437,12 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
             boxed(|| users::change_operator_password_cmd(pools, &args[1..], writer)).await
         }
         "run-server" | "runserver" => server::run_server_cmd(),
-        "init-tenancy" => migrations::init_tenancy_cmd_with(dir, writer, init_fn),
+        "init-tenancy" => {
+            args::no_args(&args[1..], cmd)?;
+            migrations::init_tenancy_cmd_with(dir, writer, init_fn)
+        }
         "wizard" | "init" => {
+            args::no_args(&args[1..], cmd)?;
             // Interactive setup wizard (roadmap #2, v0.30.14).
             // Reads from stdin, writes to the same writer the
             // dispatcher uses. `init` is an alias the muscle
@@ -424,6 +458,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         // The wizard above is a linear first-run setup; this is the standing
         // list of everything you can do afterwards (#1345).
         "menu" | "actions" => {
+            args::no_args(&args[1..], cmd)?;
             // Off a terminal there is nobody to answer, and rendering the
             // menu to a log while exiting 0 looks like success (#1357).
             if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -564,6 +599,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
             .map_err(TenancyError::Migrate)
         }
         "showmigrations" | "status" => {
+            args::no_args(&args[1..], cmd)?;
             boxed(|| migrations::showmigrations_cmd(pools, dir, writer)).await
         }
         // Tenant-scoped migrations live in the tenant ledgers, not the registry's.
@@ -981,6 +1017,10 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
     writeln!(
         w,
         "                       Move a tenant between storage modes via pg_dump → psql."
+    )?;
+    writeln!(
+        w,
+        "                       Refused for a tenant with sibling schemas ([tenancy.schema_aliases])."
     )?;
     writeln!(w)?;
     writeln!(w, "ROLES & PERMISSIONS:")?;

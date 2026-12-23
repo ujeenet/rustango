@@ -5,9 +5,10 @@
 
 use std::io::Write;
 
+use crate::cli_args::ArgError;
 use crate::sql::Pool;
 use crate::tenancy::error::TenancyError;
-use crate::tenancy::manage::args::{next_value, reject_leading_flag};
+use crate::tenancy::manage::args::{next_value, positionals, reject_leading_flag};
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
@@ -37,21 +38,7 @@ pub(super) async fn create_agent_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "create-agent", "slug", CREATE_HELP)?;
-    let mut iter = args.iter();
-    let slug = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(CREATE_HELP.into()))?;
-    let name = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(CREATE_HELP.into()))?;
-    if let Some(extra) = iter.next() {
-        return Err(TenancyError::Validation(format!(
-            "create-agent: unexpected argument `{extra}`"
-        )));
-    }
+    let [slug, name] = positionals(args, "create-agent", CREATE_HELP)?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let issued = crate::tenancy::create_agent(&scoped, &name)
@@ -71,16 +58,7 @@ pub(super) async fn rotate_agent_secret_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "rotate-agent-secret", "slug", ROTATE_HELP)?;
-    let mut iter = args.iter();
-    let slug = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(ROTATE_HELP.into()))?;
-    let name = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(ROTATE_HELP.into()))?;
+    let [slug, name] = positionals(args, "rotate-agent-secret", ROTATE_HELP)?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let issued = crate::tenancy::rotate_agent_secret(&scoped, &name)
@@ -99,11 +77,7 @@ pub(super) async fn list_agents_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "list-agents", "slug", LIST_HELP)?;
-    let slug = args
-        .first()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(LIST_HELP.into()))?;
+    let [slug] = positionals(args, "list-agents", LIST_HELP)?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let agents = crate::tenancy::list_agents(&scoped)
@@ -138,11 +112,11 @@ pub(super) async fn create_skill_cmd<W: Write + Send, DB: TenantDb>(
     let slug = iter
         .next()
         .cloned()
-        .ok_or_else(|| TenancyError::Validation(CREATE_SKILL_HELP.into()))?;
+        .ok_or_else(|| super::args::usage_error(CREATE_SKILL_HELP.into()))?;
     let codename = iter
         .next()
         .cloned()
-        .ok_or_else(|| TenancyError::Validation(CREATE_SKILL_HELP.into()))?;
+        .ok_or_else(|| super::args::usage_error(CREATE_SKILL_HELP.into()))?;
     let mut name = String::new();
     let mut description = String::new();
     let mut instructions = String::new();
@@ -160,9 +134,7 @@ pub(super) async fn create_skill_cmd<W: Write + Send, DB: TenantDb>(
                     .collect();
             }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "create-skill: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("create-skill", other, CREATE_SKILL_HELP).into());
             }
         }
     }
@@ -206,7 +178,7 @@ pub(super) async fn grant_skill_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let (slug, agent, skill) = three_positionals(args, "grant-skill", GRANT_HELP)?;
+    let [slug, agent, skill] = positionals(args, "grant-skill", GRANT_HELP)?;
     let (scoped, tenant) = scoped_with_binding(pools, registry_url, &slug).await?;
     crate::tenancy::grant_skill(&scoped, &tenant, &agent, &skill)
         .await
@@ -225,7 +197,7 @@ pub(super) async fn revoke_skill_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let (slug, agent, skill) = three_positionals(args, "revoke-skill", REVOKE_HELP)?;
+    let [slug, agent, skill] = positionals(args, "revoke-skill", REVOKE_HELP)?;
     let (scoped, tenant) = scoped_with_binding(pools, registry_url, &slug).await?;
     crate::tenancy::revoke_skill(&scoped, &tenant, &agent, &skill)
         .await
@@ -244,11 +216,7 @@ pub(super) async fn list_skills_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "list-skills", "slug", LIST_SKILLS_HELP)?;
-    let slug = args
-        .first()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(LIST_SKILLS_HELP.into()))?;
+    let [slug] = positionals(args, "list-skills", LIST_SKILLS_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let skills = crate::tenancy::list_skills(&scoped)
         .await
@@ -277,11 +245,11 @@ pub(super) async fn create_user_key_cmd<W: Write + Send, DB: TenantDb>(
     let slug = args
         .first()
         .cloned()
-        .ok_or_else(|| TenancyError::Validation(CREATE_USER_KEY_HELP.into()))?;
+        .ok_or_else(|| super::args::usage_error(CREATE_USER_KEY_HELP.into()))?;
     let username = args
         .get(1)
         .cloned()
-        .ok_or_else(|| TenancyError::Validation(CREATE_USER_KEY_HELP.into()))?;
+        .ok_or_else(|| super::args::usage_error(CREATE_USER_KEY_HELP.into()))?;
 
     // Flags after the two positionals: --label <l>, --skill <codename> (repeat
     // --skill for a skillset; none = a full-permission key).
@@ -293,19 +261,19 @@ pub(super) async fn create_user_key_cmd<W: Write + Send, DB: TenantDb>(
             "--label" => {
                 i += 1;
                 label = Some(args.get(i).cloned().ok_or_else(|| {
-                    TenancyError::Validation("create-user-key: --label needs a value".into())
+                    super::args::usage_error("create-user-key: --label needs a value".into())
                 })?);
             }
             "--skill" => {
                 i += 1;
                 skills.push(args.get(i).cloned().ok_or_else(|| {
-                    TenancyError::Validation("create-user-key: --skill needs a codename".into())
+                    super::args::usage_error("create-user-key: --skill needs a codename".into())
                 })?);
             }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "create-user-key: unexpected argument `{other}` ({CREATE_USER_KEY_HELP})"
-                )));
+                return Err(
+                    ArgError::unexpected("create-user-key", other, CREATE_USER_KEY_HELP).into(),
+                );
             }
         }
         i += 1;
@@ -339,16 +307,7 @@ pub(super) async fn list_user_keys_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "list-user-keys", "slug", LIST_USER_KEYS_HELP)?;
-    let mut iter = args.iter();
-    let slug = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(LIST_USER_KEYS_HELP.into()))?;
-    let username = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(LIST_USER_KEYS_HELP.into()))?;
+    let [slug, username] = positionals(args, "list-user-keys", LIST_USER_KEYS_HELP)?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let uid = resolve_user_id(&scoped, &username).await?;
@@ -385,23 +344,10 @@ pub(super) async fn revoke_user_key_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(args, "revoke-user-key", "slug", REVOKE_USER_KEY_HELP)?;
-    let mut iter = args.iter();
-    let slug = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(REVOKE_USER_KEY_HELP.into()))?;
-    let username = iter
-        .next()
-        .cloned()
-        .ok_or_else(|| TenancyError::Validation(REVOKE_USER_KEY_HELP.into()))?;
-    let key_id: i64 = iter
-        .next()
-        .ok_or_else(|| TenancyError::Validation(REVOKE_USER_KEY_HELP.into()))?
-        .parse()
-        .map_err(|_| {
-            TenancyError::Validation("revoke-user-key: <key_id> must be an integer".into())
-        })?;
+    let [slug, username, key_id] = positionals(args, "revoke-user-key", REVOKE_USER_KEY_HELP)?;
+    let key_id: i64 = key_id.parse().map_err(|_| {
+        super::args::usage_error("revoke-user-key: <key_id> must be an integer".into())
+    })?;
 
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     let uid = resolve_user_id(&scoped, &username).await?;
@@ -421,8 +367,7 @@ pub(super) async fn map_skill_permission_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let (slug, skill, permission) =
-        three_positionals(args, "map-skill-permission", MAP_SKILL_PERM_HELP)?;
+    let [slug, skill, permission] = positionals(args, "map-skill-permission", MAP_SKILL_PERM_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     crate::tenancy::map_skill_to_permission(&scoped, &skill, &permission)
         .await
@@ -442,8 +387,8 @@ pub(super) async fn unmap_skill_permission_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let (slug, skill, permission) =
-        three_positionals(args, "unmap-skill-permission", UNMAP_SKILL_PERM_HELP)?;
+    let [slug, skill, permission] =
+        positionals(args, "unmap-skill-permission", UNMAP_SKILL_PERM_HELP)?;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
     crate::tenancy::unmap_skill_from_permission(&scoped, &skill, &permission)
         .await
@@ -466,17 +411,4 @@ async fn resolve_user_id(pool: &Pool, username: &str) -> Result<i64, TenancyErro
         .next()
         .ok_or_else(|| TenancyError::Validation(format!("unknown user `{username}`")))?;
     Ok(user.id.require()?)
-}
-
-/// Parse exactly three positional args (`<slug> <a> <b>`) for the grant verbs.
-fn three_positionals(
-    args: &[String],
-    verb: &str,
-    help: &str,
-) -> Result<(String, String, String), TenancyError> {
-    reject_leading_flag(args, verb, "slug", help)?;
-    match args {
-        [slug, a, b] => Ok((slug.clone(), a.clone(), b.clone())),
-        _ => Err(TenancyError::Validation(help.into())),
-    }
 }

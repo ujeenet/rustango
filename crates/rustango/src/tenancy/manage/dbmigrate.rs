@@ -22,6 +22,7 @@ pub(super) struct FleetCli<'a, DB: TenantDb> {
 fn back_to_migrate(e: TenancyError) -> MigrateError {
     match e {
         TenancyError::Migrate(e) => e,
+        TenancyError::Usage(e) => e.into(),
         // The dispatcher wraps it again: one prefix, not two.
         other => MigrateError::Validation(other.refusal().unwrap_or_else(|| other.to_string())),
     }

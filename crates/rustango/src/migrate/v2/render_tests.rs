@@ -1153,6 +1153,64 @@ fn pg_and_sqlite_merge_consecutive_schema_units() {
     assert_eq!(per_op.len(), 5);
 }
 
+/// A restore indexes its archive right before it; on MySQL a key column no
+/// index takes whole gives a prefix. The drop itself renders as before.
+#[test]
+fn a_restore_indexes_its_archive() {
+    use super::format::{archive_name, OpEnvelope};
+    let archive = archive_name(("project", "0001_case"), "ar_t", "code");
+    for (ty, extra, prefix) in [
+        ("i64", json!({}), false),
+        ("string", json!({"max_length": 200}), false),
+        ("string", json!({"max_length": 1000}), true),
+        ("string", json!({}), true),
+        ("binary", json!({}), true),
+    ] {
+        let mut key = col("id", ty, extra);
+        key["primary_key"] = json!(true);
+        key["nullable"] = json!(false);
+        let code = col("code", "string", json!({"max_length": 10}));
+        let before = state_of(&json!([create("ar_t", json!([key, code]), json!({}))]));
+        let f = file(&json!([{"op": "drop_column", "v": 1, "table": "ar_t",
+            "column": "code", "restore": "archive", "was": code}]));
+        for b in [Backend::Postgres, Backend::Mysql, Backend::Sqlite] {
+            let run = |s: &State, f: &File| {
+                let (units, after) =
+                    super::render::render_plan(s, f, "case.json", &CTX, b, Place::Logical).unwrap();
+                let sql: Vec<String> = units.into_iter().flat_map(|u| u.sql).collect();
+                (sql, after)
+            };
+            let (up, after) = run(&before, &f);
+            assert!(!up.iter().any(|s| s.contains("INDEX")), "{up:?}");
+            let op = &f.operations[0].op;
+            let allow = super::invert::Allow::default();
+            let owner = ("project", "0001_case");
+            let down = super::invert::invert(op, &after, allow, "case.json", owner).unwrap();
+            let operations = down.into_iter().map(|op| OpEnvelope {
+                op,
+                tx: None,
+                allow: Vec::new(),
+            });
+            let down = File {
+                operations: operations.collect(),
+                ..f.clone()
+            };
+            let (sql, _) = run(&after, &down);
+            let at = sql.iter().position(|s| s.starts_with("UPDATE")).unwrap();
+            let want = match (b, prefix) {
+                (Backend::Mysql, false) => {
+                    format!("ALTER TABLE `{archive}` ADD INDEX `{archive}_k` (`k`)")
+                }
+                (Backend::Mysql, true) => {
+                    format!("ALTER TABLE `{archive}` ADD INDEX `{archive}_k` (`k`(191))")
+                }
+                _ => format!("CREATE INDEX IF NOT EXISTS \"{archive}_k\" ON \"{archive}\" (\"k\")"),
+            };
+            assert_eq!(sql[at - 1], want, "{ty} {b:?}: {sql:?}");
+        }
+    }
+}
+
 /// Under tenancy a registry file's extension goes to `extensions` (8.2);
 /// another schema is refused.
 #[test]

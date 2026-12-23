@@ -3,17 +3,39 @@
 #![cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 
 /// A refused `manage` argument; the message is the whole error.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgError {
     message: String,
     help: bool,
 }
 
 impl ArgError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
+    /// A mistake [`ArgSpec`](crate::manage::ArgSpec) cannot see, such as
+    /// `--days` without a number. The CLI prints `message` and exits 65.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             help: false,
+        }
+    }
+
+    /// What `--help` answers.
+    pub(crate) fn help_text(usage: &str) -> Self {
+        Self {
+            message: usage.to_owned(),
+            help: true,
+        }
+    }
+
+    /// `arg`, which `verb` does not know: `--help`, a flag or an extra word.
+    pub(crate) fn unexpected(verb: &str, arg: &str, usage: &str) -> Self {
+        match arg {
+            "--help" | "-h" => Self::help_text(usage),
+            a if a.starts_with('-') => {
+                Self::new(format!("{verb}: unknown flag `{a}` — usage: {usage}"))
+            }
+            a => Self::new(format!("{verb} does not take `{a}` — usage: {usage}")),
         }
     }
 
@@ -35,7 +57,7 @@ impl std::fmt::Display for ArgError {
 
 impl From<ArgError> for crate::migrate::MigrateError {
     fn from(e: ArgError) -> Self {
-        Self::Validation(e.message)
+        Self::Usage(e)
     }
 }
 
@@ -60,6 +82,11 @@ pub(crate) struct Parsed {
 }
 
 impl Parsed {
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn into_positionals(self) -> Vec<String> {
+        self.positionals
+    }
+
     pub(crate) fn positional(&self, i: usize) -> Option<&String> {
         self.positionals.get(i)
     }
@@ -106,6 +133,14 @@ impl Parsed {
     }
 }
 
+/// Refuse every argument, for a verb that takes none.
+pub(crate) fn no_args(args: &[String], verb: &str) -> Result<(), ArgError> {
+    match args.first() {
+        Some(a) => Err(ArgError::unexpected(verb, a, verb)),
+        None => Ok(()),
+    }
+}
+
 /// Split `args` per `spec`, refusing unknown flags and extra positionals.
 /// `--help` / `-h` return the usage as a validation error, never run the verb.
 pub(crate) fn parse(args: &[String], spec: &Spec<'_>) -> Result<Parsed, ArgError> {
@@ -118,10 +153,7 @@ pub(crate) fn parse(args: &[String], spec: &Spec<'_>) -> Result<Parsed, ArgError
     while let Some(arg) = iter.next() {
         let a = arg.as_str();
         if a == "--help" || a == "-h" {
-            return Err(ArgError {
-                message: spec.usage.to_owned(),
-                help: true,
-            });
+            return Err(ArgError::help_text(spec.usage));
         }
         // `--flag=value`, for a flag the verb knows.
         if let Some((flag, v)) = a.split_once('=').filter(|_| a.starts_with('-')) {
@@ -145,16 +177,8 @@ pub(crate) fn parse(args: &[String], spec: &Spec<'_>) -> Result<Parsed, ArgError
                 return Err(ArgError::new(format!("`{a}` needs a value")));
             }
             out.values.push((a.to_owned(), v));
-        } else if a.starts_with('-') {
-            return Err(ArgError::new(format!(
-                "{}: unknown flag `{a}` — usage: {}",
-                spec.verb, spec.usage
-            )));
-        } else if out.positionals.len() == spec.max_positionals {
-            return Err(ArgError::new(format!(
-                "{} does not take `{a}` — usage: {}",
-                spec.verb, spec.usage
-            )));
+        } else if a.starts_with('-') || out.positionals.len() == spec.max_positionals {
+            return Err(ArgError::unexpected(spec.verb, a, spec.usage));
         } else {
             out.positionals.push(a.to_owned());
         }

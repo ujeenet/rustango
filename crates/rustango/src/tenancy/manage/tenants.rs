@@ -6,6 +6,7 @@ use crate::core::TextEnum as _;
 use std::io::Write;
 use std::path::Path;
 
+use crate::cli_args::ArgError;
 use crate::core::Column as _;
 use crate::sql::FetcherPool;
 
@@ -277,7 +278,7 @@ pub(super) async fn test_tenant_connection<W: Write + Send>(
 
     let mut iter = args.iter();
     let url = iter.next().cloned().ok_or_else(|| {
-        TenancyError::Validation(
+        super::args::usage_error(
             "test-tenant-connection requires a database URL positional argument".into(),
         )
     })?;
@@ -289,17 +290,14 @@ pub(super) async fn test_tenant_connection<W: Write + Send>(
             "--timeout" => {
                 let v = next_value(&mut iter, "--timeout")?;
                 let secs: u64 = v.parse().map_err(|_| {
-                    TenancyError::Validation(format!(
+                    super::args::usage_error(format!(
                         "--timeout must be a whole number of seconds, got `{v}`"
                     ))
                 })?;
                 opts.timeout = std::time::Duration::from_secs(secs);
             }
-            "--help" | "-h" => return Err(TenancyError::Validation(HELP.to_owned())),
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "test-tenant-connection: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("test-tenant-connection", other, HELP).into());
             }
         }
     }
@@ -346,7 +344,7 @@ fn parse_create_tenant_args(
         None => manage_interactive::ask("Tenant slug: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation("create-tenant requires a slug positional argument".into())
+                super::args::usage_error("create-tenant requires a slug positional argument".into())
             })?,
     };
     let mut out = provision::ProvisionRequest::new(slug, TenantStorage::Schema(None));
@@ -373,7 +371,7 @@ fn parse_create_tenant_args(
             "--port" => {
                 let v = next_value(&mut iter, "--port")?;
                 out.port = Some(v.parse().map_err(|_| {
-                    TenancyError::Validation(format!("--port must be an integer, got `{v}`"))
+                    super::args::usage_error(format!("--port must be an integer, got `{v}`"))
                 })?);
             }
             "--path-prefix" => out.path_prefix = Some(next_value(&mut iter, "--path-prefix")?),
@@ -383,11 +381,8 @@ fn parse_create_tenant_args(
             "--admin-username" => {
                 admin_username = Some(next_value(&mut iter, "--admin-username")?);
             }
-            "--help" | "-h" => return Err(TenancyError::Validation(HELP.to_owned())),
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "create-tenant: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("create-tenant", other, HELP).into());
             }
         }
     }
@@ -406,11 +401,11 @@ fn parse_create_tenant_args(
             StorageMode::Schema
         },
     );
-    let bad = |m: &str| Err(TenancyError::Validation(format!("create-tenant: {m}")));
+    let bad = |m: &str| Err(super::args::usage_error(format!("create-tenant: {m}")));
     out.first_admin = match (admin_email, admin_username) {
         (Some(email), username) => Some(
             crate::tenancy::FirstAdmin::new(&email, username.as_deref())
-                .map_err(|m| TenancyError::Validation(format!("create-tenant: {m}")))?,
+                .map_err(|m| super::args::usage_error(format!("create-tenant: {m}")))?,
         ),
         (None, Some(_)) => return bad("--admin-username needs --admin-email"),
         (None, None) => None,
@@ -451,27 +446,24 @@ fn parse_create_tenant_args(
     if let Some(backend) = out.backend {
         backend
             .validate_storage_mode(mode)
-            .map_err(|msg| TenancyError::Validation(msg.to_owned()))?;
+            .map_err(|msg| super::args::usage_error(msg.to_owned()))?;
     }
     Ok((out, resume))
 }
 
 // ---------- drop-tenant ----------
 
+const DROP_HELP: &str = "drop-tenant <slug> [--confirm <slug>]\n  \
+     Soft-delete: sets active=false. Data is preserved.\n  \
+     `--confirm` must repeat the slug verbatim — interactive\n  \
+     terminals can omit it and answer the prompt instead.";
+
 pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(
-        args,
-        "drop-tenant",
-        "slug",
-        "drop-tenant <slug> [--confirm <slug>]\n  \
-         Soft-delete: sets active=false. Data is preserved.\n  \
-         `--confirm` must repeat the slug verbatim — interactive\n  \
-         terminals can omit it and answer the prompt instead.",
-    )?;
+    reject_leading_flag(args, "drop-tenant", "slug", DROP_HELP)?;
     let mut iter = args.iter();
     let slug_arg = iter.next().cloned();
     let mut confirm: Option<String> = None;
@@ -480,19 +472,8 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
             "--confirm" => {
                 confirm = Some(next_value(&mut iter, "--confirm")?);
             }
-            "--help" | "-h" => {
-                return Err(TenancyError::Validation(
-                    "drop-tenant <slug> [--confirm <slug>]\n  \
-                     Soft-delete: sets active=false. Data is preserved.\n  \
-                     `--confirm` must repeat the slug verbatim — interactive\n  \
-                     terminals can omit it and answer the prompt instead."
-                        .into(),
-                ));
-            }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "drop-tenant: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("drop-tenant", other, DROP_HELP).into());
             }
         }
     }
@@ -501,7 +482,7 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Tenant slug to drop: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation("drop-tenant requires a slug positional argument".into())
+                super::args::usage_error("drop-tenant requires a slug positional argument".into())
             })?,
     };
     let confirm = match confirm {
@@ -513,7 +494,7 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
             manage_interactive::ask(&prompt)
                 .map_err(TenancyError::Io)?
                 .ok_or_else(|| {
-                    TenancyError::Validation(format!(
+                    super::args::usage_error(format!(
                         "drop-tenant requires `--confirm {slug}` (repeat the slug verbatim)"
                     ))
                 })?
@@ -579,13 +560,8 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
                 confirm = Some(next_value(&mut iter, "--confirm")?);
             }
             "--purge-database" => purge_database = true,
-            "--help" | "-h" => {
-                return Err(TenancyError::Validation(PURGE_HELP.to_owned()));
-            }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "purge-tenant: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("purge-tenant", other, PURGE_HELP).into());
             }
         }
     }
@@ -594,7 +570,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Tenant slug to PURGE: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation("purge-tenant requires a slug positional argument".into())
+                super::args::usage_error("purge-tenant requires a slug positional argument".into())
             })?,
     };
     let confirm = match confirm {
@@ -607,7 +583,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
             manage_interactive::ask(&prompt)
                 .map_err(TenancyError::Io)?
                 .ok_or_else(|| {
-                    TenancyError::Validation(format!(
+                    super::args::usage_error(format!(
                         "purge-tenant requires `--confirm {slug}` (repeat the slug verbatim)"
                     ))
                 })?
@@ -830,14 +806,14 @@ fn parse_roles_args(args: &[String]) -> Result<(RolesAction, Option<String>), Te
         [] => RolesAction::Ensure,
         [one] => *one,
         _ => {
-            return Err(TenancyError::Validation(format!(
+            return Err(super::args::usage_error(format!(
                 "pick one action: {ENSURE_ROLES_USAGE}"
             )))
         }
     };
     let tenant = parsed.value("--tenant")?.map(str::to_owned);
     if tenant.is_none() && matches!(action, RolesAction::Adopt | RolesAction::RotateGeneration) {
-        return Err(TenancyError::Validation(
+        return Err(super::args::usage_error(
             "--adopt and --rotate-generation change one tenant: add --tenant <slug>".into(),
         ));
     }

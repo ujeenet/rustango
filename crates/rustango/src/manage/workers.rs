@@ -135,8 +135,8 @@ pub(super) enum WorkerArgs {
     Help(String),
 }
 
-pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, String> {
-    const USAGE: &str = "usage: run-workers [--probe-addr <addr>]\n  \
+pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, crate::cli_args::ArgError> {
+    const USAGE: &str = "run-workers [--probe-addr <addr>]\n  \
          Runs the job queues and the scheduler without an HTTP server. Waits for \
          migrations, never applies them; stops on SIGTERM.\n  \
          --probe-addr  answer /health and /ready there; beats RUSTANGO_PROBE_ADDR \
@@ -149,7 +149,9 @@ pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, String> {
             None => (flag.as_str(), None),
         };
         match name {
-            "--help" | "-h" if inline.is_none() => return Ok(WorkerArgs::Help(USAGE.to_owned())),
+            "--help" | "-h" if inline.is_none() => {
+                return Ok(WorkerArgs::Help(format!("usage: {USAGE}")))
+            }
             "--probe-addr" => {
                 probe_addr = Some(super::serve_args::value(
                     "run-workers",
@@ -158,7 +160,13 @@ pub(super) fn parse_args(args: &[String]) -> Result<WorkerArgs, String> {
                     &mut iter,
                 )?);
             }
-            _ => return Err(format!("run-workers: unknown argument `{flag}`\n{USAGE}")),
+            _ => {
+                return Err(crate::cli_args::ArgError::unexpected(
+                    "run-workers",
+                    flag,
+                    USAGE,
+                ))
+            }
         }
     }
     Ok(WorkerArgs::Run { probe_addr })
@@ -313,12 +321,13 @@ mod tests {
         ] {
             let err = parse(bad).unwrap_err();
             assert!(
-                err.contains("run-workers: `--probe-addr` needs a value"),
+                err.to_string()
+                    .contains("run-workers: `--probe-addr` needs a value"),
                 "{err}"
             );
         }
         let err = parse(&["--bind"]).unwrap_err();
-        assert!(err.contains("unknown argument `--bind`"), "{err}");
+        assert!(err.to_string().contains("unknown flag `--bind`"), "{err}");
     }
 
     /// The flag beats the setting, and an empty value is no address.

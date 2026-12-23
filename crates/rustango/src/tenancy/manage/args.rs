@@ -1,15 +1,21 @@
 //! Helpers shared across the verb modules: positional / flag-value
 //! consumption, and SQL identifier quoting.
 
+use crate::cli_args::ArgError;
 use crate::tenancy::error::TenancyError;
+
+/// A usage mistake, worded by the verb.
+pub(super) fn usage_error(message: String) -> TenancyError {
+    ArgError::new(message).into()
+}
 
 /// A flag value that names no variant, with the flag in front.
 pub(super) fn flag_error(flag: &str, e: &crate::core::UnknownVariant) -> TenancyError {
-    TenancyError::Validation(format!("{flag}: {e}"))
+    usage_error(format!("{flag}: {e}"))
 }
 
 /// Consume the next argument from `iter` as the value for `flag`.
-/// Yields a uniform `Validation` error when the flag was passed with
+/// Yields a uniform usage error when the flag was passed with
 /// no following value.
 pub(super) fn next_value<'a, I: Iterator<Item = &'a String>>(
     iter: &mut I,
@@ -17,7 +23,7 @@ pub(super) fn next_value<'a, I: Iterator<Item = &'a String>>(
 ) -> Result<String, TenancyError> {
     iter.next()
         .cloned()
-        .ok_or_else(|| TenancyError::Validation(format!("{flag} requires a value")))
+        .ok_or_else(|| usage_error(format!("{flag} requires a value")))
 }
 
 /// Refuse every argument, for a verb that takes none.
@@ -25,26 +31,35 @@ pub(super) fn next_value<'a, I: Iterator<Item = &'a String>>(
 /// Silently ignoring them means a typo'd flag (`list-operators -active`) or a
 /// misremembered argument runs the bare verb and exits 0 (#1356, #1952).
 pub(super) fn no_args(args: &[String], verb: &str) -> Result<(), TenancyError> {
-    let spec = Spec {
-        verb,
-        usage: verb,
-        switches: &[],
-        valued: &[],
-        max_positionals: 0,
-    };
-    parse(args, &spec).map(|_| ()).map_err(Into::into)
+    crate::cli_args::no_args(args, verb).map_err(Into::into)
 }
 
 pub(super) use crate::manage_interactive::{parse, Parsed, Spec};
+
+/// Exactly `N` positionals and no flag; anything else is the usage.
+pub(super) fn positionals<const N: usize>(
+    args: &[String],
+    verb: &str,
+    usage: &str,
+) -> Result<[String; N], TenancyError> {
+    let spec = Spec {
+        verb,
+        usage,
+        switches: &[],
+        valued: &[],
+        max_positionals: N,
+    };
+    let given = parse(args, &spec)?.into_positionals();
+    <[String; N]>::try_from(given).map_err(|_| usage_error(format!("usage: {usage}")))
+}
 
 /// Reject `args.first()` if it looks like a flag (starts with `-`).
 /// Used by every verb that takes a positional `<slug>` (or `<username>`)
 /// as its first argument — without this check, `cargo run -- <verb>
 /// --help` is silently parsed as `<verb> "--help"` and ends up
-/// creating a row literally named `--help` (#79). Returns a
-/// validation error with usage hint for the help case, or a clear
-/// "expected positional <name> first, got flag `…`" error for any
-/// other leading flag.
+/// creating a row literally named `--help` (#79). Returns
+/// the usage for the help case, or a clear "expected positional <name>
+/// first, got flag `…`" error for any other leading flag.
 ///
 /// Returns `Ok(())` when:
 ///   - `args` is empty (verb may prompt interactively)
@@ -62,9 +77,9 @@ pub(super) fn reject_leading_flag(
         return Ok(());
     }
     if first == "--help" || first == "-h" {
-        return Err(TenancyError::Validation(usage.to_owned()));
+        return Err(ArgError::help_text(usage).into());
     }
-    Err(TenancyError::Validation(format!(
+    Err(usage_error(format!(
         "{verb}: expected positional <{arg_name}> first, got flag `{first}`"
     )))
 }
