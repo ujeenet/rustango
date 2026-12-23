@@ -652,6 +652,9 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     for (disk, key) in &report.media_left {
         writeln!(w, "  media left in storage: disk `{disk}`, key `{key}`")?;
     }
+    for (disk, key) in &report.media_pending {
+        writeln!(w, "  upload may still arrive: disk `{disk}`, key `{key}`")?;
+    }
     if report.row_deleted {
         writeln!(w, "  removed Org row")?;
     }

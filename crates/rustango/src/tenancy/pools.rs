@@ -185,6 +185,26 @@ pub struct TenantPoolsConfig {
     /// `RUSTANGO_TENANT_ROLE_SECRET`. `false` shares the registry login,
     /// as before 0.66.0. Postgres only. Default: `true`.
     pub schema_tenant_roles: bool,
+
+    /// Tests only: a purge's wait for other servers, instead of the settle time.
+    #[cfg(feature = "testkit")]
+    pub(crate) purge_settle: Option<std::time::Duration>,
+}
+
+#[cfg(feature = "testkit")]
+impl TenantPoolsConfig {
+    /// Tests only: how long a purge waits for other servers to see the
+    /// tenant switched off. Wins over [`crate::testkit::skip_purge_settle`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_purge_settle(mut self, wait: std::time::Duration) -> Self {
+        self.purge_settle = Some(wait);
+        self
+    }
+
+    pub(crate) fn purge_settle(&self) -> Option<std::time::Duration> {
+        self.purge_settle
+    }
 }
 
 with_setters!(TenantPoolsConfig {
@@ -292,6 +312,8 @@ impl Default for TenantPoolsConfig {
             max_pool_builds_per_minute: 600,
             media_storage: None,
             schema_tenant_roles: true,
+            #[cfg(feature = "testkit")]
+            purge_settle: None,
         }
     }
 }

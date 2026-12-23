@@ -6799,10 +6799,20 @@ fn write_lhs_op(
             }
         }
         Op::ExactEq if matches!(value, SqlValue::String(_)) => {
+            // The plain `=` finds the rows by index, the exact one keeps the right ones.
+            let by_index = b.d.exact_text_hides_index();
+            if by_index {
+                b.sql.push('(');
+                simple_op(b, &qualified_col, " = ", value.clone(), cast);
+                b.sql.push_str(" AND ");
+            }
             b.params.push(value.clone());
             let ph = b.d.placeholder(b.params.len());
             let eq = b.d.exact_text_eq(qualified_col, &ph);
             b.sql.push_str(&eq);
+            if by_index {
+                b.sql.push(')');
+            }
         }
         Op::ExactEq => simple_op(b, &qualified_col, " = ", value.clone(), cast),
         Op::Ne => simple_op(b, &qualified_col, " <> ", value.clone(), cast),

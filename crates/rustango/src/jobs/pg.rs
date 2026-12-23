@@ -699,7 +699,7 @@ impl<'a> QueueFilter<'a> {
         match self {
             Self::All => None,
             Self::Unnamed => Some(is_null("queue_name")),
-            Self::Named(name) => Some(is("queue_name", name.to_owned())),
+            Self::Named(name) => Some(exactly("queue_name", name)),
         }
     }
 
@@ -1297,7 +1297,8 @@ impl QueueCore {
                             return Ok(Enqueued::Duplicate(holder));
                         }
                     }
-                    _ => return Err(JobError::Queue(e.to_string())),
+                    // Typed, so a caller tells a failed write from a refused job.
+                    _ => return Err(JobError::Store(e)),
                 },
             }
         }
@@ -1395,7 +1396,7 @@ async fn unique_holder(
         crate::sql::select_rows_on(&holder, pool).await
     };
     Ok(found
-        .map_err(|e| JobError::Queue(e.to_string()))?
+        .map_err(JobError::Store)?
         .into_iter()
         .next()
         .map(|(id, at)| JobId::of_row(id, Some(at))))
@@ -2613,7 +2614,7 @@ async fn run_one(
     core: &QueueCore,
     dead_letter: &Arc<Mutex<Option<DeadLetterFn>>>,
     worker: &Worker,
-    job: PickedJob,
+    mut job: PickedJob,
     stop: &StopSignal,
     origin: &Origin,
 ) {
@@ -2630,7 +2631,9 @@ async fn run_one(
     let runs = u32::try_from(job.attempt).unwrap_or(0);
     let max_attempts = u32::try_from(job.max_attempts).unwrap_or(0);
     if super::attempts_spent(runs.saturating_sub(1), max_attempts) {
-        let msg = "no attempts left: an earlier run stopped without finishing";
+        // This pickup runs nothing, so it is no attempt.
+        job.attempt -= 1;
+        let msg = NO_ATTEMPTS_LEFT;
         // No row: the run that stopped is in the history as lost.
         let end = DeadEnd {
             error: msg,
@@ -2685,7 +2688,7 @@ async fn run_one(
         let finished_at = started_at
             .checked_add_signed(chrono::Duration::from_std(since_claim).unwrap_or_default())
             .map_or(started_at, whole_micros);
-        let error = error.map(|e| entry.history_error(e));
+        let error = error.map(|e| entry.kept_error(e));
         Some(run.ended(outcome, finished_at, took, error.as_deref()))
     };
     match outcome.next(runs, max_attempts) {
@@ -2694,7 +2697,15 @@ async fn run_one(
             let backoff = chrono::Duration::from_std(wait).unwrap_or_default();
             let next_run: DateTime<Utc> = local_now() + backoff;
             let row = row(RunOutcome::Retry, Some(&error));
-            schedule_retry(pool, worker, job.id, next_run, &error, row).await;
+            schedule_retry(
+                pool,
+                worker,
+                job.id,
+                next_run,
+                &entry.kept_error(&error),
+                row,
+            )
+            .await;
         }
         Next::DeadLetter(msg) => {
             let end = DeadEnd {
@@ -3052,6 +3063,10 @@ async fn schedule_retry(
     log_finish("retry", id, worker, done);
 }
 
+/// The error of a job whose earlier runs spent its attempts.
+pub(super) const NO_ATTEMPTS_LEFT: &str =
+    "no attempts left: an earlier run stopped without finishing";
+
 /// How a job died: its error, and the history row of its last run.
 struct DeadEnd<'a> {
     error: &'a str,
@@ -3075,9 +3090,10 @@ async fn handle_dead_letter(
     // Kept before the callback runs, which may panic or be unset. The
     // callback is at most once: a crash after the move skips it.
     let row = row.as_ref();
+    let kept = &entry.kept_error(error);
     let write = || async move {
         let columns = worker.shape.get(pool).await?;
-        bury(pool, worker, job, columns, error, row).await
+        bury(pool, worker, job, columns, kept, row).await
     };
     match finish_write(pool, worker, job.id, "dead letter", write).await {
         Ok(true) => {}
@@ -3086,7 +3102,7 @@ async fn handle_dead_letter(
         Err(e) => {
             // Left in place, its attempts spent: a reclaim dead-letters it
             // again instead of running it.
-            spend_attempts(pool, worker, job.id, error, row).await;
+            spend_attempts(pool, worker, job, kept, row).await;
             tracing::error!(
                 target: "rustango::jobs::pg", id = job.id, job = entry.name, error = %e,
                 "keeping a dead job failed; it stays in rustango_jobs. \
@@ -3114,7 +3130,8 @@ async fn handle_dead_letter(
         tracing::error!(
             target: "rustango::jobs::pg", job = entry.name,
             attempts = job.attempt,
-            error,
+            // As the dead row keeps it: a sealed job's text can quote its payload.
+            error = kept.as_str(),
             "job dead-lettered into rustango_jobs_failed (no callback configured)"
         );
     }
@@ -3134,7 +3151,8 @@ async fn bury(
         ("job_id", F("id").into()),
         ("name", F("name").into()),
         ("payload", F("payload").into()),
-        ("attempts", F("attempt").into()),
+        // The row's own count includes a pickup that ran nothing.
+        ("attempts", job.attempt.into()),
         ("created_at", F("created_at").into()),
     ];
     // Kept for a retry's budget.
@@ -3157,20 +3175,15 @@ async fn bury(
 async fn spend_attempts(
     pool: &Pool,
     worker: &Worker,
-    id: i64,
+    job: &PickedJob,
     error: &str,
     row: Option<&EndedRun>,
 ) {
+    let id = job.id;
     // Until it is written a reclaim would run the job again.
     let _lease = keep_ending(pool, worker, id).await;
-    let more = WhereExpr::ExprCompare {
-        lhs: F("max_attempts").into(),
-        op: Op::Gt,
-        rhs: F("attempt").into(),
-    };
-    let spent = case().when(more, F("max_attempts")).default(F("attempt"));
     let mut set = vec![
-        Assignment::new("attempt", spent),
+        Assignment::new("attempt", job.attempt.max(job.max_attempts)),
         Assignment::new("last_error", stored_error(error)),
     ];
     // The run is over: a reclaim must not record it once more as lost.

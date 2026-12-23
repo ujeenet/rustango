@@ -260,6 +260,15 @@ pub async fn add_missing_columns<M: crate::core::Model>(pool: &Pool) -> Result<(
 
 // ======================================================= factories
 
+/// Purges in this process skip the wait for other servers: a test has none.
+/// The tenant helpers here call it; `TenantPoolsConfig::with_purge_settle`
+/// brings a wait back for one test.
+#[cfg(feature = "tenancy")]
+#[doc(hidden)]
+pub fn skip_purge_settle() {
+    crate::tenancy::decommission::SKIP_SETTLE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `request` with host `<slug>.localhost` when no resolver would route it:
 /// provisioning refuses such a tenant.
 #[cfg(feature = "tenancy")]
@@ -267,6 +276,7 @@ pub async fn add_missing_columns<M: crate::core::Model>(pool: &Pool) -> Result<(
 pub fn routed(
     mut request: crate::tenancy::provision::ProvisionRequest,
 ) -> crate::tenancy::provision::ProvisionRequest {
+    skip_purge_settle();
     let routable = crate::tenancy::provision::is_routable(
         request.host_pattern.as_deref(),
         request.path_prefix.as_deref(),
@@ -285,6 +295,7 @@ pub fn routed_opts(
     slug: &str,
     mut opts: crate::tenancy::manage::api::CreateTenantOpts,
 ) -> crate::tenancy::manage::api::CreateTenantOpts {
+    skip_purge_settle();
     let routable = crate::tenancy::provision::is_routable(
         opts.host_pattern.as_deref(),
         opts.path_prefix.as_deref(),
@@ -301,6 +312,7 @@ pub fn routed_opts(
 #[cfg(feature = "tenancy")]
 #[must_use]
 pub fn routed_args<S: AsRef<str>>(args: &[S]) -> Vec<String> {
+    skip_purge_settle();
     let mut out: Vec<String> = args.iter().map(|a| a.as_ref().to_owned()).collect();
     // A port alone routes nothing on the built-in server.
     let routing = ["--host-pattern", "--path-prefix"];
@@ -321,6 +333,7 @@ pub fn routed_args<S: AsRef<str>>(args: &[S]) -> Vec<String> {
 #[cfg(feature = "tenancy")]
 #[must_use]
 pub fn org() -> crate::core::tenant::Org {
+    skip_purge_settle();
     let mut org = crate::core::tenant::Org::new("acme");
     org.display_name = "Acme".into();
     org

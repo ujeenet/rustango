@@ -893,15 +893,24 @@ pub async fn open_operation_run(
     org: &crate::core::tenant::Org,
     requested_by: Option<&str>,
 ) -> Result<ProvisioningRun, TenancyError> {
-    let run = insert_operation_run(registry, kind, org, requested_by).await?;
+    use crate::sql::FetcherTx as _;
+    // One open at a time per tenant: the Org row's lock (SQLite: the write
+    // lock) makes a second open wait, then see the first one's run.
+    let mut tx = crate::sql::own_transaction(registry).await?;
+    crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::id.eq(org.id.require()?))
+        .select_for_update()
+        .fetch_tx(&mut tx)
+        .await?;
+    let run = insert_operation_run(&mut tx, kind, org, requested_by).await?;
     let id = run.id.require()?;
-    // Inserted first, then compared by id: of two racing opens the later one yields.
     let earlier: Vec<ProvisioningRun> = ProvisioningRun::objects()
         .where_(ProvisioningRun::org_id.eq(org.id.get().copied()))
         .where_(ProvisioningRun::state.eq(RunState::Running.as_str().to_owned()))
         .where_(ProvisioningRun::id.lt(id))
-        .fetch(registry)
+        .fetch_tx(&mut tx)
         .await?;
+    tx.commit().await?;
     for other in earlier {
         let operation = matches!(
             RunKind::parse(&other.kind),
@@ -932,7 +941,7 @@ pub async fn open_operation_run(
 }
 
 async fn insert_operation_run(
-    registry: &Pool,
+    tx: &mut crate::sql::PoolTx<'_>,
     kind: RunKind,
     org: &crate::core::tenant::Org,
     requested_by: Option<&str>,
@@ -952,7 +961,7 @@ async fn insert_operation_run(
         started_at: Auto::default(),
         finished_at: None,
     };
-    run.insert(registry).await?;
+    run.insert_tx(tx).await?;
     Ok(run)
 }
 
