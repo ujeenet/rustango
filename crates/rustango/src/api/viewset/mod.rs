@@ -6048,21 +6048,19 @@ async fn update_inner(
     };
     // The body is in memory before the transaction opens: a slow upload
     // must not hold the write lock. Its errors still answer after the gate.
-    let mut buffered = read_capped(&parts, body).await;
-    if upsert {
-        buffered = upsert::with_url_key(&state, pk_raw.as_deref(), buffered);
-    }
+    let buffered = read_capped(&parts, body).await;
+    let url_key = upsert
+        .then(|| upsert::UrlKey::of(&state, pk_raw.as_deref()))
+        .flatten();
     let pk_val = match (found, rights) {
         (item_key::Found::Row(pk), None) => pk,
-        (item_key::Found::Missing(_), None) => {
-            return json_error(StatusCode::NOT_FOUND, "not found")
-        }
+        (item_key::Found::Missing, None) => return json_error(StatusCode::NOT_FOUND, "not found"),
         (item_key::Found::Row(pk), Some(rights)) => match rights.to_update(&parts) {
             Ok(()) => pk,
             Err(resp) => return resp,
         },
-        (item_key::Found::Missing(key), Some(rights)) => {
-            let at = (key, pk_raw.as_deref());
+        (item_key::Found::Missing, Some(rights)) => {
+            let at = (url_key.as_ref(), pk_raw.as_deref());
             match upsert::create(&state, (&parts, &mut acq), &rights, at, &buffered).await {
                 upsert::Put::Done(resp) => return resp,
                 upsert::Put::Update(pk) => match rights.to_update(&parts) {
@@ -6078,6 +6076,7 @@ async fn update_inner(
         parts: &parts,
         buffered: &buffered,
         partial,
+        url_key: url_key.as_ref(),
         write_set: &write_set,
         scope: &scope,
         item: (pk_field, &pk_val),
@@ -6167,6 +6166,8 @@ struct Edit<'a> {
     parts: &'a axum::http::request::Parts,
     buffered: &'a Result<axum::body::Bytes, BodyError>,
     partial: bool,
+    /// The URL's key, when the `PUT` may also create.
+    url_key: Option<&'a upsert::UrlKey>,
     write_set: &'a WriteSet,
     scope: &'a [WhereExpr],
     item: (&'static crate::core::FieldSchema, &'a SqlValue),
@@ -6201,9 +6202,13 @@ impl Edit<'_> {
             .clone()
             .map_err(|e| Failed::Answer(e.into_response()))?;
         let types = Some(body_types(state, kind));
-        let (form, json) = extract_form_body(self.parts, Body::from(bytes), types, state.vs.bodies)
-            .await
-            .map_err(|e| Failed::Answer(e.into_response()))?;
+        let (mut form, mut json) =
+            extract_form_body(self.parts, Body::from(bytes), types, state.vs.bodies)
+                .await
+                .map_err(|e| Failed::Answer(e.into_response()))?;
+        if let Some(key) = self.url_key {
+            key.complete(write_set, kind, &mut form, json.as_mut());
+        }
         let encoding = if json.is_some() {
             Encoding::Json
         } else {

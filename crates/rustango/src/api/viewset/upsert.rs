@@ -6,35 +6,68 @@ use axum::body::{Body, Bytes};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::Response;
+use serde_json::Value;
 
 use super::item_key::{find, key_json, Found};
-use super::ViewSetState;
 use super::{body_types, create_hooks, create_one, create_prep, extract_create_body, json_error};
 use super::{json_server_error, perm_refusal, spend_throttle, write_json};
+use super::{serializer_public_field_name, ViewSetState, WriteSet};
 use super::{AcquiredConn, BodyError, CreateBody, Encoding, NewAt, PermOutcome, ThrottleClient};
-use crate::core::{SqlValue, WriteKind};
+use crate::core::{FieldSchema, SqlValue, WriteKind};
+use crate::forms::body::{BodyMap, BodyValue};
 
-/// A JSON body that leaves the key out takes it from the URL, so one body
-/// both creates and replaces.
-pub(super) fn with_url_key(
-    state: &ViewSetState,
-    raw: Option<&str>,
-    body: Result<Bytes, BodyError>,
-) -> Result<Bytes, BodyError> {
-    let (Some(field), Some(raw), Ok(bytes)) = (state.vs.key_field(), raw, &body) else {
-        return body;
-    };
-    let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_slice(bytes) else {
-        return body;
-    };
-    if state.vs.item.is_singleton() || obj.contains_key(field.name) {
-        return body;
+/// The key an upserting `PUT`'s URL names. A JSON body may leave it out, so
+/// one body both creates and replaces.
+pub(super) struct UrlKey {
+    field: &'static FieldSchema,
+    value: SqlValue,
+}
+
+impl UrlKey {
+    /// `None` for a singleton, whose URL has no key.
+    pub(super) fn of(state: &ViewSetState, raw: Option<&str>) -> Option<Self> {
+        if state.vs.item.is_singleton() {
+            return None;
+        }
+        let field = state.vs.key_field()?;
+        let value = crate::forms::parse_pk_string(field, raw?).ok()?;
+        Some(Self { field, value })
     }
-    let Ok(key) = crate::forms::parse_pk_string(field, raw) else {
-        return body;
-    };
-    obj.insert(field.name.to_owned(), key_json(&key));
-    serde_json::to_vec(&obj).map_or(body, |v| Ok(Bytes::from(v)))
+
+    /// Put the key into a parsed JSON body that leaves it out. The members
+    /// already read stay as sent: a decimal keeps its digits.
+    pub(super) fn complete(
+        &self,
+        write_set: &WriteSet,
+        kind: WriteKind,
+        form: &mut BodyMap,
+        json: Option<&mut Value>,
+    ) {
+        let Some(Value::Object(obj)) = json else {
+            return;
+        };
+        let field = self.field;
+        let name = serializer_public_field_name(write_set.bridge.as_ref(), field.name)
+            .unwrap_or(field.name);
+        let written = field.accepts_input(kind);
+        match form.get(name) {
+            None if write_set.is_writable(field.name) => {
+                let value = key_json(&self.value);
+                if written {
+                    form.insert(
+                        name.to_owned(),
+                        BodyValue::from_json(&value, Some(field), None),
+                    );
+                }
+                obj.insert(name.to_owned(), value);
+            }
+            // An update never writes the primary key; the URL's own is no stray key.
+            Some(sent) if !written && sent.read(field).is_ok_and(|v| v == self.value) => {
+                form.remove(name);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What the caller of an upserting `PUT` may do, read before any lookup.
@@ -86,12 +119,12 @@ pub(super) enum Put {
     Update(SqlValue),
 }
 
-/// Create the row `key` names from `body`, under the create's rules.
+/// Create the row `key` names (`raw` in the URL) from `body`, under the create's rules.
 pub(super) async fn create(
     state: &Arc<ViewSetState>,
     (parts, acq): (&Parts, &mut AcquiredConn),
     rights: &PutRights,
-    (key, raw): (Option<SqlValue>, Option<&str>),
+    (key, raw): (Option<&UrlKey>, Option<&str>),
     body: &Result<Bytes, BodyError>,
 ) -> Put {
     if !rights.create {
@@ -115,7 +148,7 @@ pub(super) async fn create(
     if lost {
         match find(state, acq, parts, raw, true).await {
             Ok(Found::Row(pk)) => return Put::Update(pk),
-            Ok(Found::Missing(_)) => {}
+            Ok(Found::Missing) => {}
             Err(resp) => return Put::Done(resp),
         }
     }
@@ -125,7 +158,7 @@ pub(super) async fn create(
 async fn create_row(
     state: &Arc<ViewSetState>,
     (parts, acq): (&Parts, &mut AcquiredConn),
-    key: Option<SqlValue>,
+    key: Option<&UrlKey>,
     body: &Result<Bytes, BodyError>,
 ) -> Result<Response, Response> {
     let kind = WriteKind::Insert;
@@ -151,18 +184,20 @@ async fn create_row(
     let created = extract_create_body(parts, Body::from(bytes), typed, state.vs.bodies)
         .await
         .map_err(BodyError::into_response)?;
-    let CreateBody::Single(form, json) = created else {
+    let CreateBody::Single(mut form, mut json) = created else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "PUT takes one object, not a list",
         ));
     };
+    if let Some(key) = key {
+        key.complete(&write_set, kind, &mut form, json.as_mut());
+    }
     let encoding = if json.is_some() {
         Encoding::Json
     } else {
         Encoding::Form
     };
-    let key_field = state.vs.key_field().filter(|_| key.is_some());
     let json = write_json(state, kind, &form, json);
     let pk_field = super::pk_field_or_500(state)?;
     let url = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
@@ -170,7 +205,7 @@ async fn create_row(
         .to_owned();
     let at = NewAt::Put {
         url: &url,
-        key: key_field.zip(key),
+        key: key.map(|k| (k.field, k.value.clone())),
     };
     let checks = (&write_set, &add_hooks, app.as_ref());
     let body = (&form, &json, encoding);

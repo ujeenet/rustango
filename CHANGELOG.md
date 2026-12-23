@@ -80,6 +80,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- ViewSet `upsert_on_put()`: a body that leaves the key out keeps the digits of its decimals. Before, `12345678901234567.89` sent as a number was rounded. With `strict_bodies(true)` a `PUT` can replace a row whose key is the primary key; before, it answered `400` for a key the client did not send. A key the serializer renames is filled in under its new name.
 - OpenAPI: the request bodies leave out a field the server always sets: the parent's key of a nested ViewSet, and the owner column of `OwnedBy`. Before, the document required it, and with `strict_bodies(true)` the server then refused every such body. A filter backend of your own names its fields in the new `ViewSetFilter::pinned_fields`. See UPGRADING.md.
 - `ModelForm::for_update(..).save(..)` and `PreparedSave::commit` fail when the row to edit is gone. Before, they returned the key as if the edit was saved. See UPGRADING.md.
 - A text array in a JSON body takes only strings. Before, `["a", null]` stored the text `null`, and a number or `true` was stored as text. An array column never takes a `null` item, also from a form.

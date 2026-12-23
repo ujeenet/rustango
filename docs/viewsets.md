@@ -1379,7 +1379,7 @@ PUT /api/pages/about {"title": "About"}        200  (the row exists now: replace
 - The create follows the create's rules: its writable fields, its filter-backend pins,
   its `add` hooks and its throttle.
 - If the body names another key than the URL, the answer is a `400`. A JSON body may
-  leave the key out: it comes from the URL.
+  leave the key out: it comes from the URL. This works with `strict_bodies(true)` too.
 - The key must be one the client picks: a lookup field, or a primary key the database
   does not number. With an auto-numbered key the router panics at startup.
 - Two `PUT`s for the same new key at the same time: one creates the row, the other
