@@ -470,6 +470,9 @@ trait SerializerBridge: Send + Sync {
     /// The codenames its shown, or else its written, columns need.
     fn guarded(&self, shown: bool) -> Guarded;
 
+    /// The fields of its own model it shows only to holders of a codename.
+    fn hidden_unless(&self) -> Vec<(String, Vec<&'static str>)>;
+
     /// The serializer's Rust type, which names its shape.
     #[cfg_attr(not(feature = "openapi"), allow(dead_code))]
     fn type_name(&self) -> &'static str;
@@ -641,6 +644,15 @@ where
 
     fn guarded(&self, shown: bool) -> Guarded {
         crate::api::serializer::FieldGuards::of::<S>().guarded(shown)
+    }
+
+    fn hidden_unless(&self) -> Vec<(String, Vec<&'static str>)> {
+        let model = std::any::type_name::<S::Model>();
+        self.guarded(true)
+            .into_iter()
+            .filter(|((m, _), needs)| *m == model && !needs.is_empty())
+            .map(|((_, field), needs)| (field, needs.into_iter().collect()))
+            .collect()
     }
 
     fn type_name(&self) -> &'static str {
@@ -1586,8 +1598,9 @@ impl ViewSet {
     /// Allow-list for `?ordering=`. When set, only these names are
     /// honored; unknown ones are dropped, so a client cannot sort on
     /// a sensitive column. Unset (the default) means the fields the
-    /// response renders; none when it renders none (#1996). An empty
-    /// slice makes nothing sortable.
+    /// response renders to this caller, so a `requires_perm` field sorts
+    /// only for holders of its codename; none when it renders none (#1996).
+    /// An empty slice makes nothing sortable.
     pub fn ordering_fields(mut self, fields: &[&str]) -> Self {
         self.assert_known_names("ordering_fields", fields.iter().copied(), false);
         self.ordering_fields = Some(fields.iter().map(|&s| s.to_owned()).collect());
@@ -2870,6 +2883,23 @@ impl ViewSetState {
 
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
         self.vs.schema.primary_key()
+    }
+
+    /// The default `?ordering=` names, less the columns the list hides from
+    /// this caller: a hidden column is no sort key, or its order leaks.
+    #[cfg_attr(not(feature = "serializer"), allow(unused_variables))]
+    fn ordering_allowlist(&self, related: &Related) -> Vec<String> {
+        #[cfg_attr(not(feature = "serializer"), allow(unused_mut))]
+        let mut names = self.vs.ordering_allowlist();
+        #[cfg(feature = "serializer")]
+        if self.vs.ordering_fields.is_none() {
+            let hidden = &self.plans.of(Shape::List).hidden_unless;
+            names.retain(|n| match hidden.iter().find(|(f, _)| f == n) {
+                Some((_, needs)) => needs.iter().any(|c| related.ctx.has_perm(c)),
+                None => true,
+            });
+        }
+        names
     }
 }
 
@@ -4192,7 +4222,11 @@ async fn run_list(
     //
     // `list_params::parse_ordering` is the single source of truth,
     // shared with `template_views::ListView`.
-    let ordering_allowlist = state.vs.ordering_allowlist();
+    let related = state
+        .related(Shape::List, (parts, Some(&params)), &mut acq)
+        .await;
+    let related = &related;
+    let ordering_allowlist = state.ordering_allowlist(related);
     let order_by: Vec<crate::core::OrderItem> = params
         .get("ordering")
         .map(|raw| {
@@ -4242,10 +4276,6 @@ async fn run_list(
             Err(e) => return json_server_error("viewset::list::view_hook", &e),
         }
     }
-    let related = state
-        .related(Shape::List, (parts, Some(&params)), &mut acq)
-        .await;
-    let related = &related;
 
     if let Some(max) = state.vs.unpaged {
         let q = SelectQuery {
