@@ -22,6 +22,7 @@
 
 use std::io::Write;
 
+use crate::cli_args::ArgError;
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
@@ -30,6 +31,9 @@ use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
 use super::args::next_value;
+
+const USAGE: &str =
+    "audit-cleanup [--days <n>] [--keep-last <n>] [--tenant <slug> | --registry] [--yes]";
 
 pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
@@ -48,13 +52,13 @@ pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
             "--days" => {
                 let raw = next_value(&mut iter, "--days")?;
                 days = Some(raw.parse::<i64>().map_err(|_| {
-                    TenancyError::Validation(format!("--days expects an integer, got `{raw}`"))
+                    super::args::usage_error(format!("--days expects an integer, got `{raw}`"))
                 })?);
             }
             "--keep-last" => {
                 let raw = next_value(&mut iter, "--keep-last")?;
                 keep_last = Some(raw.parse::<i64>().map_err(|_| {
-                    TenancyError::Validation(format!("--keep-last expects an integer, got `{raw}`"))
+                    super::args::usage_error(format!("--keep-last expects an integer, got `{raw}`"))
                 })?);
             }
             "--tenant" => {
@@ -66,19 +70,15 @@ pub(super) async fn audit_cleanup_cmd<W: Write + Send, DB: TenantDb>(
                 write_verb_help(w)?;
                 return Ok(());
             }
-            other => {
-                return Err(TenancyError::Validation(format!(
-                    "unknown flag `{other}` — run with --help for usage"
-                )))
-            }
+            other => return Err(ArgError::unexpected("audit-cleanup", other, USAGE).into()),
         }
     }
 
     let rule = crate::manage::migrate::audit_retention(days, keep_last, yes)
-        .map_err(TenancyError::Validation)?;
+        .map_err(super::args::usage_error)?;
 
     if registry_only && tenant_slug.is_some() {
-        return Err(TenancyError::Validation(
+        return Err(super::args::usage_error(
             "--registry and --tenant name different logs — pass one".into(),
         ));
     }

@@ -298,6 +298,15 @@ async fn the_chosen_style_is_the_one_migrated(backend: &Pool) {
         .expect("DATABASE_URL stayed in use");
 }
 
+fn code(e: &(dyn std::error::Error + 'static)) -> String {
+    format!("{:?}", rustango::manage::exit_code(e))
+}
+
+/// `ExitCode` compares only by its debug form.
+fn code_of(n: u8) -> String {
+    format!("{:?}", std::process::ExitCode::from(n))
+}
+
 /// The page's `remind` command, its values read and its typos refused.
 async fn the_docs_remind_command_reads_its_arguments(backend: &Pool) {
     use rustango::manage::ArgSpec;
@@ -351,7 +360,11 @@ async fn the_docs_remind_command_reads_its_arguments(backend: &Pool) {
         (&["remind", "alice", "--days", "x"], "invalid digit"),
         (&["remind"], "usage: remind <user>"),
     ] {
-        let e = run(argv).await.expect_err("refused").to_string();
+        let e = run(argv).await.expect_err("refused");
+        // A value the command parsed itself is its own, plain error.
+        let want = if why == "invalid digit" { 1 } else { 65 };
+        assert_eq!(code(&*e), code_of(want), "{argv:?}");
+        let e = e.to_string();
         assert!(e.contains(why), "{argv:?}: {e}");
     }
     assert_eq!(
@@ -706,6 +719,9 @@ async fn all_tenants_runs_every_tenant_past_a_failure(backend: &Pool) {
                     log.lock()
                         .unwrap()
                         .push(format!("{slug} {}", rest.join(" ")));
+                    if rest.iter().any(|a| a == "--typo") {
+                        rustango::manage::ArgSpec::new("tri-each <x>").parse(&rest)?;
+                    }
                     if broken.as_deref() == Some(slug.as_str()) {
                         return Err("boom".into());
                     }
@@ -714,7 +730,10 @@ async fn all_tenants_runs_every_tenant_past_a_failure(backend: &Pool) {
             },
         );
         async move {
-            let out = cli.run_with_args(argv).await.map_err(|e| e.to_string());
+            let out = cli
+                .run_with_args(argv)
+                .await
+                .map_err(|e| format!("{} [{}]", e, code(&*e)));
             let mut seen = seen.lock().unwrap().clone();
             seen.sort();
             (out, seen)
@@ -733,14 +752,24 @@ async fn all_tenants_runs_every_tenant_past_a_failure(backend: &Pool) {
         assert_eq!(seen, every, "a failure stopped the others");
         let head = format!("tri-each failed for 1 of {} tenant(s):", slugs.len());
         assert!(e.starts_with(&head) && e.contains("boom"), "{e}");
+        assert!(e.ends_with(&format!("[{}]", code_of(1))), "{e}");
         for slug in &slugs {
             assert_eq!(e.contains(slug.as_str()), slug == broken, "{e}");
         }
     }
 
+    // Wrong arguments: said once for all tenants, with the usage code.
+    let usage = format!("[{}]", code_of(65));
+    let (out, _) = run(None, args(&["tri-each", "--all-tenants", "--typo"])).await;
+    let e = out.unwrap_err();
+    assert!(e.starts_with("tri-each: unknown flag `--typo`"), "{e}");
+    assert!(e.ends_with(&usage), "{e}");
+
     let both = args(&["tri-each", "--all-tenants", "--tenant", &slugs[0]]);
     let (out, seen) = run(None, both).await;
-    assert!(out.unwrap_err().contains("pick one") && seen.is_empty());
+    let e = out.unwrap_err();
+    assert!(e.contains("pick one") && e.ends_with(&usage), "{e}");
+    assert!(seen.is_empty());
 }
 
 /// Run a cache verb on `table`; its output.

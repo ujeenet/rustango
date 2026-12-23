@@ -474,6 +474,7 @@ A run from code returns a `MigrateError`, which is `#[non_exhaustive]`: end a ma
   retries. It is a failed run, not a refusal: exit 1.
 - `MigrateError::LockLost` and `MigrateError::HungLockHolder`: the migrate lock was lost, or its holder stopped
   beating. Exit 69; retry.
+- `MigrateError::Usage(ArgError)`: a command got wrong arguments. Exit 65.
 - `MigrateError::MigrationsDirMissing`: the migrations folder is missing. A refusal: exit 65.
 - `MigrateError::TenantsFailed { failed, total, skipped }`: some tenants of a fleet run failed; each is in the
   report. Exit 1.
@@ -487,7 +488,7 @@ exit code. `rustango::manage::exit_code(&*e)` does both for a `manage` run.
 |---|---|---|
 | `Done` | 0 | Everything applied. |
 | `Failed` | 1 | Any other error, `DataStep` and `TenantsFailed` included. |
-| `Refused` | 65 | A refusal or invalid input: `V2`, `Validation`, `MigrationsDirMissing`, `UnsupportedServer` and the like. A rerun changes nothing. |
+| `Refused` | 65 | A refusal or wrong arguments: `V2`, `Validation`, `Usage`, `MigrationsDirMissing`, `UnsupportedServer` and the like. A rerun changes nothing. |
 | `Lock` | 69 | `LockTimeout`, `LockLost`, `HungLockHolder`, `TableLocked`. Retry. |
 | `Resumable` | 75 | `Stopped`: SIGTERM, `--max-duration`, a batch cap. The next run resumes. |
 

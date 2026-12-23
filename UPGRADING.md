@@ -382,6 +382,30 @@ untouched.
 - **A purge can end with "in use".** `purge-tenant`, the console and `decommission` waited for another session's lock for as long as it was held. Now they stop after about 15 seconds with `TenancyError::InUse`. The tenant is then switched off but nothing is dropped: end the other session and purge again. When something is gone already, the error is `TenancyError::PurgeStopped` instead: its text names what is gone and `report` holds the details. `TenantDbError::InUse` covers locks too, its text changed, and it becomes `TenancyError::InUse`.
 - **A purge has a new order.** The steps are now `deactivate`, `list_media`, the drop, `drop_login`, `purge_media`, `remove_org`, `delete_record`. Media files go after the drop, not before. Change code that reads the step names of a run. `decommission` now records its purge as a run too, so the registry needs its migrations applied first. If 0.99.0 stopped a purge, finish it with 0.99.0: 0.98 does not know the media list, so the files would stay in storage.
 - **`LoginError` has the new variants `GrantedByOthers` and `Kept`.** A login's drop returns `GrantedByOthers` when rights stay that your admin login may not take back. Each `KeptGrant` has the `database`, the `grantor` and the `sql` to paste. `Kept` means that a purge or a storage move left the login on the server, turned off when `off` is true. If `off` is false, the login still works: either turning it off failed, or it owns a database or data that another app may use. Run `off_sql` when nothing else logs in as it.
+- **Wrong arguments exit with 65 in every command.** Some commands used to exit with 1. The message no longer starts with `tenancy validation:`. A script that looks for exit code 1 after a mistyped flag must look for 65. A Job with `podFailurePolicy` on `[65]` needs no change.
+
+  | You run | Before | After |
+  |---|---|---|
+  | a tenant command with an unknown flag, a missing argument or a bad value | 1 | 65 |
+  | `run-server`, `run-workers` or `dbshell` with an unknown flag | 1; `dbshell` ignored it | 65 |
+  | your own `ArgSpec` command, or `schedules`, with a wrong argument | 1 | 65 |
+  | `--all-tenants` with a wrong argument for your command | 1, once per tenant | 65, said once |
+  | `status`, `showmigrations`, `about`, `docs`, `version`, `db:info`, `createeventstable`, `init-tenancy`, `wizard` with any argument | ignored, the command ran | 65 |
+  | any built-in command with `--help` | 0, 1 or 65 | 0 |
+  | a refusal, such as a tenant that does not exist or a wrong `--confirm` | 1 | 1 |
+  | `cargo rustango new` with a wrong argument | 1 | 2 |
+
+- **`TenancyError::Usage` and `MigrateError::Usage` are new.** They hold the `ArgError` of a wrong argument. Code that matched `Validation` for one must match `Usage` now:
+
+  ```rust
+  // before
+  Err(TenancyError::Validation(why)) => eprintln!("{why}"),
+  // after
+  Err(TenancyError::Usage(e)) => eprintln!("{e}"),
+  Err(TenancyError::Validation(why)) => eprintln!("{why}"),
+  ```
+
+  A command of your own can return `ArgError::new("--days needs a number")` for the same exit code.
 
 ## 0.98.0
 

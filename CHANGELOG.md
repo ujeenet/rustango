@@ -18,6 +18,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A complete set of separate database variables (`DB_HOST`, `DB_USER`, `DB_NAME`) now wins over `DATABASE_URL`. Before, `DATABASE_URL` won. An incomplete set beside a URL is ignored, also one that lacks the password or the TLS option the URL has. A `DATABASE_URL` from the shell wins over `DB_*` from `.env`. One warning names the address in use, without the password. This also decides where migrations run: see UPGRADING.md.
 - `DbDriver::default_port` returns an `Option`: the new `DbDriver::Sqlite` has no port.
 - The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count, and so does a comma after a closure's last parameter. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
+- Wrong arguments to a `manage` command always exit with 65. Tenant commands, `run-server`, `run-workers` and commands built with `ArgSpec` used to exit with 1. The error is the new `TenancyError::Usage` or `MigrateError::Usage`. See UPGRADING.md.
+- Commands that take no arguments, such as `status`, `about` and `createeventstable`, refuse one. Before, they ignored it and ran.
 
 ### Changed
 
@@ -37,6 +39,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
 - `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
 - A tenant's `database_url` can be `env://ACME_DB_*`: the address is built from `ACME_DB_HOST`, `ACME_DB_USER` and so on.
@@ -63,6 +66,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `--help` exits with 0 on every `manage` command. Some ended with an error, `createeventstable --help` made the table, and `db:dump` and `db:restore` did not know it.
+- `cargo rustango new` exits with 2 for a wrong argument, as for an unknown command.
 - A worker keeps its hold on a job while it writes how the job ended. Before, a write that waited longer than `reclaim_stuck_after` for a locked table let a second worker run the job again. It does so for 30 minutes at most: a write that hangs longer gives the job up to the next reclaim.
 - The admin never names a row by a secret `display` field in lists, facets and suggestions: it shows the primary key. `with_fk_display(true)` on template views does the same in `<column>_display`. If the key is a secret too, both show `set`.
 - The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.

@@ -32,6 +32,12 @@ pub(super) fn parse_db_dump_args(args: &[String]) -> Result<DbDumpArgs, MigrateE
             "--data-only" => data_only = true,
             "--schema-only" => schema_only = true,
             "--no-owner" => no_owner = true,
+            "--help" | "-h" => {
+                return Err(crate::cli_args::ArgError::help_text(
+                    "db:dump [--out <path>] [--data-only | --schema-only] [--no-owner]",
+                )
+                .into())
+            }
             other => {
                 return Err(unknown_flag(other));
             }
@@ -119,6 +125,12 @@ pub(super) fn parse_db_restore_args(args: &[String]) -> Result<DbRestoreArgs, Mi
         match arg.as_str() {
             "--clean" => clean = true,
             "--yes" => yes = true,
+            "--help" | "-h" => {
+                return Err(crate::cli_args::ArgError::help_text(
+                    "db:restore <file> [--clean --yes]",
+                )
+                .into())
+            }
             other if other.starts_with('-') => {
                 return Err(unknown_flag(other));
             }

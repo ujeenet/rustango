@@ -58,6 +58,10 @@ pub(super) fn parse_name_and_model_as(
                 }
                 crate_root = Some(trimmed.to_owned());
             }
+            "--help" | "-h" => {
+                let usage = "make:<kind> <Name> [--model <Model>] [--crate <name>]";
+                return Err(ArgError::help_text(usage).into());
+            }
             other if other.starts_with('-') => {
                 return Err(MigrateError::Validation(format!("unknown flag `{other}`")));
             }

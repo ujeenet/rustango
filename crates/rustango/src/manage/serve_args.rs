@@ -1,6 +1,8 @@
 //! The flags `run-server` takes through [`super::Cli`]. A flag beats the
 //! env var and the settings file; anything else is refused, not dropped.
 
+use crate::cli_args::ArgError;
+
 /// What the arguments after the server verb ask for.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ServeArgs {
@@ -14,7 +16,7 @@ pub(super) enum ServeArgs {
 }
 
 /// Parse `args` (after the verb). `--apex` only means something with tenancy.
-pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, String> {
+pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, ArgError> {
     let mut bind = None;
     let mut apex = None;
     let mut no_scheduler = false;
@@ -25,23 +27,20 @@ pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, String>
             _ => (flag.as_str(), None),
         };
         match name {
-            "--help" | "-h" if inline.is_none() => return Ok(ServeArgs::Help(usage(tenancy))),
+            "--help" | "-h" if inline.is_none() => {
+                return Ok(ServeArgs::Help(format!("usage: {}", usage(tenancy))))
+            }
             "--no-scheduler" if inline.is_none() => no_scheduler = true,
             "--bind" => bind = Some(value(VERB, name, inline, &mut iter)?),
             "--apex" | "--apex-domain" if tenancy => {
                 apex = Some(value(VERB, name, inline, &mut iter)?)
             }
             "--apex" | "--apex-domain" => {
-                return Err(format!(
+                return Err(ArgError::new(format!(
                     "run-server: `{name}` needs a tenancy app (`Cli::tenancy()`)"
-                ))
+                )))
             }
-            _ => {
-                return Err(format!(
-                    "run-server: unknown argument `{flag}`\n{}",
-                    usage(tenancy)
-                ))
-            }
+            _ => return Err(ArgError::unexpected(VERB, flag, &usage(tenancy))),
         }
     }
     Ok(ServeArgs::Serve {
@@ -59,22 +58,22 @@ pub(super) fn value<'a>(
     name: &str,
     inline: Option<String>,
     iter: &mut impl Iterator<Item = &'a String>,
-) -> Result<String, String> {
+) -> Result<String, ArgError> {
     match inline.or_else(|| iter.next().cloned()) {
         Some(v) if !v.is_empty() && !v.starts_with("--") => Ok(v),
-        _ => Err(format!("{verb}: `{name}` needs a value")),
+        _ => Err(ArgError::new(format!("{verb}: `{name}` needs a value"))),
     }
 }
 
 fn usage(tenancy: bool) -> String {
     if tenancy {
-        "usage: run-server [--bind <addr>] [--apex <domain>] [--no-scheduler]\n  \
+        "run-server [--bind <addr>] [--apex <domain>] [--no-scheduler]\n  \
          --bind          listen address; beats RUSTANGO_BIND and [server] bind\n  \
          --apex          operator console host; beats RUSTANGO_APEX_DOMAIN and [tenancy] apex_domain\n  \
          --no-scheduler  do not start the scheduler from Cli::scheduler"
             .to_owned()
     } else {
-        "usage: run-server [--bind <addr>] [--no-scheduler]\n  \
+        "run-server [--bind <addr>] [--no-scheduler]\n  \
          --bind          listen address; beats RUSTANGO_BIND and [server] bind\n  \
          --no-scheduler  do not start the scheduler from Cli::scheduler"
             .to_owned()

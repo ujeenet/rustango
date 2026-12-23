@@ -14,7 +14,7 @@ use tower::util::Either;
 
 use super::command::{CommandContext, CommandError};
 use super::workers::{Role, WorkersError};
-use super::{boot_gate, command, serve_args};
+use super::{boot_gate, command, serve_args, ArgError};
 
 /// Boxed seed-hook future. Keeps the public method signature simple
 /// while accepting any `async fn(&Pool) -> Result<…>` closure.
@@ -1882,7 +1882,7 @@ impl Cli {
     }
 
     /// Apply `run-workers`' flags, over the `[workers]` settings.
-    fn take_worker_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
+    fn take_worker_args(&mut self, args: &[String]) -> Result<Option<String>, ArgError> {
         use super::workers::WorkerArgs;
         match super::workers::parse_args(args)? {
             WorkerArgs::Help(text) => Ok(Some(text)),
@@ -1901,7 +1901,7 @@ impl Cli {
     }
 
     /// Apply `run-server`'s flags; `Some` is the usage text to print instead.
-    fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
+    fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, ArgError> {
         match serve_args::parse(args, self.tenancy)? {
             serve_args::ServeArgs::Help(text) => Ok(Some(text)),
             serve_args::ServeArgs::Serve {
@@ -2045,6 +2045,13 @@ impl Cli {
         // the pool dance so it works even when sqlx can't connect
         // (e.g. tunnel-only setups, fresh-clone scenarios).
         if matches!(args.first().map(String::as_str), Some("dbshell")) {
+            match crate::cli_args::no_args(&args[1..], "dbshell") {
+                Err(e) if e.is_help() => {
+                    println!("{e}");
+                    return Ok(());
+                }
+                checked => checked?,
+            }
             let url = crate::env::database_url_or_advice()?;
             // `dbshell::run` swaps the process or exits with the client's
             // status; it only comes back with an error.
@@ -4957,10 +4964,7 @@ mod tests {
                     .run_with_args(args(&[verb, "--bogus"]))
                     .await
                     .expect_err("unknown flag accepted");
-                assert!(
-                    err.to_string().contains("unknown argument `--bogus`"),
-                    "{err}"
-                );
+                assert!(err.to_string().contains("unknown flag `--bogus`"), "{err}");
             }
         }
         let err = Cli::new()

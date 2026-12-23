@@ -349,9 +349,7 @@ where
     };
     if let Some(other) = args.iter().find(|a| !flags.contains(&a.as_str())) {
         let usage = flags.iter().map(|f| format!(" [{f}]")).collect::<String>();
-        return Err(MigrateError::Validation(format!(
-            "check: unknown argument `{other}` (usage: check{usage})"
-        )));
+        return Err(ArgError::unexpected("check", other, &format!("check{usage}")).into());
     }
     // Every active tenant's ledger is read; a slow tenant costs at most a few seconds.
     let read_tenants = !args.iter().any(|a| a == "--no-tenants");

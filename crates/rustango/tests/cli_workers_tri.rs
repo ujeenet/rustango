@@ -837,7 +837,7 @@ async fn nothing_to_run_is_an_error() {
         .run_with_args(vec!["run-workers".into(), "--bind".into()])
         .await
         .expect_err("run-workers takes no flags");
-    assert!(err.to_string().contains("unknown argument"), "{err}");
+    assert!(err.to_string().contains("unknown flag"), "{err}");
 }
 
 /// A `Cli::jobs` queue would live in the registry: refused on both verbs.
