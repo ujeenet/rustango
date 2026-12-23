@@ -189,7 +189,12 @@ pub(crate) enum Expect {
 /// reader's resume or rollback of that row, never its boot or status.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Unit {
+    /// The first op it runs; [`Unit::span`] for all of them.
     pub(crate) op: usize,
+    /// The last op merged into it. `None` in plans stored before 0.99 and
+    /// in install plans, whose ops are not the file's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last: Option<usize>,
     pub(crate) kind: UnitKind,
     pub(crate) sql: Vec<String>,
     pub(crate) probe: Option<Vec<Expect>>,
@@ -205,6 +210,46 @@ pub(crate) struct Unit {
     /// A rebuild unit's table: its FKs and referrers are checked for orphans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rebuilds: Option<String>,
+}
+
+impl Unit {
+    /// The lowest and highest op it covers; `None` when its plan does not
+    /// say. Only a [`UnitKind::Tx`] unit is ever merged.
+    pub(crate) fn span(&self) -> Option<(usize, usize)> {
+        match self.last {
+            Some(last) => Some((self.op.min(last), self.op.max(last))),
+            None if self.kind == UnitKind::Tx => None,
+            None => Some((self.op, self.op)),
+        }
+    }
+
+    /// It indexes an archive, which may have the index already; MySQL's
+    /// `ADD INDEX` has no `IF NOT EXISTS`.
+    pub(crate) fn indexes_an_archive(&self) -> bool {
+        matches!(self.probe.as_deref(), Some([Expect::Index { table, .. }])
+            if table.table.starts_with(super::format::ARCHIVE_PREFIX))
+    }
+
+    /// Name its ops through `to`: a reverse unit names the ops it undoes.
+    pub(crate) fn renumber(&mut self, to: impl Fn(usize) -> usize) {
+        self.op = to(self.op);
+        self.last = self.last.map(to);
+    }
+}
+
+/// `stored` with the spans of `rendered`, when both are one plan.
+pub(crate) fn with_spans(stored: &[Unit], rendered: &[Unit]) -> Option<Vec<Unit>> {
+    let same = |(s, r): (&Unit, &Unit)| s.op == r.op && s.kind == r.kind && s.sql == r.sql;
+    (stored.len() == rendered.len() && stored.iter().zip(rendered).all(same)).then(|| {
+        stored
+            .iter()
+            .zip(rendered)
+            .map(|(s, r)| Unit {
+                last: r.last,
+                ..s.clone()
+            })
+            .collect()
+    })
 }
 
 /// How a batched unit walks its table, frozen with the plan.
@@ -750,13 +795,16 @@ pub(crate) fn render_plan(
     place: Place<'_>,
 ) -> Result<(Vec<Unit>, State), LoadError> {
     let (units, after) = render_file(state, file, at, ctx, b, place)?;
-    let units = if b == Backend::Mysql || file.tx == super::format::FileTx::None {
+    let mut units = if b == Backend::Mysql || file.tx == super::format::FileTx::None {
         units
     } else {
         // An op with `tx: "own"` keeps its units to itself.
         let own = |op: usize| file.operations.get(op).and_then(|e| e.tx) == Some(OpTx::Own);
         merge_schema_units(units, own)
     };
+    for u in &mut units {
+        u.last.get_or_insert(u.op);
+    }
     Ok((units, after))
 }
 
@@ -774,6 +822,7 @@ fn merge_schema_units(units: Vec<Unit>, own: impl Fn(usize) -> bool) -> Vec<Unit
                     && !own(u.op) =>
             {
                 prev.sql.extend(u.sql);
+                prev.last = Some(u.op);
             }
             _ => out.push(u),
         }
@@ -851,6 +900,7 @@ fn tx(sql: Vec<String>) -> Vec<Unit> {
     }
     vec![Unit {
         op: 0,
+        last: None,
         kind: UnitKind::Tx,
         sql,
         probe: None,
@@ -864,6 +914,7 @@ fn tx(sql: Vec<String>) -> Vec<Unit> {
 fn auto(sql: String, probe: Vec<Expect>) -> Unit {
     Unit {
         op: 0,
+        last: None,
         kind: UnitKind::Autocommit,
         sql: vec![sql],
         probe: Some(probe),
@@ -1283,6 +1334,7 @@ pub(crate) fn rename_unit(b: Backend, r: &super::probe::Rename) -> Option<Unit> 
         (Renamed::Index(ix), Backend::Sqlite) => {
             return Some(Unit {
                 op: 0,
+                last: None,
                 kind: UnitKind::Tx,
                 sql: vec![format!("DROP INDEX {old}"), create_index(d, &t, ix, false)],
                 probe: None,
@@ -1339,6 +1391,7 @@ pub(crate) fn rename_unit(b: Backend, r: &super::probe::Rename) -> Option<Unit> 
     };
     Some(Unit {
         op: 0,
+        last: None,
         kind: UnitKind::Autocommit,
         sql,
         probe: Some(vec![probe]),
@@ -1527,6 +1580,7 @@ impl Render<'_> {
             .enumerate()
             .map(|(i, s)| Unit {
                 op: 0,
+                last: None,
                 kind: UnitKind::Autocommit,
                 sql: vec![s],
                 probe: (i + 1 == n).then(|| probe.clone()),
@@ -1575,6 +1629,7 @@ impl Render<'_> {
         }
         vec![Unit {
             op: 0,
+            last: None,
             kind: UnitKind::Rebuild,
             sql,
             probe: None,
@@ -1627,6 +1682,44 @@ impl Render<'_> {
                 }]
             })
             .unwrap_or_default())
+    }
+
+    /// The index a restore looks archived rows up by. Made here, not with the
+    /// archive, so an archive an older version made gets it too.
+    fn archive_index(&self, table: &str, key: &str, archive: &str) -> Result<Vec<Unit>, LoadError> {
+        let d = self.d;
+        let index = IndexDef {
+            name: format!("{archive}_k"),
+            columns: vec!["k".to_owned()],
+            unique: false,
+            method: "btree".to_owned(),
+            predicate: None,
+            include: Vec::new(),
+            skipped_on: Vec::new(),
+            constraint: false,
+        };
+        if d.supports_create_index_if_not_exists() {
+            let name = format!("IF NOT EXISTS {}", q(d, &index.name));
+            return Ok(tx(vec![index_sql(d, &name, &q(d, archive), &index, false)]));
+        }
+        // An unbounded text or binary column takes only a prefix as its key.
+        let whole = self
+            .table(self.before, table)?
+            .column(key)
+            .and_then(|c| {
+                let ty = crate::migrate::snapshot::field_type_from_name(&c.ty)?;
+                d.index_key_size(&[(ty, c.max_length)])
+            })
+            .is_some_and(|(bytes, cap)| bytes <= cap);
+        let sql = format!(
+            "ALTER TABLE {} ADD INDEX {} ({}{})",
+            q(d, archive),
+            q(d, &index.name),
+            q(d, "k"),
+            if whole { "" } else { "(191)" }
+        );
+        let table = TableRef::own(archive);
+        Ok(vec![auto(sql, vec![Expect::Index { table, index }])])
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1684,7 +1777,7 @@ impl Render<'_> {
                 archive,
                 ..
             } => {
-                return Ok(tx(vec![format!(
+                let restore = tx(vec![format!(
                     "UPDATE {t} SET {c} = (SELECT {v} FROM {a} WHERE {a}.{k} = {t}.{key})",
                     t = self.t(table)?,
                     c = q(d, column),
@@ -1692,7 +1785,10 @@ impl Render<'_> {
                     a = q(d, archive),
                     k = q(d, "k"),
                     key = q(d, key),
-                )]))
+                )]);
+                let mut out = self.archive_index(table, key, archive)?;
+                out.extend(restore);
+                return Ok(out);
             }
             Op::ArchiveDrop { archive } => {
                 return Ok(ddl(
@@ -2061,6 +2157,7 @@ impl Render<'_> {
                 if autocommit {
                     vec![Unit {
                         op: 0,
+                        last: None,
                         kind: UnitKind::Autocommit,
                         sql: vec![stmt],
                         probe: self.raw_probe(op, probe.as_ref())?,
@@ -2100,6 +2197,7 @@ impl Render<'_> {
                 )?;
                 vec![Unit {
                     op: 0,
+                    last: None,
                     kind: UnitKind::Data,
                     sql: vec![self.statement_checks(sql, false)?],
                     probe: None,
@@ -2145,6 +2243,7 @@ impl Render<'_> {
                 }
                 vec![Unit {
                     op: 0,
+                    last: None,
                     kind: UnitKind::Data,
                     sql: Vec::new(),
                     probe: None,
@@ -2467,6 +2566,7 @@ impl Render<'_> {
                     ),
                     Unit {
                         op: 0,
+                        last: None,
                         kind: UnitKind::Tx,
                         sql: vec![format!("UPDATE {t} SET {c} = {f}")],
                         probe: None,

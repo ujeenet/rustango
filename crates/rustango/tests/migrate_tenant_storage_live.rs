@@ -1026,6 +1026,81 @@ async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     assert!(err.to_string().contains("already used"), "{err}");
 }
 
+/// A move carries only the tenant's own schema or database, so a tenant with
+/// siblings is refused before anything is printed, both ways and in a dry run.
+#[tokio::test]
+async fn migrate_tenant_storage_refuses_a_tenant_with_siblings() {
+    let _g = live_lock().lock().await;
+    let Some((db, pool)) = fresh_registry("rustango_mts_siblings").await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    movable_tenant(&pool, "sib_db", "postgres://example@db.example.com/sib_db").await;
+    let mut in_schema = rustango::testkit::org_with(|o| {
+        o.slug = "sib_schema".into();
+        o.display_name = "Schema".into();
+        o.storage_mode = StorageMode::Schema;
+        o.schema_name = None;
+    });
+    in_schema.insert(&pool.clone().into()).await.unwrap();
+
+    let pools = TenantPools::new(pool.clone());
+    let run = |a: Vec<&'static str>| {
+        let (pools, url) = (&pools, db.url());
+        async move {
+            let mut out = Vec::<u8>::new();
+            let dir = std::env::temp_dir();
+            let done = run_with_writer(pools, url, &dir, args(&a), &mut out).await;
+            let out = String::from_utf8_lossy(&out).into_owned();
+            (done.map_err(|e| e.to_string()), out)
+        }
+    };
+    let to_schema = vec!["migrate-tenant-storage", "sib_db", "--to", "schema"];
+    let to_database = vec![
+        "migrate-tenant-storage",
+        "sib_schema",
+        "--to",
+        "database",
+        "--database-url",
+        "postgres://example@db.example.com/new_home",
+    ];
+    for (slug, logical, physical) in [
+        // A tenant's own name is no sibling.
+        ("sib_db", None, "sib_db"),
+        ("sib_db", Some("warehouse"), "sib_db_warehouse"),
+        ("sib_schema", Some("warehouse"), "sib_schema_warehouse"),
+    ] {
+        rustango::sql::sqlx::query(
+            "INSERT INTO rustango_tenant_siblings (org_slug, place, logical, physical) \
+             VALUES ($1, 'db.example.com:5432/x', $2, $3)",
+        )
+        .bind(slug)
+        .bind(logical)
+        .bind(physical)
+        .execute(&pool)
+        .await
+        .unwrap();
+        if logical.is_none() {
+            let (done, _) = run([&to_schema[..], &["--dry-run"]].concat()).await;
+            let text = done.err().unwrap_or_default();
+            assert!(!text.contains("sibling"), "an own name blocked it: {text}");
+        }
+    }
+    for (base, held) in [
+        (to_schema, "sib_db_warehouse"),
+        (to_database, "sib_schema_warehouse"),
+    ] {
+        for extra in [&["--dry-run"][..], &[]] {
+            let (done, out) = run([&base[..], extra].concat()).await;
+            let e = done.expect_err("siblings would stay behind");
+            assert!(e.contains(held) && e.contains("cannot move them"), "{e}");
+            assert!(e.contains("copy the data"), "no way out: {e}");
+            assert!(out.is_empty(), "something ran first: {out}");
+        }
+    }
+    assert!(org_row(&pool, "sib_db").await.active, "left inactive");
+}
+
 /// A dry run checks the source login without connecting: a source URL
 /// that does not resolve is refused, not reported as fine.
 #[tokio::test]

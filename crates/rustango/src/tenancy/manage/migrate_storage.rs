@@ -121,6 +121,19 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             parsed.slug, parsed.target
         )));
     }
+    // Only the tenant's own schema or database moves; siblings would stay behind.
+    let siblings = crate::tenancy::siblings::siblings_of(&pools.registry_pool(), &org.slug).await?;
+    if !siblings.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "tenant `{}` has sibling schemas from `[tenancy.schema_aliases]` ({}), and \
+             migrate-tenant-storage cannot move them. Nothing was changed. Keep the tenant \
+             where it is, or create a new tenant in `{}` mode and copy the data of all its \
+             schemas into it",
+            parsed.slug,
+            siblings.join(", "),
+            parsed.target
+        )));
+    }
     // Secret references (`env://…`) resolve to connect; only the
     // reference is printed and stored (#2384).
     let source_ref = match current {

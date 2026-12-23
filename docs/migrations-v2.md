@@ -319,7 +319,7 @@ current leaf), then run `check`.
 
 - Dropping a NOT NULL column with no default cannot be rolled back, even with `--accept-data-loss`: the column
   cannot come back empty. Give the drop `"restore": "archive"`: the forward run copies the values into an archive
-  table, and rollback adds the column back and refills it.
+  table, and rollback adds the column back, indexes the archive and refills it.
 - `drop_table` and other `drop_column`s roll back only with `--accept-data-loss` (empty), or with a data op that
   declares `restores` and puts the values back.
 - Rollback probes the rows before it runs anything: NULLs where NOT NULL comes back, duplicates for a unique index
