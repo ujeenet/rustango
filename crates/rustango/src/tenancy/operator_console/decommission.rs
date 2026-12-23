@@ -128,6 +128,9 @@ pub(super) async fn purge(
             for (disk, key) in &report.media_left {
                 tracing::warn!(target: "rustango::tenancy::decommission", tenant = %slug, disk, key, "media object left in storage");
             }
+            for (disk, key) in &report.media_pending {
+                tracing::warn!(target: "rustango::tenancy::decommission", tenant = %slug, disk, key, "pending upload may still arrive in storage");
+            }
             for note in &report.notes {
                 let _ = write!(msg, " — {note}");
             }

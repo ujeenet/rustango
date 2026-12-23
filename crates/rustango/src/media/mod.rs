@@ -108,7 +108,7 @@ const PURGE_PENDING_BATCH: i64 = 10_000;
 
 /// Longest upload URL `purge_pending` waits out. A caller TTL above it
 /// is kept but warned about: its pending row may go before the URL does.
-const UPLOAD_URL_MAX_TTL: Duration = Duration::from_secs(3600);
+pub(crate) const UPLOAD_URL_MAX_TTL: Duration = Duration::from_secs(3600);
 
 /// Slack on top of [`UPLOAD_URL_MAX_TTL`] for a slow PUT and clock skew.
 const UPLOAD_PURGE_MARGIN: Duration = Duration::from_secs(15 * 60);

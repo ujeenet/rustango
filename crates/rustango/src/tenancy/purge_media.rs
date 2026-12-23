@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// A media object: its disk and its key there.
 type File = (String, String);
 
-/// Bytes of keys in one event: MySQL's `TEXT` holds 64 KB, JSON may escape.
+/// Bytes of keys in one event, so no event grows past a few dozen KB.
 const PART: usize = 24_000;
 
 /// Why the files could not be listed.
@@ -57,7 +57,11 @@ const DISK_DOWN: usize = 5;
 
 /// What the rows say.
 enum Found {
-    Files(Vec<File>),
+    /// Every file, and those of them whose upload was still pending.
+    Files {
+        files: Vec<File>,
+        pending: Vec<File>,
+    },
     NoTable,
 }
 
@@ -73,6 +77,8 @@ pub(super) struct Doomed {
     foreign: BTreeSet<File>,
     /// The events that list `files`.
     lists: Vec<i64>,
+    /// Files of uploads still pending: their object may arrive later.
+    pending: BTreeSet<File>,
 }
 
 /// What becomes of an earlier purge's list.
@@ -129,8 +135,12 @@ async fn list_all<DB: TenantDb>(
     pools.close_tenant(&org.slug).await;
 
     let same = |l: &KeptList| place.is_some() && l.list.place == place;
+    let mut pending = BTreeSet::new();
     let (listed, unlisted) = match found {
-        Ok(Found::Files(files)) => (Some(files), None),
+        Ok(Found::Files { files, pending: p }) => {
+            pending.extend(p);
+            (Some(files), None)
+        }
         Err(Unlisted::Locked) => {
             let what = "the tenant's media table".to_owned();
             return Err(TenancyError::InUse { what });
@@ -147,6 +157,7 @@ async fn list_all<DB: TenantDb>(
         files: listed.unwrap_or_default().into_iter().collect(),
         foreign: BTreeSet::new(),
         lists: Vec::new(),
+        pending,
     };
     if read {
         let files: Vec<File> = doomed.files.iter().cloned().collect();
@@ -286,9 +297,15 @@ async fn read<DB: TenantDb>(
             super::server_admin::bound_lock_waits(&mut conn).await?;
             Media::objects().fetch_on(&mut conn).await?
         };
-        Ok(Found::Files(
-            rows.into_iter().map(|m| (m.disk, m.storage_key)).collect(),
-        ))
+        let pending = rows
+            .iter()
+            .filter(|m| m.status_enum() == Some(crate::media::MediaStatus::Pending))
+            .map(|m| (m.disk.clone(), m.storage_key.clone()))
+            .collect();
+        Ok(Found::Files {
+            files: rows.into_iter().map(|m| (m.disk, m.storage_key)).collect(),
+            pending,
+        })
     }
     .await;
     if own {
@@ -413,6 +430,15 @@ async fn delete_all(
         ));
     }
     report.media_left.extend(doomed.foreign);
+    if !doomed.pending.is_empty() {
+        report.notes.push(format!(
+            "{} uploads were still pending: their files may still arrive for {} minutes; their \
+             keys are listed, delete them after that",
+            doomed.pending.len(),
+            crate::media::UPLOAD_URL_MAX_TTL.as_secs() / 60
+        ));
+    }
+    report.media_pending = doomed.pending.into_iter().collect();
     Ok(())
 }
 
