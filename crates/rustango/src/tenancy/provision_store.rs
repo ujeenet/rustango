@@ -925,13 +925,17 @@ pub async fn open_operation_run(
     for other in earlier {
         let operation = matches!(
             RunKind::parse(&other.kind),
-            RunKind::Purge | RunKind::RotatePassword | RunKind::AdoptLogin | RunKind::RotateLogin
+            RunKind::Purge
+                | RunKind::RotatePassword
+                | RunKind::AdoptLogin
+                | RunKind::RotateLogin
+                | RunKind::Setup
         );
         if operation && !close_if_stale(registry, &other).await? {
             let run = other.id.require()?;
             let mut why = format!(
-                "another purge or password change (run {run}) is running for this tenant; wait \
-                 for it"
+                "another purge or password change, or a setup (run {run}), is running for this \
+                 tenant; wait for it"
             );
             if let Some(last) = last_sign_of(registry, &other).await? {
                 let retry = last + stale_after(STALE_RUN_AFTER);

@@ -1338,6 +1338,18 @@ async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
     env.server_tenant(&a).await;
     let org = env.org(&a).await.unwrap();
 
+    // The app's setup makes databases a purge must see.
+    let setup = store::open_operation_run(&env.registry, RunKind::Setup, &org, None)
+        .await
+        .expect("a setup run");
+    let err = env.purge(&a).await.expect_err("a purge during a setup");
+    assert!(err.to_string().contains("a setup"), "{err}");
+    assert!(env.org(&a).await.unwrap().active);
+    let id = setup.id.get().copied().unwrap();
+    store::finish_run_text(&env.registry, id, RunState::Succeeded, None)
+        .await
+        .unwrap();
+
     let running = store::open_operation_run(&env.registry, RunKind::RotatePassword, &org, None)
         .await
         .expect("first run");
