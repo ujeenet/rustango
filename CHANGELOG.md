@@ -35,6 +35,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A ViewSet throttle has one budget per mount, by the full path. Two copies of `/posts` nested under `/a` and `/b` no longer share a limit.
 - The server warns at start when the settings turn `Secure` cookies off and `RUSTANGO_ENV` is not set.
 - An app without `manage` that runs single sign-on on the central host may use plain cookies on the `test` tier too, not only on `dev`.
+- A purge no longer waits without end for another session's lock. After about 15 seconds it fails with the new `TenancyError::InUse`, on PostgreSQL, MySQL and MariaDB; nothing is dropped then, and running it again finishes the job.
+- A purge deletes the tenant's media files only after its database or schema is dropped. It writes the list of files down first, so a purge that died in between still finds them when you run it again. Files of a database the tenant no longer has are never deleted, because another tenant may use them. A disk that fails five times in a row is not asked again; what is left is reported.
+- A purge that stops after something is gone fails with the new `TenancyError::PurgeStopped`, which names what is gone and holds the report. PostgreSQL drops a tenant's schema and its sibling schemas together or not at all; MySQL drops the tenant's own database before the siblings.
+- `decommission` records a purge as a run, as the command and the console do.
+- A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
+- A purge or password change refused because another one runs says when that one was last seen and when to try again.
+- The job queue builds its tables and statements with the ORM. Tables, columns, indexes, locks and round trips stay as they were, so there is nothing to migrate, and workers of 0.98.0 and 0.99.0 can share a database.
 
 ### Security
 
@@ -65,23 +72,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
 - Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
 
-### Changed
-
-- A purge no longer waits without end for another session's lock. After about 15 seconds it fails with the new `TenancyError::InUse`, on PostgreSQL, MySQL and MariaDB; nothing is dropped then, and running it again finishes the job.
-- A purge deletes the tenant's media files only after its database or schema is dropped. It writes the list of files down first, so a purge that died in between still finds them when you run it again. Files of a database the tenant no longer has are never deleted, because another tenant may use them. A disk that fails five times in a row is not asked again; what is left is reported.
-- A purge that stops after something is gone fails with the new `TenancyError::PurgeStopped`, which names what is gone and holds the report. PostgreSQL drops a tenant's schema and its sibling schemas together or not at all; MySQL drops the tenant's own database before the siblings.
-- `decommission` records a purge as a run, as the command and the console do.
-- A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
-- A purge or password change refused because another one runs says when that one was last seen and when to try again.
-- The job queue builds its tables and statements with the ORM. Tables, columns, indexes, locks and round trips stay as they were, so there is nothing to migrate, and workers of 0.98.0 and 0.99.0 can share a database.
-
 ### Fixed
 
 - Route layers are built once on every serve path, also behind the engine v2 boot gate and on each host branch of a tenancy server. Before, there they were built again per request, so a layer's own state, such as a `ConcurrencyLimitLayer`'s limit, was not shared.
 - With a custom user model on `rustango_users`, FK write checks, `where_has` scopes, template views, fixtures and content types use it, not the framework `User`. The admin and the migrations now pick a table's model by the same rule.
 - ViewSet: without `ordering_fields`, `?ordering=` no longer sorts on a `requires_perm` field the caller lacks the codename for. Before, the hidden column's order showed through the rows.
-- ViewSet: without `ordering_fields`, `?ordering=` no longer sorts on a `requires_perm` field the caller lacks the codename for. Before, the hidden column's order showed through the rows.
-- With a custom user model on `rustango_users`, FK write checks, `where_has` scopes, template views, fixtures and content types use it, not the framework `User`. The admin and the migrations now pick a table's model by the same rule.
 - SQLite: a batched migration step whose batch key is a uuid runs. Before, it failed with a decoding error, as SQLite stores a uuid as a blob.
 - MySQL and MariaDB: an `update` that sets a column and also reads it through a JSON path, a subquery or the table's own name reads the old value, as on PostgreSQL and SQLite. Before, it stored the new one. Two such values that need each other's column are refused, as a plain swap is.
 - After `union`, `union_all`, `intersection` or `difference`, a filter, a join, `distinct`, `select_related` or a scope change fails with the new `QueryError::AfterSetOperation`. Before, it reached only the first queryset, so `find` and `contains_pk` could answer for the wrong row. `earliest` and `latest` read the merged rows; on a nullable column they fail too. `none()` before a set operation empties only that queryset.
