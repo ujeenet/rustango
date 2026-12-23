@@ -28,7 +28,8 @@
 //! - Each write request holds one pool connection from the start of its
 //!   handler to its end, so at most `max_connections` write requests run at
 //!   once per pool: size the pool for your concurrent writes, and keep slow
-//!   outbound calls out of write handlers.
+//!   outbound calls out of write handlers. Its body is read before the block
+//!   begins, up to 2 MiB, so a client that sends it slowly holds none.
 //! - SQLite blocks begin deferred, so a POST that writes nothing takes no
 //!   write lock.
 //!
@@ -164,6 +165,7 @@ where
             if !writes(req.method()) {
                 return inner.oneshot(req).await;
             }
+            let req = read_ahead(req).await;
             let (req, pool) = match source {
                 Source::Fixed(pool) => (req, pool),
                 #[cfg(feature = "tenancy")]
@@ -181,6 +183,26 @@ where
 /// Whether `m` may write: everything but the safe methods.
 fn writes(m: &Method) -> bool {
     !crate::http::urls::is_safe_method(m.as_str())
+}
+
+/// How much of a write's body is read before its block begins: axum's
+/// default extractor limit, so most bodies are read whole.
+const READ_AHEAD: usize = 2 << 20;
+
+/// `req` with its body read first, so a client sending it slowly holds no
+/// pool connection. A longer body streams on after what was read.
+async fn read_ahead(req: Request<Body>) -> Request<Body> {
+    let (parts, body) = req.into_parts();
+    let body = match crate::http::body::collect_capped(body, READ_AHEAD).await {
+        Ok(Ok(bytes)) => Body::from(bytes),
+        Ok(Err(whole)) => whole,
+        // Handed on, so the handler answers it as before (413 past a cap).
+        Err(e) => {
+            let failed: Result<axum::body::Bytes, _> = Err(e.into_inner());
+            Body::from_stream(futures_util::stream::iter([failed]))
+        }
+    };
+    Request::from_parts(parts, body)
 }
 
 /// A 2xx or 3xx response commits; anything else rolls back.

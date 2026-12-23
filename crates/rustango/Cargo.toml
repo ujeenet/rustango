@@ -138,7 +138,11 @@ _rand         = ["dep:rand"]
 _tera         = ["dep:tera"]
 _tower        = ["dep:tower"]
 # `axum/matched-path`: the error renderer reports the route that matched.
-_axum         = ["dep:axum", "axum/matched-path", "dep:hyper", "dep:hyper-util", "_tower"]
+# `http-body`: bodies read ahead with the rest kept (`http::body`).
+_axum         = [
+    "dep:axum", "axum/matched-path", "dep:hyper", "dep:hyper-util", "_tower",
+    "dep:http-body", "dep:http-body-util",
+]
 _async_trait  = ["dep:async-trait"]
 # reqwest with rustls on ring and the webpki roots, never aws-lc.
 _reqwest      = ["dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]
