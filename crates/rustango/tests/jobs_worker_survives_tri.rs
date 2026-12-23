@@ -2558,6 +2558,14 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     q.shutdown().await;
+    // Two pickups that were cut short before they refused the job.
+    rustango::sql::raw_execute_pool(
+        "UPDATE rustango_jobs SET attempt = attempt + 2",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("cut-short pickups");
     let q = q.reclaim_stuck_after(Duration::from_millis(50));
     q.start().await;
     // A reclaim freed it, and it was claimed and refused again.

@@ -2634,8 +2634,9 @@ async fn run_one(
     let runs = u32::try_from(job.attempt).unwrap_or(0);
     let max_attempts = u32::try_from(job.max_attempts).unwrap_or(0);
     if super::attempts_spent(runs.saturating_sub(1), max_attempts) {
-        // This pickup runs nothing, so it is no attempt.
-        job.attempt -= 1;
+        // A pickup past the cap runs nothing, so it is no attempt. The row
+        // may count several: one cut short here leaves its count behind.
+        job.attempt = (job.attempt - 1).min(job.max_attempts.max(1));
         let msg = NO_ATTEMPTS_LEFT;
         // No row: the run that stopped is in the history as lost.
         let end = DeadEnd {
