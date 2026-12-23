@@ -4,7 +4,8 @@ A database-mode tenant can bring its own database URL, or rustango can make
 the database for it. This page is the second path, end to end: save a server,
 test it, create tenants on it, manage their logins, purge them.
 
-rustango makes each tenant a database named as the slug and a login of its
+rustango makes each tenant a database named as the slug (or by
+[a rule of yours](#8-database-names-tenancyprovision)) and a login of its
 own, granted that database only. It records both in
 `rustango_tenant_databases`. The login's password is derived, not stored (see
 [5](#5-a-tenants-own-login)). Only a recorded database is ever dropped by
@@ -23,6 +24,10 @@ How the two storage modes, pools and routing fit together is on
 - [4. Create a tenant](#4-create-a-tenant)
 - [5. A tenant's own login](#5-a-tenants-own-login)
 - [6. Purge a tenant](#6-purge-a-tenant)
+- [7. Create a tenant from its name](#7-create-a-tenant-from-its-name)
+- [8. Database names: `[tenancy.provision]`](#8-database-names-tenancyprovision)
+- [9. App setup after a create](#9-app-setup-after-a-create)
+- [10. The registry admin](#10-the-registry-admin)
 - [The secret key: backup and rotation](#the-secret-key-backup-and-rotation)
 - [Backup and restore](#backup-and-restore)
 - [PostgreSQL notes](#postgresql-notes)
@@ -286,7 +291,10 @@ Then: `deactivate`, `purge_media`, `drop_database` (on Postgres refusing new
 connections, then ending this tenant's own sessions on every pod; a failed
 drop sets the database back as it was, and a crash in between leaves it
 refusing connections until the purge runs again), `drop_login`, `remove_org`,
-`delete_record`. A retry after a failed step skips what is already gone. SQLite deletes the tenant's file and its `-wal`, `-shm` and
+`delete_record`. With [app setup](#9-app-setup-after-a-create), `app_cleanup`
+runs the app's `on_tenant_purged` hook after `deactivate`, and
+`drop_app_databases` drops the databases its `create_database` made before
+the tenant's own. A retry after a failed step skips what is already gone. SQLite deletes the tenant's file and its `-wal`, `-shm` and
 `-journal` files.
 
 A database the operator brought has no record. It is dropped through its own
@@ -320,6 +328,194 @@ them.
 `migrate-tenant-storage` away from a recorded database deletes its record
 with the move. The old database and its login stay on the server; the command
 names both, to drop by hand once the new location is healthy.
+
+## 7. Create a tenant from its name
+
+Only the name is needed. rustango makes the rest:
+
+| What | Made from | Example for `Café Ünïon` |
+|---|---|---|
+| Slug | the name: lowercase ASCII, accents dropped, other characters become `-`, 56 characters at most | `cafe-union` |
+| A taken slug | `-2`, `-3` … up to `-99`, then 4 random characters | `cafe-union-2` |
+| Host | `<slug>.<RUSTANGO_APEX_DOMAIN>`, when that is set | `cafe-union.example.com` |
+| Storage | the default saved server (see below) | |
+| Database name | `[tenancy.provision] database_name`, else the slug | `app_0a1b2c3d4e5f_web` |
+
+A slug you give yourself still works, everywhere.
+
+Console: **Organizations → New tenant**. Type the name. The slug shows under
+it; **Advanced** lets you type your own. **Test connection** shows the slug,
+the database name, the server and the host the create would use.
+
+CLI:
+
+```bash
+cargo run -- create-tenant "Café Ünïon"
+cargo run -- create-tenant "Café Ünïon" --slug cafe   # your own slug
+cargo run -- create-tenant acme --server main         # as before
+```
+
+A first argument that is a legal slug is the slug. Anything else is the
+name. `--resume` needs the slug.
+
+Webhook: send `display_name` and leave out `slug`. A retry of the same
+`event_id` keeps the slug the first delivery made.
+
+Code: `ProvisionRequest::named("Café Ünïon")`.
+
+**The default server.** A request that names no server uses:
+
+1. `[tenancy.provision] default_server`, when set;
+2. else the one active saved server of the registry's backend, when there is
+   exactly one;
+3. else, on Postgres, schema mode;
+4. else the run stops and says to save a server or set `default_server`.
+
+## 8. Database names: `[tenancy.provision]`
+
+```toml
+[tenancy.provision]
+database_name = "app_{random:12}_web"   # the new database's name
+default_server = "main"                  # optional, see above
+```
+
+| Placeholder | Becomes |
+|---|---|
+| `{slug}` | the slug |
+| `{slug_underscored}` | the slug with `-` as `_` |
+| `{random:N}` | N random lowercase hex characters, N from 1 to 32 |
+
+The name is used for the database and for the tenant's login. Names may hold
+lowercase letters, digits, `_` and `-`, and start and end with a letter or a
+digit. A bad template stops the server at boot.
+
+In code, `Cli::tenant_database_name(|req| …)` or
+`Builder::tenant_database_name(|req| …)` returns the name; it wins over the
+file. `TenantPools::tenant_database_name_template` takes a parsed
+`DatabaseNameTemplate`.
+
+- A random name that is taken, on the server or in the registry, is drawn
+  again, up to five times.
+- With [`[tenancy.schema_aliases]`](schema-aliases.md#per-tenant-names-tenancyschema_aliases),
+  the name must match its `pattern`. The run checks this before it makes
+  anything; **Test connection** shows the refusal. So a pattern
+  `^(?P<prefix>app_[0-9a-f]{12})_web$` goes with
+  `database_name = "app_{random:12}_web"`.
+- The siblings the rule gives the tenant, its grants, its record, a rollback
+  and a purge all use the real name, not the slug.
+
+## 9. App setup after a create
+
+An app often needs more than migrations before a tenant goes live: a second
+database, a bucket, a queue, a row in another service. Give it a hook. It runs
+on every create, from the console, the admin, the CLI and the webhook:
+
+```rust
+use rustango::tenancy::{ProvisionContext, StatusLine};
+
+let app = rustango::server::Builder::new()
+    // …
+    .on_tenant_provisioned(|ctx: ProvisionContext| async move {
+        // 1. A second database on the tenant's server. Recorded with the
+        //    tenant: a failed run drops it, and so does a purge.
+        let reports = ctx.create_database("{own}_reports").await?;
+
+        // 2. Work in another service, as one line of the run's log.
+        ctx.step("search_index", async {
+            let id = search::create_index(ctx.org().slug.as_str()).await?;
+            // Undo it if a later step fails.
+            ctx.on_rollback(move || async move { search::delete_index(&id).await });
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    })
+    .on_tenant_purged(|t| async move {
+        search::delete_index_of(&t.org().slug).await
+    })
+    .tenant_status(|s| async move {
+        Ok(vec![StatusLine::new("search index", search::state_of(&s.org().slug).await?)])
+    });
+```
+
+When it runs: after the migrations and the first admin, before the tenant goes
+live. A hook that returns an error or panics fails the run: rustango runs the
+`on_rollback` undos, newest first, drops the databases `create_database` made,
+and then rolls back the tenant itself. A failure's text is logged on the
+server; the run shows a reference.
+
+| `ProvisionContext` | |
+|---|---|
+| `org()` | the tenant, not live yet |
+| `pool()` | the tenant's own database or schema, migrated |
+| `first_admin()` | the first admin the run was asked for |
+| `is_rerun()` | `true` on **Rerun setup** and on a resume |
+| `database_name()` | the tenant's own database on its saved server |
+| `step(name, fut)` | one line `app:<name>` in the run: started, then ok or failed |
+| `create_database(name)` | a new database, granted to the tenant's login |
+| `database_url(db)` | the URL of `db`, signed in as the tenant's login; holds a password |
+| `on_rollback(f)` | undo for a failed run |
+
+`create_database` names may hold `{own}` (the tenant's database), `{slug}`
+and the named captures of the `[tenancy.schema_aliases]` pattern. It works
+only for a tenant made on a saved server.
+
+**Hooks run again.** **Rerun setup** on the tenant's console page or its
+admin page, and a resumed run, call the hook on a live tenant. Make each step
+safe to repeat: `create_database` returns a database the tenant already has;
+check before you make anything else. A rerun that fails undoes what it made
+and leaves the tenant live.
+
+**Long work: queue it.** The operator waits for the run. For work that takes
+minutes (copying data, warming a cache), the hook queues a job and returns:
+
+```rust
+.on_tenant_provisioned(|ctx| async move {
+    ctx.step("queue_import", async {
+        jobs.enqueue(ImportJob { tenant: ctx.org().slug.clone() }).await?;
+        Ok(())
+    })
+    .await
+})
+```
+
+Show the job's progress with `tenant_status`: its lines show on the tenant's
+console page and its admin page. The hook gets five seconds.
+
+**The app's own first admin.** By default rustango creates the first admin
+and hands over a set-password link. An app with its own users table does it
+itself:
+
+```rust
+.on_first_admin(|req| async move {
+    let user = my_users::create_owner(req.pool(), req.admin().email()).await?;
+    Ok(rustango::tenancy::AppAdmin::new()
+        .user_id(user.id)
+        .set_password_link(my_users::invite_link(&user)))
+})
+```
+
+The run shows the app's link once, as it shows its own. Without a link, the
+console says the app sends its own invitation.
+
+## 10. The registry admin
+
+With tenant provisioning on, the registry admin's **Organizations** page has
+**New tenant**: the same name-only form, through the same provisioner. A
+tenant's page has **Tenant actions**: its status lines, the databases the app
+made, **Rerun setup** and **Purge**.
+
+| Page | Needs |
+|---|---|
+| New tenant | `rustango_orgs.add` |
+| Tenant actions | `rustango_orgs.view` |
+| Rerun setup | `rustango_orgs.change` |
+| Purge | `rustango_orgs.delete` |
+
+An app that mounts its own registry admin calls
+`rustango::tenancy::provision::set_admin_provisioner` once at boot. The
+generic **Add organization** form still writes a bare row and provisions
+nothing.
 
 ## The secret key: backup and rotation
 

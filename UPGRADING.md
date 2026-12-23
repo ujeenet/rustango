@@ -153,6 +153,15 @@ untouched.
 
 ---
 
+## Unreleased
+
+- **`RunKind::ALL` has seven kinds.** `RunKind::Setup` is the run **Rerun setup** opens. Code that names the array type, such as `let all: [RunKind; 6] = RunKind::ALL;`, needs `7`; a loop over it needs nothing. A run row whose kind an older build does not know reads as a provision there.
+- **`create-tenant <slug>` on MySQL or SQLite with no `--database-url` or `--server`** now creates the database on the default saved server (the only active one, or `[tenancy.provision] default_server`). It used to refuse. A script that relied on the refusal must pass a flag.
+- **Admin buttons for custom views.** A `register_admin_view!` GET view with a label now shows a button on its table's list page (no path param) or a row's page (`{id}/path`). Pass `""` as the label to keep a view without a button.
+- **The registry admin's Organizations page has New tenant and Tenant actions** when tenant provisioning is on. To hide them from a user, do not grant `rustango_orgs.add`, `change` or `delete`.
+
+---
+
 ## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.

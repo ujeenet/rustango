@@ -4,6 +4,27 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `RunKind::ALL` is `[RunKind; 7]`: it gains `RunKind::Setup`, the run of **Rerun setup**. See UPGRADING.md.
+
+### Added
+
+- Tenants from a name only: `ProvisionRequest::named("Acme Corp")`, `create-tenant "Acme Corp"`, a webhook payload with `display_name` and no `slug`, and the console and admin forms all make the slug from the name (lowercase ASCII, accents dropped, `-2`, `-3` … when taken) and use the default saved server. `tenancy::slug_from_name` makes the same slug. A slug you give still wins. `create-tenant` gains `--slug`.
+- `[tenancy.provision]`: `database_name` names a new tenant database on a saved server from a template (`{slug}`, `{slug_underscored}`, `{random:N}`), such as `app_{random:12}_web`; `default_server` picks the server a request without one uses. In code: `tenant_database_name` on `Cli`, `Builder` and `TenantPools`, and `TenantPools::tenant_database_name_template`. A taken random name is drawn again; with `[tenancy.schema_aliases]` the name must match its pattern, checked before anything is made.
+- App setup hooks: `on_tenant_provisioned(|ctx: ProvisionContext| …)` runs after the migrations and the first admin, before the tenant goes live. `ProvisionContext::step` logs a step in the run, `create_database` makes another database on the tenant's server (recorded, dropped on rollback and purge), `on_rollback` registers an undo. `on_tenant_purged` runs in a purge, `tenant_status` fills a status panel, and `on_first_admin` lets the app create the first admin and give its own set-password link (`AppAdmin`, `Handover::ByApp`).
+- **Rerun setup**: a button on the tenant's console page and its admin page, `rerun_setup` and `TenantProvisioner::setup_in_run` run the setup hooks again on a live tenant, in a run of kind `setup`.
+- Registry admin: **New tenant** on the Organizations list and **Tenant actions** (status, the app's databases, Rerun setup, Purge) on a tenant's page, through the same provisioner as the console. `provision::set_admin_provisioner` installs it for an app that mounts its own registry admin; the server does it when provisioning is on.
+- Admin: a labelled GET custom view gets a button in the top bar of its table's list page, or of a row's page for a `{param}/path` suffix.
+- `TenantProvisioner::complete`, `dry_run` (returns `DryRun`: slug, server, database name, host), `has_setup`, `tenant_status`, `database_name_rule`. The console's **Test connection** shows the names a create would use.
+- `ProvisionEvent::App` and `ProvisionEvent::DatabaseNamed`; `ProvisionStep::AppSetup`, `AppDatabase`, `AppRollback`; `OperationStep::AppCleanup`, `DropAppDatabases`; `TenancyError::ProvisionHook`; `decommission::Report::app_databases_dropped`.
+
+### Changed
+
+- A database name on a saved server may hold `_`, for names such as `app_0a1b2c3d4e5f_web`. MySQL grants escape it.
+- `create-tenant <slug>` on MySQL or SQLite with no `--database-url` or `--server` uses the default saved server instead of refusing.
+- The console's New tenant form asks for the name first; the slug is optional, under **Advanced**.
+
 ## [0.98.0] — 2026-12-21
 
 ### Breaking changes
