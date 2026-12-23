@@ -45,6 +45,8 @@ struct Booted {
 /// A SQLite registry, a saved server (a directory), and the admin's
 /// provisioner, with a setup hook that counts its runs.
 async fn boot(setups: Arc<std::sync::atomic::AtomicUsize>) -> Booted {
+    // A name-only tenant answers on `<slug>.localhost`. One process per test.
+    std::env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
