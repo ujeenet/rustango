@@ -155,6 +155,9 @@ untouched.
 
 ## 0.99.0
 
+- **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
+- **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.
+- **A text array in a JSON body takes only strings.** `{"tags": ["a", null]}` and `{"tags": [5]}` are now a `400`; before, they stored `"null"` and `"5"`. Leave the `null` out, or send `"5"`. This is PostgreSQL only, and rows saved before keep their value.
 - **MySQL and MariaDB: queue names match exactly.** If the app dispatches on `.queue_name("Reports")` but its workers run `.queue_name("reports")`, the jobs now wait: before, the database ignored case and accents. Use the same spelling on both sides. Upper-case names are fine.
 - **A sealed job's error is withheld in its job and dead rows too.** `last_error` and `rustango_jobs_failed.error` now hold only its length and hash, as the history did, so the Jobs page no longer shows text that can quote the payload. `on_dead_letter` still gets the full text; set `HISTORY_ERRORS = true` on the job to keep it stored.
 - **A failed job insert is `JobError::Store`.** `enqueue` and `dispatch` on a database or tenant queue return `JobError::Store` when the database fails. If you matched `JobError::Queue` for that, match `Store` now. `Queue` now means only a job the queue refused, such as one without a handler.

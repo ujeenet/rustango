@@ -175,8 +175,7 @@ impl ViewSet {
 pub(super) enum Found {
     /// The row's primary key.
     Row(SqlValue),
-    /// No row; the key the URL named, `None` for a singleton.
-    Missing(Option<SqlValue>),
+    Missing,
 }
 
 /// The primary key of the row `raw` names, else a `400` or `404`.
@@ -188,7 +187,7 @@ pub(super) async fn item_pk(
 ) -> Result<SqlValue, Response> {
     match find(state, acq, parts, raw, false).await? {
         Found::Row(pk) => Ok(pk),
-        Found::Missing(_) => Err(json_error(StatusCode::NOT_FOUND, "not found")),
+        Found::Missing => Err(json_error(StatusCode::NOT_FOUND, "not found")),
     }
 }
 
@@ -212,8 +211,6 @@ pub(super) async fn find(
         )
     })?;
     let field = state.vs.item.lookup().unwrap_or(pk_field);
-    let key = crate::forms::parse_pk_string(field, raw)
-        .map_err(|e| json_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
     if field.primary_key {
         let pk = parse_pk_or_400(state, acq, pk_field, raw).await?;
         if !probe {
@@ -222,12 +219,14 @@ pub(super) async fn find(
         return Ok(
             match pk_where(acq, state, (pk_field, Op::Eq, pk.clone())).await? {
                 Some(_) => Found::Row(pk),
-                None => Found::Missing(Some(key)),
+                None => Found::Missing,
             },
         );
     }
+    let key = crate::forms::parse_pk_string(field, raw)
+        .map_err(|e| json_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
     // The form the row stores it in: a SQLite UUID may be text.
-    let stored = crate::sql::stored_key(&acq.pool, state.vs.schema, field, key.clone(), raw)
+    let stored = crate::sql::stored_key(&acq.pool, state.vs.schema, field, key, raw)
         .await
         .map_err(|e| json_server_error("viewset::lookup", &e))?
         .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "not found"))?;
@@ -240,7 +239,7 @@ pub(super) async fn find(
         Some(pk) => parse_pk_or_400(state, acq, pk_field, &pk)
             .await
             .map(Found::Row),
-        None if probe => Ok(Found::Missing(Some(key))),
+        None if probe => Ok(Found::Missing),
         None => Err(json_error(StatusCode::NOT_FOUND, "not found")),
     }
 }
@@ -284,7 +283,7 @@ async fn only_row(
         .await
         .map_err(|e| json_server_error("viewset::singleton", &e))?;
     match rows.as_slice() {
-        [] => Ok(Found::Missing(None)),
+        [] => Ok(Found::Missing),
         [row] => {
             let pk = row
                 .get(pk_field.name)

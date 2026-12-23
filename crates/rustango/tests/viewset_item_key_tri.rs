@@ -44,6 +44,24 @@ pub struct Code {
     pub label: String,
 }
 
+/// A key the client picks and an exact amount.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "vik_rate", app = "vs_item_key_tri")]
+pub struct Rate {
+    #[rustango(primary_key, max_length = 16)]
+    pub code: String,
+    pub amount: rust_decimal::Decimal,
+}
+
+/// JSON key `path`, model field `slug`.
+#[derive(rustango::Serializer, serde::Deserialize, Default)]
+#[serializer(model = Page)]
+struct PageByPath {
+    #[serializer(source = "slug")]
+    pub path: String,
+    pub title: String,
+}
+
 /// One row per owner.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "vik_pref", app = "vs_item_key_tri")]
@@ -65,6 +83,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Page>(pool).await;
     fresh_table::<Code>(pool).await;
     fresh_table::<Pref>(pool).await;
+    fresh_table::<Rate>(pool).await;
     seed(pool).await;
 }
 
@@ -128,6 +147,21 @@ async fn send(
     headers: &[(&str, &str)],
     body: Value,
 ) -> (u16, Value, String) {
+    let text = if body.is_null() {
+        String::new()
+    } else {
+        body.to_string()
+    };
+    send_text(app, line, headers, text).await
+}
+
+/// [`send`] with the body's exact text.
+async fn send_text(
+    app: &axum::Router,
+    line: &str,
+    headers: &[(&str, &str)],
+    body: String,
+) -> (u16, Value, String) {
     let (method, uri) = line.split_once(' ').unwrap();
     let mut req = Request::builder()
         .method(method)
@@ -136,12 +170,8 @@ async fn send(
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let body = if body.is_null() {
-        Body::empty()
-    } else {
-        Body::from(body.to_string())
-    };
-    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let req = req.body(Body::from(body)).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
     let location = resp
         .headers()
@@ -320,6 +350,88 @@ async fn put_creates_a_missing_row(pool: &Pool) {
             ("z".to_owned(), "z".to_owned())
         ]
     );
+}
+
+/// A key taken from the URL changes no other value: a decimal sent as a
+/// number is stored as its text says, with the key in the body or not.
+async fn put_keeps_a_decimals_digits(pool: &Pool) {
+    let exact = rustango::by_dialect! { pool,
+        postgres => true, because "NUMERIC keeps every digit",
+        mysql => true, because "DECIMAL(65, 28) keeps these digits",
+        sqlite => false, because "NUMERIC affinity keeps 15 digits, no more than an f64",
+    };
+    let app = ViewSet::for_model(Rate::SCHEMA, &["code", "amount"])
+        .allow_anonymous()
+        .upsert_on_put()
+        .router("/rates", pool.clone());
+    let want: rust_decimal::Decimal = "12345678901234567.89".parse().unwrap();
+    for (line, body, expected) in [
+        ("PUT /rates/a", r#"{"amount":12345678901234567.89}"#, 201),
+        ("PUT /rates/a", r#"{"amount":12345678901234567.89}"#, 200),
+        (
+            "PUT /rates/b",
+            r#"{"code":"b","amount":12345678901234567.89}"#,
+            201,
+        ),
+    ] {
+        let (status, v, _) = send_text(&app, line, &[], body.to_owned()).await;
+        assert_eq!(status, expected, "{line} {body}: {v}");
+        if exact.value {
+            for r in Rate::objects().fetch(pool).await.expect("rates") {
+                assert_eq!(r.amount, want, "{line} {body}: {}", r.code);
+            }
+        }
+    }
+}
+
+/// `strict_bodies` refuses no key the server itself read from the URL.
+async fn a_strict_put_creates_and_replaces(pool: &Pool) {
+    let app = ViewSet::for_model(Code::SCHEMA, &["code", "label"])
+        .allow_anonymous()
+        .strict_bodies(true)
+        .upsert_on_put()
+        .router("/codes", pool.clone());
+    for body in [json!({"label": "l"}), json!({"code": "s", "label": "l"})] {
+        for expected in [201, 200] {
+            let (status, v, _) = send(&app, "PUT /codes/s", &[], body.clone()).await;
+            assert_eq!(status, expected, "{body}: {v}");
+        }
+        let (status, _, _) = send(&app, "DELETE /codes/s", &[], Value::Null).await;
+        assert_eq!(status, 204);
+    }
+    send(&app, "PUT /codes/s", &[], json!({"label": "l"})).await;
+    for body in [
+        json!({"code": "t", "label": "l"}),
+        json!({"label": "l", "typo": 1}),
+    ] {
+        let (status, v, _) = send(&app, "PUT /codes/s", &[], body.clone()).await;
+        assert_eq!(status, 400, "{body}: {v}");
+    }
+    let (status, _, _) = send(&app, "PATCH /codes/s", &[], json!({"code": "s"})).await;
+    assert_eq!(status, 400, "a PATCH never takes the key");
+}
+
+/// The key goes in under the name the serializer reads it by.
+async fn a_renamed_key_comes_from_the_url(pool: &Pool) {
+    for strict in [false, true] {
+        let app = pages()
+            .serializer::<PageByPath>()
+            .strict_bodies(strict)
+            .upsert_on_put()
+            .router("/pages", pool.clone());
+        for (body, expected) in [
+            (json!({"title": "one"}), 201),
+            (json!({"title": "two"}), 200),
+            (json!({"path": "r", "title": "three"}), 200),
+        ] {
+            let (status, v, _) = send(&app, "PUT /pages/r", &[], body.clone()).await;
+            assert_eq!(status, expected, "strict {strict}, {body}: {v}");
+            assert_eq!(v["path"], "r", "{v}");
+            assert_eq!(v["title"], body["title"], "{v}");
+        }
+        let (status, _, _) = send(&app, "DELETE /pages/r", &[], Value::Null).await;
+        assert_eq!(status, 204);
+    }
 }
 
 /// The create runs under the create's throttle, and a hidden key is a 404.
@@ -565,6 +677,9 @@ tri_dialect_test! {
     scenarios: [
         a_lookup_field_finds_rows_by_exact_value,
         put_creates_a_missing_row,
+        put_keeps_a_decimals_digits,
+        a_strict_put_creates_and_replaces,
+        a_renamed_key_comes_from_the_url,
         put_keeps_the_create_rules,
         two_puts_on_one_key_both_succeed,
         a_singleton_serves_the_callers_row,
