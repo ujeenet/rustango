@@ -16,7 +16,7 @@
   <h1 id="error-title">{{ title }}</h1>
   <p class="message">{{ message }}</p>
   <p class="actions"><a class="btn btn-primary" href="/">Go to the home page</a></p>
-  <p class="meta">Error {{ code }}{% if path %} · <code>{{ path }}</code>{% endif %}</p>
+  <p class="meta">Error {{ code }}{% if path %} · <code>{{ path }}</code>{% endif %}{% if error_id %} · id <code>{{ error_id }}</code>{% endif %}</p>
 </main>
 </body>
 </html>

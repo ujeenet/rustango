@@ -22,6 +22,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - A page load in a browser that ends in a 4xx or 5xx gets an HTML error page by default, in `server::Builder`, `AppBuilder` and `Cli`. API clients, `fetch`, htmx, `HEAD` and an app's own HTML errors do not change. `[errors] enabled = false` or `.error_pages(None)` turns it off. See UPGRADING.md.
+- The generated HTML views, the admin, the operator console, the `*_or_401` and `*_or_403` gates, the IP filter and maintenance mode answer a refused page load with an error page, not with JSON. The status stays, and API clients still get JSON. A page for a logged error shows its id (`error_id` in your own templates).
 - The built-in error page costs a request that succeeds no allocation, and it no longer looks up the signed-in user. With your own `errors/*.html` a page load still copies the cookies.
 - New projects use `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, not `DATABASE_URL`, and no longer list `dotenvy`.
 - `about` prints the line `database:` instead of `DATABASE_URL:`, and the messages about a missing or local database name both styles.
