@@ -1036,6 +1036,18 @@ mod through_the_builder {
         let pool = rustango::sql::SqlitePool::connect(&url)
             .await
             .expect("connect");
+        // A readable registry: an unread one answers 503 on every unserved path.
+        let pools = rustango::tenancy::TenantPools::<sqlx::Sqlite>::new(pool.clone());
+        let migrations = tempfile::tempdir().expect("migrations dir");
+        rustango::tenancy::manage::run_with_writer(
+            &pools,
+            &url,
+            migrations.path(),
+            vec!["migrate-registry".to_owned()],
+            &mut Vec::new(),
+        )
+        .await
+        .expect("migrate-registry");
         (pool, url, tmp)
     }
 

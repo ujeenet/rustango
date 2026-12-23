@@ -3955,7 +3955,8 @@ mod tests {
 
     /// A tenant purged and re-created under its slug by another process gets
     /// a new pool: the old one still holds the deleted file open.
-    #[cfg(feature = "sqlite")]
+    // Unix only: Windows cannot delete an open file, so the case never arises there.
+    #[cfg(all(feature = "sqlite", unix))]
     #[tokio::test]
     async fn a_re_created_tenant_never_gets_the_old_tenants_pool() {
         let dir = tempfile::tempdir().unwrap();

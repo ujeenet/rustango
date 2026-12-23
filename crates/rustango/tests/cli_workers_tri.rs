@@ -913,6 +913,15 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         backend.skip_arm(name);
         return;
     };
+    // MariaDB refuses engine v2, which this project uses.
+    let probe = rustango::sql::Pool::connect(&registry_url).await.unwrap();
+    let unmet = rustango::testkit::matrix::Needs::EngineV2
+        .unmet(&probe, name)
+        .await;
+    probe.close().await;
+    if unmet {
+        return;
+    }
     let (tenant_url, _tenant_db, _tenant_dir) =
         scratch(backend, &format!("{name}_tenant")).await.unwrap();
     let kind = match backend {
