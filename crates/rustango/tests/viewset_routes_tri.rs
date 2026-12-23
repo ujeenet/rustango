@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{header, request::Parts, Method, Request};
 use axum::Json;
+#[cfg(feature = "openapi")]
+use rustango::api::viewset::OwnedBy;
 use rustango::api::viewset::{
-    DetailCtx, HookError, ListCtx, Nested, OnMissing, OwnedBy, RouteAction, ThrottleRule, ViewSet,
+    DetailCtx, HookError, ListCtx, Nested, OnMissing, RouteAction, ThrottleRule, ViewSet,
     ViewSetFilter, ViewSetPerms, ViewSetThrottle, WriteCtx, WriteHooks,
 };
 use rustango::auth::{AuthenticatedUser, UserId};
