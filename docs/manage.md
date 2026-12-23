@@ -1236,7 +1236,7 @@ cargo run -- create-tenant "Delta Labs"        # slug delta-labs, default server
 |---|---|
 | `--display-name <name>` | Human-readable label shown in admin sidebars |
 | `--slug <s>` | The slug, when the first argument is a name |
-| `--mode schema \| database` | Storage mode (default: schema, or database when `--database-url` or `--server` is given; MySQL and SQLite: database on the default saved server) |
+| `--mode schema \| database` | Storage mode (default for a slug: schema, or database when `--database-url` or `--server` is given; default for a name such as `"Acme Corp"`, and on MySQL and SQLite: database on the default saved server. With no server saved, a name on PostgreSQL gets a schema) |
 | `--database-url <url>` | An existing database for the tenant |
 | `--server <name>` | Create the database on this [saved server](#database-servers) instead |
 | `--host-pattern <pattern>` | Override the host pattern used by `SubdomainResolver` |

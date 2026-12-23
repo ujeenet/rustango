@@ -374,8 +374,9 @@ fn parse_create_tenant_args(
         [--port <n>] [--path-prefix <s>] [--no-migrate] \
         [--admin-email <e> [--admin-username <u>]] [--resume]\n  \
         A name that is not a slug becomes the display name, and the slug is \
-        made from it. On a backend without schemas, no --database-url or \
-        --server means the default saved server.";
+        made from it. With no storage flag a name goes to the default saved \
+        server, or to a schema when no server is saved. A slug goes to a schema, \
+        and on a backend without schemas to the default saved server.";
     reject_leading_flag(args, "create-tenant", "slug", HELP)?;
     let mut iter = args.iter();
     let first = match iter.next().cloned() {
@@ -394,6 +395,7 @@ fn parse_create_tenant_args(
     } else {
         (String::new(), Some(first))
     };
+    let by_name = name.is_some();
     let mut out = provision::ProvisionRequest::new(slug, TenantStorage::Schema(None));
     out.display_name = name;
     let mut mode = None;
@@ -435,8 +437,8 @@ fn parse_create_tenant_args(
             }
         }
     }
-    // A database flag alone means database mode; so does a backend
-    // without schemas.
+    // A database flag alone means database mode; so does a backend without
+    // schemas, and a tenant given by name, which goes to the default server.
     let schemaless = out
         .backend
         .unwrap_or(registry)
@@ -444,7 +446,11 @@ fn parse_create_tenant_args(
         .is_err();
     let defaulted = mode.is_none();
     let mode = mode.unwrap_or(
-        if database_url.is_some() || server.is_some() || schemaless {
+        if database_url.is_some()
+            || server.is_some()
+            || schemaless
+            || (by_name && schema_name.is_none())
+        {
             StorageMode::Database
         } else {
             StorageMode::Schema
@@ -478,8 +484,8 @@ fn parse_create_tenant_args(
         (StorageMode::Database, None, Some(name)) => {
             TenantStorage::Database(DatabaseSource::Server(name))
         }
-        // No schemas and nothing named: the default saved server, which
-        // the run picks (it says so when there is none).
+        // Nothing named: the default saved server, which the run picks. With
+        // none saved it falls back to a schema, or says so without schemas.
         (StorageMode::Database, None, None) if defaulted => {
             TenantStorage::Database(DatabaseSource::Server(String::new()))
         }
@@ -1180,5 +1186,18 @@ mod tests {
             .expect_err("resume needs a slug")
             .to_string();
         assert!(e.contains("--resume needs"), "{e}");
+        // By name: the default server, unless a flag says where. By slug: a schema.
+        let on = |a: &[&str]| {
+            parse_create_tenant_args(&args(a), BackendKind::Postgres)
+                .unwrap()
+                .0
+        };
+        assert_eq!(on(&["Acme Corp"]).server(), Some(""));
+        assert_eq!(on(&["Acme Corp", "--slug", "acme"]).server(), Some(""));
+        assert_eq!(on(&["acme"]).mode(), StorageMode::Schema);
+        let schema = on(&["Acme Corp", "--mode", "schema"]);
+        assert_eq!(schema.mode(), StorageMode::Schema);
+        let schema = on(&["Acme Corp", "--schema-name", "corp"]);
+        assert_eq!(schema.mode(), StorageMode::Schema);
     }
 }
