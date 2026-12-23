@@ -497,9 +497,7 @@ impl FieldSchema {
     /// The model a foreign key points at, and the column whose value it stores.
     /// `None` for any other field, and for a target that is not registered.
     pub(crate) fn fk_target(&self) -> Option<(&'static ModelSchema, &'static FieldSchema)> {
-        let (Relation::Fk { to, on } | Relation::O2O { to, on }) = self.relation? else {
-            return None;
-        };
+        let (Relation::Fk { to, on } | Relation::O2O { to, on }) = self.relation?;
         let target = ModelEntry::for_table(to)?.schema;
         Some((target, target.field_by_column(on)?))
     }
