@@ -4,20 +4,19 @@
 //!   types only the name.
 //! - [`DatabaseNameTemplate`]: the name a saved server gives a new
 //!   tenant's database, such as `app_{random:12}_web`.
-//! - Hooks on [`TenantPools`](super::TenantPools):
-//!   [`on_tenant_provisioned`](super::TenantPools::on_tenant_provisioned)
+//! - Hooks on [`TenantPools`](crate::tenancy::TenantPools):
+//!   [`on_tenant_provisioned`](crate::tenancy::TenantPools::on_tenant_provisioned)
 //!   runs the app's own setup inside the run, with [`ProvisionContext`];
-//!   [`on_tenant_purged`](super::TenantPools::on_tenant_purged) undoes it;
-//!   [`on_first_admin`](super::TenantPools::on_first_admin) makes the first
+//!   [`on_tenant_purged`](crate::tenancy::TenantPools::on_tenant_purged) undoes it;
+//!   [`on_first_admin`](crate::tenancy::TenantPools::on_first_admin) makes the first
 //!   admin in the app's own user table;
-//!   [`tenant_status`](super::TenantPools::tenant_status) fills a small
+//!   [`tenant_status`](crate::tenancy::TenantPools::tenant_status) fills a small
 //!   panel on the tenant's console page.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use crate::core::tenant::Org;
 use crate::core::Column as _;
@@ -32,18 +31,15 @@ pub type HookError = Box<dyn std::error::Error + Send + Sync>;
 
 type HookFuture<T> = Pin<Box<dyn Future<Output = Result<T, HookError>> + Send>>;
 
-/// How long a saved server's admin login gets to connect.
-const ADMIN_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// The longest slug [`slug_from_name`] makes, leaving room for a `-<n>`
 /// suffix inside the 63 characters a hostname label allows.
 const SLUG_BASE_MAX: usize = 56;
 
 // ---------------------------------------------------------------- slugs
 
-/// A slug for a tenant called `name`: lowercase ASCII, accents folded
-/// (`Café Zürich` → `cafe-zurich`), anything else a single `-`, at most
-/// 56 characters. `tenant` when nothing is left.
+/// A slug for a tenant called `name`: [`slugify`](crate::text::slugify)
+/// after Cyrillic and Greek are spelled in ASCII (`Café Zürich` →
+/// `cafe-zurich`), at most 56 characters. `tenant` when no ASCII is left.
 ///
 /// The result always passes the slug rule. It may be taken: provisioning
 /// adds `-2`, `-3`, … when it is.
@@ -57,17 +53,11 @@ const SLUG_BASE_MAX: usize = 56;
 /// ```
 #[must_use]
 pub fn slug_from_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for c in name.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            out.push(c);
-        } else if let Some(folded) = fold(c) {
-            out.push_str(folded);
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
+    let mut slug = crate::text::slugify(&crate::text::transliterate(name));
+    // `slugify` keeps non-ASCII letters when nothing else is left.
+    if !slug.is_ascii() {
+        slug.clear();
     }
-    let mut slug = out.trim_matches('-').to_owned();
     if slug.len() > SLUG_BASE_MAX {
         slug.truncate(SLUG_BASE_MAX);
         let kept = slug.trim_end_matches('-').len();
@@ -80,136 +70,50 @@ pub fn slug_from_name(name: &str) -> String {
     }
 }
 
-/// A lowercase letter outside ASCII, spelled in ASCII; `None` when there
-/// is no common spelling. One arm per sound, so the table reads as a list.
-#[allow(clippy::match_same_arms)]
-fn fold(c: char) -> Option<&'static str> {
-    Some(match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
-        'æ' => "ae",
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
-        'ď' | 'đ' | 'ð' => "d",
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
-        'ĥ' | 'ħ' => "h",
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
-        'ĳ' => "ij",
-        'ĵ' => "j",
-        'ķ' => "k",
-        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
-        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŉ' => "n",
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
-        'œ' => "oe",
-        'ŕ' | 'ŗ' | 'ř' => "r",
-        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
-        'ß' => "ss",
-        'ţ' | 'ť' | 'ŧ' | 'ț' => "t",
-        'þ' => "th",
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
-        'ŵ' => "w",
-        'ý' | 'ÿ' | 'ŷ' => "y",
-        'ź' | 'ż' | 'ž' => "z",
-        // Cyrillic, as passports spell it.
-        'а' => "a",
-        'б' => "b",
-        'в' => "v",
-        'г' | 'ґ' => "g",
-        'д' => "d",
-        'е' | 'ё' | 'є' => "e",
-        'ж' => "zh",
-        'з' => "z",
-        'и' | 'і' | 'ї' | 'й' => "i",
-        'к' => "k",
-        'л' => "l",
-        'м' => "m",
-        'н' => "n",
-        'о' => "o",
-        'п' => "p",
-        'р' => "r",
-        'с' => "s",
-        'т' => "t",
-        'у' | 'ў' => "u",
-        'ф' => "f",
-        'х' => "kh",
-        'ц' => "ts",
-        'ч' => "ch",
-        'ш' => "sh",
-        'щ' => "shch",
-        'ы' => "y",
-        'э' => "e",
-        'ю' => "iu",
-        'я' => "ia",
-        'ъ' | 'ь' => "",
-        // Greek.
-        'α' | 'ά' => "a",
-        'β' => "v",
-        'γ' => "g",
-        'δ' => "d",
-        'ε' | 'έ' => "e",
-        'ζ' => "z",
-        'η' | 'ή' => "i",
-        'θ' => "th",
-        'ι' | 'ί' | 'ϊ' | 'ΐ' => "i",
-        'κ' => "k",
-        'λ' => "l",
-        'μ' => "m",
-        'ν' => "n",
-        'ξ' => "x",
-        'ο' | 'ό' => "o",
-        'π' => "p",
-        'ρ' => "r",
-        'σ' | 'ς' => "s",
-        'τ' => "t",
-        'υ' | 'ύ' | 'ϋ' | 'ΰ' => "y",
-        'φ' => "f",
-        'χ' => "ch",
-        'ψ' => "ps",
-        'ω' | 'ώ' => "o",
-        _ => return None,
-    })
+/// A free slug for a tenant called `name`, or `base-2`, `base-3`, … up to
+/// `base-99`, then `base-` plus four random hex digits. A slug is taken
+/// when a tenant has it, a run is creating a database for it, an open run
+/// is provisioning it, or the schema rule refuses it.
+pub(crate) async fn free_slug(registry: &Pool, name: &str) -> Result<String, TenancyError> {
+    let base = slug_from_name(name);
+    first_free_slug(&base, |slug| slug_taken(registry, slug)).await
 }
 
-/// `base`, or `base-2`, `base-3`, … up to `base-99`, then `base-` plus four
-/// random hex digits: the first that `taken` says is free.
-pub(crate) async fn first_free<F, Fut>(base: &str, mut taken: F) -> Result<String, TenancyError>
+async fn first_free_slug<F, Fut>(base: &str, taken: F) -> Result<String, TenancyError>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<bool, TenancyError>>,
 {
-    let numbered = (1..=99).map(|n| match n {
-        1 => base.to_owned(),
-        n => format!("{base}-{n}"),
-    });
     let random = (0..5).map(|_| format!("{base}-{}", crate::crypto::random::random_hex(4)));
-    for candidate in numbered.chain(random) {
-        if !taken(candidate.clone()).await? {
-            return Ok(candidate);
-        }
-    }
-    Err(TenancyError::Validation(format!(
-        "every slug made from `{base}` is taken; give the tenant a slug"
-    )))
+    crate::text::first_untaken(crate::text::numbered_slugs(base, 99).chain(random), taken)
+        .await?
+        .ok_or_else(|| {
+            TenancyError::Naming(super::error::NamingError::SlugsTaken {
+                base: base.to_owned(),
+            })
+        })
 }
 
-/// A free slug for a tenant called `name`: no tenant has it and no run is
-/// creating a database for it.
-pub(crate) async fn free_slug(registry: &Pool, name: &str) -> Result<String, TenancyError> {
-    let base = slug_from_name(name);
-    first_free(&base, |slug| async move {
-        let org = Org::objects()
-            .where_(Org::slug.eq(slug.clone()))
-            .first(registry)
-            .await?;
-        if org.is_some() {
-            return Ok(true);
-        }
-        let record = super::TenantDatabase::objects()
-            .where_(super::TenantDatabase::org_slug.eq(slug))
-            .first(registry)
-            .await?;
-        Ok(record.is_some())
-    })
-    .await
+/// Whether a new tenant may not take `slug`.
+pub(crate) async fn slug_taken(registry: &Pool, slug: String) -> Result<bool, TenancyError> {
+    if super::provision::validate_slug_for_new(&slug).is_err() {
+        return Ok(true);
+    }
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.clone()))
+        .first(registry)
+        .await?;
+    if org.is_some() {
+        return Ok(true);
+    }
+    let record = super::TenantDatabase::objects()
+        .where_(super::TenantDatabase::org_slug.eq(slug.clone()))
+        .first(registry)
+        .await?;
+    if record.is_some() {
+        return Ok(true);
+    }
+    super::provision_store::slug_has_open_run(registry, &slug).await
 }
 
 // ---------------------------------------------------------------- names
@@ -256,7 +160,11 @@ impl DatabaseNameTemplate {
     /// # Errors
     /// An unknown placeholder, a `{random:N}` outside 1 to 32, a character
     /// a database name cannot hold, or no text at all.
-    pub fn parse(template: &str) -> Result<Self, String> {
+    pub fn parse(template: &str) -> Result<Self, TemplateError> {
+        let bad = |what| TemplateError {
+            template: template.to_owned(),
+            what,
+        };
         let mut parts = Vec::new();
         let mut rest = template;
         while !rest.is_empty() {
@@ -270,22 +178,15 @@ impl DatabaseNameTemplate {
             let after = &rest[open + 1..];
             let close = after
                 .find('}')
-                .ok_or_else(|| format!("database name template `{template}` has an open `{{`"))?;
+                .ok_or_else(|| bad(TemplateFault::Unclosed))?;
             let name = &after[..close];
             parts.push(match name {
                 "slug" => Part::Slug,
                 "slug_underscored" => Part::SlugUnderscored,
                 _ => match name.strip_prefix("random:").map(str::parse::<usize>) {
                     Some(Ok(n)) if (1..=32).contains(&n) => Part::Random(n),
-                    Some(_) => {
-                        return Err(format!(
-                            "database name template `{template}`: `{{{name}}}` needs 1 to 32 digits"
-                        ))
-                    }
-                    None => return Err(format!(
-                        "database name template `{template}`: unknown placeholder `{{{name}}}`; \
-                             use {{slug}}, {{slug_underscored}} or {{random:N}}"
-                    )),
+                    Some(_) => return Err(bad(TemplateFault::RandomLength(name.to_owned()))),
+                    None => return Err(bad(TemplateFault::UnknownPlaceholder(name.to_owned()))),
                 },
             });
             rest = &after[close + 1..];
@@ -294,16 +195,13 @@ impl DatabaseNameTemplate {
             if let Part::Text(t) = part {
                 let legal =
                     |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-';
-                if let Some(bad) = t.chars().find(|c| !legal(*c)) {
-                    return Err(format!(
-                        "database name template `{template}` holds `{bad}`; a database name holds \
-                         lowercase letters, digits, `_` and `-`"
-                    ));
+                if let Some(c) = t.chars().find(|c| !legal(*c)) {
+                    return Err(bad(TemplateFault::BadCharacter(c)));
                 }
             }
         }
         if parts.is_empty() {
-            return Err("the database name template is empty".to_owned());
+            return Err(bad(TemplateFault::Empty));
         }
         Ok(Self {
             source: template.to_owned(),
@@ -343,8 +241,33 @@ impl DatabaseNameTemplate {
     }
 }
 
+/// A database name template that does not parse.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("database name template `{template}`: {what}")]
+#[non_exhaustive]
+pub struct TemplateError {
+    pub template: String,
+    pub what: TemplateFault,
+}
+
+/// What is wrong with a [`TemplateError`]'s template.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TemplateFault {
+    #[error("it is empty")]
+    Empty,
+    #[error("it has an open `{{`")]
+    Unclosed,
+    #[error("`{{{0}}}` needs 1 to 32 digits")]
+    RandomLength(String),
+    #[error("unknown placeholder `{{{0}}}`; use {{slug}}, {{slug_underscored}} or {{random:N}}")]
+    UnknownPlaceholder(String),
+    #[error("it holds `{0}`; a database name holds lowercase letters, digits, `_` and `-`")]
+    BadCharacter(char),
+}
+
 impl std::str::FromStr for DatabaseNameTemplate {
-    type Err = String;
+    type Err = TemplateError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
     }
@@ -362,8 +285,19 @@ impl std::fmt::Display for DatabaseNameTemplate {
 /// # Errors
 /// What is wrong with it, for the operator.
 pub(crate) fn check_database_name(name: &str) -> Result<DatabaseName, String> {
+    check_database_name_with(
+        name,
+        crate::sql::schema_alias::schema_alias_rule().as_deref(),
+    )
+}
+
+/// [`check_database_name`] against `rule` rather than the installed one.
+fn check_database_name_with(
+    name: &str,
+    rule: Option<&crate::sql::schema_alias::SchemaAliasRule>,
+) -> Result<DatabaseName, String> {
     let db = DatabaseName::new(name).map_err(|e| e.to_string())?;
-    if let Some(rule) = crate::sql::schema_alias::schema_alias_rule() {
+    if let Some(rule) = rule {
         if !rule.matches(name) {
             return Err(format!(
                 "database name `{name}` does not match the [tenancy.schema_aliases] pattern \
@@ -412,7 +346,7 @@ static RECORDED: std::sync::RwLock<Option<Recorded>> = std::sync::RwLock::new(No
 ///
 /// # Errors
 /// A database name template that does not parse.
-#[cfg_attr(not(feature = "config"), allow(dead_code))]
+#[cfg(all(feature = "manage", feature = "config"))]
 pub(crate) fn set_provision_settings(
     database_name: Option<&str>,
     default_server: Option<&str>,
@@ -527,6 +461,7 @@ impl ProvisionHooks {
         }
     }
 
+    #[cfg(feature = "manage")]
     pub(crate) fn is_empty(&self) -> bool {
         self.provisioned.is_empty()
             && self.purged.is_empty()
@@ -865,12 +800,15 @@ impl ProvisionContext {
     }
 
     /// The URL of `database` on the tenant's server, signed in as the
-    /// tenant's login. Holds a password: never log or show it. `None` when
-    /// the tenant has no URL of its own (schema mode).
+    /// tenant's login and tagged as its pools are, so a purge or rollback
+    /// ends sessions opened with it. Holds a password: never log or show
+    /// it. `None` when the tenant has no URL of its own (schema mode).
     #[must_use]
     pub fn database_url(&self, database: &str) -> Option<String> {
         let url = self.inner.tenant_url.as_deref()?;
-        super::provision::tenant_url_on_registry_server(url, database)
+        let url = super::provision::tenant_url_on_registry_server(url, database)?;
+        // Tagged as the tenant's pools are, so a purge may end its sessions.
+        Some(super::pools::tag_org_url(&self.inner.org, &url).into_owned())
     }
 
     fn render_name(&self, name: &str, own: &str) -> Result<String, HookError> {
@@ -932,42 +870,51 @@ impl ProvisionContext {
             created_at: crate::sql::Auto::default(),
         };
         record.insert(registry).await?;
-        let admin = match access.server.connect(ADMIN_TIMEOUT).await {
+        let admin = match access
+            .server
+            .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+            .await
+        {
             Ok(a) => a,
             Err(e) => {
-                let _ = record.delete(registry).await;
+                forget_record(registry, &record).await;
                 return Err(e.into());
             }
         };
         let made = admin.create_app_database(db, access.login.as_ref()).await;
         admin.close().await;
-        if let Err(e) = made {
-            if !matches!(e, super::server_admin::TenantDbError::RollbackFailed { .. }) {
-                let _ = record.delete(registry).await;
+        match made {
+            Ok(()) => {}
+            // The database may be there: keep the record as made, so a
+            // purge drops it.
+            Err(e @ super::server_admin::TenantDbError::RollbackFailed { .. }) => {
+                mark_created(registry, &record).await?;
+                return Err(e.into());
             }
-            return Err(e.into());
+            Err(e) => {
+                forget_record(registry, &record).await;
+                return Err(e.into());
+            }
         }
-        {
-            use crate::sql::UpdaterPool as _;
-            let id = record.id.require()?;
-            super::TenantDatabase::objects()
-                .where_(super::TenantDatabase::id.eq(id))
-                .update()
-                .set("created", true)
-                .execute(registry)
-                .await?;
-        }
+        // The undo first: a failed registry write below must not leave a
+        // database nothing drops.
         let server = access.server.clone();
-        let registry = registry.clone();
+        let login = access.login.clone();
+        let tag = super::pools::tenant_session_tag(org_id);
+        let undo_registry = registry.clone();
         let name = db.clone();
+        let undo_record = record.clone();
         self.on_rollback(move || async move {
-            let admin = server.connect(ADMIN_TIMEOUT).await?;
-            let dropped = admin.drop_database(&name, None).await;
+            let admin = server
+                .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+                .await?;
+            let dropped = admin.drop_app_database(&name, login.as_ref(), &tag).await;
             admin.close().await;
             dropped?;
-            record.delete(&registry).await?;
+            undo_record.delete(&undo_registry).await?;
             Ok(())
         });
+        mark_created(registry, &record).await?;
         Ok(true)
     }
 
@@ -996,6 +943,26 @@ impl ProvisionContext {
     /// Forget the undos: the run kept what the hooks made.
     pub(crate) fn keep(&self) {
         drop(self.take_undos());
+    }
+}
+
+/// Set `created` on an app database's record.
+async fn mark_created(registry: &Pool, record: &super::TenantDatabase) -> Result<(), HookError> {
+    use crate::sql::UpdaterPool as _;
+    super::TenantDatabase::objects()
+        .where_(super::TenantDatabase::id.eq(record.id.require()?))
+        .update()
+        .set("created", true)
+        .execute(registry)
+        .await?;
+    Ok(())
+}
+
+/// Delete the record of a database that was not made. A record left
+/// behind is `created = false`, which a purge deletes without a drop.
+async fn forget_record(registry: &Pool, record: &super::TenantDatabase) {
+    if let Err(e) = record.delete(registry).await {
+        tracing::warn!(target: "rustango::tenancy::provision", database = %record.database_name, error = %e, "could not delete an app database's record");
     }
 }
 
@@ -1056,11 +1023,24 @@ pub struct FirstAdminRequest {
     org: Org,
     pool: Pool,
     admin: FirstAdmin,
+    rerun: bool,
 }
 
 impl FirstAdminRequest {
-    pub(crate) fn new(org: Org, pool: Pool, admin: FirstAdmin) -> Self {
-        Self { org, pool, admin }
+    pub(crate) fn new(org: Org, pool: Pool, admin: FirstAdmin, rerun: bool) -> Self {
+        Self {
+            org,
+            pool,
+            admin,
+            rerun,
+        }
+    }
+
+    /// `true` when a failed run is resumed: the admin may be there
+    /// already. Return it rather than make a second.
+    #[must_use]
+    pub fn is_rerun(&self) -> bool {
+        self.rerun
     }
 
     /// The tenant, not active yet.
@@ -1087,6 +1067,7 @@ impl std::fmt::Debug for FirstAdminRequest {
         f.debug_struct("FirstAdminRequest")
             .field("slug", &self.org.slug)
             .field("admin", &self.admin)
+            .field("rerun", &self.rerun)
             .finish_non_exhaustive()
     }
 }
@@ -1202,6 +1183,26 @@ mod tests {
     }
 
     #[test]
+    fn a_slug_folds_decomposed_and_vietnamese_and_dotted_letters() {
+        // `e` plus a combining acute, as macOS file names and some forms send it.
+        assert_eq!(slug_from_name("Cafe\u{301} Bar"), "cafe-bar");
+        assert_eq!(slug_from_name("Hồ Chí Minh"), "ho-chi-minh");
+        assert_eq!(slug_from_name("İstanbul"), "istanbul");
+        assert_eq!(slug_from_name("Αθη\u{301}να"), "athina");
+    }
+
+    #[test]
+    fn a_slug_with_a_reserved_name_is_refused_for_new_tenants() {
+        for reserved in ["public", "postgres", "template1", "mysql", "sys"] {
+            assert!(
+                super::super::provision::validate_slug_for_new(reserved).is_err(),
+                "{reserved}"
+            );
+        }
+        assert!(super::super::provision::validate_slug_for_new("acme").is_ok());
+    }
+
+    #[test]
     fn a_long_name_gives_a_slug_with_room_for_a_suffix() {
         let s = slug_from_name(&"word ".repeat(40));
         assert!(s.len() <= SLUG_BASE_MAX, "{s}");
@@ -1232,24 +1233,31 @@ mod tests {
     #[tokio::test]
     async fn a_taken_slug_gets_the_next_number() {
         let taken = ["acme", "acme-2"];
-        let free = first_free("acme", |s| async move { Ok(taken.contains(&s.as_str())) })
+        let free = first_free_slug("acme", |s| async move { Ok(taken.contains(&s.as_str())) })
             .await
             .unwrap();
         assert_eq!(free, "acme-3");
-        let free = first_free("solo", |_| async { Ok(false) }).await.unwrap();
+        let free = first_free_slug("solo", |_| async { Ok(false) })
+            .await
+            .unwrap();
         assert_eq!(free, "solo");
     }
 
     #[tokio::test]
     async fn after_ninety_nine_a_random_suffix_is_tried() {
-        let free = first_free("busy", |s| async move {
+        let free = first_free_slug("busy", |s| async move {
             Ok(!s.starts_with("busy-") || s[5..].parse::<u32>().is_ok())
         })
         .await
         .unwrap();
         assert_eq!(free.len(), "busy-".len() + 4, "{free}");
-        let none = first_free("full", |_| async { Ok(true) }).await;
-        assert!(none.is_err());
+        let none = first_free_slug("full", |_| async { Ok(true) }).await;
+        assert!(matches!(
+            none,
+            Err(TenancyError::Naming(
+                super::super::NamingError::SlugsTaken { .. }
+            ))
+        ));
     }
 
     #[test]
@@ -1289,6 +1297,12 @@ mod tests {
         ] {
             assert!(DatabaseNameTemplate::parse(bad).is_err(), "{bad:?}");
         }
+        let e = DatabaseNameTemplate::parse("a_{random:33}").unwrap_err();
+        assert_eq!(e.what, TemplateFault::RandomLength("random:33".into()));
+        assert_eq!(
+            DatabaseNameTemplate::parse("").unwrap_err().what,
+            TemplateFault::Empty
+        );
     }
 
     #[test]
@@ -1319,10 +1333,24 @@ mod tests {
 
     #[test]
     fn a_name_without_a_rule_needs_only_be_legal() {
-        if crate::sql::schema_alias::schema_aliases_configured() {
-            return;
-        }
-        assert!(check_database_name("app_0123456789ab_web").is_ok());
-        assert!(check_database_name("Bad").is_err());
+        assert!(check_database_name_with("app_0123456789ab_web", None).is_ok());
+        assert!(check_database_name_with("Bad", None).is_err());
+    }
+
+    #[test]
+    fn a_name_the_schema_alias_pattern_misses_is_refused() {
+        use crate::sql::schema_alias::NoTenant;
+        let rule = crate::sql::schema_alias::SchemaAliasRule::new(
+            "(?P<prefix>app_[0-9a-f]{12})_web",
+            NoTenant::Error,
+            [("extra", "{prefix}_extra")],
+        )
+        .unwrap();
+        assert!(check_database_name_with("app_0123456789ab_web", Some(&rule)).is_ok());
+        let refused = check_database_name_with("acme", Some(&rule)).unwrap_err();
+        assert!(refused.contains("does not match"), "{refused}");
+        assert!(refused.contains("app_[0-9a-f]{12}"), "{refused}");
+        // Legal first: a bad name is refused before the pattern.
+        assert!(check_database_name_with("App_x", Some(&rule)).is_err());
     }
 }

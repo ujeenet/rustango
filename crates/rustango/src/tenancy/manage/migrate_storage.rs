@@ -169,6 +169,18 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     // The database rustango made for the tenant stays behind; its record
     // goes with the move, so purge and rotate never act on it again.
     let made = TenantDatabase::of_org(&pools.registry_pool(), &org).await?;
+    // The app's databases would stay linked with no own record beside them.
+    let own = made.as_ref().and_then(|r| r.id.get().copied());
+    let extra = TenantDatabase::app_databases(&pools.registry_pool(), &org, own).await?;
+    if !extra.is_empty() {
+        let names: Vec<&str> = extra.iter().map(|d| d.database_name.as_str()).collect();
+        return Err(TenancyError::Validation(format!(
+            "tenant `{}` has databases its app made ({}); a move would leave them behind. \
+             Purge the tenant, or keep it on its saved server",
+            parsed.slug,
+            names.join(", ")
+        )));
+    }
     if matches!(parsed.target, StorageMode::Database) && parsed.database_url.is_some() {
         crate::tenancy::provision::registry_alias(&target_url, &pools.registry_pool()).await?;
     }
@@ -1636,6 +1648,59 @@ mod tests {
 
         pool.close().await;
         sqlx::query(drop_db).execute(&admin).await.unwrap();
+    }
+
+    /// A tenant with a database its app made cannot move: the app record
+    /// would outlive the own one and read as the tenant's database.
+    #[tokio::test]
+    async fn a_tenant_with_app_databases_is_not_moved() {
+        use crate::sql::{sqlx, Auto};
+        let Ok(admin_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let admin = crate::sql::PgPool::connect(&admin_url).await.unwrap();
+        let drop_db = "DROP DATABASE IF EXISTS rustango_t_appmove WITH (FORCE)";
+        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE rustango_t_appmove")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let (base, _) = admin_url.rsplit_once('/').unwrap();
+        let url = format!("{base}/rustango_t_appmove");
+        let pg = crate::sql::PgPool::connect(&url).await.unwrap();
+        let registry = crate::sql::Pool::Postgres(pg.clone());
+        crate::testkit::migrate_framework(&registry).await.unwrap();
+        let mut org = crate::testkit::org_with(|o| {
+            o.database_url = Some(url.clone());
+        });
+        org.insert(&registry).await.unwrap();
+        let id = *org.id.get().unwrap();
+        for (name, login) in [("acme", Some("acme")), ("acme_extra", None)] {
+            let mut record = TenantDatabase {
+                id: Auto::default(),
+                org_slug: "acme".into(),
+                org_id: Some(id),
+                server_name: "s".into(),
+                database_name: name.into(),
+                login_name: login.map(Into::into),
+                created: true,
+                created_at: Auto::default(),
+            };
+            record.insert(&registry).await.unwrap();
+        }
+        let pools = TenantPools::new(pg.clone());
+        let mut out = Vec::new();
+        let moved = migrate_tenant_storage_cmd(
+            &pools,
+            &url,
+            &s(&["acme", "--to", "schema", "--dry-run"]),
+            &mut out,
+        )
+        .await;
+        pg.close().await;
+        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        let e = moved.expect_err("refused");
+        assert!(e.to_string().contains("acme_extra"), "{e}");
     }
 
     /// A move away from a database rustango made deletes its record with the

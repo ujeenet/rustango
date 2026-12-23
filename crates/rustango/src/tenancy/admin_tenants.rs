@@ -123,19 +123,46 @@ fn field<'a>(form: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
 }
 
 /// The `{id}` in `…/rustango_orgs/{id}/<suffix>`.
-fn org_id(req: &Request<Body>) -> Option<i64> {
-    let mut parts = req.uri().path().rsplit('/');
+fn org_id(path: &str) -> Option<i64> {
+    let mut parts = path.rsplit('/');
     parts.next()?;
     parts.next()?.parse().ok()
 }
 
-async fn org_by_id(pool: &Pool, id: i64) -> Option<Org> {
+/// The org `{id}` names, read as the admin's own pages read it: outside the
+/// row scope or hidden by a `view` hook it is a 404, refused by the
+/// `action` hook a 403.
+async fn scoped_org(
+    pool: &Pool,
+    parts: &axum::http::request::Parts,
+    action: &str,
+) -> Result<Org, Response> {
+    use crate::auth::object_permissions::is_allowed;
+    let not_found = || StatusCode::NOT_FOUND.into_response();
+    let id = org_id(parts.uri.path()).ok_or_else(not_found)?;
+    let model = <Org as crate::core::Model>::SCHEMA;
+    let fields: Vec<_> = model.scalar_fields().collect();
+    let query = crate::admin::queryset_hooks::RowScope::of(model, parts).by_pk(
+        model,
+        "id",
+        crate::core::SqlValue::I64(id),
+    );
+    let row = crate::sql::select_one_row_as_json(&query, &fields, pool)
+        .await
+        .ok()
+        .flatten()
+        .filter(|row| is_allowed(TABLE, "view", parts, Some(row)))
+        .ok_or_else(not_found)?;
+    if !is_allowed(TABLE, action, parts, Some(&row)) {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
     Org::objects()
         .where_(Org::id.eq(id))
         .first(pool)
         .await
         .ok()
         .flatten()
+        .ok_or_else(not_found)
 }
 
 fn requested_by() -> Option<String> {
@@ -369,11 +396,10 @@ async fn tenant_page(pool: Pool, req: Request<Body>) -> Response {
     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
         return not_admin();
     };
-    let Some(org) = org_id(&req) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(org) = org_by_id(&pool, org).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let (parts, _) = req.into_parts();
+    let org = match scoped_org(&pool, &parts, "view").await {
+        Ok(o) => o,
+        Err(r) => return r,
     };
     let p = provision::admin_provisioner();
     let id = org.id.get().copied().unwrap_or_default();
@@ -474,11 +500,10 @@ async fn rerun_setup(pool: Pool, req: Request<Body>) -> Response {
     let Some(p) = provision::admin_provisioner() else {
         return no_provisioner(&ctx);
     };
-    let Some(org) = org_id(&req) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(org) = org_by_id(&pool, org).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let (parts, _) = req.into_parts();
+    let org = match scoped_org(&pool, &parts, "change").await {
+        Ok(o) => o,
+        Err(r) => return r,
     };
     let registry = p.registry();
     let by = requested_by();
@@ -500,13 +525,12 @@ async fn purge(pool: Pool, req: Request<Body>) -> Response {
     let Some(p) = provision::admin_provisioner() else {
         return no_provisioner(&ctx);
     };
-    let Some(org) = org_id(&req) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let (parts, body) = req.into_parts();
+    let org = match scoped_org(&pool, &parts, "delete").await {
+        Ok(o) => o,
+        Err(r) => return r,
     };
-    let Some(org) = org_by_id(&pool, org).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let form = read_form(req).await;
+    let form = read_form(Request::from_parts(parts, body)).await;
     if field(&form, "confirm") != Some(org.slug.as_str()) {
         let body = error_box(&format!(
             "Type `{}` exactly to confirm. Nothing was destroyed.",
@@ -571,16 +595,8 @@ mod tests {
 
     #[test]
     fn the_org_id_comes_from_the_path() {
-        let req = Request::builder()
-            .uri("/admin/rustango_orgs/42/tenant")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(org_id(&req), Some(42));
-        let req = Request::builder()
-            .uri("/admin/rustango_orgs/x/tenant")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(org_id(&req), None);
+        assert_eq!(org_id("/admin/rustango_orgs/42/tenant"), Some(42));
+        assert_eq!(org_id("/admin/rustango_orgs/x/tenant"), None);
     }
 
     #[test]

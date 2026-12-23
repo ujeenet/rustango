@@ -115,7 +115,7 @@ async fn render_form(
         &provision::default_server(&state.registry)
             .await
             .ok()
-            .flatten(),
+            .and_then(|d| d.name().map(ToOwned::to_owned)),
     );
     ctx.insert(
         "database_name_rule",
@@ -659,7 +659,7 @@ pub(super) async fn test_connection(
             Some(n) => n.to_owned(),
             // Blank: the default server, as a submit would pick it.
             None => match provision::default_server(&state.registry).await {
-                Ok(Some(n)) => n,
+                Ok(provision::DefaultServer::One(n)) => n,
                 _ => return probe_bad("Choose a saved database server first."),
             },
         };

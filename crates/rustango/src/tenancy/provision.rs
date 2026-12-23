@@ -106,7 +106,7 @@ pub struct ProvisionRequest {
     pub first_admin: Option<super::first_admin::FirstAdmin>,
     /// The database to create on a saved server. `None` takes the app's
     /// rule (`[tenancy.provision] database_name`, or
-    /// [`TenantPools::database_name`](super::TenantPools::database_name)),
+    /// [`TenantPools::tenant_database_name`](super::TenantPools::tenant_database_name)),
     /// else the slug.
     pub database_name: Option<String>,
 }
@@ -781,50 +781,69 @@ pub async fn complete_request(
             .as_deref()
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .ok_or_else(|| {
-                TenancyError::Validation("a new tenant needs a name or a slug".to_owned())
-            })?;
+            .ok_or(super::error::NamingError::NoName)?;
         out.slug = super::provision_hooks::free_slug(registry, name).await?;
     }
     if out.server() == Some("") {
         out.storage = match default_server(registry).await? {
-            Some(name) => TenantStorage::Database(DatabaseSource::Server(name)),
-            None if BackendKind::of(registry) == BackendKind::Postgres => {
+            DefaultServer::One(name) => TenantStorage::Database(DatabaseSource::Server(name)),
+            DefaultServer::NoneSaved if BackendKind::of(registry) == BackendKind::Postgres => {
                 TenantStorage::Schema(None)
             }
-            None => {
-                return Err(TenancyError::Validation(
-                    "no default database server for the tenant's database: save exactly one \
-                     active server, set [tenancy.provision] default_server, or name a server \
-                     or a database URL"
-                        .to_owned(),
-                ))
+            DefaultServer::NoneSaved => return Err(super::error::NamingError::NoServer.into()),
+            DefaultServer::Ambiguous { saved } => {
+                return Err(super::error::NamingError::NoDefaultServer { saved }.into())
             }
         };
     }
     Ok(out)
 }
 
-/// The saved server a name-only tenant goes to: `[tenancy.provision]
-/// default_server`, else the only active one on the registry's backend.
+/// The saved server a name-only tenant goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DefaultServer {
+    /// `[tenancy.provision] default_server`, else the only active one.
+    One(String),
+    /// No server on the registry's backend is saved: a Postgres registry
+    /// uses a schema.
+    NoneSaved,
+    /// Servers are saved, but none or several are active and none is the
+    /// default. Never a silent schema.
+    Ambiguous { saved: usize },
+}
+
+impl DefaultServer {
+    /// The server, when there is one.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::One(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
+/// [`DefaultServer`] for `registry`.
 ///
 /// # Errors
 /// The setting names a server that is not saved, or the registry failed.
-pub async fn default_server(registry: &crate::sql::Pool) -> Result<Option<String>, TenancyError> {
+pub async fn default_server(registry: &crate::sql::Pool) -> Result<DefaultServer, TenancyError> {
     if let Some(name) = super::provision_hooks::default_server_setting() {
         super::db_server::get(registry, &name).await?;
-        return Ok(Some(name));
+        return Ok(DefaultServer::One(name));
     }
     let backend = BackendKind::of(registry);
-    let active: Vec<String> = super::db_server::list(registry)
+    let saved: Vec<super::DbServer> = super::db_server::list(registry)
         .await?
         .into_iter()
-        .filter(|s| s.active && s.backend == backend)
-        .map(|s| s.name)
+        .filter(|s| s.backend == backend)
         .collect();
-    Ok(match active.as_slice() {
-        [only] => Some(only.clone()),
-        _ => None,
+    let active: Vec<&super::DbServer> = saved.iter().filter(|s| s.active).collect();
+    Ok(match (saved.len(), active.as_slice()) {
+        (0, _) => DefaultServer::NoneSaved,
+        (_, [only]) => DefaultServer::One(only.name.clone()),
+        (n, _) => DefaultServer::Ambiguous { saved: n },
     })
 }
 
@@ -1128,12 +1147,11 @@ async fn free_database_name<DB: TenantDb>(
         }
         name = pools.provision_hooks().database_name_for(request).0;
     }
-    Err(TenancyError::Validation(format!(
-        "no free database name after {} tries on server `{}`; check [tenancy.provision] \
-         database_name",
-        super::provision_hooks::NAME_TRIES,
-        server.name
-    )))
+    Err(super::error::NamingError::DatabaseNamesTaken {
+        server: server.name.clone(),
+        tries: super::provision_hooks::NAME_TRIES,
+    }
+    .into())
 }
 
 /// Announce a new `Org` row.
@@ -1306,7 +1324,7 @@ async fn migrate_and_activate<DB: TenantDb>(
             rep.step(ProvisionStep::CreateAdmin, Progress::Started)
                 .await;
             let created = if pools.provision_hooks().has_first_admin() {
-                app_first_admin(pools, org, admin).await
+                app_first_admin(pools, org, admin, rerun).await
             } else {
                 super::first_admin::create(pools, org, admin).await
             };
@@ -1391,16 +1409,21 @@ async fn app_first_admin<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     admin: &super::first_admin::FirstAdmin,
+    rerun: bool,
 ) -> Result<super::first_admin::CreatedAdmin, TenancyError> {
     use super::provision_hooks::FirstAdminRequest;
     let pool = pools.operator_pool_dyn(org).await?.0;
-    let request = FirstAdminRequest::new(org.clone(), pool.clone(), admin.clone());
+    let request = FirstAdminRequest::new(org.clone(), pool.clone(), admin.clone(), rerun);
     let hooks = pools.provision_hooks();
     let made = super::sweep::tenant_scope(org.slug.clone(), &pool, hooks.first_admin(request))
         .await
         .unwrap_or_else(|| Err("no first admin hook".to_owned()));
     match made {
-        Ok(app) => Ok(super::first_admin::CreatedAdmin::by_app(admin, app)),
+        Ok(app) => {
+            let created = super::first_admin::CreatedAdmin::by_app(admin, app);
+            super::first_admin::audit(&pools.registry_pool(), org, &created).await;
+            Ok(created)
+        }
         Err(reason) => Err(TenancyError::ProvisionHook {
             slug: org.slug.clone(),
             hook: "on_first_admin",
@@ -1684,6 +1707,15 @@ fn validate_slug(slug: &str) -> Result<(), String> {
             "slug `{slug}` may not start or end with a hyphen — a hostname label cannot"
         ));
     }
+    Ok(())
+}
+
+/// The slug rule, plus what the schema and database checks refuse
+/// (`public`, `postgres`, …), so a slug made from a name works in any mode.
+pub(crate) fn validate_slug_for_new(slug: &str) -> Result<(), String> {
+    validate_slug(slug)?;
+    validate_schema_name(slug)?;
+    crate::sql::DatabaseName::new(slug).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -2733,9 +2765,6 @@ pub(crate) async fn activate(registry: &crate::sql::Pool, org_id: i64) -> Result
     Ok(())
 }
 
-/// How long a saved server's admin login gets to connect.
-const ADMIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// A record with no tenant this young may belong to a run in progress, so
 /// it is neither reclaimed nor ignored by `used_by`.
 pub(crate) const RECORD_IN_PROGRESS: std::time::Duration = std::time::Duration::from_secs(600);
@@ -3080,7 +3109,9 @@ impl ServerDatabase {
         server: &super::DbServer,
         registry: &crate::sql::Pool,
     ) -> Result<(super::server_admin::ServerAdmin, Option<&'static str>), TenancyError> {
-        let admin = server.connect(ADMIN_TIMEOUT).await?;
+        let admin = server
+            .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+            .await?;
         let (collation, warning) = collation_for(&admin, registry, &server.name).await;
         let admin = admin.with_collation(collation);
         let report = match admin.probe().await {
@@ -3295,7 +3326,9 @@ impl ServerDatabase {
         rep.step(ProvisionStep::CreateLogin, Progress::Started)
             .await;
         let ensured = async {
-            let own = server.connect(ADMIN_TIMEOUT).await?;
+            let own = server
+                .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+                .await?;
             super::logins::fleet::create_tenant_login(own, slug, tenant, scope, url)
                 .await
                 .map_err(TenancyError::from)
@@ -3310,7 +3343,7 @@ impl ServerDatabase {
                     | super::logins::LoginError::ProbeFailed { .. },
                 ) => match crate::sql::Pool::connect_diagnosed(
                     url.with_login(tenant).expose(),
-                    ADMIN_TIMEOUT,
+                    super::db_server::ADMIN_CONNECT_TIMEOUT,
                 )
                 .await
                 {
@@ -3364,7 +3397,12 @@ impl ServerDatabase {
         if let Err(e) = injected_failure(ProvisionStep::CheckLogin) {
             return rep.fail(ProvisionStep::CheckLogin, e).await;
         }
-        match crate::sql::Pool::connect_diagnosed(self.created.url(), ADMIN_TIMEOUT).await {
+        match crate::sql::Pool::connect_diagnosed(
+            self.created.url(),
+            super::db_server::ADMIN_CONNECT_TIMEOUT,
+        )
+        .await
+        {
             Ok(pool) => {
                 pool.close().await;
                 rep.step(ProvisionStep::CheckLogin, Progress::Ok).await;

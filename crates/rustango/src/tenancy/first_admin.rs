@@ -479,16 +479,23 @@ fn is_same_admin(user: &User, admin: &FirstAdmin) -> bool {
 }
 
 /// Record the creation in the registry's audit log. Never the link.
-async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
+/// An app's admin is logged against the tenant: it is not a `rustango_users` row.
+pub(crate) async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
+    let (table, source) = if admin.by_app {
+        ("rustango_orgs", "provision:app_first_admin")
+    } else {
+        ("rustango_users", "provision:first_admin")
+    };
     let entry = crate::orm::audit::PendingEntry::new(
-        "rustango_users",
+        table,
         format!("{}:{}", org.slug, admin.user_id),
         crate::orm::audit::AuditOp::Create,
-        crate::orm::audit::AuditSource::Custom("provision:first_admin".to_owned()),
+        crate::orm::audit::AuditSource::Custom(source.to_owned()),
         serde_json::json!({
             "tenant_slug": org.slug,
             "username": admin.username,
             "is_superuser": true,
+            "made_by_app": admin.by_app,
         }),
     );
     if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {

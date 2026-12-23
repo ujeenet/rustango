@@ -37,7 +37,7 @@ connection check passes.</p>
         </td>
       </tr>
       <tr>
-        <th>{{ label.slug }}</th>
+        <th><label for="slug">{{ label.slug }}</label></th>
         <td>
           <code id="slug-preview">{{ prefill.slug | default(value='') }}</code>
           <details id="slug-advanced" {% if prefill.slug | default(value='') %}open{% endif %}>

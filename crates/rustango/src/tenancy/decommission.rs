@@ -1152,7 +1152,16 @@ async fn drop_app_databases(
         return Ok(());
     }
     rep.started(Step::DropAppDatabases).await;
+    let login = s.record.as_ref().and_then(|r| r.login().ok().flatten());
     for record in records {
+        // Not made by rustango (it hit a foreign database, or a run died
+        // before the create): only the record goes.
+        if !record.created {
+            if let Err(e) = record.delete(registry).await {
+                return rep.fail(Step::DropAppDatabases, e.into()).await;
+            }
+            continue;
+        }
         let name = match crate::sql::DatabaseName::new(record.database_name.clone()) {
             Ok(n) => n,
             Err(e) => {
@@ -1167,11 +1176,11 @@ async fn drop_app_databases(
         {
             s.admin
                 .server()
-                .drop_database(&name, None)
+                .drop_app_database(&name, login.as_ref(), &s.tag)
                 .await
                 .map_err(TenancyError::from)
         } else {
-            drop_on_server(registry, &record.server_name, &name).await
+            drop_on_server(registry, &record.server_name, &name, login.as_ref(), &s.tag).await
         };
         if let Err(e) = dropped {
             return rep.fail(Step::DropAppDatabases, e).await;
@@ -1181,14 +1190,15 @@ async fn drop_app_databases(
         }
         report.app_databases_dropped.push(name.to_string());
     }
-    rep.done(
-        Step::DropAppDatabases,
-        RunText::app(format!(
+    let text = if report.app_databases_dropped.is_empty() {
+        "nothing to drop: rustango made none of them".to_owned()
+    } else {
+        format!(
             "dropped: database `{}`",
             report.app_databases_dropped.join("`, `")
-        )),
-    )
-    .await;
+        )
+    };
+    rep.done(Step::DropAppDatabases, RunText::app(text)).await;
     Ok(())
 }
 
@@ -1197,10 +1207,14 @@ async fn drop_on_server(
     registry: &crate::sql::Pool,
     server: &str,
     name: &crate::sql::DatabaseName,
+    login: Option<&crate::sql::Login>,
+    tag: &str,
 ) -> Result<(), TenancyError> {
     let server = super::db_server::get(registry, server).await?;
-    let admin = server.connect(std::time::Duration::from_secs(10)).await?;
-    let dropped = admin.drop_database(name, None).await;
+    let admin = server
+        .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+        .await?;
+    let dropped = admin.drop_app_database(name, login, tag).await;
     admin.close().await;
     Ok(dropped?)
 }

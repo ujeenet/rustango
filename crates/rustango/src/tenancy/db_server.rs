@@ -17,6 +17,9 @@ use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
 use super::{SecretsResolver as _, TenantSecrets};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 
+/// How long a saved server's admin login gets to connect.
+pub(crate) const ADMIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// One saved database server (or SQLite directory) in the registry.
 ///
 /// Write it through [`add`] and [`update`], which validate it and seal

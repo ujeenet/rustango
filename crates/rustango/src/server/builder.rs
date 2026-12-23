@@ -704,7 +704,7 @@ impl<DB: TenantDb> Builder<DB> {
     }
 
     /// Name the database a saved server creates for a new tenant. See
-    /// [`TenantPools::database_name`].
+    /// [`TenantPools::tenant_database_name`].
     #[must_use]
     pub fn tenant_database_name<F>(mut self, name: F) -> Self
     where

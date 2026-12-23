@@ -396,7 +396,7 @@ async fn handle(
                 duplicate: true,
             });
         }
-        retried_slug = Some(existing.slug).filter(|s| !s.is_empty());
+        retried_slug = Some((existing.slug, existing.org_id)).filter(|(s, _)| !s.is_empty());
     }
 
     // A name alone: the slug the first delivery made, or a free one.
@@ -407,7 +407,13 @@ async fn handle(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or_else(|| Refusal::Malformed("send `slug` or `display_name`".to_owned()))?;
-        payload.slug = match retried_slug {
+        let kept = match retried_slug {
+            Some((slug, org_id)) => retried_slug_still_ours(&registry, slug, org_id)
+                .await
+                .map_err(|e| Refusal::Internal(e.to_string()))?,
+            None => None,
+        };
+        payload.slug = match kept {
             Some(slug) => slug,
             None => super::provision_hooks::free_slug(&registry, name)
                 .await
@@ -422,9 +428,9 @@ async fn handle(
         .provisioner
         .complete(&request)
         .await
-        .map_err(|e| match e {
-            super::TenancyError::Validation(m) => Refusal::Policy(m),
-            e => Refusal::Internal(e.to_string()),
+        .map_err(|e| match e.refusal() {
+            Some(m) => Refusal::Policy(m),
+            None => Refusal::Internal(e.to_string()),
         })?;
     if request.first_admin.is_some()
         && !state
@@ -545,6 +551,27 @@ async fn handle(
         state: RunState::Running.as_str().to_owned(),
         duplicate: false,
     })
+}
+
+/// The slug a failed delivery of this event used, when a retry may use it
+/// again: the tenant it left behind, or nobody holds it. Lost to another
+/// tenant or an open run, the retry makes a new one from the name.
+async fn retried_slug_still_ours(
+    registry: &crate::sql::Pool,
+    slug: String,
+    org_id: Option<i64>,
+) -> Result<Option<String>, super::TenancyError> {
+    use crate::core::Column as _;
+    let org = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
+        .first(registry)
+        .await?;
+    if let Some(org) = org {
+        let ours = org_id.is_some() && org.id.get().copied() == org_id;
+        return Ok(ours.then_some(slug));
+    }
+    let taken = super::provision_hooks::slug_taken(registry, slug.clone()).await?;
+    Ok((!taken).then_some(slug))
 }
 
 /// Apply the URL policy, and refuse anything it does not allow.

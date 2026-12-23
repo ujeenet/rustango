@@ -1,0 +1,217 @@
+//! The registry admin's tenant pages: New tenant, Rerun setup and Purge
+//! POSTs, under the codenames they need and the admin's row scope.
+
+#![cfg(all(
+    feature = "admin",
+    feature = "tenancy",
+    feature = "testkit",
+    feature = "sqlite"
+))]
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::{Column as _, Filter, Op, SqlValue};
+use rustango::sql::Pool;
+use rustango::tenancy::provision::{set_admin_provisioner, Provisioner};
+use rustango::tenancy::{db_server, DbServerSpec, TenantPools};
+use tower::ServiceExt as _;
+
+/// Orgs named `hidden-*` are out of every admin user's scope.
+fn not_hidden(_: &axum::http::request::Parts) -> Vec<Filter> {
+    vec![Filter::new(
+        "slug",
+        Op::NotLike,
+        SqlValue::String("hidden-%".into()),
+    )]
+}
+rustango::register_queryset_scope!("rustango_orgs", not_hidden);
+
+/// The `delete` hook refuses `locked-*` orgs.
+fn not_locked(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+    row.and_then(|r| r["slug"].as_str())
+        .is_none_or(|s| !s.starts_with("locked-"))
+}
+rustango::register_object_permission!("rustango_orgs", "delete", not_locked);
+
+struct Booted {
+    registry: Pool,
+    _tmp: tempfile::TempDir,
+}
+
+/// A SQLite registry, a saved server (a directory), and the admin's
+/// provisioner, with a setup hook that counts its runs.
+async fn boot(setups: Arc<std::sync::atomic::AtomicUsize>) -> Booted {
+    let tmp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
+    let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+    let registry = Pool::Sqlite(pool.clone());
+    rustango::testkit::migrate_framework(&registry)
+        .await
+        .unwrap();
+    let tenants = tmp.path().join("tenants");
+    std::fs::create_dir_all(&tenants).unwrap();
+    let spec = DbServerSpec::default()
+        .with_name("files".into())
+        .with_backend(BackendKind::Sqlite)
+        .with_active(true)
+        .with_sqlite_dir(Some(tenants.display().to_string()));
+    db_server::add(&registry, &spec, None).await.unwrap();
+    let migrations = tmp.path().join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    let pools = TenantPools::new(pool).on_tenant_provisioned(move |_ctx| {
+        let setups = setups.clone();
+        async move {
+            setups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    set_admin_provisioner(Provisioner::new(Arc::new(pools), url, migrations).erased());
+    Booted {
+        registry,
+        _tmp: tmp,
+    }
+}
+
+async fn post(b: &Booted, perms: &[&str], uri: &str, form: &str) -> (StatusCode, String) {
+    let app = rustango::admin::Builder::new(b.registry.clone())
+        .admin_prefix("")
+        .registry_mode()
+        .with_user_perms(perms.iter().map(|p| (*p).to_owned()))
+        .build();
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::HOST, "admin.localhost")
+                .body(Body::from(form.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn org(b: &Booted, slug: &str) -> Option<Org> {
+    Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
+        .first(&b.registry)
+        .await
+        .unwrap()
+}
+
+const ALL: &[&str] = &[
+    "rustango_orgs.view",
+    "rustango_orgs.add",
+    "rustango_orgs.change",
+    "rustango_orgs.delete",
+];
+
+#[tokio::test]
+async fn the_admin_creates_reruns_and_purges_a_tenant() {
+    let setups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let b = boot(setups.clone()).await;
+
+    // `add` is needed to create.
+    let (status, _) = post(
+        &b,
+        &["rustango_orgs.view"],
+        "/rustango_orgs/provision",
+        "name=Acme+Admin",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(org(&b, "acme-admin").await.is_none());
+
+    let (status, html) = post(&b, ALL, "/rustango_orgs/provision", "name=Acme+Admin").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let acme = org(&b, "acme-admin").await.expect("the tenant");
+    assert!(acme.active);
+    assert_eq!(setups.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let id = acme.id.get().copied().unwrap();
+
+    // `change` is needed to rerun.
+    let rerun = format!("/rustango_orgs/{id}/setup");
+    let (status, _) = post(&b, &["rustango_orgs.view"], &rerun, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, html) = post(&b, ALL, &rerun, "").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(setups.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // `delete` and the typed slug are needed to purge.
+    let purge = format!("/rustango_orgs/{id}/purge");
+    let (status, _) = post(&b, &["rustango_orgs.view"], &purge, "confirm=acme-admin").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = post(&b, ALL, &purge, "confirm=wrong").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(org(&b, "acme-admin").await.is_some());
+    let (status, html) = post(&b, ALL, &purge, "confirm=acme-admin&purge_database=on").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(org(&b, "acme-admin").await.is_none(), "purged");
+}
+
+#[tokio::test]
+async fn the_tenant_pages_keep_to_the_row_scope() {
+    let setups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let b = boot(setups.clone()).await;
+    for slug in ["hidden-one", "locked-one"] {
+        let (status, html) = post(
+            &b,
+            ALL,
+            "/rustango_orgs/provision",
+            &format!("name={slug}&slug={slug}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+    }
+    let hidden = org(&b, "hidden-one")
+        .await
+        .unwrap()
+        .id
+        .get()
+        .copied()
+        .unwrap();
+    let locked = org(&b, "locked-one")
+        .await
+        .unwrap()
+        .id
+        .get()
+        .copied()
+        .unwrap();
+    let ran = setups.load(std::sync::atomic::Ordering::SeqCst);
+
+    // Out of scope: absent on every tenant page.
+    let (status, _) = post(&b, ALL, &format!("/rustango_orgs/{hidden}/setup"), "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(
+        &b,
+        ALL,
+        &format!("/rustango_orgs/{hidden}/purge"),
+        "confirm=hidden-one&purge_database=on",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        org(&b, "hidden-one").await.is_some(),
+        "an out-of-scope tenant was purged"
+    );
+    assert_eq!(setups.load(std::sync::atomic::Ordering::SeqCst), ran);
+
+    // In scope, but the `delete` hook refuses it.
+    let (status, _) = post(
+        &b,
+        ALL,
+        &format!("/rustango_orgs/{locked}/purge"),
+        "confirm=locked-one&purge_database=on",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(org(&b, "locked-one").await.is_some());
+}

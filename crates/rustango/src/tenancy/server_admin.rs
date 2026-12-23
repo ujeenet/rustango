@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use crate::sql::connect_diagnosis::{ConnectDiagnosis, ConnectFault};
 use crate::sql::logins::{
-    has_delete_history, version_at_least, At, Grant, GrantTarget, ServerCaps,
+    has_delete_history, version_at_least, AdminStmt, At, Grant, GrantTarget, ServerCaps,
     MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES,
 };
 use crate::sql::server::{mysql_global_privileges, DbIdent, LoginScope, Rights, ServerHost};
@@ -607,16 +607,7 @@ impl ServerAdmin {
         let logins = d
             .logins()
             .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
-        let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
-            "the admin URL has no host to reuse",
-        ))?;
-        let own = Grant::new(
-            GrantTarget::Own(LoginScope::database(server, name.into())),
-            Rights::Migrate,
-        );
-        let grants = logins
-            .grant_sql(caps, &own, &login.account())
-            .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
+        let grants = own_database_grants(pool, url, caps, name, login)?;
         let sql = d.create_database_sql(name, self.collation.as_ref()).ok_or(
             TenantDbError::Unsupported("this backend has no databases to create"),
         )?;
@@ -647,25 +638,15 @@ impl ServerAdmin {
             }
             login_made = true;
             on_stage(CreateStage::Grant).await;
-            let (on_server, inside): (Vec<_>, Vec<_>) =
-                grants.iter().partition(|g| g.at == At::Server);
-            for g in &on_server {
-                step(pool, &g.sql, "grant a login its database").await?;
-            }
-            if !inside.is_empty() {
-                let db = connect_to(url, name.as_str(), timeout).await?;
-                let mut res = Ok(());
-                for g in &inside {
-                    res = step(&db, &g.sql, "grant a login its database").await;
-                    if res.is_err() {
-                        break;
-                    }
-                }
-                // Closed before any rollback: a session inside blocks the drop.
-                db.close().await;
-                res?;
-            }
-            Ok::<_, TenantDbError>(())
+            run_grants(
+                pool,
+                url,
+                timeout,
+                name,
+                &grants,
+                "grant a login its database",
+            )
+            .await
         }
         .await;
 
@@ -748,38 +729,16 @@ impl ServerAdmin {
             return Ok(());
         };
         let granted = async {
-            let logins = pool
-                .dialect()
-                .logins()
-                .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
-            let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
-                "the admin URL has no host to reuse",
-            ))?;
-            let own = Grant::new(
-                GrantTarget::Own(LoginScope::database(server, name.into())),
-                Rights::Migrate,
-            );
-            let grants = logins
-                .grant_sql(caps, &own, &login.account())
-                .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
-            let (on_server, inside): (Vec<_>, Vec<_>) =
-                grants.iter().partition(|g| g.at == At::Server);
-            for g in &on_server {
-                step(pool, &g.sql, "grant a login an app database").await?;
-            }
-            if !inside.is_empty() {
-                let db = connect_to(url, name.as_str(), timeout).await?;
-                let mut res = Ok(());
-                for g in &inside {
-                    res = step(&db, &g.sql, "grant a login an app database").await;
-                    if res.is_err() {
-                        break;
-                    }
-                }
-                db.close().await;
-                res?;
-            }
-            Ok::<_, TenantDbError>(())
+            let grants = own_database_grants(pool, url, caps, name, login)?;
+            run_grants(
+                pool,
+                url,
+                timeout,
+                name,
+                &grants,
+                "grant a login an app database",
+            )
+            .await
         }
         .await;
         if let Err(cause) = granted {
@@ -853,6 +812,45 @@ impl ServerAdmin {
         drop_closed(pool, &name.into(), tag)
             .await
             .map_err(|e| e.for_database(name))
+    }
+
+    /// Drop a database an app made for a tenant, ending the tenant's
+    /// sessions (`tag`) first, then take back `login`'s grant on it: MySQL
+    /// keeps database grants after the drop, Postgres does not.
+    ///
+    /// # Errors
+    /// As [`Self::drop_database`], or a failed revoke.
+    pub(crate) async fn drop_app_database(
+        &self,
+        name: &DatabaseName,
+        login: Option<&Login>,
+        tag: &str,
+    ) -> Result<(), TenantDbError> {
+        self.drop_database(name, Some(tag)).await?;
+        let (Some(login), Target::Server { pool, origin, caps }) = (login, &self.target) else {
+            return Ok(());
+        };
+        if pool.dialect().kind() != DialectKind::Mysql {
+            return Ok(());
+        }
+        let Origin::Url { url, .. } = origin else {
+            return Err(TenantDbError::Unsupported(BORROWED));
+        };
+        let logins = pool
+            .dialect()
+            .logins()
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+        let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
+            "the admin URL has no host to reuse",
+        ))?;
+        let on = GrantTarget::Own(LoginScope::database(server, name.into()));
+        let revokes = logins
+            .revoke_sql(caps, &on, &login.account())
+            .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
+        for r in &revokes {
+            step(pool, &r.sql, "revoke a login's app database").await?;
+        }
+        Ok(())
     }
 
     /// Drop `login` if it exists. Nothing on SQLite.
@@ -1197,6 +1195,59 @@ impl ClosedDropError {
 /// Past the org-change settle time, when no pod serves the tenant any more.
 const DROP_GRACE: Duration = Duration::from_secs(5);
 const DROP_RETRY_EVERY: Duration = Duration::from_millis(250);
+
+/// The statements that give `login` [`Rights::Migrate`] on database `name`.
+fn own_database_grants(
+    pool: &Pool,
+    url: &str,
+    caps: &ServerCaps,
+    name: &DatabaseName,
+    login: &Login,
+) -> Result<Vec<AdminStmt>, TenantDbError> {
+    let logins = pool
+        .dialect()
+        .logins()
+        .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+    let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
+        "the admin URL has no host to reuse",
+    ))?;
+    let own = Grant::new(
+        GrantTarget::Own(LoginScope::database(server, name.into())),
+        Rights::Migrate,
+    );
+    logins
+        .grant_sql(caps, &own, &login.account())
+        .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))
+}
+
+/// Run `grants`: server-level ones on `pool`, the rest on a session inside
+/// `name`, closed before returning, since a session inside blocks a drop.
+async fn run_grants(
+    pool: &Pool,
+    url: &str,
+    timeout: Duration,
+    name: &DatabaseName,
+    grants: &[AdminStmt],
+    what: &'static str,
+) -> Result<(), TenantDbError> {
+    let (on_server, inside): (Vec<_>, Vec<_>) = grants.iter().partition(|g| g.at == At::Server);
+    for g in &on_server {
+        step(pool, &g.sql, what).await?;
+    }
+    if inside.is_empty() {
+        return Ok(());
+    }
+    let db = connect_to(url, name.as_str(), timeout).await?;
+    let mut res = Ok(());
+    for g in &inside {
+        res = step(&db, &g.sql, what).await;
+        if res.is_err() {
+            break;
+        }
+    }
+    db.close().await;
+    res
+}
 
 /// Drop `db`, ending the sessions tagged `tag` (the tenant's pools on any
 /// pod) first. A foreign session refuses it before anything changes. Where

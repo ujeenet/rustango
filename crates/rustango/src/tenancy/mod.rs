@@ -203,7 +203,7 @@ pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
 pub use db_server::{
     DbServer, DbServerError, DbServerSpec, PasswordChange, TenantDatabase, TlsMode,
 };
-pub use error::TenancyError;
+pub use error::{NamingError, TenancyError};
 pub use first_admin::{CreatedAdmin, FirstAdmin, FirstAdminHandover, Handover, SetPasswordLink};
 pub use login::{configure_login_field, find_login_user, login_field, login_key};
 #[cfg(feature = "sso")]
@@ -247,7 +247,7 @@ pub use pools::{
 pub use pools_handle::TenantPoolsHandle;
 pub use provision_hooks::{
     slug_from_name, AppAdmin, DatabaseNameTemplate, FirstAdminRequest, ProvisionContext,
-    StatusLine, StatusRequest, TenantPurged,
+    StatusLine, StatusRequest, TemplateError, TemplateFault, TenantPurged,
 };
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;

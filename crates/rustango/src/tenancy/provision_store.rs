@@ -938,6 +938,21 @@ pub async fn reap_stale_runs(
     Ok(closed)
 }
 
+/// Whether a provision run for `slug` is still running, so a name-only
+/// create must not pick that slug too.
+///
+/// # Errors
+/// A registry read failure.
+pub(crate) async fn slug_has_open_run(registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
+    Ok(ProvisioningRun::objects()
+        .where_(ProvisioningRun::slug.eq(slug.to_owned()))
+        .where_(ProvisioningRun::kind.eq(RunKind::Provision.as_str().to_owned()))
+        .where_(ProvisioningRun::state.eq(RunState::Running.as_str().to_owned()))
+        .first(registry)
+        .await?
+        .is_some())
+}
+
 /// Whether a delivery carrying `run`'s idempotency key may start over:
 /// the run failed, or has been `running` with no event for `stale_after`
 /// (closed here). Frees the key.
