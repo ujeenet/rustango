@@ -926,3 +926,12 @@ fn a_hand_written_statement_refuses_a_postgres_only_value_off_postgres() {
         assert_eq!(pg.params().len(), 1);
     }
 }
+
+/// `==` on a query left `distinct` out, so two different reads were equal.
+#[test]
+fn queries_that_differ_in_distinct_are_not_equal() {
+    let plain = User::objects().compile().unwrap();
+    let distinct = User::objects().distinct().compile().unwrap();
+    assert_ne!(plain, distinct);
+    assert_eq!(distinct, User::objects().distinct().compile().unwrap());
+}

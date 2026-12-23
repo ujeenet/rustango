@@ -1010,6 +1010,12 @@ async fn postgres_tenancy_waits_for_the_fleet() {
     tenancy_wait(rustango::testkit::matrix::Backend::Postgres, "wait_pg").await;
 }
 
+#[cfg(all(feature = "mysql", feature = "tenancy"))]
+#[tokio::test]
+async fn mysql_tenancy_waits_for_the_fleet() {
+    tenancy_wait(rustango::testkit::matrix::Backend::MySql, "wait_mysql").await;
+}
+
 macro_rules! cases {
     ($($feature:literal, $variant:ident, $single:ident;)*) => {$(
         #[cfg(feature = $feature)]

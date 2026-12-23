@@ -916,7 +916,9 @@ impl SetOp {
 /// compares its `ModelSchema` by pointer.
 impl PartialEq for CompoundBranch {
     fn eq(&self, other: &Self) -> bool {
-        self.op == other.op && self.query == other.query
+        // No `..`: a new field does not compile until it is compared.
+        let Self { op, query } = self;
+        *op == other.op && *query == other.query
     }
 }
 
@@ -971,24 +973,47 @@ pub struct LockMode {
 /// singletons.
 impl PartialEq for SelectQuery {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.model, other.model)
-            && self.where_clause == other.where_clause
-            && self.search == other.search
-            && self.joins == other.joins
-            && self.subquery_joins == other.subquery_joins
-            && self.order_by == other.order_by
-            && self.limit == other.limit
-            && self.offset == other.offset
-            && self.lock_mode == other.lock_mode
-            && self.compound == other.compound
-            && self.projection == other.projection
-            && self.compound_order_by == other.compound_order_by
-            && self.compound_limit == other.compound_limit
-            && self.compound_offset == other.compound_offset
-            && self.select_related == other.select_related
-            && self.run_time_limit == other.run_time_limit
-            && self.computed == other.computed
-            && self.index_hint == other.index_hint
+        // No `..`: a new field does not compile until it is compared.
+        let Self {
+            model,
+            where_clause,
+            search,
+            joins,
+            subquery_joins,
+            order_by,
+            limit,
+            offset,
+            lock_mode,
+            compound,
+            projection,
+            distinct,
+            compound_order_by,
+            compound_limit,
+            compound_offset,
+            select_related,
+            run_time_limit,
+            computed,
+            index_hint,
+        } = self;
+        std::ptr::eq(*model, other.model)
+            && *where_clause == other.where_clause
+            && *search == other.search
+            && *joins == other.joins
+            && *subquery_joins == other.subquery_joins
+            && *order_by == other.order_by
+            && *limit == other.limit
+            && *offset == other.offset
+            && *lock_mode == other.lock_mode
+            && *compound == other.compound
+            && *projection == other.projection
+            && *distinct == other.distinct
+            && *compound_order_by == other.compound_order_by
+            && *compound_limit == other.compound_limit
+            && *compound_offset == other.compound_offset
+            && *select_related == other.select_related
+            && *run_time_limit == other.run_time_limit
+            && *computed == other.computed
+            && *index_hint == other.index_hint
     }
 }
 
@@ -996,11 +1021,19 @@ impl PartialEq for SelectQuery {
 /// `&'static ModelSchema` (the join target).
 impl PartialEq for Join {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.target, other.target)
-            && self.alias == other.alias
-            && self.kind == other.kind
-            && self.on == other.on
-            && self.project == other.project
+        // No `..`: a new field does not compile until it is compared.
+        let Self {
+            target,
+            alias,
+            kind,
+            on,
+            project,
+        } = self;
+        std::ptr::eq(*target, other.target)
+            && *alias == other.alias
+            && *kind == other.kind
+            && *on == other.on
+            && *project == other.project
     }
 }
 
@@ -2413,18 +2446,33 @@ impl AggregateQuery {
 /// same singleton schema are equal.
 impl PartialEq for AggregateQuery {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.model, other.model)
-            && self.joins == other.joins
-            && self.where_clause == other.where_clause
-            && self.group_by == other.group_by
-            && self.group_by_exprs == other.group_by_exprs
-            && self.aggregates == other.aggregates
-            && self.aliases == other.aliases
-            && self.having == other.having
-            && self.order_by == other.order_by
-            && self.limit == other.limit
-            && self.offset == other.offset
-            && self.source == other.source
+        // No `..`: a new field does not compile until it is compared.
+        let Self {
+            model,
+            joins,
+            where_clause,
+            group_by,
+            group_by_exprs,
+            aggregates,
+            aliases,
+            having,
+            order_by,
+            limit,
+            offset,
+            source,
+        } = self;
+        std::ptr::eq(*model, other.model)
+            && *joins == other.joins
+            && *where_clause == other.where_clause
+            && *group_by == other.group_by
+            && *group_by_exprs == other.group_by_exprs
+            && *aggregates == other.aggregates
+            && *aliases == other.aliases
+            && *having == other.having
+            && *order_by == other.order_by
+            && *limit == other.limit
+            && *offset == other.offset
+            && *source == other.source
     }
 }
 
