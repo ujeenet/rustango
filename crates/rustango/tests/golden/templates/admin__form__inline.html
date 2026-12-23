@@ -394,6 +394,13 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   form.addEventListener('change', show);
 })();
 (function () {
+  // Moving a slider or picking a colour gives the field a value.
+  document.getElementById('change-form').addEventListener('input', (e) => {
+    const box = e.target.parentElement.querySelector('[data-rustango-no-value]');
+    if (box && box !== e.target) box.checked = false;
+  });
+})();
+(function () {
   // Foreign key search inputs: suggestions from the target as you type.
   document.querySelectorAll('input[data-fk-search]').forEach((input) => {
     const list = document.getElementById(input.getAttribute('list'));
