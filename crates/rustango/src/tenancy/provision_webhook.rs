@@ -287,7 +287,20 @@ enum Refusal {
     Stale,
     Malformed(String),
     Policy(String),
+    /// A lock or an open session in the way: the same delivery works later.
+    Busy(String),
     Internal(String),
+}
+
+impl From<super::TenancyError> for Refusal {
+    /// Only a cause worth sending again answers 5xx: a sender retries those.
+    fn from(e: super::TenancyError) -> Self {
+        match (&e, e.refusal()) {
+            (super::TenancyError::InUse { .. }, Some(m)) => Self::Busy(m),
+            (_, Some(m)) => Self::Policy(m),
+            (_, None) => Self::Internal(e.to_string()),
+        }
+    }
 }
 
 impl IntoResponse for Refusal {
@@ -303,6 +316,7 @@ impl IntoResponse for Refusal {
             ),
             Self::Malformed(m) => (StatusCode::BAD_REQUEST, m),
             Self::Policy(m) => (StatusCode::FORBIDDEN, m),
+            Self::Busy(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         };
         crate::http::api_errors::ApiError::logged(code, "provision_webhook", message)
@@ -410,14 +424,14 @@ async fn handle(
         let kept = match retried_slug {
             Some((slug, org_id)) => retried_slug_still_ours(&registry, slug, org_id)
                 .await
-                .map_err(|e| Refusal::Internal(e.to_string()))?,
+                .map_err(Refusal::from)?,
             None => None,
         };
         payload.slug = match kept {
             Some(slug) => slug,
             None => super::provision_hooks::free_slug(&registry, name)
                 .await
-                .map_err(|e| Refusal::Internal(e.to_string()))?,
+                .map_err(Refusal::from)?,
         };
     }
 
@@ -428,10 +442,7 @@ async fn handle(
         .provisioner
         .complete(&request)
         .await
-        .map_err(|e| match e.refusal() {
-            Some(m) => Refusal::Policy(m),
-            None => Refusal::Internal(e.to_string()),
-        })?;
+        .map_err(Refusal::from)?;
     if request.first_admin.is_some()
         && !state
             .provisioner
@@ -570,8 +581,8 @@ async fn retried_slug_still_ours(
         let ours = org_id.is_some() && org.id.get().copied() == org_id;
         return Ok(ours.then_some(slug));
     }
-    let taken = super::provision_hooks::slug_taken(registry, slug.clone()).await?;
-    Ok((!taken).then_some(slug))
+    let lost = super::provision_hooks::slug_lost(registry, &slug).await?;
+    Ok((!lost).then_some(slug))
 }
 
 /// Apply the URL policy, and refuse anything it does not allow.
@@ -720,6 +731,23 @@ mod tests {
             url_policy: policy,
             ..WebhookConfig::new([7u8; WebhookSecret::MIN_LEN].to_vec(), "")
         }
+    }
+
+    /// A sender retries a 5xx: only what another try can fix answers one.
+    #[test]
+    fn only_a_passing_cause_is_worth_a_retry() {
+        use crate::tenancy::{NamingError, TenancyError};
+        let status = |e: TenancyError| Refusal::from(e).into_response().status();
+        let taken = NamingError::SlugsTaken {
+            base: "acme".into(),
+        };
+        assert_eq!(status(taken.into()), StatusCode::FORBIDDEN);
+        let busy = TenancyError::InUse {
+            what: "database `acme`".into(),
+        };
+        assert_eq!(status(busy), StatusCode::SERVICE_UNAVAILABLE);
+        let io = TenancyError::Io(std::io::Error::other("disk"));
+        assert_eq!(status(io), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     /// An unset env var read as `""` must not become a usable key (#1850).

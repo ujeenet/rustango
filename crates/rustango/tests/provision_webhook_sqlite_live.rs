@@ -1084,3 +1084,74 @@ async fn a_retry_that_lost_its_slug_takes_a_new_one() {
         run.error
     );
 }
+
+/// A run that died between its `CREATE` and the tenant row: the retry gets
+/// the same slug back and replaces the half-made database.
+#[tokio::test]
+async fn a_retry_reclaims_its_own_half_made_database() {
+    use rustango::core::Column as _;
+    use rustango::sql::UpdaterPool as _;
+    use rustango::tenancy::TenantDatabase;
+    let b = boot_with(UrlPolicy::Server("files".to_owned())).await;
+    let registry = b.pools.registry_pool();
+    let dir = b.tmp.path().join("tenants");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = rustango::tenancy::DbServerSpec::default()
+        .with_name("files".into())
+        .with_backend(rustango::core::tenant::BackendKind::Sqlite)
+        .with_sqlite_dir(Some(dir.display().to_string()))
+        .with_active(true);
+    rustango::tenancy::db_server::add(&registry, &spec, None)
+        .await
+        .expect("save the server");
+    let slug = unique("half");
+    let dead = store::open_run(
+        &registry,
+        &slug,
+        "database",
+        "sqlite",
+        None,
+        Some("webhook"),
+        Some("evt-half"),
+    )
+    .await
+    .unwrap();
+    age_run(&b, dead.id.get().copied().unwrap()).await;
+    let file = dir.join(format!("{slug}.db"));
+    std::fs::write(&file, b"half made").unwrap();
+    let mut record = TenantDatabase::new(slug.clone(), "files", slug.clone());
+    record.created = true;
+    record.insert(&registry).await.unwrap();
+    TenantDatabase::objects()
+        .where_(TenantDatabase::org_slug.eq(slug.clone()))
+        .update()
+        .set(
+            "created_at",
+            chrono::Utc::now() - chrono::Duration::hours(2),
+        )
+        .execute(&registry)
+        .await
+        .unwrap();
+
+    let body = named_body(&slug, &slug, "evt-half");
+    let resp = b
+        .app
+        .clone()
+        .oneshot(post(body.clone(), Some(&signed(&body))))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let json = json_of(resp).await;
+    assert_eq!(json["slug"], serde_json::json!(slug));
+    let run = await_run(&b, json["run_id"].as_i64().unwrap()).await;
+    assert_eq!(
+        store::RunState::parse(&run.state),
+        store::RunState::Succeeded,
+        "{:?}",
+        run.error
+    );
+    let records: Vec<TenantDatabase> = TenantDatabase::objects().fetch(&registry).await.unwrap();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(records[0].org_id.is_some());
+    assert_ne!(std::fs::read(&file).unwrap(), b"half made");
+}
