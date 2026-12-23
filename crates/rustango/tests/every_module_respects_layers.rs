@@ -127,6 +127,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("core::clock", L0),
     // leaves ranked by their deps, not their group
     ("server::shutdown", L0),
+    ("http::body", L0),
     ("http::cookies", L0),
     ("http::vary", L0),
     ("http::urls", L0),

@@ -265,7 +265,7 @@ untouched.
   | A path on the main host that no console page has, while the registry is down | 404 | 503 with `Retry-After` |
   | A `*_or_401` or `*_or_403` gate on a host of no tenant | 500 | 404 `not_found` |
   | A write under `atomic_requests` whose tenant could not be looked up | 500 | 503 with `Retry-After` for an outage, 404 when a resolver says there is no such tenant, 500 for a wrong setup |
-  | A signed request (`hmac_auth`) with a tenant's key whose tenant could not be looked up | 503 | the same three |
+  | The same for a signed request (`hmac_auth`) with a tenant's key, a request with an idempotency key, and the session layer | 503 | the same three |
   | Media: a unique value is taken, such as a collection's `slug` | 500 | 409 `conflict` |
   | Media: the body is too large to check the rights | 403 | 413 `payload_too_large` |
   | The request timeout, code only | 504 `internal_error` | 504 `gateway_timeout` |

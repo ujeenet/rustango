@@ -272,7 +272,7 @@ fn request_id(req: &Request<Body>) -> String {
 /// The response for a block that could not begin or commit. The handler's
 /// response describes writes that did not happen, so it is dropped.
 fn failed(e: &ExecError, request_id: &str, method: &Method, path: &str) -> Response {
-    let context = format!("request transaction {request_id} {method} {path}");
+    let context = format!("request transaction failed: {request_id} {method} {path}");
     ApiError::database(&context, e, StatusCode::INTERNAL_SERVER_ERROR).into_response()
 }
 

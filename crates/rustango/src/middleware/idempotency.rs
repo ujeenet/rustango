@@ -1897,7 +1897,7 @@ mod tests {
             registry: &crate::sql::Pool,
         ) -> Result<Option<crate::core::tenant::Org>, crate::tenancy::TenancyError> {
             if parts.headers.get("x-org").is_some_and(|v| v == "fail") {
-                return Err(crate::tenancy::TenancyError::Validation("down".into()));
+                return Err(crate::sql::sqlx::Error::PoolTimedOut.into());
             }
             XOrgResolver.resolve(parts, registry).await
         }
