@@ -110,6 +110,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A purge that stopped after it dropped the database can be run again on MySQL and MariaDB, and for a tenant on its own login.
 - After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` lists each right with its database, who gave it, and SQL ready to paste.
 - Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
+- `InMemoryJobQueue`: cancelling a job that waits for a full `JobLimit` no longer strands the jobs behind it. Before, the freed seat went to the cancelled job, so the next one waited until another job of that key ran, or forever.
 - `hmac_auth::sign_now` gives every request its own date, with nanoseconds. Before, two equal requests signed in the same second had the same signature, and a server with a nonce store refused the second one as a replay.
 - Shared Microsoft SSO: a tenant override without `allowed_idp_tenants` keeps the provider's directory pin, so its emails stay verified. Before, every first sign-in through such an override, and every sign-in under its `allowed_email_domains`, was refused as `email_unverified`.
 - Central SSO: a sign-in begun under the path prefix of a tenant that also has its own host is handed back to the apex it began on. Before, it went to the tenant's host with the prefixed path, so it never finished.

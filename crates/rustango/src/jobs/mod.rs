@@ -1083,13 +1083,33 @@ impl Ledger {
                 self.limited.remove(&limit.key);
             }
         }
-        if let Some(waiting) = self.waiting.get_mut(&limit.key) {
+        self.pass_seat(limit);
+    }
+
+    /// Send the next live job waiting on `limit`'s key while it has a seat
+    /// by that job's own limit. Also when a cancelled job is skipped: a
+    /// seat's wake sent for it must not be lost with it.
+    fn pass_seat(&mut self, limit: &JobLimit) {
+        let running = self.limited.get(&limit.key).copied().unwrap_or(0);
+        let Some(waiting) = self.waiting.get_mut(&limit.key) else {
+            return;
+        };
+        // Cancelled while they waited: the seat goes to the next one.
+        while waiting
+            .front()
+            .is_some_and(|job| !self.live.contains_key(&job.id))
+        {
+            waiting.pop_front();
+        }
+        let has_seat =
+            |job: &JobEnvelope| job.limit.as_ref().is_some_and(|l| running < l.max.get());
+        if waiting.front().is_some_and(has_seat) {
             if let (Some(job), Some(wake)) = (waiting.pop_front(), &self.wake) {
                 let _ = wake.send(job);
             }
-            if waiting.is_empty() {
-                self.waiting.remove(&limit.key);
-            }
+        }
+        if waiting.is_empty() {
+            self.waiting.remove(&limit.key);
         }
     }
 
@@ -1826,8 +1846,14 @@ async fn worker_loop(w: InMemoryWorker) {
         };
 
         // Cancelled: `cancel` already counted it done.
-        if !lock(ledger).live.contains_key(&envelope.id) {
-            continue;
+        {
+            let mut ledger = lock(ledger);
+            if !ledger.live.contains_key(&envelope.id) {
+                if let Some(limit) = &envelope.limit {
+                    ledger.pass_seat(limit);
+                }
+                continue;
+            }
         }
         // Before any await, so an abort from here on re-queues it.
         *current.lock().unwrap() = Some(envelope.clone());
@@ -3194,6 +3220,41 @@ mod tests {
         for pair in log.windows(2).filter(|w| !w[0].2 && w[1].2) {
             assert_eq!(pair[0].1, pair[1].1, "a waiter started late: {log:?}");
         }
+    }
+
+    /// A waiter cancelled before its seat frees does not take the seat's
+    /// wake with it: the next waiter still starts.
+    #[tokio::test(start_paused = true)]
+    async fn in_memory_cancelled_waiter_passes_the_seat_on() {
+        static RAN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        #[derive(Serialize, Deserialize)]
+        struct Turn(u32);
+        impl Job for Turn {
+            const NAME: &'static str = "test:turn";
+            async fn run(&self) -> Result<(), JobError> {
+                RAN.lock().unwrap().push(self.0);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok(())
+            }
+        }
+        let q = InMemoryJobQueue::with_workers(4);
+        q.register::<Turn>().await;
+        q.start().await;
+        let limit = JobLimit::new("turn", std::num::NonZeroU32::MIN).unwrap();
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            let opts = Dispatch::now().limit(limit.clone());
+            ids.push(q.enqueue(&Turn(n), opts).await.unwrap().into_id());
+        }
+        // 0 runs, 1 and 2 wait for its seat.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(q.cancel(&ids[1]).await.unwrap());
+        let started = tokio::time::Instant::now();
+        while q.pending_count().await > 0 && started.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        q.shutdown().await;
+        assert_eq!(*RAN.lock().unwrap(), vec![0, 2]);
     }
 
     #[test]
