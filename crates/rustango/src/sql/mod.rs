@@ -144,7 +144,7 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
-#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[cfg(feature = "_axum")]
 pub(crate) use error::note_stale;
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use error::watch_stale;

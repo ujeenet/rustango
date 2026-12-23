@@ -318,9 +318,10 @@ let app = Router::new()
 
 `csrf::layer()` takes the cookie's `Secure` flag from `rustango::auth::signed_cookie::secure_cookies()`: the boot policy (`[security] secure_cookies`, which the `manage` path sets to `true` by default), else `Secure` unless `RUSTANGO_ENV` is `dev` or `test` (see [Secure cookies](#secure-cookies)). The `template_views` CBVs mint their cookie through `forms::csrf::ensure_token`, which follows the same policy. `csrf::with_config(CsrfConfig)` uses `CsrfConfig::secure` instead (default `true`); on `http://localhost` call `CsrfConfig::default().allow_insecure_for_dev()`, or the browser drops the cookie and every POST gets `403`. `with_config` also sets the cookie/header names and `trusted_origins` — extra origins allowed beside the request's own Host (`.trust_origin("https://app.example.com")`, `*.example.com` wildcards allowed). The Origin check runs even when it is empty: a foreign `Origin` gets `403`, and over TLS so does a POST with no `Origin`. In templates, `{{ csrf_token }}` gives you the raw token and `{{ csrf_input }}` a ready-made hidden `<input>` — write it as `{{ csrf_input | safe }}`, because templates autoescape and without the filter the page renders a visible literal `<input …>` and the form carries no `_csrf` field, so every POST 403s. Both variables are only in context for the `template_views` CBVs or after you call `forms::csrf::stamp_into_context` yourself — a hand-rolled handler has neither. It uses the double-submit cookie pattern. GET, HEAD, OPTIONS and TRACE are safe, and so is QUERY unless `require_csrf_on_query` is set. On every other method the layer checks the `X-CSRF-Token` header (or the `_csrf` form field) against the `rustango_csrf` cookie; a mismatch returns `403 Forbidden`.
 
-**API routes.** The refusal is a plain-text `403` by default. Call
-`.json_rejection()` on the layer for the [`ApiError`](api-conventions.md) JSON
-shape (`"error": "csrf_failed"`), or `.reject_with(|failure| …)` to build your own
+**API routes.** Under `Cli`, `AppBuilder` and the tenancy `Builder` the refusal is
+a `403` in your [error format](api-conventions.md#one-error-format), with
+`"error": "csrf_failed"`. On a router of your own it is plain text. Call
+`.json_rejection()` on the layer to get the JSON there too, or `.reject_with(|failure| …)` to build your own
 response from a `CsrfFailure` (`Origin` or `Token`).
 
 **Session-bound tokens.** With a [`SessionLayer`](auth-sessions.md#the-session-layer),
@@ -468,6 +469,8 @@ let app = Router::new()
 ```
 
 The middleware tries each backend in order. The first one that succeeds wins; the first one that returns a hard error stops the chain. `require_perm` answers `401` without a user, `403` without the codename and `503` when the permission read fails. `optional_auth(backends)` resolves the user the same way but lets anonymous requests through. All three need the tenancy layer mounted outside them; without a `TenantContext` they fail closed with `500`.
+
+The tenant comes before the sign-in. So on a host that belongs to no tenant, the gates of `auth::decorators` answer `404` `unknown tenant`, also to a visitor who is not signed in. This means a stranger can find out if a tenant's host name exists; do not treat the name as a secret.
 
 ### Writing your own backend
 

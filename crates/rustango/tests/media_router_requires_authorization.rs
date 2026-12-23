@@ -1713,7 +1713,7 @@ async fn an_oversized_upload_body_is_refused_not_buffered() {
 
     assert_eq!(
         resp.status(),
-        StatusCode::FORBIDDEN,
+        StatusCode::PAYLOAD_TOO_LARGE,
         "a 64 KiB upload-ticket body was accepted. The gate buffers this route's \
          body to classify it, so an unbounded one would make the authorization \
          layer itself the place to send a server a large request"

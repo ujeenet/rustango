@@ -307,8 +307,10 @@ async fn insert_all(
 impl ClaimFailed {
     pub(super) fn into_failed(self, context: &str, entry: Option<usize>) -> Failed {
         let deadlock = self.is_deadlock();
-        let (status, msg) = self.into_failure(context);
-        let resp = json_error(status, &super::write_hooks::prefixed(entry, &msg));
+        let resp = self
+            .into_failure(context)
+            .map_message(|m| super::write_hooks::prefixed(entry, m))
+            .into_response();
         if deadlock {
             Failed::Deadlock(resp)
         } else {

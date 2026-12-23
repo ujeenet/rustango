@@ -145,6 +145,11 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
             c.entered.notify_one();
             std::future::pending::<()>().await;
         }
+        "short_lock_wait" => {
+            put(p, b + 1).await.unwrap();
+            let sql = "SET LOCAL lock_timeout = '300ms'";
+            raw_execute_pool(sql, vec![], p).await.unwrap();
+        }
         "callback" => {
             put(p, b + 1).await.unwrap();
             let flag = c.committed.clone();
@@ -332,6 +337,28 @@ async fn a_failed_commit_drops_the_response(pool: &Pool) {
         resp.headers().get(header::SET_COOKIE).is_none(),
         "a rolled-back response's cookie was sent"
     );
+    assert_eq!(items(pool).await, Vec::<i64>::new());
+}
+
+/// A COMMIT whose constraint check waits for a lock too long: try again.
+/// Only PostgreSQL checks a foreign key at COMMIT and waits there.
+async fn a_lock_timeout_at_commit_is_a_503(pool: &Pool) {
+    if kind(pool) != DialectKind::Postgres {
+        return;
+    }
+    deferred_fk(pool).await;
+    raw_execute_pool("INSERT INTO areq_parent (id) VALUES (1)", vec![], pool)
+        .await
+        .unwrap();
+    let mut held = rustango::sql::transaction_pool(pool).await.unwrap();
+    let lock = "SELECT id FROM areq_parent WHERE id = 1 FOR UPDATE";
+    rustango::sql::raw_execute_tx(lock, vec![], &mut held)
+        .await
+        .unwrap();
+    let resp = send(&app(ctx(pool)), Method::POST, "mode=short_lock_wait").await;
+    held.rollback().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp.headers()[header::RETRY_AFTER], "1");
     assert_eq!(items(pool).await, Vec::<i64>::new());
 }
 
@@ -809,6 +836,7 @@ tri_dialect_test! {
         a_safe_method_sends_no_begin,
         a_swallowed_failure_is_not_committed,
         a_failed_commit_drops_the_response,
+        a_lock_timeout_at_commit_is_a_503,
         a_failed_commit_is_never_replayed,
         mysql_ddl_in_a_handler_is_a_500,
         a_serialization_failure_is_a_503,

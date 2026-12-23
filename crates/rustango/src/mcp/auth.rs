@@ -26,6 +26,7 @@ use serde_json::json;
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
 use crate::core::tenant::TenantSlug;
+use crate::http::api_errors::ApiError;
 use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{CustomClaims, JwtIssueError, JwtLifecycle};
 use crate::tenancy::{AgentError, TenancyError};
@@ -286,8 +287,10 @@ async fn agent_token_in(
     ip: ClientIp,
     input: AgentTokenInput,
 ) -> Response {
+    let fault =
+        |why| ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "mcp token", why).into_response();
     let Some(tenant) = TenantSlug::of(&t.org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+        return fault("tenant has no id");
     };
     match mint_agent_jwt(
         &state.jwt,
@@ -306,11 +309,9 @@ async fn agent_token_in(
         })
         .into_response(),
         Err(MintError::Unauthorized) => {
-            (StatusCode::UNAUTHORIZED, "invalid agent credentials").into_response()
+            ApiError::unauthorized("invalid agent credentials").into_response()
         }
-        Err(MintError::Internal) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "token issuance failed").into_response()
-        }
+        Err(MintError::Internal) => fault("token issuance failed"),
         Err(MintError::Refused(r)) => r.into_response(),
     }
 }
@@ -358,9 +359,7 @@ impl BearerRejection {
     ) -> Response {
         match self {
             Self::Unauthorized => unauthorized(headers, extensions, uri),
-            Self::CheckFailed => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "auth check failed").into_response()
-            }
+            Self::CheckFailed => rpc_fault("auth check failed"),
             Self::Refused(r) => r.into_response(),
         }
     }
@@ -477,7 +476,7 @@ async fn post_authed_in(
     };
     let ip = ClientIp::from_parts(&extensions, &headers);
     let Some(tenant) = TenantSlug::of(&t.org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+        return rpc_fault("tenant has no id");
     };
     state.jwt.bind_registry(t.registry());
     let agent = match authenticate_bearer(&state.jwt, t.pool(), &tenant, token, &ip).await {
@@ -774,6 +773,16 @@ pub(crate) fn unauthorized(
         Json(body),
     )
         .into_response()
+}
+
+/// A `500` as JSON-RPC, as [`unauthorized`] is: the endpoint speaks nothing else.
+pub(crate) fn rpc_fault(why: &'static str) -> Response {
+    tracing::error!(target: "rustango::mcp::auth", "{why}");
+    let body = super::types::JsonRpcResponse::failure(
+        serde_json::Value::Null,
+        super::types::JsonRpcError::new(super::types::codes::INTERNAL_ERROR, why),
+    );
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 /// The default [`JwtLifecycle`] for the MCP auth router. Its key

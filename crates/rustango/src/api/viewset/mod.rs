@@ -133,6 +133,7 @@ use write_hooks::{Event, Failed};
 
 use crate::auth::access::Need;
 use crate::fk_target::{self, narrow, FkTarget};
+use crate::http::api_errors::ApiError;
 use crate::middleware::rate_limit::Bucket;
 
 use std::collections::HashMap;
@@ -2885,18 +2886,10 @@ fn json_with_status(status: StatusCode, body: Value) -> Response {
         .unwrap()
 }
 
-/// An [`ApiError`](crate::http::api_errors::ApiError) body; a 5xx message is
+/// An [`ApiError`] body; a 5xx message is
 /// logged rather than sent.
 fn json_error(status: StatusCode, msg: &str) -> Response {
-    let mut resp =
-        crate::http::api_errors::ApiError::logged(status, "viewset", msg).into_response();
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        resp.headers_mut().insert(
-            axum::http::header::RETRY_AFTER,
-            axum::http::HeaderValue::from_static("1"),
-        );
-    }
-    resp
+    ApiError::logged(status, "viewset", msg).into_response()
 }
 
 /// A 500 whose cause is logged under `context`, not sent.
@@ -2904,8 +2897,7 @@ fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Re
     if let Some(e) = (e as &dyn std::any::Any).downcast_ref::<crate::sql::ExecError>() {
         crate::sql::note_stale(e);
     }
-    crate::http::api_errors::ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e)
-        .into_response()
+    ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e).into_response()
 }
 
 /// A `422` from serializer validation, as every `validation_failed` is.
@@ -2916,28 +2908,16 @@ fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
 
 /// [`json_form_errors`] with its own message.
 fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
-    crate::http::api_errors::ApiError::validation(message)
-        .with_details(form_errors_details(errs))
+    ApiError::validation(message)
+        .with_details(errs.to_details())
         .into_response()
 }
 
 /// The `400` of a strict body, with each offending key in `details`.
 fn strict_refusal(message: &str, errs: &crate::forms::FormErrors) -> Response {
-    crate::http::api_errors::ApiError::bad_request(message)
-        .with_details(form_errors_details(errs))
+    ApiError::bad_request(message)
+        .with_details(errs.to_details())
         .into_response()
-}
-
-/// The `details` object of a field-error response.
-fn form_errors_details(errs: &crate::forms::FormErrors) -> Value {
-    let mut map = serde_json::Map::new();
-    for (field, msgs) in errs.fields() {
-        map.insert(field.clone(), json!(msgs));
-    }
-    if !errs.non_field().is_empty() {
-        map.insert("non_field_errors".to_owned(), json!(errs.non_field()));
-    }
-    Value::Object(map)
 }
 
 /// Rename inbound form keys from serializer field names to model
@@ -3676,12 +3656,9 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
             json_error(StatusCode::UNAUTHORIZED, "authentication required"),
             crate::auth::bearer::Sent::of(&parts.headers),
         ),
-        PermOutcome::Unavailable(e) => crate::http::api_errors::ApiError::logged(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "viewset permission check",
-            e,
-        )
-        .into_response(),
+        PermOutcome::Unavailable(e) => {
+            ApiError::outage("viewset permission check", e).into_response()
+        }
         PermOutcome::Allow | PermOutcome::Forbidden => {
             json_error(StatusCode::FORBIDDEN, "permission denied")
         }
@@ -3818,7 +3795,7 @@ impl ThrottleClient {
 
 /// A `429 Too Many Requests` with a `Retry-After` header.
 fn throttled_response(retry_after_secs: u64) -> Response {
-    crate::http::api_errors::ApiError::rate_limited_response("request throttled", retry_after_secs)
+    ApiError::rate_limited_response("request throttled", retry_after_secs)
 }
 
 /// Parse a path capture into the primary key's type, or a `400`, bound
@@ -5272,7 +5249,7 @@ async fn insert_one(
     (add_hooks, claims): (&WrittenRow, &RoutingClaims),
     (columns, values): (Vec<&'static str>, Vec<SqlValue>),
     pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, (StatusCode, String)> {
+) -> Result<SqlValue, ApiError> {
     let query = InsertQuery {
         model: state.vs.schema,
         columns,
@@ -5423,10 +5400,10 @@ impl ClaimFailed {
         matches!(self, Self::Driver(e) if e.is_deadlock())
     }
 
-    fn into_failure(self, context: &str) -> (StatusCode, String) {
+    fn into_failure(self, context: &str) -> ApiError {
         match self {
             #[cfg(feature = "tenancy")]
-            Self::Taken(msg) => (StatusCode::CONFLICT, msg),
+            Self::Taken(msg) => ApiError::conflict(msg),
             Self::Driver(e) => write_failure(context, &e),
         }
     }
@@ -5537,10 +5514,9 @@ async fn insert_admitted(
     claims: &RoutingClaims,
     query: &InsertQuery,
     pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, (StatusCode, String)> {
+) -> Result<SqlValue, ApiError> {
     let server = |e: &crate::sql::ExecError| {
-        let body = crate::error::body::client_error_body("viewset::create", e, false);
-        (StatusCode::INTERNAL_SERVER_ERROR, body)
+        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "viewset::create", e)
     };
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     let mut retry = claims.any();
@@ -5566,7 +5542,7 @@ async fn insert_admitted(
             Ok(true) => {}
             Ok(false) => {
                 let _ = tx.rollback().await;
-                return Err((StatusCode::FORBIDDEN, "forbidden".to_owned()));
+                return Err(ApiError::forbidden("forbidden"));
             }
             Err(e) => {
                 let _ = tx.rollback().await;
@@ -5585,29 +5561,11 @@ async fn insert_admitted(
     }
 }
 
-/// A failed INSERT/UPDATE: a lost conflict (deadlock, lock timeout,
-/// serialization failure, `SQLITE_BUSY`) is a `503`, a duplicate key a `409`,
-/// any other database rejection a `400`, driver text withheld; anything else
-/// (an audit write) is a logged `500`.
+/// A failed INSERT/UPDATE: as [`ApiError::database`], where a refusal by the
+/// database is the client's `400`.
 /// Field rules are checked before the write, by `WriteSet::check`.
-fn write_failure(context: &str, e: &crate::sql::ExecError) -> (StatusCode, String) {
-    crate::sql::note_stale(e);
-    if e.is_transient() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "conflict, try again".to_owned(),
-        );
-    }
-    let client_caused = matches!(e, crate::sql::ExecError::Driver(sqlx::Error::Database(_)));
-    let body = crate::error::body::client_error_body(context, e, client_caused);
-    let status = if e.is_unique_violation() {
-        StatusCode::CONFLICT
-    } else if client_caused {
-        StatusCode::BAD_REQUEST
-    } else {
-        StatusCode::INTERNAL_SERVER_ERROR
-    };
-    (status, body)
+fn write_failure(context: &str, e: &crate::sql::ExecError) -> ApiError {
+    ApiError::database(context, e, StatusCode::BAD_REQUEST)
 }
 
 /// Single-row create — used by both the form-urlencoded codepath
@@ -5674,7 +5632,7 @@ async fn create_one(
         let row = collected.into_iter().unzip();
         match insert_one(state, acq, (add_hooks, &claims), row, pk_field).await {
             Ok(pk) => pk,
-            Err((code, msg)) => return json_error(code, &msg),
+            Err(e) => return e.into_response(),
         }
     };
     let fields = state.effective_fields();
@@ -5852,18 +5810,18 @@ async fn create_many(
                             if e.is_deadlock() && std::mem::take(&mut retry) {
                                 continue 'attempt;
                             }
-                            let (status, detail) = e.into_failure("viewset::bulk_create::entry");
-                            return json_error(status, &format!("bulk entry {i}: {detail}"));
+                            return e
+                                .into_failure("viewset::bulk_create::entry")
+                                .map_message(|m| format!("bulk entry {i}: {m}"))
+                                .into_response();
                         }
                         pks.push(pk);
                     }
                     Ok(false) => {
                         let _ = tx.rollback().await;
-                        return crate::http::api_errors::ApiError::forbidden(format!(
-                            "bulk entry {i}: forbidden"
-                        ))
-                        .with_details(json!({ "index": i }))
-                        .into_response();
+                        return ApiError::forbidden(format!("bulk entry {i}: forbidden"))
+                            .with_details(json!({ "index": i }))
+                            .into_response();
                     }
                     Err(e) => {
                         let _ = tx.rollback().await;
@@ -5887,8 +5845,9 @@ async fn create_many(
                     // connections, and logging those at `warn` left an
                     // outage with no ERROR record anywhere (#1604 review,
                     // correctness-003).
-                    let (status, detail) = write_failure("viewset::bulk_create::entry", &e);
-                    return json_error(status, &format!("bulk entry {i}: {detail}"));
+                    return write_failure("viewset::bulk_create::entry", &e)
+                        .map_message(|m| format!("bulk entry {i}: {m}"))
+                        .into_response();
                 }
             }
         }
@@ -6076,8 +6035,7 @@ async fn update_inner(
         let recorder = match crate::orm::audit::TxUpdate::for_model(state.vs.schema, rechecks) {
             Ok(r) => r,
             Err(e) => {
-                let (status, msg) = write_failure("viewset::update", &e);
-                return json_error(status, &msg);
+                return write_failure("viewset::update", &e).into_response();
             }
         };
         let mut tx = match recorder {
@@ -6950,6 +6908,7 @@ fn body_types(state: &ViewSetState, kind: crate::core::WriteKind) -> BodyTypes {
 #[cfg(test)]
 mod envelope_tests {
     use super::{json_error, json_server_error, throttled_response, StatusCode};
+    use axum::response::IntoResponse as _;
 
     async fn body(r: axum::response::Response) -> serde_json::Value {
         let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
@@ -6958,13 +6917,13 @@ mod envelope_tests {
 
     /// A write that lost a conflict a retry can win is a 503 with
     /// `Retry-After`, not a 400.
-    #[test]
-    fn a_lost_conflict_is_a_503() {
+    #[tokio::test]
+    async fn a_lost_conflict_is_a_503() {
         let e = crate::sql::ExecError::Driver(sqlx::Error::PoolTimedOut);
-        let (status, msg) = super::write_failure("t", &e);
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        let resp = json_error(status, &msg);
+        let resp = super::write_failure("t", &e).into_response();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(resp.headers()[axum::http::header::RETRY_AFTER], "1");
+        assert_eq!(body(resp).await["message"], "conflict, try again");
     }
 
     #[tokio::test]

@@ -46,10 +46,11 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
-use axum::http::{header, HeaderValue, Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use tower::{Layer, Service, ServiceExt as _};
 
+use crate::http::api_errors::ApiError;
 use crate::sql::{AtomicOptions, ExecError, Pool};
 
 /// What the server builders wrap the app's routes with. Its only knob is
@@ -253,14 +254,7 @@ fn conflict(request_id: &str, method: &Method, path: &str, e: &dyn std::fmt::Dis
         request_id, method = %method, path, error = %e,
         "request transaction lost a conflict; answered 503"
     );
-    let mut resp = crate::http::api_errors::ApiError::fixed(
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        "conflict, try again",
-    )
-    .into_response();
-    resp.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-    resp
+    ApiError::unavailable("conflict, try again", 1).into_response()
 }
 
 fn request_id(req: &Request<Body>) -> String {
@@ -278,26 +272,8 @@ fn request_id(req: &Request<Body>) -> String {
 /// The response for a block that could not begin or commit. The handler's
 /// response describes writes that did not happen, so it is dropped.
 fn failed(e: &ExecError, request_id: &str, method: &Method, path: &str) -> Response {
-    if e.is_transient() {
-        return conflict(request_id, method, path, e);
-    }
-    tracing::error!(
-        target: "rustango::error",
-        request_id, method = %method, path, error = %e,
-        "request transaction failed; its writes were rolled back"
-    );
-    let body = if crate::error::body::disclose_server_errors() {
-        e.to_string()
-    } else {
-        crate::error::body::OPAQUE_SERVER_ERROR.to_owned()
-    };
-    let mut resp = Response::new(Body::from(body));
-    *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    resp
+    let context = format!("request transaction failed: {request_id} {method} {path}");
+    ApiError::database(&context, e, StatusCode::INTERNAL_SERVER_ERROR).into_response()
 }
 
 #[cfg(feature = "tenancy")]
@@ -314,20 +290,18 @@ enum Choice {
 async fn tenant_pool(req: Request<Body>) -> Choice {
     use crate::core::tenant::RequestTenant;
     use crate::core::tenant::{store_org, DispatchedOrg, RequestPool};
-    use crate::tenancy::extractors::MountedTenantContext;
+    use crate::tenancy::extractors::{MountedTenantContext, TenantRejection};
 
-    let refuse = |what: &str| {
-        tracing::error!(target: "rustango::atomic_request", "{what}; refused the write");
-        Choice::Refuse(
-            crate::http::api_errors::ApiError::internal("tenant unavailable").into_response(),
-        )
-    };
+    let refuse = |r: TenantRejection| Choice::Refuse(r.into_response());
+    let fault = |what: String| refuse(TenantRejection::Internal(what));
     let (mut parts, body) = req.into_parts();
     match RequestTenant::get(&parts.extensions) {
         Some(RequestTenant::Global | RequestTenant::Unmatched) => {
             return Choice::Pass(Request::from_parts(parts, body));
         }
-        Some(RequestTenant::Unknown) => return refuse("tenant resolution failed"),
+        Some(RequestTenant::Unknown) => {
+            return Choice::Refuse(crate::core::tenant::refusal(&parts.extensions));
+        }
         _ => {}
     }
     let Some(mounted) = MountedTenantContext::of(&parts.extensions) else {
@@ -339,24 +313,22 @@ async fn tenant_pool(req: Request<Body>) -> Choice {
         let org = match mounted.resolve(&parts).await {
             Ok(Some(org)) => org,
             Ok(None) => return Choice::Pass(Request::from_parts(parts, body)),
-            Err(e) => return refuse(&format!("tenant resolution failed: {e}")),
+            Err(e) => return refuse(e.into()),
         };
         store_org(&mut parts.extensions, org);
     }
     let Some(org) = parts.extensions.get::<DispatchedOrg>().map(|d| d.0.clone()) else {
-        return refuse("no tenant org");
+        return fault("no tenant org".into());
     };
     if !RequestPool::stored(&parts.extensions) {
-        return refuse(&format!("tenant `{}` has no stored pool", org.slug));
+        return fault(format!("tenant `{}` has no stored pool", org.slug));
     }
     let Some(mounted) = MountedTenantContext::of(&parts.extensions) else {
-        return refuse("tenant context gone");
+        return refuse(TenantRejection::MissingContext);
     };
     match mounted.pool_for(&parts.extensions, &org).await {
         Ok(pool) => Choice::Pool(Request::from_parts(parts, body), pool),
-        Err(e) => {
-            Choice::Refuse(crate::tenancy::extractors::TenantRejection::from(e).into_response())
-        }
+        Err(e) => refuse(e.into()),
     }
 }
 
@@ -407,10 +379,21 @@ mod tests {
                 }),
             )
             .layer(AtomicRequestLayer::tenant())
-            .layer(axum::Extension(ctx));
-        let req = Request::post("/").body(Body::empty()).unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            .layer(axum::Extension(ctx.clone()));
+        // Resolved here, and by a layer further out: the same answer.
+        let outer = app.clone().layer(axum::middleware::from_fn(
+            |req: Request<Body>, next: axum::middleware::Next| async move {
+                let (mut parts, body) = req.into_parts();
+                crate::core::tenant::RequestTenant::resolve(&mut parts).await;
+                next.run(Request::from_parts(parts, body)).await
+            },
+        ));
+        let outer = outer.layer(axum::Extension(ctx.clone()));
+        for app in [app, outer] {
+            let req = Request::post("/").body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        }
         assert!(
             !ran.load(Ordering::SeqCst),
             "the handler ran without a block"
