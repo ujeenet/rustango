@@ -41,6 +41,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `decommission` records a purge as a run, as the command and the console do.
 - A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
 - A purge or password change refused because another one runs says when that one was last seen and when to try again.
+- Two purges or password changes of one tenant opened at the same moment no longer both start: the second waits for the first and is refused. Before, a double-clicked purge on PostgreSQL or MySQL could run twice.
 - The job queue builds its tables and statements with the ORM. Tables, columns, indexes, locks and round trips stay as they were, so there is nothing to migrate, and workers of 0.98.0 and 0.99.0 can share a database.
 
 ### Security

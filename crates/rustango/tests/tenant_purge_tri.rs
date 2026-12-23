@@ -106,12 +106,61 @@ async fn a_reused_slug_gets_a_new_org_id(pool: &Pool) {
     purge_on(pool, &slug).await.expect("cleanup");
 }
 
+/// Two purges opened at once: the second waits for the first to commit its
+/// run, sees it, and refuses. Without the lock, its id check saw nothing.
+async fn a_second_purge_open_waits_for_the_first(pool: &Pool) {
+    use rustango::sql::FetcherTx as _;
+    use rustango::tenancy::provision_store::{self as store, ProvisioningRun, RunKind, RunState};
+    let (slug, id) = tenant_with_host(pool, "two-opens").await;
+    let org = Org::objects()
+        .where_(Org::id.eq(id))
+        .first(pool)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = store::open_operation_run(pool, RunKind::Purge, &org, None)
+        .await
+        .unwrap();
+    let run_id = run.id.get().copied().unwrap();
+    store::finish_run_text(pool, run_id, RunState::Failed, None)
+        .await
+        .unwrap();
+    // The first open, half-way: the tenant locked, a running run not committed.
+    let mut tx = rustango::sql::own_transaction(pool).await.unwrap();
+    Org::objects()
+        .where_(Org::id.eq(id))
+        .select_for_update()
+        .fetch_tx(&mut tx)
+        .await
+        .unwrap();
+    let running = ProvisioningRun::objects()
+        .where_(ProvisioningRun::id.eq(run_id))
+        .update()
+        .set("state", RunState::Running.as_str())
+        .compile()
+        .unwrap();
+    rustango::sql::update_tx(&running, &mut tx).await.unwrap();
+    let second = tokio::spawn({
+        let (pool, org) = (pool.clone(), org.clone());
+        async move { store::open_operation_run(&pool, RunKind::Purge, &org, None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tx.commit().await.unwrap();
+    let err = second.await.unwrap().expect_err("the first one runs");
+    assert!(err.to_string().contains("is running"), "{err}");
+    store::finish_run_text(pool, run_id, RunState::Failed, None)
+        .await
+        .unwrap();
+    purge_on(pool, &slug).await.expect("cleanup");
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
         purge_deletes_org_with_extra_host,
         purge_unlinks_its_unsucceeded_runs,
-        a_reused_slug_gets_a_new_org_id
+        a_reused_slug_gets_a_new_org_id,
+        a_second_purge_open_waits_for_the_first
     ]
 );
 
