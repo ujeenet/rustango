@@ -54,6 +54,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "rustango_job_runs",
         "a wrong table on purpose; every scenario's setup drops it",
     ),
+    (
+        "admin_inline_writes_tri.rs",
+        "rustango_admin_users",
+        "an app's own model of the table; testkit builds it, plus one nullable column",
+    ),
 ];
 
 fn crate_dir() -> &'static Path {

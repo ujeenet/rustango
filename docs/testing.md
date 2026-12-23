@@ -354,8 +354,8 @@ you read a green result as coverage.
 | Variable | Suites | What they need |
 |---|---:|---|
 | *(none)* | 237 | Nothing — an in-memory or temp-file SQLite. Always run. |
-| `DATABASE_URL` | 276 | A reachable PostgreSQL server. |
-| `MYSQL_TEST_URL` | 209 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
+| `DATABASE_URL` | 277 | A reachable PostgreSQL server. |
+| `MYSQL_TEST_URL` | 210 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 3 | A reachable Redis. |
 
 A suite reading two variables is counted under both, so the column does not sum
