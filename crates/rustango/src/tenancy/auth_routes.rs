@@ -1211,13 +1211,42 @@ pub struct LogoutInput {
     pub refresh: Option<String>,
 }
 
+/// The logout body, if any. One that cannot be read is kept, not refused:
+/// the bearer's session ends first, then the client gets the refusal.
+struct LogoutBody(Result<Option<LogoutInput>, Response>);
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for LogoutBody {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        let (parts, body) = req.into_parts();
+        let head = parts.clone();
+        let whole = axum::extract::Request::from_parts(parts, body);
+        let bytes = match axum::body::Bytes::from_request(whole, state).await {
+            Ok(bytes) => bytes,
+            Err(e) => return Ok(Self(Err(err(e.status(), e.body_text())))),
+        };
+        // Many clients send a JSON content type on every call: no bytes is no body.
+        if bytes.is_empty() {
+            return Ok(Self(Ok(None)));
+        }
+        let whole = axum::extract::Request::from_parts(head, bytes.into());
+        Ok(Self(
+            match Option::<Json<LogoutInput>>::from_request(whole, state).await {
+                Ok(input) => Ok(input.map(|Json(input)| input)),
+                Err(e) => Err(err(e.status(), e.body_text())),
+            },
+        ))
+    }
+}
+
 fn logout<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     bearer: Bearer,
-    body: Option<Json<LogoutInput>>,
+    body: LogoutBody,
 ) -> impl std::future::Future<Output = Result<StatusCode, Response>> + Send {
     logout_in(auth, t.into(), extensions, headers, bearer, body)
 }
@@ -1228,7 +1257,7 @@ async fn logout_in(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     bearer: Bearer,
-    body: Option<Json<LogoutInput>>,
+    body: LogoutBody,
 ) -> Result<StatusCode, Response> {
     let jwt = auth.lifecycle();
     use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
@@ -1254,7 +1283,10 @@ async fn logout_in(
     }
     let user_id = claims.map(|c| c.sub);
     let meta = meta_from_parts(&extensions, &headers, Some("/auth/logout"));
-    let refresh = body.and_then(|Json(input)| input.refresh);
+    let (refresh, unread) = match body.0 {
+        Ok(input) => (input.and_then(|i| i.refresh), None),
+        Err(refusal) => (None, Some(refusal)),
+    };
 
     // The family too, so every token of this login ends (#2119). Read from
     // any token signed for this tenant, expired or already rotated, so a
@@ -1305,7 +1337,8 @@ async fn logout_in(
         tenant: Some(t.org.slug.clone()),
     })
     .await;
-    Ok(StatusCode::NO_CONTENT)
+    // The session is over; the client still learns its body was not read.
+    unread.map_or(Ok(StatusCode::NO_CONTENT), Err)
 }
 
 /// Return identity info for the user named in the access token's
@@ -1732,7 +1765,7 @@ mod tests {
                 axum::http::Extensions::new(),
                 axum::http::HeaderMap::new(),
                 Bearer(pair.access.clone()),
-                Some(Json(out)),
+                LogoutBody(Ok(Some(out))),
             )
             .await;
             assert!(
@@ -1817,7 +1850,7 @@ mod tests {
             axum::http::Extensions::new(),
             axum::http::HeaderMap::new(),
             Bearer(pair.access.clone()),
-            Some(Json(out)),
+            LogoutBody(Ok(Some(out))),
         )
         .await;
         let Err(resp) = resp else {
@@ -1938,7 +1971,7 @@ mod tests {
             axum::http::Extensions::new(),
             axum::http::HeaderMap::new(),
             Bearer(pair.access.clone()),
-            None,
+            LogoutBody(Ok(None)),
         )
         .await;
         assert!(resp.is_ok(), "logout with an expired token failed");

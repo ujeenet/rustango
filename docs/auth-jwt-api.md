@@ -247,7 +247,9 @@ Authorization: Bearer <access>
 ```
 
 The body is optional, so clients written against the older endpoint keep
-working unchanged — they simply revoke less. Send it. Both halves are pinned to
+working unchanged — they simply revoke less. Send it. An empty body counts as
+no body, with any content type. A body that cannot be read gets a `400` (or
+`415` / `422`), but the bearer's session has ended by then. Both halves are pinned to
 the calling tenant, so one subdomain cannot revoke another's token.
 
 The blacklist lives in a pluggable `JtiStore`. The default is a `DbJtiStore`

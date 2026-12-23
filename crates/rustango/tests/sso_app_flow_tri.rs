@@ -496,8 +496,74 @@ async fn a_login_pair_ends_with_the_providers_session<DB: TenantDb>(tt: &TwoTena
     assert_eq!(life, 300, "superuser");
 }
 
+/// Log out with `body` under `content_type`; then `(logout, /me, /refresh)`.
+async fn logout_with(
+    app: &Router,
+    host: &str,
+    pair: &serde_json::Value,
+    content_type: &str,
+    body: &'static str,
+) -> [u16; 3] {
+    let bearer = format!("Bearer {}", pair["access"].as_str().unwrap());
+    let req = |method: &str, uri: &str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::AUTHORIZATION, bearer.as_str())
+    };
+    let out = req("POST", "/api/auth/logout")
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body))
+        .unwrap();
+    let out = send(app, out).await.status();
+    let me = req("GET", "/api/auth/me").body(Body::empty()).unwrap();
+    let me = send(app, me).await.status();
+    let again = serde_json::json!({ "refresh": pair["refresh"] });
+    let (again, _) = post_json(app, host, "/api/auth/refresh", "", again).await;
+    [out.as_u16(), me.as_u16(), again.as_u16()]
+}
+
+/// A logout ends the session whatever its body is; one that cannot be read
+/// is refused afterwards. Another tenant's host ends nothing.
+async fn a_logout_ends_the_session_whatever_its_body<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    shared_provider(tt, &idp, "open", false).await;
+    let (a, b) = (tt.host(Side::A), tt.host(Side::B));
+    idp.sign_in_as("sub-hal", "hal@client.example", &serde_json::json!({}));
+    let json = "application/json";
+    for (content_type, body, status) in [
+        (json, "", 204),
+        ("text/plain", "", 204),
+        (json, "{}", 204),
+        (json, "{\"refresh\":", 400),
+        ("text/plain", "bye", 415),
+    ] {
+        let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+        let pair = jwt_pair(&app, a, &done).await;
+        assert_eq!(
+            logout_with(&app, a, &pair, content_type, body).await,
+            [status, 401, 401],
+            "{content_type} {body:?}"
+        );
+    }
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    let pair = jwt_pair(&app, a, &done).await;
+    let [out, ..] = logout_with(&app, b, &pair, json, "").await;
+    assert_eq!(out, 401, "another tenant's host");
+    let again = serde_json::json!({ "refresh": pair["refresh"] });
+    let (status, _) = post_json(&app, a, "/api/auth/refresh", "", again).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the session lives on its own tenant"
+    );
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        a_logout_ends_the_session_whatever_its_body,
         a_login_pair_ends_with_the_providers_session,
         an_app_code_signs_in_once,
         a_redeem_rechecks_the_user_and_the_provider,
