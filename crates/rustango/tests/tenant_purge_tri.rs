@@ -174,8 +174,6 @@ async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
     use rustango::sql::UpdaterPool as _;
     use rustango::storage::Storage as _;
     use rustango::tenancy::TenantPoolsConfig;
-    // Short settle time, if this process has not read it yet.
-    std::env::set_var("RUSTANGO_HOST_GEN_CHECK_SECS", "1");
     let dir = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite://{}?mode=rwc", dir.path().join(n).display());
     let registry = rustango::sql::SqlitePool::connect(&url("reg.db"))
@@ -202,8 +200,12 @@ async fn a_purge_lists_files_saved_while_other_pods_still_serve_it() {
         o.database_url = Some(url("t.db"));
     });
     org.save(&reg).await.unwrap();
-    let pools = TenantPools::new(registry.clone())
-        .config(TenantPoolsConfig::default().with_media_storage(Some(storage.clone())));
+    let pools = TenantPools::new(registry.clone()).config(
+        TenantPoolsConfig::default()
+            .with_media_storage(Some(storage.clone()))
+            // The real wait is what this proves; the suite skips it.
+            .with_purge_settle(std::time::Duration::from_secs(2)),
+    );
     let purge = tokio::spawn({
         let slug = slug.clone();
         async move {

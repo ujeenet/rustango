@@ -51,6 +51,29 @@ pub fn clear_on_purge(cache: crate::cache::BoxedCache) {
         .push(cache);
 }
 
+/// Tests only: set by [`crate::testkit::skip_purge_settle`], so suites that
+/// purge do not wait for other servers that are not there.
+#[cfg(feature = "testkit")]
+pub(crate) static SKIP_SETTLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// How long a purge waits, after switching the tenant off, for other
+/// servers to see it: the org-change settle time.
+fn settle_wait(config: &super::TenantPoolsConfig) -> std::time::Duration {
+    #[cfg(feature = "testkit")]
+    {
+        if let Some(wait) = config.purge_settle() {
+            return wait;
+        }
+        if SKIP_SETTLE.load(std::sync::atomic::Ordering::Relaxed) {
+            return std::time::Duration::ZERO;
+        }
+    }
+    #[cfg(not(feature = "testkit"))]
+    let _ = config;
+    super::resolver::org_change_settles_within()
+}
+
 /// Forget the tenant's cached state: its keys on every registered cache and
 /// its login state. Keys carry the org id, so a tenant reusing the slug cannot
 /// reach them anyway; this frees the space. Best-effort: what stays is noted
@@ -930,7 +953,7 @@ async fn destroy<DB: TenantDb>(
     }
     // Other pods serve it until they see `active = false`: their writes
     // must land before the media list, or their files stay unlisted.
-    tokio::time::sleep(super::resolver::org_change_settles_within()).await;
+    tokio::time::sleep(settle_wait(pools.pool_config())).await;
     rep.ok(Step::Deactivate).await;
 
     #[cfg(feature = "media")]
