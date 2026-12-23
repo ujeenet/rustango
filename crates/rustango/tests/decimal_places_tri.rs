@@ -206,3 +206,267 @@ tri_dialect_test! {
         forms_refuse_what_the_column_cannot_hold,
     ],
 }
+
+/// Totals over a joined model's or a relation's columns. The writer took a
+/// column it did not find on the base model for an integer and rounded them.
+mod joined {
+    use super::*;
+    use rustango::core::aggregates::{avg, max, min, sum};
+    use rustango::core::{joins::aliased, Join, Op, WhereExpr};
+    use rustango::sql::ForeignKey;
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(
+        table = "dec_places_buyer",
+        app = "dec_places",
+        reverse_has(name = "bills", child = "Bill", child_fk_column = "buyer_id"),
+        m2m(
+            name = "seen",
+            to = "dec_places_bill",
+            through = "dec_places_seen",
+            src = "buyer_id",
+            dst = "bill_id",
+            auto_create = false
+        )
+    )]
+    pub struct Buyer {
+        #[rustango(primary_key)]
+        pub id: i64,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dec_places_bill", app = "dec_places")]
+    pub struct Bill {
+        #[rustango(primary_key)]
+        pub id: i64,
+        #[rustango(column = "buyer_id")]
+        pub buyer: ForeignKey<Buyer>,
+        #[rustango(max_digits = 10, decimal_places = 2)]
+        pub total: Decimal,
+        pub weight: f64,
+        pub qty: i64,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dec_places_seen", app = "dec_places")]
+    pub struct Seen {
+        #[rustango(primary_key)]
+        pub id: i64,
+        pub buyer_id: i64,
+        pub bill_id: i64,
+    }
+
+    /// One payment for each bill.
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dec_places_payment", app = "dec_places")]
+    pub struct Payment {
+        #[rustango(primary_key)]
+        pub id: i64,
+        #[rustango(column = "bill_id")]
+        pub bill: ForeignKey<Bill>,
+        #[rustango(max_length = 10)]
+        pub way: String,
+    }
+
+    async fn setup(pool: &Pool) {
+        use rustango::testkit::matrix::{drop_table, fresh_table};
+        for t in [Payment::SCHEMA, Seen::SCHEMA, Bill::SCHEMA] {
+            drop_table(pool, t.table).await;
+        }
+        fresh_table::<Buyer>(pool).await;
+        fresh_table::<Bill>(pool).await;
+        fresh_table::<Seen>(pool).await;
+        fresh_table::<Payment>(pool).await;
+        Buyer { id: 1 }.insert(pool).await.expect("buyer");
+        for (id, total, weight, way) in [
+            (1, "10.25", 1.5, "card"),
+            (2, "0.50", 0.75, "card"),
+            (3, "2.40", 0.5, "cash"),
+        ] {
+            let bill = ForeignKey::new(id);
+            let buyer = ForeignKey::new(1);
+            let (total, qty) = (dec(total), id);
+            Bill {
+                id,
+                buyer,
+                total,
+                weight,
+                qty,
+            }
+            .insert(pool)
+            .await
+            .expect("bill");
+            let seen = Seen {
+                id,
+                buyer_id: 1,
+                bill_id: id,
+            };
+            seen.insert(pool).await.expect("seen");
+            let way = way.into();
+            Payment { id, bill, way }
+                .insert(pool)
+                .await
+                .expect("payment");
+        }
+    }
+
+    fn bill_join() -> Join {
+        Join::inner(
+            Bill::SCHEMA,
+            "b",
+            WhereExpr::ExprCompare {
+                lhs: aliased("b", "id"),
+                op: Op::Eq,
+                rhs: aliased("dec_places_payment", "bill_id"),
+            },
+        )
+        .with_project(vec!["total", "weight", "qty"])
+    }
+
+    fn float(v: &SqlValue) -> f64 {
+        match v {
+            SqlValue::F64(x) => *x,
+            SqlValue::Decimal(d) => d.to_string().parse().unwrap(),
+            other => panic!("not a number with a fraction: {other:?}"),
+        }
+    }
+
+    fn close(v: &SqlValue, want: f64) {
+        assert!((float(v) - want).abs() < 1e-6, "{v:?} is not {want}");
+    }
+
+    async fn joined_columns_keep_their_type(pool: &Pool) {
+        // Plain, and out of the derived table a DISTINCT needs.
+        for (qs, p) in [
+            (Payment::objects().join(bill_join()), ""),
+            (Payment::objects().join(bill_join()).distinct(), "b__"),
+        ] {
+            let c = |name: &str| -> &'static str { format!("{p}{name}").leak() };
+            let rows = qs
+                .aggregate()
+                .annotate("total", sum(c("total")).into())
+                .annotate(
+                    "some",
+                    sum(c("total")).filter(Payment::way.eq("card")).into(),
+                )
+                .annotate(
+                    "none",
+                    sum(c("total"))
+                        .filter(Payment::way.eq("x"))
+                        .default(dec("0.75"))
+                        .into(),
+                )
+                .annotate("weight", sum(c("weight")).into())
+                .annotate("qty", sum(c("qty")).into())
+                .annotate("mean", avg(c("total")).into())
+                .annotate("top", max(c("total")).into())
+                .annotate("low", min(c("total")).into())
+                .annotate("heavy", max(c("weight")).into())
+                .fetch(pool)
+                .await
+                .expect("joined aggregates");
+            let r = &rows[0];
+            let texts = ["total", "some", "none", "top", "low"].map(|k| text(&r[k]));
+            assert_eq!(texts, ["13.15", "10.75", "0.75", "10.25", "0.50"], "{p}");
+            close(&r["weight"], 2.75);
+            close(&r["mean"], 13.15 / 3.0);
+            close(&r["heavy"], 1.5);
+            assert_eq!(r["qty"], SqlValue::I64(6), "{p}");
+        }
+    }
+
+    async fn joined_groups_and_having_keep_their_type(pool: &Pool) {
+        let grouped = || {
+            Payment::objects()
+                .join(bill_join())
+                .aggregate()
+                .group_by("way")
+                .annotate("total", sum("total").into())
+                .annotate("weight", sum("weight").into())
+                .order_by(&[("way", false)])
+        };
+        let rows = grouped().fetch(pool).await.expect("grouped");
+        let totals: Vec<_> = rows.iter().map(|r| text(&r["total"])).collect();
+        assert_eq!(totals, ["10.75", "2.40"]);
+        close(&rows[0]["weight"], 2.25);
+        close(&rows[1]["weight"], 0.5);
+        for (alias, op, value, want) in [
+            ("total", Op::Gt, SqlValue::Decimal(dec("10.74")), 1),
+            ("total", Op::Lt, SqlValue::Decimal(dec("10.76")), 2),
+            ("total", Op::Eq, SqlValue::Decimal(dec("2.40")), 1),
+            ("weight", Op::Eq, SqlValue::F64(2.25), 1),
+        ] {
+            let q = grouped().filter(alias, op, value.clone());
+            let rows = q.fetch(pool).await.expect("having");
+            assert_eq!(rows.len(), want, "{alias} {op:?} {value:?}");
+        }
+    }
+
+    async fn relation_totals_keep_their_type(pool: &Pool) {
+        for rel in ["bills", "seen"] {
+            let rows = Buyer::objects()
+                .annotate_sum(rel, "total")
+                .annotate_sum(rel, "weight")
+                .annotate_sum(rel, "qty")
+                .annotate_avg(rel, "total")
+                .annotate_max(rel, "total")
+                .annotate_min(rel, "total")
+                .fetch(pool)
+                .await
+                .expect("relation aggregates");
+            let r = &rows[0];
+            let v = |kind: &str, col: &str| &r[&format!("{rel}_{kind}_{col}")];
+            let texts = ["sum", "max", "min"].map(|k| text(v(k, "total")));
+            assert_eq!(texts, ["13.15", "10.25", "0.50"], "{rel}");
+            close(v("sum", "weight"), 2.75);
+            close(v("avg", "total"), 13.15 / 3.0);
+            assert_eq!(*v("sum", "qty"), SqlValue::I64(6), "{rel}");
+        }
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dec_places_wide", app = "dec_places")]
+    pub struct Wide {
+        #[rustango(primary_key)]
+        pub id: i64,
+        pub n: Decimal,
+    }
+
+    /// Whole decimals past `i64`: exact, or an error on SQLite, whose sum of
+    /// whole numbers is 64 bits wide.
+    async fn a_wide_total_is_exact_or_an_error(pool: &Pool) {
+        rustango::testkit::matrix::fresh_table::<Wide>(pool).await;
+        let big = dec("9000000000000000000");
+        for id in [1, 2] {
+            Wide { id, n: big }.insert(pool).await.expect("wide");
+        }
+        let flat = Wide::objects().sum::<Decimal>("n", pool).await;
+        let rows = Wide::objects()
+            .aggregate()
+            .annotate("s", sum("n").into())
+            .fetch(pool)
+            .await;
+        let one = Wide::objects()
+            .where_(Wide::id.eq(1_i64))
+            .sum::<Decimal>("n", pool)
+            .await;
+        assert_eq!(one.expect("one"), Some(big));
+        if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+            assert!(flat.is_err() && rows.is_err(), "{flat:?} {rows:?}");
+            return;
+        }
+        let want = dec("18000000000000000000");
+        assert_eq!(flat.expect("flat"), Some(want));
+        assert_eq!(rows.expect("rows")[0]["s"], SqlValue::Decimal(want));
+    }
+
+    tri_dialect_test! {
+        setup: setup,
+        scenarios: [
+            joined_columns_keep_their_type,
+            joined_groups_and_having_keep_their_type,
+            relation_totals_keep_their_type,
+            a_wide_total_is_exact_or_an_error,
+        ],
+    }
+}

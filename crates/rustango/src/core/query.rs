@@ -2439,6 +2439,30 @@ impl AggregateQuery {
     }
 }
 
+/// The field an aggregate's column stands for: `model`'s own first, then one
+/// of `joins` (`(alias, target)`), named bare, `alias.col` or `alias__col`.
+/// The writer and the decoder both ask here, so they agree on a total's type.
+pub(crate) fn aggregate_field(
+    model: &'static ModelSchema,
+    joins: impl Iterator<Item = (&'static str, &'static ModelSchema)> + Clone,
+    name: &str,
+) -> Option<&'static crate::core::FieldSchema> {
+    if let Some((alias, col)) = name.split_once('.') {
+        let own = (alias == model.table).then_some(model);
+        let joined = || joins.clone().find(|(a, _)| *a == alias).map(|(_, m)| m);
+        return own.or_else(joined)?.field_by_column(col);
+    }
+    let labelled = |(alias, m): (&str, &'static ModelSchema)| {
+        m.fields
+            .iter()
+            .find(|f| crate::core::joins::joined_label(alias, f.column).as_str() == name)
+    };
+    model
+        .field_by_column(name)
+        .or_else(|| joins.clone().find_map(|(_, m)| m.field_by_column(name)))
+        .or_else(|| joins.clone().find_map(labelled))
+}
+
 /// `PartialEq` for `AggregateQuery`, so [`crate::core::Expr`] (which
 /// boxes one for correlated count-comparator subqueries) can keep its
 /// derive. Same as [`SelectQuery`]: `ModelSchema` has no `PartialEq`,
