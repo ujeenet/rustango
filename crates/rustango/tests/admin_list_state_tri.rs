@@ -677,7 +677,7 @@ async fn skip_count_tables_skip_facet_and_date_scans(pool: &Pool) {
     assert!(skipped + 4 <= counted, "{skipped} vs {counted}");
 }
 
-/// A CR/LF in a string PK is percent-encoded into the redirect, not a panic (#1862).
+/// A line break in a string PK, saved as LF, is percent-encoded into the redirect, not a panic (#1862).
 async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let req = Request::builder()
         .method("POST")
@@ -692,7 +692,7 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let to = res.headers()["location"].to_str().unwrap().to_owned();
     assert_eq!(
         to,
-        format!("{PREFIX}/adminls_slug/a%0D%0Ab%2Fc?_notice=created")
+        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc?_notice=created")
     );
     // The encoded segment routes back to the row (404 otherwise).
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;
