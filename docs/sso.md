@@ -657,7 +657,9 @@ leeway, the issuer (Microsoft: `https://login.microsoftonline.com/{tid}/v2.0`),
 and the same `sub` as userinfo. Otherwise those claims are absent, and a
 rule that needs them refuses. A Microsoft email counts as verified when
 `xms_edov` is true, or when the provider pins `allowed_idp_tenants` and
-the token's `tid` is one of them.
+the token's `tid` is one of them. A tenant override keeps that pin, so it
+need not repeat the IDs; a pin set only in the override does not verify
+the email for the provider's own rules.
 
 ## Who may sign up
 
