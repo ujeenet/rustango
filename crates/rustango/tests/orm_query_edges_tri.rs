@@ -516,8 +516,8 @@ async fn int_list_against_a_text_column(pool: &Pool) {
     assert_eq!(ranks(Op::NotIn).await.expect("not in"), [2]);
 }
 
-/// `IN` lists match the same rows on every backend, NULLs included; they
-/// bind as one value, so each list length reuses one statement.
+/// `IN` lists match the same rows on every backend, NULLs included; nearby
+/// list lengths share one statement.
 async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     use rustango::core::SqlValue;
     let ids: Vec<uuid::Uuid> = (0..4).map(|_| uuid::Uuid::new_v4()).collect();
@@ -585,11 +585,13 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     };
     // SQLite binds a UUID as a BLOB, which no JSON list holds: one bind each.
     let (two, four) = (sql(2), sql(4));
+    // MySQL pads a short list; the other forms are one bind.
+    let is_mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
     if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
         assert_eq!(four.params().len(), 4);
     } else {
         assert_eq!(two.sql, four.sql);
-        assert_eq!(four.params().len(), 1);
+        assert_eq!(four.params().len(), if is_mysql { 4 } else { 1 });
     }
     let ranks = |len: i32| {
         let q = count("rank", Op::NotIn, (0..len).map(SqlValue::I32).collect())
@@ -599,7 +601,7 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     };
     let (two, four) = (ranks(2), ranks(4));
     assert_eq!(two.sql, four.sql);
-    assert_eq!(four.params().len(), 1);
+    assert_eq!(four.params().len(), if is_mysql { 4 } else { 1 });
 
     // Bools bind as one list too, and match as stored.
     for (id, shown) in [(1, true), (2, false), (3, true)] {
@@ -622,6 +624,61 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     assert_eq!(docs(vec![true], Op::In).await, [1, 3]);
     assert_eq!(docs(vec![false, false], Op::In).await, [2]);
     assert_eq!(docs(vec![true], Op::NotIn).await, [2]);
+}
+
+/// A list matches the same rows whether it is short, padded or long: MySQL
+/// writes the last as JSON. Repeats of the last value make it long.
+async fn a_long_in_list_matches_like_a_short_one(pool: &Pool) {
+    use rustango::core::SqlValue;
+    let labels = [
+        "abc", "ABC", "\u{e1}bc", "abc ", "\u{df}", "ss", "q\"\\x", "", "10", "010",
+    ];
+    for (rank, label) in (0..).zip(labels.map(Some).into_iter().chain([None])) {
+        Token {
+            id: uuid::Uuid::from_u128(rank as u128 + 1),
+            label: label.map(Into::into),
+            rank,
+        }
+        .insert(pool)
+        .await
+        .expect("token");
+    }
+    let ranks = |col: &'static str, op: Op, mut list: Vec<SqlValue>, len: usize| async move {
+        let last = list.last().expect("a value").clone();
+        list.resize(len.max(list.len()), last);
+        Token::objects()
+            .filter_op(col, op, SqlValue::List(list))
+            .order_by(&[("rank", false)])
+            .fetch(pool)
+            .await
+            .map(|rows| rows.iter().map(|t| t.rank).collect::<Vec<_>>())
+    };
+    let text = |s: &str| SqlValue::String(s.into());
+    let mut lists: Vec<(&'static str, Vec<SqlValue>)> = labels
+        .iter()
+        .flat_map(|l| {
+            [
+                ("label", vec![text(l)]),
+                ("label", vec![text(l), text("zz")]),
+            ]
+        })
+        .collect();
+    lists.push(("rank", vec![SqlValue::I32(1), SqlValue::I32(7)]));
+    lists.push(("rank", vec![SqlValue::I64(3)]));
+    lists.push(("id", vec![SqlValue::Uuid(uuid::Uuid::from_u128(2))]));
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        lists.push(("label", vec![SqlValue::I64(10), SqlValue::I64(99)]));
+        lists.push(("rank", vec![text("1"), text("07")]));
+    }
+    for (col, list) in lists {
+        for op in [Op::In, Op::NotIn] {
+            let short = ranks(col, op, list.clone(), 1).await.expect("short");
+            for len in [3, 128, 300] {
+                let long = ranks(col, op, list.clone(), len).await.expect("long");
+                assert_eq!(short, long, "{col} {op:?} {list:?} at {len}");
+            }
+        }
+    }
 }
 
 /// Reverse generic prefetch groups by the PK column's row key.
@@ -1836,6 +1893,7 @@ tri_dialect_test! {
         generic_reads_apply_global_scopes,
         in_lists_match_alike_and_share_a_statement,
         int_list_against_a_text_column,
+        a_long_in_list_matches_like_a_short_one,
         distinct_values_ordered_by_another_column,
         page_past_the_end_keeps_its_total,
         date_buckets_are_utc,

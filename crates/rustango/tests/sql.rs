@@ -209,16 +209,40 @@ fn pg_in_list_with_null_or_mixed_types_keeps_in() {
 }
 
 #[test]
-fn mysql_and_sqlite_bind_one_json_list() {
-    let my = in_stmt(&rustango::sql::MySql, Op::In, i64s(&[1, 2, 3]));
+fn mysql_spells_out_short_lists_and_binds_long_ones_as_json() {
+    let ids = |n: i64| i64s(&(1..=n).collect::<Vec<_>>());
+    let texts: std::collections::BTreeSet<String> = (1..=128)
+        .map(|n| in_stmt(&rustango::sql::MySql, Op::In, ids(n)).sql)
+        .collect();
+    assert_eq!(texts.len(), 5, "the lengths 1, 4, 16, 64 and 128");
+    let one = in_stmt(&rustango::sql::MySql, Op::In, ids(1));
+    assert!(one.sql.ends_with("WHERE `id` IN (?)"), "{}", one.sql);
+    let two = in_stmt(&rustango::sql::MySql, Op::NotIn, ids(2));
+    assert!(two.sql.ends_with("NOT IN (?, ?, ?, ?)"), "{}", two.sql);
+    assert_eq!(two.params(), i64s(&[1, 2, 2, 2]));
+    let long = in_stmt(&rustango::sql::MySql, Op::In, ids(129));
     assert!(
-        my.sql.ends_with(
+        long.sql.ends_with(
             "WHERE `id` IN (SELECT rg_in.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v BIGINT PATH '$')) AS rg_in)"
         ),
         "{}",
-        my.sql
+        long.sql
     );
-    assert_eq!(my.params(), vec![SqlValue::String("[1,2,3]".into())]);
+    assert_eq!(long.params().len(), 1);
+
+    // All lists of one statement share the 128 binds.
+    let many = User::objects()
+        .filter_op("id", Op::In, SqlValue::List(ids(100)))
+        .filter_op("id", Op::NotIn, SqlValue::List(ids(3)))
+        .compile()
+        .unwrap();
+    let many = rustango::sql::MySql.compile_select(&many).unwrap();
+    assert!(many.sql.contains("JSON_TABLE"), "{}", many.sql);
+    assert_eq!(many.params().len(), 129);
+}
+
+#[test]
+fn sqlite_binds_one_json_list() {
     let lite = in_stmt(&rustango::sql::Sqlite, Op::NotIn, i64s(&[1, 2]));
     assert!(
         lite.sql
