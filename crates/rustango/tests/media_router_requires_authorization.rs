@@ -121,23 +121,6 @@ async fn an_anonymous_read_is_refused() {
     );
 }
 
-/// A body the gate cannot read whole is too large, not forbidden.
-#[tokio::test]
-async fn a_body_over_the_gates_cap_is_a_413() {
-    let app = media_router_with(manager().await, DenyAll);
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/uploads/begin")
-                .body(Body::from("x".repeat(64 * 1024)))
-                .unwrap(),
-        )
-        .await
-        .expect("router answers");
-    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-}
-
 /// An anonymous `DELETE /media/{id}` must not destroy the row.
 #[tokio::test]
 async fn an_anonymous_delete_is_refused() {
@@ -1730,7 +1713,7 @@ async fn an_oversized_upload_body_is_refused_not_buffered() {
 
     assert_eq!(
         resp.status(),
-        StatusCode::FORBIDDEN,
+        StatusCode::PAYLOAD_TOO_LARGE,
         "a 64 KiB upload-ticket body was accepted. The gate buffers this route's \
          body to classify it, so an unbounded one would make the authorization \
          layer itself the place to send a server a large request"

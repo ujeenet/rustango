@@ -1,9 +1,11 @@
 //! The error codes have one home, `ErrorCode`, and one table in
 //! `docs/api-conventions.md`. Clients match on them, so both stay complete.
 
+#[cfg(feature = "_axum")]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "_axum")]
 use rustango::http::api_errors::ErrorCode;
 
 fn crate_dir() -> &'static Path {
@@ -11,6 +13,7 @@ fn crate_dir() -> &'static Path {
 }
 
 /// `code -> status` of the table rows under "### Error codes".
+#[cfg(feature = "_axum")]
 fn documented() -> BTreeMap<String, String> {
     let page = std::fs::read_to_string(crate_dir().join("../../docs/api-conventions.md")).unwrap();
     let section = page
@@ -29,6 +32,7 @@ fn documented() -> BTreeMap<String, String> {
         .collect()
 }
 
+#[cfg(feature = "_axum")]
 #[test]
 fn the_docs_table_lists_every_code_with_its_status() {
     let mut want: BTreeMap<String, String> = ErrorCode::ALL
