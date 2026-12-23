@@ -1198,7 +1198,8 @@ impl Country {
                     Filter::new("country_id", Op::Eq, self.__rustango_pk_value()),
                 ),
             )
-            .projection(::std::vec!["id"]);
+            .projection(::std::vec!["id"])
+            .with_global_scopes();
         ::rustango::__rt::query::QuerySet::<Post>::new()
             .where_raw(WhereExpr::InSubquery {
                 column: "author_id",

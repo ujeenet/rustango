@@ -1258,7 +1258,8 @@ impl RhPost {
                 lhs: Expr::Column("post_id"),
                 op: Op::Eq,
                 rhs: Expr::OuterRef("id"),
-            });
+            })
+            .with_global_scopes();
         WhereExpr::Exists(::std::boxed::Box::new(inner))
     }
     ///Eloquent `whereDoesntHave` analog — yields `NOT EXISTS (SELECT 1 FROM <Comment> WHERE post_id = <outer>.id)`. Drop into `QuerySet::<RhPost>::where_raw(...)` to filter to RhPosts with **no** matching child.
@@ -1270,7 +1271,8 @@ impl RhPost {
                 lhs: Expr::Column("post_id"),
                 op: Op::Eq,
                 rhs: Expr::OuterRef("id"),
-            });
+            })
+            .with_global_scopes();
         WhereExpr::NotExists(::std::boxed::Box::new(inner))
     }
     ///Eloquent `$model->comments->count()` analog — returns the number of `Comment` rows whose `post_id` matches this `RhPost` instance's `id`. Issued as `SELECT COUNT(*) FROM <Comment> WHERE post_id = <self.id>`.

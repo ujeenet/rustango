@@ -751,11 +751,14 @@ pub(crate) fn reverse_has_accessor_tokens(
                 use #root::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
                 let child_schema =
                     <#child as #root::__rt::core::Model>::SCHEMA;
-                let inner = SelectQuery::new(child_schema).where_clause(WhereExpr::ExprCompare {
-                    lhs: Expr::Column(#child_fk_column),
-                    op: Op::Eq,
-                    rhs: Expr::OuterRef(#self_pk_column),
-                });
+                // Scoped as `where_has`: a soft-deleted child does not count.
+                let inner = SelectQuery::new(child_schema)
+                    .where_clause(WhereExpr::ExprCompare {
+                        lhs: Expr::Column(#child_fk_column),
+                        op: Op::Eq,
+                        rhs: Expr::OuterRef(#self_pk_column),
+                    })
+                    .with_global_scopes();
                 WhereExpr::Exists(::std::boxed::Box::new(inner))
             }
 
@@ -764,11 +767,14 @@ pub(crate) fn reverse_has_accessor_tokens(
                 use #root::__rt::core::{Expr, Model as _, Op, SelectQuery, WhereExpr};
                 let child_schema =
                     <#child as #root::__rt::core::Model>::SCHEMA;
-                let inner = SelectQuery::new(child_schema).where_clause(WhereExpr::ExprCompare {
-                    lhs: Expr::Column(#child_fk_column),
-                    op: Op::Eq,
-                    rhs: Expr::OuterRef(#self_pk_column),
-                });
+                // Scoped as `where_has`: a soft-deleted child does not count.
+                let inner = SelectQuery::new(child_schema)
+                    .where_clause(WhereExpr::ExprCompare {
+                        lhs: Expr::Column(#child_fk_column),
+                        op: Op::Eq,
+                        rhs: Expr::OuterRef(#self_pk_column),
+                    })
+                    .with_global_scopes();
                 WhereExpr::NotExists(::std::boxed::Box::new(inner))
             }
 
@@ -866,7 +872,9 @@ pub(crate) fn through_accessor_tokens(
                         Op::Eq,
                         self.__rustango_pk_value(),
                     )))
-                    .projection(::std::vec![#intermediate_pk_column]);
+                    .projection(::std::vec![#intermediate_pk_column])
+                    // A soft-deleted intermediate row bridges nothing.
+                    .with_global_scopes();
                 #root::__rt::query::QuerySet::<#far>::new().where_raw(
                     WhereExpr::InSubquery {
                         column: #far_fk_column,
