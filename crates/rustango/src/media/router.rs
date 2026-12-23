@@ -796,8 +796,10 @@ fn classify(
 ) -> Option<MediaAction> {
     use axum::http::Method;
 
+    // As the handler's `crate::http::Json` reads it, so a repeated key
+    // cannot show the gate one value and the handler another.
     fn parse<T: serde::de::DeserializeOwned>(body: Option<&[u8]>) -> Option<T> {
-        body.and_then(|b| serde_json::from_slice(b).ok())
+        body.and_then(crate::http::extract::json_body_as)
     }
 
     let seg: Vec<String> = path
@@ -1423,7 +1425,7 @@ async fn delete_media_handler(
 async fn move_media_handler(
     State(manager): State<Arc<MediaManager>>,
     Path(id): Path<i64>,
-    Json(body): Json<MoveBody>,
+    crate::http::Json(body): crate::http::Json<MoveBody>,
 ) -> Result<StatusCode, MediaError> {
     manager.move_to_collection(id, body.collection_id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1594,6 +1596,47 @@ async fn media_with_tag_handler(
 // Keeps the `MediaStatus` import used even if no handler names it.
 #[allow(dead_code)]
 fn _media_status_marker(_: MediaStatus) {}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::{classify, MediaAction, MediaTarget};
+    use axum::http::Method;
+
+    /// A repeated key reaches the handler with its last value, so the
+    /// gate must see that value too, not an empty target.
+    #[test]
+    fn a_repeated_key_shows_the_gate_what_the_handler_reads() {
+        let upload = br#"{"disk":"s3","mime":"image/png","original_filename":"a.png",
+            "size_bytes":1,"uploaded_by_id":1,"uploaded_by_id":3,
+            "collection_id":9,"collection_id":9}"#;
+        let Some(MediaAction::Add(MediaTarget::NewUpload {
+            uploaded_by_id,
+            collection_id,
+            ..
+        })) = classify(&Method::POST, "/uploads/begin", None, Some(upload))
+        else {
+            panic!("not an upload");
+        };
+        assert_eq!((uploaded_by_id, collection_id), (Some(3), Some(9)));
+
+        let coll = br#"{"name":"n","slug":"s","parent_id":4,"parent_id":5}"#;
+        assert_eq!(
+            classify(&Method::POST, "/collections", None, Some(coll)),
+            Some(MediaAction::Add(MediaTarget::NewCollection {
+                parent_id: Some(5)
+            }))
+        );
+
+        let mv = br#"{"collection_id":2,"collection_id":7}"#;
+        assert_eq!(
+            classify(&Method::POST, "/media/1/move", None, Some(mv)),
+            Some(MediaAction::Change(MediaTarget::MediaMove {
+                id: 1,
+                collection_id: Some(7)
+            }))
+        );
+    }
+}
 
 #[cfg(all(test, feature = "tenancy"))]
 mod tests {
