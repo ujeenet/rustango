@@ -801,6 +801,10 @@ pub(super) async fn downgrade<W: Write>(
         .iter()
         .find(|a| *a != "--plan" && *a != "--accept-data-loss")
     {
+        if arg.starts_with('-') {
+            let usage = "downgrade [N] [--plan] [--accept-data-loss]";
+            return Err(ArgError::unexpected("downgrade", arg, usage).into());
+        }
         arg.parse().map_err(|_| {
             MigrateError::Validation(format!(
                 "invalid step count: {arg} (expected a non-negative integer)"

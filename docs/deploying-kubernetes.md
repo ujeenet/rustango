@@ -101,7 +101,7 @@ exits 1 for everything.
 |---|---|---|
 | 0 | Everything applied. | Done. |
 | 1 | Another error: a failed data step, a lost connection. | Retry a few times, then page. |
-| 65 | Refused or invalid input: an edited applied file, drift, a missing migrations dir. A rerun changes nothing. | Do not retry. Fix and redeploy. |
+| 65 | Refused or invalid input: a mistyped flag, an edited applied file, drift, a missing migrations dir. A rerun changes nothing. | Do not retry. Fix and redeploy. |
 | 69 | The migrate lock was lost, a wait for it timed out, or its holder hung. | Retry. |
 | 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. The next run resumes. | Retry. |
 

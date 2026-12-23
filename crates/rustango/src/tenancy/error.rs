@@ -20,6 +20,10 @@ pub enum TenancyError {
     #[error("tenancy validation: {0}")]
     Validation(String),
 
+    /// A `manage` verb got wrong arguments, or `--help`.
+    #[error(transparent)]
+    Usage(crate::cli_args::ArgError),
+
     /// `Org.database_url` resolution via [`super::SecretsResolver`]
     /// failed (vault outage, missing env var, malformed reference).
     /// `migrate_tenants` skips the affected tenant and logs; the
@@ -266,6 +270,7 @@ impl TenancyError {
     pub(crate) fn refusal(&self) -> Option<String> {
         match self {
             Self::Validation(m) => Some(m.clone()),
+            Self::Usage(e) => Some(e.to_string()),
             Self::SchemaModeUnsupported { .. }
             | Self::MissingDatabaseUrl { .. }
             | Self::DatabaseMissing { .. }
@@ -300,6 +305,6 @@ impl From<crate::core::tenant::BadOrgRow> for TenancyError {
 
 impl From<crate::cli_args::ArgError> for TenancyError {
     fn from(e: crate::cli_args::ArgError) -> Self {
-        Self::Validation(e.to_string())
+        Self::Usage(e)
     }
 }

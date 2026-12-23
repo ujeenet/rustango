@@ -70,7 +70,7 @@ fn name_spec(verb: &'static str) -> Spec<'static> {
 
 fn port(raw: &str) -> Result<u16, TenancyError> {
     raw.trim().parse().map_err(|_| {
-        TenancyError::Validation(format!("port `{raw}` is not a number from 1 to 65535"))
+        super::args::usage_error(format!("port `{raw}` is not a number from 1 to 65535"))
     })
 }
 
@@ -92,7 +92,7 @@ fn password_from_env(var: &str) -> Result<LoginPassword, TenancyError> {
 /// Asked twice with echo off; `None` when the answer is blank.
 fn password_from_prompt() -> Result<Option<LoginPassword>, TenancyError> {
     if !std::io::stdin().is_terminal() {
-        return Err(TenancyError::Validation(
+        return Err(super::args::usage_error(
             "no terminal to ask for the password: pass --password-env <VAR> or --no-password"
                 .into(),
         ));
@@ -120,7 +120,7 @@ fn name_arg(p: &Parsed, usage: &str) -> Result<String, TenancyError> {
         Some(n) => Ok(n.clone()),
         None => crate::manage_interactive::ask("Server name: ")
             .map_err(TenancyError::Io)?
-            .ok_or_else(|| TenancyError::Validation(format!("usage: {usage}"))),
+            .ok_or_else(|| super::args::usage_error(format!("usage: {usage}"))),
     }
 }
 
@@ -172,7 +172,7 @@ pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
     apply_common(&mut spec, &p)?;
     let password = match (p.value("--password-env")?, p.has("--no-password")) {
         (Some(_), true) => {
-            return Err(TenancyError::Validation(
+            return Err(super::args::usage_error(
                 "--password-env and --no-password contradict each other — pass one".into(),
             ))
         }
@@ -210,7 +210,7 @@ pub(super) async fn edit_db_server<W: Write + Send, DB: TenantDb>(
         p.has("--clear-password"),
     ];
     if chosen.iter().filter(|c| **c).count() > 1 {
-        return Err(TenancyError::Validation(
+        return Err(super::args::usage_error(
             "pass one of --password-env, --prompt-password and --clear-password".into(),
         ));
     }

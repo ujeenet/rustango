@@ -17,6 +17,7 @@ use std::io::Write;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::cli_args::ArgError;
 use crate::sql::Pool;
 
 /// What a command returns on failure; any error converts with `?`.
@@ -118,8 +119,7 @@ impl Command {
 
 /// `--help` reached the command's [`ArgSpec`](crate::manage::ArgSpec).
 fn is_help(e: &CommandError) -> bool {
-    e.downcast_ref::<crate::cli_args::ArgError>()
-        .is_some_and(crate::cli_args::ArgError::is_help)
+    e.downcast_ref::<ArgError>().is_some_and(ArgError::is_help)
 }
 
 /// The validated commands of one run: unique, and none a built-in verb.
@@ -339,14 +339,20 @@ fn sweep_result(
     if sweep.failed() == 0 {
         return Ok(());
     }
-    let help = sweep.errors().find_map(|(_, e)| match e {
-        crate::tenancy::sweep::SweepError::Sweep(e) if is_help(e) => Some(e),
-        _ => None,
-    });
-    // Asked once, not once per tenant.
-    if let Some(usage) = help {
-        println!("{usage}");
+    // Every tenant gets the same arguments: a mistake is said once.
+    let usage: Vec<&ArgError> = sweep
+        .errors()
+        .filter_map(|(_, e)| match e {
+            crate::tenancy::sweep::SweepError::Sweep(e) => e.downcast_ref::<ArgError>(),
+            _ => None,
+        })
+        .collect();
+    if let Some(help) = usage.iter().find(|e| e.is_help()) {
+        println!("{help}");
         return Ok(());
+    }
+    if usage.len() == sweep.outcomes.len() && usage.iter().all(|e| *e == usage[0]) {
+        return Err(usage[0].clone().into());
     }
     let mut msg = format!(
         "{verb} failed for {} of {} tenant(s):",
@@ -371,19 +377,22 @@ enum OnTenants {
 /// `--tenant <slug>` / `--tenant=<slug>` or `--all-tenants` out of `args`,
 /// the rest kept in order.
 #[cfg(feature = "tenancy")]
-fn take_tenant_flags(args: Vec<String>) -> Result<(OnTenants, Vec<String>), CommandError> {
+fn take_tenant_flags(args: Vec<String>) -> Result<(OnTenants, Vec<String>), ArgError> {
     let mut on = OnTenants::None;
     let mut rest = Vec::with_capacity(args.len());
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         let asked = if arg == "--tenant" {
-            OnTenants::One(it.next().ok_or("--tenant needs a slug")?)
+            OnTenants::One(
+                it.next()
+                    .ok_or_else(|| ArgError::new("--tenant needs a slug"))?,
+            )
         } else if let Some(slug) = arg.strip_prefix("--tenant=") {
             OnTenants::One(slug.to_owned())
         } else if arg == "--all-tenants" {
             OnTenants::All
         } else if arg.starts_with("--all-tenants=") {
-            return Err("--all-tenants takes no value".into());
+            return Err(ArgError::new("--all-tenants takes no value"));
         } else {
             rest.push(arg);
             continue;
@@ -392,9 +401,9 @@ fn take_tenant_flags(args: Vec<String>) -> Result<(OnTenants, Vec<String>), Comm
             (OnTenants::None, asked) => asked,
             (OnTenants::All, OnTenants::All) => OnTenants::All,
             (OnTenants::One(_), OnTenants::One(v)) => {
-                return Err(format!("--tenant given twice (`{v}`)").into())
+                return Err(ArgError::new(format!("--tenant given twice (`{v}`)")))
             }
-            _ => return Err("--tenant and --all-tenants: pick one".into()),
+            _ => return Err(ArgError::new("--tenant and --all-tenants: pick one")),
         };
     }
     Ok((on, rest))

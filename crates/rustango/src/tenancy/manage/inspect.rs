@@ -10,12 +10,13 @@
 
 use std::io::Write;
 
+use crate::cli_args::ArgError;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::provision_store;
 use crate::tenancy::TenantDb;
 
-use super::args::next_value;
+use super::args::{next_value, positionals};
 
 /// Rows a page-less terminal can still scroll back through.
 const DEFAULT_LIMIT: i64 = 20;
@@ -33,12 +34,16 @@ const KINDS: &[&str] = &{
 };
 const STATES: &[&str] = &["pending", "running", "succeeded", "failed"];
 
+const LIST_RUNS_USAGE: &str = "list-runs [--limit <n>] [--kind <k>] [--state <s>]";
+const AUDIT_LOG_USAGE: &str =
+    "audit-log [--limit <n>] [--table <t>] [--pk <id>] [--operation <op>] [--source <s>]";
+
 /// Accept only a value the column can actually hold.
 fn one_of(raw: &str, flag: &str, allowed: &[&str]) -> Result<String, TenancyError> {
     if allowed.contains(&raw) {
         return Ok(raw.to_owned());
     }
-    Err(TenancyError::Validation(format!(
+    Err(super::args::usage_error(format!(
         "`{raw}` is not a {flag} value — try {}",
         allowed.join(", ")
     )))
@@ -52,7 +57,7 @@ fn parse_limit<'a, I: Iterator<Item = &'a String>>(
     raw.parse::<i64>()
         .ok()
         .filter(|n| *n > 0)
-        .ok_or_else(|| TenancyError::Validation(format!("{flag} expects a positive integer")))
+        .ok_or_else(|| super::args::usage_error(format!("{flag} expects a positive integer")))
 }
 
 /// `Auto<DateTime>` is unset until the row round-trips; a run read back
@@ -96,11 +101,7 @@ pub(super) async fn list_runs<W: Write + Send, DB: TenantDb>(
                     STATES,
                 )?);
             }
-            other => {
-                return Err(TenancyError::Validation(format!(
-                    "unknown flag `{other}` — list-runs takes --limit, --kind, --state"
-                )))
-            }
+            other => return Err(ArgError::unexpected("list-runs", other, LIST_RUNS_USAGE).into()),
         }
     }
 
@@ -147,13 +148,10 @@ pub(super) async fn show_run<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let raw = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .ok_or_else(|| TenancyError::Validation("show-run requires a run id".into()))?;
+    let [raw] = positionals(args, "show-run", "show-run <id>")?;
     let run_id = raw
         .parse::<i64>()
-        .map_err(|_| TenancyError::Validation(format!("`{raw}` is not a run id")))?;
+        .map_err(|_| super::args::usage_error(format!("`{raw}` is not a run id")))?;
 
     let registry = pools.registry_pool();
     let run = provision_store::run_by_id(&registry, run_id)
@@ -230,12 +228,7 @@ pub(super) async fn audit_log<W: Write + Send, DB: TenantDb>(
             "--pk" => filter.entity_pk = Some(next_value(&mut iter, "--pk")?),
             "--operation" => filter.operation = Some(next_value(&mut iter, "--operation")?),
             "--source" => filter.source = Some(next_value(&mut iter, "--source")?),
-            other => {
-                return Err(TenancyError::Validation(format!(
-                    "unknown flag `{other}` — audit-log takes --limit, --table, --pk, \
-                     --operation, --source"
-                )))
-            }
+            other => return Err(ArgError::unexpected("audit-log", other, AUDIT_LOG_USAGE).into()),
         }
     }
 

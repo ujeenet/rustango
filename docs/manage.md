@@ -1190,16 +1190,16 @@ Kubernetes](deploying-kubernetes.md) has the Job, the probes and the rollout ord
 
 #### Exit codes
 
-`manage dbmigrate apply`, `down` and the fleet exit with one code per outcome
+Every `manage` command exits with one code per outcome
 (`rustango::migrate::MigrateExit`). A generated `main` returns
 `rustango::manage::exit_code(&*e)`; an older `main` that returns
 `ExitCode::FAILURE` exits 1 for every error.
 
 | Code | Meaning | What to do |
 |---|---|---|
-| 0 | Everything applied. | Nothing. |
-| 1 | Any other error. | Read the log. |
-| 65 | Refused, or invalid input. | Fix the files or flags; a rerun changes nothing. |
+| 0 | Done, or `--help`. | Nothing. |
+| 1 | Any other error, such as a tenant that does not exist. | Read the log. |
+| 65 | Wrong arguments to any command, your own `ArgSpec` commands too. Or a migration is refused. | Fix the flags or files; a rerun changes nothing. |
 | 69 | The migrate lock was lost, a wait for it timed out, or its holder hung. | Retry. |
 | 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. | Run again; it resumes. |
 
@@ -2048,6 +2048,20 @@ accident:
 | `remind` | `usage: remind <user> …` (from `required(0)`) |
 | `remind --help` | Prints the usage, exit code 0 |
 
+A wrong argument exits with code 65, like in every built-in command. `ArgSpec`
+does not know what a value means, so check that yourself and return an
+`ArgError`. It gives the same exit code; a plain error gives 1:
+
+```rust
+use rustango::manage::ArgError;
+
+let days: u32 = a
+    .value("--days")?
+    .unwrap_or("7")
+    .parse()
+    .map_err(|_| ArgError::new("--days needs a number"))?;
+```
+
 `value` refuses a flag given twice; use `values` for one that can repeat. Reading
 a flag you never declared panics, so you find that mistake on the first run.
 
@@ -2064,7 +2078,8 @@ cargo run -- reset-link --all-tenants alice     # every active tenant
 ```
 
 A tenant that fails does not stop the others. At the end the command fails
-(exit code 1) and lists each failed tenant with its reason:
+(exit code 1) and lists each failed tenant with its reason. A wrong argument is
+wrong for every tenant, so it is said once, with exit code 65:
 
 ```text
 reset-link failed for 1 of 3 tenant(s):

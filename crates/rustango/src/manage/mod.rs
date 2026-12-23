@@ -72,6 +72,8 @@ mod exit;
 pub mod migrate;
 #[cfg(feature = "manage")]
 mod serve_args;
+#[cfg(all(test, feature = "manage", feature = "sqlite"))]
+mod usage_tests;
 #[cfg(feature = "manage")]
 pub(crate) mod workers;
 

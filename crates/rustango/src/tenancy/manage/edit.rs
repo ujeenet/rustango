@@ -11,6 +11,7 @@
 
 use std::io::Write;
 
+use crate::cli_args::ArgError;
 use crate::manage_interactive;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::org_edit::{apply_with_secrets, OrgPatch};
@@ -18,6 +19,10 @@ use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
 use super::args::next_value;
+
+const USAGE: &str = "edit-tenant <slug> [--display-name <s>] [--host-pattern <s>] \
+     [--path-prefix <s>] [--port <n>] [--database-url <url>] \
+     [--activate | --deactivate] [--clear host-pattern|path-prefix|port]";
 
 /// The slug and the patch, from argv.
 fn parse_args(args: &[String]) -> Result<(Option<String>, OrgPatch), TenancyError> {
@@ -59,23 +64,19 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, OrgPatch), TenancyErro
                     // state to ask for — `--display-name ""` is the whole
                     // of what clearing it could mean.
                     other => {
-                        return Err(TenancyError::Validation(format!(
+                        return Err(super::args::usage_error(format!(
                             "cannot clear `{other}` — the clearable fields are host-pattern, \
                              path-prefix, port"
                         )))
                     }
                 }
             }
-            other if other.starts_with("--") => {
-                return Err(TenancyError::Validation(format!(
-                    "unknown flag `{other}` — run `edit-tenant --help`"
-                )))
+            other if other.starts_with('-') => {
+                return Err(ArgError::unexpected("edit-tenant", other, USAGE).into())
             }
             positional => {
                 if slug.is_some() {
-                    return Err(TenancyError::Validation(format!(
-                        "unexpected argument `{positional}`"
-                    )));
+                    return Err(ArgError::unexpected("edit-tenant", positional, USAGE).into());
                 }
                 slug = Some(positional.to_owned());
             }
@@ -95,7 +96,7 @@ pub(super) async fn edit_tenant<W: Write + Send, DB: TenantDb>(
         Some(s) => s,
         None => manage_interactive::ask("Tenant slug: ")
             .map_err(TenancyError::Io)?
-            .ok_or_else(|| TenancyError::Validation("edit-tenant requires a slug".into()))?,
+            .ok_or_else(|| super::args::usage_error("edit-tenant requires a slug".into()))?,
     };
 
     let registry = pools.registry_pool();

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rustango::manage::{CommandContext, CommandError};
+use rustango::manage::{ArgError, ArgSpec, CommandContext, CommandError};
 use rustango::migrate::library::{Library, LibraryError, SyncReport};
 use rustango::sql::Pool;
 
@@ -29,14 +29,14 @@ pub async fn sync_migrations(dir: &Path, pool: &Pool) -> Result<SyncReport, Libr
     .await
 }
 
-const USAGE: &str = "usage: manage schedules sync [<migrations dir>]";
+const USAGE: &str = "schedules sync [<migrations dir>]";
 
 async fn command(mut ctx: CommandContext, args: Vec<String>) -> Result<(), CommandError> {
-    let dir = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["sync"] => "migrations",
-        ["sync", dir] if !dir.starts_with('-') => dir,
-        _ => return Err(USAGE.into()),
-    };
+    let args = ArgSpec::new(USAGE).positionals(2).parse(&args)?;
+    if args.required(0)? != "sync" {
+        return Err(ArgError::new(format!("usage: {USAGE}")).into());
+    }
+    let dir = args.positional(1).unwrap_or("migrations");
     let report = sync_migrations(Path::new(dir), ctx.pool()).await?;
     let out = ctx.stdout();
     for path in &report.written {

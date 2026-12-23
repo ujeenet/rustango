@@ -115,11 +115,11 @@ pub(super) fn parse_inspectdb_args(args: &[String]) -> Result<InspectdbArgs, Mig
                 out.crate_root = trimmed.to_owned();
             }
             "--help" | "-h" => {
-                return Err(MigrateError::Validation(
-                    "USAGE: manage inspectdb [--schema <name>] [--table <name>] \
-                     [--crate <name>]"
-                        .into(),
-                ));
+                return Err(crate::cli_args::ArgError::help_text(
+                    "inspectdb [--schema <name>] [--table <name>] \
+                     [--crate <name>]",
+                )
+                .into());
             }
             other => {
                 return Err(MigrateError::Validation(format!(

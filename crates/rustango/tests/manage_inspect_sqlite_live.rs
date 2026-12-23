@@ -183,7 +183,7 @@ async fn show_run_refuses_a_non_id_and_names_a_missing_one() {
     assert!(err.contains("4242"), "{err}");
 
     let err = b.run(&["show-run"]).await.expect_err("no id at all");
-    assert!(err.contains("run id"), "{err}");
+    assert!(err.contains("show-run <id>"), "{err}");
 }
 
 #[tokio::test]
