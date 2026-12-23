@@ -5,6 +5,16 @@ All notable changes to `rustango-schedules`. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The admin pages find the queue that `install` got, not one by its type. "Run now" stores the job, and a worker takes it at
+  its next poll. A job without a handler is stored too, and waits.
+
+### Fixed
+
+- The pages work when the app wraps its queue in a type of its own, such as `traced_queue`. They said that the server runs
+  no schedules.
+
 ## [0.1.0] — 2026-12-22
 
 The first version. It needs rustango 0.98.
