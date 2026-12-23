@@ -66,6 +66,19 @@ pub enum TenancyError {
         reason: String,
     },
 
+    /// An app's provisioning hook failed or panicked:
+    /// [`on_tenant_provisioned`](super::TenantPools::on_tenant_provisioned),
+    /// [`on_first_admin`](super::TenantPools::on_first_admin) or
+    /// [`on_tenant_purged`](super::TenantPools::on_tenant_purged). The run
+    /// shows a reference; `reason` is in the server log.
+    #[error("tenant `{slug}`: the app's {hook} hook failed: {reason}")]
+    #[non_exhaustive]
+    ProvisionHook {
+        slug: String,
+        hook: &'static str,
+        reason: String,
+    },
+
     /// I/O failure when writing user-facing output through the
     /// `manage` runner's writer (broken pipe etc.).
     #[error(transparent)]

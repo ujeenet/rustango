@@ -446,7 +446,38 @@ pub struct TenancySettings {
     /// `host[:port]`; never the apex or a tenant's host. Applied by
     /// `Cli::with_settings`; `RUSTANGO_SSO_CENTRAL_HOST` wins over it.
     pub sso_central_host: Option<String>,
+    /// How new tenants are named and placed. Applied by `Cli::with_settings`;
+    /// see [`ProvisionSettings`].
+    pub provision: Option<ProvisionSettings>,
 }
+
+/// `[tenancy.provision]`: defaults for a new tenant, so an operator types
+/// only its name.
+///
+/// ```toml
+/// [tenancy.provision]
+/// # The database a saved server creates; `{random:N}` is N lowercase hex.
+/// database_name = "app_{random:12}_web"
+/// # The saved server a name-only tenant goes to when several are saved.
+/// default_server = "main"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ProvisionSettings {
+    /// The name of a database made on a saved server. Placeholders:
+    /// `{slug}`, `{slug_underscored}` and `{random:N}` (N lowercase hex
+    /// digits, 1 to 32). Unset: the slug.
+    pub database_name: Option<String>,
+    /// The saved server a tenant created by name only goes to. Unset: the
+    /// only active one, when exactly one is saved.
+    pub default_server: Option<String>,
+}
+
+with_setters!(ProvisionSettings {
+    with_database_name => database_name: Option<String>,
+    with_default_server => default_server: Option<String>,
+});
 
 /// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
 /// mode: schema) name is matched against `pattern`, and every logical
@@ -507,6 +538,7 @@ with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
     with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
     with_sso_central_host => sso_central_host: Option<String>,
+    with_provision => provision: Option<ProvisionSettings>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no

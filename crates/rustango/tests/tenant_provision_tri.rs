@@ -1914,6 +1914,211 @@ async fn concurrent_creates_make_one_tenant(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+// ------------------------------------------------- names and app hooks
+
+/// Whether database `name` exists on the env's server, or as a file.
+async fn named_database_exists(env: &Env, name: &str) -> bool {
+    if !env.server_backend() {
+        return env.dir("tenants").join(format!("{name}.db")).exists();
+    }
+    env.database_exists(name).await
+}
+
+/// The main database name recorded for `slug`.
+async fn main_database(env: &Env, slug: &str) -> String {
+    let org = env.org(slug).await.expect("the tenant");
+    TenantDatabase::of_org(&env.registry, &org)
+        .await
+        .expect("records")
+        .expect("a record")
+        .database_name
+}
+
+/// A name alone makes the slug, picks the only saved server, names the
+/// database by the template, runs the app's steps and its extra database,
+/// and a purge drops both databases.
+async fn a_name_alone_creates_a_tenant_with_app_setup(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "a_name_alone_creates_a_tenant_with_app_setup")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    env.add_server("main").await;
+    let good = env.dir("good");
+    let a = slug("café-named");
+    // The slug made from the name.
+    let a = a.replace('é', "e");
+    let name = format!("TP{} Café Named", std::process::id());
+    typed!(env.registry, p => named_create(&env, &good, p, &name, &a).await);
+}
+
+async fn named_create<DB: rustango::tenancy::TenantDb>(
+    env: &Env,
+    dir: &Path,
+    pools: TenantPools<DB>,
+    name: &str,
+    expected: &str,
+) {
+    use rustango::tenancy::decommission::{decommission, Action};
+    use rustango::tenancy::DatabaseNameTemplate;
+    let pools = pools
+        .tenant_database_name_template(DatabaseNameTemplate::parse("tpl_{random:10}").unwrap())
+        .on_tenant_provisioned(|ctx| async move {
+            ctx.create_database("{own}_extra").await?;
+            // A rerun asks again; the tenant already has it.
+            ctx.create_database("{own}_extra").await?;
+            ctx.step("seed", async { Ok(()) }).await?;
+            Ok(())
+        });
+    let mut request = ProvisionRequest::named(name);
+    request.host_pattern = Some(format!("{expected}.localhost"));
+    let (_, outcome) = provision::provision_tenant_recorded(
+        &pools, &env.url, dir, &request, None, None, None,
+    )
+    .await
+    .expect("a name alone is enough");
+    assert_eq!(outcome.slug, expected);
+    let own = main_database(env, expected).await;
+    assert!(own.starts_with("tpl_") && own.len() == 14, "{own}");
+    let extra = format!("{own}_extra");
+    assert!(named_database_exists(env, &own).await, "{own}");
+    assert!(named_database_exists(env, &extra).await, "{extra}");
+    let steps = env.steps(expected).await;
+    for step in ["app:seed:ok", "app_database:ok", "activate:ok"] {
+        assert!(steps.iter().any(|s| s == step), "{step}: {steps:?}");
+    }
+    // The setup ran before the tenant went live.
+    let seed = steps.iter().position(|s| s == "app:seed:ok").unwrap();
+    let live = steps.iter().position(|s| s == "activate:ok").unwrap();
+    assert!(seed < live, "{steps:?}");
+
+    // Rerun: the extra database is kept, nothing new is made.
+    provision::rerun_setup(&pools, expected, Some("test"))
+        .await
+        .expect("rerun");
+    assert_eq!(env.records(expected).await.len(), 2);
+
+    let report = decommission(
+        &pools,
+        expected,
+        Action::Purge {
+            purge_database: true,
+        },
+    )
+    .await
+    .expect("purge");
+    assert_eq!(report.app_databases_dropped, vec![extra.clone()]);
+    assert!(!named_database_exists(env, &extra).await, "{extra} left");
+    assert!(!named_database_exists(env, &own).await, "{own} left");
+    assert!(env.records(expected).await.is_empty());
+}
+
+/// A failing app hook undoes its own work, drops its database and rolls
+/// the tenant back.
+async fn a_failing_app_hook_rolls_back(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "a_failing_app_hook_rolls_back")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("hook-fails");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    let good = env.dir("good");
+    let undone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = undone.clone();
+    let ok = typed!(env.registry, p => {
+        let undone = undone.clone();
+        let p = p.on_tenant_provisioned(move |ctx| {
+            let undone = undone.clone();
+            async move {
+                ctx.create_database("{own}_extra").await?;
+                ctx.on_rollback(move || async move {
+                    undone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                });
+                ctx.step("boom", async { Err::<(), _>("injected hook failure".into()) })
+                    .await
+            }
+        });
+        provision::provision_tenant_recorded(
+            &p, &env.url, &good,
+            &rustango::testkit::routed(ProvisionRequest::on_server(&a, "main")),
+            None, None, None,
+        )
+        .await
+    });
+    let err = ok.expect_err("the hook fails the run");
+    // The hook's failure, and what the rollback dropped; never the cause.
+    let text = err.to_string();
+    assert!(text.contains("dropped"), "{text}");
+    assert!(!text.contains("injected hook failure"), "{text}");
+    assert!(seen.load(std::sync::atomic::Ordering::SeqCst), "undo ran");
+    assert!(env.org(&a).await.is_none(), "the tenant is gone");
+    assert!(env.records(&a).await.is_empty(), "the records are gone");
+    assert!(
+        !named_database_exists(&env, &format!("{a}_extra")).await,
+        "the extra database is gone"
+    );
+    assert!(env.nothing_left(&a).await, "the tenant's database is gone");
+    let steps = env.steps(&a).await;
+    assert!(steps.iter().any(|s| s == "app:boom:failed"), "{steps:?}");
+    // The cause is withheld from the run.
+    assert!(!env.trail().await.contains("injected hook failure"));
+}
+
+/// An app that makes the first admin itself: rustango makes none, and the
+/// app's link is the handover.
+async fn the_app_makes_the_first_admin(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "the_app_makes_the_first_admin")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("app-admin");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    let good = env.dir("good");
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let got = asked.clone();
+    let outcome = typed!(env.registry, p => {
+        let asked = asked.clone();
+        let p = p.on_first_admin(move |req| {
+            let asked = asked.clone();
+            async move {
+                *asked.lock().unwrap() = req.admin().email().to_owned();
+                Ok(rustango::tenancy::AppAdmin::new()
+                    .user_id(7)
+                    .set_password_link("https://app.example/invite/abc"))
+            }
+        });
+        let mut request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+        request.first_admin =
+            Some(rustango::tenancy::FirstAdmin::new("owner@example.com", None).unwrap());
+        provision::provision_tenant_recorded(&p, &env.url, &good, &request, None, None, None)
+            .await
+            .expect("provisioned")
+            .1
+    });
+    assert_eq!(*got.lock().unwrap(), "owner@example.com");
+    let admin = outcome.first_admin.expect("the app's admin");
+    assert!(admin.made_by_app());
+    assert_eq!(admin.user_id, 7);
+    env.clean(&[&a]).await;
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -1938,5 +2143,8 @@ tri_dialect_test! {
         concurrent_creates_make_one_tenant,
         the_engine_migrates_every_app_dir,
         the_api_runs_the_engine_steps,
+        a_name_alone_creates_a_tenant_with_app_setup,
+        a_failing_app_hook_rolls_back,
+        the_app_makes_the_first_admin,
     ],
 }

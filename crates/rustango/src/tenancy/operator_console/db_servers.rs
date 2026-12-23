@@ -427,6 +427,15 @@ impl ServerProbe {
         self.status == "ok"
     }
 
+    /// Add `line` to the probe's note.
+    pub(super) fn with_note(mut self, line: &str) -> Self {
+        self.note = Some(match self.note.take() {
+            Some(n) => format!("{n} {line}"),
+            None => line.to_owned(),
+        });
+        self
+    }
+
     pub(super) fn bad(message: String) -> Self {
         Self {
             status: "bad",

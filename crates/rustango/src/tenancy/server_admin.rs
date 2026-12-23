@@ -723,6 +723,78 @@ impl ServerAdmin {
             .map_err(|e| exists_as(e, || TenantDbError::DatabaseExists(name.clone())))
     }
 
+    /// Create `name` for a tenant's app, then grant `login` all rights on it,
+    /// as on the tenant's own database. SQLite makes the file and grants
+    /// nothing. A failed grant drops the new database again.
+    ///
+    /// # Errors
+    /// [`TenantDbError::DatabaseExists`], a missing right, or the step's error.
+    pub(crate) async fn create_app_database(
+        &self,
+        name: &DatabaseName,
+        login: Option<&Login>,
+    ) -> Result<(), TenantDbError> {
+        let (pool, url, timeout, caps) = match &self.target {
+            Target::Sqlite { dir } => return create_sqlite(dir, name).map(drop),
+            Target::Server {
+                pool,
+                origin: Origin::Url { url, timeout },
+                caps,
+            } => (pool, url, *timeout, caps),
+            Target::Server { .. } => return Err(TenantDbError::Unsupported(BORROWED)),
+        };
+        self.create_database_alone(name).await?;
+        let Some(login) = login else {
+            return Ok(());
+        };
+        let granted = async {
+            let logins = pool
+                .dialect()
+                .logins()
+                .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+            let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
+                "the admin URL has no host to reuse",
+            ))?;
+            let own = Grant::new(
+                GrantTarget::Own(LoginScope::database(server, name.into())),
+                Rights::Migrate,
+            );
+            let grants = logins
+                .grant_sql(caps, &own, &login.account())
+                .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
+            let (on_server, inside): (Vec<_>, Vec<_>) =
+                grants.iter().partition(|g| g.at == At::Server);
+            for g in &on_server {
+                step(pool, &g.sql, "grant a login an app database").await?;
+            }
+            if !inside.is_empty() {
+                let db = connect_to(url, name.as_str(), timeout).await?;
+                let mut res = Ok(());
+                for g in &inside {
+                    res = step(&db, &g.sql, "grant a login an app database").await;
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                db.close().await;
+                res?;
+            }
+            Ok::<_, TenantDbError>(())
+        }
+        .await;
+        if let Err(cause) = granted {
+            if let Err(undo) = self.drop_database(name, None).await {
+                return Err(TenantDbError::RollbackFailed {
+                    cause: Box::new(cause),
+                    undo: Box::new(undo),
+                    leftover: format!("database `{name}`"),
+                });
+            }
+            return Err(cause);
+        }
+        Ok(())
+    }
+
     /// The admin URL a server admin logged in with.
     pub(crate) fn admin_url(&self) -> Option<&str> {
         match &self.target {

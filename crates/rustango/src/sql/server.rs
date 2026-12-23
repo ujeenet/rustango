@@ -308,11 +308,11 @@ impl LoginScope {
     }
 }
 
-/// A tenant database name: a tenant slug (`[a-z0-9-]`, at most 63
-/// characters, no hyphen at either end), never a system database.
+/// A tenant database name: `[a-z0-9_-]`, at most 63 characters, a letter
+/// or digit at either end, never a system database.
 ///
-/// No `_` or `%` either, so the name is also safe in MySQL's
-/// `GRANT … ON db.*`, where both are wildcards.
+/// No `%`. A `_` is a wildcard in MySQL's `GRANT … ON db.*`, so every grant
+/// on a database escapes it (see the MySQL login dialect).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DatabaseName(String);
 
@@ -326,10 +326,15 @@ impl DatabaseName {
                 "database name `{name}` must be 1 to 63 characters"
             )));
         }
-        let legal = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        if !name.bytes().all(legal) || name.starts_with('-') || name.ends_with('-') {
+        let legal = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
+        let ends = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        if !name.bytes().all(legal)
+            || !ends(name.as_bytes().first())
+            || !ends(name.as_bytes().last())
+        {
             return Err(InvalidName(format!(
-                "database name `{name}` may hold only lowercase letters, digits and inner hyphens"
+                "database name `{name}` may hold only lowercase letters, digits, `_` and `-`, \
+                 with a letter or digit at each end"
             )));
         }
         if is_system_database(&name) {
@@ -898,12 +903,14 @@ mod tests {
     #[test]
     fn database_name_is_a_slug_and_not_a_system_database() {
         assert_eq!(db("acme-shop").as_str(), "acme-shop");
+        assert_eq!(db("app_0a1b2c3d4e5f_web").as_str(), "app_0a1b2c3d4e5f_web");
         for bad in [
             "",
             "-a",
             "a-",
+            "_a",
+            "a_",
             "Acme",
-            "a_b",
             "a%b",
             "a\"b",
             "a`b",

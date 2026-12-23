@@ -805,6 +805,8 @@ pub struct TenantPools<DB: TenantDb> {
     maintenance_read: std::sync::Mutex<Option<std::time::Instant>>,
     /// Run on each tenant after its migrations.
     migrated_hooks: super::MigratedHooks,
+    /// The app's provisioning hooks and database-name rule.
+    provision_hooks: super::provision_hooks::ProvisionHooks,
 }
 
 /// A tenant in maintenance: the cache run id it was parked at, and when its
@@ -944,6 +946,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             watching_maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_read: std::sync::Mutex::new(None),
             migrated_hooks: super::MigratedHooks::default(),
+            provision_hooks: super::provision_hooks::ProvisionHooks::default(),
         }
     }
 
@@ -1098,6 +1101,119 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self.migrated_hooks
     }
 
+    /// Run `hook` on each new tenant after its migrations and first admin,
+    /// before it goes live: the app's own setup, such as another service's
+    /// records, a queue, or a database of its own
+    /// ([`ProvisionContext::create_database`](super::ProvisionContext::create_database)).
+    /// Several hooks run in the order added.
+    ///
+    /// Each step it wraps in [`ProvisionContext::step`](super::ProvisionContext::step)
+    /// shows in the run's log as it happens. A hook that fails or panics
+    /// fails the run: what it registered with
+    /// [`ProvisionContext::on_rollback`](super::ProvisionContext::on_rollback)
+    /// is undone, then the run rolls back as for any failed step.
+    ///
+    /// Write it so that running it again changes nothing. It runs again
+    /// when a failed run is resumed and when an operator chooses "Rerun
+    /// setup"; [`ProvisionContext::is_rerun`](super::ProvisionContext::is_rerun)
+    /// says which. Keep it short: the run waits for it. Long work is
+    /// queued here and finished elsewhere.
+    #[must_use]
+    pub fn on_tenant_provisioned<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::ProvisionContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), super::provision_hooks::HookError>>
+            + Send
+            + 'static,
+    {
+        self.provision_hooks.push_provisioned(hook);
+        self
+    }
+
+    /// Run `hook` when a tenant is purged, after it stops serving and
+    /// before its storage is dropped: delete what
+    /// [`Self::on_tenant_provisioned`] made outside rustango. Databases made
+    /// with `create_database` are dropped by the purge itself. A failure
+    /// stops the purge with the tenant inactive; a retry runs it again.
+    #[must_use]
+    pub fn on_tenant_purged<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::TenantPurged) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), super::provision_hooks::HookError>>
+            + Send
+            + 'static,
+    {
+        self.provision_hooks.push_purged(hook);
+        self
+    }
+
+    /// Make a new tenant's first admin with `hook`, in the app's own user
+    /// table, instead of a `rustango_users` superuser. The hook returns the
+    /// set-password link to hand over, mailed or shown once as rustango's
+    /// own is; with no link the app hands over itself. A second call
+    /// replaces the first.
+    #[must_use]
+    pub fn on_first_admin<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::FirstAdminRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<super::AppAdmin, super::provision_hooks::HookError>>
+            + Send
+            + 'static,
+    {
+        self.provision_hooks.set_first_admin(hook);
+        self
+    }
+
+    /// Lines for a tenant's status panel on the operator console and in
+    /// the admin, such as the state of a service the setup started. Shown
+    /// as text. A second call replaces the first.
+    #[must_use]
+    pub fn tenant_status<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::StatusRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<
+                Output = Result<Vec<super::StatusLine>, super::provision_hooks::HookError>,
+            > + Send
+            + 'static,
+    {
+        self.provision_hooks.set_status(hook);
+        self
+    }
+
+    /// Name the database a saved server creates for a new tenant with
+    /// `name`, over `[tenancy.provision] database_name`. It is called again
+    /// when the name is taken, up to five times.
+    #[must_use]
+    pub fn tenant_database_name<F>(mut self, name: F) -> Self
+    where
+        F: Fn(&super::provision::ProvisionRequest) -> String + Send + Sync + 'static,
+    {
+        self.provision_hooks
+            .set_database_name(super::provision_hooks::NameRule::Code(Arc::new(name)));
+        self
+    }
+
+    /// [`Self::tenant_database_name`] from a template such as `app_{random:12}_web`.
+    #[must_use]
+    pub fn tenant_database_name_template(mut self, template: super::DatabaseNameTemplate) -> Self {
+        self.provision_hooks
+            .set_database_name(super::provision_hooks::NameRule::Template(template));
+        self
+    }
+
+    /// The provisioning hooks the caller collected.
+    pub(crate) fn with_provision_hooks(
+        mut self,
+        hooks: &super::provision_hooks::ProvisionHooks,
+    ) -> Self {
+        self.provision_hooks.extend(hooks);
+        self
+    }
+
+    pub(crate) fn provision_hooks(&self) -> &super::provision_hooks::ProvisionHooks {
+        &self.provision_hooks
+    }
+
     /// Same registry, config and secrets resolver; empty caches.
     pub(crate) fn fresh(&self) -> Self {
         self.on_registry(self.registry.clone())
@@ -1112,6 +1228,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         pools.secrets_for_logins = Arc::clone(&self.secrets_for_logins);
         pools.database_name = Arc::clone(&self.database_name);
         pools.migrated_hooks = self.migrated_hooks.clone();
+        pools.provision_hooks = self.provision_hooks.clone();
         pools
     }
 }

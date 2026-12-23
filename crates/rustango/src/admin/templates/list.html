@@ -48,6 +48,9 @@
 {% if can_add %}
   <a href="{{ admin_prefix }}/{{ model.table }}/new" class="btn btn-primary btn-sm add-link"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a>
 {% endif %}
+    {% for link in view_links | default(value=[]) %}
+    <a class="btn btn-ghost btn-sm view-link" href="{{ link.url }}">{{ link.label }}</a>
+    {% endfor %}
 {% endblock topbar_actions %}
 {% block body %}
 {% set selectable = actions and actions | length > 0 and not read_only %}

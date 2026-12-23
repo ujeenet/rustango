@@ -1001,6 +1001,7 @@ pub(crate) async fn table_view(
         "read_only": read_only,
         "managed_elsewhere": crate::auth::grants::managed_elsewhere(model.table),
         "can_add": may_add(&state, &parts, model.table),
+        "view_links": state.view_links(model.table, None),
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.
         "search_help_text": admin_cfg.search_help_text,
@@ -2312,6 +2313,7 @@ pub(crate) async fn detail_view(
         "audit_entries": audit_entries_ctx,
         "user_roles_panel": user_roles_ctx,
         "inline_panels": inline_panels_ctx,
+        "view_links": state.view_links(model.table, Some(&pk_text)),
     });
     let html = render_with_chrome(
         "detail.html",

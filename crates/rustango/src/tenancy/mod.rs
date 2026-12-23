@@ -55,6 +55,8 @@ pub mod __sealed {
 }
 
 pub mod admin;
+/// Tenant pages in the registry admin: new tenant, rerun setup, purge.
+mod admin_tenants;
 /// Who may enter the tenant console, and where its sessions are minted.
 pub(crate) mod console_access;
 /// The tenant console's two-factor steps: the code after sign-in, and enrolment.
@@ -134,6 +136,9 @@ pub mod preflight;
 /// Standing up a tenant — the steps the `create-tenant` verb runs,
 /// callable from anything that is not a terminal.
 pub mod provision;
+/// What an app adds to provisioning: a slug from a name, the database-name
+/// template, and hooks that run inside the run.
+pub mod provision_hooks;
 /// Durable record of provisioning runs and their events, so a run
 /// survives a reconnect and is readable from a second pod.
 pub mod provision_store;
@@ -240,6 +245,10 @@ pub use pools::{
     PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
 };
 pub use pools_handle::TenantPoolsHandle;
+pub use provision_hooks::{
+    slug_from_name, AppAdmin, DatabaseNameTemplate, FirstAdminRequest, ProvisionContext,
+    StatusLine, StatusRequest, TenantPurged,
+};
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;
 pub(crate) use resolver::{host_is_apex, ApexPathPrefixResolver};

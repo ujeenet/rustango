@@ -99,16 +99,19 @@ pub enum RunKind {
     AdoptLogin,
     /// A tenant's `login_generation` raised: a new password for its login.
     RotateLogin,
+    /// The app's setup hooks run again on a live tenant.
+    Setup,
 }
 
 impl RunKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Provision,
         Self::Migrate,
         Self::Purge,
         Self::RotatePassword,
         Self::AdoptLogin,
         Self::RotateLogin,
+        Self::Setup,
     ];
 
     #[must_use]
@@ -120,6 +123,7 @@ impl RunKind {
             Self::RotatePassword => "rotate_password",
             Self::AdoptLogin => "adopt_login",
             Self::RotateLogin => "rotate_login",
+            Self::Setup => "setup",
         }
     }
 
@@ -133,6 +137,7 @@ impl RunKind {
             "rotate_password" => Self::RotatePassword,
             "adopt_login" => Self::AdoptLogin,
             "rotate_login" => Self::RotateLogin,
+            "setup" => Self::Setup,
             _ => Self::Provision,
         }
     }
@@ -147,6 +152,7 @@ impl RunKind {
             Self::RotatePassword => "Rotating the database password of",
             Self::AdoptLogin => "Moving to its own login",
             Self::RotateLogin => "Rotating the login of",
+            Self::Setup => "Rerunning the setup of",
         }
     }
 }
@@ -385,6 +391,11 @@ impl RunText {
         Self(format!(
             "the set-password link was not mailed; run `set-password-link {slug} {username}`"
         ))
+    }
+
+    /// Text an app's step reported: validated names only.
+    pub(crate) fn app(text: String) -> Self {
+        Self(text)
     }
 
     /// A validation (or busy) error's own text; `None` for a cause to withhold.

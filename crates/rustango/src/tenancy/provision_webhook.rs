@@ -228,6 +228,9 @@ pub struct ProvisionPayload {
     /// Unix seconds. Checked against
     /// [`WebhookConfig::timestamp_tolerance`].
     pub timestamp: i64,
+    /// Blank or missing: made from `display_name`, as a new tenant needs
+    /// one or the other.
+    #[serde(default)]
     pub slug: String,
     #[serde(default)]
     pub display_name: Option<String>,
@@ -357,7 +360,7 @@ async fn handle(
     }
 
     // ---- 2. Only now is the body worth parsing ----
-    let payload: ProvisionPayload = crate::text::json::parse_max(body, PAYLOAD_MAX_BYTES)
+    let mut payload: ProvisionPayload = crate::text::json::parse_max(body, PAYLOAD_MAX_BYTES)
         .map_err(|e| Refusal::Malformed(format!("payload is not the expected JSON: {e}")))?;
 
     // ---- 3. Replay window ----
@@ -376,6 +379,7 @@ async fn handle(
     // passing this check — is settled by the unique constraint on
     // `idempotency_key` when the second tries to open its run.
     let registry = state.provisioner.registry();
+    let mut retried_slug = None;
     if let Some(existing) = store::run_by_idempotency_key(&registry, &payload.event_id)
         .await
         .map_err(|e| Refusal::Internal(e.to_string()))?
@@ -392,10 +396,36 @@ async fn handle(
                 duplicate: true,
             });
         }
+        retried_slug = Some(existing.slug).filter(|s| !s.is_empty());
+    }
+
+    // A name alone: the slug the first delivery made, or a free one.
+    if payload.slug.trim().is_empty() {
+        let name = payload
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| Refusal::Malformed("send `slug` or `display_name`".to_owned()))?;
+        payload.slug = match retried_slug {
+            Some(slug) => slug,
+            None => super::provision_hooks::free_slug(&registry, name)
+                .await
+                .map_err(|e| Refusal::Internal(e.to_string()))?,
+        };
     }
 
     // ---- 5. Build the request under the URL policy ----
     let request = build_request(&state.config, &payload)?;
+    // The default server, for a policy that names none.
+    let request = state
+        .provisioner
+        .complete(&request)
+        .await
+        .map_err(|e| match e {
+            super::TenancyError::Validation(m) => Refusal::Policy(m),
+            e => Refusal::Internal(e.to_string()),
+        })?;
     if request.first_admin.is_some()
         && !state
             .provisioner
@@ -462,7 +492,10 @@ async fn handle(
                     let mailed = outcome.first_admin.as_ref().is_none_or(|a| {
                         matches!(
                             a.handover,
-                            Some(super::first_admin::Handover::Mailed { .. })
+                            Some(
+                                super::first_admin::Handover::Mailed { .. }
+                                    | super::first_admin::Handover::ByApp
+                            )
                         )
                     });
                     // Never the link: name the verb that issues a new one.
@@ -520,7 +553,9 @@ fn build_request(
     payload: &ProvisionPayload,
 ) -> Result<ProvisionRequest, Refusal> {
     if payload.slug.trim().is_empty() {
-        return Err(Refusal::Malformed("`slug` must not be empty".to_owned()));
+        return Err(Refusal::Malformed(
+            "send `slug` or `display_name`".to_owned(),
+        ));
     }
     // A slug becomes a database name, a schema name and a subdomain
     // label. Anything outside this set is either a quoting problem
