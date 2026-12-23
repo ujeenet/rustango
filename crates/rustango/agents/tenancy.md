@@ -54,19 +54,19 @@ fn main() {} // in an app: `app().run().await`
 
 ```bash
 cargo run -- create-tenant acme --mode database --database-url "postgres://..."
+cargo run -- create-tenant "Acme Corp"   # only a name: slug, server and database name are made for you
 ```
 
 ## Options
 
-- Storage: a database per tenant (all backends) or `--mode schema` (PostgreSQL only).
-- A request finds its tenant by host (`acme.app.com`) or by path (`app.com/acme`).
+- Storage: a database per tenant (all backends) or `--mode schema` (PostgreSQL only). A request finds its tenant by host (`acme.app.com`) or by path (`app.com/acme`).
 - `t.pool()` for queries; the `Tenant` extractor also holds one connection for the request.
-- Background loop: `Cli::tenant_tasks(|pools| ..)` and `pools.for_each_tenant(..)`.
-- Pool sizes: `Builder::tenant_pools(TenantPoolsConfig::default()..)`.
+- Background loop: `Cli::tenant_tasks(|pools| ..)` and `pools.for_each_tenant(..)`. Pool sizes: `Builder::tenant_pools(TenantPoolsConfig::default()..)`.
+- Your own setup for each new tenant: `TenantPools::on_tenant_provisioned(|ctx| ..)`. In it, `ctx.create_database("{own}_extra")` makes one more database for the tenant; a purge drops it again.
 
 ## Errors
 
-- 404: no active tenant fits the host or the path. `TenancyError` for wrong setup.
+- 404: no active tenant fits the host or the path. `TenancyError` for wrong setup; `TenancyError::Naming` when a name-only tenant gets no free slug, no free database name, or no default server (two servers saved and none picked).
 
 ## Traps
 

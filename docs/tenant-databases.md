@@ -327,7 +327,15 @@ them.
 
 `migrate-tenant-storage` away from a recorded database deletes its record
 with the move. The old database and its login stay on the server; the command
-names both, to drop by hand once the new location is healthy.
+names both, to drop by hand once the new location is healthy. A tenant with
+databases its app made (`create_database`) is refused: purge it, or keep it
+on its server.
+
+A purge drops only the app databases rustango really made. A record of one it
+never made (the name was taken by a database that is not the tenant's) is
+deleted, and the database is left alone. Sessions opened with
+`ctx.database_url(..)` are ended first; on MySQL the tenant login's grant on
+the database is taken back too.
 
 ## 7. Create a tenant from its name
 
@@ -359,7 +367,12 @@ A first argument that is a legal slug is the slug. Anything else is the
 name. `--resume` needs the slug.
 
 Webhook: send `display_name` and leave out `slug`. A retry of the same
-`event_id` keeps the slug the first delivery made.
+`event_id` keeps the slug the first delivery made, while no other tenant has
+taken it. If one has, the retry makes a new slug from the name.
+
+A slug made from a name also skips a slug another create is still working
+on, and names the database or schema checks refuse, such as `public` or
+`postgres`: `Public` becomes `public-2`.
 
 Code: `ProvisionRequest::named("Café Ünïon")`.
 
@@ -368,8 +381,11 @@ Code: `ProvisionRequest::named("Café Ünïon")`.
 1. `[tenancy.provision] default_server`, when set;
 2. else the one active saved server of the registry's backend, when there is
    exactly one;
-3. else, on Postgres, schema mode;
-4. else the run stops and says to save a server or set `default_server`.
+3. else, when no server of that backend is saved at all, schema mode on
+   Postgres;
+4. else the run stops with `NamingError::NoDefaultServer` (two servers
+   saved and none picked) or `NamingError::NoServer`. It never quietly picks
+   schema mode once a server is saved.
 
 ## 8. Database names: `[tenancy.provision]`
 
@@ -496,14 +512,18 @@ itself:
 ```
 
 The run shows the app's link once, as it shows its own. Without a link, the
-console says the app sends its own invitation.
+console says the app sends its own invitation. A resumed run calls the hook
+again with `req.is_rerun()` set: return the admin you made last time, do not
+make a second one. The audit log gets an entry for the app's admin, as for
+rustango's own.
 
 ## 10. The registry admin
 
 With tenant provisioning on, the registry admin's **Organizations** page has
 **New tenant**: the same name-only form, through the same provisioner. A
 tenant's page has **Tenant actions**: its status lines, the databases the app
-made, **Rerun setup** and **Purge**.
+made, **Rerun setup** and **Purge**. They keep to the admin's row scope: a tenant
+a user cannot see in the list is "not found" on these pages too.
 
 | Page | Needs |
 |---|---|

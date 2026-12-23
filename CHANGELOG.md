@@ -4,9 +4,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.0]
+
 ### Breaking changes
 
 - `RunKind::ALL` is `[RunKind; 7]`: it gains `RunKind::Setup`, the run of **Rerun setup**. See UPGRADING.md.
+- `DatabaseNameTemplate::parse` returns `TemplateError`, and a name-only create that finds no slug, no database name or no server returns `TenancyError::Naming(NamingError)`, not `Validation(String)`. `provision::default_server` returns `DefaultServer`. See UPGRADING.md.
 
 ### Added
 
@@ -24,6 +27,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A database name on a saved server may hold `_`, for names such as `app_0a1b2c3d4e5f_web`. MySQL grants escape it.
 - `create-tenant <slug>` on MySQL or SQLite with no `--database-url` or `--server` uses the default saved server instead of refusing.
 - The console's New tenant form asks for the name first; the slug is optional, under **Advanced**.
+- With two or more saved servers and no `default_server`, a name-only create is refused (`NamingError::NoDefaultServer`) instead of falling back to a schema.
+- `migrate-tenant-storage` refuses a tenant that has databases its app made.
+
+### Fixed
+
+- The admin's tenant pages keep to the row scope and object permissions of `rustango_orgs`.
+- A purge drops only app databases rustango made, ends the tenant's sessions in them first, and on MySQL takes back the tenant login's grant; so does a failed setup's undo.
+- A slug made from a name skips slugs of open runs and names the schema or database checks refuse; a webhook retry whose slug was taken makes a new one.
+- `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
+- `on_first_admin` gets `FirstAdminRequest::is_rerun` on a resume, and the app's admin gets an audit entry.
 
 ## [0.98.0] — 2026-12-21
 
