@@ -55,6 +55,8 @@ struct Site {
     other_host: String,
     slug: rustango::core::tenant::TenantSlug,
     admin: Router,
+    /// The whole server, with a router of the app's own in front.
+    server: Router,
     jwt: Router,
     _tt: Arc<dyn std::any::Any + Send + Sync>,
 }
@@ -132,6 +134,22 @@ async fn site<DB: TenantDb>(tt: TwoTenants<DB>) -> Site {
                 }
             },
         ));
+    let registry = DB::connect_registry(tt.registry_url())
+        .await
+        .expect("registry");
+    let app = Router::new()
+        .route("/about", axum::routing::get(|| async { "about" }))
+        .fallback(|| async { (StatusCode::NOT_FOUND, "the app has no such page") });
+    let server = rustango::server::Builder::from_pool(registry, tt.registry_url(), "localhost")
+        .routes(RouteConfig::legacy())
+        // The fixture's own key set the schema roles' passwords.
+        .tenant_pools(
+            rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false),
+        )
+        .api(app)
+        .into_router()
+        .await
+        .expect("server");
     Site {
         db,
         other_db,
@@ -139,6 +157,7 @@ async fn site<DB: TenantDb>(tt: TwoTenants<DB>) -> Site {
         other_host: tt.host(Side::B).to_owned(),
         slug: tt.tenant_slug(Side::A),
         admin,
+        server,
         jwt,
         _tt: Arc::new(tt),
     }
@@ -364,6 +383,54 @@ async fn the_password_sign_in_asks_for_the_code(pool: &Pool) {
     }
 }
 
+/// The same in a server whose app has its own router: turn it on and off,
+/// then sign in with a code. The app still answers every other address.
+async fn the_pages_answer_in_front_of_an_app_router(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for mut site in sites(pool).await {
+        site.admin = site.server.clone();
+        let user = site.user().await;
+        let (secret, session) = site.enrol(&user).await;
+        let anon = site
+            .send(&site.host, "GET", "/__account/totp", String::new(), "")
+            .await;
+        assert!(anon.location.starts_with("/__login"), "{}", anon.location);
+        let off = site
+            .send(
+                &site.host,
+                "POST",
+                "/__account/totp/disable",
+                format!("totp_code={}&_csrf=t", code(&secret, 1)),
+                &session,
+            )
+            .await;
+        assert_eq!(off.status, StatusCode::SEE_OTHER, "{}", off.body);
+        assert!(
+            site.login(&user).await.session.is_some(),
+            "still asked for a code"
+        );
+
+        let (secret, _) = site.enrol(&user).await;
+        let first = site.login(&user).await;
+        assert_eq!(first.location, "/__login/totp");
+        let pending = first.pending.expect("a pending cookie");
+        let form = site
+            .send(&site.host, "GET", "/__login/totp", String::new(), &pending)
+            .await;
+        assert_eq!(form.status, StatusCode::OK, "{}", form.body);
+        let done = site.code(&site.host, &pending, &code(&secret, 1)).await;
+        assert!(done.session.is_some(), "no session after the code");
+
+        for (path, body) in [
+            ("/about", "about"),
+            ("/__account", "the app has no such page"),
+        ] {
+            let page = site.send(&site.host, "GET", path, String::new(), "").await;
+            assert_eq!(page.body, body, "{path}");
+        }
+    }
+}
+
 /// Tenant A's pending cookie opens nothing at tenant B, even for B's user
 /// with the same id and password, and B's right code.
 async fn a_pending_cookie_stays_on_its_tenant(pool: &Pool) {
@@ -575,6 +642,7 @@ tri_dialect_test! {
     scenarios: [
         authenticate_user_owes_the_code,
         the_password_sign_in_asks_for_the_code,
+        the_pages_answer_in_front_of_an_app_router,
         a_pending_cookie_stays_on_its_tenant,
         the_code_step_rechecks_what_a_mint_checks,
         the_jwt_login_needs_the_code,
