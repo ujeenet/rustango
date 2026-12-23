@@ -626,7 +626,8 @@ fn date_within_tolerance(date_str: &str, tolerance_secs: u64) -> bool {
 
 /// Build the `Authorization` header value for a request signed with
 /// `secret` under `key_id`. You must also set `X-Date` to the same
-/// RFC 3339 timestamp. `host` is the server's host name (a port is
+/// RFC 3339 timestamp, a different one for each request: with a nonce store
+/// two equal requests with one date are a replay. `host` is the server's host name (a port is
 /// ignored; an invalid one signs nothing a server accepts). `body` may be
 /// empty for GET or DELETE.
 #[must_use]
@@ -710,8 +711,32 @@ impl<'a> RequestToSign<'a> {
     }
 }
 
+/// The current time in nanoseconds, never twice the same in this process:
+/// the clock of some systems is coarser than two calls.
+fn unique_now() -> chrono::DateTime<chrono::Utc> {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    const SECOND: i64 = 1_000_000_000;
+    let now = chrono::Utc::now();
+    let Some(nanos) = now.timestamp_nanos_opt() else {
+        return now;
+    };
+    // A clock set back by more than a second is followed, not outrun.
+    let next = |last: i64| match last.saturating_sub(nanos) {
+        0..=SECOND => last.saturating_add(1),
+        _ => nanos,
+    };
+    let last = LAST
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            Some(next(last))
+        })
+        .unwrap_or_default();
+    chrono::DateTime::from_timestamp_nanos(next(last))
+}
+
 /// Sign with the current time and return both headers: the RFC 3339
-/// date and the authorization value.
+/// date and the authorization value. The date differs on every call, so
+/// two equal requests are not taken for a replay.
 #[must_use]
 pub fn sign_now(
     key_id: &str,
@@ -722,7 +747,7 @@ pub fn sign_now(
     query: &str,
     body: &[u8],
 ) -> (String, String) {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = unique_now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     let auth = sign_request(key_id, secret, method, host, path, query, &now, body);
     (now, auth)
 }
@@ -1160,6 +1185,22 @@ mod tests {
         // Replay: same signature, now seen → rejected (shared store).
         let svc = layer.layer(app().into_service::<Body>());
         assert_eq!(svc.oneshot(mk()).await.unwrap().status(), 401);
+    }
+
+    /// Equal requests signed one after the other are not replays.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn equal_requests_in_one_second_all_pass() {
+        let store = Arc::new(crate::cache::InMemoryCache::new());
+        let layer = HmacAuthLayer::new(resolver_for("k1", b"secret")).nonce_store(store);
+        // Signed first, so all fall in one second.
+        let signed: Vec<_> = (0..50)
+            .map(|_| build_signed("POST", "/r", b"hello", "k1", b"secret"))
+            .collect();
+        for (i, req) in signed.into_iter().enumerate() {
+            let svc = layer.clone().layer(app().into_service::<Body>());
+            assert_eq!(svc.oneshot(req).await.unwrap().status(), 200, "request {i}");
+        }
     }
 
     /// A cache whose `exists` is slow, so a check-then-set lets two

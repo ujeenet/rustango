@@ -63,7 +63,8 @@ The client builds a canonical string and HMAC-SHA256s it with the shared secret:
 
 Two request headers carry the result:
 
-- `X-Date` — an RFC 3339 timestamp (also part of the signed string).
+- `X-Date` — an RFC 3339 timestamp (also part of the signed string). Fractions of
+  a second are allowed: `2026-12-22T10:15:30.123456789Z`.
 - `Authorization: HMAC-SHA256 keyId=<id>,signature=<base64>`
 
 Because the query is **sorted** on both ends, `?b=2&a=1` and `?a=1&b=2` produce
@@ -190,6 +191,12 @@ warns about it. A `NullCache` stores nothing, so boot warns that it never counts
 The replay check fails open on a cache error (availability over the narrow
 in-window risk) and logs a warning for that request;
 `.on_store_error(OnStoreError::Deny)` answers `503` instead.
+
+**Give every request its own date.** The replay check knows a request by its
+signature. Two equal requests with the same date have the same signature, so the
+second one gets `401 replayed request`. `sign_now` never uses a date twice in one
+process. If you call `sign_request`, or write a client in another language, use
+milliseconds or better, and sign again with a new date when you retry.
 
 ---
 

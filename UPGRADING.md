@@ -385,6 +385,7 @@ untouched.
 - **A too big integer `sum` fails on MySQL and MariaDB.** `sum` over an integer column returned 9223372036854775807 when the real total was larger. Now the query fails, as on PostgreSQL and SQLite. If your totals can get that big, store the column as a `Decimal`: its sum is exact.
 - **An SSO provider's session limit counts for JWT logins too.** If a provider has `session_ttl_secs = 3600`, the tokens from `/sso/redeem` end after one hour, also when the client refreshes them. The user then signs in again. Providers without a limit do not change. A login made before the update keeps its old length. During a rolling update, a refresh answered by a 0.98 server drops the limit, so update all servers. The token holds the end in a new claim, `sxp`: this name is now reserved, so rename a custom claim of your own that uses it.
 - **`/logout` ends the session before it looks at the body.** A request with `Content-Type: application/json` and an empty body got a `400` and stayed logged in; now it gets `204` and the session ends. A broken body still gets its `400`, but the session of the bearer token has ended by then. Nothing to change in your code.
+- **`sign_now` writes `X-Date` with nanoseconds**, such as `2026-12-22T10:15:30.123456789Z`. Servers on 0.98 accept it, so clients and servers can be updated in any order. If you sign requests in another language, and your server has a nonce store or a shared cache, use a date with milliseconds or better, and never the same one for two requests.
 
 ## 0.98.0
 
