@@ -53,7 +53,7 @@
 //!     unique_key   TEXT,  -- see `Dispatch::unique`; UNIQUE with `name`
 //!     limit_key    TEXT,  -- see `Dispatch::limit`
 //!     limit_max    INTEGER,
-//!     budget       INTEGER, -- set by a retry: the runs the next one gives
+//!     budget       INTEGER, -- the runs a retry gives, once `max_attempts` changed
 //!     started_at   TIMESTAMPTZ -- set while a run the history records goes on
 //! );
 //! -- One row, locked while a limited job is claimed:
@@ -140,7 +140,7 @@ use super::{
     JobError, JobId, JobQueue, JobRegistry, JobSink, LeaseLoss, NameSet, Next, Origin, Registered,
     Running, StopSignal, UniqueKey, DEFAULT_SHUTDOWN_GRACE,
 };
-use crate::core::funcs::now;
+use crate::core::funcs::{coalesce, now};
 use crate::core::{
     case, AggregateExpr, AggregateQuery, Assignment, ClaimQuery, CountQuery, DeleteQuery, Expr,
     FieldType, InsertQuery, LockMode, Op, RowChange, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
@@ -312,6 +312,8 @@ pub(crate) struct Columns {
     carried: Carried,
     /// `rustango_jobs_failed.max_attempts`, which an older table lacks.
     failed_max_attempts: bool,
+    /// `rustango_jobs.budget`.
+    budget: bool,
     /// `limit_key` and `limit_max`.
     limits: bool,
     /// `rustango_job_gate` exists.
@@ -617,6 +619,7 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
             Carried::of(&cols, &failed).without("context")
         },
         failed_max_attempts: failed.contains_key("max_attempts"),
+        budget: cols.contains_key("budget"),
         limits: cols.contains_key("limit_key") && cols.contains_key("limit_max"),
         gate,
         started_at: cols.contains_key("started_at"),
@@ -3169,7 +3172,7 @@ async fn bury(
     worker.end(pool, &change, row).await
 }
 
-/// Spend a dead job's attempts, so a reclaim dead-letters it again
+/// Leave a dead job no attempts, so a reclaim dead-letters it again
 /// instead of running it.
 async fn spend_attempts(
     pool: &Pool,
@@ -3181,10 +3184,20 @@ async fn spend_attempts(
     let id = job.id;
     // Until it is written a reclaim would run the job again.
     let _lease = keep_ending(pool, worker, id).await;
-    let mut set = vec![
-        Assignment::new("attempt", job.attempt.max(job.max_attempts)),
-        Assignment::new("last_error", stored_error(error)),
-    ];
+    let mut set = vec![Assignment::new("last_error", stored_error(error))];
+    if job.attempt < job.max_attempts {
+        if worker.shape.get(pool).await.is_ok_and(|c| c.budget) {
+            // The cap comes down to the real count; a retry reads `budget`.
+            let budget = coalesce([F("budget").into(), job.max_attempts.into()]);
+            set.push(Assignment::new("budget", budget));
+            set.push(Assignment::new("max_attempts", job.attempt));
+        } else {
+            set.push(Assignment::new("attempt", job.max_attempts));
+        }
+    } else {
+        // Without the pickup that ran nothing.
+        set.push(Assignment::new("attempt", job.attempt));
+    }
     // The run is over: a reclaim must not record it once more as lost.
     set.extend(worker.clear_start(pool).await);
     let change = [change(set, held_by(&worker.id, id))];

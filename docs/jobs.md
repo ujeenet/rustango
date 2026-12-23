@@ -763,7 +763,8 @@ CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
 
 `max_attempts` is the run limit the job died with. `budget` is how many runs a
-retry gives; it is empty until the first retry, and then `max_attempts` counts.
+retry gives; while it is empty, `max_attempts` counts. A retry sets it, and so
+does a dead job that could not be moved here at once.
 `rustango_jobs` has a `budget INTEGER` column too.
 
 **Missing indexes.** `migrate` and `ensure_table` add them to tables you already
