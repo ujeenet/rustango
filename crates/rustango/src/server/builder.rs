@@ -2170,9 +2170,9 @@ fn tag_listener_port(app: Router, listener: &tokio::net::TcpListener) -> std::io
 ///
 /// All routes forward to a wrapper around the same `tenant_admin`
 /// service. The service's `handle_request` does its own path-based
-/// dispatch (login form vs. admin index vs. brand static), so the
-/// outer axum router just needs to enumerate every path it should
-/// claim. Everything else falls through to the user's API router.
+/// dispatch over the same `TenantPage` list, so a page it answers is
+/// always claimed here. Everything else falls through to the user's
+/// API router.
 fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfig) -> Router {
     use axum::routing::any;
 
@@ -2221,55 +2221,27 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
         }
     };
 
-    let admin_slash = format!("{}/", routes.admin_url);
-    let admin_glob = format!("{}/{{*rest}}", routes.admin_url);
-    let static_glob = format!("{}/{{*rest}}", routes.static_url);
-    let brand_glob = format!("{}/{{*rest}}", routes.brand_prefix());
-
-    let mut r = Router::new()
-        // Admin proper.
-        .route(&routes.admin_url, any(make()))
-        .route(&admin_slash, any(make()))
-        .route(&admin_glob, any(make()))
-        // Auth / session surface (lives outside admin_url).
-        .route(&routes.login_url, any(make()))
-        .route(&routes.logout_url, any(make()))
-        .route(&routes.change_password_url, any(make()))
-        .route(&routes.impersonation_handoff_url, any(make()))
-        // Static + brand assets.
-        .route(&static_glob, any(make()))
-        .route(&brand_glob, any(make()))
-        // End-impersonation has a hard-coded fallback inside
-        // `handle_request` for direct API callers.
-        .route("/__end-impersonation", any(make()));
-
-    // admin-sso: the OAuth begin + callback live at `{login}/sso` and
-    // `{login}/sso/callback`. They're only handled inside `tenant_admin`'s
-    // fallback dispatch, so without explicit mounts here an app that ships a
-    // page catch-all (e.g. rustango-cms's `PublicRouter`) shadows the GET and
-    // the button 404s. Claim them explicitly — like `login_url` above — so they
-    // take precedence over the app router's fallback and reach the dispatch.
-    #[cfg(feature = "admin-sso")]
-    {
-        // Multi-provider: `{login}/sso/{slug}` + `{login}/sso/{slug}/callback`.
-        // A single wildcard mount claims the whole subtree so an app's page
-        // catch-all can't shadow any per-provider route.
-        let sso_glob = format!("{}/sso/{{*rest}}", routes.login_url);
-        r = r.route(&sso_glob, any(make()));
-    }
-
-    // Legacy `/__admin*` mounts kept for back-compat with apps still
-    // on `RouteConfig::legacy()` or hard-coded URLs. Skip when the
-    // configured admin_url IS `/__admin` (would collide with the
-    // routes above).
-    if routes.admin_url != "/__admin" {
-        r = r
-            .route("/__admin", any(make()))
-            .route("/__admin/", any(make()))
-            .route("/__admin/{*rest}", any(make()));
-    }
-
-    r
+    // A set: two settings may name one address, and axum panics on a repeat.
+    let mut mounts = std::collections::BTreeSet::new();
+    let mut admin_at = |url: &str| {
+        mounts.extend([
+            url.to_owned(),
+            format!("{url}/"),
+            format!("{url}/{{*rest}}"),
+        ]);
+    };
+    admin_at(&routes.admin_url);
+    // Kept for apps with hard-coded links from before the friendly URLs.
+    admin_at("/__admin");
+    // Login, two-factor, SSO, assets: what `tenant_admin` answers elsewhere.
+    mounts.extend(
+        crate::tenancy::routes::TenantPage::ALL
+            .iter()
+            .map(|page| page.mount(routes).pattern()),
+    );
+    mounts
+        .iter()
+        .fold(Router::new(), |r, path| r.route(path, any(make())))
 }
 
 /// Whether `root` contains any `*.json` files at the top level. Used
@@ -2930,6 +2902,50 @@ mod secrets_tests {
             .secrets(Fixed)
             .tenant_pools(crate::tenancy::TenantPoolsConfig::default());
         assert_eq!(b.pools().resolve_secret("x").await.unwrap(), "fixed");
+    }
+
+    /// Every page `tenant_admin` answers wins over the app's own router, at
+    /// default, legacy, custom and path-prefix addresses.
+    #[tokio::test]
+    async fn every_tenant_page_is_mounted_in_front_of_the_app() {
+        use crate::tenancy::{routes::TenantPage, RouteConfig};
+        use tower::ServiceExt as _;
+        let custom = RouteConfig::default()
+            .with_login_url("/sign-in".into())
+            .with_account_totp_url("/me/two-factor".into())
+            // On the admin's own assets: a repeat is mounted once.
+            .with_static_url("/admin".into());
+        for (mounts, routes) in [
+            (RouteConfig::default(), RouteConfig::default()),
+            (RouteConfig::legacy(), RouteConfig::legacy()),
+            (custom.clone(), custom),
+            (
+                RouteConfig::default().under_prefix("/{prefix}"),
+                RouteConfig::default().under_prefix("/acme"),
+            ),
+        ] {
+            let admin = axum::Router::new().fallback(|| async { "admin" });
+            let app = axum::Router::new()
+                .fallback(|| async { "app" })
+                .merge(super::build_admin_routes(&admin, &mounts));
+            let body = |path: String| {
+                let app = app.clone();
+                async move {
+                    let req = axum::http::Request::get(&path)
+                        .body(axum::body::Body::empty())
+                        .unwrap();
+                    let resp = app.oneshot(req).await.unwrap();
+                    let bytes = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+                    String::from_utf8(bytes.to_vec()).unwrap()
+                }
+            };
+            for page in TenantPage::ALL {
+                let path = page.mount(&routes).pattern().replace("{*rest}", "x/y");
+                assert_eq!(body(path.clone()).await, "admin", "{page:?} at {path}");
+            }
+            assert_eq!(body(format!("{}/posts", routes.admin_url)).await, "admin");
+            assert_eq!(body("/about".into()).await, "app");
+        }
     }
 
     /// The impersonation TTL env var reaches the routes the server builds

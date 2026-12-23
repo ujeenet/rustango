@@ -15,7 +15,7 @@ use tracing::warn;
 use super::auth::User;
 use super::console_access::{ConsoleAccess, ConsoleRefused, ConsoleSignIn, Via};
 use super::operator_console::flash;
-use super::routes::RouteConfig;
+use super::routes::{RouteConfig, TenantPage};
 use super::session::SessionSecret;
 use super::user_totp::{self, Owner};
 use crate::auth::login_throttle::{CodeStep, LoginAttempt, LoginScope};
@@ -76,7 +76,7 @@ fn open(secret: &SessionSecret, tenant: &TenantSlug, value: &str) -> Option<Pend
 
 /// `{login_url}/totp`: the code form and its POST.
 pub(super) fn code_url(routes: &RouteConfig) -> String {
-    format!("{}/totp", routes.login_url)
+    TenantPage::LoginTotp.mount(routes).path()
 }
 
 fn pending_cookie(cookie_path: &str, value: &str, max_age: i64) -> HeaderValue {
@@ -408,13 +408,8 @@ pub(super) struct Session {
     pub(super) iat: i64,
 }
 
-/// Whether `path` is the account page or its `/disable` POST.
-pub(super) fn is_account_path(routes: &RouteConfig, path: &str) -> bool {
-    path == routes.account_totp_url || path == disable_url(routes)
-}
-
 fn disable_url(routes: &RouteConfig) -> String {
-    format!("{}/disable", routes.account_totp_url)
+    TenantPage::AccountTotpDisable.mount(routes).path()
 }
 
 fn otpauth(p: &Page<'_>, user: &User, secret: &TotpSecret) -> String {
