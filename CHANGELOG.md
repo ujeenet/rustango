@@ -38,6 +38,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The sign-in hand-off value is now hidden in logs.
 - The audit log stores `[set]` or `[changed]` for a foreign key whose target key is a secret, such as a session's token. Before, it stored the key itself. Rows written before keep it: remove them with `audit-cleanup` if you audit such a table.
 - The audit log masks a secret column that only a custom user model has, or any other model sharing a table. Before, it checked just the first model on the table, often the built-in `User`, and stored the value.
+- The `<name>_exists_expr` and `<name>_not_exists_expr` helpers of `reverse_has(...)`, and the `through(...)` accessors, skip soft-deleted rows and apply global scopes, as `where_has` does. Before, a post whose only comments were trashed still counted as having comments.
 - An error about an unknown database driver no longer shows a URL that was put there by mistake, and one about an unreadable password file no longer shows the path.
 - The session limit of an SSO provider (`session_ttl_secs`, `superuser_session_ttl_secs`) also counts for the tokens of `POST <prefix>/sso/redeem` and all their refreshes. See UPGRADING.md.
 - `POST <prefix>/logout` ends the session also when the request has a JSON content type and no body, or a body it cannot read. A body it cannot read still gets a 4xx answer, after the logout.
