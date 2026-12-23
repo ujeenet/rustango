@@ -31,22 +31,9 @@ fn edges(table: &str) -> &'static [Edge] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// One registry entry per table: a project model over a framework one,
-/// then the first by model name, so the pick does not depend on link order.
+/// One registry entry per table, by [`ModelEntry::owner_rank`].
 fn canonical_entries() -> Vec<&'static ModelEntry> {
-    let mut by_table: HashMap<&'static str, &'static ModelEntry> = HashMap::new();
-    for entry in crate::core::inventory::iter::<ModelEntry> {
-        let key = |e: &ModelEntry| (e.is_framework(), e.schema.name);
-        by_table
-            .entry(entry.schema.table)
-            .and_modify(|kept| {
-                if key(entry) < key(kept) {
-                    *kept = entry;
-                }
-            })
-            .or_insert(entry);
-    }
-    by_table.into_values().collect()
+    ModelEntry::owners().values().copied().collect()
 }
 
 /// Every FK with an `on_delete` action: `(child, fk column, action, parent table, parent column)`.

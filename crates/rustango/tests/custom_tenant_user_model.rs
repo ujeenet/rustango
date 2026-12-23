@@ -108,3 +108,10 @@ async fn the_audit_log_masks_the_projects_secret_column() {
         rows[0].changes
     );
 }
+
+/// A lookup by table sees the project's model, as the migration does.
+#[test]
+fn lookup_by_table_returns_the_project_model() {
+    let entry = rustango::core::ModelEntry::for_table("rustango_users").expect("registered");
+    assert_eq!(entry.schema.name, "AppUser");
+}

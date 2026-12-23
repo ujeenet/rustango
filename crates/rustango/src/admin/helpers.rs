@@ -39,29 +39,16 @@ impl FkMap {
     }
 }
 
-/// Iterate the model inventory, deduplicating entries that share a SQL
-/// table name. When two models point at the same `table`, the one with
-/// **more fields** wins; ties resolve to the first inventory order.
-///
-/// This is what makes a project-side override like
-/// [`crate::tenancy::TenantUserModel`] visible to the admin even when
-/// the framework's own model is also registered for the same table —
-/// e.g. `AppUser` (9 fields) shadows the framework's `User` (7 fields)
-/// on `rustango_users`. The richer schema is also what we want for
-/// list/detail rendering since the user explicitly added columns by
-/// declaring it.
+/// One entry per table, in inventory order: the table's owner by
+/// [`ModelEntry::owner_rank`], so a [`crate::tenancy::TenantUserModel`]
+/// shadows the framework `User`, as the migration does.
 pub(crate) fn inventory_entries_dedup_by_table() -> Vec<&'static ModelEntry> {
     let mut by_table: indexmap::IndexMap<&'static str, &'static ModelEntry> =
         indexmap::IndexMap::new();
     for entry in inventory::iter::<ModelEntry> {
         let table = entry.schema.table;
-        match by_table.get(table) {
-            Some(existing) if existing.schema.fields.len() >= entry.schema.fields.len() => {
-                // Existing is at least as rich — keep it.
-            }
-            _ => {
-                by_table.insert(table, entry);
-            }
+        if let Some(owner) = served_entry(table) {
+            by_table.entry(table).or_insert(owner);
         }
     }
     by_table.into_values().collect()
@@ -552,19 +539,9 @@ pub(crate) fn lookup_model(state: &AppState, table: &str) -> Option<&'static Mod
     served_entry(table).map(|e| e.schema)
 }
 
-/// The entry the admin renders for `table`: the richest one, as in
-/// [`inventory_entries_dedup_by_table`].
+/// The entry the admin renders for `table`: its owner.
 pub(crate) fn served_entry(table: &str) -> Option<&'static ModelEntry> {
-    inventory::iter::<ModelEntry>
-        .into_iter()
-        .filter(|e| e.schema.table == table)
-        .reduce(|best, e| {
-            if e.schema.fields.len() > best.schema.fields.len() {
-                e
-            } else {
-                best
-            }
-        })
+    ModelEntry::for_table(table)
 }
 
 /// An FK / O2O column whose cell shows the target's display name.

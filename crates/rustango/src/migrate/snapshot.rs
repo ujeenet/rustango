@@ -312,36 +312,29 @@ pub(crate) fn one_owner_per_table<'a>(
             }
             std::collections::btree_map::Entry::Occupied(mut slot) => {
                 let held = *slot.get();
-                match (held.is_framework(), e.is_framework()) {
-                    // Downstream model overrides the framework's own.
-                    (true, false) => {
-                        tracing::warn!(
-                            target: "rustango::migrate",
-                            table = %e.schema.table,
-                            model = %e.module_path,
-                            "a project model is overriding a framework table — its \
-                             schema will be used instead of rustango's. If this was \
-                             not intended, the table name is a typo."
-                        );
-                        slot.insert(e);
-                    }
-                    // Two downstream models on one table is
-                    // ambiguous. Pick by module path, not
-                    // inventory order, so the migration is the
-                    // same on every build, and warn about it.
-                    (false, false) => {
-                        tracing::warn!(
-                            target: "rustango::migrate",
-                            table = %e.schema.table,
-                            candidates = %format!("{}, {}", held.module_path, e.module_path),
-                            "two models declare the same table — using the \
-                             lexicographically first module path; remove one or mark it `proxy`"
-                        );
-                        if e.module_path < held.module_path {
-                            slot.insert(e);
-                        }
-                    }
-                    _ => {}
+                if held.is_framework() != e.is_framework() {
+                    let project = if e.is_framework() { held } else { e };
+                    tracing::warn!(
+                        target: "rustango::migrate",
+                        table = %e.schema.table,
+                        model = %project.module_path,
+                        "a project model is overriding a framework table — its \
+                         schema will be used instead of rustango's. If this was \
+                         not intended, the table name is a typo."
+                    );
+                } else if !held.is_framework() {
+                    // Two downstream models on one table is ambiguous.
+                    tracing::warn!(
+                        target: "rustango::migrate",
+                        table = %e.schema.table,
+                        candidates = %format!("{}, {}", held.module_path, e.module_path),
+                        "two models declare the same table — using the \
+                         lexicographically first module path; remove one or mark it `proxy`"
+                    );
+                }
+                // The runtime lookups' rule, so both see the same model.
+                if e.owner_rank() < held.owner_rank() {
+                    slot.insert(e);
                 }
             }
         }
