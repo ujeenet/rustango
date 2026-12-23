@@ -2296,14 +2296,17 @@ enum AggCast {
 
 /// The cast a flat aggregate needs, or `None` when the decoder
 /// already handles its type. Count, Max and Min return i64
-/// everywhere. `SUM` follows its column, read from the current scope.
+/// everywhere. `SUM` follows its column, the current scope's or a joined one.
 fn aggregate_cast_kind(b: &Sql<'_>, expr: &AggregateExpr) -> Option<AggCast> {
     match expr {
-        AggregateExpr::Sum(col) => sum_cast(
-            b.scope_model()
-                .and_then(|m| m.field_by_column(col))
-                .map(|f| f.ty),
-        ),
+        AggregateExpr::Sum(col) => {
+            let depth = b.scope_stack.len();
+            let joins = b.join_types.iter().filter(move |(d, _, _)| *d == depth);
+            let field = b.scope_model().and_then(|m| {
+                crate::core::aggregate_field(m, joins.map(|(_, a, m)| (*a, *m)), col)
+            });
+            sum_cast(field.map(|f| f.ty))
+        }
         AggregateExpr::Avg(_)
         | AggregateExpr::StdDev(_)
         | AggregateExpr::StdDevPop(_)
@@ -2313,14 +2316,17 @@ fn aggregate_cast_kind(b: &Sql<'_>, expr: &AggregateExpr) -> Option<AggCast> {
     }
 }
 
-/// The cast a `SUM` over a column of type `ty` needs.
+/// The cast a `SUM` over a column of type `ty` needs. Only a known integer
+/// becomes one: an unknown column may hold fractions, which that would round.
 fn sum_cast(ty: Option<crate::core::FieldType>) -> Option<AggCast> {
     use crate::core::FieldType;
     match ty {
         Some(FieldType::F32 | FieldType::F64) => Some(AggCast::Float),
+        Some(FieldType::I16 | FieldType::I32 | FieldType::I64 | FieldType::Bool) => {
+            Some(AggCast::Int)
+        }
         // Exact NUMERIC / DECIMAL, which the decoders read as-is.
-        Some(FieldType::Decimal) => None,
-        _ => Some(AggCast::Int),
+        _ => None,
     }
 }
 
