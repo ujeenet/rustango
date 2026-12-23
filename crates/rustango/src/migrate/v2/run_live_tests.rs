@@ -3977,6 +3977,45 @@ async fn a_string_key_advances_by_collation(b: B) {
     );
 }
 
+/// A uuid key walks every row, stored as the ORM stores it (SQLite: a blob).
+async fn a_uuid_key_walks_every_row(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let table = json!({"op": "create_table", "v": 1, "table": {"name": "uw_t", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "uuid", "primary_key": true, "nullable": false},
+                   {"column": "seen", "ty": "i64", "nullable": true}]}});
+    put(&dir, "0001_uw", &vs("0001_uw", &[], json!([table])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let insert = format!(
+        "INSERT INTO uw_t (id) VALUES ({})",
+        pool.dialect().placeholder(1)
+    );
+    for n in 1..=3_u128 {
+        let id = crate::core::SqlValue::Uuid(uuid::Uuid::from_u128(n << 64 | n));
+        raw_execute_pool(&insert, vec![id], pool).await.unwrap();
+    }
+    let walk = json!({"op": "data_sql", "v": 1, "id": "uuid_walk_v1",
+        "tables": {"read": ["uw_t"], "write": ["uw_t.seen"]},
+        "up": {"any": "UPDATE {{t:uw_t}} SET {{c:seen}} = 1 WHERE {{batch_range}}"},
+        "batch": {"table": "uw_t", "key": "id", "size": 1},
+        "down": {"noop": "test"}, "allow": [{"code": "MV2-E028", "reason": "test"}]});
+    put(
+        &dir,
+        "0002_walk",
+        &vs("0002_walk", &["0001_uw"], json!([walk])),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(
+        count(pool, "SELECT COUNT(*) FROM uw_t WHERE seen = 1").await,
+        3,
+        "{b:?}"
+    );
+}
+
 /// A step whose cursor does not advance is refused.
 async fn a_batch_must_advance(b: B) {
     let Some(db) = fresh(b).await else { return };
@@ -7124,6 +7163,7 @@ per_backend!(
     sparse_keys_take_two_batches,
     a_batch_must_advance,
     a_string_key_advances_by_collation,
+    a_uuid_key_walks_every_row,
     max_duration_stops_between_batches,
     a_shutdown_stops_between_batches,
     a_lost_unit_ack_counts_as_done,
