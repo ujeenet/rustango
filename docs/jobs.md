@@ -578,7 +578,8 @@ refused. A started queue frees a crashed worker's rows itself (see
 Two different queues on one table (say, a mailer and a report runner with their
 own handlers) pick each other's jobs. Give each its own name with
 `.queue_name("mailer")` on the dispatching and the working side: a named queue
-runs only its jobs, an unnamed one only unnamed jobs.
+runs only its jobs, an unnamed one only unnamed jobs. Spell the name the same
+on both sides: "Mailer" and "mailer" are two queues.
 Workers from before `queue_name` existed ignore it and run named jobs too:
 stop them before you dispatch on a named queue.
 
@@ -1141,7 +1142,7 @@ key, never the key. The framework's email job is sealed.
   `MAX_ATTEMPTS` it is dead-lettered.
 - `last_error` and the dead row's `error` hold only the length and a hash of
   your handler's error, unless `HISTORY_ERRORS` is `true`: the text can quote
-  the payload. The framework's own fixed texts, such as a missing key, stay. `on_dead_letter` gets the full text and `{"$rustango_sealed":1}`.
+  the payload. The framework's own fixed texts, such as a missing key, stay. The log line of a dead job with no callback follows the same rule. `on_dead_letter` gets the full text and `{"$rustango_sealed":1}`.
   Dead rows stay sealed.
 - The job name and unique key stay plain. The in-memory queue keeps payloads in
   memory and does not seal them.

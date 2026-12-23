@@ -64,6 +64,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `POST <prefix>/logout` ends the session also when the request has a JSON content type and no body, or a body it cannot read. A body it cannot read still gets a 4xx answer, after the logout.
 - The media router's permission check reads `POST /uploads/begin`, `POST /collections` and `POST /media/{id}/move` bodies the same way the handler does. Before, a body with a repeated key showed the check no `uploaded_by_id`, `collection_id` or `parent_id`, so a non-superuser could file an upload as another user, or into a collection they may not view.
 - Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
+- Jobs: with no dead-letter callback, the worker logs a dead sealed job's error as the dead row keeps it, its length and hash unless the job sets `HISTORY_ERRORS`. Before, the log had the full text.
 
 ### Added
 
@@ -94,6 +95,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- MySQL and MariaDB: job queues whose names differ only in case or accents, such as "Reports" and "reports", no longer take each other's jobs. Names match exactly, as on PostgreSQL and SQLite. See UPGRADING.md.
+- A job that is dead-lettered because its earlier runs crashed records how often it ran. Before, `attempts` in `rustango_jobs_failed` and in `on_dead_letter` was one too high.
 - The auth gates (`login_required`, `user_passes_test`, `permission_required` and their `_or_401` / `_or_403` forms) answer a failed tenant, session or user read with `503` and `Retry-After`. Before, a signed-in user got `401` or was sent to the login page during an outage or a pool timeout.
 - Route layers are built once on every serve path, also behind the engine v2 boot gate and on each host branch of a tenancy server. Before, there they were built again per request, so a layer's own state, such as a `ConcurrencyLimitLayer`'s limit, was not shared.
 - With a custom user model on `rustango_users`, FK write checks, `where_has` scopes, template views, fixtures and content types use it, not the framework `User`. The admin and the migrations now pick a table's model by the same rule.
@@ -125,6 +128,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A purge that stopped after it dropped the database can be run again on MySQL and MariaDB, and for a tenant on its own login.
 - After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` lists each right with its database, who gave it, and SQL ready to paste.
 - Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
+- `InMemoryJobQueue`: cancelling a job that waits for a full `JobLimit` no longer strands the jobs behind it. Before, the freed seat went to the cancelled job, so the next one waited until another job of that key ran, or forever.
 - `hmac_auth::sign_now` gives every request its own date, with nanoseconds. Before, two equal requests signed in the same second had the same signature, and a server with a nonce store refused the second one as a replay.
 - Shared Microsoft SSO: a tenant override without `allowed_idp_tenants` keeps the provider's directory pin, so its emails stay verified. Before, every first sign-in through such an override, and every sign-in under its `allowed_email_domains`, was refused as `email_unverified`.
 - Central SSO: a sign-in begun under the path prefix of a tenant that also has its own host is handed back to the apex it began on. Before, it went to the tenant's host with the prefixed path, so it never finished.

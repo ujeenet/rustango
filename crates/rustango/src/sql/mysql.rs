@@ -1127,6 +1127,11 @@ impl Dialect for MySql {
         format!("{col} = CAST({rhs} AS BINARY)")
     }
 
+    /// Bytes are not in the order of the column's collation.
+    fn exact_text_hides_index(&self) -> bool {
+        true
+    }
+
     /// The case flag rides in the pattern: REGEXP alone follows the column
     /// collation, and lowering the pattern turns `\D` into `\d`.
     /// ICU (MySQL) and PCRE (MariaDB) both read `(?i)` / `(?-i)`.

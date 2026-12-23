@@ -699,7 +699,7 @@ impl<'a> QueueFilter<'a> {
         match self {
             Self::All => None,
             Self::Unnamed => Some(is_null("queue_name")),
-            Self::Named(name) => Some(is("queue_name", name.to_owned())),
+            Self::Named(name) => Some(exactly("queue_name", name)),
         }
     }
 
@@ -2614,7 +2614,7 @@ async fn run_one(
     core: &QueueCore,
     dead_letter: &Arc<Mutex<Option<DeadLetterFn>>>,
     worker: &Worker,
-    job: PickedJob,
+    mut job: PickedJob,
     stop: &StopSignal,
     origin: &Origin,
 ) {
@@ -2631,6 +2631,8 @@ async fn run_one(
     let runs = u32::try_from(job.attempt).unwrap_or(0);
     let max_attempts = u32::try_from(job.max_attempts).unwrap_or(0);
     if super::attempts_spent(runs.saturating_sub(1), max_attempts) {
+        // This pickup runs nothing, so it is no attempt.
+        job.attempt -= 1;
         let msg = NO_ATTEMPTS_LEFT;
         // No row: the run that stopped is in the history as lost.
         let end = DeadEnd {
@@ -3100,7 +3102,7 @@ async fn handle_dead_letter(
         Err(e) => {
             // Left in place, its attempts spent: a reclaim dead-letters it
             // again instead of running it.
-            spend_attempts(pool, worker, job.id, kept, row).await;
+            spend_attempts(pool, worker, job, kept, row).await;
             tracing::error!(
                 target: "rustango::jobs::pg", id = job.id, job = entry.name, error = %e,
                 "keeping a dead job failed; it stays in rustango_jobs. \
@@ -3128,7 +3130,8 @@ async fn handle_dead_letter(
         tracing::error!(
             target: "rustango::jobs::pg", job = entry.name,
             attempts = job.attempt,
-            error,
+            // As the dead row keeps it: a sealed job's text can quote its payload.
+            error = kept.as_str(),
             "job dead-lettered into rustango_jobs_failed (no callback configured)"
         );
     }
@@ -3148,7 +3151,8 @@ async fn bury(
         ("job_id", F("id").into()),
         ("name", F("name").into()),
         ("payload", F("payload").into()),
-        ("attempts", F("attempt").into()),
+        // The row's own count includes a pickup that ran nothing.
+        ("attempts", job.attempt.into()),
         ("created_at", F("created_at").into()),
     ];
     // Kept for a retry's budget.
@@ -3171,20 +3175,15 @@ async fn bury(
 async fn spend_attempts(
     pool: &Pool,
     worker: &Worker,
-    id: i64,
+    job: &PickedJob,
     error: &str,
     row: Option<&EndedRun>,
 ) {
+    let id = job.id;
     // Until it is written a reclaim would run the job again.
     let _lease = keep_ending(pool, worker, id).await;
-    let more = WhereExpr::ExprCompare {
-        lhs: F("max_attempts").into(),
-        op: Op::Gt,
-        rhs: F("attempt").into(),
-    };
-    let spent = case().when(more, F("max_attempts")).default(F("attempt"));
     let mut set = vec![
-        Assignment::new("attempt", spent),
+        Assignment::new("attempt", job.attempt.max(job.max_attempts)),
         Assignment::new("last_error", stored_error(error)),
     ];
     // The run is over: a reclaim must not record it once more as lost.
