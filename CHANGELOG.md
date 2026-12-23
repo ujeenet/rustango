@@ -55,6 +55,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The session limit of an SSO provider (`session_ttl_secs`, `superuser_session_ttl_secs`) also counts for the tokens of `POST <prefix>/sso/redeem` and all their refreshes. See UPGRADING.md.
 - `POST <prefix>/logout` ends the session also when the request has a JSON content type and no body, or a body it cannot read. A body it cannot read still gets a 4xx answer, after the logout.
 - The media router's permission check reads `POST /uploads/begin`, `POST /collections` and `POST /media/{id}/move` bodies the same way the handler does. Before, a body with a repeated key showed the check no `uploaded_by_id`, `collection_id` or `parent_id`, so a non-superuser could file an upload as another user, or into a collection they may not view.
+- Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
 
 ### Added
 
@@ -109,6 +110,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` lists each right with its database, who gave it, and SQL ready to paste.
 - Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
 - `hmac_auth::sign_now` gives every request its own date, with nanoseconds. Before, two equal requests signed in the same second had the same signature, and a server with a nonce store refused the second one as a replay.
+- Shared Microsoft SSO: a tenant override without `allowed_idp_tenants` keeps the provider's directory pin, so its emails stay verified. Before, every first sign-in through such an override, and every sign-in under its `allowed_email_domains`, was refused as `email_unverified`.
+- Central SSO: a sign-in begun under the path prefix of a tenant that also has its own host is handed back to the apex it began on. Before, it went to the tenant's host with the prefixed path, so it never finished.
 
 ## [0.98.0] — 2026-12-21
 

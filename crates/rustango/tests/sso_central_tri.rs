@@ -21,7 +21,7 @@ use rustango::tenancy::org_host::{add_host, HostError};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::sso::SharedSsoProvider;
 use rustango::tenancy::sso_handoff::BROWSER_COOKIE;
-use rustango::tenancy::{ChainResolver, SubdomainResolver, TenantDb};
+use rustango::tenancy::{ChainResolver, PathPrefixResolver, SubdomainResolver, TenantDb};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use tower::ServiceExt as _;
 
@@ -45,7 +45,9 @@ fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> App {
     let secret = SessionSecret::from_bytes(SECRET.to_vec());
     let ctx = Arc::new(TenantContext::<DB>::new(
         tt.pools().clone(),
-        ChainResolver::new().push(SubdomainResolver::new("localhost")),
+        ChainResolver::new()
+            .push(SubdomainResolver::new("localhost"))
+            .push(PathPrefixResolver),
         secret.clone(),
         secret,
     ));
@@ -270,6 +272,40 @@ async fn a_hand_back_is_for_its_origin<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "another tenant"
     );
     assert!(signed_in(&get(&app, a, &handoff, &at.bind).await));
+}
+
+/// A sign-in begun under the prefix of a tenant that also has its own host
+/// is handed back to the apex it began on, under the prefix.
+async fn a_hand_back_keeps_the_path_prefix<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let mut org = tt.org(Side::A).clone();
+    let prefix = format!("/{}", org.slug);
+    org.path_prefix = Some(prefix.clone());
+    org.save(&tt.registry()).await.unwrap();
+    rustango::tenancy::invalidate_org_cache();
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let at = to_idp(
+        &app,
+        &idp,
+        "localhost",
+        &format!("{prefix}/api/auth/sso/corp"),
+    )
+    .await;
+    let back = central_callback(&app, &at).await;
+    let (host, path) = split_url(&back);
+    assert_eq!(host, "localhost", "{back}");
+    assert!(
+        path.starts_with(&format!("{prefix}/api/auth/sso/corp/handoff?t=")),
+        "{back}"
+    );
+    let r = get(&app, "localhost", &path, &at.bind).await;
+    assert!(
+        location(&r).contains("/app/sso-complete#code="),
+        "{}",
+        location(&r)
+    );
 }
 
 /// The hand-back finishes only on the page it began on.
@@ -599,6 +635,7 @@ rustango::two_tenants_test! {
         the_hand_off_value_stays_out_of_the_logs,
         a_hand_back_needs_its_browser,
         a_hand_back_is_for_its_origin,
+        a_hand_back_keeps_the_path_prefix,
         a_hand_back_is_for_its_page,
         a_hand_back_signs_in_once,
         a_state_is_claimed_once,
