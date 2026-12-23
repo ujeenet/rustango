@@ -500,8 +500,9 @@ fn origin_of(url: &str) -> Option<String> {
 }
 
 /// Where the hand-back goes: the host the sign-in began on when the
-/// registry lists it for this org, else the org's own link. Never the
-/// central `Host`, never a host another tenant routes.
+/// registry lists it for this org, or the apex when it began under the
+/// org's path prefix; else the org's own link. Never the central `Host`,
+/// never a host another tenant routes.
 async fn hand_back_origin(
     registry: &Pool,
     org: &Org,
@@ -517,6 +518,13 @@ async fn hand_back_origin(
         {
             return Some(start.begin.clone());
         }
+    }
+    let prefix = super::server::tenant_path_prefix(org.path_prefix.as_deref());
+    if !prefix.is_empty()
+        && super::routes::path_is_under(&start.login_path, prefix)
+        && crate::http::urls::normalize_host(&apex.get()).is_some_and(|a| a == host)
+    {
+        return Some(start.begin.clone());
     }
     let link = super::server::tenant_link(org, "", Some(authority), apex).ok()?;
     origin_of(&link)
