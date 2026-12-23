@@ -78,7 +78,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
-use crate::http::api_errors::ApiError;
+use crate::http::api_errors::{ApiError, ErrorCode};
 use crate::http::body::collect_capped;
 use crate::http::vary::CREDENTIAL_HEADERS;
 use crate::middleware::body_limit::over_cap;
@@ -250,18 +250,14 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
         Ok(b) => b,
         Err(e) if over_cap(&e) => return too_large(),
         Err(_) => {
-            return ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "request body could not be read",
-            )
-            .into_response();
+            return ApiError::bad_request("request body could not be read").into_response();
         }
     };
     // Org id and slug, not the slug alone: a reused slug must not replay the old org's.
-    let Ok(space) = KeySpace::of_request(&mut parts).await else {
-        // Running it unkeyed could charge twice; the client retries later.
-        return unknown_tenant();
+    let space = match KeySpace::of_request(&mut parts).await {
+        Ok(space) => space,
+        // Running it unkeyed could charge twice.
+        Err(refused) => return refused,
     };
     let digest = key_digest(&cfg.scope, &parts, space.namespace().as_deref(), &key);
     let cache_key = space.key(Area::Idem, &digest);
@@ -325,12 +321,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
         Err(_) => {
             // The stream broke; the client gets a 500, not a truncated body.
             release(in_flight).await;
-            return ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "response body could not be read",
-            )
-            .into_response();
+            return ApiError::internal("response body could not be read").into_response();
         }
     };
 
@@ -490,26 +481,20 @@ fn replay(stored: StoredResponse, request_sha256: &str) -> Response<Body> {
 }
 
 fn key_reused() -> Response<Body> {
-    ApiError::new(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "idempotency_key_reused",
+    ApiError::from_code(
+        ErrorCode::IdempotencyKeyReused,
         "idempotency key was used with a different request body",
     )
     .into_response()
 }
 
 fn in_progress() -> Response<Body> {
-    let mut resp = ApiError::new(
-        StatusCode::CONFLICT,
-        "idempotency_key_in_use",
+    ApiError::from_code(
+        ErrorCode::IdempotencyKeyInUse,
         "a request with this idempotency key is still running",
     )
-    .into_response();
-    resp.headers_mut().insert(
-        axum::http::header::RETRY_AFTER,
-        HeaderValue::from_static("1"),
-    );
-    resp
+    .with_retry_after(1)
+    .into_response()
 }
 
 /// Feeds length-prefixed fields to SHA-256, so no two field lists hash alike.
@@ -541,25 +526,7 @@ impl KeyHasher {
 }
 
 fn too_large() -> Response<Body> {
-    ApiError::new(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "payload_too_large",
-        "request body too large",
-    )
-    .into_response()
-}
-
-fn unknown_tenant() -> Response<Body> {
-    let mut resp = ApiError::fixed(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "tenant could not be resolved",
-    )
-    .into_response();
-    resp.headers_mut().insert(
-        axum::http::header::RETRY_AFTER,
-        HeaderValue::from_static("1"),
-    );
-    resp
+    ApiError::from_code(ErrorCode::PayloadTooLarge, "request body too large").into_response()
 }
 
 /// Hash of who sent the request, where, and with which client key.
@@ -1930,7 +1897,7 @@ mod tests {
             registry: &crate::sql::Pool,
         ) -> Result<Option<crate::core::tenant::Org>, crate::tenancy::TenancyError> {
             if parts.headers.get("x-org").is_some_and(|v| v == "fail") {
-                return Err(crate::tenancy::TenancyError::Validation("down".into()));
+                return Err(crate::sql::sqlx::Error::PoolTimedOut.into());
             }
             XOrgResolver.resolve(parts, registry).await
         }

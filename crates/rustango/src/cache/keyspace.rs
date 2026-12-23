@@ -88,18 +88,21 @@ impl KeySpace {
     }
 
     /// The request's space: its tenant, else global (no tenant matched, or none
-    /// mounted). `Err` when resolution failed: nothing may be shared then.
+    /// mounted). `Err` is the answer when resolution failed: nothing may be
+    /// shared then.
     #[cfg(feature = "_axum")]
     #[allow(clippy::unused_async)]
     // Its callers (idempotency, the page cache) need `admin`.
     #[cfg_attr(not(feature = "admin"), allow(dead_code))]
-    pub(crate) async fn of_request(_parts: &mut axum::http::request::Parts) -> Result<Self, ()> {
+    pub(crate) async fn of_request(
+        _parts: &mut axum::http::request::Parts,
+    ) -> Result<Self, axum::response::Response> {
         #[cfg(feature = "tenancy")]
         {
             use crate::core::tenant::RequestTenant;
             match RequestTenant::resolve(_parts).await {
                 RequestTenant::Tenant(t) => Ok(Self::Tenant(t)),
-                RequestTenant::Unknown => Err(()),
+                RequestTenant::Unknown => Err(crate::core::tenant::refusal(&_parts.extensions)),
                 _ => Ok(Self::Global),
             }
         }

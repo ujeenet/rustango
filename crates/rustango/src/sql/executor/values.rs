@@ -95,7 +95,7 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
                     table,
                     ..
                 } => {
-                    let entry = crate::core::ModelEntry::for_base_table(table);
+                    let entry = crate::core::ModelEntry::for_table(table);
                     let field = entry.and_then(|e| e.schema.field_by_column(c));
                     match kind {
                         RelAggKind::Sum => sum(field),

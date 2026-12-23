@@ -3474,7 +3474,7 @@ fn write_expr(
                 RelAggKind::Sum => {
                     let bare = format!("SUM({})", col_sql(*column, "SUM")?);
                     // The relation table has no scope frame; find its model by name.
-                    let ty = crate::core::ModelEntry::for_base_table(table)
+                    let ty = crate::core::ModelEntry::for_table(table)
                         .and_then(|e| e.schema.field_by_column((*column)?))
                         .map(|f| f.ty);
                     match sum_cast(ty) {
@@ -6371,7 +6371,7 @@ fn write_rel_correlation(
 /// ` AND <scope>` for each global scope of the model owning `table`: these
 /// nodes carry no [`SelectQuery`], so the writer looks the model up.
 fn write_rel_scopes(b: &mut Sql<'_>, table: &str) -> Result<(), SqlError> {
-    let Some(model) = crate::core::ModelEntry::for_base_table(table).map(|e| e.schema) else {
+    let Some(model) = crate::core::ModelEntry::for_table(table).map(|e| e.schema) else {
         return Ok(());
     };
     let scopes = model.global_scope_exprs(&[]);

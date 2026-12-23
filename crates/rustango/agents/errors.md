@@ -54,17 +54,20 @@ async fn main() {
 ## Options
 
 - `ErrorFormat::Rustango` (default): `{"error", "message", "status", "details"}`. `ProblemDetails`: RFC 7807. `ErrorFormat::custom(renderer)`: your own.
+- `.with_retry_after(30)` sends `Retry-After`.
+- `ApiError::unavailable("back at 10:00", 600)`: a 503 whose text the client gets. Every other 5xx text goes to the log only.
 - `RustangoResult<T>`: `?` works on every error of the framework.
 - HTML error pages: on for page loads in a browser. `[errors] enabled = true` adds htmx fragments, `false` turns them off.
 
 ## Errors
 
 - 400 broken JSON, 413 too large, 415 wrong type, 422 a missing or wrong field.
-- A database error: `e.is_not_found()`, `e.is_unique_violation()`.
+- `?` on a database call in a `RustangoResult` handler: no row 404, a duplicate 409, a lost conflict 503 with `Retry-After`, the rest 500. By hand: `e.is_not_found()`, `e.is_unique_violation()`.
+- All codes: `ErrorCode::ALL`. Make one with `ApiError::from_code(ErrorCode::Conflict, "taken")`; your own code with `ApiError::new`. More codes can come, so keep a `_` arm.
 
 ## Traps
 
-- Never send `e.to_string()` of a database error to the client. Use `ApiError::logged`.
+- Never send `e.to_string()` of a database error in a 4xx. A 5xx text goes to the log only.
 - A handler that returns a bare `StatusCode` or a plain text is not changed: only `ApiError` gets the format.
 - `rustango::http::Json` and `axum::Json` have the same name. Check the import.
 

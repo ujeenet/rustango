@@ -284,13 +284,7 @@ impl Outcome {
             Self::Allow => return None,
             Self::Unauthenticated => ApiError::unauthorized("authentication required"),
             Self::Forbidden => ApiError::forbidden("permission denied"),
-            Self::Unavailable(e) => {
-                tracing::error!(target: "rustango::access", error = %e, "permission read failed");
-                ApiError::fixed(
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    "service unavailable",
-                )
-            }
+            Self::Unavailable(e) => ApiError::outage("permission check", e),
         };
         Some(err.into_response())
     }

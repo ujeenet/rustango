@@ -121,6 +121,22 @@ impl FormErrors {
             .push(msg.into());
     }
 
+    /// The `details` of a `422`: field to its messages, and `non_field_errors`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn to_details(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for (field, msgs) in self.fields() {
+            map.insert(field.clone(), serde_json::json!(msgs));
+        }
+        if !self.non_field().is_empty() {
+            map.insert(
+                "non_field_errors".to_owned(),
+                serde_json::json!(self.non_field()),
+            );
+        }
+        serde_json::Value::Object(map)
+    }
+
     /// Add an error not tied to any specific field.
     pub fn add_non_field(&mut self, msg: impl Into<String>) {
         self.non_field.push(msg.into());

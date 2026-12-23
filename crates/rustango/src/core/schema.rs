@@ -2740,15 +2740,6 @@ impl ModelEntry {
             .find(|e| e.schema.table == model.table && e.schema.name == model.name)
     }
 
-    /// The model that owns `table`: a proxy shares its base's table, so
-    /// the base wins over it.
-    #[must_use]
-    pub(crate) fn for_base_table(table: &str) -> Option<&'static Self> {
-        Self::on_table(table)
-            .find(|e| !e.schema.proxy)
-            .or_else(|| Self::on_table(table).next())
-    }
-
     /// Every registered entry on `table`: a custom user model sits beside
     /// the framework `User`, a proxy beside its base.
     pub(crate) fn on_table(table: &str) -> impl Iterator<Item = &'static Self> + '_ {
@@ -2757,12 +2748,43 @@ impl ModelEntry {
             .filter(move |e| e.schema.table == table)
     }
 
-    /// The registered entry whose table is `table`.
+    /// How this entry ranks as its table's owner, lowest first: a model that
+    /// owns the table over a proxy or view, a project model over the
+    /// framework's (a custom user model), then by path, never link order.
+    pub(crate) fn owner_rank(&self) -> (bool, bool, &'static str, &'static str) {
+        (
+            !self.schema.owns_table(),
+            self.is_framework(),
+            self.module_path,
+            self.schema.name,
+        )
+    }
+
+    /// The owner of every registered table, by [`Self::owner_rank`].
+    pub(crate) fn owners() -> &'static std::collections::HashMap<&'static str, &'static Self> {
+        static OWNERS: std::sync::OnceLock<
+            std::collections::HashMap<&'static str, &'static ModelEntry>,
+        > = std::sync::OnceLock::new();
+        OWNERS.get_or_init(|| {
+            let mut owners = std::collections::HashMap::new();
+            for e in inventory::iter::<Self> {
+                owners
+                    .entry(e.schema.table)
+                    .and_modify(|held: &mut &'static Self| {
+                        if e.owner_rank() < held.owner_rank() {
+                            *held = e;
+                        }
+                    })
+                    .or_insert(e);
+            }
+            owners
+        })
+    }
+
+    /// The model that owns `table`; see [`Self::owner_rank`].
     #[must_use]
     pub fn for_table(table: &str) -> Option<&'static Self> {
-        inventory::iter::<Self>
-            .into_iter()
-            .find(|e| e.schema.table == table)
+        Self::owners().get(table).copied()
     }
 
     /// Audited `UPDATE` runner, `None` for a model without audit.

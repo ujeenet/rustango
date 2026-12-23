@@ -392,6 +392,7 @@ jobs:
             --test docs_glossary \
             --test docs_agent_cards \
             --test env_override_spelling \
+            --test error_codes_doc \
             --test every_ci_job_is_deduped \
             --test every_example_crate_is_built \
             --test every_grant_read_goes_through_effective \
@@ -1917,6 +1918,7 @@ jobs:
           binary(=viewset_plain_pinned_tri) |
           binary(=viewset_serializers_per_action_tri) |
           binary(=viewset_write_hooks_tri) |
+          binary(=uniform_errors_tri) |
           binary(=viewset_item_key_tri) |
           binary(=viewset_routes_tri) |
           binary(=viewset_throttle_user_tri) |

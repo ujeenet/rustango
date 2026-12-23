@@ -37,6 +37,8 @@ impl RowChange {
 /// Take the first free row of a queue table, change it and read it back.
 /// Workers never wait for one another's rows, and no two take the same one.
 /// The table's key is one `i64`.
+/// The pick's order needs an index: MySQL locks every row it sorts, and other
+/// workers pass over them until the claim commits.
 #[derive(Debug, Clone)]
 pub(crate) struct ClaimQuery {
     /// Finds the row's key: its filter and order.

@@ -263,10 +263,20 @@ pub enum MediaError {
     Storage(#[from] StorageError),
     #[error("{}", crate::sql::driver_message(.0))]
     Db(sqlx::Error),
+    /// No live row with this id: the router answers 404.
+    #[error("{what} {id} not found")]
+    #[non_exhaustive]
+    NotFound { what: &'static str, id: i64 },
     #[error("{0}")]
     Other(String),
 }
 crate::sql::from_driver!(MediaError, Db);
+
+impl MediaError {
+    pub(crate) fn not_found(what: &'static str, id: i64) -> Self {
+        Self::NotFound { what, id }
+    }
+}
 
 impl From<crate::sql::UnsavedRow> for MediaError {
     fn from(e: crate::sql::UnsavedRow) -> Self {
@@ -610,7 +620,7 @@ impl MediaManager {
     /// row either way; a row that is not `Pending` is returned untouched.
     ///
     /// # Errors
-    /// `Db` if the row is missing or the update fails. `Storage` for
+    /// `NotFound` if the row is missing, `Db` if the update fails. `Storage` for
     /// transport failures, or a backend that cannot report
     /// [`crate::storage::ObjectMeta`]. Without `s3:ListBucket`, S3 answers
     /// a HEAD on a missing key with 403, so this fails closed (router: 502).
@@ -618,7 +628,7 @@ impl MediaManager {
         let media = self
             .get(media_id)
             .await?
-            .ok_or_else(|| MediaError::Other(format!("media {media_id} not found")))?;
+            .ok_or_else(|| MediaError::not_found("media", media_id))?;
         // Only a Pending row is finalized: a Ready or Failed one keeps its
         // object and its status, whoever calls this.
         if media.status_enum() != Some(MediaStatus::Pending) {
@@ -648,7 +658,7 @@ impl MediaManager {
             return self
                 .get(media_id)
                 .await?
-                .ok_or_else(|| MediaError::Other(format!("media {media_id} not found")));
+                .ok_or_else(|| MediaError::not_found("media", media_id));
         }
         if mismatched {
             if let Ok(key) = generated_key(&media.storage_key) {
@@ -1076,7 +1086,7 @@ impl MediaManager {
         if let Some(p) = parent {
             if !lock_live_collection_tx(&mut tx, p).await? {
                 tx.rollback().await.map_err(media_err_from_exec)?;
-                // Not "not found": the router would answer 404 for a bad body.
+                // Not `NotFound`: the body is bad, not the URL.
                 return Err(MediaError::Other(format!(
                     "parent collection {p} is missing or deleted"
                 )));
@@ -1186,7 +1196,7 @@ impl MediaManager {
             let c = self
                 .get_collection(cid)
                 .await?
-                .ok_or_else(|| MediaError::Other(format!("collection {cid} not found")))?;
+                .ok_or_else(|| MediaError::not_found("collection", cid))?;
             cur = c.parent_id;
             parts.push(c.slug);
         }
@@ -1987,7 +1997,7 @@ async fn lock_live_collection_tx(
     Ok(!live.is_empty())
 }
 
-/// Not "not found": the router would answer 404 for a bad body.
+/// Not `NotFound`: the body is bad, not the URL.
 fn dead_collection(id: i64) -> MediaError {
     MediaError::Other(format!("collection {id} is missing or deleted"))
 }

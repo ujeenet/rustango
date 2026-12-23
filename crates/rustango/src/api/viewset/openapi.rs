@@ -31,6 +31,11 @@ fn conflict() -> Response {
     Response::new("conflicts with an existing row")
 }
 
+/// `ApiError::database` on a deadlock, a lock timeout or no free connection.
+fn try_again() -> Response {
+    Response::new("lost a conflict with another write; send it again after `Retry-After` seconds")
+}
+
 /// `update_inner` answers 204 when the committed row no longer matches the caller's scope.
 fn moved_out_of_scope() -> Response {
     Response::new("updated; the row is now outside your scope")
@@ -291,6 +296,7 @@ impl ViewSet {
                 )
                 .response("400", malformed_body())
                 .response("409", conflict())
+                .response("503", try_again())
                 .response(
                     "413",
                     Response::new(format!(
@@ -334,6 +340,7 @@ impl ViewSet {
                 )
                 .response("404", Response::new("a key names no row you reach"))
                 .response("409", Response::new("still referenced by other rows"))
+                .response("503", try_again())
                 .response(
                     "413",
                     Response::new("more keys than the destroy throttle allows"),
@@ -443,6 +450,7 @@ impl ViewSet {
                 .response("400", bad_write.clone())
                 .response("404", Response::new("not found"))
                 .response("409", conflict())
+                .response("503", try_again())
                 .response("413", body_too_large())
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
@@ -466,6 +474,7 @@ impl ViewSet {
                 .response("400", bad_write)
                 .response("404", Response::new("not found"))
                 .response("409", conflict())
+                .response("503", try_again())
                 .response("413", body_too_large())
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
@@ -479,7 +488,8 @@ impl ViewSet {
                 .tag(tag)
                 .response("204", Response::new("deleted"))
                 .response("404", Response::new("not found"))
-                .response("409", Response::new("still referenced by other rows"));
+                .response("409", Response::new("still referenced by other rows"))
+                .response("503", try_again());
             if self.pk_can_be_malformed() {
                 destroy_op = destroy_op.response("400", malformed_pk());
             }

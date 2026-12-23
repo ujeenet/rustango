@@ -248,6 +248,36 @@ untouched.
   // after (the old code would leave the default on when the setting is `false`)
   builder = builder.error_pages(ErrorPagesLayer::from_settings(&s));
   ```
+- **Some API errors have another status or code.** Look for clients and tests that check the old one:
+
+  | What happened | Before | After |
+  |---|---|---|
+  | `RustangoError` from a database call: no row | 500 | 404 `not_found` |
+  | the same: a unique value is taken | 500 | 409 `conflict` |
+  | the same: deadlock, lock timeout, no free connection | 500 | 503 with `Retry-After` |
+  | A ViewSet write on PostgreSQL whose lock wait ran out, or a missed `NOWAIT` lock on PostgreSQL or MySQL | 400 | 503 with `Retry-After` |
+  | A ViewSet write that fails for the server's sake: a statement timeout, a full disk, a missing column | 400 | 500 `internal_error` |
+  | A query in a write hook: a unique value is taken | 500 | 409 `conflict` |
+  | `atomic_requests`: a unique value is taken, found only at `COMMIT` | 500 | 409 `conflict` |
+  | `atomic_requests`: a lock wait that ran out at `COMMIT` on PostgreSQL | 500 | 503 with `Retry-After` |
+  | The tenant's database, the registry or the secret store is down | 500 | 503 with `Retry-After` |
+  | A path on the main host that no console page has, while the registry is down | 404 | 503 with `Retry-After` |
+  | A `*_or_401` or `*_or_403` gate on a host of no tenant | 500 | 404 `not_found` |
+  | A write under `atomic_requests` whose tenant could not be looked up | 500 | 503 with `Retry-After` for an outage, 404 when a resolver says there is no such tenant, 500 for a wrong setup |
+  | The same for a signed request (`hmac_auth`) with a tenant's key, a request with an idempotency key, and the session layer | 503 | the same three |
+  | Media: a unique value is taken, such as a collection's `slug` | 500 | 409 `conflict` |
+  | Media: the body is too large to check the rights | 403 | 413 `payload_too_large` |
+  | The request timeout, code only | 504 `internal_error` | 504 `gateway_timeout` |
+  | MCP `/token`, `atomic_requests` that cannot commit, a broken body under `etag` | plain text or empty | the JSON error |
+  | The MCP endpoint, a 500 before the call | plain text | a JSON-RPC error |
+  | The list of sign-in providers is down | `{"error": "unavailable"}` | 503 `service_unavailable` |
+
+  - `RustangoError::Forms` now has `details` with the messages of each field.
+  - The text of an app's 5xx `ApiError` is no longer sent on a router without an error format either. It goes to the log. For a note your users should read, use `ApiError::unavailable("back at 10:00", 600)`.
+  - `ExecError::is_transient()` is `true` for `SQLITE_LOCKED` too, so `atomic_retry` runs such a block again.
+  - The text for an unknown tenant is always `unknown tenant`. Before, some routes said `tenant not found`.
+  - Media: a row that is not there is `MediaError::NotFound { what, id }`, not `MediaError::Other("... not found")`.
+  - `TenantRejection` has the new variant `Unavailable`. `Internal` now means a wrong setup only.
 - **Scripts that read the output of `about`:** the line `DATABASE_URL:` is now `database:`.
 - **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
 

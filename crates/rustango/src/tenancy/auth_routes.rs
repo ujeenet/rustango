@@ -835,7 +835,7 @@ async fn login_in(
             }
             Err(e) => {
                 drop(attempt);
-                return Err(err(StatusCode::SERVICE_UNAVAILABLE, e));
+                return Err(outage(e));
             }
         }
     };
@@ -893,14 +893,15 @@ enum CodeRefusal {
 #[cfg(feature = "totp")]
 impl CodeRefusal {
     fn into_response(self) -> Response {
+        use crate::http::api_errors::{ApiError, ErrorCode};
         let (code, text) = match self {
-            Self::Required => ("totp_required", "a two-factor code is required"),
+            Self::Required => (ErrorCode::TotpRequired, "a two-factor code is required"),
             Self::Invalid => (
-                "totp_invalid",
+                ErrorCode::TotpInvalid,
                 "the two-factor code is wrong or was already used",
             ),
         };
-        crate::http::api_errors::ApiError::new(StatusCode::UNAUTHORIZED, code, text).into_response()
+        ApiError::from_code(code, text).into_response()
     }
 }
 
@@ -949,9 +950,7 @@ async fn sso_code_step(
     use crate::tenancy::user_totp::{owed, Owner};
     let user = match crate::tenancy::sso_handoff::peek_app_code(parts, &body.code, page).await {
         Ok(user) => user,
-        Err(HandoffError::StoreUnavailable) => {
-            return Err(err(StatusCode::SERVICE_UNAVAILABLE, "try again later"))
-        }
+        Err(HandoffError::StoreUnavailable) => return Err(store_down()),
         Err(_) => return Err(err(StatusCode::UNAUTHORIZED, "invalid or expired code")),
     };
     let uid = user
@@ -962,7 +961,7 @@ async fn sso_code_step(
     let device = match owed(t.pool(), owner).await {
         Ok(None) => return Ok(None),
         Ok(Some(device)) => device,
-        Err(e) => return Err(err(StatusCode::SERVICE_UNAVAILABLE, e)),
+        Err(e) => return Err(outage(e)),
     };
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
     let attempt = crate::auth::login_throttle::shared()
@@ -1017,7 +1016,7 @@ async fn sso_redeem_in(
         Err(resp) => return resp,
     };
     let refused = |e: HandoffError| match e {
-        HandoffError::StoreUnavailable => err(StatusCode::SERVICE_UNAVAILABLE, "try again later"),
+        HandoffError::StoreUnavailable => store_down(),
         e => {
             tracing::warn!(target: "rustango::tenancy", error = %e, "SSO code refused");
             err(StatusCode::UNAUTHORIZED, "invalid or expired code")
@@ -1171,7 +1170,10 @@ async fn refresh_in(
     let pair = match jwt.refresh_with_claims(&body.refresh, &custom).await {
         Ok(Some(pair)) => pair,
         // The token may be good: the client retries, the chain lives.
-        Err(e) => return Err(not_recorded(e)),
+        Err(e) => {
+            tracing::error!(target: "rustango::tenancy::auth_routes", error = %e, "refresh not recorded");
+            return Err(not_recorded("refresh was not recorded; try again"));
+        }
         Ok(None) => {
             // Already redeemed. A retry just after rotation only gets the 401;
             // a later reuse is a stolen token, so end the chain.
@@ -1577,11 +1579,20 @@ fn missing_bearer() -> Response {
 const STORE_RETRY_SECS: u64 = 5;
 
 /// 503 with `Retry-After`: the JTI store did not record a write.
-fn not_recorded(cause: impl std::fmt::Display) -> Response {
-    let mut resp = err(StatusCode::SERVICE_UNAVAILABLE, cause);
-    resp.headers_mut()
-        .insert(axum::http::header::RETRY_AFTER, STORE_RETRY_SECS.into());
-    resp
+fn not_recorded(message: &'static str) -> Response {
+    crate::http::api_errors::ApiError::unavailable(message, STORE_RETRY_SECS).into_response()
+}
+
+/// 503 with `Retry-After`: a lookup the sign-in needs failed; logged.
+#[cfg(feature = "totp")]
+fn outage(cause: impl std::fmt::Display) -> Response {
+    crate::http::api_errors::ApiError::outage("auth_routes", cause).into_response()
+}
+
+/// 503 with `Retry-After`: the store of one-time codes did not answer.
+#[cfg(feature = "sso")]
+fn store_down() -> Response {
+    crate::http::api_errors::ApiError::unavailable("try again later", 1).into_response()
 }
 
 /// An `ApiError` body; a 5xx cause is logged, not sent.
