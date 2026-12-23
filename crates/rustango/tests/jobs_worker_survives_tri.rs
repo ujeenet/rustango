@@ -2008,10 +2008,23 @@ async fn an_older_table_gets_the_unique_column(pool: &Pool) {
     assert!(q.enqueue(&tick, unique()).await.unwrap().is_duplicate());
 }
 
+/// A database that fails is `Store` from `cancel` as from `enqueue`.
+async fn a_failed_cancel_is_a_store_error(pool: &Pool) {
+    let q = queue(pool, 1, Duration::from_secs(60)).await;
+    let job = Tick {
+        token: token(pool, "cancel_store"),
+    };
+    let queued = q.enqueue(&job, Dispatch::now()).await.expect("enqueue");
+    rustango::testkit::matrix::drop_table(pool, "rustango_jobs").await;
+    let got = q.cancel(queued.id()).await;
+    assert!(matches!(got, Err(JobError::Store(_))), "{got:?}");
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
     scenarios: [
+        a_failed_cancel_is_a_store_error,
         a_dispatch_under_another_pools_block_wakes_after_its_own_commit,
         ensure_table_does_not_wait_behind_a_reader,
         ensure_table_does_not_wait_behind_a_writer,

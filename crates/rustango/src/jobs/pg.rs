@@ -1333,7 +1333,7 @@ impl QueueCore {
         let delete = DeleteQuery::new(&JOBS, WhereExpr::And(waiting));
         let gone = crate::sql::delete_pool(&delete, pool)
             .await
-            .map_err(|e| JobError::Queue(e.to_string()))?;
+            .map_err(JobError::Store)?;
         Ok(gone > 0)
     }
 
