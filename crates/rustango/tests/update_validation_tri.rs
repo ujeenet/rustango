@@ -146,6 +146,39 @@ async fn model_form_reports_field_errors(pool: &Pool) {
     assert_eq!(stored_status(pool).await, "draft");
 }
 
+/// An edit of a row deleted since says so, as `save` on a model does; an
+/// edit that changes nothing is still a save.
+async fn model_form_edit_of_a_gone_row_fails(pool: &Pool) {
+    fn gone(e: &ModelFormError) -> bool {
+        matches!(e, ModelFormError::Database(e) if e.is_not_found())
+    }
+    let p = seed(pool).await;
+    let pk = SqlValue::I64(*p.id.get().expect("pk"));
+    let data = |status: &str| {
+        HashMap::from([
+            ("title".to_owned(), "ok".to_owned()),
+            ("status".to_owned(), status.to_owned()),
+        ])
+    };
+    let form = |status| ModelForm::for_update(Post::SCHEMA, data(status), pk.clone());
+    assert_eq!(form("draft").save(pool).await.expect("same values"), pk);
+    p.delete(pool).await.expect("delete");
+    let err = form("live").save(pool).await.expect_err("the row is gone");
+    assert!(gone(&err), "{err:?}");
+
+    let mut n = Note {
+        id: Auto::Unset,
+        status: "draft".into(),
+    };
+    n.save(pool).await.expect("seed note");
+    let pk = SqlValue::I64(*n.id.get().expect("pk"));
+    let form = |status| ModelForm::for_update(Note::SCHEMA, data(status), pk.clone());
+    assert_eq!(form("draft").save(pool).await.expect("same values"), pk);
+    n.delete(pool).await.expect("delete");
+    let err = form("live").save(pool).await.expect_err("audited, gone");
+    assert!(gone(&err), "{err:?}");
+}
+
 /// `save` writes every column, so a stored untrimmed email blocks an
 /// unrelated edit; a narrow `update().set(..)` and the trim cleanup do not.
 async fn legacy_email_blocks_save_until_trimmed(pool: &Pool) {
@@ -187,5 +220,6 @@ tri_dialect_test! {
         update_pool_and_tx_check_choices,
         save_pool_update_checks_fields,
         model_form_reports_field_errors,
+        model_form_edit_of_a_gone_row_fails,
     ],
 }

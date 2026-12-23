@@ -982,7 +982,8 @@ impl ModelForm {
     ///
     /// # Errors
     /// [`ModelFormError::Validation`] if any field is invalid.
-    /// [`ModelFormError::Database`] for driver-level failures.
+    /// [`ModelFormError::Database`] for driver-level failures, and with
+    /// `is_not_found()` when the row to update is gone.
     pub async fn save(&self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
         self.prepare_save()?.commit(pool).await
     }
@@ -1145,7 +1146,8 @@ impl PreparedSave {
     /// on UPDATE.
     ///
     /// # Errors
-    /// [`ModelFormError::Database`] for driver-level failures.
+    /// [`ModelFormError::Database`] for driver-level failures, and with
+    /// `is_not_found()` when the row to update is gone.
     pub async fn commit(self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
         if let Some(pk_val) = self.pk_value {
             let mut set: Vec<(&'static str, SqlValue)> =
@@ -1168,7 +1170,9 @@ impl PreparedSave {
                 }),
                 table_lock_wait: None,
             };
-            crate::orm::audit::update(pool, &query).await?;
+            if crate::orm::audit::update(pool, &query).await? == 0 {
+                return Err(crate::orm::shortcuts::not_found().into());
+            }
             return Ok(pk_val);
         }
 
