@@ -9,6 +9,9 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Added
 
+- Totals and groups: `DynQuerySet::values(&[..])` or `aggregate()`, then `annotate` with a function of `aggregates`
+  (`count_all`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`), `having`, `order_by`, `limit` and `offset`. The
+  value types are the same on every database, and a total that does not fit is an error. Rust only, no REST endpoint.
 - `insert`, `update`, `delete` and their `_on` forms work in a spawned task and in a job: their futures are `Send`.
 - `DynView::customize` sets the page size and its cap, the deepest offset, the count, cursor pages and the
   default order of a view. It also sets throttles, drops single write routes, caps a bulk create and adds row filters.

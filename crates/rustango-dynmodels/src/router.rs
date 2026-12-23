@@ -674,6 +674,8 @@ impl From<DynModelError> for ApiError {
             DynModelError::Form(_) | DynModelError::NotFilterable { .. } => {
                 Self::bad_request(e.to_string())
             }
+            // Without the table name.
+            DynModelError::Totals { why, .. } => Self::bad_request(why.to_string()),
             other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, other),
         }
     }
