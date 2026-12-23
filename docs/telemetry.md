@@ -27,6 +27,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 - [When to use it, and when not](#when-to-use-it-and-when-not)
 - [Set it up](#set-it-up)
 - [Try the example app](#try-the-example-app)
+- [Read your first trace](#read-your-first-trace)
 - [What is sent](#what-is-sent)
 - [Your own spans](#your-own-spans)
 - [Calls to other services](#calls-to-other-services)
@@ -184,6 +185,122 @@ curl http://localhost:8080/broken
 
 Wait five seconds: spans leave in groups. Open <http://localhost:16686>, choose the service `demo` and press
 **Find Traces**. You see `GET /posts/{id}`, and inside it `load_title` with its 20 milliseconds. `GET /broken` is red.
+
+---
+
+## Read your first trace
+
+This is a tour with pictures. You start a small news site, open its pages, and find each visit again in the tools. You need
+Docker. The first start builds the app, and that takes about 10 minutes.
+
+### 1. Start the demo
+
+```bash
+git clone https://github.com/ujeenet/rustango
+cd rustango/examples/telemetry_demo
+docker compose up
+```
+
+This starts the site, a second service for prices, a worker, and the tools. A small program visits the pages three times a
+second, so there is always something to see. When the start page answers, you are ready:
+
+| Address | What it is |
+|---|---|
+| <http://acme.localhost:8080> | The site. Its start page has a link to each case below |
+| <http://localhost:16686> | **Jaeger**: one request as a tree |
+| <http://localhost:3000/d/telemetry-demo> | **Grafana**: all requests as graphs |
+
+The times in the pictures come from one busy laptop. Yours will be different. The shapes will be the same.
+
+### 2. Find a trace
+
+Open <http://acme.localhost:8080/n-plus-one>. Wait ten seconds, then open Jaeger:
+
+1. Under **Service**, choose `telemetry-demo`.
+2. Under **Span Name**, choose `GET /n-plus-one`.
+3. Press **Find Traces**.
+
+[![The search page of Jaeger: the service telemetry-demo and the span name GET /n-plus-one are chosen, and a table lists 20 traces with their duration](img/telemetry-search.png)](img/telemetry-search.png)
+
+Each dot and each line of the table is one visit, yours or one of the small program. A dot higher up was slower. Click the
+name in a line to open its trace.
+
+### 3. Read a page that asks too often
+
+[![The trace of GET /n-plus-one: one SELECT article, then load_author with SELECT author again and again, as a long stair](img/telemetry-n-plus-one.png)](img/telemetry-n-plus-one.png)
+
+How to read it:
+
+- **Each row is a span.** On the left is its name, on the right a bar. The bar starts when the work started. Its length is
+  the time it took.
+- **A row that is moved to the right is inside the row above it.** `SELECT article` is inside `load_list`, and that is
+  inside the request.
+- **The small picture at the top** shows the whole trace at once.
+- **The black line in a bar** is drawn by Jaeger. It marks the work that the answer was waiting for at that moment.
+
+Now look at the small picture: a long stair. Each step is `load_author` with one query in it, 50 times. No query is slow, but
+there are 51 of them. The page asks for the list, and then once more for each row. This is called **N+1**.
+
+Open <http://acme.localhost:8080/one-query> and find its trace. It is the same page done right:
+
+[![The trace of GET /one-query: the request, load_list and one query, SELECT article author](img/telemetry-one-query.png)](img/telemetry-one-query.png)
+
+One query, `SELECT article author`, brings the articles and their authors together. In the code this is
+`.select_related(Article::author)`, see [the ORM guide](orm.md).
+
+You may see one more query, `SELECT rustango_orgs`. That is rustango looking up the [tenant](tenancy.md).
+
+### 4. Read a slow page
+
+Open <http://acme.localhost:8080/report> and find `GET /report`:
+
+[![The trace of GET /report: load_every_article with its query takes 747 ms of 841 ms, count_words takes 90 ms](img/telemetry-slow-page.png)](img/telemetry-slow-page.png)
+
+No stair here, but one long bar. `load_every_article` takes 747 of the 841 milliseconds. Making `count_words` faster would
+help very little. **Look for the longest bar that has nothing inside it.** That is where the time goes.
+
+### 5. Read an error
+
+Open <http://acme.localhost:8080/broken>. The browser shows an error, and that is right. Find `GET /broken` and click its
+first row:
+
+[![The trace of GET /broken: the request has a red mark and the status 500, and its last step is save_article with INSERT article](img/telemetry-error.png)](img/telemetry-error.png)
+
+- The red mark says that the request failed. `error.type` says how: `500`.
+- `SELECT article` went well. The last step before the end was `save_article`, with the query `INSERT article`. So the app
+  failed while it saved.
+- The text of the error is not here. It can hold private data, so it stays in the app's log. `docker compose logs app`
+  shows it: the page tried to save a name that is already taken.
+
+The query itself can have a red mark too, with the code of the database. See [Database queries](#database-queries).
+
+### 6. Follow a request into another service
+
+Open <http://acme.localhost:8080/price/7> and find `GET /price/{id}`:
+
+[![The trace of GET /price/{id}: two blue rows of telemetry-demo and, inside them, two orange rows of the service prices](img/telemetry-two-services.png)](img/telemetry-two-services.png)
+
+Two colours, two programs, one trace. Blue is the site, orange is the service `prices`. The site only waited. The time went
+into `work_out_price`, in the other program. [Calls to other services](#calls-to-other-services) shows how the two halves
+find each other.
+
+### 7. Look at all requests
+
+A trace shows one request. Grafana shows all of them. Open <http://localhost:3000/d/telemetry-demo>:
+
+[![Four graphs in Grafana: requests by service, errors, busiest pages, and slowest pages with /report far above all others](img/telemetry-graphs.png)](img/telemetry-graphs.png)
+
+| Graph | What you see |
+|---|---|
+| Requests by service | About three a second for the site, fewer for `prices` |
+| Errors | One line, `/broken`. In your own app you want this graph to be empty |
+| Busiest pages | `/articles/{id}` is asked for most |
+| Slowest pages | `/report` is far above the rest. 95 of 100 visits are faster than the line |
+
+**The graphs say that something is wrong. The trace says why.** So start here, note the name of the page, and look for that
+name in Jaeger.
+
+Stop the demo with Ctrl-C. `docker compose down --volumes` removes its containers and its data.
 
 ---
 
