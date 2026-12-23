@@ -34,6 +34,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Security
 
 - The sign-in hand-off value is now hidden in logs.
+- The audit log stores `[set]` or `[changed]` for a foreign key whose target key is a secret, such as a session's token. Before, it stored the key itself. Rows written before keep it: remove them with `audit-cleanup` if you audit such a table.
 - An error about an unknown database driver no longer shows a URL that was put there by mistake, and one about an unreadable password file no longer shows the path.
 
 ### Added

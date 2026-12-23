@@ -494,6 +494,22 @@ impl FieldSchema {
             })
     }
 
+    /// The model a foreign key points at, and the column whose value it stores.
+    /// `None` for any other field, and for a target that is not registered.
+    pub(crate) fn fk_target(&self) -> Option<(&'static ModelSchema, &'static FieldSchema)> {
+        let (Relation::Fk { to, on } | Relation::O2O { to, on }) = self.relation? else {
+            return None;
+        };
+        let target = ModelEntry::for_table(to)?.schema;
+        Some((target, target.field_by_column(on)?))
+    }
+
+    /// `true` when the stored value is a credential: this field's own, or the
+    /// credential of another table that a foreign key repeats.
+    pub(crate) fn stores_credential(&self) -> bool {
+        self.is_credential() || self.fk_target().is_some_and(|(_, key)| key.is_credential())
+    }
+
     /// `true` for a server-assigned timestamp: an
     /// `#[rustango(auto_now_add)]` or `#[rustango(auto_now)]` column.
     ///

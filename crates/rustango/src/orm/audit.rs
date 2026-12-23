@@ -299,9 +299,9 @@ impl PendingEntry {
         })
     }
 
-    /// `changes` as the log stores them: each secret column of the audited
-    /// model ([`FieldSchema::is_credential`](crate::core::FieldSchema::is_credential))
-    /// masked, whichever path built the entry.
+    /// `changes` as the log stores them: each column of the audited model that
+    /// holds a secret, its own or the key of another table, masked, whichever
+    /// path built the entry.
     fn logged_changes(&self) -> Value {
         let mut changes = self.column_changes();
         let _ = LINK_CHANGES.try_with(|links| {
@@ -324,7 +324,7 @@ impl PendingEntry {
             let secret = model
                 .schema
                 .scalar_fields()
-                .any(|f| (f.name == key || f.column == key) && f.is_credential());
+                .any(|f| (f.name == key || f.column == key) && f.stores_credential());
             if secret {
                 *value = mask_change(value);
             }

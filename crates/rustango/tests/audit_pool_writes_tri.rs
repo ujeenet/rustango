@@ -92,6 +92,30 @@ pub struct Acct {
     pub api_token: String,
 }
 
+/// A secret is its key, so a foreign key to it stores the secret.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "audit_secret_badge", app = "audit1675")]
+#[allow(dead_code)]
+pub struct Badge {
+    #[rustango(primary_key, max_length = 32)]
+    pub token: String,
+}
+
+/// Audits a foreign key to a secret key.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "audit_secret_visit",
+    app = "audit1675",
+    audit(track = "badge_id")
+)]
+#[allow(dead_code)]
+pub struct Visit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32, fk = "audit_secret_badge", on = "token")]
+    pub badge_id: String,
+}
+
 /// Audits a sealed column.
 #[cfg(feature = "casts")]
 #[derive(Model, Debug, Clone)]
@@ -115,8 +139,15 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
     rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
     rustango::testkit::matrix::fresh_table::<Book>(pool).await;
+    rustango::testkit::matrix::drop_table(pool, Visit::SCHEMA.table).await;
+    rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Visit>(pool).await;
     audit::ensure_table(pool).await.expect("audit table");
-    for t in ["audit_secret_acct", "audit_secret_sealed"] {
+    for t in [
+        "audit_secret_acct",
+        "audit_secret_sealed",
+        "audit_secret_visit",
+    ] {
         AuditLog::delete_where("entity_table", t, pool)
             .await
             .expect("clear audit rows");
@@ -1028,10 +1059,40 @@ async fn secret_fields_are_masked_in_the_log(pool: &Pool) {
     }
 }
 
+/// A foreign key that stores another table's secret key is masked too.
+async fn a_foreign_key_to_a_secret_is_masked_in_the_log(pool: &Pool) {
+    for token in ["badge-plain-1", "badge-plain-2"] {
+        let mut badge = Badge {
+            token: token.into(),
+        };
+        badge.insert(pool).await.expect("insert badge");
+    }
+    let mut visit = Visit {
+        id: Auto::default(),
+        badge_id: "badge-plain-1".into(),
+    };
+    visit.insert(pool).await.expect("insert");
+    visit.badge_id = "badge-plain-2".into();
+    visit.save(pool).await.expect("save");
+    visit.delete(pool).await.expect("delete");
+    let rows: Vec<AuditLog> = AuditLog::objects()
+        .filter("entity_table", "audit_secret_visit")
+        .fetch(pool)
+        .await
+        .expect("audit rows");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for r in &rows {
+        let text = r.changes.to_string();
+        assert!(!text.contains("plain"), "{}: {text}", r.operation);
+        assert!(text.contains("[set]"), "{}: {text}", r.operation);
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
         secret_fields_are_masked_in_the_log,
+        a_foreign_key_to_a_secret_is_masked_in_the_log,
         emit_and_truncate_roll_back_with_the_callers_block,
         audited_writes_join_an_atomic_block,
         audited_save_of_a_missing_row_is_not_found,
