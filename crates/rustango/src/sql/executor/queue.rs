@@ -205,6 +205,17 @@ mod tests {
         crate::migrate::apply_idempotent(pool, &made)
             .await
             .expect("tables");
+        // Its order has an index, as a queue's must: MySQL locks every row it
+        // sorts, so without one a claim hides all the free rows.
+        let order = crate::sql::BootIndex {
+            name: "rustango_t_queue_rank_idx",
+            columns: &["rank"],
+            unique: false,
+            partial: None,
+        };
+        crate::sql::ensure_indexes(pool, OPEN.table, &[order])
+            .await
+            .expect("index");
         for rank in [30_i64, 10, 20] {
             let row = InsertQuery::new(&OPEN, vec!["rank"], vec![rank.into()]);
             crate::sql::insert_pool(&row, pool).await.expect("a row");
