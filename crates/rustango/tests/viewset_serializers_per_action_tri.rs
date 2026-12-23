@@ -593,6 +593,24 @@ fn an_action_without_a_serializer_does_not_mount() {
     assert!(msg.contains("create_serializer"), "{msg}");
 }
 
+/// A cursor on a column some callers may not see would leak it in the
+/// token, or fail their pages: it does not mount.
+#[cfg(feature = "sqlite")]
+#[test]
+fn a_cursor_on_a_guarded_column_does_not_mount() {
+    let vs = || {
+        ViewSet::for_model(Shelf::SCHEMA, &["id", "name", "cost"])
+            .read_only()
+            .serializer::<ShelfPriced>()
+            .cursor_pagination("cost")
+    };
+    let msg = refused(vs);
+    assert!(
+        msg.contains("cursor_pagination(\"cost\")") && msg.contains("shelf.cost"),
+        "{msg}"
+    );
+}
+
 /// `cost` without its codename, shown or written, next to one with it.
 #[cfg(feature = "sqlite")]
 #[derive(Serializer, serde::Deserialize, Default)]

@@ -706,6 +706,14 @@ rustango::two_tenants_test! {
         through = "vwl_odd_label",
         src = "odd_id",
         dst = "label_id"
+    ),
+    m2m(
+        name = "trashed",
+        to = "vwl_method",
+        through = "vwl_trashed",
+        src = "odd_id",
+        dst = "method_id",
+        auto_create = false
     )
 )]
 pub struct Odd {
@@ -725,6 +733,20 @@ pub struct Ranked {
     pub rank: i64,
 }
 
+/// A link table whose rows a soft delete hides from the link reads.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "vwl_trashed", app = "vs_writable_links_tri")]
+pub struct Trashed {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "vwl_odd", on = "id", on_delete = "cascade")]
+    pub odd_id: i64,
+    #[rustango(fk = "vwl_method", on = "id", on_delete = "cascade")]
+    pub method_id: i64,
+    #[rustango(soft_delete)]
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 macro_rules! odd {
     ($ser:ident, $relation:literal) => {
         #[derive(Serializer, Debug, Clone, Default)]
@@ -740,6 +762,7 @@ odd!(ThroughGrants, "roles");
 odd!(ThroughRanked, "ranked");
 odd!(WrongType, "labels");
 odd!(NoSuchRelation, "friends");
+odd!(ThroughTrashed, "trashed");
 
 /// Each wrong setup stops the mount, with the reason in the message.
 #[cfg(feature = "sqlite")]
@@ -762,6 +785,10 @@ async fn wrong_setups_do_not_mount() {
         (
             odd().serializer::<NoSuchRelation>(),
             "no m2m relation `friends`",
+        ),
+        (
+            odd().serializer::<ThroughTrashed>(),
+            "soft delete or global scopes",
         ),
     ] {
         let pool = pool.clone();

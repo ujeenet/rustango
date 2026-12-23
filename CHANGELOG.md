@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- A ViewSet with a cursor on a `requires_perm` column, or a `many(writable)` over a link table with a soft delete or global scopes, does not mount. The cursor token carried the hidden value, or the pages failed; a hidden link row blocked a new link. See UPGRADING.md.
 - Runtime models moved to the new crate `rustango-dynmodels`. `rustango::dynmodel` and the feature `dyn_models` are gone, also from `batteries`. The log target is now `rustango_dynmodels`, and `DynModel::pk` returns an `Option`. See UPGRADING.md.
 - Login, CSRF and single sign-on cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`, also in an app that does not use `manage`. Before, only the prod tier had them, so an unset variable sent plain cookies. `[security] secure_cookies` and `set_secure_cookies` still win, also when the admin was built before the settings were read. The log says how to work over plain HTTP. See UPGRADING.md.
 - A ViewSet throttle counts per signed-in user inside their tenant, else per IP. Without the `tenancy` feature only a `SessionLayer` login (feature `sessions`) counts as a user. `ThrottleKey::Ip` keeps the old count per IP. See UPGRADING.md.
