@@ -594,6 +594,12 @@ With `auth_routes::JwtAuth` you need no endpoint of your own: it serves
 pair as `<prefix>/login`. It redeems for `Config::sso_page` (default
 `member`; `with_sso_page` for another). A refused code is `401`.
 
+The provider's `session_ttl_secs` counts here too. With `3600`, the login ends
+one hour after the redeem: no token lives longer, and a refresh does not add
+time. Without a limit, the times in `auth_routes::Config` apply. If you make
+your own tokens after `redeem_app_code`, end them, and their refreshes, after
+`signed_in.session_ttl` seconds.
+
 **Callback URL per host.** The redirect URI is
 `https://<tenant host><login_base>/sso/<slug>/callback`, e.g.
 `https://acme.example.com/api/auth/sso/google/callback`, and under a path

@@ -478,6 +478,8 @@ pub(crate) struct RefreshSession {
     sat: i64,
     /// Family id, revoked when a rotated token is replayed.
     pub(crate) fam: String,
+    /// The session's own end, when the sign-in set one under the cap.
+    sxp: Option<i64>,
 }
 
 /// What a bearer path checks a login session against (#2247).
@@ -493,13 +495,15 @@ impl RefreshSession {
     const PWF: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_PWF;
     const SAT: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_SAT;
     const FAM: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_FAM;
+    const SXP: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_SXP;
     /// The claims the router writes over a hook's, with the tenant binding.
-    const ROUTER_CLAIMS: [&'static str; 5] = [
+    const ROUTER_CLAIMS: [&'static str; 6] = [
         crate::tenancy::jwt_lifecycle::CLAIM_TENANT,
         crate::tenancy::jwt_lifecycle::CLAIM_ORG_ID,
         Self::PWF,
         Self::SAT,
         Self::FAM,
+        Self::SXP,
     ];
 
     fn start(auth: &JwtAuth, user: &crate::auth::User) -> Self {
@@ -518,7 +522,15 @@ impl RefreshSession {
             // After the last logout, so a login in that second still refreshes (#2036).
             sat: crate::auth::signed_cookie::issued_at(user.sessions_revoked_at),
             fam: crate::tenancy::jwt_lifecycle::random_jti(),
+            sxp: None,
         }
+    }
+
+    /// End the session `secs` after its start, through every refresh.
+    #[cfg(feature = "sso")]
+    fn lasting(mut self, secs: i64) -> Self {
+        self.sxp = Some(self.sat.saturating_add(secs));
+        self
     }
 
     pub(crate) fn write(&self, claims: &mut serde_json::Map<String, serde_json::Value>) {
@@ -526,6 +538,11 @@ impl RefreshSession {
         claims.insert(Self::PWF.to_owned(), pwf);
         claims.insert(Self::SAT.to_owned(), self.sat.into());
         claims.insert(Self::FAM.to_owned(), self.fam.clone().into());
+        // A hook's `sxp` never stays: it is the router's.
+        claims.remove(Self::SXP);
+        if let Some(end) = self.sxp {
+            claims.insert(Self::SXP.to_owned(), end.into());
+        }
     }
 
     /// `None` for a token minted before these claims existed.
@@ -540,6 +557,7 @@ impl RefreshSession {
             pwf: get(claims, Self::PWF)?,
             sat: get(claims, Self::SAT)?,
             fam: get(claims, Self::FAM)?,
+            sxp: get(claims, Self::SXP),
         })
     }
 
@@ -547,10 +565,10 @@ impl RefreshSession {
     /// under the cap, and `user`'s row still admits it (#2119, #2247).
     pub(crate) async fn admits(&self, check: &SessionCheck<'_>, user: &crate::auth::User) -> bool {
         let now = chrono::Utc::now().timestamp();
-        if check
+        let end = check
             .cap_secs
-            .is_some_and(|cap| now >= self.sat.saturating_add(cap))
-        {
+            .map_or(self.sxp, |cap| Some(self.ends_at(cap)));
+        if end.is_some_and(|end| now >= end) {
             return false;
         }
         if let Some(store) = check.families {
@@ -568,9 +586,11 @@ impl RefreshSession {
         )
     }
 
-    /// When the family stops mattering: the absolute cap.
-    fn ends_at(&self, auth: &JwtAuth) -> i64 {
-        self.sat.saturating_add(auth.0.session_cap_secs)
+    /// When the family stops mattering: its own end or the absolute cap,
+    /// whichever comes first.
+    fn ends_at(&self, cap_secs: i64) -> i64 {
+        let cap = self.sat.saturating_add(cap_secs);
+        self.sxp.map_or(cap, |end| end.min(cap))
     }
 }
 
@@ -592,13 +612,25 @@ fn issue_login_pair(
     tenant: &TenantSlug,
 ) -> Result<crate::tenancy::jwt_lifecycle::JwtTokenPair, crate::tenancy::jwt_lifecycle::JwtIssueError>
 {
-    let custom = session_claims(
+    issue_session_pair(
         auth,
         user,
         user_id,
         tenant,
         &RefreshSession::start(auth, user),
-    )?;
+    )
+}
+
+/// The first pair of `session`, for `user` on `tenant`.
+fn issue_session_pair(
+    auth: &JwtAuth,
+    user: &crate::auth::User,
+    user_id: i64,
+    tenant: &TenantSlug,
+    session: &RefreshSession,
+) -> Result<crate::tenancy::jwt_lifecycle::JwtTokenPair, crate::tenancy::jwt_lifecycle::JwtIssueError>
+{
+    let custom = session_claims(auth, user, user_id, tenant, session)?;
     Ok(auth.lifecycle().issue_pair_claims(user_id, &custom))
 }
 
@@ -1009,7 +1041,14 @@ async fn sso_redeem_in(
     let Some(user_id) = signed.user.id.get().copied() else {
         return err(StatusCode::UNAUTHORIZED, "invalid or expired code");
     };
-    let pair = match issue_login_pair(&auth, &signed.user, user_id, &tenant) {
+    // The provider's limit bounds the login and every refresh of it.
+    let cap = auth.0.session_cap_secs;
+    let mut session = RefreshSession::start(&auth, &signed.user);
+    let ttl = signed.session_ttl_within(cap);
+    if ttl < cap {
+        session = session.lasting(ttl);
+    }
+    let pair = match issue_session_pair(&auth, &signed.user, user_id, &tenant, &session) {
         Ok(p) => p,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
@@ -1139,7 +1178,7 @@ async fn refresh_in(
             if !jwt.recently_attempted(&claims.jti, grace).await {
                 // A failure is logged there; this answer is a refusal anyway.
                 let _ = jwt
-                    .revoke_family(&session.fam, session.ends_at(&auth))
+                    .revoke_family(&session.fam, session.ends_at(auth.0.session_cap_secs))
                     .await;
             }
             return Err(refused());
@@ -1230,7 +1269,7 @@ async fn logout_in(
             continue;
         }
         if let Some(session) = RefreshSession::read(&c.custom) {
-            jwt.revoke_family(&session.fam, session.ends_at(&auth))
+            jwt.revoke_family(&session.fam, session.ends_at(auth.0.session_cap_secs))
                 .await
                 .map_err(refuse)?;
         }

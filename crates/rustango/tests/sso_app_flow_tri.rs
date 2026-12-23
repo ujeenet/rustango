@@ -16,6 +16,7 @@ use rustango::auth::sso::policy::{LoginPage, SsoSharedOverride};
 use rustango::auth::sso::SsoProvider;
 use rustango::auth::User;
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::tenancy::auth_routes::{Config, JwtAuth};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig, OnSignIn, SsoSignIn};
 use rustango::tenancy::session::SessionSecret;
@@ -54,15 +55,23 @@ fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
             .with_error_url(Some("/app/login".into())),
     );
     let redeem = Router::new().route("/app/redeem", post(redeem));
-    sso.merge(redeem).layer(axum::middleware::from_fn(
-        move |mut req: Request<Body>, next: axum::middleware::Next| {
-            let ctx = ctx.clone();
-            async move {
-                req.extensions_mut().insert(ctx);
-                next.run(req).await
-            }
-        },
-    ))
+    let jwt = JwtAuth::new(
+        Config::default()
+            .with_session_secret(Some(b"sso-app-flow-tri-session-secret!".to_vec()))
+            .with_sso_page(LoginPage::new("staff").unwrap()),
+    )
+    .router();
+    sso.merge(redeem)
+        .merge(jwt)
+        .layer(axum::middleware::from_fn(
+            move |mut req: Request<Body>, next: axum::middleware::Next| {
+                let ctx = ctx.clone();
+                async move {
+                    req.extensions_mut().insert(ctx);
+                    next.run(req).await
+                }
+            },
+        ))
 }
 
 /// The two page names the tests redeem on.
@@ -394,8 +403,102 @@ async fn an_unmigrated_override_table_keeps_its_rules<DB: TenantDb>(tt: &TwoTena
     assert_eq!(done.to, "/app/login?sso_error=refused");
 }
 
+/// `POST` JSON to the framework's own JWT routes.
+async fn post_json(
+    app: &Router,
+    host: &str,
+    uri: &str,
+    cookie: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::HOST, host)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let r = send(app, req).await;
+    let status = r.status();
+    let bytes = axum::body::to_bytes(r.into_body(), 65_536).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// A claim of `reply[name]`, a JWT, without a signature check.
+fn claim(reply: &serde_json::Value, name: &str, key: &str) -> i64 {
+    use base64::Engine as _;
+    let token = reply[name].as_str().unwrap_or_else(|| panic!("{reply}"));
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    claims[key].as_i64().unwrap_or_else(|| panic!("{claims}"))
+}
+
+/// Sign in at the provider and redeem for the framework's login pair.
+async fn jwt_pair(app: &Router, host: &str, done: &Done) -> serde_json::Value {
+    let body = serde_json::json!({ "code": code_of(&done.to) });
+    let (status, pair) = post_json(app, host, "/api/auth/sso/redeem", &done.browser, body).await;
+    assert_eq!(status, StatusCode::OK, "{pair}");
+    pair
+}
+
+/// The provider's session limit ends a login pair and every refresh of it;
+/// a superuser gets the shorter one, and no limit keeps the usual lifetimes.
+async fn a_login_pair_ends_with_the_providers_session<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    shared_provider(tt, &idp, "open", false).await;
+    let a = tt.host(Side::A);
+    let pool = tt.pool(Side::A).await.unwrap();
+    idp.sign_in_as("sub-gil", "gil@client.example", &serde_json::json!({}));
+
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    let free = jwt_pair(&app, a, &done).await;
+    let week = 7 * 24 * 3600;
+    let life = claim(&free, "refresh", "exp") - claim(&free, "refresh", "sat");
+    assert!(life >= week - 5, "no limit: {life}");
+
+    let mut p = SharedSsoProvider::objects()
+        .fetch(&tt.registry())
+        .await
+        .unwrap()
+        .remove(0);
+    p.session_ttl_secs = Some(600);
+    p.superuser_session_ttl_secs = Some(300);
+    p.save(&tt.registry()).await.unwrap();
+
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    let mut pair = jwt_pair(&app, a, &done).await;
+    let end = claim(&pair, "refresh", "sat") + 600;
+    for step in ["redeem", "first refresh", "second refresh"] {
+        assert_eq!(claim(&pair, "refresh", "exp"), end, "{step}: refresh");
+        // The access token's own 15 minutes would outlive the session.
+        assert_eq!(claim(&pair, "access", "exp"), end, "{step}: access");
+        let body = serde_json::json!({ "refresh": pair["refresh"] });
+        let (status, next) = post_json(&app, a, "/api/auth/refresh", "", body).await;
+        assert_eq!(status, StatusCode::OK, "{step}: {next}");
+        pair = next;
+    }
+
+    let gil = user_id_by_email(&pool, "gil@client.example").await.unwrap();
+    User::objects()
+        .filter("id", gil)
+        .update()
+        .set("is_superuser", true)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    let pair = jwt_pair(&app, a, &done).await;
+    let life = claim(&pair, "refresh", "exp") - claim(&pair, "refresh", "sat");
+    assert_eq!(life, 300, "superuser");
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        a_login_pair_ends_with_the_providers_session,
         an_app_code_signs_in_once,
         a_redeem_rechecks_the_user_and_the_provider,
         a_shared_provider_links_by_email_only_with_an_override,
