@@ -144,7 +144,7 @@
   </div>
 </form>
 {% if can_delete %}
-<form id="delete-form" method="post" class="inline-form" action="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}/delete" data-confirm="Delete this row?" data-confirm-label="Delete">{{ csrf_input | safe }}</form>
+<form id="delete-form" method="post" class="inline-form" action="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}/delete" data-confirm="Delete this row?" data-confirm-label="Delete" hidden>{{ csrf_input | safe }}</form>
 {% endif %}
 <script nonce="{{ csp_nonce }}">
 (function() {

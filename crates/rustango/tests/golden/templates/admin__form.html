@@ -310,7 +310,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   </div>
 </form>
 
-<form id="delete-form" method="post" class="inline-form" action="/admin/post/1/delete" data-confirm="Delete this row?" data-confirm-label="Delete"><input type="hidden" name="csrf_token" value="TOKEN"></form>
+<form id="delete-form" method="post" class="inline-form" action="/admin/post/1/delete" data-confirm="Delete this row?" data-confirm-label="Delete" hidden><input type="hidden" name="csrf_token" value="TOKEN"></form>
 
 <script nonce="NONCE">
 (function() {

@@ -184,6 +184,7 @@ nav.breadcrumb strong, nav.breadcrumb [aria-current] { color: var(--rg-fg); font
 .btn-block { width: 100%; }
 .action-row { display: flex; flex-wrap: wrap; gap: var(--rg-s2); align-items: center; }
 .action-row form, .inline-form { display: inline; margin: 0; }
+.inline-form[hidden] { display: none; }
 
 /* ---------- cards ---------- */
 .card { background: var(--rg-surface); border: 1px solid var(--rg-border); border-radius: var(--rg-r3); box-shadow: var(--rg-shadow-1); }
@@ -232,7 +233,8 @@ nav.breadcrumb strong, nav.breadcrumb [aria-current] { color: var(--rg-fg); font
 }
 .content select[multiple] { background-image: none; padding-right: 12px; }
 /* Red only once the user has touched the field, not on first paint. */
-.content input:user-invalid, .content textarea:user-invalid, .content select:user-invalid { border-color: var(--rg-error); }
+.content input:user-invalid, .content textarea:user-invalid, .content select:user-invalid,
+.content input[aria-invalid=true], .content textarea[aria-invalid=true], .content select[aria-invalid=true] { border-color: var(--rg-error); }
 .content input:user-invalid:focus { box-shadow: 0 0 0 3px var(--rg-error-ring); }
 .help, .help-text { margin: 0; color: var(--rg-fg-subtle); font-size: 12.5px; line-height: 18px; max-width: 64em; }
 .label, .content label { font: 500 var(--rg-fs-md)/18px var(--rg-font-body); color: var(--rg-fg); }
@@ -414,6 +416,8 @@ p.pager { display: flex; align-items: center; gap: var(--rg-s2); flex-wrap: wrap
 .content .field.is-bool input[type=checkbox]:checked::after { transform: translateX(16px); }
 .content .field.is-bool input[type=checkbox]:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--rg-focus-ring); }
 .error-summary strong { font-weight: 600; }
+.field-error { margin: 0; font-size: var(--rg-fs-sm); color: var(--rg-error-fg); }
+.inline-form-table .field-error, .inline-form-stacked .field-error { margin-top: var(--rg-s1); }
 /* change form and detail: main column plus a side panel */
 .record-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--rg-s5); align-items: start; }
 .record-main, .record-side { display: flex; flex-direction: column; gap: var(--rg-s4); min-width: 0; }

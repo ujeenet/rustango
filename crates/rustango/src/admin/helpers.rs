@@ -834,7 +834,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
     model: &'static ModelSchema,
     prefill: Option<&HashMap<String, String>>,
     pk_locked: bool,
-    error_msg: Option<&str>,
+    refusal: Option<&super::form_refusal::FormRefusal>,
     inline_panels: Vec<super::inlines::InlineFormPanel>,
     gfk_picker_cts: &[crate::orm::contenttypes::ContentType],
     fk_choices: &FkChoices,
@@ -985,6 +985,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
                 );
             }
         }
+        if let Some(refusal) = refusal {
+            input_html = refusal.mark(input_html, f.name, f.name);
+        }
         serde_json::json!({
             "name": f.name,
             "label": render::caption(f),
@@ -1062,7 +1065,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         "action": action,
         "edit_pk_path": edit_pk.as_deref().map(url_encode),
         "edit_pk": edit_pk,
-        "error": error_msg,
+        "error": refusal.map(|r| r.message.as_str()),
         "can_delete": pk_locked && state.can_delete(model.table),
         "audit_tracked": model.audit_track.is_some(),
         "fieldsets": fieldsets_ctx,

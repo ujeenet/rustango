@@ -73,6 +73,9 @@ pub struct Post {
     #[rustango(max_length = 32)]
     pub name: String,
     pub notes: String,
+    #[rustango(verbose_name = "Reading time", min = 1, max = 90)]
+    pub minutes: Option<i32>,
+    pub due: Option<chrono::NaiveDate>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -83,6 +86,7 @@ pub struct Comment {
     #[rustango(fk = "aiw_post", on = "id")]
     pub post_id: i64,
     pub body: String,
+    #[rustango(max = 5)]
     pub rating: Option<i64>,
     pub pinned: bool,
     #[rustango(auto_now)]
@@ -348,6 +352,8 @@ async fn seed_post(pool: &Pool, notes: &str, bodies: &[&str]) -> (i64, Vec<Strin
         id: Auto::default(),
         name: "p".into(),
         notes: notes.into(),
+        minutes: None,
+        due: None,
     };
     p.insert(pool).await.expect("post");
     let post_id = *p.id.get().expect("pk");
@@ -788,6 +794,96 @@ async fn untouched_generic_inline_row_keeps_another_users_edit(pool: &Pool) {
     assert_eq!(tags[0].name, "theirs", "the other edit was undone");
 }
 
+/// The words shown under the input `name`, which is the only one marked.
+fn marked(html: &str, name: &str) -> String {
+    assert_eq!(html.matches("aria-invalid").count(), 1, "{name}: {html}");
+    assert_eq!(html.matches("class=\"field-error\"").count(), 1, "{html}");
+    let input = format!(r#"name="{name}" aria-invalid="true" aria-describedby="{name}-error""#);
+    assert!(html.contains(&input), "{name} is not marked: {html}");
+    let words = format!(r#"<p class="field-error" id="{name}-error">"#);
+    let at = html.find(&words).expect("the words") + words.len();
+    let text = &html[at..][..html[at..].find("</p>").expect("closed")];
+    assert!(!text.is_empty());
+    text.to_owned()
+}
+
+/// A refused value is told in plain words with the field's label, at its input.
+async fn refused_value_marks_its_input(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (post_id, _) = seed_post(pool, "n", &["a", "b"]).await;
+    let uri = format!("/aiw_post/{post_id}");
+    let shown = shown_form(pool, &uri).await;
+    for (name, value, says) in [
+        ("minutes", "many", "Reading time must be a whole number."),
+        ("minutes", "99999999999", "Reading time is too large."),
+        ("minutes", "91", "Reading time must be between 1 and 90."),
+        ("due", "soon", "Due must be a date."),
+        ("name", "", "Name is required."),
+        (
+            "aiw_comment-1-rating",
+            "many",
+            "Rating must be a whole number.",
+        ),
+        ("aiw_comment-1-rating", "6", "Rating must be 5 or less."),
+        (
+            "aiw_comment-2-rating",
+            "<b>",
+            "Rating must be a whole number.",
+        ),
+    ] {
+        // The new row needs a body, or it is refused for that instead.
+        let form = shown.clone().set("aiw_comment-2-body", "new");
+        let (status, html) = form.set(name, value).post(pool, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{name}={value}: {html}");
+        assert_eq!(marked(&html, name), says, "{name}={value}");
+        let row = name
+            .split('-')
+            .nth(1)
+            .map(|n| n.parse::<usize>().unwrap() + 1);
+        let summary = html.split("error-summary").nth(1).expect("a summary");
+        assert!(summary.contains(says), "{summary}");
+        assert!(
+            row.is_none_or(|_| summary.contains("Comment row ")),
+            "{summary}"
+        );
+        assert!(
+            !html.contains("i64") && !html.contains("invalid digit"),
+            "{html}"
+        );
+    }
+    let form = [("name", "made"), ("notes", "n"), ("minutes", "many")];
+    let (status, html) = post(pool, "/aiw_post", &form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(
+        marked(&html, "minutes"),
+        "Reading time must be a whole number."
+    );
+    assert_eq!(comments(pool, post_id).await.len(), 2, "a row was saved");
+}
+
+/// The re-shown form may number a row anew: the mark follows the row.
+async fn mark_follows_a_renumbered_row(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (post_id, ids) = seed_post(pool, "n", &["a", "b"]).await;
+    let uri = format!("/aiw_post/{post_id}");
+    let form = shown_form(pool, &uri)
+        .await
+        .set("aiw_comment-1-rating", "many");
+    Comment::objects()
+        .filter("id", ids[0].parse::<i64>().unwrap())
+        .delete_on(pool)
+        .await
+        .expect("delete the first row");
+    // Row 0 is gone and untouched here, so row 1 is the one refused.
+    let form = form.set("aiw_comment-0-DELETE", "on");
+    let (status, html) = form.post(pool, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(
+        marked(&html, "aiw_comment-0-rating"),
+        "Rating must be a whole number."
+    );
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -801,5 +897,7 @@ tri_dialect_test! {
         forged_baseline_is_a_plain_checked_write,
         secret_inline_field_has_no_baseline,
         untouched_generic_inline_row_keeps_another_users_edit,
+        refused_value_marks_its_input,
+        mark_follows_a_renumbered_row,
     ],
 }

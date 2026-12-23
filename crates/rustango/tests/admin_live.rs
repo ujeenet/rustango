@@ -623,7 +623,7 @@ async fn create_submit_validation_error_re_renders_form() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_string(response).await;
     assert!(
-        body.contains("field `AdminUser.age` value 200 is not between 0 and 150"),
+        body.contains("Age must be between 0 and 150."),
         "missing validation error: {body}",
     );
     // The submitted values should be preserved in the re-rendered form.

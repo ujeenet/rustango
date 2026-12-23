@@ -15,6 +15,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 
 use super::errors::AdminError;
 use super::fk_choices::FkChoices;
+use super::form_refusal::FormRefusal;
 use super::forms;
 use super::helpers::{
     admin_config_or_default, build_fk_joins, chrome_context, fk_display_targets,
@@ -2655,7 +2656,7 @@ async fn create_form_again(
     parts: &axum::http::request::Parts,
     model: &'static crate::core::ModelSchema,
     form: &HashMap<String, String>,
-    msg: &str,
+    refusal: &FormRefusal,
 ) -> Response {
     let gfk_cts = preload_gfk_cts(state, model).await;
     let fk_choices = FkChoices::for_form(state, parts, model, false).await;
@@ -2664,7 +2665,7 @@ async fn create_form_again(
         model,
         Some(form),
         false,
-        Some(msg),
+        Some(refusal),
         Vec::new(),
         &gfk_cts,
         &fk_choices,
@@ -2697,8 +2698,8 @@ pub(crate) async fn create_submit(
     settle_line_breaks(model, &mut form, None);
     // A refused save shows the form again with what was typed.
     let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
-    let refused = |msg: String| async move {
-        create_form_again(state_ref, parts_ref, model, form_ref, &msg).await
+    let refused = |why: FormRefusal| async move {
+        create_form_again(state_ref, parts_ref, model, form_ref, &why).await
     };
     // `readonly_fields` are display-only, so they are not form input.
     // An auto PK never is; a `default_uuid_v7` one is stamped (#1725).
@@ -2719,7 +2720,7 @@ pub(crate) async fn create_submit(
         Ok(v) => v,
         Err(e) => {
             // Re-render the form with the error instead of a 4xx.
-            return Ok(refused(e.to_string()).await);
+            return Ok(refused(FormRefusal::of_value(model, &e)).await);
         }
     };
     stamp_readonly_timestamps(model, &admin_cfg, &mut collected);
@@ -2729,15 +2730,15 @@ pub(crate) async fn create_submit(
         &mut collected,
     );
     if let Err(msg) = derive_and_check(&state, &parts, model, None, &mut collected).await {
-        return Ok(refused(msg).await);
+        return Ok(refused(msg.into()).await);
     }
     let write = LinkedWrite {
         values: &collected,
         stored: None,
         held: None,
     };
-    if let Some((_, msg)) = hidden_fk_refusal(&state, &parts, model, &[write]).await? {
-        return Ok(refused(msg).await);
+    if let Some((_, why)) = hidden_fk_refusal(&state, &parts, model, &[write]).await? {
+        return Ok(refused(why).await);
     }
     // A tenant's host, path prefix and port, claimed as the console does.
     #[cfg(feature = "tenancy")]
@@ -2745,7 +2746,7 @@ pub(crate) async fn create_submit(
     {
         Ok(c) => c,
         Err(e) => {
-            return Ok(refused(e.as_str().to_owned()).await);
+            return Ok(refused(e.as_str().to_owned().into()).await);
         }
     };
     let audit_form = super::audit::audit_form(model, &admin_cfg, &form, &collected);
@@ -2836,7 +2837,7 @@ pub(crate) async fn create_submit(
                 rollback_quietly(tx, model.table).await;
                 return match grant_refusal(model, e) {
                     AdminError::GrantRefused { refusal, .. } => {
-                        Ok(refused(refusal.to_string()).await)
+                        Ok(refused(refusal.to_string().into()).await)
                     }
                     e => Err(e),
                 };
@@ -2894,25 +2895,27 @@ pub(crate) async fn create_submit(
 fn claim_refusal(
     model: &'static crate::core::ModelSchema,
     e: crate::tenancy::org_host::ClaimError,
-) -> String {
+) -> FormRefusal {
     use crate::tenancy::org_host::ClaimError;
     match e {
-        ClaimError::Taken(key) => format!("{key} is already used by another tenant."),
-        ClaimError::Reserved(key) => format!("{key} is the central SSO host."),
+        ClaimError::Taken(key) => format!("{key} is already used by another tenant.").into(),
+        ClaimError::Reserved(key) => format!("{key} is the central SSO host.").into(),
         ClaimError::Driver(e) => write_error(model, &e),
     }
 }
 
 /// The form error for a failed write. Never the driver's text: it holds
 /// table, constraint and SQL (#2345); that goes to the log under an id.
-fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecError) -> String {
+fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecError) -> FormRefusal {
     use crate::sql::Refusal;
     if super::errors::missing_table(e).is_some_and(|t| t == crate::orm::audit::AUDIT_TABLE) {
-        return "audit table missing — run `manage migrate`".to_owned();
+        return "audit table missing — run `manage migrate`"
+            .to_owned()
+            .into();
     }
     // Checked before any SQL ran (max_length, min/max, validators): no driver text.
     if let crate::sql::ExecError::Query(q) = e {
-        return q.to_string();
+        return FormRefusal::of_limits(model, q);
     }
     let refusal = e.refusal();
     let id = super::errors::log_with_id("admin write refused", e, refusal.is_some());
@@ -2946,7 +2949,7 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
         Some(r) => r.message().to_owned(),
         None => "The change could not be saved.".to_owned(),
     };
-    format!("{msg} (error id {id})")
+    format!("{msg} (error id {id})").into()
 }
 
 /// Fill read-only, NOT NULL timestamps with no default: the form never
@@ -3199,7 +3202,7 @@ async fn edit_inline_panels(
     parts: &axum::http::request::Parts,
     model: &'static crate::core::ModelSchema,
     pk_value: SqlValue,
-    submitted: Option<&HashMap<String, String>>,
+    submitted: Option<super::inlines::Submitted<'_>>,
     fk_choices: &FkChoices,
 ) -> Vec<super::inlines::InlineFormPanel> {
     let mut inline_panels = super::inlines::render_form_for_parent_in(
@@ -3236,7 +3239,7 @@ async fn edit_form_again(
     model: &'static crate::core::ModelSchema,
     (pk_value, pk_raw): (&SqlValue, &str),
     form: &HashMap<String, String>,
-    msg: &str,
+    refusal: &FormRefusal,
 ) -> Response {
     let fk_choices = FkChoices::for_form(state, parts, model, true).await;
     let inline_panels = edit_inline_panels(
@@ -3244,7 +3247,7 @@ async fn edit_form_again(
         parts,
         model,
         pk_value.clone(),
-        Some(form),
+        Some(super::inlines::Submitted { form, refusal }),
         &fk_choices,
     )
     .await;
@@ -3259,7 +3262,7 @@ async fn edit_form_again(
         model,
         Some(&prefill),
         true,
-        Some(msg),
+        Some(refusal),
         inline_panels,
         &gfk_cts,
         &fk_choices,
@@ -3319,14 +3322,14 @@ pub(crate) async fn update_submit(
     // A refused save shows the form again with what was typed.
     let again_pk = (pk_value.clone(), pk_raw.clone());
     let (state_ref, parts_ref, form_ref, again_pk_ref) = (&state, &parts, &form, &again_pk);
-    let refused = |msg: String| async move {
+    let refused = |why: FormRefusal| async move {
         edit_form_again(
             state_ref,
             parts_ref,
             model,
             (&again_pk_ref.0, &again_pk_ref.1),
             form_ref,
-            &msg,
+            &why,
         )
         .await
     };
@@ -3351,21 +3354,21 @@ pub(crate) async fn update_submit(
     let mut collected = match forms::collect_values(model, &form, &skip) {
         Ok(v) => v,
         Err(e) => {
-            return Ok(refused(e.to_string()).await);
+            return Ok(refused(FormRefusal::of_value(model, &e)).await);
         }
     };
     keep_unchanged(model, &form, pre_update_row.as_ref(), &mut collected);
     let before = pre_update_row.as_ref();
     if let Err(msg) = derive_and_check(&state, &parts, model, before, &mut collected).await {
-        return Ok(refused(msg).await);
+        return Ok(refused(msg.into()).await);
     }
     let write = LinkedWrite {
         values: &collected,
         stored: Some((pk_field, &pk_value)),
         held: pre_update_row.as_ref(),
     };
-    if let Some((_, msg)) = hidden_fk_refusal(&state, &parts, model, &[write]).await? {
-        return Ok(refused(msg).await);
+    if let Some((_, why)) = hidden_fk_refusal(&state, &parts, model, &[write]).await? {
+        return Ok(refused(why).await);
     }
     #[cfg(feature = "tenancy")]
     let claims = match crate::tenancy::org_host::AdminClaims::of(
@@ -3375,7 +3378,7 @@ pub(crate) async fn update_submit(
     ) {
         Ok(c) => c,
         Err(e) => {
-            return Ok(refused(e.as_str().to_owned()).await);
+            return Ok(refused(e.as_str().to_owned().into()).await);
         }
     };
     let audit_form = super::audit::audit_form(model, &admin_cfg, &form, &collected);
@@ -3392,11 +3395,11 @@ pub(crate) async fn update_submit(
     {
         Ok(plan) => plan,
         Err(super::inlines::InlinePlanError::Admin(e)) => return Err(e),
-        Err(super::inlines::InlinePlanError::Rejected(msg)) => {
-            return Ok(refused(msg).await);
+        Err(super::inlines::InlinePlanError::Rejected(why)) => {
+            return Ok(refused(why).await);
         }
         Err(super::inlines::InlinePlanError::BadFormset(e)) => {
-            return Ok(refused(e.to_string()).await);
+            return Ok(refused(e.to_string().into()).await);
         }
     };
     // Inline grant rows are not judged one by one: only a trusted grantor writes them.
@@ -3405,7 +3408,7 @@ pub(crate) async fn update_submit(
         && crate::auth::grants::all_grant_tables().any(|t| inline_plan.writes(t))
     {
         let why = crate::auth::grants::GrantRefusal::Unidentified;
-        return Ok(refused(why.to_string()).await);
+        return Ok(refused(why.to_string().into()).await);
     }
 
     // The diff's "before" is re-read under lock in the UPDATE's tx.
@@ -3548,7 +3551,9 @@ pub(crate) async fn update_submit(
         {
             rollback_quietly(tx, model.table).await;
             return match grant_refusal(model, e) {
-                AdminError::GrantRefused { refusal, .. } => Ok(refused(refusal.to_string()).await),
+                AdminError::GrantRefused { refusal, .. } => {
+                    Ok(refused(refusal.to_string().into()).await)
+                }
                 e => Err(e),
             };
         }
@@ -3564,7 +3569,7 @@ pub(crate) async fn update_submit(
             }
             Err(e) => {
                 rollback_quietly(tx, model.table).await;
-                return Ok(refused(e.to_string()).await);
+                return Ok(refused(e.to_string().into()).await);
             }
         }
         break (tx, deferred);
@@ -3590,7 +3595,7 @@ pub(crate) async fn update_submit(
             rollback_quietly(tx, model.table).await;
             let why = match e {
                 E::Write { child, error } => write_error(child, &error),
-                E::MaxNum { child } => format!("{} allows no more rows here.", child.name),
+                E::MaxNum { child } => format!("{} allows no more rows here.", child.name).into(),
                 #[cfg(feature = "tenancy")]
                 E::Claim { child, error } => claim_refusal(child, error),
                 E::Forbidden { child, action } => {
@@ -3606,7 +3611,9 @@ pub(crate) async fn update_submit(
                     })
                 }
             };
-            return Ok(refused(format!("Nothing was saved: {why}")).await);
+            // Its field is the child's: never marked on the parent's input.
+            let why = format!("Nothing was saved: {}", why.message);
+            return Ok(refused(why.into()).await);
         }
     };
     if let Err(e) = tx.commit().await {
@@ -3690,9 +3697,9 @@ pub(super) async fn hidden_fk_refusal(
     parts: &axum::http::request::Parts,
     model: &'static crate::core::ModelSchema,
     writes: &[super::queryset_hooks::LinkedWrite<'_>],
-) -> Result<Option<(usize, String)>, crate::sql::ExecError> {
+) -> Result<Option<(usize, FormRefusal)>, crate::sql::ExecError> {
     let hidden = super::queryset_hooks::hidden_fk_target(&state.pool, parts, model, writes).await?;
-    Ok(hidden.map(|(i, f)| (i, format!("field `{}`: no such object", f.name))))
+    Ok(hidden.map(|(i, f)| (i, FormRefusal::about(f, ": no such object."))))
 }
 
 /// A failed ROLLBACK must not replace the refusal with a 500; dropping
