@@ -155,6 +155,7 @@ untouched.
 
 ## 0.99.0
 
+- **A failed job insert is `JobError::Store`.** `enqueue` and `dispatch` on a database or tenant queue return `JobError::Store` when the database fails. If you matched `JobError::Queue` for that, match `Store` now. `Queue` now means only a job the queue refused, such as one without a handler.
 - **Two ViewSet setups no longer mount.** A `cursor_pagination` on a column (or primary key) the list serializer guards with `requires_perm`: page on a column every caller sees. A `many(writable)` over a `through = "table"` model with a soft delete or global scopes: drop those from the link model, or serve it with its own ViewSet.
 - **Separate database variables win over `DATABASE_URL`.** This matters only if you set both. Read this before you migrate, because it decides which database is changed.
 
