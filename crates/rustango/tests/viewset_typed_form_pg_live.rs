@@ -113,3 +113,56 @@ async fn form_array_hstore_and_bytes_fields_validate_and_save() {
         assert_eq!(v["tags"], serde_json::json!(["c"]), "{method}: {v}");
     }
 }
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "vs_json_array_post")]
+#[rustango(app = "vs_typed_form")]
+pub struct Tagged {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub tags: Array<String>,
+    pub sizes: Array<i32>,
+}
+
+/// A JSON item that is no text is refused, not stored as the text `null`,
+/// `5` or `true`.
+#[tokio::test]
+async fn a_json_text_array_takes_only_strings() {
+    let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {
+        return;
+    };
+    let pool = Pool::connect(&url).await.expect("DATABASE_URL");
+    rustango::testkit::matrix::fresh_table::<Tagged>(&pool).await;
+    let app = rustango::api::viewset::ViewSet::for_model(Tagged::SCHEMA, &["id", "tags", "sizes"])
+        .allow_anonymous()
+        .accept_forms()
+        .router("/tagged", pool);
+    let post = |kind: &'static str, body: &str| {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/tagged")
+            .header(header::CONTENT_TYPE, kind)
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            (resp.status(), json(resp).await)
+        }
+    };
+    for tags in [r#"["a",null]"#, r#"["a",5]"#, "[true]", r#"[["a"]]"#] {
+        let body = format!(r#"{{"tags":{tags},"sizes":[1]}}"#);
+        let (status, v) = post("application/json", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tags}: {v}");
+    }
+    let (status, v) = post("application/json", r#"{"tags":["a,b",""],"sizes":[1]}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["tags"], serde_json::json!(["a,b", ""]), "{v}");
+    // A form has no types: its items stay text, but a null is no text either.
+    let form = "application/x-www-form-urlencoded";
+    let (status, v) = post(form, "tags=%5B1%2C2%5D&sizes=1").await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["tags"], serde_json::json!(["1", "2"]), "{v}");
+    let (status, v) = post(form, "tags=%5Bnull%5D&sizes=1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+}

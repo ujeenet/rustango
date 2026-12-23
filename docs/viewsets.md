@@ -1017,6 +1017,7 @@ Independently of a serializer, the write path always enforces the **schema**:
   never read as text: `true` or `5` on a string field, or `1` on a bool, is a
   `400`. Arrays and objects fit only JSON, array, range, hstore, vector and
   geometry fields. JSON strings read as before (`"5"` fills an integer field).
+  A text array takes only strings, so `["a", null]` is a `400`.
 - **Required / NOT NULL** — a missing non-nullable field (or empty string for a
   non-nullable `String`) is a `400`; nullable fields accept empty → `NULL`.
   In a JSON body only `null` is `NULL`: `""` on a nullable `String` stays `""`.

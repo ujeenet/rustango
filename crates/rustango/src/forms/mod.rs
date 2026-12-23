@@ -540,17 +540,28 @@ fn parse_plain(
             .map_err(|e| make_parse_err("Time", &e)),
         // #341 — PG array column from a form field: comma-separated
         // input (`a, b, c`). Empty / whitespace-only input → empty array.
-        // A JSON array (a REST body) is read as one, so items keep commas.
+        // A JSON array (a REST body) is read as one, so items keep commas; a
+        // `null` item is refused, and so is a non-string one for text in JSON.
         FieldType::Array(elem) => {
             let json = json_text(raw.trim()).map_err(|e| make_parse_err("array", &e))?;
             let parts: Vec<String> = match json {
                 Ok(serde_json::Value::Array(items)) => items
                     .into_iter()
                     .map(|v| match v {
-                        serde_json::Value::String(s) => s,
-                        other => other.to_string(),
+                        serde_json::Value::String(s) => Ok(s),
+                        other
+                            if other.is_null()
+                                || (encoding == Encoding::Json
+                                    && elem == crate::core::ArrayElem::Text) =>
+                        {
+                            Err(make_parse_err(
+                                "array",
+                                &format!("`{other}` does not fit an item"),
+                            ))
+                        }
+                        other => Ok(other.to_string()),
                     })
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
                 _ if raw.trim().is_empty() => Vec::new(),
                 _ => raw.split(',').map(|p| p.trim().to_owned()).collect(),
             };
