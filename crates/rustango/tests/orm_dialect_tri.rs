@@ -1553,6 +1553,34 @@ async fn decimal_compares_with_expressions(pool: &Pool) {
         .await
         .expect("having sum > decimal");
     assert_eq!(rows.len(), 1, "SUM(n) = 205 > 200");
+    let d = |n: i64| SqlValue::Decimal(Decimal::from(n));
+    let two = |a, b| SqlValue::List(vec![d(a), d(b)]);
+    for (op, value, want) in [
+        (Op::Gte, d(206), 0),
+        (Op::Lt, d(206), 1),
+        (Op::Eq, d(205), 1),
+        (Op::Ne, d(205), 0),
+        (Op::In, two(205, 1), 1),
+        (Op::NotIn, two(205, 1), 0),
+        (Op::Between, two(200, 206), 1),
+        (Op::NotBetween, two(200, 206), 0),
+    ] {
+        // With a default the bound value is on both sides.
+        for total in [
+            rustango::core::aggregates::sum("n").into(),
+            rustango::core::aggregates::sum("n").default(d(0)).into(),
+        ] {
+            let rows = Meas::objects()
+                .aggregate()
+                .group_by("taken_on")
+                .annotate("total", total)
+                .filter("total", op, value.clone())
+                .fetch(pool)
+                .await
+                .expect("having on a decimal");
+            assert_eq!(rows.len(), want, "{op:?} {value:?}");
+        }
+    }
     let doubled = WhereExpr::ExprCompare {
         lhs: Expr::BinOp {
             left: Box::new(Expr::Column("n")),
@@ -1566,9 +1594,42 @@ async fn decimal_compares_with_expressions(pool: &Pool) {
     assert_eq!(n.expect("count"), 1, "n * 2 > 201.5");
 }
 
+/// One group past `i64` fails the read; MySQL gave that group the largest one.
+async fn a_group_sum_past_i64_is_an_error(pool: &Pool) {
+    let (fits, over) = ("2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z");
+    for (n, at) in [
+        (i64::MIN + 1, fits),
+        (-1, fits),
+        (i64::MIN, over),
+        (-1, over),
+    ] {
+        seed_meas(pool, n, at).await;
+    }
+    let sums = |n: i64| {
+        Meas::objects()
+            .filter_op("n", Op::Gt, n)
+            .aggregate()
+            .group_by("taken_on")
+            .annotate("total", rustango::core::aggregates::sum("n").into())
+            .order_by(&[("taken_on", false)])
+            .fetch(pool)
+    };
+    let rows = sums(i64::MIN).await.expect("both groups fit");
+    let totals: Vec<&SqlValue> = rows.iter().map(|r| &r["total"]).collect();
+    assert_eq!(totals, [&SqlValue::I64(i64::MIN), &SqlValue::I64(-1)]);
+    let all = Meas::objects()
+        .aggregate()
+        .group_by("taken_on")
+        .annotate("total", rustango::core::aggregates::sum("n").into())
+        .fetch(pool)
+        .await;
+    assert!(all.is_err(), "{all:?}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_group_sum_past_i64_is_an_error,
         iterator_keeps_the_queryset_window,
         upsert_never_updates_a_row_of_another_unique_key,
         string_agg_is_not_capped,

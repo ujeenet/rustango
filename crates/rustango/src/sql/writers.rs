@@ -95,6 +95,8 @@ pub(super) struct Sql<'d> {
     /// `(table, keys)` of the longest `IN` list bound one key per bind; past
     /// the bind cap, `finish` refuses it rather than leave it to the driver.
     in_list: Option<(&'static str, usize)>,
+    /// Binds spent on short `IN` lists; see [`Dialect::short_in_list`].
+    short_in: usize,
     /// The model whose columns open the result set; see [`super::compiled::LeadingColumns`].
     leading: Option<&'static ModelSchema>,
 }
@@ -185,6 +187,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            short_in: 0,
             leading: None,
         }
     }
@@ -212,6 +215,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            short_in: 0,
             leading: None,
         }
     }
@@ -830,6 +834,7 @@ fn write_empty_in(b: &mut Sql<'_>, op: Op) {
 /// The right side of `IN` / `NOT IN`. A list of one bindable type is one
 /// bind where the dialect has a form for it (`= ANY($1)`, a JSON array), so
 /// every list length shares one statement; NULLs keep the same meaning.
+/// A short list may be padded plain binds: [`Dialect::short_in_list`].
 fn write_in_list(
     b: &mut Sql<'_>,
     op: Op,
@@ -857,6 +862,22 @@ fn write_in_list(
             b.sql.push(')');
         }
         Some(ListBind::Json) => {
+            let room = b.d.max_bind_params().saturating_sub(b.params.len());
+            let short = b.d.short_in_list(elements.len(), b.short_in);
+            if let Some(len) = short.filter(|len| *len <= room) {
+                b.short_in += len;
+                b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
+                // A repeated value changes neither `IN` nor `NOT IN`.
+                let last = elements.last().into_iter().cycle();
+                for (i, elem) in elements.iter().chain(last).take(len).enumerate() {
+                    if i > 0 {
+                        b.sql.push_str(", ");
+                    }
+                    b.write_bind(elem.clone());
+                }
+                b.sql.push(')');
+                return;
+            }
             let numeric = !matches!(elements[0], SqlValue::String(_) | SqlValue::Uuid(_));
             let p = b.bind(SqlValue::String(json_list(elements)));
             b.d.write_in_json(&mut b.sql, &p, numeric, negated, lhs);
@@ -953,7 +974,8 @@ fn keep_where<T>(items: Vec<T>, keep: Vec<bool>) -> Vec<T> {
         .collect()
 }
 
-/// The binds an `IN` list over `elements` takes on `d`.
+/// The binds an `IN` list over `elements` needs on `d`; a short one takes
+/// more only where they are free.
 pub(crate) fn in_list_binds(d: &dyn Dialect, elements: &[SqlValue]) -> usize {
     if list_bind(d, elements).is_some() {
         1
@@ -2303,7 +2325,7 @@ fn sum_cast(ty: Option<crate::core::FieldType>) -> Option<AggCast> {
 }
 
 /// Wrap an already-written aggregate call in the dialect's cast:
-/// `<expr>::bigint` on PG, `CAST(… AS SIGNED)` on MySQL, and
+/// `<expr>::bigint` on PG, `(ROUND(…) DIV 1)` on MySQL, and
 /// `CAST(… AS INTEGER)` on SQLite, or the float equivalents.
 fn apply_agg_cast(d: &dyn Dialect, kind: AggCast, inner: &str) -> String {
     match kind {

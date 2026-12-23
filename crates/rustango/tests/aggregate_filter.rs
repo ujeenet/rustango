@@ -224,11 +224,10 @@ fn mysql_filter_and_default_compose_coalesce_outside_case_when() {
         .default(0_i64)
         .into());
     let stmt = MySql.compile_aggregate(&q).unwrap();
-    // MySQL wraps SUM with `CAST(... AS SIGNED)` via the dialect's
-    // int-cast helper.
+    // MySQL wraps SUM with the dialect's int cast, which refuses an overflow.
     assert!(
         stmt.sql
-            .contains("COALESCE(CAST(SUM(CASE WHEN `status` = ? THEN `price` END) AS SIGNED), ?)"),
+            .contains("COALESCE((ROUND(SUM(CASE WHEN `status` = ? THEN `price` END)) DIV 1), ?)"),
         "got: {}",
         stmt.sql
     );

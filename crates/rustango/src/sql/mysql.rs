@@ -240,6 +240,18 @@ impl Dialect for MySql {
         .then_some(ListBind::Json)
     }
 
+    /// The optimizer reads a JSON list as a table: it cannot join it with a
+    /// range on the index's next column, nor read one value in index order.
+    /// 128 stays under `eq_range_index_dive_limit` (200) and, as the limit for
+    /// all lists of a statement, keeps their combinations few.
+    fn short_in_list(&self, len: usize, used: usize) -> Option<usize> {
+        const MOST: usize = 128;
+        [1, 4, 16, 64, MOST]
+            .into_iter()
+            .find(|n| *n >= len)
+            .filter(|n| used + n <= MOST)
+    }
+
     // Strings come back through `JSON_UNQUOTE`, which is coercible like a
     // literal: the column's own collation decides the match, as for `IN (?, ?)`.
     fn write_in_json(
@@ -530,8 +542,9 @@ impl Dialect for MySql {
     }
 
     fn cast_aggregate_to_int(&self, expr: &str) -> String {
-        // MySQL has no `BIGINT` cast target; it is `SIGNED`.
-        format!("CAST({expr} AS SIGNED)")
+        // `CAST(.. AS SIGNED)` turns a sum past BIGINT into the largest one;
+        // `DIV` fails, as PostgreSQL does. `ROUND` keeps the cast's rounding.
+        format!("(ROUND({expr}) DIV 1)")
     }
 
     fn cast_aggregate_to_float(&self, expr: &str) -> String {
