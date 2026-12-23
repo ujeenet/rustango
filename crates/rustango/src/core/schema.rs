@@ -2744,14 +2744,17 @@ impl ModelEntry {
     /// the base wins over it.
     #[must_use]
     pub(crate) fn for_base_table(table: &str) -> Option<&'static Self> {
-        let on_table = || {
-            inventory::iter::<Self>
-                .into_iter()
-                .filter(move |e| e.schema.table == table)
-        };
-        on_table()
+        Self::on_table(table)
             .find(|e| !e.schema.proxy)
-            .or_else(|| on_table().next())
+            .or_else(|| Self::on_table(table).next())
+    }
+
+    /// Every registered entry on `table`: a custom user model sits beside
+    /// the framework `User`, a proxy beside its base.
+    pub(crate) fn on_table(table: &str) -> impl Iterator<Item = &'static Self> + '_ {
+        inventory::iter::<Self>
+            .into_iter()
+            .filter(move |e| e.schema.table == table)
     }
 
     /// The registered entry whose table is `table`.
