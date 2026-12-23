@@ -66,6 +66,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `dbmigrate down` after a run that stopped part way undoes every operation that ran. On PostgreSQL and SQLite it could undo only the first of several schema changes made in one step.
 - `dbmigrate apply --resume-forward` brings back every operation the rollback undid. It could mark a migration as applied while its columns were missing.
 - `migrate-tenant-storage` refuses a tenant that has sibling schemas from `[tenancy.schema_aliases]`. It moved only the tenant's own schema or database and left the siblings and their data behind.
+- Rolling back a drop with `"restore": "archive"` is fast on a big table: `dbmigrate down` adds an index to the archive before it copies the values back. Before, each row read the whole archive.
 - MySQL and MariaDB: `x IN (...) AND y >= ...` uses an index on `(x, y)` for the range again. A list of up to 128 values goes as plain values, padded to 1, 4, 16, 64 or 128 so few statement texts exist; a longer one is still one JSON value. With 300,000 rows and four values the read took 13 ms in place of 36, and MariaDB no longer scans the table.
 - MySQL and MariaDB: a `sum` over an integer column that is too big for an `i64` is an error, as on PostgreSQL and SQLite. Before, it returned the largest `i64`. See UPGRADING.md.
 - `==` on two `SelectQuery` values compares `distinct` too.

@@ -5951,6 +5951,66 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
     assert_eq!(columns(pool, "ar_t").await, ["id"]);
 }
 
+/// The restore looks each row up in the archive, so a rollback indexes the
+/// archive first: one an older version made has none, one with it is left.
+async fn a_restore_indexes_its_archive_first(b: B) {
+    for (key, has_index) in [("i64", false), ("i64", true), ("string", false)] {
+        let what = format!("{b:?} {key} {has_index}");
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        let mut id = json!({"column": "id", "ty": key, "primary_key": true, "nullable": false});
+        if key == "string" {
+            id["max_length"] = json!(200);
+        }
+        let code = json!({"column": "code", "ty": "string", "max_length": 10, "nullable": false});
+        let create = json!({"op": "create_table", "v": 1, "table": {"name": "ai_t",
+            "scope": "tenant", "fields": [id, code]}});
+        let drop = json!({"op": "drop_column", "v": 1, "table": "ai_t", "column": "code",
+            "restore": "archive", "was": code});
+        put(&dir, "0001_t", &v2("0001_t", &[], json!([create])));
+        migrate(pool, &dir, &opts()).await.unwrap();
+        let add = "INSERT INTO ai_t (id, code) VALUES ('1', 'a'), ('2', 'b')";
+        raw_execute_pool(add, Vec::new(), pool).await.unwrap();
+        put(
+            &dir,
+            "0002_drop",
+            &v2("0002_drop", &["0001_t"], json!([drop])),
+        );
+        migrate(pool, &dir, &opts()).await.unwrap();
+        let archive = super::super::format::archive_name(("project", "0002_drop"), "ai_t", "code");
+        let index = format!("{archive}_k");
+        let indexes = || async {
+            let live = super::super::catalog::read_table(pool, &archive).await;
+            let live = live.unwrap().expect("the archive");
+            let names: Vec<String> = live.indexes.into_iter().map(|i| i.name).collect();
+            names
+        };
+        assert!(indexes().await.is_empty(), "{what}: not made by the drop");
+        if has_index {
+            let sql = format!("CREATE INDEX {index} ON {archive} (k)");
+            raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
+        }
+
+        // Postgres and SQLite undo it all in one transaction.
+        if b == B::My {
+            let mut stop = opts();
+            stop.crash = Some(Crash::BeforeUnit(2));
+            downgrade(pool, &dir, 1, &stop).await.expect_err("stopped");
+            assert_eq!(indexes().await, [index.as_str()], "{what}");
+        }
+        let left = downgrade(pool, &dir, 1, &opts()).await;
+        left.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let rows = "SELECT code FROM ai_t ORDER BY id";
+        let rows: Vec<(String,)> = crate::sql::raw_query_pool(rows, Vec::new(), pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, [("a".to_owned(),), ("b".to_owned(),)], "{what}");
+        assert!(columns(pool, &archive).await.is_empty(), "{what}");
+    }
+}
+
 /// A batched data_sql's down walks back by batch from the top key its
 /// open-ended last batch reached: 25 rows by 10, every row undone (7.3).
 async fn a_batched_sql_down_undoes_every_batch(b: B) {
@@ -7096,6 +7156,7 @@ per_backend!(
     a_blocked_add_column_gives_up_after_the_lock_timeout,
     apply_rollback_cycles_leave_nothing_stale,
     an_archived_drop_rolls_back_with_its_data,
+    a_restore_indexes_its_archive_first,
     a_batched_sql_down_undoes_every_batch,
     resume_forward_goes_forward_again,
     a_merged_unit_rolls_back_whole,

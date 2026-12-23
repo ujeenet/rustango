@@ -4113,6 +4113,14 @@ impl Runner<'_> {
                 UnitKind::Tx => crate::migrate::boxed(|| self.tx_unit(k, u, n)).await?,
                 UnitKind::Rebuild => crate::migrate::boxed(|| self.rebuild_unit(k, u, n)).await?,
                 UnitKind::Data => crate::migrate::boxed(|| self.data_unit(k, u, n)).await?,
+                UnitKind::Autocommit
+                    if u.indexes_an_archive()
+                        && probe(self.pool, u.probe.as_deref().unwrap_or_default()).await?
+                            == Verdict::Present =>
+                {
+                    let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
+                    super::ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
+                }
                 UnitKind::Autocommit => {
                     // MySQL units are one statement (6.1 rule 3): the session names it.
                     let mut ddl = crate::migrate::boxed(|| {

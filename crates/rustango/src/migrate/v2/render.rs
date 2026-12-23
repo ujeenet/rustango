@@ -223,6 +223,13 @@ impl Unit {
         }
     }
 
+    /// It indexes an archive, which may have the index already; MySQL's
+    /// `ADD INDEX` has no `IF NOT EXISTS`.
+    pub(crate) fn indexes_an_archive(&self) -> bool {
+        matches!(self.probe.as_deref(), Some([Expect::Index { table, .. }])
+            if table.table.starts_with(super::format::ARCHIVE_PREFIX))
+    }
+
     /// Name its ops through `to`: a reverse unit names the ops it undoes.
     pub(crate) fn renumber(&mut self, to: impl Fn(usize) -> usize) {
         self.op = to(self.op);
@@ -1677,6 +1684,44 @@ impl Render<'_> {
             .unwrap_or_default())
     }
 
+    /// The index a restore looks archived rows up by. Made here, not with the
+    /// archive, so an archive an older version made gets it too.
+    fn archive_index(&self, table: &str, key: &str, archive: &str) -> Result<Vec<Unit>, LoadError> {
+        let d = self.d;
+        let index = IndexDef {
+            name: format!("{archive}_k"),
+            columns: vec!["k".to_owned()],
+            unique: false,
+            method: "btree".to_owned(),
+            predicate: None,
+            include: Vec::new(),
+            skipped_on: Vec::new(),
+            constraint: false,
+        };
+        if d.supports_create_index_if_not_exists() {
+            let name = format!("IF NOT EXISTS {}", q(d, &index.name));
+            return Ok(tx(vec![index_sql(d, &name, &q(d, archive), &index, false)]));
+        }
+        // An unbounded text or binary column takes only a prefix as its key.
+        let whole = self
+            .table(self.before, table)?
+            .column(key)
+            .and_then(|c| {
+                let ty = crate::migrate::snapshot::field_type_from_name(&c.ty)?;
+                d.index_key_size(&[(ty, c.max_length)])
+            })
+            .is_some_and(|(bytes, cap)| bytes <= cap);
+        let sql = format!(
+            "ALTER TABLE {} ADD INDEX {} ({}{})",
+            q(d, archive),
+            q(d, &index.name),
+            q(d, "k"),
+            if whole { "" } else { "(191)" }
+        );
+        let table = TableRef::own(archive);
+        Ok(vec![auto(sql, vec![Expect::Index { table, index }])])
+    }
+
     #[allow(clippy::too_many_lines)]
     fn op(&self, op: &Op, op_tx: Option<OpTx>) -> Result<Vec<Unit>, LoadError> {
         let d = self.d;
@@ -1732,7 +1777,7 @@ impl Render<'_> {
                 archive,
                 ..
             } => {
-                return Ok(tx(vec![format!(
+                let restore = tx(vec![format!(
                     "UPDATE {t} SET {c} = (SELECT {v} FROM {a} WHERE {a}.{k} = {t}.{key})",
                     t = self.t(table)?,
                     c = q(d, column),
@@ -1740,7 +1785,10 @@ impl Render<'_> {
                     a = q(d, archive),
                     k = q(d, "k"),
                     key = q(d, key),
-                )]))
+                )]);
+                let mut out = self.archive_index(table, key, archive)?;
+                out.extend(restore);
+                return Ok(out);
             }
             Op::ArchiveDrop { archive } => {
                 return Ok(ddl(

@@ -385,6 +385,7 @@ untouched.
 - **A too big integer `sum` fails on MySQL and MariaDB.** `sum` over an integer column returned 9223372036854775807 when the real total was larger. Now the query fails, as on PostgreSQL and SQLite. If your totals can get that big, store the column as a `Decimal`: its sum is exact.
 - **Finish a half-done migration before you upgrade, if you can.** On PostgreSQL and SQLite, 0.98 could undo too little after a run that stopped part way. 0.99 reads plans that 0.98 stored: it works out the missing part, or it refuses and names the command to run first. If 0.98 already planned the rollback, `dbmigrate down` finishes it and warns about the operations it left out; undo those by hand. To look for damage from an earlier `down`, run `dbmigrate check --drift`.
 - **`migrate-tenant-storage` refuses a tenant with sibling schemas.** This applies when you use `[tenancy.schema_aliases]`. The command cannot move those schemas, so it stops before it changes anything. Keep the tenant where it is, or create a new tenant in the other mode and copy the data of all its schemas into it. If you moved such a tenant with 0.98, its sibling data is still in the old database: copy it before you drop anything there.
+- **`dbmigrate down` runs one more statement for an archived column.** It adds an index to the archive table before it copies the values back. Archives made by 0.98 get it too. You do nothing, and no migration file or checksum changes.
 
 ## 0.98.0
 

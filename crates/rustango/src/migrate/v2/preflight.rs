@@ -594,8 +594,10 @@ pub(crate) async fn probe(
                 .await
                 .map_err(crate::sql::ExecError::Driver)?;
                 if dup {
-                    let mut set: Vec<String> =
-                        columns.iter().map(|c| format!("{} IS NOT NULL", q(c))).collect();
+                    let mut set: Vec<String> = columns
+                        .iter()
+                        .map(|c| format!("{} IS NOT NULL", q(c)))
+                        .collect();
                     set.extend(predicate.as_ref().map(|p| format!("({p})")));
                     let list: Vec<String> = columns
                         .iter()
@@ -608,11 +610,7 @@ pub(crate) async fn probe(
                         })
                         .collect();
                     let list = list.join(", ");
-                    let how = if folded.is_some() {
-                        "case-folded "
-                    } else {
-                        ""
-                    };
+                    let how = if folded.is_some() { "case-folded " } else { "" };
                     hits.push(Hit {
                         why: format!(
                             "unique `{name}` on `{table}` comes back, but rows repeat its \
@@ -667,13 +665,22 @@ pub(crate) async fn probe(
                 key,
                 archive,
             } => (
-                format!(
-                    "NOT EXISTS (SELECT 1 FROM {a} WHERE {a}.{k} = {t}.{key} AND {a}.{v} IS NOT NULL)",
-                    a = qt(archive),
-                    k = q("k"),
-                    v = q("v"),
-                    key = q(key)
-                ),
+                {
+                    let (a, k, v, key) = (qt(archive), q("k"), q("v"), q(key));
+                    // The archive has no index yet. SQLite reads it once for `NOT IN`
+                    // but once per row for `NOT EXISTS`; the servers join the latter.
+                    if d.kind() == DialectKind::Sqlite {
+                        format!(
+                            "{t}.{key} NOT IN (SELECT {k} FROM {a} \
+                             WHERE {k} IS NOT NULL AND {v} IS NOT NULL)"
+                        )
+                    } else {
+                        format!(
+                            "NOT EXISTS (SELECT 1 FROM {a} WHERE {a}.{k} = {t}.{key} \
+                             AND {a}.{v} IS NOT NULL)"
+                        )
+                    }
+                },
                 format!(
                     "`{table}.{column}` comes back NOT NULL from its archive, but rows have no \
                      archived value"

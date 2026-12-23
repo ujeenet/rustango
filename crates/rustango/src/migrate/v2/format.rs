@@ -1550,7 +1550,7 @@ pub(crate) fn op_name(op: &Op) -> &'static str {
 pub(crate) type Owner<'a> = (&'a str, &'a str);
 
 /// What every archive table's name starts with.
-const ARCHIVE_PREFIX: &str = crate::core::framework_table("__rustango_archive_");
+pub(crate) const ARCHIVE_PREFIX: &str = crate::core::framework_table("__rustango_archive_");
 
 /// The archive table of `table.column` as migration `owner` drops it
 /// (7.5): `__rustango_archive_<16 hex>`, one per drop, so a later drop of
