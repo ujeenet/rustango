@@ -600,8 +600,8 @@ impl WebhookSubscription {
     /// delivers it later.
     ///
     /// # Errors
-    /// [`JobError::Queue`] if the enqueue fails: database down, channel
-    /// closed, or a payload that will not serialize.
+    /// [`JobError::Queue`] if the queue refuses it: channel closed, or a
+    /// payload that will not serialize. [`JobError::Store`] if its database fails.
     /// [`JobError::Fatal`] if [`Self::header`] got an invalid header.
     pub async fn dispatch<Q: JobSink>(
         &self,

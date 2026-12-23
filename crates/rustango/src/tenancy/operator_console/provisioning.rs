@@ -1071,7 +1071,7 @@ struct StepRow<'a> {
 
 fn step_rows(events: &[store::ProvisioningEvent]) -> Vec<StepRow<'_>> {
     let mut rows: Vec<StepRow<'_>> = Vec::with_capacity(events.len());
-    for e in events.iter().filter(|e| e.step != store::MEDIA_LIST) {
+    for e in events.iter().filter(|e| e.is_step()) {
         let row = StepRow {
             seq: e.seq,
             step: &e.step,
@@ -1188,7 +1188,7 @@ pub(super) async fn provision_run_stream(
                 Ok(events) => {
                     for event in events {
                         last = event.seq;
-                        if event.step == store::MEDIA_LIST {
+                        if !event.is_step() {
                             continue;
                         }
                         let data = serde_json::json!({

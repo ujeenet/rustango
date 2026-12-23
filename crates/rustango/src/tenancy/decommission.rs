@@ -295,6 +295,26 @@ pub async fn purge_in_run<DB: TenantDb>(
     }
 }
 
+/// Purge `slug` into open run `run_id`, then delete its brand files from
+/// `brand`. A task of its own: a client that goes away does not stop it.
+pub(crate) fn spawn_purge(
+    provisioner: std::sync::Arc<dyn super::provision::TenantProvisioner>,
+    run_id: i64,
+    slug: String,
+    purge_database: bool,
+    brand: crate::storage::BoxedStorage,
+) -> tokio::task::JoinHandle<Result<Report, TenancyError>> {
+    tokio::spawn(async move {
+        let report = provisioner
+            .purge_in_run(run_id, &slug, purge_database)
+            .await?;
+        if let Err(e) = super::branding::delete_brand_assets(&slug, &brand).await {
+            tracing::warn!(target: "rustango::tenancy::decommission", tenant = %slug, error = %e, "brand files left in place");
+        }
+        Ok(report)
+    })
+}
+
 async fn purge_org_in_run<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
@@ -308,7 +328,32 @@ async fn purge_org_in_run<DB: TenantDb>(
         slug: org.slug.clone(),
         ..Report::default()
     };
-    let result = purge(pools, &registry, org, purge_database, &mut report, &rep).await;
+    // A panic must still close the run, or the next purge waits an hour for it.
+    // Boxed: a large future, on a caller's 2 MiB stack.
+    let purged = crate::panic_guard::catch_unwind(Box::pin(purge(
+        pools,
+        &registry,
+        org,
+        purge_database,
+        &mut report,
+        &rep,
+    )))
+    .await
+    .unwrap_or_else(|panic| {
+        let why = crate::panic_guard::panic_message(&*panic);
+        tracing::error!(target: "rustango::tenancy::decommission", tenant = %org.slug, run_id, panic = why, "a purge panicked");
+        Err(TenancyError::Validation(
+            "the purge stopped on an internal error; see the server log".to_owned(),
+        ))
+    });
+    // Nothing gone: the plain reason. Else it names what the retry won't find.
+    let result = purged.map_err(|e| match report.already_gone() {
+        Some(_) => TenancyError::PurgeStopped {
+            report: Box::new(report.clone()),
+            source: Box::new(e),
+        },
+        None => e,
+    });
     rep.finish(result.as_ref().err()).await;
     result.map(|()| report)
 }
@@ -584,14 +629,7 @@ async fn purge<DB: TenantDb>(
     ))
     .await;
     close_plan(plan).await;
-    // Nothing gone: the plain reason. Else it names what the retry won't find.
-    result.map_err(|e| match report.already_gone() {
-        Some(_) => TenancyError::PurgeStopped {
-            report: Box::new(report.clone()),
-            source: Box::new(e),
-        },
-        None => e,
-    })
+    result
 }
 
 impl DropPlan {

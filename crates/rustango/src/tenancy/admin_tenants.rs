@@ -175,7 +175,7 @@ async fn run_steps(registry: &Pool, run_id: i64) -> AdminHtml {
         .await
         .unwrap_or_default();
     let mut out = html("<table class=\"run-steps\"><thead><tr><th>Step</th><th>Status</th><th>Detail</th></tr></thead><tbody>");
-    for e in &events {
+    for e in events.iter().filter(|e| e.is_step()) {
         out = out
             .push(html("<tr><td><code>"))
             .push(text(&e.step))
@@ -551,9 +551,15 @@ async fn purge(pool: Pool, req: Request<Body>) -> Response {
         Err(e) => return done_page(&ctx, "Purge", Err(e), None).await,
     };
     let run_id = run.id.get().copied().unwrap_or_default();
-    let result = p
-        .purge_in_run(run_id, &org.slug, field(&form, "purge_database").is_some())
+    let purge_database = field(&form, "purge_database").is_some();
+    let brand = p.brand_storage();
+    let result = super::decommission::spawn_purge(p, run_id, org.slug, purge_database, brand)
         .await
+        .unwrap_or_else(|e| {
+            Err(super::TenancyError::Validation(format!(
+                "the purge task stopped: {e}"
+            )))
+        })
         .map(|_| ());
     done_page(&ctx, "Purge", result, Some((&registry, run_id))).await
 }

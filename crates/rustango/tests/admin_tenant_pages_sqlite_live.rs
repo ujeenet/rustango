@@ -37,7 +37,11 @@ fn not_locked(_: &axum::http::request::Parts, row: Option<&serde_json::Value>) -
 }
 rustango::register_object_permission!("rustango_orgs", "delete", not_locked);
 
+/// The provisioner and the stop point of a purge belong to the process.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Booted {
+    _one: tokio::sync::MutexGuard<'static, ()>,
     registry: Pool,
     _tmp: tempfile::TempDir,
 }
@@ -45,6 +49,8 @@ struct Booted {
 /// A SQLite registry, a saved server (a directory), and the admin's
 /// provisioner, with a setup hook that counts its runs.
 async fn boot(setups: Arc<std::sync::atomic::AtomicUsize>) -> Booted {
+    let one = ONE_AT_A_TIME.lock().await;
+    rustango::testkit::skip_purge_settle();
     // A name-only tenant answers on `<slug>.localhost`. One process per test.
     std::env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
     let tmp = tempfile::tempdir().unwrap();
@@ -73,6 +79,7 @@ async fn boot(setups: Arc<std::sync::atomic::AtomicUsize>) -> Booted {
     });
     set_admin_provisioner(Provisioner::new(Arc::new(pools), url, migrations).erased());
     Booted {
+        _one: one,
         registry,
         _tmp: tmp,
     }
@@ -157,6 +164,32 @@ async fn the_admin_creates_reruns_and_purges_a_tenant() {
     let (status, html) = post(&b, ALL, &purge, "confirm=acme-admin&purge_database=on").await;
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(org(&b, "acme-admin").await.is_none(), "purged");
+}
+
+/// The steps of a stopped purge leave out the media list it keeps for the
+/// next one.
+#[cfg(feature = "media")]
+#[tokio::test]
+async fn a_stopped_purge_shows_no_raw_media_list() {
+    use rustango::sql::FetcherPool as _;
+    use rustango::tenancy::provision_store::ProvisioningEvent;
+    let b = boot(Arc::default()).await;
+    let (status, html) = post(&b, ALL, "/rustango_orgs/provision", "name=Acme+Admin").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let id = org(&b, "acme-admin").await.unwrap().id.get().copied();
+    let purge = format!("/rustango_orgs/{}/purge", id.unwrap());
+    let form = "confirm=acme-admin&purge_database=on";
+    std::env::set_var("RUSTANGO_PURGE_FAIL_AT", "drop_database:0");
+    let (_, html) = post(&b, ALL, &purge, form).await;
+    std::env::remove_var("RUSTANGO_PURGE_FAIL_AT");
+    assert!(html.contains("<code>list_media</code>"), "{html}");
+    assert!(!html.contains("media_list"), "{html}");
+    let kept = ProvisioningEvent::objects()
+        .where_(ProvisioningEvent::step.eq("media_list".to_owned()))
+        .fetch(&b.registry)
+        .await
+        .unwrap();
+    assert!(!kept.is_empty(), "the purge kept no media list");
 }
 
 #[tokio::test]

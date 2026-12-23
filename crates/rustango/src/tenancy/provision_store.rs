@@ -782,6 +782,14 @@ pub async fn attach_org(registry: &Pool, run_id: i64, org_id: i64) -> Result<(),
     Ok(())
 }
 
+impl ProvisioningEvent {
+    /// Whether a page lists it as a step: a media list is raw data, for a
+    /// later purge only.
+    pub(crate) fn is_step(&self) -> bool {
+        self.step != MEDIA_LIST
+    }
+}
+
 /// Close a run. Only a `running` run changes, so one already closed as
 /// interrupted keeps that result (#1883).
 ///
