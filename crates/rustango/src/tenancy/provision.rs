@@ -3844,6 +3844,12 @@ pub trait TenantProvisioner: Send + Sync + super::__sealed::Sealed {
         Box::pin(async move { Err(unsupported_run(&self.registry(), run_id).await) })
     }
 
+    /// Where the tenants' logo and favicon files are; the admin's Purge
+    /// deletes them there.
+    fn brand_storage(&self) -> crate::storage::BoxedStorage {
+        super::branding::default_brand_storage()
+    }
+
     /// The registry's own connection URL, for deriving a tenant URL on
     /// the same server. **Never render it**: it carries credentials.
     /// Derive first, then redact for display.
@@ -4062,6 +4068,7 @@ pub struct Provisioner<DB: TenantDb> {
     first_admin: Option<super::first_admin::FirstAdminHandover>,
     /// `run-server --apex`: a blank host becomes `<slug>.<apex>`.
     apex: Option<String>,
+    brand_storage: Option<crate::storage::BoxedStorage>,
 }
 
 impl<DB: TenantDb> Provisioner<DB> {
@@ -4076,7 +4083,17 @@ impl<DB: TenantDb> Provisioner<DB> {
             migrations_dir: migrations_dir.into(),
             first_admin: None,
             apex: None,
+            brand_storage: None,
         }
+    }
+
+    /// Where the tenants' logo and favicon files are, so the admin's Purge
+    /// deletes them. The server passes its own; the default is
+    /// [`default_brand_storage`](super::branding::default_brand_storage).
+    #[must_use]
+    pub fn with_brand_storage(mut self, storage: crate::storage::BoxedStorage) -> Self {
+        self.brand_storage = Some(storage);
+        self
     }
 
     /// The apex a blank host defaults under, over the env var and settings.
@@ -4230,16 +4247,30 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
         slug: &'a str,
         purge_database: bool,
     ) -> BoxFuture<'a, super::decommission::Report> {
+        // Detached, as `provision` is: a purge stopped halfway leaves the
+        // tenant off and its run open.
+        let pools = self.pools.clone();
+        let slug = slug.to_owned();
         Box::pin(async move {
-            super::decommission::purge_in_run(
-                self.pools.as_ref(),
-                slug,
-                purge_database,
-                None,
-                run_id,
-            )
+            tokio::spawn(async move {
+                super::decommission::purge_in_run(
+                    pools.as_ref(),
+                    &slug,
+                    purge_database,
+                    None,
+                    run_id,
+                )
+                .await
+            })
             .await
+            .map_err(|e| TenancyError::Validation(format!("the purge task stopped: {e}")))?
         })
+    }
+
+    fn brand_storage(&self) -> crate::storage::BoxedStorage {
+        self.brand_storage
+            .clone()
+            .unwrap_or_else(super::branding::default_brand_storage)
     }
 
     fn registry_url(&self) -> String {

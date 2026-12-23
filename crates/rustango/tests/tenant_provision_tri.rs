@@ -18,6 +18,7 @@ use rustango::core::Column as _;
 use rustango::sql::{DatabaseName, FetcherPool as _, Login, LoginPassword, Pool};
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
 use rustango::tenancy::provision::{self, ProvisionRequest};
+use rustango::tenancy::provision_store;
 use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
     db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
@@ -572,6 +573,11 @@ impl Console {
             let provisioner = provision::Provisioner::new(pools.clone(), url.to_owned(), dir).erased();
             OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
         });
+        Self::log_in(app).await
+    }
+
+    /// Sign in to `app` as the operator `op`.
+    async fn log_in(app: axum::Router) -> Self {
         let mut c = Self {
             app,
             cookie: String::new(),
@@ -3031,6 +3037,151 @@ async fn a_resumed_first_admin_is_a_rerun(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// The newest purge run of `slug`.
+async fn purge_run(env: &Env, slug: &str) -> provision_store::ProvisioningRun {
+    provision_store::ProvisioningRun::objects()
+        .where_(provision_store::ProvisioningRun::slug.eq(slug.to_owned()))
+        .where_(provision_store::ProvisioningRun::kind.eq("purge".to_owned()))
+        .order_by(&[("id", true)])
+        .first(&env.registry)
+        .await
+        .unwrap()
+        .expect("a purge run")
+}
+
+/// A client that goes away in the middle of a purge does not stop it: the
+/// admin's page, and the console without a provisioner.
+async fn a_purge_outlives_its_client(pool: &Pool) {
+    use rustango::tenancy::branding::{self, BrandAssetKind};
+    use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+    use tower::ServiceExt as _;
+    if Needs::TenantDatabases
+        .unmet(pool, "a_purge_outlives_its_client")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let (a, b) = (slug("gone-admin"), slug("gone-console"));
+    env.clean(&[&a, &b]).await;
+    env.add_server("main").await;
+    let brand: rustango::storage::BoxedStorage =
+        std::sync::Arc::new(rustango::storage::LocalStorage::new(env.dir("brand")));
+    // The purge stands in the app's hook while the client leaves.
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let go = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (admin, console) = typed!(env.registry, p => {
+        let (entered, go) = (entered.clone(), go.clone());
+        let p = p.on_tenant_purged(move |_| {
+            let (entered, go) = (entered.clone(), go.clone());
+            async move {
+                entered.notify_one();
+                go.notified().await;
+                Ok(())
+            }
+        });
+        for s in [&a, &b] {
+            provision_with(&env, &p, s).await.expect("provisioned");
+        }
+        let pools = std::sync::Arc::new(p);
+        provision::set_admin_provisioner(
+            provision::Provisioner::new(pools.clone(), env.url.clone(), env.dir("good"))
+                .with_brand_storage(brand.clone())
+                .erased(),
+        );
+        let mut op = rustango::tenancy::Operator::new(
+            "op",
+            rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
+        );
+        op.insert(&env.registry).await.expect("seed operator");
+        let admin = rustango::admin::Builder::new(env.registry.clone())
+            .admin_prefix("")
+            .registry_mode()
+            .with_user_perms(
+                ["rustango_orgs.view", "rustango_orgs.delete"].map(str::to_owned),
+            )
+            .build();
+        let console = OperatorConsole::new(pools, SessionSecret::from_env_or_random())
+            .brand_storage(brand.clone())
+            .router();
+        (admin, Console::log_in(console).await)
+    });
+
+    for s in [&a, &b] {
+        branding::save_brand_asset(s, BrandAssetKind::Logo, b"png", Some("image/png"), &brand)
+            .await
+            .expect("logo");
+        let form = format!("confirm={s}&purge_database=on");
+        let id = env.org(s).await.unwrap().id.get().copied().unwrap();
+        {
+            let sent = async {
+                if s == &b {
+                    return console.post(&format!("/orgs/{s}/purge"), &form).await;
+                }
+                let req = axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/rustango_orgs/{id}/purge"))
+                    .header("host", "admin.localhost")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(axum::body::Body::from(form.clone()))
+                    .unwrap();
+                admin.clone().oneshot(req).await.unwrap()
+            };
+            tokio::select! {
+                resp = sent => panic!("{s}: answered early: {}", body(resp).await),
+                () = entered.notified() => {}
+                () = tokio::time::sleep(Duration::from_secs(60)) => panic!("{s}: no purge"),
+            }
+        }
+        assert_eq!(purge_run(&env, s).await.state, "running");
+        go.notify_one();
+        let logo = || branding::load_brand_asset(s, "logo.png", &brand);
+        for _ in 0..300 {
+            if purge_run(&env, s).await.state != "running" && logo().await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(purge_run(&env, s).await.state, "succeeded", "{s}");
+        assert!(env.org(s).await.is_none(), "{s}: the row stayed");
+        assert!(env.nothing_left(s).await, "{s}: storage left");
+        assert!(logo().await.is_err(), "{s}: the logo stayed");
+    }
+}
+
+/// A panic inside a purge closes its run, so the next purge may start.
+async fn a_panic_closes_the_purge_run(pool: &Pool) {
+    use rustango::tenancy::decommission::purge_recorded;
+    use rustango::tenancy::operation::{OperationEvent, OperationStep};
+    if Needs::TenantDatabases
+        .unmet(pool, "a_panic_closes_the_purge_run")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let a = slug("panic");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    typed!(env.registry, p => {
+        provision_with(&env, &p, &a).await.expect("provisioned");
+        let watch = |e: OperationEvent| assert!(e.step != OperationStep::ListMedia, "boom");
+        let err = purge_recorded(&p, &a, true, Some(&watch), None)
+            .await
+            .expect_err("it panicked");
+        assert!(!err.to_string().contains("boom"), "{err}");
+        assert_eq!(purge_run(&env, &a).await.state, "failed");
+        purge_recorded(&p, &a, true, None, None).await.expect("purged");
+    });
+    assert!(env.org(&a).await.is_none());
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -3072,5 +3223,7 @@ tri_dialect_test! {
         the_only_server_turned_off_is_no_default,
         a_failed_create_undoes_newest_first,
         a_resumed_first_admin_is_a_rerun,
+        a_purge_outlives_its_client,
+        a_panic_closes_the_purge_run,
     ],
 }

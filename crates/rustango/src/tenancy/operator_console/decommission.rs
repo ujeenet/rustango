@@ -100,13 +100,26 @@ pub(super) async fn purge(
     let action = Action::Purge {
         purge_database: form.purge_database.is_some(),
     };
-    match pools.decommission(&slug, action).await {
-        Ok(report) => {
+    // Detached: a client that goes away does not stop it halfway.
+    let task = {
+        let (state, op, slug) = (state.clone(), op.clone(), slug.clone());
+        tokio::spawn(async move {
+            let report = pools.decommission(&slug, action).await?;
             audit(&state, &op, &slug, "tenant_purge").await;
+            let brand =
+                super::super::branding::delete_brand_assets(&slug, &state.brand_storage).await;
+            Ok((report, brand))
+        })
+    };
+    let purged = task.await.unwrap_or_else(|e| {
+        Err(TenancyError::Validation(format!(
+            "the purge task stopped: {e}"
+        )))
+    });
+    match purged {
+        Ok((report, brand)) => {
             let mut msg = format!("purged `{slug}`");
-            if let Err(e) =
-                super::super::branding::delete_brand_assets(&slug, &state.brand_storage).await
-            {
+            if let Err(e) = brand {
                 let kept = withheld(
                     "operator_console::purge",
                     &slug,
@@ -164,19 +177,14 @@ async fn purge_in_run(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let brand_storage = state.brand_storage.clone();
-    tokio::spawn(async move {
-        if provisioner
-            .purge_in_run(run, &slug, purge_database)
-            .await
-            .is_ok()
-        {
-            if let Err(e) = super::super::branding::delete_brand_assets(&slug, &brand_storage).await
-            {
-                tracing::warn!(target: "rustango::tenancy::operator_console", tenant = %slug, error = %e, "brand files left in place");
-            }
-        }
-    });
+    // Its run page follows it, so nothing waits here.
+    drop(super::super::decommission::spawn_purge(
+        provisioner,
+        run,
+        slug,
+        purge_database,
+        state.brand_storage.clone(),
+    ));
     Redirect::to(&format!("/orgs/provision/{run}")).into_response()
 }
 

@@ -1393,6 +1393,7 @@ impl<DB: TenantDb> Builder<DB> {
             )
             .with_first_admin_handover(handover)
             .with_default_apex(self.apex_flag.clone())
+            .with_brand_storage(brand_storage.clone())
             .erased()
         });
         // The admin's tenant pages go through the same provisioner.
