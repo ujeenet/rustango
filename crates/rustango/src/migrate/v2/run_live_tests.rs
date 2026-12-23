@@ -6026,6 +6026,205 @@ async fn resume_forward_goes_forward_again(b: B) {
     }
 }
 
+/// Two added columns and a data step after (or before) them: PG and SQLite
+/// run the columns as one unit, MySQL as two.
+fn merged_columns(data_first: bool) -> Value {
+    let add = |c: &str| {
+        json!({"op": "add_column", "v": 1, "table": "rv_author",
+            "column": {"column": c, "ty": "i64", "nullable": true}})
+    };
+    let step = json!({"op": "data_sql", "v": 1, "id": "touch_v1",
+        "tables": {"write": ["rv_author.name"]},
+        "up": {"any": "UPDATE {{t:rv_author}} SET {{c:name}} = NULL WHERE 1 = 0"},
+        "down": {"any": "UPDATE {{t:rv_author}} SET {{c:name}} = NULL WHERE 1 = 0"}});
+    if data_first {
+        json!([step, add("a"), add("b")])
+    } else {
+        json!([add("a"), add("b"), step])
+    }
+}
+
+/// Rewrite the stored plan of `id` as releases before 0.99 wrote it.
+async fn age_plan(pool: &Pool, id: &str, change: impl Fn(&mut Vec<Value>)) {
+    let ledger = crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE);
+    let q: Vec<(String,)> = crate::sql::raw_query_pool(
+        &format!("SELECT unit_plan FROM {ledger} WHERE id = '{id}'"),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let mut units: Vec<Value> = serde_json::from_str(&q[0].0).unwrap();
+    for u in &mut units {
+        u.as_object_mut().unwrap().remove("last");
+    }
+    change(&mut units);
+    let sql = format!(
+        "UPDATE {ledger} SET unit_plan = {} WHERE id = '{id}'",
+        pool.dialect().placeholder(1)
+    );
+    let plan = serde_json::to_string(&units).unwrap();
+    raw_execute_pool(&sql, vec![crate::core::SqlValue::String(plan)], pool)
+        .await
+        .unwrap();
+}
+
+/// A run that stopped after a merged unit rolls back every op in it, also
+/// from a plan an older release stored.
+async fn a_merged_unit_rolls_back_whole(b: B) {
+    for old in [false, true] {
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        let (_root, dir) = author_only();
+        migrate(pool, &dir, &opts()).await.unwrap();
+        put(
+            &dir,
+            "0002_ab",
+            &v2("0002_ab", &["0001_author"], merged_columns(false)),
+        );
+        let before = columns(pool, "rv_author").await;
+        let crashing = Options {
+            crash: Some(Crash::BeforeUnit(if b == B::My { 2 } else { 1 })),
+            ..opts()
+        };
+        migrate(pool, &dir, &crashing).await.expect_err("stopped");
+        assert_eq!(columns(pool, "rv_author").await.len(), before.len() + 2);
+        if old {
+            age_plan(pool, "0002_ab", |_| {}).await;
+        }
+        downgrade(pool, &dir, 1, &opts()).await.unwrap();
+        assert_eq!(columns(pool, "rv_author").await, before, "old plan: {old}");
+        migrate(pool, &dir, &opts()).await.unwrap();
+        assert_eq!(columns(pool, "rv_author").await.len(), before.len() + 2);
+    }
+}
+
+/// An older plan that is not the one this release makes is not guessed at.
+async fn an_unreadable_old_plan_is_refused(b: B) {
+    if b == B::My {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    put(
+        &dir,
+        "0002_ab",
+        &v2("0002_ab", &["0001_author"], merged_columns(false)),
+    );
+    let crashing = Options {
+        crash: Some(Crash::BeforeUnit(1)),
+        ..opts()
+    };
+    migrate(pool, &dir, &crashing).await.expect_err("stopped");
+    let had = columns(pool, "rv_author").await;
+    age_plan(pool, "0002_ab", |units| {
+        units[0]["sql"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("SELECT 1"));
+    })
+    .await;
+    let e = downgrade(pool, &dir, 1, &opts())
+        .await
+        .expect_err("refused");
+    assert!(e.to_string().contains("dbmigrate apply"), "{e}");
+    assert_eq!(columns(pool, "rv_author").await, had);
+    // What the message says to do works.
+    migrate(pool, &dir, &opts()).await.unwrap();
+    downgrade(pool, &dir, 1, &opts()).await.unwrap();
+}
+
+/// `--resume-forward` runs a merged forward unit again when its rollback
+/// undid it, whichever op names the unit.
+async fn resume_forward_brings_a_merged_unit_back(b: B) {
+    for old in [false, true] {
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        let (_root, dir) = author_only();
+        put(
+            &dir,
+            "0002_ab",
+            &v2("0002_ab", &["0001_author"], merged_columns(true)),
+        );
+        migrate(pool, &dir, &opts()).await.unwrap();
+        let after = columns(pool, "rv_author").await;
+        let crashing = Options {
+            crash: Some(Crash::BeforeUnit(if b == B::My { 2 } else { 1 })),
+            ..opts()
+        };
+        downgrade(pool, &dir, 1, &crashing)
+            .await
+            .expect_err("stopped");
+        assert_eq!(columns(pool, "rv_author").await.len(), after.len() - 2);
+        if old {
+            age_plan(pool, "0002_ab", |_| {}).await;
+        }
+        let again = Options {
+            resume_forward: true,
+            ..opts()
+        };
+        migrate(pool, &dir, &again).await.unwrap();
+        assert_eq!(columns(pool, "rv_author").await, after, "old plan: {old}");
+    }
+}
+
+/// A rollback an older release planned short: going forward is refused, and
+/// finishing it says which ops stay.
+async fn a_short_old_rollback_says_what_stays(b: B) {
+    if b == B::My {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    put(
+        &dir,
+        "0002_ab",
+        &v2("0002_ab", &["0001_author"], merged_columns(false)),
+    );
+    let stop = |n| Options {
+        crash: Some(Crash::BeforeUnit(n)),
+        ..opts()
+    };
+    migrate(pool, &dir, &stop(1)).await.expect_err("stopped");
+    downgrade(pool, &dir, 1, &stop(0))
+        .await
+        .expect_err("stopped");
+    // As 0.98 planned it: only op 0 in effect, only column `a` dropped.
+    age_plan(pool, "0002_ab", |units| {
+        units[0]["op"] = json!(0);
+        units[0]["sql"].as_array_mut().unwrap().remove(0);
+    })
+    .await;
+    raw_execute_pool(
+        &format!(
+            "UPDATE {}_events SET reason = '1' WHERE kind = '{ROLLBACK_BEGAN}'",
+            crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE)
+        ),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let again = Options {
+        resume_forward: true,
+        ..opts()
+    };
+    let e = migrate(pool, &dir, &again).await.expect_err("refused");
+    assert!(e.to_string().contains("ops 0 to 1"), "{e}");
+    let rep = downgrade(pool, &dir, 1, &opts()).await.unwrap();
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.contains("left out ops 1 to 1")),
+        "{rep:?}"
+    );
+    assert_eq!(columns(pool, "rv_author").await, ["id", "name", "b"]);
+}
+
 /// A MySQL session from before a server restart is gone; one from another
 /// server (a failover) runs the probe only with `--accept-failover`, which
 /// is logged (14 item 16).
@@ -6899,6 +7098,10 @@ per_backend!(
     an_archived_drop_rolls_back_with_its_data,
     a_batched_sql_down_undoes_every_batch,
     resume_forward_goes_forward_again,
+    a_merged_unit_rolls_back_whole,
+    an_unreadable_old_plan_is_refused,
+    resume_forward_brings_a_merged_unit_back,
+    a_short_old_rollback_says_what_stays,
     a_restart_or_accepted_failover_is_not_reaped,
     schema_scopes_on_one_pool_lock_apart,
     max_batches_per_run_binds_the_cli_only,
