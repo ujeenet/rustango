@@ -103,6 +103,10 @@ async fn setup(pool: &Pool) {
     rustango::testkit::add_missing_columns::<Member>(pool)
         .await
         .expect("admin user columns");
+    #[cfg(feature = "totp")]
+    rustango::admin::totp_store::ensure_table(pool)
+        .await
+        .expect("totp table");
     drop_table(pool, "aiw_comment").await;
     fresh_table::<Team>(pool).await;
     fresh_table::<Post>(pool).await;
@@ -114,20 +118,102 @@ fn encode(form: &[(&str, &str)]) -> String {
     serde_urlencoded::to_string(form).unwrap()
 }
 
+/// One admin and the cookies of who uses it.
+struct Site {
+    app: axum::Router,
+    cookie: String,
+}
+
+impl Site {
+    /// The admin without a login: full access, but it hides the user table.
+    fn open(pool: &Pool) -> Self {
+        let app = rustango::admin::Builder::new(pool.clone())
+            .admin_prefix("")
+            .build();
+        let cookie = String::new();
+        Self { app, cookie }
+    }
+
+    /// The admin with its login, as a new superuser.
+    async fn signed_in(pool: &Pool) -> Self {
+        let (name, password) = (unique_name(), secrets::password("superuser"));
+        let hash = rustango::auth::passwords::hash(&password).unwrap();
+        let mut root = member_row(&name, hash, None);
+        root.is_superuser = true;
+        root.insert(pool).await.expect("superuser");
+        let app = rustango::admin::Builder::new(pool.clone())
+            .admin_prefix("")
+            .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+                secrets::key("sessions").to_vec(),
+            ))
+            .build();
+        let mut site = Self {
+            app,
+            cookie: String::new(),
+        };
+        let login = [
+            ("_csrf", "t"),
+            ("username", name.as_str()),
+            ("password", &password),
+        ];
+        let res = site.respond("POST", "/login", &encode(&login)).await;
+        site.cookie = res
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|v| v.starts_with("rustango_admin_session="))
+            .map(|v| v.split(';').next().unwrap().to_owned())
+            .expect("signed in");
+        site
+    }
+
+    async fn respond(&self, method: &str, uri: &str, body: &str) -> axum::response::Response {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::COOKIE, format!("rustango_csrf=t; {}", self.cookie))
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        self.app.clone().oneshot(req).await.unwrap()
+    }
+
+    async fn request(&self, method: &str, uri: &str, body: &str) -> (StatusCode, String) {
+        let res = self.respond(method, uri, body).await;
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
 async fn post(pool: &Pool, uri: &str, form: &[(&str, &str)]) -> (StatusCode, String) {
-    let app = rustango::admin::Builder::new(pool.clone())
-        .admin_prefix("")
-        .build();
-    let req = Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(encode(form)))
-        .unwrap();
-    let res = app.oneshot(req).await.unwrap();
-    let status = res.status();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+    Site::open(pool).request("POST", uri, &encode(form)).await
+}
+
+/// Unique per run: the shared user table keeps earlier rows.
+fn unique_name() -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("aiw{n}")
+}
+
+fn member_row(name: &str, password_hash: String, team_id: Option<i64>) -> Member {
+    Member {
+        id: Auto::default(),
+        username: name.into(),
+        password_hash,
+        email: None,
+        is_superuser: false,
+        active: true,
+        created_at: Auto::default(),
+        joined_at: Auto::default(),
+        sessions_revoked_at: None,
+        team_id,
+    }
 }
 
 async fn seed_team(pool: &Pool) -> i64 {
@@ -151,6 +237,7 @@ async fn member(pool: &Pool, team: i64) -> Option<Member> {
 /// A password typed inline is checked and hashed, on add and on change, and
 /// unticking `active` ends the account's sessions.
 async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
+    let site = Site::signed_in(pool).await;
     let team = seed_team(pool).await;
     // Another suite's rows stay in this table; clear the ones on this key.
     Member::objects()
@@ -159,13 +246,7 @@ async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
         .await
         .expect("clear");
     let uri = format!("/aiw_team/{team}");
-    let name = format!(
-        "aiw{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
+    let name = unique_name();
     let (first, second) = (secrets::password("first"), secrets::password("second"));
     let add = |password: &str| {
         vec![
@@ -179,10 +260,10 @@ async fn inline_user_rows_run_the_derived_field_hooks(pool: &Pool) {
     };
 
     let send = |f: Vec<(&'static str, String)>| {
-        let uri = uri.clone();
+        let (uri, site) = (uri.clone(), &site);
         async move {
             let f: Vec<(&str, &str)> = f.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            post(pool, &uri, &f).await
+            site.request("POST", &uri, &encode(&f)).await
         }
     };
 
