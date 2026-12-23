@@ -654,6 +654,84 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Run `hook` on each new tenant the console, the admin or the webhook
+    /// provisions, before it goes live. See
+    /// [`TenantPools::on_tenant_provisioned`].
+    #[must_use]
+    pub fn on_tenant_provisioned<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::ProvisionContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_tenant_provisioned(hook));
+        self
+    }
+
+    /// Run `hook` when a tenant is purged. See [`TenantPools::on_tenant_purged`].
+    #[must_use]
+    pub fn on_tenant_purged<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantPurged) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_tenant_purged(hook));
+        self
+    }
+
+    /// Make a new tenant's first admin in the app's own table. See
+    /// [`TenantPools::on_first_admin`].
+    #[must_use]
+    pub fn on_first_admin<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::FirstAdminRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<
+                Output = Result<crate::tenancy::AppAdmin, Box<dyn std::error::Error + Send + Sync>>,
+            > + Send
+            + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_first_admin(hook));
+        self
+    }
+
+    /// Fill each tenant's status panel. See [`TenantPools::tenant_status`].
+    #[must_use]
+    pub fn tenant_status<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::StatusRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<
+                Output = Result<
+                    Vec<crate::tenancy::StatusLine>,
+                    Box<dyn std::error::Error + Send + Sync>,
+                >,
+            > + Send
+            + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().tenant_status(hook));
+        self
+    }
+
+    /// Name the database a saved server creates for a new tenant. See
+    /// [`TenantPools::tenant_database_name`].
+    #[must_use]
+    pub fn tenant_database_name<F>(mut self, name: F) -> Self
+    where
+        F: Fn(&crate::tenancy::provision::ProvisionRequest) -> String + Send + Sync + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().tenant_database_name(name));
+        self
+    }
+
+    /// The `Cli`'s provisioning hooks.
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn provision_hooks(
+        mut self,
+        hooks: &crate::tenancy::provision_hooks::ProvisionHooks,
+    ) -> Self {
+        self.pools = Arc::new(self.pools.fresh().with_provision_hooks(hooks));
+        self
+    }
+
     /// Open tenant `database_url` references with `resolver` instead of
     /// [`ChainSecretsResolver::standard`](crate::tenancy::ChainSecretsResolver::standard).
     #[must_use]
@@ -661,7 +739,8 @@ impl<DB: TenantDb> Builder<DB> {
         let config = self.pools.pool_config().clone();
         let mut pools = TenantPools::<DB>::with_secrets(self.registry.clone(), resolver)
             .config(config)
-            .with_migrated_hooks(self.pools.migrated_hooks());
+            .with_migrated_hooks(self.pools.migrated_hooks())
+            .with_provision_hooks(self.pools.provision_hooks());
         if self.pools.secrets().requires_sealed() {
             pools = pools.require_sealed_secrets();
         }
@@ -1303,6 +1382,10 @@ impl<DB: TenantDb> Builder<DB> {
             .with_default_apex(self.apex_flag.clone())
             .erased()
         });
+        // The admin's tenant pages go through the same provisioner.
+        if let Some(p) = &provisioner {
+            crate::tenancy::provision::set_admin_provisioner(p.clone());
+        }
         // Handoff URL on the tenant admin where the token gets redeemed (#88);
         // the tenant admin then reads its own `routes.admin_url` to redirect.
         let console = operator_console::OperatorConsole::new(self.pools.clone(), operator_secret)

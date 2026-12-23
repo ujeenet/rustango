@@ -47,6 +47,10 @@ pub enum OperationStep {
     HandOver,
     /// Store the raised `login_generation`.
     StoreGeneration,
+    /// The app's [`on_tenant_purged`](super::TenantPools::on_tenant_purged) hooks.
+    AppCleanup,
+    /// Drop the databases an app's setup hook made, and their records.
+    DropAppDatabases,
 }
 
 impl OperationStep {
@@ -74,6 +78,8 @@ impl OperationStep {
             Self::Settle => "settle",
             Self::HandOver => "hand_over",
             Self::StoreGeneration => "store_generation",
+            Self::AppCleanup => "app_cleanup",
+            Self::DropAppDatabases => "drop_app_databases",
         }
     }
 }

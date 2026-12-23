@@ -23,6 +23,10 @@ voir [Multi-tenancy](tenancy.md).
 - [4. Créer un tenant](#4-créer-un-tenant)
 - [5. Le login propre d'un tenant](#5-le-login-propre-dun-tenant)
 - [6. Purger un tenant](#6-purger-un-tenant)
+- [7. Créer un tenant à partir de son nom](#7-créer-un-tenant-à-partir-de-son-nom)
+- [8. Noms de base : `[tenancy.provision]`](#8-noms-de-base--tenancyprovision)
+- [9. Setup de l'app après la création](#9-setup-de-lapp-après-la-création)
+- [10. L'admin du registre](#10-ladmin-du-registre)
 - [La clé secrète : sauvegarde et rotation](#la-clé-secrète--sauvegarde-et-rotation)
 - [Sauvegarde et restauration](#sauvegarde-et-restauration)
 - [Notes PostgreSQL](#notes-postgresql)
@@ -325,6 +329,26 @@ supprime la ligne du tenant : une purge échouée les conserve.
 enregistrement avec le déplacement. L'ancienne base et son login restent sur le
 serveur ; la commande les nomme, à supprimer à la main une fois le nouvel
 emplacement sain.
+
+## 7. Créer un tenant à partir de son nom
+
+Cette section n'est pour l'instant décrite qu'en anglais :
+[Create a tenant from its name](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#7-create-a-tenant-from-its-name).
+
+## 8. Noms de base : `[tenancy.provision]`
+
+Cette section n'est pour l'instant décrite qu'en anglais :
+[Database names](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#8-database-names-tenancyprovision).
+
+## 9. Setup de l'app après la création
+
+Cette section n'est pour l'instant décrite qu'en anglais :
+[App setup after a create](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#9-app-setup-after-a-create).
+
+## 10. L'admin du registre
+
+Cette section n'est pour l'instant décrite qu'en anglais :
+[The registry admin](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#10-the-registry-admin).
 
 ## La clé secrète : sauvegarde et rotation
 

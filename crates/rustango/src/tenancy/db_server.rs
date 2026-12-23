@@ -17,6 +17,9 @@ use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
 use super::{SecretsResolver as _, TenantSecrets};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 
+/// How long a saved server's admin login gets to connect.
+pub(crate) const ADMIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// One saved database server (or SQLite directory) in the registry.
 ///
 /// Write it through [`add`] and [`update`], which validate it and seal
@@ -806,6 +809,35 @@ impl TenantDatabase {
             .map_err(|e| super::TenancyError::Validation(e.to_string()))
     }
 
+    /// The databases an app's setup hook made for `org`: its records
+    /// other than `own`, the record of its own database.
+    ///
+    /// # Errors
+    /// A registry read failure.
+    pub(crate) async fn app_databases(
+        registry: &Pool,
+        org: &Org,
+        own: Option<i64>,
+    ) -> Result<Vec<Self>, crate::sql::ExecError> {
+        let Some(id) = org.id.get().copied() else {
+            return Ok(Vec::new());
+        };
+        let own = match own {
+            Some(own) => Some(own),
+            None => Self::of_org(registry, org)
+                .await?
+                .and_then(|r| r.id.get().copied()),
+        };
+        let rows: Vec<Self> = Self::objects()
+            .where_(Self::org_id.eq(Some(id)))
+            .fetch(registry)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|r| r.id.get().copied() != own)
+            .collect())
+    }
+
     /// The record of the database rustango made for `org`: by tenant id,
     /// else by slug while the record was never linked.
     ///
@@ -813,8 +845,10 @@ impl TenantDatabase {
     /// A registry read failure.
     pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
         if let Some(id) = org.id.get().copied() {
+            // The first row is its own database; later ones an app made.
             let linked = Self::objects()
                 .where_(Self::org_id.eq(Some(id)))
+                .order_by_asc("id")
                 .first(registry)
                 .await?;
             if linked.is_some() {
@@ -824,6 +858,7 @@ impl TenantDatabase {
         Self::objects()
             .where_(Self::org_slug.eq(org.slug.clone()))
             .where_(Self::org_id.is_null())
+            .order_by_asc("id")
             .first(registry)
             .await
     }

@@ -44,6 +44,9 @@
       e.target.textContent = "Copied";
     });
   </script>
+  {% elif handover.by_app %}
+  The app set up the first admin <code>{{ handover.username }}</code> and sends its
+  own invitation.
   {% else %}
   The first admin <code>{{ handover.username }}</code> was created, but no link could
   be issued. Run <code>set-password-link {{ slug }} {{ handover.username }}</code>.

@@ -54,6 +54,8 @@ with the code. The pages assume the app from
 | Let only a few servers do a task | Take a permit from a `Semaphore`. | [Let only a few in](caching.md#let-only-a-few-in-semaphore) |
 | Keep a slow result in memory on every server | `StampedCache` keeps it; `invalidate` makes every server load it again. | [Keep built values in memory](caching.md#keep-built-values-in-memory-stampedcache) |
 | Try a transaction again after a deadlock | Wrap the block in `atomic_retry` with `RetryOptions::new(3)`. | [Run it again after a conflict](transactions.md#run-it-again-after-a-conflict) |
+| Create a tenant from its name only | `create-tenant "Acme Corp"`, or `ProvisionRequest::named("Acme Corp")`. The slug comes from the name, the database goes on the default saved server. | [Create a tenant from its name](tenant-databases.md#7-create-a-tenant-from-its-name) |
+| Run my own setup for each new tenant | Add `on_tenant_provisioned(\|ctx\| ..)` to `TenantPools`. `ctx.create_database(..)` makes one more database; a purge drops it. | [App setup](tenant-databases.md#9-app-setup-after-a-create) |
 | Run a command for every tenant | Add `--all-tenants` to an app command. | [Custom subcommands](manage.md#custom-subcommands) |
 | Push live updates to a browser | Make a `KeyedEventBus`, `subscribe` in an SSE or WebSocket handler and `send` from any other handler. | [Server-Sent Events and WebSockets](websockets.md) |
 | Send a live event to browsers on every server | Use a `ClusterEventBus`: `table` on any database, `connect_postgres` for no delay on PostgreSQL. | [Across processes](websockets.md#across-processes) |

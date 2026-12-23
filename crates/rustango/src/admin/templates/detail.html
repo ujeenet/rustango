@@ -32,6 +32,9 @@
         <a class="btn btn-primary btn-sm"
            href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>
     {% endif %}
+    {% for link in view_links | default(value=[]) %}
+    <a class="btn btn-ghost btn-sm view-link" href="{{ link.url }}">{{ link.label }}</a>
+    {% endfor %}
 {% endblock topbar_actions %}
 {% block body %}
 <div class="record-layout">

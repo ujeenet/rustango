@@ -910,6 +910,10 @@ fn router_unlogged(
                 at("/orgs/{slug}/migrate"),
                 get(org_post_only_redirect).post(migrate::migrate_one),
             )
+            .route(
+                at("/orgs/{slug}/setup"),
+                get(org_post_only_redirect).post(provisioning::rerun_setup),
+            )
             // The index has to come before the `{run_id}` route it
             // shares a prefix with, and be a distinct path: a run id is
             // numeric, so `/orgs/provision` cannot be confused for one.
@@ -2047,6 +2051,31 @@ async fn org_edit_form(
     } else {
         None
     };
+    ctx.insert(
+        "has_setup",
+        &state.provisioner.as_ref().is_some_and(|p| p.has_setup()),
+    );
+    ctx.insert(
+        "status_lines",
+        &provisioning::status_lines(&state, &slug).await,
+    );
+    let app_databases: Vec<serde_json::Value> = if state.provisioner.is_some() {
+        super::TenantDatabase::app_databases(&state.registry, &org_row, None)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                serde_json::json!({
+                    "server_name": r.server_name,
+                    "database_name": r.database_name,
+                    "created": r.created,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    ctx.insert("app_databases", &app_databases);
     ctx.insert("resume_run", &resume_run);
     // A database the console made on a saved server. No password in it.
     let managed = if state.provisioner.is_some() {

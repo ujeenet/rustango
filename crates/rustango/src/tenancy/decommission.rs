@@ -140,6 +140,9 @@ pub struct Report {
     /// The sibling databases (Postgres: schemas) `[tenancy.schema_aliases]`
     /// gave the tenant, dropped.
     pub siblings_dropped: Vec<String>,
+    /// Databases an app's setup hook made with
+    /// [`ProvisionContext::create_database`](super::ProvisionContext::create_database), dropped.
+    pub app_databases_dropped: Vec<String>,
     /// Media objects deleted from storage, after the database or schema went.
     pub media_deleted: usize,
     /// `(disk, key)` of each media object left in storage: no disk
@@ -171,6 +174,11 @@ impl Report {
             self.siblings_dropped
                 .iter()
                 .map(|s| format!("sibling `{s}`")),
+        );
+        gone.extend(
+            self.app_databases_dropped
+                .iter()
+                .map(|d| format!("app database `{d}`")),
         );
         if let Some(l) = &self.login_dropped {
             gone.push(format!("login `{l}`"));
@@ -956,6 +964,15 @@ async fn destroy<DB: TenantDb>(
     tokio::time::sleep(settle_wait(pools.pool_config())).await;
     rep.ok(Step::Deactivate).await;
 
+    // The app's own cleanup, while the tenant's storage is still there.
+    if pools.provision_hooks().has_purged() {
+        rep.started(Step::AppCleanup).await;
+        if let Err(e) = app_cleanup(pools, org).await {
+            return rep.fail(Step::AppCleanup, e).await;
+        }
+        rep.ok(Step::AppCleanup).await;
+    }
+
     #[cfg(feature = "media")]
     let media = {
         #[cfg(feature = "postgres")]
@@ -998,7 +1015,7 @@ async fn destroy<DB: TenantDb>(
             rep.ok(Step::DropSchema).await;
         }
         DropPlan::Server(s) => {
-            drop_server_database(s, siblings, report, rep).await?;
+            drop_server_database(registry, org, s, siblings, report, rep).await?;
         }
         #[cfg(feature = "postgres")]
         DropPlan::Brought(target) => {
@@ -1085,6 +1102,109 @@ async fn destroy<DB: TenantDb>(
     Ok(())
 }
 
+/// Run the app's purge hooks on `org`, then close the pool they used.
+async fn app_cleanup<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<(), TenancyError> {
+    let pool = pools.operator_pool_dyn(org).await.ok().map(|(p, _)| p);
+    let purged = super::TenantPurged::new(org.clone(), pool.clone());
+    let hooks = pools.provision_hooks();
+    let ran = match &pool {
+        Some(p) => super::sweep::tenant_scope(org.slug.clone(), p, hooks.run_purged(&purged)).await,
+        None => hooks.run_purged(&purged).await,
+    };
+    drop(purged);
+    pools.close_tenant(&org.slug).await;
+    ran.map_err(|reason| TenancyError::ProvisionHook {
+        slug: org.slug.clone(),
+        hook: "on_tenant_purged",
+        reason,
+    })
+}
+
+/// Drop the databases an app's setup hook made for `org`, then their
+/// records. Each drop is `IF EXISTS`, so a retry is safe.
+async fn drop_app_databases(
+    registry: &crate::sql::Pool,
+    org: &Org,
+    s: &ServerDrop,
+    report: &mut Report,
+    rep: &OpReporter<'_>,
+) -> Result<(), TenancyError> {
+    let own = s.record.as_ref().and_then(|r| r.id.get().copied());
+    let records = match super::TenantDatabase::app_databases(registry, org, own).await {
+        Ok(r) => r,
+        Err(e) => return rep.fail(Step::DropAppDatabases, e.into()).await,
+    };
+    if records.is_empty() {
+        return Ok(());
+    }
+    rep.started(Step::DropAppDatabases).await;
+    let login = s.record.as_ref().and_then(|r| r.login().ok().flatten());
+    for record in records {
+        // Not made by rustango (it hit a foreign database, or a run died
+        // before the create): only the record goes.
+        if !record.created {
+            if let Err(e) = record.delete(registry).await {
+                return rep.fail(Step::DropAppDatabases, e.into()).await;
+            }
+            continue;
+        }
+        let name = match crate::sql::DatabaseName::new(record.database_name.clone()) {
+            Ok(n) => n,
+            Err(e) => {
+                let e = TenancyError::Validation(e.to_string());
+                return rep.fail(Step::DropAppDatabases, e).await;
+            }
+        };
+        let dropped = if record.server_name == s.server
+            || s.record
+                .as_ref()
+                .is_some_and(|r| r.server_name == record.server_name)
+        {
+            s.admin
+                .server()
+                .drop_app_database(&name, login.as_ref(), &s.tag)
+                .await
+                .map_err(TenancyError::from)
+        } else {
+            drop_on_server(registry, &record.server_name, &name, login.as_ref(), &s.tag).await
+        };
+        if let Err(e) = dropped {
+            return rep.fail(Step::DropAppDatabases, e).await;
+        }
+        if let Err(e) = record.delete(registry).await {
+            return rep.fail(Step::DropAppDatabases, e.into()).await;
+        }
+        report.app_databases_dropped.push(name.to_string());
+    }
+    let text = if report.app_databases_dropped.is_empty() {
+        "nothing to drop: rustango made none of them".to_owned()
+    } else {
+        format!(
+            "dropped: database `{}`",
+            report.app_databases_dropped.join("`, `")
+        )
+    };
+    rep.done(Step::DropAppDatabases, RunText::app(text)).await;
+    Ok(())
+}
+
+/// Drop `name` on the saved server `server`.
+async fn drop_on_server(
+    registry: &crate::sql::Pool,
+    server: &str,
+    name: &crate::sql::DatabaseName,
+    login: Option<&crate::sql::Login>,
+    tag: &str,
+) -> Result<(), TenancyError> {
+    let server = super::db_server::get(registry, server).await?;
+    let admin = server
+        .connect(super::db_server::ADMIN_CONNECT_TIMEOUT)
+        .await?;
+    let dropped = admin.drop_app_database(name, login, tag).await;
+    admin.close().await;
+    Ok(dropped?)
+}
+
 async fn leave_login_and_record(rep: &OpReporter<'_>) {
     rep.skipped(
         Step::DropLogin,
@@ -1105,10 +1225,12 @@ fn fk_checks(siblings: &[SiblingName]) -> ForeignKeys {
     }
 }
 
-/// Drop a saved server's database, its siblings, then the tenant's login:
-/// sessions tagged as this tenant's pools, on any pod, are ended first. A
+/// Drop a saved server's database, its siblings, the databases the app made,
+/// then the tenant's login: sessions tagged as this tenant's pools, on any pod, are ended first. A
 /// record goes last.
 async fn drop_server_database(
+    registry: &crate::sql::Pool,
+    org: &Org,
     s: &ServerDrop,
     siblings: &[SiblingName],
     report: &mut Report,
@@ -1144,6 +1266,9 @@ async fn drop_server_database(
         RunText::about_database("dropped", &s.database, None),
     )
     .await;
+
+    // Before the login: a Postgres role that still holds grants can't go.
+    drop_app_databases(registry, org, s, report, rep).await?;
 
     match (&s.admin, &s.login) {
         (DropAdmin::Logins(admin), Some(login)) => {

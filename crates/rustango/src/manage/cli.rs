@@ -408,6 +408,9 @@ pub struct Cli {
     /// See [`Cli::on_tenant_migrated`].
     #[cfg(feature = "tenancy")]
     migrated_hooks: crate::tenancy::MigratedHooks,
+    /// See [`Cli::on_tenant_provisioned`].
+    #[cfg(feature = "tenancy")]
+    provision_hooks: crate::tenancy::provision_hooks::ProvisionHooks,
     /// See [`Cli::tenant_tasks`].
     #[cfg(feature = "tenancy")]
     tenant_tasks: Option<crate::server::TenantTasksFn>,
@@ -516,6 +519,8 @@ impl Cli {
             tenant_jobs: None,
             #[cfg(feature = "tenancy")]
             migrated_hooks: crate::tenancy::MigratedHooks::default(),
+            #[cfg(feature = "tenancy")]
+            provision_hooks: crate::tenancy::provision_hooks::ProvisionHooks::default(),
             #[cfg(feature = "tenancy")]
             tenant_tasks: None,
             #[cfg(feature = "jobs")]
@@ -1007,6 +1012,97 @@ impl Cli {
         Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
     {
         self.migrated_hooks.push(hook);
+        self
+    }
+
+    /// Run `hook` on each new tenant after its migrations and first admin,
+    /// before it goes live: `create-tenant`, the operator console, the
+    /// admin and the provisioning webhook. Use it to start the tenant's
+    /// other services, or to make more databases with
+    /// [`ProvisionContext::create_database`](crate::tenancy::ProvisionContext::create_database).
+    /// A failure rolls the run back.
+    /// [`TenantPools::on_tenant_provisioned`](crate::tenancy::TenantPools::on_tenant_provisioned)
+    /// has the full rules. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// # use rustango::manage::Cli;
+    /// let cli = Cli::new().tenancy().on_tenant_provisioned(|ctx| async move {
+    ///     let extra = ctx.create_database("{own}_files").await?;
+    ///     ctx.step("register_files", async move {
+    ///         // Tell another service about `extra` here.
+    ///         let _ = extra;
+    ///         Ok(())
+    ///     })
+    ///     .await?;
+    ///     Ok(())
+    /// });
+    /// # drop(cli);
+    /// ```
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_tenant_provisioned<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::ProvisionContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.push_provisioned(hook);
+        self
+    }
+
+    /// Run `hook` when a tenant is purged, before its storage goes: undo
+    /// what [`Cli::on_tenant_provisioned`] made outside rustango. Needs
+    /// [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_tenant_purged<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantPurged) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.push_purged(hook);
+        self
+    }
+
+    /// Make a new tenant's first admin in the app's own user table with
+    /// `hook`, instead of a `rustango_users` superuser. Return the
+    /// set-password link to hand over. Needs [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_first_admin<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::FirstAdminRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<crate::tenancy::AppAdmin, CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.set_first_admin(hook);
+        self
+    }
+
+    /// Fill each tenant's status panel in the operator console and the
+    /// admin. Needs [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant_status<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::StatusRequest) -> Fut + Send + Sync + 'static,
+        Fut:
+            Future<Output = Result<Vec<crate::tenancy::StatusLine>, CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.set_status(hook);
+        self
+    }
+
+    /// Name the database a saved server creates for a new tenant, over
+    /// `[tenancy.provision] database_name`. Needs [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant_database_name<F>(mut self, name: F) -> Self
+    where
+        F: Fn(&crate::tenancy::provision::ProvisionRequest) -> String + Send + Sync + 'static,
+    {
+        self.provision_hooks
+            .set_database_name(crate::tenancy::provision_hooks::NameRule::Code(
+                std::sync::Arc::new(name),
+            ));
         self
     }
 
@@ -1515,6 +1611,26 @@ impl Cli {
                 ),
             ));
         }
+        // `[tenancy.provision]`: how a tenant made by name only is named and placed.
+        #[cfg(feature = "tenancy")]
+        if let Some(p) = &s.tenancy.provision {
+            if let Err(e) = crate::tenancy::provision_hooks::set_provision_settings(
+                p.database_name.as_deref(),
+                p.default_server.as_deref(),
+            ) {
+                self.settings_error = Some(crate::config::ConfigError::Shape(
+                    <toml::de::Error as serde::de::Error>::custom(e),
+                ));
+            }
+        }
+        #[cfg(not(feature = "tenancy"))]
+        if s.tenancy.provision.is_some() {
+            self.settings_error = Some(crate::config::ConfigError::Shape(
+                <toml::de::Error as serde::de::Error>::custom(
+                    "[tenancy.provision] needs rustango's `tenancy` feature",
+                ),
+            ));
+        }
 
         // Pool sizing + timeouts, applied by every pool this process
         // opens. Process-wide and first-call-wins, like the cookie
@@ -1716,6 +1832,13 @@ impl Cli {
             return Err(
                 "Cli::on_tenant_migrated runs once per tenant and needs .tenancy(); \
                         a single-database app uses Cli::seed"
+                    .into(),
+            );
+        }
+        #[cfg(feature = "tenancy")]
+        if !self.tenancy && !self.provision_hooks.is_empty() {
+            return Err(
+                "Cli::on_tenant_provisioned and the other provisioning hooks need .tenancy()"
                     .into(),
             );
         }
@@ -1970,7 +2093,9 @@ impl Cli {
         if let Some(cfg) = self.tenant_pools_config() {
             pools = pools.config(cfg);
         }
-        let pools = pools.with_migrated_hooks(&self.migrated_hooks);
+        let pools = pools
+            .with_migrated_hooks(&self.migrated_hooks)
+            .with_provision_hooks(&self.provision_hooks);
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
             crate::tenancy::boot_checks(&pools).await?;
             let ctx = self.command_context(pools.registry_pool());
@@ -3040,6 +3165,9 @@ impl Cli {
         }
         if !self.migrated_hooks.is_empty() {
             builder = builder.migrated_hooks(&self.migrated_hooks);
+        }
+        if !self.provision_hooks.is_empty() {
+            builder = builder.provision_hooks(&self.provision_hooks);
         }
         if let Some(start) = self.tenant_tasks.take() {
             builder = builder.tenant_tasks(start);

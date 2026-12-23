@@ -221,16 +221,123 @@ where
     Fut: std::future::Future<Output = bool>,
 {
     let base = slug_base(input);
-    if !is_taken(base.clone()).await {
-        return base;
+    let free = first_untaken(numbered_slugs(&base, u32::MAX), |c| {
+        let taken = is_taken(c);
+        async move { Ok::<_, std::convert::Infallible>(taken.await) }
+    })
+    .await;
+    match free {
+        Ok(Some(slug)) => slug,
+        _ => base,
     }
-    for i in 2..u32::MAX {
-        let candidate = format!("{base}-{i}");
-        if !is_taken(candidate.clone()).await {
-            return candidate;
+}
+
+/// `base`, then `base-2`, `base-3`, … up to `base-{last}`.
+pub(crate) fn numbered_slugs(base: &str, last: u32) -> impl Iterator<Item = String> + '_ {
+    (1..=last).map(move |n| match n {
+        1 => base.to_owned(),
+        n => format!("{base}-{n}"),
+    })
+}
+
+/// The first of `candidates` that `is_taken` says is free; `None` when
+/// every one is taken. A lookup error stops the search.
+pub(crate) async fn first_untaken<I, F, Fut, E>(
+    candidates: I,
+    mut is_taken: F,
+) -> Result<Option<String>, E>
+where
+    I: IntoIterator<Item = String>,
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, E>>,
+{
+    for candidate in candidates {
+        if !is_taken(candidate.clone()).await? {
+            return Ok(Some(candidate));
         }
     }
-    base
+    Ok(None)
+}
+
+/// Cyrillic and Greek letters spelled in ASCII, as passports spell them;
+/// the rest passes as it is. Run before [`slugify`], which keeps only
+/// what NFKD reduces to ASCII.
+#[cfg(feature = "tenancy")]
+pub(crate) fn transliterate(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let lower = c.to_lowercase().next().unwrap_or(c);
+        match transliterate_char(lower) {
+            Some(ascii) => out.push_str(ascii),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// One arm per sound, so the table reads as a list.
+#[cfg(feature = "tenancy")]
+#[allow(clippy::match_same_arms)]
+fn transliterate_char(c: char) -> Option<&'static str> {
+    Some(match c {
+        // Cyrillic.
+        'а' => "a",
+        'б' => "b",
+        'в' => "v",
+        'г' | 'ґ' => "g",
+        'д' => "d",
+        'е' | 'ё' | 'є' => "e",
+        'ж' => "zh",
+        'з' => "z",
+        'и' | 'і' | 'ї' | 'й' => "i",
+        'к' => "k",
+        'л' => "l",
+        'м' => "m",
+        'н' => "n",
+        'о' => "o",
+        'п' => "p",
+        'р' => "r",
+        'с' => "s",
+        'т' => "t",
+        'у' | 'ў' => "u",
+        'ф' => "f",
+        'х' => "kh",
+        'ц' => "ts",
+        'ч' => "ch",
+        'ш' => "sh",
+        'щ' => "shch",
+        'ы' => "y",
+        'э' => "e",
+        'ю' => "iu",
+        'я' => "ia",
+        'ъ' | 'ь' => "",
+        // Greek.
+        'α' | 'ά' => "a",
+        'β' => "v",
+        'γ' => "g",
+        'δ' => "d",
+        'ε' | 'έ' => "e",
+        'ζ' => "z",
+        'η' | 'ή' => "i",
+        'θ' => "th",
+        'ι' | 'ί' | 'ϊ' | 'ΐ' => "i",
+        'κ' => "k",
+        'λ' => "l",
+        'μ' => "m",
+        'ν' => "n",
+        'ξ' => "x",
+        'ο' | 'ό' => "o",
+        'π' => "p",
+        'ρ' => "r",
+        'σ' | 'ς' => "s",
+        'τ' => "t",
+        'υ' | 'ύ' | 'ϋ' | 'ΰ' => "y",
+        'φ' => "f",
+        'χ' => "ch",
+        'ψ' => "ps",
+        'ω' | 'ώ' => "o",
+        _ => return None,
+    })
 }
 
 // ------------------------------------------------------------------ HTML escape

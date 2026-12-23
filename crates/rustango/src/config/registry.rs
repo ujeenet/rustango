@@ -148,6 +148,7 @@ pub(crate) const KEYS: &[Key] = &[
         env: &["RUSTANGO_APEX_DOMAIN"],
     },
     key("tenancy.schema_aliases", F),
+    key("tenancy.provision", F),
     Key {
         path: "tenancy.sso_central_host",
         reader: F,

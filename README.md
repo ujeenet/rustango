@@ -270,6 +270,8 @@ Class-based views (`ListView`, `DetailView`, `CreateView`, `UpdateView`, `Delete
 
 Database-mode is the default and works identically everywhere; schema-mode is a Postgres-only pool optimization. Set `schema` on MySQL/SQLite and the framework returns a clear error pointing you back to database-mode.
 
+A name is enough to make a tenant: `create-tenant "Acme Corp"` makes the slug, picks the saved database server and names the database. Your app can add its own setup steps for each new tenant with `on_tenant_provisioned`. 📖 [Tenant databases](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md)
+
 📖 Runnable walkthrough: [cookbook Ch. 5 — Multi-tenancy](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md#chapter-5--multi-tenancy)
 
 ## Authentication & permissions

@@ -453,6 +453,13 @@ untouched.
   ```
 
   A command of your own can return `ArgError::new("--days needs a number")` for the same exit code.
+- **`RunKind::ALL` has seven kinds.** `RunKind::Setup` is the run **Rerun setup** opens. Code that names the array type, such as `let all: [RunKind; 6] = RunKind::ALL;`, needs `7`; a loop over it needs nothing. A run row whose kind an older build does not know reads as a provision there.
+- **`create-tenant <slug>` on MySQL or SQLite with no `--database-url` or `--server`** now creates the database on the default saved server (the only active one, or `[tenancy.provision] default_server`). It used to refuse. A script that relied on the refusal must pass a flag.
+- **Admin buttons for custom views.** A `register_admin_view!` GET view with a label now shows a button on its table's list page (no path param) or a row's page (`{id}/path`). Pass `""` as the label to keep a view without a button.
+- **The registry admin's Organizations page has New tenant and Tenant actions** when tenant provisioning is on. To hide them from a user, do not grant `rustango_orgs.add`, `change` or `delete`.
+- **`DatabaseName` accepts `_`** (`app_0a1b2c3d4e5f_web`); it still needs a letter or digit at each end. Code that relied on `_` being refused must check itself.
+- **Typed naming errors.** `DatabaseNameTemplate::parse` returns `TemplateError` (was `String`). A name-only create returns `TenancyError::Naming(NamingError::…)` for no name, no free slug, no free database name or no default server; match it instead of `Validation`. `provision::default_server` returns `DefaultServer` instead of `Option<String>`: use `.name()`.
+- **Two saved servers and no default refuse a name-only create.** Set `[tenancy.provision] default_server`, keep one server active, or name a server. Only a registry with no saved server falls back to schema mode.
 
 ## 0.98.0
 

@@ -25,30 +25,38 @@ connection check passes.</p>
     <legend>Identity</legend>
     <table>
       <tr>
-        <th><label for="slug">{{ label.slug }}</label></th>
+        <th><label for="display_name">{{ label.display_name }}</label></th>
         <td>
-          {#- The hyphen is escaped on purpose. `[a-z0-9-]` is a syntax
-              error under the `v`-flag regex the HTML spec now uses for
-              `pattern`, and a browser that cannot parse the attribute
-              ignores it *silently* — so the field had no client-side
-              validation at all, which is how a slug with a space got
-              through to the server. -#}
-          <input type="text" id="slug" name="slug" required autofocus
-                 value="{{ prefill.slug | default(value='') }}"
-                 pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
-                 maxlength="63"
-                 title="Lowercase letters, digits and hyphens; cannot start or end with a hyphen."
-                 placeholder="acme">
-          <div class="field-helper">{{ help.slug | help_html | safe }}</div>
+          <input type="text" id="display_name" name="display_name" autofocus
+                 value="{{ prefill.display_name | default(value='') }}"
+                 maxlength="255"
+                 placeholder="Acme Corp">
+          <div class="field-helper">{{ help.display_name | help_html | safe }}</div>
+          <div class="field-helper">The only field you need. The slug, the host
+          and the database name are made from it.</div>
         </td>
       </tr>
       <tr>
-        <th><label for="display_name">{{ label.display_name }}</label></th>
+        <th><label for="slug">{{ label.slug }}</label></th>
         <td>
-          <input type="text" id="display_name" name="display_name"
-                 value="{{ prefill.display_name | default(value='') }}"
-                 placeholder="defaults to the slug">
-          <div class="field-helper">{{ help.display_name | help_html | safe }}</div>
+          <code id="slug-preview">{{ prefill.slug | default(value='') }}</code>
+          <details id="slug-advanced" {% if prefill.slug | default(value='') %}open{% endif %}>
+            <summary>Advanced: choose the slug yourself</summary>
+            {#- The hyphen is escaped on purpose. `[a-z0-9-]` is a syntax
+                error under the `v`-flag regex the HTML spec now uses for
+                `pattern`, and a browser that cannot parse the attribute
+                ignores it *silently*. -#}
+            <input type="text" id="slug" name="slug"
+                   value="{{ prefill.slug | default(value='') }}"
+                   pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+                   maxlength="63"
+                   title="Lowercase letters, digits and hyphens; cannot start or end with a hyphen."
+                   placeholder="made from the name">
+            <div class="field-helper">{{ help.slug | help_html | safe }}</div>
+          </details>
+          <div class="field-helper">Blank makes it from the name: lowercase,
+          accents dropped, other characters become hyphens. A taken slug gets
+          <code>-2</code>, <code>-3</code>…</div>
         </td>
       </tr>
     </table>
@@ -122,13 +130,13 @@ connection check passes.</p>
         <td>
           <select id="server" name="server">
             {% for s in servers %}
-            <option value="{{ s }}" {% if prefill.server | default(value="") == s %}selected{% endif %}>{{ s }}</option>
+            <option value="{{ s }}" {% if prefill.server | default(value=default_server | default(value="")) == s %}selected{% endif %}>{{ s }}</option>
             {% endfor %}
           </select>
           <div class="field-helper">The database is named
-          <code class="slug-echo">&lt;slug&gt;</code>, and gets a login of
-          its own with a random password, granted that database only.
-          It must not exist yet.</div>
+          {% if database_name_rule %}by the rule <code id="database-name-rule">{{ database_name_rule }}</code>{% else %}<code class="slug-echo">&lt;slug&gt;</code>{% endif %},
+          and gets a login of its own with a random password, granted that
+          database only. It must not exist yet. Test connection shows the name.</div>
         </td>
       </tr>
       <tr class="mode-database source-registry">
@@ -317,8 +325,18 @@ connection check passes.</p>
       }
     }
 
+    const displayName = document.getElementById("display_name");
+    const preview = document.getElementById("slug-preview");
+    // A preview only: the server makes the real slug, and adds -2, -3
+    // when one is taken.
+    function slugify(name) {
+      return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56).replace(/-+$/, "");
+    }
+
     function applySlug() {
-      const s = slug.value.trim() || "<slug>";
+      const s = slug.value.trim() || slugify(displayName.value) || "<slug>";
+      if (preview) { preview.textContent = s; }
       for (const echo of document.querySelectorAll(".slug-echo")) {
         echo.textContent = s;
       }
@@ -334,6 +352,7 @@ connection check passes.</p>
       radio.addEventListener("change", applyMode);
     }
     slug.addEventListener("input", applySlug);
+    displayName.addEventListener("input", applySlug);
     dbName.addEventListener("input", applySlug);
     applyMode();
     applySlug();
@@ -364,6 +383,7 @@ connection check passes.</p>
           database_url: document.getElementById("database_url").value,
           database_name: document.getElementById("database_name").value,
           slug: document.getElementById("slug").value,
+          display_name: document.getElementById("display_name").value,
         }),
       });
       await showProbe(out, res);
