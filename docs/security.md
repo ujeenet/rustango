@@ -947,7 +947,9 @@ let layer = AccessLogLayer::default()
 
 `token`, `signature` and `code` stay redacted even after `.redact(...)`, because the framework puts credentials in them.
 
-Note: this redacts **query strings** only. To scrub request bodies or headers, filter at the source with `tracing::Subscriber`.
+Is the secret in the path, as in `/t/abc123secret`? List the path shape in `[audit] redact_paths`: see [Hiding secrets in the path](logging.md#hiding-secrets-in-the-path).
+
+Note: this covers the URL only. To scrub request bodies or headers, filter at the source with `tracing::Subscriber`.
 
 ---
 

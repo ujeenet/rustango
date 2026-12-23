@@ -61,6 +61,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log and the request span write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
 - `ErrorCode`: the list of all error codes, with `ApiError::from_code` and `ApiError::with_retry_after`. `ApiError::unavailable` sends a 503 with your own text. The docs have the table.
@@ -80,6 +81,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The role and grant functions refuse a name longer than its column with the new `GrantRefusal::TooLong`, before they open a transaction. Before, a grant failed with a general query error, a revoke did nothing and returned `Ok`, and `seed_reserved_codename` left it to the database, where MySQL without strict mode cuts the name. `max_codename_len()` and `max_role_name_len()` give the limits.
 - MySQL and MariaDB: job queues whose names differ only in case or accents, such as "Reports" and "reports", no longer take each other's jobs. Names match exactly, as on PostgreSQL and SQLite. See UPGRADING.md.
 - A job that is dead-lettered because its earlier runs crashed records how often it ran. Before, `attempts` in `rustango_jobs_failed` and in `on_dead_letter` was one too high. A job that failed fatally while `rustango_jobs_failed` could not be written shows its real count too, not `max_attempts`.
 - The auth gates (`login_required`, `user_passes_test`, `permission_required` and their `_or_401` / `_or_403` forms) answer a failed tenant, session or user read with `503` and `Retry-After`. Before, a signed-in user got `401` or was sent to the login page during an outage or a pool timeout.
