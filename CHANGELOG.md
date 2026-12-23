@@ -38,6 +38,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The sign-in hand-off value is now hidden in logs.
 - The audit log stores `[set]` or `[changed]` for a foreign key whose target key is a secret, such as a session's token. Before, it stored the key itself. Rows written before keep it: remove them with `audit-cleanup` if you audit such a table.
 - An error about an unknown database driver no longer shows a URL that was put there by mistake, and one about an unreadable password file no longer shows the path.
+- The session limit of an SSO provider (`session_ttl_secs`, `superuser_session_ttl_secs`) also counts for the tokens of `POST <prefix>/sso/redeem` and all their refreshes. See UPGRADING.md.
+- `POST <prefix>/logout` ends the session also when the request has a JSON content type and no body, or a body it cannot read. A body it cannot read still gets a 4xx answer, after the logout.
 
 ### Added
 
@@ -69,7 +71,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- MySQL and MariaDB: an `update` that sets a column and also reads it through a JSON path, a subquery or the table's own name reads the old value, as on PostgreSQL and SQLite. Before, it stored the new one. Two such values that need each other's column are refused, as a plain swap is.
+- After `union`, `union_all`, `intersection` or `difference`, a filter, a join, `distinct`, `select_related` or a scope change fails with the new `QueryError::AfterSetOperation`. Before, it reached only the first queryset, so `find` and `contains_pk` could answer for the wrong row. `earliest` and `latest` read the merged rows; on a nullable column they fail too. `none()` before a set operation empties only that queryset.
+- `delete` and `update` on a `distinct_on` queryset fail with the new `QueryError::DistinctOnDml`, also with a limit, and so do `prune` and `prune --pretend`. Before, the `distinct_on` was dropped and every matching row was written.
 - The two-factor pages of a tenant user work in an app with its own routes, as every new project has: `/account/totp`, `/account/totp/disable` and the code step `/login/totp` answered 404. See UPGRADING.md if your app has a page of its own there.
+- A `sum` over a decimal or float column of a joined model keeps its fraction. Before, the total was rounded to a whole number on every database: `13.15` came back as `13`. Relation totals (`annotate_sum` and the like) over a `Decimal` read back as `Decimal` on SQLite too. See UPGRADING.md.
 - MySQL and MariaDB: `x IN (...) AND y >= ...` uses an index on `(x, y)` for the range again. A list of up to 128 values goes as plain values, padded to 1, 4, 16, 64 or 128 so few statement texts exist; a longer one is still one JSON value. With 300,000 rows and four values the read took 13 ms in place of 36, and MariaDB no longer scans the table.
 - MySQL and MariaDB: a `sum` over an integer column that is too big for an `i64` is an error, as on PostgreSQL and SQLite. Before, it returned the largest `i64`. See UPGRADING.md.
 - `==` on two `SelectQuery` values compares `distinct` too.
@@ -83,6 +89,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A purge that stopped after it dropped the database can be run again on MySQL and MariaDB, and for a tenant on its own login.
 - After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` lists each right with its database, who gave it, and SQL ready to paste.
 - Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
+- `hmac_auth::sign_now` gives every request its own date, with nanoseconds. Before, two equal requests signed in the same second had the same signature, and a server with a nonce store refused the second one as a replay.
 
 ## [0.98.0] — 2026-12-21
 

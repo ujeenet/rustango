@@ -4,7 +4,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{BoundedDmlReason, QueryError};
+use rustango::core::{BoundedDmlReason, QueryError, SqlValue};
 use rustango::sql::{delete_pool, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
 use rustango::{tri_dialect_test, Model};
 
@@ -639,6 +639,57 @@ async fn join_dml_is_refused(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "bdml_child").await;
 }
 
+impl rustango::orm::prunable::Prunable for Item {
+    fn prune_queryset() -> rustango::query::QuerySet<Self> {
+        newest_per_tag()
+    }
+}
+rustango::register_prunable!(Item);
+
+fn newest_per_tag() -> rustango::query::QuerySet<Item> {
+    Item::objects()
+        .distinct_on(&["tag"])
+        .order_by(&[("tag", false), ("rank", true)])
+}
+
+/// `distinct_on` used to be dropped, so the write reached every row.
+async fn distinct_on_dml_is_refused(pool: &Pool) {
+    use rustango::orm::prunable::{prune_all, prune_pretend, PruneOptions};
+    use rustango::sql::ExecError;
+    let before = ids(pool).await;
+    let refused = |e: &ExecError| {
+        assert!(
+            matches!(e, ExecError::Query(QueryError::DistinctOnDml { .. })),
+            "{e:?}"
+        );
+    };
+    for qs in [newest_per_tag(), newest_per_tag().limit(1)] {
+        let e = qs.clone().compile_delete().unwrap_err();
+        assert!(matches!(e, QueryError::DistinctOnDml { .. }), "{e:?}");
+        let e = qs.update().set("tag", "x").execute(pool).await;
+        refused(&e.unwrap_err());
+    }
+    let opts = PruneOptions::default();
+    refused(&prune_pretend(pool, &opts).await.unwrap_err());
+    refused(&prune_all(pool, &opts).await.unwrap_err());
+    assert_eq!(ids(pool).await, before);
+    assert!(ids_tagged(pool, "x").await.is_empty());
+
+    // The way the error names: the keys first, then the write.
+    let rows = newest_per_tag().fetch(pool).await.expect("keys");
+    let keys: Vec<SqlValue> = rows.iter().map(|i| i.id.into()).collect();
+    let gone = Item::objects()
+        .filter("id__in", SqlValue::List(keys.clone()))
+        .compile_delete()
+        .unwrap();
+    let gone = rustango::sql::delete_pool(&gone, pool).await.unwrap();
+    assert_eq!(gone, keys.len() as u64);
+
+    // Plain `distinct` drops no whole row, with a limit too.
+    let one = Item::objects().distinct().limit(1).compile_delete().unwrap();
+    assert_eq!(rustango::sql::delete_pool(&one, pool).await.unwrap(), 1);
+}
+
 tri_dialect_test! {
     setup: seeded,
     scenarios: [
@@ -661,6 +712,7 @@ tri_dialect_test! {
         nested_in_wraps_once,
         set_operation_dml_is_refused,
         join_dml_is_refused,
+        distinct_on_dml_is_refused,
     ],
 }
 

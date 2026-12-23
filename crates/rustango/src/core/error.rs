@@ -150,6 +150,19 @@ pub enum QueryError {
     #[non_exhaustive]
     SetOperationDml { model: &'static str },
 
+    /// A call that chooses rows or columns after a `union`, `intersection` or
+    /// `difference`: it would reach the first queryset alone.
+    #[error(
+        "`{model}`: {call} after a set operation would reach only the first queryset; \
+         filter each queryset before you combine them"
+    )]
+    #[non_exhaustive]
+    AfterSetOperation {
+        model: &'static str,
+        /// What was called, in words: "a filter", "`distinct`".
+        call: &'static str,
+    },
+
     /// `update()`/`delete()` after `join`/`join_sub`/`join_lateral`: the
     /// statement cannot carry the join, so it is refused, not widened.
     #[error(
@@ -158,6 +171,15 @@ pub enum QueryError {
     )]
     #[non_exhaustive]
     JoinDml { model: &'static str },
+
+    /// `update()`/`delete()` on a `distinct_on` queryset: the statement has no
+    /// "first row per group", so it is refused, not widened.
+    #[error(
+        "`{model}`: update()/delete() refused: the queryset has `distinct_on`; \
+         read its keys first and write with `filter(\"<pk>__in\", keys)`"
+    )]
+    #[non_exhaustive]
+    DistinctOnDml { model: &'static str },
 
     /// The value does not fit the lookup: `__in` without a list,
     /// `__isnull` without a bool, `__between` without exactly two

@@ -117,7 +117,12 @@ where
     T: Prunable + Send + 'static,
     QuerySet<T>: CounterPool<T>,
 {
-    Box::pin(async move { T::prune_queryset().count(pool).await })
+    Box::pin(async move {
+        let stale = T::prune_queryset();
+        // What the delete refuses, a dry run must not count.
+        stale.clone().compile_delete()?;
+        stale.count(pool).await
+    })
 }
 
 /// Prune thunk for [`register_prunable!`].
