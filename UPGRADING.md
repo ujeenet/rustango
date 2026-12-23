@@ -155,6 +155,7 @@ untouched.
 
 ## 0.99.0
 
+- **Reset passwords that were typed in an admin inline row.** This matters only if you registered an inline whose child is a user table with a password field, such as a custom user model. Such a row stored the password as typed, so that user could not sign in: set a new password on the user's own page, and replace the old one wherever else it is used. The audit log never held it.
 - **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
 - **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.
 - **A text array in a JSON body takes only strings.** `{"tags": ["a", null]}` and `{"tags": [5]}` are now a `400`; before, they stored `"null"` and `"5"`. Leave the `null` out, or send `"5"`. This is PostgreSQL only, and rows saved before keep their value.

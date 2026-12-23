@@ -54,6 +54,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::errors::AdminError;
 use super::fk_choices::{FkChoices, FkWidget};
+use super::form_refusal::FormRefusal;
 use super::helpers::{admin_config_or_default, is_secret_field, lookup_model};
 use super::queryset_hooks::RowScope;
 use super::urls::AppState;
@@ -909,7 +910,7 @@ pub(crate) async fn render_form_for_parent_in(
     parent_model: &'static ModelSchema,
     parent_pk: SqlValue,
     req: Option<(&AppState, &Parts, &FkChoices)>,
-    submitted: Option<&HashMap<String, String>>,
+    submitted: Option<Submitted<'_>>,
 ) -> Result<Vec<InlineFormPanel>, ExecError> {
     let parts = req.map(|(_, p, _)| p);
     let registrations = for_parent_table(parent_model.table);
@@ -1012,6 +1013,13 @@ pub(crate) async fn render_form_for_parent_in(
     Ok(panels)
 }
 
+/// A refused POST: what was typed, and why it was refused.
+#[derive(Clone, Copy)]
+pub(crate) struct Submitted<'a> {
+    pub(crate) form: &'a HashMap<String, String>,
+    pub(crate) refusal: &'a FormRefusal,
+}
+
 /// Rendered rows of one editable panel and its TOTAL_FORMS. With a
 /// refused POST in `submitted`, the rows show what was typed, not the stored
 /// values. Typed rows are matched to stored ones by PK; a typed row whose
@@ -1023,12 +1031,14 @@ fn form_panel_rows(
     (prefix, locked): (&str, &[&str]),
     rows: &[serde_json::Value],
     extra: usize,
-    submitted: Option<&HashMap<String, String>>,
+    submitted: Option<Submitted<'_>>,
 ) -> (usize, Vec<serde_json::Value>) {
     let initial_forms = rows.len();
     let child_cfg = &admin_config_or_default(child);
     let pk_field = child.primary_key();
     let pk_field_name = pk_field.map_or("id", |p| p.name);
+    let refusal = submitted.map(|s| s.refusal);
+    let submitted = submitted.map(|s| s.form);
     // Only a POST that carried this panel's formset replaces its values.
     let posted = submitted.and_then(|form| {
         let total = crate::forms::formset::total_forms(form, prefix).ok()?;
@@ -1051,6 +1061,17 @@ fn form_panel_rows(
                 .unwrap_or_default(),
         )
     };
+    // The input at `idx` as it was posted at `slot`, marked if refused.
+    let marked = |html: String, slot: Option<usize>, idx: usize, f: &FieldSchema| -> String {
+        let (Some(slot), Some(refusal)) = (slot, refusal) else {
+            return html;
+        };
+        let (posted, name) = (
+            format!("{prefix}-{slot}-{}", f.name),
+            format!("{prefix}-{idx}-{}", f.name),
+        );
+        refusal.mark(html, &posted, &name)
+    };
     let mut rendered_rows: Vec<serde_json::Value> = Vec::with_capacity(total_forms);
     for (idx, row) in rows.iter().enumerate() {
         let pk_text = row_pk_text(row, pk_field);
@@ -1063,7 +1084,7 @@ fn form_panel_rows(
                 // what each `<input>` accepts.
                 let raw_str = typed(slot, f, WriteKind::Update)
                     .unwrap_or_else(|| crate::admin::render::render_value_for_input_json(row, f));
-                let input_html = render_prefixed_input(
+                let mut input_html = render_prefixed_input(
                     child_cfg,
                     f,
                     &raw_str,
@@ -1071,9 +1092,27 @@ fn form_panel_rows(
                     locked.contains(&f.name),
                     fk(f),
                 );
+                // After a refused save, the mark of what was shown first.
+                let mark = match (slot, submitted) {
+                    (Some(slot), Some(form)) => form
+                        .get(&format!("{prefix}-{slot}-{}", mark_key(f)))
+                        .cloned(),
+                    _ => Some(shown_mark(f, Some(&raw_str))),
+                };
+                let editable = f.accepts_input(WriteKind::Update)
+                    && !locked.contains(&f.name)
+                    && !is_secret_field(child_cfg, f);
+                if let Some(mark) = mark.filter(|_| editable) {
+                    input_html.push_str(&format!(
+                        r#"<input type="hidden" name="{}-{idx}-{}" value="{}">"#,
+                        html_escape(prefix),
+                        mark_key(f),
+                        html_escape(&mark),
+                    ));
+                }
                 serde_json::json!({
                     "label": crate::admin::render::caption(f),
-                    "input_html": input_html,
+                    "input_html": marked(input_html, slot, idx, f),
                 })
             })
             .collect();
@@ -1141,7 +1180,7 @@ fn form_panel_rows(
                 );
                 serde_json::json!({
                     "label": crate::admin::render::caption(f),
-                    "input_html": input_html,
+                    "input_html": marked(input_html, slot, idx, f),
                 })
             })
             .collect();
@@ -1202,6 +1241,27 @@ impl<'a> PostedSlots<'a> {
             .get(&format!("{}-{slot}-DELETE", self.prefix))
             .is_some_and(|v| !v.is_empty())
     }
+}
+
+/// The key of a field's mark in a posted row; no field name holds a `-`.
+fn mark_key(field: &FieldSchema) -> String {
+    format!("shown-{}", field.name)
+}
+
+/// A digest of what an existing row's input shows, posted back beside it: the
+/// same digest of the posted value means the user did not touch the field.
+/// Unsigned: a forged one only makes the user's own field written or not.
+fn shown_mark(field: &FieldSchema, raw: Option<&str>) -> String {
+    use sha2::{Digest as _, Sha256};
+    let text = super::views::lf(raw.unwrap_or_default());
+    let text = if field.ty == crate::core::FieldType::String {
+        // A textarea drops its first line break.
+        text.strip_prefix('\n').unwrap_or(&text).to_owned()
+    } else {
+        // A browser may spell the same value another way.
+        crate::forms::parse_form_value(field, raw).map_or(text, |v| format!("{v:?}"))
+    };
+    crate::hex::hex_encode(&Sha256::digest(text.as_bytes())[..16])
 }
 
 /// A `range` or `color` input has no empty state, so an untouched add row
@@ -1478,8 +1538,14 @@ impl InlineTarget {
             .constrain(self.scope.row_where(self.pk.column, pk))
     }
 
-    /// `edit` drops an empty secret, so the stored one stays; an add
-    /// leaves an unsent defaulted field to its column default.
+    /// Whether the user left `field` of an existing row as it was shown.
+    fn untouched(&self, field: &FieldSchema, row: &HashMap<String, String>) -> bool {
+        row.get(&mark_key(field))
+            .is_some_and(|mark| *mark == shown_mark(field, row.get(field.name).map(String::as_str)))
+    }
+
+    /// `edit` drops an empty secret and each untouched field, so what is
+    /// stored now stays; an add leaves an unsent defaulted field to its column default.
     fn values(
         &self,
         row: &HashMap<String, String>,
@@ -1489,8 +1555,9 @@ impl InlineTarget {
             .iter()
             .filter(|f| {
                 if edit {
-                    !(self.secrets.contains(&f.name)
-                        && row.get(f.name).is_none_or(String::is_empty))
+                    !(self.untouched(f, row)
+                        || self.secrets.contains(&f.name)
+                            && row.get(f.name).is_none_or(String::is_empty))
                 } else {
                     !crate::forms::blank_takes_default(f, row.get(f.name).map(String::as_str))
                 }
@@ -1500,6 +1567,22 @@ impl InlineTarget {
                 Ok((f.column, value))
             })
             .collect()
+    }
+
+    /// The step a row's own page runs before its write. A hook sees the parent
+    /// pins, but cannot move the row to another parent.
+    async fn derive(
+        &self,
+        state: &AppState,
+        parts: &Parts,
+        before: Option<&serde_json::Value>,
+        values: &mut Vec<(&'static str, SqlValue)>,
+    ) -> Result<(), String> {
+        let pins = self.scope.columns();
+        values.extend(self.scope.0.iter().cloned());
+        super::views::derive_and_check(state, parts, self.child, before, values).await?;
+        values.retain(|(c, _)| !pins.contains(c));
+        Ok(())
     }
 
     /// The stored rows for `pks` in two reads at most: those under
@@ -1578,6 +1661,14 @@ enum Own {
 struct OwnRows(HashMap<String, Own>);
 
 impl OwnRows {
+    /// The stored row, when it is this parent's and visible.
+    fn stored(&self, pk: &SqlValue) -> Option<&serde_json::Value> {
+        match self.0.get(&pk.to_display_string()) {
+            Some(Own::Row(row)) => Some(row),
+            _ => None,
+        }
+    }
+
     /// The child row under this parent; `None` when no row has this PK.
     ///
     /// # Errors
@@ -1620,6 +1711,7 @@ fn pk_key(row: &serde_json::Value, pk: &FieldSchema) -> String {
 struct PendingLink {
     /// How the refusal names the row: its slot number or its PK.
     row: String,
+    slot: usize,
     values: Vec<(&'static str, SqlValue)>,
     /// An update's PK and stored row.
     stored: Option<(SqlValue, serde_json::Value)>,
@@ -1632,7 +1724,7 @@ pub(crate) enum InlinePlanError {
     /// An edited child row was deleted after the page loaded, a row
     /// failed to parse (#2339), or the rows would pass `max_num`. The
     /// form re-renders with this message.
-    Rejected(String),
+    Rejected(FormRefusal),
     /// A malformed or oversized management form (#1892). The form re-renders.
     BadFormset(crate::forms::formset::FormSetError),
 }
@@ -1861,6 +1953,7 @@ struct ChildAudit {
 /// DELETE, without it → UPDATE. A row whose values fail to parse
 /// refuses the whole POST.
 ///
+/// Only the fields the user changed are written, see [`shown_mark`].
 /// An unchanged existing row is skipped: no gate, no write. Deleting a
 /// row that is already gone counts as done.
 ///
@@ -1981,8 +2074,16 @@ async fn plan_target(
         table: table.to_owned(),
     };
     // Never skipped quietly: the user must see the row is not saved (#2339).
+    let refused_row = |idx: usize, row: &str, why: FormRefusal| {
+        InlinePlanError::Rejected(why.in_row(name, row, (prefix, idx)))
+    };
     let bad_row = |idx: usize, e: crate::forms::FormError| {
-        InlinePlanError::Rejected(format!("{name} row {}: {e}", idx + 1))
+        let why = FormRefusal::of_value(target.child, &e);
+        refused_row(idx, &(idx + 1).to_string(), why)
+    };
+    // Checked again by the write, which no longer knows the row.
+    let bad_limits = |idx: usize, row: &str, e: crate::core::QueryError| {
+        refused_row(idx, row, FormRefusal::of_limits(target.child, &e))
     };
 
     // Slots past INITIAL_FORMS are new rows, so a typed natural PK
@@ -2025,8 +2126,9 @@ async fn plan_target(
     let mut deleted: HashSet<String> = HashSet::new();
     // FK links to check, in row order: one read per target after the loop.
     let mut links: Vec<PendingLink> = Vec::new();
-    let plan_rows = || -> Result<(), InlinePlanError> {
-        for (idx, row) in rows.into_iter().enumerate() {
+    // Async: a derived-field hook may hash a password off the runtime.
+    let planned: Result<(), InlinePlanError> = async {
+        for (idx, mut row) in rows.into_iter().enumerate() {
             let raw_pk = row.get(target.pk.name).cloned().unwrap_or_default();
             let delete_flag = row
                 .get("DELETE")
@@ -2049,12 +2151,12 @@ async fn plan_target(
                 if !crate::auth::object_permissions::is_allowed(table, "add", parts, None) {
                     return Err(refused("add").into());
                 }
+                let shown = (idx + 1).to_string();
+                super::views::settle_line_breaks(target.child, &mut row, None);
                 let mut values = target.values(&row, false).map_err(|e| bad_row(idx, e))?;
                 #[cfg(feature = "tenancy")]
                 let claims = crate::tenancy::org_host::AdminClaims::of(table, &mut values, None)
-                    .map_err(|e| {
-                        InlinePlanError::Rejected(format!("{name} row {}: {e}", idx + 1))
-                    })?;
+                    .map_err(|e| refused_row(idx, &shown, e.to_string().into()))?;
                 if let Some(pk) = natural_pk {
                     let value =
                         crate::forms::parse_pk_string(pk, &raw_pk).map_err(|e| bad_row(idx, e))?;
@@ -2065,8 +2167,13 @@ async fn plan_target(
                     &target.add_locked,
                     &mut values,
                 );
+                target
+                    .derive(state, parts, None, &mut values)
+                    .await
+                    .map_err(|e| refused_row(idx, &shown, e.into()))?;
                 links.push(PendingLink {
-                    row: (idx + 1).to_string(),
+                    row: shown.clone(),
+                    slot: idx,
                     values: values.clone(),
                     stored: None,
                 });
@@ -2103,6 +2210,7 @@ async fn plan_target(
                 // The new PK feeds the scope re-read, audit entry and `admin_post_save`.
                 let mut query = crate::core::InsertQuery::new(target.child, columns, sql_values);
                 query.returning = vec![target.pk.column];
+                query.validate().map_err(|e| bad_limits(idx, &shown, e))?;
                 out.inserts.push(InlineInsert {
                     query,
                     audit,
@@ -2158,31 +2266,43 @@ async fn plan_target(
                 continue;
             }
 
+            super::views::settle_line_breaks(target.child, &mut row, own.stored(&pk));
             let mut values = target.values(&row, true).map_err(|e| bad_row(idx, e))?;
-            if values.is_empty() {
+            let shown = target.writable.iter().any(|f| target.untouched(f, &row));
+            if values.is_empty() && !shown {
                 continue;
             }
             let Some(before) = own.get(target.child, &pk, &raw_pk)? else {
                 return Err(InlinePlanError::Rejected(format!(
                 "{name} row {raw_pk} was deleted after this page loaded. Reload the page and try again."
-            )));
+            ).into()));
             };
+            // Nothing touched: another user's edit meanwhile stays.
+            if values.is_empty() {
+                continue;
+            }
             #[cfg(feature = "tenancy")]
             let claims =
                 crate::tenancy::org_host::AdminClaims::of(table, &mut values, Some(&before))
-                    .map_err(|e| InlinePlanError::Rejected(format!("{name} row {raw_pk}: {e}")))?;
+                    .map_err(|e| refused_row(idx, &raw_pk, e.to_string().into()))?;
+            super::views::keep_echoed_lossy(target.child, &row, Some(&before), &mut values);
             if target.unchanged(&before, &values) {
                 continue;
             }
-            super::views::keep_echoed_lossy(target.child, &row, Some(&before), &mut values);
             if state.is_read_only(table) {
                 return Err(read_only().into());
             }
             if !crate::auth::object_permissions::is_allowed(table, "change", parts, Some(&before)) {
                 return Err(refused("change").into());
             }
+            crate::forms::stamp_auto_now(target.child, &mut values);
+            target
+                .derive(state, parts, Some(&before), &mut values)
+                .await
+                .map_err(|e| refused_row(idx, &raw_pk, e.into()))?;
             links.push(PendingLink {
                 row: raw_pk.clone(),
+                slot: idx,
                 values: values.clone(),
                 stored: Some((pk.clone(), before)),
             });
@@ -2194,12 +2314,11 @@ async fn plan_target(
                 .into_iter()
                 .map(|(column, value)| crate::core::Assignment::new(column, value))
                 .collect();
+            let query =
+                crate::core::UpdateQuery::new(target.child, set, target.row_where(pk.clone()));
+            query.validate().map_err(|e| bad_limits(idx, &raw_pk, e))?;
             out.existing.push(InlineWrite::Update {
-                query: crate::core::UpdateQuery::new(
-                    target.child,
-                    set,
-                    target.row_where(pk.clone()),
-                ),
+                query,
                 pk,
                 audit,
                 #[cfg(feature = "tenancy")]
@@ -2207,8 +2326,8 @@ async fn plan_target(
             });
         }
         Ok(())
-    };
-    let planned = plan_rows();
+    }
+    .await;
     // Rows before a refused one were checked first, so check their links first.
     let writes: Vec<super::queryset_hooks::LinkedWrite<'_>> = links
         .iter()
@@ -2218,13 +2337,10 @@ async fn plan_target(
             held: l.stored.as_ref().map(|(_, row)| row),
         })
         .collect();
-    if let Some((i, msg)) =
+    if let Some((i, why)) =
         super::views::hidden_fk_refusal(state, parts, target.child, &writes).await?
     {
-        return Err(InlinePlanError::Rejected(format!(
-            "{name} row {}: {msg}",
-            links[i].row
-        )));
+        return Err(refused_row(links[i].slot, &links[i].row, why));
     }
     planned?;
     // `max_num` caps the rows a POST that adds any may leave (#1717):
@@ -2250,9 +2366,9 @@ async fn plan_target(
             .saturating_sub(max);
         out.cap = Some((max, live));
         if deletes_needed > deletes {
-            return Err(InlinePlanError::Rejected(format!(
-                "{name} allows at most {max} rows here."
-            )));
+            return Err(InlinePlanError::Rejected(
+                format!("{name} allows at most {max} rows here.").into(),
+            ));
         }
     }
     plan.targets.push(out);
@@ -2545,7 +2661,7 @@ pub(crate) async fn render_form_generic_for_parent_in(
     parent_model: &'static ModelSchema,
     parent_pk: SqlValue,
     req: Option<(&AppState, &Parts, &FkChoices)>,
-    submitted: Option<&HashMap<String, String>>,
+    submitted: Option<Submitted<'_>>,
 ) -> Result<Vec<InlineFormPanel>, ExecError> {
     let parts = req.map(|(_, p, _)| p);
     let registrations = generic_for_parent_table(parent_model.table);
@@ -2806,7 +2922,12 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let child = <crate::orm::contenttypes::ContentType as crate::core::Model>::SCHEMA;
-        let (_, rows) = form_panel_rows(child, &[], None, ("c", &[]), &[], 0, Some(&form));
+        let refusal = FormRefusal::from("no".to_owned());
+        let submitted = Submitted {
+            form: &form,
+            refusal: &refusal,
+        };
+        let (_, rows) = form_panel_rows(child, &[], None, ("c", &[]), &[], 0, Some(submitted));
         let error = rows[0]["error"].as_str().expect("an error row");
         assert!(error.contains("1002"), "{error}");
         assert!(!error.contains("was deleted"), "{error}");

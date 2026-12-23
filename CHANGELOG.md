@@ -58,6 +58,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Security
 
 - The sign-in hand-off value is now hidden in logs.
+- A user edited or added in an admin inline row gets a hashed password that passed the password policy, and unticking `active` there ends their sessions. Before, the typed password was stored as it was. Inline rows now run every `AdminDerivedField` hook, as the row's own page does. See UPGRADING.md.
 - The audit log stores `[set]` or `[changed]` for a foreign key whose target key is a secret, such as a session's token. Before, it stored the key itself. Rows written before keep it: remove them with `audit-cleanup` if you audit such a table.
 - The audit log masks a secret column that only a custom user model has, or any other model sharing a table. Before, it checked just the first model on the table, often the built-in `User`, and stored the value.
 - The `<name>_exists_expr` and `<name>_not_exists_expr` helpers of `reverse_has(...)`, and the `through(...)` accessors, skip soft-deleted rows and apply global scopes, as `where_has` does. Before, a post whose only comments were trashed still counted as having comments.
@@ -99,6 +100,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Rows an MCP tool changes are in the audit log under the agent (`mcp:agent:<id>`). Before, they were logged as `system`.
+- A refused admin form says what is wrong in plain words, such as "Rating must be a whole number.", and marks that input, in inline rows too. Before, it showed the Rust type and the parser's error. The save bar now sits flush at the end of the page.
+- Saving a parent in the admin no longer undoes another user's edit of an inline row. Only the fields you changed in a row are written; a row you did not touch gets no update, audit entry, signal or hook call. If both of you changed the same field, the last save wins. Before, every inline row was written back as the page had shown it.
+- The admin no longer changes line breaks in text nobody edited. Browsers send CRLF, so saving a form rewrote text stored with LF, logged it as a change, and an inline row the user may not change refused the whole save. Text that is edited is now saved with LF line breaks.
+- An admin inline edit moves the child's `auto_now` columns, as an edit on its own page does. Before, `updated_at` kept its old value.
 - The role and grant functions refuse a name longer than its column with the new `GrantRefusal::TooLong`, before they open a transaction. Before, a grant failed with a general query error, a revoke did nothing and returned `Ok`, and `seed_reserved_codename` left it to the database, where MySQL without strict mode cuts the name. `max_codename_len()` and `max_role_name_len()` give the limits.
 - ViewSet `upsert_on_put()`: a body that leaves the key out keeps the digits of its decimals. Before, `12345678901234567.89` sent as a number was rounded. With `strict_bodies(true)` a `PUT` can replace a row whose key is the primary key; before, it answered `400` for a key the client did not send. A key the serializer renames is filled in under its new name.
 - OpenAPI: the request bodies leave out a field the server always sets: the parent's key of a nested ViewSet, and the owner column of `OwnedBy`. Before, the document required it, and with `strict_bodies(true)` the server then refused every such body. A filter backend of your own names its fields in the new `ViewSetFilter::pinned_fields`. See UPGRADING.md.

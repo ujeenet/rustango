@@ -232,6 +232,9 @@ for integers, `type="date"`/`datetime-local` for dates, `type="checkbox"` for
 bools, a `<textarea>` for long strings, and so on. An FK column is a `<select>` of the target's rows (see below).
 A `choices` or `text_enum` field is a `<select>` of its values; any other posted
 value is refused with a form error.
+A refused value is explained in plain words with the field's label ("Rating must be a whole number."),
+above the form and under its input. The input is marked too, in inline rows as well.
+
 Override per field with `formfield_overrides = "field:widget"`:
 
 | Widget | Applies to | Renders |
@@ -245,6 +248,10 @@ Override per field with `formfield_overrides = "field:widget"`:
 | `ipaddress` | String | text input with an IP pattern |
 | `json` | Json | monospace `<textarea>` |
 | `hidden` | any | `<input type="hidden">` |
+
+**Line breaks.** Browsers send every line break as CRLF. The admin saves new and edited
+text with LF. Text that differs from the stored one only in its line breaks was not
+edited, so it stays as it is stored.
 
 ### Editing foreign keys
 
@@ -313,6 +320,14 @@ fieldset per child), `label`, `fields` (default: every scalar except the FK),
 `extra` (blank rows offered for adding), `max_num` (a save that adds rows past
 it is refused), and `readonly_fields`. Inline rows pass the child's `view` hook,
 secret fields are never shown, and an extra row with a typed natural PK inserts.
+A row is saved as on the child's own page: a typed password is checked and hashed.
+
+**Two people at once.** In an existing inline row only the fields you changed are saved.
+If a colleague edits a comment while you have its post open, your save of the post keeps
+their edit. If you both changed the same field, the last save wins. A row your colleague
+deleted meanwhile stops your save with a message. The page carries a digest of each shown
+value for this (`<prefix>-<n>-shown-<field>`, never for a secret). A script that posts the
+form without it writes every field it sends.
 
 [![A post's detail page: read-only fields, the Comments inline table, and the audit-trail card showing the create entry as a JSON diff](img/admin-detail.png)](img/admin-detail.png)
 

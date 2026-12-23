@@ -1089,6 +1089,8 @@ impl AdminClaims {
                     _ => {}
                 }
             }
+            // A write of `org_id` alone moves the stored host.
+            let host = host.or_else(|| Some(before?.get("hostname")?.as_str()?.to_owned()));
             return Ok(match host {
                 Some(h) if moved => Self::HostAfter(h),
                 _ => Self::Nothing,
