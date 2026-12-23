@@ -88,6 +88,18 @@ mod service {
         request_id: Option<String>,
         method: Method,
         uri: Uri,
+        #[cfg(feature = "_http_layers")]
+        hidden: Option<std::sync::Arc<crate::middleware::access_log::RedactPaths>>,
+    }
+
+    impl Seen {
+        fn path(&self) -> std::borrow::Cow<'_, str> {
+            #[cfg(feature = "_http_layers")]
+            if let Some(hidden) = &self.hidden {
+                return hidden.apply(self.uri.path());
+            }
+            self.uri.path().into()
+        }
     }
 
     impl<S> tower::Service<Request<Body>> for CatchPanics<S>
@@ -111,10 +123,22 @@ mod service {
                 .map(|id| id.0.clone());
             #[cfg(not(feature = "_http_layers"))]
             let request_id: Option<String> = None;
+            #[cfg(feature = "_http_layers")]
+            let hidden = crate::middleware::access_log::RedactPaths::shared(req.extensions());
+            #[cfg(feature = "_http_layers")]
+            let uri = match &hidden {
+                // Templates are full paths; `nest` strips its prefix.
+                Some(_) => crate::http::urls::original_uri(req.uri(), req.extensions()),
+                None => req.uri(),
+            };
+            #[cfg(not(feature = "_http_layers"))]
+            let uri = req.uri();
             let seen = Seen {
                 request_id,
                 method: req.method().clone(),
-                uri: req.uri().clone(),
+                uri: uri.clone(),
+                #[cfg(feature = "_http_layers")]
+                hidden,
             };
             let inner = &mut self.inner;
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.call(req))) {
@@ -165,7 +189,7 @@ mod service {
             target: "rustango::error",
             request_id = seen.request_id.as_deref().unwrap_or("-"),
             method = %seen.method,
-            path = %seen.uri.path(),
+            path = %seen.path(),
             panic = panic_message(panic),
             "handler panicked"
         );

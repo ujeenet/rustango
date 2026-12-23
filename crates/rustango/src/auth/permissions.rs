@@ -1636,35 +1636,23 @@ pub async fn seed_reserved_codename(
     fits(Permission::SCHEMA, "perm_table", namespace)?;
     fits(Permission::SCHEMA, "codename", codename)?;
     fits(Permission::SCHEMA, "name", display_name)?;
-    let dialect = pool.dialect();
-    let perm_t = dialect.quote_ident("rustango_permissions");
-    let table_col = dialect.quote_ident("table_name");
-    let codename_col = dialect.quote_ident("codename");
-    let name_col = dialect.quote_ident("name");
-    let p1 = dialect.placeholder(1);
-    let p2 = dialect.placeholder(2);
-    let p3 = dialect.placeholder(3);
-    let conflict_tail = dialect.insert_on_conflict_skip(&[&table_col, &codename_col]);
-    let sql = format!(
-        "INSERT INTO {perm_t} ({table_col}, {codename_col}, {name_col}) \
-         VALUES ({p1}, {p2}, {p3}) \
-         {conflict_tail}"
-    );
-    crate::sql::raw_execute_pool(
-        &sql,
+    // `(table_name, codename)` is the table's only unique key besides the id.
+    let query = InsertQuery::new(
+        Permission::SCHEMA,
+        vec!["table_name", "codename", "name"],
         vec![
             SqlValue::from(namespace.to_owned()),
             SqlValue::from(codename.to_owned()),
             SqlValue::from(display_name.to_owned()),
         ],
-        pool,
-    )
-    .await
-    .map_err(|e| {
-        TenancyError::Validation(format!(
-            "seed_reserved_codename: INSERT for `{codename}` failed: {e}"
-        ))
-    })?;
+    );
+    crate::sql::insert_or_ignore(&query, pool)
+        .await
+        .map_err(|e| {
+            TenancyError::Validation(format!(
+                "seed_reserved_codename: INSERT for `{codename}` failed: {e}"
+            ))
+        })?;
     Ok(())
 }
 
