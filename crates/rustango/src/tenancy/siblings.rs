@@ -324,6 +324,21 @@ pub(crate) fn per_tenant_siblings(own: &str) -> Vec<SiblingName> {
     out
 }
 
+/// The sibling names `slug` holds, without its own name.
+///
+/// # Errors
+/// Driver failures reading the registry.
+#[cfg(feature = "postgres")]
+pub(crate) async fn siblings_of(registry: &Pool, slug: &str) -> Result<Vec<String>, TenancyError> {
+    let rows: Vec<TenantSibling> = TenantSibling::objects()
+        .where_(TenantSibling::org_slug.eq(slug.to_owned()))
+        .where_(TenantSibling::logical.is_not_null())
+        .order_by(&[("physical", false)])
+        .fetch(registry)
+        .await?;
+    Ok(rows.into_iter().map(|c| c.physical).collect())
+}
+
 /// The siblings claimed, at `registry`'s place, for the schema tenant whose
 /// own schema is `schema`: the only ones its login is granted.
 ///

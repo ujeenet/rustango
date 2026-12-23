@@ -982,6 +982,10 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         w,
         "                       Move a tenant between storage modes via pg_dump → psql."
     )?;
+    writeln!(
+        w,
+        "                       Refused for a tenant with sibling schemas ([tenancy.schema_aliases])."
+    )?;
     writeln!(w)?;
     writeln!(w, "ROLES & PERMISSIONS:")?;
     writeln!(w, "  create-role <slug> <name> [--description <s>]")?;
