@@ -129,6 +129,22 @@ impl RowPlan {
             .map(move |(i, &cell)| row.decode_cell(i, cell))
     }
 
+    /// [`Self::row`], where a cell that does not read is an error, not NULL.
+    fn strict_row<'a, R: DecodeRow>(
+        &'a self,
+        row: &'a R,
+    ) -> impl Iterator<Item = Result<SqlValue, sqlx::Error>> + 'a
+    where
+        usize: sqlx::ColumnIndex<R>,
+    {
+        self.row(row).enumerate().map(move |(i, v)| {
+            if v == SqlValue::Null && !super::row_to_json::cell_is_null(row, i) {
+                return Err(unreadable(row, i));
+            }
+            Ok(v)
+        })
+    }
+
     /// The public type needs an owned key per cell; each map is sized up front.
     fn dict<R: DecodeRow>(&self, row: &R) -> HashMap<String, SqlValue> {
         let mut map = HashMap::with_capacity(self.names.len());
@@ -136,6 +152,18 @@ impl RowPlan {
             map.insert(name.clone(), v);
         }
         map
+    }
+
+    #[cfg(feature = "_dynmodels")]
+    fn strict_dict<R: DecodeRow>(&self, row: &R) -> Result<HashMap<String, SqlValue>, sqlx::Error>
+    where
+        usize: sqlx::ColumnIndex<R>,
+    {
+        let names = self.names.iter().cloned();
+        names
+            .zip(self.strict_row(row))
+            .map(|(name, v)| Ok((name, v?)))
+            .collect()
     }
 }
 
@@ -184,6 +212,22 @@ impl<F: Fn() -> Vec<TypedCol>> RowReader<F> {
             RowRef::Sqlite(r) => self.plan(r, true).dict(r),
         }
     }
+
+    /// [`Self::dict`], where a cell that does not read is an error, not NULL.
+    #[cfg(feature = "_dynmodels")]
+    pub(super) fn strict_dict(
+        &mut self,
+        row: RowRef<'_>,
+    ) -> Result<HashMap<String, SqlValue>, sqlx::Error> {
+        match row {
+            #[cfg(feature = "postgres")]
+            RowRef::Postgres(r) => self.plan(r, false).strict_dict(r),
+            #[cfg(feature = "mysql")]
+            RowRef::Mysql(r) => self.plan(r, true).strict_dict(r),
+            #[cfg(feature = "sqlite")]
+            RowRef::Sqlite(r) => self.plan(r, true).strict_dict(r),
+        }
+    }
 }
 
 /// Decodes the rows of a raw query, which has no model: the database's own
@@ -216,13 +260,7 @@ impl RawReader {
         usize: sqlx::ColumnIndex<R>,
     {
         let plan = self.plan.get_or_insert_with(|| RowPlan::raw(row));
-        let cells = plan.row(row).enumerate().map(|(i, v)| {
-            if v == SqlValue::Null && !super::row_to_json::cell_is_null(row, i) {
-                return Err(unreadable(row, i));
-            }
-            Ok(v)
-        });
-        cells.collect()
+        plan.strict_row(row).collect()
     }
 }
 

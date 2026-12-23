@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Telemetry demo{% endblock %}</title>
+<style>
+  body { font: 1rem/1.5 system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #1d2733; background: #fbfcfd; }
+  nav { display: flex; gap: 1rem; padding-bottom: .75rem; border-bottom: 1px solid #d5dde5; }
+  nav b { margin-left: auto; }
+  a { color: #1f5fa8; }
+  article { padding: .25rem 0 1rem; border-bottom: 1px solid #e6ebf0; }
+  h2 { font-size: 1.1rem; margin-bottom: .25rem; }
+  p { margin: .25rem 0; }
+  code { background: #eaf0f6; padding: 0 .25rem; border-radius: 3px; }
+</style>
+</head>
+<body>
+<nav><a href="/">Start</a> <b>tenant: {{ tenant }}</b></nav>
+{% block content %}{% endblock %}
+</body>
+</html>

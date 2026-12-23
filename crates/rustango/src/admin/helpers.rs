@@ -509,17 +509,9 @@ pub(crate) fn render_secret_value(value: Option<&serde_json::Value>) -> String {
 /// Whether `field` is an FK that stores a secret of its target, such as a
 /// session's token: the stored value is then no text to show.
 pub(crate) fn stores_secret_key(field: &FieldSchema) -> bool {
-    let Some(Relation::Fk { to, on } | Relation::O2O { to, on }) = field.relation else {
-        return false;
-    };
-    ModelEntry::for_table(to)
-        .and_then(|e| {
-            Some((
-                admin_config_or_default(e.schema),
-                e.schema.field_by_column(on)?,
-            ))
-        })
-        .is_some_and(|(cfg, key)| is_secret_field(&cfg, key))
+    field
+        .fk_target()
+        .is_some_and(|(target, key)| is_secret_field(&admin_config_or_default(target), key))
 }
 
 /// Resolve the model's primary-key `FieldSchema`, mapping the

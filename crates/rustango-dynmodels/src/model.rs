@@ -144,7 +144,6 @@ impl DynModel {
         })
     }
 
-    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn field_named(&self, name: &str) -> Result<&'static FieldSchema, DynModelError> {
         Ok(self.field_of(name)?)
     }

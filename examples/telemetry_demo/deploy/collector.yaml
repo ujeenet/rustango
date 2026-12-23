@@ -1,0 +1,21 @@
+# The app sends everything here. The collector gives each kind to its tool.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  otlp_http/jaeger:
+    endpoint: http://jaeger:4318
+  otlp_http/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_http/jaeger]
+    metrics:
+      receivers: [otlp]
+      exporters: [otlp_http/prometheus]

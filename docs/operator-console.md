@@ -391,7 +391,7 @@ brand_url = "/_assets/brand"
 impersonation_handoff_url = "/_enter"
 ```
 
-The defaults are `/login`, `/logout`, `/admin`, `/audit`, `/_static`, `/_brand`, `/change-password`, `/account/totp` and `/_impersonation_handoff`. Old projects may have links to the `__`-prefixed names such as `/__login`. Set `legacy_preset = true` to get all of them back at once, then override single keys on top. A tenancy app reads `legacy_preset`, `login_url`, `logout_url`, `brand_url` and `impersonation_handoff_url`; on a single-database app they change nothing.
+The defaults are `/login`, `/logout`, `/admin`, `/audit`, `/_static`, `/_brand`, `/change-password`, `/account/totp` and `/_impersonation_handoff`. Old projects may have links to the `__`-prefixed names such as `/__login`. Set `legacy_preset = true` to get all of them back at once, then override single keys on top. A tenancy app reads `legacy_preset`, `login_url`, `logout_url`, `brand_url`, `account_totp_url` and `impersonation_handoff_url`; on a single-database app they change nothing.
 
 ### Environment variables
 

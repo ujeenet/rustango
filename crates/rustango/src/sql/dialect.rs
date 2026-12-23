@@ -560,6 +560,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         .then_some(ListBind::Array)
     }
 
+    /// How many plain binds a [`ListBind::Json`] list of `len` values takes
+    /// instead, padded so few texts exist; `used` is what the statement's
+    /// earlier lists took. `None` keeps the JSON form.
+    #[doc(hidden)]
+    fn short_in_list(&self, _len: usize, _used: usize) -> Option<usize> {
+        None
+    }
+
     /// Write ` IN (…)` / ` NOT IN (…)` over the JSON array bound at
     /// `placeholder` ([`ListBind::Json`]); `numeric` when it holds numbers,
     /// `lhs` the left side's type when known.

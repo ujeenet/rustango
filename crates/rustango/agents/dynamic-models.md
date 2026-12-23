@@ -21,6 +21,7 @@ rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
 ## Example
 
 ```rust
+use rustango_dynmodels::aggregates::count_all;
 use rustango_dynmodels::{DynIdent, DynModel, ReflectOptions};
 use rustango::sql::{raw_execute_pool, Pool};
 use serde_json::json;
@@ -41,6 +42,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let open = orders.objects().filter("status", "open").limit(20).fetch(&pool).await?;
     assert_eq!(open.len(), 1);
 
+    // Totals per status: `aggregates` has count_all, count, count_distinct, sum, avg, min, max.
+    let per_status = orders.objects().values(&["status"]).annotate("n", count_all());
+    assert_eq!(per_status.order_by(&[("n", true)]).fetch(&pool).await?.len(), 1);
+
     // A read-only REST API over the columns you name.
     let _api: axum::Router = orders
         .viewset(&["id", "status"])?
@@ -57,6 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - No table yet? Create it yourself (`raw_execute_pool`, names through `DynIdent`), then describe it with a `DynModelSpec` and `DynModel::from_spec`. rustango does not create the table: see the guide.
 - `DynView::customize(|t| t.page_size(50).cursor_pagination_desc("id"))`: pages, order, throttles, write routes and row filters of a table behind a `DynRouter`.
 - Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
+- Totals: `values(&[..])` (per group) or `aggregate()` (one row), then `annotate`, `having`, `order_by`, `limit`, `fetch`. Rust only, no REST.
 
 ## Errors
 

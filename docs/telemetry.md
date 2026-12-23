@@ -11,11 +11,15 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 > [glossary](glossary.md).
 
 > **Source:** the crate [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry)
-> (`init`, `trace`, `inject`, `Setup`, `Telemetry`, `Error`).
+> (`init`, `trace`, `inject`, `send`, `task`, `traced_queue`, `Setup`, `Telemetry`, `Error`).
 >
 > **Runnable version:** the
 > [example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app). It needs no
 > database server: it makes one SQLite file.
+>
+> **See it in the tools:** the
+> [telemetry demo](https://github.com/ujeenet/rustango/tree/main/examples/telemetry_demo) starts a site with Jaeger,
+> Prometheus and Grafana, with one command.
 
 ## Table of contents
 
@@ -23,19 +27,25 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 - [When to use it, and when not](#when-to-use-it-and-when-not)
 - [Set it up](#set-it-up)
 - [Try the example app](#try-the-example-app)
+- [Read your first trace](#read-your-first-trace)
 - [What is sent](#what-is-sent)
 - [Your own spans](#your-own-spans)
+- [Database queries](#database-queries)
+- [From a log line to its trace](#from-a-log-line-to-its-trace)
 - [Calls to other services](#calls-to-other-services)
 - [Calls from other services](#calls-from-other-services)
+- [Jobs, cache, files, mail and sign-ins](#jobs-cache-files-mail-and-sign-ins)
 - [Send only a part](#send-only-a-part)
 - [Private data](#private-data)
 - [Several tenants](#several-tenants)
+- [Where the app runs](#where-the-app-runs)
 - [The logs](#the-logs)
 - [When the app stops](#when-the-app-stops)
 - [When the collector is down](#when-the-collector-is-down)
 - [Options](#options)
 - [Variables](#variables)
 - [Errors and what to do](#errors-and-what-to-do)
+- [What you wrap yourself](#what-you-wrap-yourself)
 - [It does not work](#it-does-not-work)
 - [Limits](#limits)
 
@@ -79,7 +89,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 rustango-telemetry = "0.1"
 ```
 
-It needs rustango 0.98. It has no features you must choose.
+It needs rustango 0.99. It has no features you must choose. Some add [more spans](#jobs-cache-files-mail-and-sign-ins).
 
 ### 2. Change `main`
 
@@ -144,7 +154,7 @@ Outside development a key needs an `https` address. The key is never written to 
 The app says what it does when it starts:
 
 ```text
-INFO rustango_telemetry: telemetry export service="shop" traces=to http://localhost:4318/v1/traces metrics=to http://localhost:4318/v1/metrics logs=off (not switched on)
+INFO rustango_telemetry: telemetry export service="shop" instance="01a29fba-6af3-756a-8b8f-87cb46f205e4" traces=to http://localhost:4318/v1/traces metrics=to http://localhost:4318/v1/metrics logs=off (not switched on)
 ```
 
 Is something off? The reason is in the same line, for example `traces=off (OTEL_EXPORTER_OTLP_ENDPOINT is not set)`. The
@@ -182,25 +192,157 @@ Wait five seconds: spans leave in groups. Open <http://localhost:16686>, choose 
 
 ---
 
+## Read your first trace
+
+This is a tour with pictures. You start a small news site, open its pages, and find each visit again in the tools. You need
+Docker. The first start builds the app, and that takes about 10 minutes.
+
+### 1. Start the demo
+
+```bash
+git clone https://github.com/ujeenet/rustango
+cd rustango/examples/telemetry_demo
+docker compose up
+```
+
+This starts the site, a second service for prices, a worker, and the tools. A small program visits the pages three times a
+second, so there is always something to see. When the start page answers, you are ready:
+
+| Address | What it is |
+|---|---|
+| <http://acme.localhost:8080> | The site. Its start page has a link to each case below |
+| <http://localhost:16686> | **Jaeger**: one request as a tree |
+| <http://localhost:3000/d/telemetry-demo> | **Grafana**: all requests as graphs |
+
+The times in the pictures come from one busy laptop. Yours will be different. The shapes will be the same.
+
+### 2. Find a trace
+
+Open <http://acme.localhost:8080/n-plus-one>. Wait ten seconds, then open Jaeger:
+
+1. Under **Service**, choose `telemetry-demo`.
+2. Under **Span Name**, choose `GET /n-plus-one`.
+3. Press **Find Traces**.
+
+[![The search page of Jaeger: the service telemetry-demo and the span name GET /n-plus-one are chosen, and a table lists 20 traces with their duration](img/telemetry-search.png)](img/telemetry-search.png)
+
+Each dot and each line of the table is one visit, yours or one of the small program. A dot higher up was slower. Click the
+name in a line to open its trace.
+
+### 3. Read a page that asks too often
+
+[![The trace of GET /n-plus-one: one SELECT article, then load_author with SELECT author again and again, as a long stair](img/telemetry-n-plus-one.png)](img/telemetry-n-plus-one.png)
+
+How to read it:
+
+- **Each row is a span.** On the left is its name, on the right a bar. The bar starts when the work started. Its length is
+  the time it took.
+- **A row that is moved to the right is inside the row above it.** `SELECT article` is inside `load_list`, and that is
+  inside the request.
+- **The small picture at the top** shows the whole trace at once.
+- **The black line in a bar** is drawn by Jaeger. It marks the work that the answer was waiting for at that moment.
+
+Now look at the small picture: a long stair. Each step is `load_author` with one query in it, 50 times. No query is slow, but
+there are 51 of them. The page asks for the list, and then once more for each row. This is called **N+1**.
+
+Open <http://acme.localhost:8080/one-query> and find its trace. It is the same page done right:
+
+[![The trace of GET /one-query: the request, load_list and one query, SELECT article author](img/telemetry-one-query.png)](img/telemetry-one-query.png)
+
+One query, `SELECT article author`, brings the articles and their authors together. In the code this is
+`.select_related(Article::author)`, see [the ORM guide](orm.md).
+
+You may see one more query, `SELECT rustango_orgs`. That is rustango looking up the [tenant](tenancy.md).
+
+### 4. Read a slow page
+
+Open <http://acme.localhost:8080/report> and find `GET /report`:
+
+[![The trace of GET /report: load_every_article with its query takes 747 ms of 841 ms, count_words takes 90 ms](img/telemetry-slow-page.png)](img/telemetry-slow-page.png)
+
+No stair here, but one long bar. `load_every_article` takes 747 of the 841 milliseconds. Making `count_words` faster would
+help very little. **Look for the longest bar that has nothing inside it.** That is where the time goes.
+
+### 5. Read an error
+
+Open <http://acme.localhost:8080/broken>. The browser shows an error, and that is right. Find `GET /broken` and click its
+first row:
+
+[![The trace of GET /broken: the request has a red mark and error.type 23505, and in its last step, save_article, the query INSERT article has a red mark too](img/telemetry-error.png)](img/telemetry-error.png)
+
+- The red mark says that the request failed. `error.type` says how: `23505`, the database's code for "this value is taken".
+- `SELECT article` went well. The last step before the end was `save_article`, with the query `INSERT article`. The query
+  has a red mark too. So the app failed while it saved.
+- The text of the error is not here. It can hold private data, so it stays in the app's log. `docker compose logs app`
+  shows it: the page tried to save a name that is already taken.
+
+The query is red because the page told the crate about the error, with one line. See [Database queries](#database-queries).
+
+### 6. Follow a request into another service
+
+Open <http://acme.localhost:8080/price/7> and find `GET /price/{id}`:
+
+[![The trace of GET /price/{id}: two blue rows of telemetry-demo and, inside them, two orange rows of the service prices](img/telemetry-two-services.png)](img/telemetry-two-services.png)
+
+Two colours, two programs, one trace. Blue is the site, orange is the service `prices`. The site only waited. The time went
+into `work_out_price`, in the other program. [Calls to other services](#calls-to-other-services) shows how the two halves
+find each other.
+
+### 7. Look at all requests
+
+A trace shows one request. Grafana shows all of them. Open <http://localhost:3000/d/telemetry-demo>:
+
+[![Four graphs in Grafana: requests by service, errors, busiest pages, and slowest pages with /report far above all others](img/telemetry-graphs.png)](img/telemetry-graphs.png)
+
+| Graph | What you see |
+|---|---|
+| Requests by service | About three a second for the site, fewer for `prices` |
+| Errors | One line, `/broken`. In your own app you want this graph to be empty |
+| Busiest pages | `/articles/{id}` is asked for most |
+| Slowest pages | `/report` is far above the rest. 95 of 100 visits are faster than the line |
+
+**The graphs say that something is wrong. The trace says why.** So start here, note the name of the page, and look for that
+name in Jaeger.
+
+Stop the demo with Ctrl-C. `docker compose down --volumes` removes its containers and its data.
+
+---
+
 ## What is sent
 
 **For each request, one span.** Its name is the method and the route, such as `GET /posts/{id}`. It holds the method, the
-route, the status code, the browser's name and, with [tenants](#several-tenants), the tenant. A status of 500
-or more marks it as an error. A handler that panicked has `error.type=panic`. A request that was cut off, by the visitor
-or by your time limit, has `error.type=cancelled`.
+route, the status code, the browser's name and, with [tenants](#several-tenants), the tenant.
+
+What went wrong is in `error.type`:
+
+| `error.type` | What happened |
+|---|---|
+| `500`, `503`, `504` and so on | The app answered with this status. `504` is your time limit |
+| `panic` | The handler panicked |
+| `cancelled` | The visitor left before the answer was ready |
+| `23505` and other codes | A 500 after a database error that you [told the crate about](#database-queries) |
+
+**rustango's own pages** have a span too, with a short name. Every page of the admin is `GET /admin`: the name of a table
+or the key of a row does not leave your server. The same goes for the login and the operator console.
+
+**No span:** `/health`, `/ready` and static files, because they only make noise. An address that does not exist has no
+span either. It is in the numbers, without its address.
 
 **For each of your own spans, one more**, inside the request it belongs to.
 
-**Four metrics**, every 60 seconds:
+**Two metrics**, every 60 seconds:
 
 | Metric | What it tells you |
 |---|---|
 | `http.server.request.duration` | How many requests, and how long they took |
 | `http.server.active_requests` | How many are open right now |
-| `http.server.request.body.size` | How big the requests are |
-| `http.server.response.body.size` | How big the answers are |
 
-The numbers are split by method, route and status code.
+The numbers are split by method, route and status code. A wrong method (405), a refused form token and the 500 after a
+panic are counted as well.
+
+Two more tell you how big the requests and the answers are: `http.server.request.body.size` and
+`http.server.response.body.size`. They are off, because each number costs space in your metrics store. Switch them on with
+the option [`body_sizes(true)`](#options).
 
 **A stream** (server-sent events, a big download) counts as answered when its headers leave. The span and the time end
 there, not with the last byte. An open **WebSocket** is the same: it is not in `active_requests`.
@@ -231,6 +373,82 @@ and the traces are complete. Choose other spans with the option [`spans`](#optio
 
 ---
 
+## Database queries
+
+You do nothing for this. Each query your app makes is a span inside the request, or inside your own span:
+
+```
+GET /posts/{id}                 31 ms
+├── SELECT posts                 4 ms   1 row
+└── load_author                 22 ms
+    └── SELECT authors          21 ms   1 row
+```
+
+The name says what the query does and with which tables. The SQL itself is never sent, and no value from it. Only tables of
+your models and of rustango get a name; for any other table you see just `SELECT`.
+
+Think of a phone bill: it lists whom you called and for how long, not what you said.
+
+**A query failed.** The database driver does not say so in its log. Tell the crate where you get the error:
+
+```rust
+async fn save(post: &mut Post, pool: &Pool) -> Result<(), ExecError> {
+    let saved = post.insert(pool).await;
+    if let Err(e) = &saved {
+        rustango_telemetry::record_db_error(e);
+    }
+    saved
+}
+```
+
+The span of that query then turns red and holds the database's error code, such as `23505`. The error's text stays home.
+Call it right after the query, before the next `.await`. If you call it later, or your database is SQLite, the span
+*around* the query gets the code. A request that ends with a 500 shows the code as well.
+
+**A streamed answer** runs its queries after your handler has ended. Wrap the stream, and they stay in the request:
+
+```rust
+async fn export() -> Body {
+    let lines = stream::iter(["1\n", "2\n"]).map(Ok::<_, std::io::Error>);
+    Body::from_stream(rustango_telemetry::in_request(lines))
+}
+```
+
+**A page with very many queries.** One request sends 200 query spans at most, and the whole app 2,000 in a second. What is
+over that is left out. The request's span then says how many, in `rustango.queries_left_out`, and the log says it once.
+Such a page mostly has a query in a loop: that is worth a look.
+
+| On the span | Example | |
+|---|---|---|
+| `db.system.name` | `postgresql` | Also `mysql`, `sqlite`. For `mariadb` use the option [`database_system`](#options) |
+| `db.query.summary` | `SELECT posts` | The same as the name |
+| `db.response.returned_rows` | `20` | |
+| `server.address`, `server.port`, `db.namespace` | `db.internal`, `shop` | Only in a request, and only in an app built without the `tenancy` feature: a tenant can have a database of its own |
+| `error.type`, `db.response.status_code` | `23505` | With `record_db_error` |
+
+**What it costs:** a few millionths of a second for each query, and almost nothing for a request that is
+[not kept](#send-only-a-part).
+
+---
+
+## From a log line to its trace
+
+Each line your app logs inside a request gets two numbers at its end: `trace_id` and `span_id`.
+
+```text
+WARN shop::orders: the card was refused trace_id=8f1c0e6b27a94d53b1f0c2a7d9e4365b span_id=5b1a2c3d4e5f6071
+```
+
+Copy the `trace_id` into the search of Jaeger or Grafana and you see the whole request. You set up nothing for this. With
+`format = "json"` both are fields at the top level of the line, where log tools look for them.
+
+- Two lines with the same `trace_id` belong to the same request, also over several services.
+- If you [send only a part](#send-only-a-part) of the traces, the number is on every line, but not every trace was kept.
+- A visitor can send a trace id of his own. rustango writes it on the line as well. It is called `caller_trace_id` here, so
+  you do not mix it up with yours.
+
+---
+
 ## Calls to other services
 
 Your app calls the price service. To see both in one trace, the call must carry the trace's id. `inject` writes it into
@@ -249,6 +467,8 @@ async fn price(client: &reqwest::Client, product: u32) -> Result<String, reqwest
 
 This never happens on its own. A trace id tells a stranger a little about your system, so you say which calls carry it. Do
 not use `inject` for an address that a user typed in.
+
+Do you call with rustango's own `HttpClient`? Then [`send`](#a-call-to-another-service) is shorter, and it also makes a span.
 
 ---
 
@@ -285,6 +505,231 @@ seen. The net has a hole there; the first rule has not.
 
 ---
 
+## Jobs, cache, files, mail and sign-ins
+
+A request often waits for something else: a file, a mail server, another service. Each of these can have its own span. You
+wrap the thing once, where you make it. Like a sticker on a suitcase: put it on at home, and every airport can read it.
+
+Switch on what you use:
+
+```toml
+[dependencies]
+rustango-telemetry = { version = "0.1", features = ["postgres", "jobs", "cache", "storage", "email", "login"] }
+```
+
+`postgres` is the database your app uses. It can be `mysql` or `sqlite` too.
+
+| You write | Feature | You get | Holds | You forget it |
+|---|---|---|---|---|
+| `task("import", work)` | | A span around any work, also outside a request | The type of the error | The work is in no trace, or its spans have no common parent |
+| `send(&client, ..)` | | `GET prices` | Method, host, port, status | The call works, but its time is a gap in the trace |
+| `traced_queue(queue)` | `jobs` | `process send_welcome` for each try of a job | The job's name | A job is in no trace. Nothing warns you |
+| `traced_cache(cache)` | `cache` | `cache.get` and the others | `cache.hit`, `cache.bytes` | A gap in the trace |
+| `traced_storage(disk)` | `storage` | `storage.save` and the others | `storage.hit`, `storage.bytes` | A gap in the trace |
+| `traced_mailer(mailer)` | `email` | `email.send` | `email.bytes` | A gap in the trace |
+| `trace_logins()` | `login` | `login` | `login.result`, `login.reason`, `login.source` | You see `POST /login`, but not why it was refused |
+
+When something fails, the span is red and has `error.type`: one word such as `transport`, never the text of the error. A
+key, a file's name, a mail address, a user's name or what is in a job is **never** in a span.
+
+**Try all of them.** This example needs no server. Start Jaeger as in [Try the example app](#try-the-example-app), then:
+
+```bash
+cd crates/rustango-telemetry
+export OTEL_SERVICE_NAME=tour
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_METRICS_EXPORTER=none
+cargo run --example wrappers --features sqlite,jobs,cache,storage,email,login
+```
+
+You find one trace, `tour`, with everything inside, and a second one, `process send_welcome`.
+
+### A task
+
+A **task** is work without a request: a command, a clean-up at night, something you start with `tokio::spawn`.
+
+```rust
+async fn in_the_background() {
+    tokio::spawn(task("resize_all", resize_all()));
+}
+```
+
+Called inside a request, its span is in that request's trace. Called outside, it starts a trace of its own. The work gives
+back nothing or a `Result`. An `Err` makes the span red.
+
+Write `tokio::spawn(task(..))`, not `tokio::spawn(async { task(..).await })`: `task` looks for its parent when you call it,
+and a spawned block has already forgotten the request.
+
+### A background job
+
+Wrap the queue. Then register and send through the wrapped one.
+
+> **Your app already runs? Then deploy two times.** During a deploy old servers still work, and an old worker does not know
+> the key that the wrapper puts into a job.
+>
+> 1. First deploy: `traced_queue(..).without_key()`, on every server. It reads the key, but puts none in.
+> 2. Second deploy: remove `.without_key()`. Now the runs have links.
+>
+> **To remove the wrapper**, or to go back to a version without it, do the same in reverse. Deploy `.without_key()`. Wait
+> until no older job is left: delayed jobs, jobs that wait for the next try, and failed jobs you may start again. Then remove
+> the wrapper.
+>
+> **What happens if you do it in one step?** An old worker gets a job with the key. Most jobs ignore it. A job with
+> `deny_unknown_fields` or an enum cannot be read: it fails, and after its last try it is dead (after about 15 seconds with
+> the normal settings). A map, or a field with `#[serde(flatten)]`, gets one entry more, `_trace`.
+
+```rust
+Cli::new().jobs(|init| async move {
+    DatabaseJobQueue::ensure_table(init.pool()).await?;
+    let queue = traced_queue(DatabaseJobQueue::new(init.pool().clone()));
+    queue.register::<SendWelcome>().await;
+    Ok(queue)
+})
+```
+
+The queue has a new type now, so your handlers ask for that one:
+
+```rust
+async fn sign_up(
+    Extension(queue): Extension<Arc<TracedQueue<DatabaseJobQueue>>>,
+) -> Result<(), JobError> {
+    queue.dispatch(&SendWelcome { user: 7 }).await
+}
+```
+
+A handler that still asks for `Extension<Arc<DatabaseJobQueue>>` compiles, but answers with status 500 (missing extension).
+
+With [tenants](tenancy.md) wrap twice: once to register, once to send. `Cli::tenant_jobs` gets the `TenantJobs` without a
+wrapper.
+
+```rust
+async fn register_for_tenants(jobs: &TenantJobs) {
+    traced_queue(jobs.clone()).register::<SendWelcome>().await;
+}
+```
+
+```rust
+traced_queue(jobs.on(&tenant))
+    .dispatch(&SendWelcome { user: 7 })
+    .await
+```
+
+**Each run is a trace of its own with a link to the request.** Not one shared trace, because a job can run hours later, and
+more than once. When you [keep one trace in ten](#send-only-a-part), the job is kept when its request was kept. That needs a
+sampler that starts with `parentbased_`.
+
+**How does the job know?** The wrapper adds one key to the stored payload, `_trace`, with the ids. The worker takes it out
+before your job sees it. A sealed job stays sealed, and the key is sealed with it. Three things to know:
+
+- A worker without the wrapper sees the key. That is why you deploy two times, as above.
+- A payload that is not an object, such as `struct Resize(i64)`, has no place for the key. The run has a span, but no link.
+- A payload that has a key `_trace` of its own keeps it, and has no link.
+
+A job whose stored payload cannot be read has no span: it fails before the wrapper knows about it. Look for it on the Jobs
+page of the admin.
+
+Do you use [schedules](schedules.md)? Install them on the queue inside: `schedules.install(queue.inner())`. Their pages work
+with the wrapper.
+
+`register_email_job`, `dispatch_email` and webhooks take the wrapped queue as well. The warning about two mailers on one job
+table does not see through the wrapper. For what only the inner queue can do, write `queue.inner()`, for example
+`queue.inner().on_dead_letter(..)`.
+
+### A call to another service
+
+`send` makes the call and the span. The word `"prices"` is your name for the call. You see it as `GET prices`.
+
+```rust
+async fn order(client: &HttpClient, base: &str, product: u32) -> Result<(), HttpError> {
+    let url = format!("{base}/orders");
+    let body = serde_json::json!({ "product": product });
+    send(client, reqwest::Method::POST, url, "orders", |request| {
+        request.json(&body)
+    })
+    .await?;
+    Ok(())
+}
+```
+
+The last part finishes the request. Nothing to add? Write `Ok`.
+
+This sends **no** trace id. For a service of your own, whose spans should be in the same trace, say so with `with_trace`:
+
+```rust
+async fn price(client: &HttpClient, base: &str, product: u32) -> Result<String, HttpError> {
+    let url = format!("{base}/prices/{product}");
+    let answer = send(client, reqwest::Method::GET, url, "prices", with_trace).await?;
+    let text = answer.text().await;
+    Ok(text.unwrap_or_default())
+}
+```
+
+To do both, write `|request| with_trace(request.json(&body)?)`. If you forget `with_trace`, the other service starts a trace
+of its own, and you see two halves. Never use it for an address that a user typed in.
+
+### The cache
+
+```rust
+async fn cache() -> Result<(), CacheError> {
+    let cache = traced_cache(Arc::new(InMemoryCache::new()));
+    cache.set("greeting", "hello", None).await?;
+    cache.get("greeting").await?;
+    Ok(())
+}
+```
+
+- Only calls inside a request, a job or a task make a span. Rate limits and locks use a cache all day long.
+- A cache that rustango builds from `[cache]` in the settings has no spans. Build it in your code and wrap it.
+- Switch on one of this crate's database features: `postgres`, `mysql` or `sqlite`. rustango checks that workers do not use
+  the cache of the main database, and that check needs any one of the three to look through the wrapper. With none,
+  `cargo build` stops and says so.
+
+### Files
+
+```rust
+async fn files() -> Result<(), StorageError> {
+    let disk = traced_storage(Arc::new(InMemoryStorage::new()));
+    disk.save("avatars/7.png", b"not really a picture").await?;
+    disk.load("avatars/7.png").await?;
+    Ok(())
+}
+```
+
+A file that is not there is `storage.hit=false`, and the span is not red.
+
+### Mail
+
+```rust
+Cli::new().mailer(traced_mailer(Arc::new(mailer)))
+```
+
+`mailer` is the one you made, such as an `SmtpMailer`. A mailer that rustango builds from `[mail]` in the settings has no
+spans.
+
+### Sign-ins
+
+```rust
+let _telemetry = rustango_telemetry::init()?;
+trace_logins();
+```
+
+Now each sign-in on a page of rustango, good or refused, makes a short span `login`. `login.reason` is `invalid_credentials`,
+`inactive`, `locked`, `no_access` or `other`. `login.source` says which page: `admin`, `jwt` and so on. If you check
+passwords in your own code, call `send_user_logged_in` and `send_user_login_failed` from
+`rustango::orm::signals::auth` there too.
+
+The span is inside the request that signed in. For the admin that is `POST /admin` or `POST /login`.
+
+### Too many spans?
+
+Switch one part off with the option [`spans`](#options): `spans("info,rustango_telemetry::cache=off")`. The parts are
+`task`, `send`, `jobs`, `cache`, `storage`, `email` and `login`. If your filter does not start with `info`, add
+`rustango_telemetry=info`, or all of them are off.
+
+Your own logs show the span as well: a line that a job writes starts with `jobs{otel.name="process send_welcome" ...}`.
+
+---
+
 ## Send only a part
 
 A busy app makes a lot of traces, and many services take money for each one. Keep one in ten:
@@ -309,6 +754,7 @@ Traces leave your server. So the crate sends little by default:
 | The query (`?token=...`) | Never on a span | |
 | Log lines and error texts | Not sent | `span_events(true)` |
 | The logs | Not sent | `OTEL_LOGS_EXPORTER=otlp` |
+| The text of a database query | Never sent, also not with the logs or `span_events` | |
 | The body, cookies and other headers | Never sent | |
 | Names of source files | Never sent: the path can hold your user name | |
 | rustango's own spans | Never sent: some hold the name of an operator | |
@@ -335,7 +781,105 @@ let _telemetry = Setup::new().tenant(TenantField::Id).init()?;
 `TenantField` can be `Slug` (the default), `Id`, `Both` or `Off`. Metrics never name a tenant: a thousand tenants would
 make a thousand copies of every number.
 
-The tenant comes from the access log's memory. With `[logging] access_log = false` the spans have no tenant.
+The tenant comes from the access log's memory. With `[logging] access_log = false` a span may have no tenant.
+
+---
+
+## Where the app runs
+
+An app often runs more than once: three copies of the site and one for the [jobs](jobs.md). They all have the same
+`OTEL_SERVICE_NAME`, because they are one service. So each copy also needs something that is only its own.
+
+Think of shop tills. Every till counts its own money. If two tills write their total on the same line of the same sheet,
+the sheet is wrong. So the crate gives each running process a number of its own, `service.instance.id`, new at every start.
+**You do not have to do anything.** Three pods, a site and a worker on one server, two processes in one container: their
+numbers do not mix. Their traces do not either: each trace has a random number.
+
+The crate also finds out where it runs, without asking anybody and without a permission:
+
+| Where | What is sent |
+|---|---|
+| Everywhere | `service.instance.id`, `os.type` |
+| Linux server | `host.name`, `host.arch`, `process.pid` |
+| Mac or Windows | `process.pid`. Not the computer's name: it often holds a person's name |
+| Container | `container.id`, when it can be found. Not `host.name`: a container's name is not a server |
+| Kubernetes | `k8s.namespace.name`, when the pod has a service account token. For more, see below |
+
+The command line, the user and the machine's secret id are never sent.
+
+To add a fact or to change one, use the variable `OTEL_RESOURCE_ATTRIBUTES` or the option `resource`:
+
+```rust
+let _telemetry = Setup::new()
+    .resource([("deployment.environment.name", "staging")])
+    .init()?;
+```
+
+If a fact comes from several places, the first of these wins: the option `resource`, `OTEL_SERVICE_NAME`,
+`OTEL_RESOURCE_ATTRIBUTES`, what the crate found.
+
+**Do not write a `service.instance.id` into a file that several copies read**, such as `.env` or a Deployment. Then they
+all have the same one, and their numbers are wrong. On Kubernetes the app warns about it at the start.
+
+### On Kubernetes
+
+The app cannot find out the name of its pod for sure, so it does not guess. Kubernetes tells it when you ask in the YAML:
+
+```yaml
+env:
+  - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+  - { name: POD_UID, valueFrom: { fieldRef: { fieldPath: metadata.uid } } }
+  - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+  # Must come after the three above. `web` is the name of this Deployment and container.
+  - name: OTEL_RESOURCE_ATTRIBUTES
+    value: "k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),\
+      k8s.deployment.name=web,k8s.container.name=web"
+```
+
+- **Do you use the OpenTelemetry Operator?** The annotation `instrumentation.opentelemetry.io/inject-sdk` writes these
+  values for you, and an id made of the names of the pod and the container. Then leave the YAML out. Run only one process
+  in each container: two would get the same id.
+- **Does your collector have the `k8sattributes` processor?** It adds the pod and the node by itself. It does not know the
+  container, so keep `k8s.container.name`. It does not change what the app has sent.
+- **Stopping.** Give the pod time: `terminationGracePeriodSeconds: 60`. See [When the app stops](#when-the-app-stops) and
+  [Deploying on Kubernetes](deploying-kubernetes.md#probes).
+
+A complete set of files, with two web pods, a worker and a collector, is in the
+[telemetry demo](https://github.com/ujeenet/rustango/tree/main/examples/telemetry_demo/deploy/kubernetes).
+
+### On one server
+
+There is nothing to add to the unit of systemd. The site and the worker are two units with one environment file:
+
+```ini
+[Service]
+EnvironmentFile=/etc/shop.env
+ExecStart=/opt/shop/shop
+TimeoutStopSec=60
+```
+
+The file holds `OTEL_SERVICE_NAME` and the address of the collector. Often a small collector runs on the same server:
+`http://localhost:4318`.
+
+### The numbers of one pod in Prometheus
+
+Prometheus turns the id into the label `instance`, and `OTEL_SERVICE_NAME` into `job`. So a sum over all copies is:
+
+```text
+sum by (job) (rate(http_server_request_duration_seconds_count[5m]))
+```
+
+The pod's name is not on the numbers. It is on one extra line, `target_info`. To have it everywhere, tell Prometheus:
+
+```yaml
+otlp:
+  promote_resource_attributes: [k8s.namespace.name, k8s.pod.name]
+```
+
+Then you can write `sum by (k8s_pod_name) (...)`.
+
+**It costs space.** Every start of a process begins new lines in Prometheus, one set for each route and status. The old
+lines go away when Prometheus deletes old data. Use `rate(...)` and not the bare number: a new copy starts to count at zero.
 
 ---
 
@@ -351,8 +895,9 @@ The logs can go to the collector too:
 export OTEL_LOGS_EXPORTER=otlp
 ```
 
-Then every log line that you see is also sent, and a line that was written inside a request knows its trace. The lines of
-`hyper`, `reqwest` and `rustls` stay home: sending uses them, so sending them would write more.
+Then every log line that you see is also sent, and a line that was written inside a request knows its trace. Two kinds stay
+home. The lines of `hyper`, `reqwest` and `rustls`: sending uses them, so sending them would write more. And the lines of
+`sqlx::query`, such as `slow statement`: they quote the SQL, and that can hold a value. You still see them in your own log.
 
 What is sent includes the access log, with the visitor's address, the real path and the query (its secret words hidden).
 Read [Private data](#private-data) first.
@@ -368,7 +913,8 @@ rest. This works
 - when a command is done;
 - when `run()` returns an error.
 
-It takes three seconds at most. In Kubernetes, `terminationGracePeriodSeconds` must have room for that.
+It takes three seconds at most, after open requests (20 seconds) and jobs (5 seconds) had their time. So the 30 seconds
+that Kubernetes gives a pod are too short. Use `terminationGracePeriodSeconds: 60`.
 
 It does **not** work when the process ends without leaving `run()`: `std::process::exit`, `panic = "abort"`, `kill -9`, the
 command `dbshell` (it turns into the database's own program), and SIGTERM during a command that does not listen for it.
@@ -400,6 +946,12 @@ let _telemetry = Setup::new()
     .trust_callers(["10.20.0.0/16"])
     .spans("info,my_app=debug")
     .span_events(true)
+    .body_sizes(true)
+    .query_spans(true)
+    .query_metrics(true)
+    .max_queries(500)
+    .database_system("mariadb")
+    .resource([("deployment.environment.name", "staging")])
     .init()?;
 ```
 
@@ -408,8 +960,14 @@ let _telemetry = Setup::new()
 | `settings(&settings)` | loads them | Uses settings you have already |
 | `tenant(TenantField::Id)` | `Slug` | How a span names the tenant |
 | `trust_callers([..])` | nobody | Whose traces a request may join. Never a network with [your proxy](#calls-from-other-services) |
-| `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. The request span is always sent |
+| `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. Start it with `info`: without that, the crate's own spans (jobs, cache, files, mail, sign-ins and so on) are hidden too. Requests and database queries are always sent |
 | `span_events(true)` | off | Sends the log lines inside your own spans, and error texts |
+| `body_sizes(true)` | off | Two more metrics: how big the requests and the answers are |
+| `query_spans(false)` | on | One span for each [database query](#database-queries) |
+| `query_metrics(true)` | off | The metric `db.client.operation.duration`: how long queries take, by database, words and tables |
+| `max_queries(500)` | `200` | How many query spans one request sends at most |
+| `database_system("mariadb")` | from the database address | The name of your database program. Say it for a MariaDB server, whose address starts with `mysql://` too, or when the app uses PostgreSQL and MySQL side by side |
+| `resource([("zone", "b")])` | none | Facts that go with everything the app sends. See [Where the app runs](#where-the-app-runs) |
 
 ---
 
@@ -425,11 +983,12 @@ The crate uses the standard OpenTelemetry variables. These are the useful ones:
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | none | `gzip` sends less |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | public ones | A PEM file with your company's own certificate |
 | `OTEL_SERVICE_NAME` | `unknown_service:` and the program's name | The app's name |
-| `OTEL_RESOURCE_ATTRIBUTES` | none | More facts about the app: `deployment.environment.name=staging` |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | More facts about the app: `deployment.environment.name=staging,zone=b`. An empty value does not count |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | everything | See [Send only a part](#send-only-a-part) |
 | `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp` | `none` switches one kind off |
 | `OTEL_LOGS_EXPORTER` | off | `otlp` sends the logs, `none` keeps them home |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between two reports of the metrics |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` | `delta` counts since the last report, not since the start. Datadog wants that |
 | `OTEL_BSP_SCHEDULE_DELAY` | `5000` | Milliseconds that spans wait before they leave |
 | `OTEL_SDK_DISABLED` | `false` | `true` switches everything off |
 
@@ -439,6 +998,30 @@ One kind of data can go to its own place: put `TRACES`, `METRICS` or `LOGS` in t
 Three variables you may meet in other guides do not work here. `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and
 `OTEL_EXPORTER_OTLP_CLIENT_KEY` stop the start with an error. `OTEL_PROPAGATORS` is ignored: the crate always uses the
 header `traceparent`.
+
+### Which tools work
+
+The crate speaks OTLP over HTTP, the common language of these tools. Most take it directly. When a tool takes only a part,
+put an OpenTelemetry Collector between: it is a post office that takes everything and hands each kind to the right place.
+
+| Tool | Address | It does not take |
+|---|---|---|
+| OpenTelemetry Collector | `http://host:4318` | |
+| Jaeger 2 | `http://host:4318` | metrics, logs |
+| Prometheus 3 | Metrics only: `http://host:9090/api/v1/otlp/v1/metrics`. Start it with `--web.enable-otlp-receiver` | traces, logs |
+| Tempo | `http://host:4318`. Write `endpoint: 0.0.0.0:4318` in its settings | metrics, logs |
+| Loki 3 | Logs only: `http://host:3100/otlp/v1/logs`, with `OTEL_LOGS_EXPORTER=otlp` | traces, metrics |
+| Grafana Cloud | `https://otlp-gateway-<region>.grafana.net/otlp`, header `Authorization=Basic%20<key>` | |
+| Honeycomb | `https://api.honeycomb.io`, header `x-honeycomb-team=<key>` | |
+| Datadog | Its Agent or a Collector. Set the variable for `delta` above, or the metrics vanish without an error | |
+| Sentry | Traces and logs: its own address for each, header `x-sentry-auth=sentry sentry_key=<key>` | metrics |
+| Zipkin | Through a Collector | metrics, logs |
+
+We test the Collector, Jaeger and Prometheus in each release. The others follow their own guides, so look there when
+something is refused. For "only" and "for each" use the variables with `METRICS`, `TRACES` or `LOGS` in the name, and set
+the kinds a tool does not take to `none`.
+
+### In a `.env` file
 
 Do you keep the variables in a `.env` file? Then load the file before `init()`, with `rustango::env::load_dotenv()` as in
 [Set it up](#set-it-up).
@@ -475,6 +1058,23 @@ The usual `Variable` messages:
 
 ---
 
+## What you wrap yourself
+
+Requests to rustango's own pages, database queries and the ids on log lines need nothing from you. These do:
+
+| You write | You forget it |
+|---|---|
+| `trace(api())` around the routes for `Cli::api` | Your pages are counted, but they have no span and no route |
+| `nest_with(trace(shop()))` for a router beside them | The same, for that router |
+| `record_db_error(&err)` after a failed query | The query is there, but it does not look failed |
+| `in_request(stream)` around a streamed answer | Its queries are missing in the trace |
+| `.instrument(span)` or `task(..)` in `tokio::spawn` | The work and its queries are missing in the request |
+| `inject(&mut headers)` or `with_trace` for a call | The other service starts a trace of its own |
+
+For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-files-mail-and-sign-ins).
+
+---
+
 ## It does not work
 
 | What you see | Why, and what to do |
@@ -491,6 +1091,10 @@ The usual `Variable` messages:
 | `the last telemetry was not sent` | The collector did not answer while the app stopped. The last seconds are lost |
 | Metrics come, traces do not | Look at `OTEL_TRACES_SAMPLER`. `always_off` and a ratio of `0` keep nothing |
 | My spans are there, but not inside a request | The work runs in `tokio::spawn`. Make the span in the handler and hand it over: `tokio::spawn(work().instrument(info_span!("work")))` |
+| A request has no query spans | Its queries run in `tokio::spawn`, or in a [streamed answer](#database-queries) |
+| `some query spans are not sent` | A page makes more than 200 queries, or the app more than 2,000 in a second. See [Database queries](#database-queries) |
+| `some spans are not sent` | The app makes more spans than the collector takes. [Send only a part](#send-only-a-part), or set `OTEL_BSP_MAX_QUEUE_SIZE` higher than 2048 |
+| `OTEL_PROPAGATORS asks for another header` | This crate knows `traceparent` only, which nearly every tool speaks. Set `OTEL_PROPAGATORS=tracecontext` or remove it |
 | I see nothing for ten seconds | That is normal. Spans leave every 5 seconds, metrics every 60 |
 
 ---
@@ -498,14 +1102,23 @@ The usual `Variable` messages:
 ## Limits
 
 - The query of an address (`?page=2`) is never on a span, not even a harmless one. Put what you need on your own span.
-- Give a route to `trace()` once. In `trace(trace(api()))` each request has two spans and is counted twice.
 - A stream ends in the trace when its headers leave. An open WebSocket is not counted as open.
-- Only the routes you give to `trace()` are traced. The admin, the operator console, routes from `nest_with`, health checks
-  and static files are not.
-- A page that does not exist may be missing, and a wrong method (the answer 405) always is: both are answered outside
-  your routes.
-- An error that is made outside your routes is not in the metrics: the 500 after a panic, a refused form token (CSRF), the
-  504 of a time limit.
+- Of your own routes, only those you give to `trace()` have a span. Wrap a router for `nest_with` too:
+  `nest_with(trace(shop()))`. Without that its requests are counted, but without a route.
+- A wrong method (the answer 405) and a refused form token (CSRF) are counted, and have no span of your route.
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
-- Background jobs, database queries and the connection pool have no spans of their own yet. Your own spans work in a job.
+- The connection pool has no spans of its own yet.
+- On SQLite, a query inside a span that your `spans` filter leaves out has no span either. On other databases it does.
+- Put `trace()` around your other layers: `trace(api.layer(auth))`, not `trace(api).layer(auth)`. A span that a layer
+  outside of it opens becomes a trace of its own.
+- The time a query waits for a free connection is not in its span. Look for a gap before it.
+- The start of a transaction (`BEGIN`) has no span on PostgreSQL. On SQLite its end has none either.
+- A query in `tokio::spawn` has a span only when you hand the span over, see [It does not work](#it-does-not-work).
+- A job that another job queues with `ctx.enqueue`, and one that the schedules crate starts, has a span but no link.
+- One `send` is one span, also when the client tried three times. The standard would like one for each try, but the client
+  does not say when it tries again.
+- `send` ends when the headers of the answer are there, and `load_stream` when the file opens. Reading the rest is not in
+  the time.
+- With [`trust_callers`](#calls-from-other-services) a page of rustango's own gets its span when it ends. Its queries are
+  there, but your own spans in it, such as `login`, are traces of their own, and its log lines have no `trace_id`.
 - It speaks HTTP, not gRPC.

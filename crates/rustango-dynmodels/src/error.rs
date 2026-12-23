@@ -47,8 +47,9 @@ pub enum DynModelError {
     /// Reading the live catalog failed.
     #[error(transparent)]
     Catalog(CatalogFailure),
-    /// JSON, binary and PG-only columns take no plain comparison or order.
-    #[error("field `{field}` cannot be filtered or ordered on")]
+    /// JSON, binary and PG-only columns take no plain comparison, order or
+    /// group, and some totals take only some types.
+    #[error("field `{field}` has a type that cannot be filtered, ordered or totalled like this")]
     #[non_exhaustive]
     NotFilterable { field: String },
     /// A schema-mode tenant's pool that does not name its schema.
@@ -88,6 +89,10 @@ pub enum DynModelError {
     /// `search` narrows reads only.
     #[error("a delete cannot use `search`; filter instead")]
     SearchOnDelete,
+    /// Totals with a wrong alias, group, order key or `having`.
+    #[error("totals of `{table}`: {why}")]
+    #[non_exhaustive]
+    Totals { table: String, why: TotalsError },
     /// Building the query failed.
     #[error(transparent)]
     Query(#[from] rustango::core::QueryError),
@@ -154,6 +159,38 @@ pub enum SpecMismatchKind {
     /// No lookup can match a key of this type on this backend.
     #[error("a key of this type cannot be matched on this backend")]
     KeyType,
+}
+
+/// Why totals were refused when they were built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TotalsError {
+    /// `values(&[])`.
+    #[error("`values` needs at least one column; use `aggregate` for one total row")]
+    NoGroupColumn,
+    /// No `annotate` call.
+    #[error("nothing to count or sum: call `annotate`")]
+    NoTotal,
+    /// Two result columns with one name.
+    #[error("the name `{name}` is used twice in the result")]
+    #[non_exhaustive]
+    DuplicateName { name: String },
+    /// `order_by` takes only what is in the result.
+    #[error("`order_by`: `{key}` is neither an alias nor a group column")]
+    #[non_exhaustive]
+    UnknownOrderKey { key: String },
+    /// `having` takes only an alias; use `filter` for a column.
+    #[error("`having`: no `annotate` made the alias `{alias}`")]
+    #[non_exhaustive]
+    UnknownAlias { alias: String },
+    /// `having` with an operator or a value the total does not take.
+    #[error("`having`: `{alias}` is a {total}, and {op:?} does not take this value")]
+    #[non_exhaustive]
+    Having {
+        alias: String,
+        op: rustango::core::Op,
+        total: rustango::core::FieldType,
+    },
 }
 
 /// A catalog read failure; the driver detail stays in its text.

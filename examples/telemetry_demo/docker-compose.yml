@@ -1,0 +1,201 @@
+# For your own computer, not for production: plain HTTP, and Jaeger and
+# Prometheus have no login. So every port is open on 127.0.0.1 only.
+name: telemetry-demo
+
+x-with-passwords: &with-passwords
+  # The passwords exist only after `passwords` ran, so they are read here.
+  entrypoint: ["sh", "-c", 'set -a; . /secrets/.env; set +a; exec "$$@"', "--"]
+  volumes:
+    - ./secrets:/secrets:ro
+
+x-app: &app
+  <<: *with-passwords
+  image: rustango-telemetry-demo
+  environment: &app-env
+    RUSTANGO_ENV: dev
+    RUSTANGO_BIND: 0.0.0.0:8080
+    RUSTANGO_APEX_DOMAIN: localhost
+    RUSTANGO_TENANT_PORT: "8080"
+    DB_DRIVER: postgres
+    DB_HOST: postgres
+    DB_USER: rustango
+    DB_NAME: telemetry_demo
+    PRICES_URL: http://prices:8081
+    OTEL_SERVICE_NAME: telemetry-demo
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+    # Faster than the usual 60 seconds, so you do not have to wait.
+    OTEL_METRIC_EXPORT_INTERVAL: "10000"
+
+services:
+  # Writes secrets/.env once: random passwords, never the same on two computers.
+  passwords:
+    image: postgres:16.16-alpine
+    volumes:
+      - ./secrets:/secrets
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        [ -s /secrets/.env ] && exit 0
+        random() { head -c 32 /dev/urandom | base64; }
+        db="$$(random | tr -dc A-Za-z0-9)"
+        {
+          echo "DB_PASSWORD='$$db'"
+          echo "POSTGRES_PASSWORD='$$db'"
+          echo "GF_SECURITY_ADMIN_PASSWORD='$$(random | tr -dc A-Za-z0-9)'"
+          echo "RUSTANGO_SECRET_KEY='$$(random)'"
+          echo "RUSTANGO_SESSION_SECRET='$$(random)'"
+          echo "RUSTANGO_TENANT_ROLE_SECRET='$$(random)'"
+        } > /secrets/.env.new
+        # The programs run as different users, so all of them may read it.
+        chmod 644 /secrets/.env.new
+        chown "$$(stat -c %u:%g /secrets)" /secrets/.env.new
+        mv /secrets/.env.new /secrets/.env
+
+  postgres:
+    <<: *with-passwords
+    image: postgres:16.16-alpine
+    command: ["docker-entrypoint.sh", "postgres"]
+    environment:
+      POSTGRES_USER: rustango
+      POSTGRES_DB: telemetry_demo
+    volumes:
+      - ./secrets:/secrets:ro
+      - postgres-data:/var/lib/postgresql/data
+    depends_on:
+      passwords:
+        condition: service_completed_successfully
+    healthcheck:
+      # Over TCP: the first start answers on the socket before it is ready.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rustango -d telemetry_demo"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Makes the tables, the two tenants and their articles, then ends.
+  setup:
+    <<: *app
+    build:
+      context: ../..
+      dockerfile: examples/telemetry_demo/Dockerfile
+    command: ["sh", "-ec", "telemetry_demo dbmigrate apply; telemetry_demo setup"]
+    environment:
+      <<: *app-env
+      OTEL_SDK_DISABLED: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The site, two copies. More: docker compose up --scale app=4
+  app:
+    <<: *app
+    command: ["telemetry_demo"]
+    deploy:
+      replicas: 2
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      collector:
+        condition: service_started
+
+  # Runs the background jobs, whichever copy of the site queued them.
+  worker:
+    <<: *app
+    command: ["telemetry_demo", "run-workers", "--probe-addr", "0.0.0.0:8080"]
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      collector:
+        condition: service_started
+
+  # One address for all copies of the site.
+  gateway:
+    image: nginx:1.30.9-alpine
+    volumes:
+      - ./deploy/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # The second service: the same program with another job, and no database.
+  prices:
+    <<: *app
+    command: ["telemetry_demo", "prices"]
+    environment:
+      OTEL_SERVICE_NAME: prices
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
+      RUSTANGO_ENV: dev
+      PRICES_BIND: 0.0.0.0:8081
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  # Three visits a second, so the graphs are not empty.
+  traffic:
+    <<: *app
+    command: ["telemetry_demo", "traffic", "--url", "http://gateway:8080"]
+    environment:
+      <<: *app-env
+      OTEL_SDK_DISABLED: "true"
+    healthcheck:
+      disable: true
+    depends_on:
+      gateway:
+        condition: service_started
+      prices:
+        condition: service_healthy
+
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/collector.yaml"]
+    volumes:
+      - ./deploy/collector.yaml:/etc/collector.yaml:ro
+    depends_on: [jaeger, prometheus]
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-otlp-receiver
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    <<: *with-passwords
+    image: grafana/grafana:13.2.9
+    command: ["/run.sh"]
+    environment:
+      # Everybody on this computer may look. Changes need the login `admin`.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      passwords:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  postgres-data:
+  prometheus-data:

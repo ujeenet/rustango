@@ -9,26 +9,93 @@ use std::time::Duration;
 
 use axum::extract::Path;
 use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::routing::{any, get};
 use axum::Router;
 use common::{attribute, text, Answer, App, Collector};
-use opentelemetry_proto::tonic::trace::v1::status::StatusCode;
+use opentelemetry_proto::tonic::trace::v1::{status::StatusCode, Span};
 use rustango::manage::Cli;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{raw_execute_pool, Auto, Pool};
 use rustango_telemetry::{Setup, TenantField};
 use tracing::Instrument as _;
 
 const OUTSIDE: &str = "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 const OUTSIDE_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 
-fn api() -> Router {
+fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/posts/{id}", any(post))
         .route("/sign-up", get(sign_up))
         .route("/slow", get(slow))
+        .route("/slow-query", get(slow_query))
         .route("/boom", get(boom))
         .route("/spawn", get(spawn))
         .route("/calls", get(calls))
+        .route("/only-get", get(calls))
+        .route("/audit/mine", get(calls))
+        .route("/queries/{n}", get(queries))
+        .route("/list/{n}", get(list))
+        .route("/stream", get(stream))
+        .route("/refused", get(refused))
+}
+
+async fn count() {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    raw_execute_pool("SELECT 'zzsql' AS n", Vec::new(), &pool)
+        .await
+        .unwrap();
+}
+
+/// As many queries as the visitor wants.
+async fn queries(Path(n): Path<u32>) -> &'static str {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    for _ in 0..n {
+        raw_execute_pool("SELECT 'zzsql' AS n", Vec::new(), &pool)
+            .instrument(tracing::info_span!("shelf"))
+            .await
+            .unwrap();
+    }
+    "ok"
+}
+
+/// The same in one span, so nothing but queries ends meanwhile.
+async fn list(Path(n): Path<u32>) -> &'static str {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    async {
+        for _ in 0..n {
+            raw_execute_pool("SELECT 'zzsql' AS n", Vec::new(), &pool)
+                .await
+                .unwrap();
+        }
+    }
+    .instrument(tracing::info_span!("list"))
+    .await;
+    "ok"
+}
+
+/// The query runs when the handler is over.
+async fn stream() -> Response {
+    let rows = futures_util::stream::once(async {
+        count().await;
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"ok"))
+    });
+    let body = axum::body::Body::from_stream(rustango_telemetry::in_request(rows));
+    Response::new(body)
+}
+
+/// A refused row that ends in a 500, and one the app can live with.
+async fn refused() -> Result<&'static str, axum::http::StatusCode> {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let ask = |sql: &'static str| raw_execute_pool(sql, Vec::new(), &pool);
+    async {
+        let err = ask("SELECT zzsql FROM zzsql").await.unwrap_err();
+        rustango_telemetry::record_db_error(&err);
+    }
+    .instrument(tracing::info_span!("try"))
+    .await;
+    let err = ask("SELECT zzsql FROM zzsql").await.unwrap_err();
+    rustango_telemetry::record_db_error(&err);
+    Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn post(Path(_): Path<u32>) -> &'static str {
@@ -75,6 +142,32 @@ async fn sign_up() -> &'static str {
     "refused"
 }
 
+/// Counts further and further until one query takes longer than sqlx's second.
+async fn slow_query() -> &'static str {
+    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let mut rows = 1_000_000_u64;
+    let span = tracing::info_span!("report");
+    loop {
+        let sql = format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) \
+             SELECT count(*) FROM n WHERE 'zzsql@example.com' <> ''"
+        );
+        let start = std::time::Instant::now();
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+            .instrument(span.clone())
+            .await
+            .unwrap();
+        if start.elapsed() > Duration::from_millis(1200) {
+            break;
+        }
+        rows *= 2;
+    }
+    span.in_scope(|| tracing::warn!("the report is done"));
+    "ok"
+}
+
 async fn slow() -> &'static str {
     tokio::time::sleep(Duration::from_secs(30)).await;
     "ok"
@@ -108,14 +201,16 @@ fn child() {
     let Ok(args) = std::env::var("TEL_CHILD") else {
         return;
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    if let Err(e) = runtime.block_on(run(&args)) {
-        eprintln!("Error: {e:?}");
-        std::process::exit(3);
-    }
+    let app = move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        if let Err(e) = runtime.block_on(run(&args)) {
+            eprintln!("Error: {e:?}");
+            std::process::exit(3);
+        }
+    };
+    // As big as the main thread's stack: a test's own is a quarter of it.
+    let main = std::thread::Builder::new().stack_size(8 << 20);
+    main.spawn(app).unwrap().join().unwrap();
 }
 
 async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -131,16 +226,47 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     if has("trust-nonsense") {
         setup = setup.trust_callers(["the office"]);
     }
+    if has("body-sizes") {
+        setup = setup.body_sizes(true);
+    }
+    if has("three-queries") {
+        setup = setup.max_queries(3);
+    }
+    if has("no-query-spans") {
+        setup = setup.query_spans(false);
+    }
+    if has("query-metrics") {
+        setup = setup.query_metrics(true);
+    }
     if has("no-tenant") {
         setup = setup.tenant(TenantField::Off);
+    }
+    if has("facts") {
+        setup = setup.resource([("service.name", "code"), ("zone", "code")]);
     }
     if has("spans-off") {
         setup = setup.spans("off");
     }
     let telemetry = setup.init()?;
     println!("{telemetry:?}");
+    if has("scoped-logs") {
+        // As a library or a test may do on a thread of its own.
+        std::thread::spawn(|| {
+            let quiet = tracing::subscriber::NoSubscriber::default();
+            let _guard = tracing::subscriber::set_default(quiet);
+            std::thread::sleep(Duration::from_secs(600));
+        });
+        std::thread::sleep(Duration::from_millis(50));
+    }
     if has("twice") {
         let _second = rustango_telemetry::init()?;
+    }
+    if has("alone") {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::get("/posts/7").body(axum::body::Body::empty());
+        let app = rustango_telemetry::trace(api::<()>());
+        app.oneshot(request?).await?;
+        return Ok(());
     }
     let mut kept = Some(telemetry);
     if has("dropped") {
@@ -156,7 +282,17 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
             println!("42");
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
-        .api(rustango_telemetry::trace(api()))
+        .api(if has("asks-early") {
+            let ask = |req: axum::extract::Request, next: axum::middleware::Next| async {
+                count().await;
+                next.run(req).await
+            };
+            rustango_telemetry::trace(api()).layer(axum::middleware::from_fn(ask))
+        } else if has("twice-traced") {
+            rustango_telemetry::trace(rustango_telemetry::trace(api()))
+        } else {
+            rustango_telemetry::trace(api())
+        })
         .run_with_args(args.split_whitespace().map(str::to_owned).collect())
         .await;
     drop(kept);
@@ -207,13 +343,9 @@ fn an_address_leaves_without_what_the_visitor_typed() {
     let known = collector.span("GET /posts/{id}");
     assert_eq!(attribute(&known, "url.path").unwrap(), "/posts/{id}");
     assert_eq!(attribute(&known, "url.query"), None);
-    // The unknown page is traced, and only its path is gone.
-    let unknown = collector.span("GET");
-    assert_eq!(
-        attribute(&unknown, "http.response.status_code").unwrap(),
-        "404"
-    );
-    assert_eq!(attribute(&unknown, "url.path"), None);
+    // The unknown page is counted, without its address, and has no span.
+    assert_eq!(requests(&collector, "404"), [None]);
+    assert_eq!(names(&collector, "GET ").len(), 1);
     let made_up = collector.span("HTTP /posts/{id}");
     assert_eq!(
         attribute(&made_up, "http.request.method").unwrap(),
@@ -221,6 +353,254 @@ fn an_address_leaves_without_what_the_visitor_typed() {
     );
     assert!(!collector.has("zzleak") && !collector.has("ZZLEAK"));
     assert!(!collector.has("/posts/7"));
+}
+
+/// A query is a span inside the span that asked, by its words and tables.
+#[test]
+fn a_query_is_a_span_without_its_text() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/sign-up", &[]);
+    server.get("/queries/2", &[]);
+    server.stop();
+    let request = collector.span("GET /sign-up");
+    let create = collector.span("CREATE tel_users");
+    assert_eq!(create.trace_id, request.trace_id);
+    assert_eq!(create.parent_span_id, request.span_id);
+    assert_eq!(create.kind, 3, "a client");
+    assert!(create.start_time_unix_nano >= request.start_time_unix_nano);
+    assert!(create.end_time_unix_nano <= request.end_time_unix_nano);
+    assert_eq!(attribute(&create, "db.system.name").unwrap(), "sqlite");
+    // The refused row too: sqlx says it is over like any other.
+    assert_eq!(names(&collector, "INSERT tel_users").len(), 2);
+    let spans = collector.spans();
+    let shelves: Vec<_> = spans.iter().filter(|s| s.name == "shelf").collect();
+    let asked: Vec<_> = spans.iter().filter(|s| s.name == "SELECT").collect();
+    assert_eq!((shelves.len(), asked.len()), (2, 2));
+    for query in asked {
+        assert!(shelves.iter().any(|s| s.span_id == query.parent_span_id));
+        let rows = attribute(query, "db.response.returned_rows");
+        assert_eq!(rows.unwrap(), "1");
+    }
+    // Making a connection ready is not the app's work.
+    for word in ["zzsql", "eve@", "PRAGMA", "app.db", "CREATE TABLE"] {
+        assert!(!collector.has(word), "{word}");
+    }
+}
+
+/// Before `trace` knows the route, after the handler has ended.
+#[test]
+fn a_query_at_the_edges_belongs_to_its_request() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "asks-early");
+    let server = app.serve();
+    server.get("/queries/1", &[]);
+    assert!(server.get("/stream", &[]).contains("ok"));
+    // Nobody serves it, so nobody sees its queries.
+    server.get("/zzleak", &[]);
+    server.stop();
+    let early = collector.span("GET /queries/{n}");
+    let spans = collector.spans();
+    let of = |parent: &Span| {
+        let of = |s: &&Span| s.trace_id == parent.trace_id && s.name == "SELECT";
+        spans.iter().filter(of).count()
+    };
+    // One of the layer around `trace`, one inside it.
+    assert_eq!(of(&early), 2);
+    assert_eq!(of(&collector.span("GET /stream")), 2);
+    assert_eq!(names(&collector, "SELECT").len(), 4);
+}
+
+#[test]
+fn a_page_with_many_queries_says_how_many_are_missing() {
+    for (option, sent, missing) in [("three-queries", 3, Some("7")), ("no-query-spans", 0, None)] {
+        let collector = Collector::start();
+        let app = App::new(&collector.url).with("TEL_SETUP", option);
+        let server = app.serve();
+        server.get("/queries/10", &[]);
+        let ended = server.stop();
+        assert_eq!(names(&collector, "SELECT").len(), sent);
+        let request = collector.span("GET /queries/{n}");
+        let left_out = attribute(&request, "rustango.queries_left_out");
+        assert_eq!(left_out.as_deref(), missing);
+        let said = ended.err.matches("some query spans are not sent").count();
+        assert_eq!(said, usize::from(missing.is_some()), "{}", ended.err);
+    }
+}
+
+/// Also when no request is recorded.
+#[test]
+fn queries_are_counted_when_asked() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url)
+        .with("TEL_SETUP", "query-metrics")
+        .with("OTEL_TRACES_SAMPLER", "always_off");
+    let server = app.serve();
+    server.get("/queries/5", &[]);
+    server.stop();
+    let counted = collector.metric("db.client.operation.duration");
+    let labels = "db.query.summary=SELECT db.system.name=sqlite";
+    assert_eq!(counted, [(labels.to_owned(), 5)]);
+    assert!(collector.spans().is_empty());
+}
+
+/// `SQLite` works on a thread of its own, so the span around the query has it.
+#[test]
+fn a_failed_query_says_its_code() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/refused", &[]);
+    server.stop();
+    let tried = collector.span("try");
+    assert_eq!(attribute(&tried, "error.type").unwrap(), "1");
+    assert_eq!(attribute(&tried, "db.response.status_code").unwrap(), "1");
+    let request = collector.span("GET /refused");
+    assert_eq!(attribute(&request, "error.type").unwrap(), "1");
+    let counted = collector.metric("http.server.request.duration");
+    assert!(counted[0].0.contains("error.type=500"), "{counted:?}");
+    assert!(!collector.has("zzsql"));
+}
+
+/// A slow collector and pages full of queries: the queue of the queries runs
+/// over, and still no request is missing.
+#[test]
+fn a_full_queue_costs_queries_and_no_request() {
+    let collector = Collector::answering(Answer::Slow(Duration::from_millis(700)));
+    let app = App::new(&collector.url)
+        .with("OTEL_BSP_MAX_QUEUE_SIZE", "256")
+        .with("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "128");
+    let server = app.serve();
+    let (pages, queries) = (60, 200);
+    for _ in 0..pages {
+        assert_eq!(server.get(&format!("/queries/{queries}"), &[]), "ok");
+    }
+    server.stop();
+    let sent = names(&collector, "SELECT").len();
+    assert!(sent > 0 && sent < pages * queries, "{sent} queries");
+    assert_eq!(names(&collector, "GET ").len(), pages);
+}
+
+/// A full queue is said once, and not in the middle of a query's line: that would
+/// make the logs and the span events take the line, with its SQL.
+#[test]
+fn a_full_queue_lets_no_sql_out() {
+    let collector = Collector::answering(Answer::Slow(Duration::from_millis(300)));
+    let server = App::new(&collector.url)
+        .with("TEL_SETUP", "span-events")
+        .with("OTEL_LOGS_EXPORTER", "otlp")
+        .with("OTEL_BSP_MAX_QUEUE_SIZE", "8")
+        .with("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "4")
+        .serve();
+    assert_eq!(server.get("/list/150", &[]), "ok");
+    let ended = server.stop();
+    assert!(!collector.has("zzsql"));
+    let sent = names(&collector, "SELECT").len();
+    assert!(sent > 0 && sent < 150, "{sent} queries");
+    let said = ended.err.matches("some spans are not sent").count();
+    assert_eq!(said, 1, "{}", ended.err);
+    assert!(!ended.err.contains("BatchSpanProcessor"), "{}", ended.err);
+}
+
+/// Somebody else's `set_default`, on any thread, changes how each line travels.
+#[test]
+fn a_scoped_subscriber_breaks_no_query() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "scoped-logs");
+    let server = app.serve();
+    assert_eq!(server.get("/queries/2", &[]), "ok");
+    let ended = server.stop();
+    assert!(!ended.err.contains("panicked"), "{}", ended.err);
+    assert_eq!(names(&collector, "SELECT").len(), 2);
+}
+
+/// The names of the spans that start with `start`.
+fn names(collector: &Collector, start: &str) -> Vec<String> {
+    let names = collector.spans().into_iter().map(|s| s.name);
+    names.filter(|n| n.starts_with(start)).collect()
+}
+
+/// The routes that were answered with `status`; `None` is an answer without one.
+fn requests(collector: &Collector, status: &str) -> Vec<Option<String>> {
+    let status = format!("http.response.status_code={status}");
+    let counted = collector.metric("http.server.request.duration");
+    let answered = counted.iter().filter(|(l, _)| l.contains(&status));
+    answered
+        .map(|(l, _)| fact(l, "http.route").map(ToOwned::to_owned))
+        .collect()
+}
+
+/// Answers that no route gave: rustango's own page, a wrong method, a probe.
+#[test]
+fn an_answer_from_outside_the_routes_is_seen() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/admin/users/zzleak1?key=zzleak2", &["User-Agent: zzleak3"]);
+    server.send("POST", "/only-get", &[], Duration::from_secs(30));
+    server.get("/audit/mine", &[]);
+    server.get("/health", &[]);
+    server.stop();
+    let page = collector.span("GET /admin");
+    assert_eq!(attribute(&page, "url.path").unwrap(), "/admin");
+    assert!(page.parent_span_id.is_empty());
+    // The app's own route under a name of the operator console.
+    let own = collector.span("GET /audit/mine");
+    let routes = own.attributes.iter().filter(|a| a.key == "http.route");
+    assert_eq!(routes.count(), 1);
+    assert_eq!(requests(&collector, "405").len(), 1);
+    let counted = collector.metric("http.server.request.duration");
+    let all: i64 = counted.iter().map(|(_, n)| n).sum();
+    assert_eq!(all, 3, "the probe is not counted: {counted:?}");
+    assert!(!collector.has("zzleak") && !collector.has("/health"));
+}
+
+/// `trace(trace(api()))` is one span and one request.
+#[test]
+fn a_router_given_twice_counts_once() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "twice-traced");
+    let server = app.serve();
+    server.get("/posts/7", &[]);
+    server.stop();
+    collector.span("GET /posts/{id}");
+    let counted = collector.metric("http.server.request.duration");
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0].1, 1);
+}
+
+/// How big a request is costs two thirds of the series, so it waits to be asked.
+#[test]
+fn body_sizes_are_counted_when_asked() {
+    for (option, sets) in [("", 0), ("body-sizes", 1)] {
+        let collector = Collector::start();
+        let server = App::new(&collector.url).with("TEL_SETUP", option).serve();
+        server.get("/posts/7", &["Content-Length: 0"]);
+        server.stop();
+        for name in [
+            "http.server.request.body.size",
+            "http.server.response.body.size",
+        ] {
+            assert_eq!(collector.metric(name).len(), sets, "{name}");
+        }
+    }
+}
+
+/// A router served without rustango around it.
+#[test]
+fn a_router_of_its_own_is_traced() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "alone");
+    let ended = app.run("alone");
+    assert!(ended.ok, "{}", ended.err);
+    let request = collector.span("GET /posts/{id}");
+    assert_eq!(collector.span("load_post").parent_span_id, request.span_id);
+    assert_eq!(
+        attribute(&request, "http.response.status_code").unwrap(),
+        "200"
+    );
+    assert_eq!(
+        requests(&collector, "200"),
+        [Some("/posts/{id}".to_owned())]
+    );
 }
 
 /// A span does not say in which folder the app was built.
@@ -255,6 +635,120 @@ fn an_error_text_leaves_only_when_asked() {
     }
 }
 
+/// sqlx quotes a slow query at `warn`, and every query at `debug`.
+#[test]
+fn the_text_of_a_query_never_leaves() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url)
+        .with("TEL_SETUP", "span-events")
+        .with("OTEL_LOGS_EXPORTER", "otlp")
+        .with("RUST_LOG", "info,sqlx=debug")
+        .with("RUSTANGO__SERVER__REQUEST_TIMEOUT_SECS", "60")
+        .serve();
+    assert_eq!(server.get("/slow-query", &[]), "ok");
+    let ended = server.stop();
+    // Your own log has it, so the app did write it.
+    for text in ["slow statement", "zzsql@example.com", "WITH RECURSIVE"] {
+        assert!(ended.err.contains(text), "the log: {}", ended.err);
+        assert!(!collector.has(text), "{text} was sent");
+    }
+    // Both ways out are open: the app's own line took them.
+    let done = "the report is done";
+    let report = collector.span("report");
+    assert!(report.events.iter().any(|e| e.name == done), "{report:?}");
+    let logs = collector.logs();
+    assert!(logs
+        .iter()
+        .any(|l| text(l.body.as_ref().and_then(|b| b.value.as_ref())) == done));
+}
+
+fn fact<'a>(sender: &'a str, key: &str) -> Option<&'a str> {
+    let start = format!("{key}=");
+    sender.split(' ').find_map(|f| f.strip_prefix(&start))
+}
+
+/// Two copies of one app: one service, two ids, the same id on all three kinds.
+#[test]
+fn each_process_has_its_own_id() {
+    let collector = Collector::start();
+    let copy = || App::new(&collector.url).with("OTEL_LOGS_EXPORTER", "otlp");
+    let copies = [copy().serve(), copy().serve()];
+    for copy in &copies {
+        copy.get("/sign-up", &[]);
+    }
+    for copy in copies {
+        copy.stop();
+    }
+    assert!(!collector.spans().is_empty() && !collector.logs().is_empty());
+    assert!(!collector.metric("http.server.request.duration").is_empty());
+    let senders = collector.senders();
+    assert_eq!(senders.len(), 2, "{senders:?}");
+    let ids = senders.iter().map(|s| {
+        assert_eq!(fact(s, "service.name"), Some("shop"));
+        fact(s, "service.instance.id").expect("an id")
+    });
+    let ids: Vec<_> = ids.collect();
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// Code, then `OTEL_SERVICE_NAME`, then `OTEL_RESOURCE_ATTRIBUTES`, then detected.
+#[test]
+fn what_you_say_about_the_app_wins() {
+    let sender = |facts: &str, setup| {
+        let collector = Collector::start();
+        let app = App::new(&collector.url)
+            .with("OTEL_RESOURCE_ATTRIBUTES", facts)
+            .with("TEL_SETUP", setup);
+        assert!(app.run("count").ok);
+        let senders = collector.senders();
+        assert_eq!(senders.len(), 1, "{senders:?}");
+        senders.into_iter().next().unwrap()
+    };
+    let facts = "service.name=list,zone=list,service.instance.id=mine";
+    let said = sender(facts, "");
+    assert_eq!(fact(&said, "service.name"), Some("shop"));
+    assert_eq!(fact(&said, "zone"), Some("list"));
+    assert_eq!(fact(&said, "service.instance.id"), Some("mine"));
+    let coded = sender(facts, "facts");
+    assert_eq!(fact(&coded, "service.name"), Some("code"));
+    assert_eq!(fact(&coded, "zone"), Some("code"));
+    // An id that was not filled in is no id.
+    let empty = sender("service.instance.id=", "");
+    assert_eq!(fact(&empty, "service.instance.id").unwrap().len(), 36);
+}
+
+/// The detectors find the command line; it stays home, as does a guessed pod.
+#[test]
+fn the_command_line_stays_home() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("HOSTNAME", "zzpod");
+    assert!(app.run("count").ok);
+    let senders = collector.senders();
+    assert_eq!(senders.len(), 1, "{senders:?}");
+    assert_eq!(fact(&senders[0], "k8s.pod.name"), None);
+    // `--exact` is in the arguments of this very process.
+    for private in ["--exact", "zzpod", "command_args", "host.id"] {
+        assert!(!collector.has(private), "{private} in {senders:?}");
+    }
+}
+
+/// On Kubernetes an id that every pod shares is said at the start.
+#[test]
+fn a_shared_id_is_said() {
+    let app = |id| {
+        App::new("")
+            .with("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+            .with("HOSTNAME", "web-7f9c-x2")
+            .with("OTEL_RESOURCE_ATTRIBUTES", id)
+            .run("version")
+            .err
+    };
+    let said = "does not name this pod";
+    assert!(app("service.instance.id=web").contains(said));
+    assert!(!app("service.instance.id=shop.web-7f9c-x2.web").contains(said));
+    assert!(!app("").contains(said));
+}
+
 /// With the logs on, a log line belongs to its request's trace.
 #[test]
 fn the_logs_carry_their_trace() {
@@ -271,6 +765,46 @@ fn the_logs_carry_their_trace() {
     assert_eq!(line.trace_id, collector.span("GET /sign-up").trace_id);
 }
 
+/// The app's own log, in each format.
+#[test]
+fn a_log_line_names_its_trace() {
+    for format in ["json", "full", "compact", "pretty"] {
+        let collector = Collector::start();
+        let app = App::new(&collector.url)
+            .with("RUSTANGO__LOGGING__FORMAT", format)
+            // The caller's id is on the request's own span, at `info`.
+            .with("RUST_LOG", "info");
+        let server = app.serve();
+        server.get("/sign-up", &[OUTSIDE]);
+        let ended = server.stop();
+        let request = collector.span("GET /sign-up");
+        let (trace, span) = (hex(&request.trace_id), hex(&request.span_id));
+        assert!(
+            ended.err.contains("caller_trace_id"),
+            "{format}: {}",
+            ended.err
+        );
+        if format != "json" {
+            let ids = format!("trace_id={trace} span_id={span}");
+            assert!(ended.err.contains(&ids), "{format}: {}", ended.err);
+            continue;
+        }
+        let lines = ended.err.lines();
+        let lines = lines.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+        let line = lines
+            .into_iter()
+            .find(|l| l["fields"]["message"] == "insert failed")
+            .expect("the log line");
+        // `hex` writes lowercase, as the standard wants.
+        assert_eq!(line["trace_id"], trace.as_str());
+        assert!(line["span_id"].as_str().is_some_and(|s| s.len() == 16));
+        // Both ids of the caller's are still there, under a name of their own.
+        assert_eq!(line["span"]["trace_id"], serde_json::Value::Null);
+        let caller = line["spans"][0]["caller_trace_id"].as_str();
+        assert_eq!(caller, Some(OUTSIDE_TRACE), "{line}");
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, b| {
@@ -284,13 +818,18 @@ fn hex(bytes: &[u8]) -> String {
 fn an_outside_trace_is_linked_and_not_joined() {
     let collector = Collector::start();
     let server = App::new(&collector.url).serve();
-    server.get("/posts/7", &[OUTSIDE, "tracestate: vendor=zzleak"]);
+    // The second is the app's own, under a name of the operator console.
+    for path in ["/posts/7", "/audit/mine"] {
+        server.get(path, &[OUTSIDE, "tracestate: vendor=zzleak"]);
+    }
     server.stop();
-    let request = collector.span("GET /posts/{id}");
-    assert_ne!(hex(&request.trace_id), OUTSIDE_TRACE);
-    assert!(request.parent_span_id.is_empty());
-    let links: Vec<_> = request.links.iter().map(|l| hex(&l.trace_id)).collect();
-    assert_eq!(links, [OUTSIDE_TRACE]);
+    for name in ["GET /posts/{id}", "GET /audit/mine"] {
+        let request = collector.span(name);
+        assert_ne!(hex(&request.trace_id), OUTSIDE_TRACE);
+        assert!(request.parent_span_id.is_empty());
+        let links: Vec<_> = request.links.iter().map(|l| hex(&l.trace_id)).collect();
+        assert_eq!(links, [OUTSIDE_TRACE], "{name}");
+    }
     // The rest of the header is free text.
     assert!(!collector.has("zzleak"));
 }
@@ -324,6 +863,7 @@ fn a_trusted_caller_is_joined() {
     let collector = Collector::start();
     let server = App::new(&collector.url).with("TEL_SETUP", "trust").serve();
     server.get("/posts/7", &[OUTSIDE]);
+    server.get("/audit/mine", &[OUTSIDE]);
     let proxies = [
         "X-Forwarded-For: 203.0.113.9",
         "X-Forwarded-Proto: https",
@@ -334,10 +874,12 @@ fn a_trusted_caller_is_joined() {
         server.get("/calls", &[OUTSIDE, header]);
     }
     server.stop();
-    let joined = collector.span("GET /posts/{id}");
-    assert_eq!(hex(&joined.trace_id), OUTSIDE_TRACE);
-    assert_eq!(hex(&joined.parent_span_id), "00f067aa0ba902b7");
-    assert!(joined.links.is_empty());
+    for name in ["GET /posts/{id}", "GET /audit/mine"] {
+        let joined = collector.span(name);
+        assert_eq!(hex(&joined.trace_id), OUTSIDE_TRACE, "{name}");
+        assert_eq!(hex(&joined.parent_span_id), "00f067aa0ba902b7");
+        assert!(joined.links.is_empty());
+    }
     let spans = collector.spans();
     let forwarded: Vec<_> = spans.iter().filter(|s| s.name == "GET /calls").collect();
     assert_eq!(forwarded.len(), proxies.len());
@@ -376,11 +918,13 @@ fn a_cut_or_broken_request_is_not_open_for_ever() {
     assert_eq!(attribute(&broken, "error.type").unwrap(), "panic");
     assert_eq!(broken.status.unwrap().code, StatusCode::Error as i32);
     let spans = collector.spans();
-    let cut: Vec<_> = spans.iter().filter(|s| s.name == "GET /slow").collect();
-    assert_eq!(cut.len(), 2);
-    for span in cut {
-        assert_eq!(attribute(span, "error.type").unwrap(), "cancelled");
-    }
+    let cut = spans.iter().filter(|s| s.name == "GET /slow");
+    let mut why: Vec<_> = cut.map(|s| attribute(s, "error.type").unwrap()).collect();
+    why.sort();
+    assert_eq!(why, ["504", "cancelled"]);
+    // The 500 and the 504 are made outside the routes, and counted with them.
+    assert_eq!(requests(&collector, "500"), [Some("/boom".to_owned())]);
+    assert_eq!(requests(&collector, "504"), [Some("/slow".to_owned())]);
 }
 
 /// The request's time is not the time of the task it left behind.
@@ -479,6 +1023,36 @@ fn a_key_reaches_the_collector_only() {
     assert!(!ended.err.contains("zzleak"), "{}", ended.err);
 }
 
+/// What the paid services want: a path of their own, a key, `gzip` and `delta`.
+#[test]
+fn a_paid_service_gets_its_path_key_gzip_and_delta() {
+    let collector = Collector::start();
+    let app = App::new(&format!("{}/otlp", collector.url))
+        .with(
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            &format!("{}/v1/metrics", collector.url),
+        )
+        .with("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Basic%20zzkey")
+        .with("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")
+        .with("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta");
+    let server = app.serve();
+    server.get("/posts/7", &[]);
+    server.stop();
+    let heads = collector.heads();
+    for path in ["post /otlp/v1/traces ", "post /v1/metrics "] {
+        let sent = heads.iter().find(|h| h.starts_with(path)).expect(path);
+        for header in [
+            "authorization: basic zzkey",
+            "content-encoding: gzip",
+            "content-type: application/x-protobuf",
+        ] {
+            assert!(sent.contains(header), "{header}: {sent}");
+        }
+    }
+    // Read after unpacking, so the body is what the header says.
+    assert!(collector.is_delta("http.server.request.duration"));
+}
+
 #[test]
 fn a_redirect_is_not_followed() {
     let other = Collector::start();
@@ -520,7 +1094,7 @@ fn a_span_filter_chooses_only_your_own_spans() {
 /// The span names the tenant, a metric never does.
 #[test]
 fn a_tenants_request_names_it() {
-    for (options, named) in [("tenants", true), ("tenants no-tenant", false)] {
+    for (options, named) in [("tenants", true), ("tenants trust no-tenant", false)] {
         let collector = Collector::start();
         let app = App::new(&collector.url).with("TEL_SETUP", options);
         let registry = app.run("dbmigrate apply");
@@ -534,7 +1108,13 @@ fn a_tenants_request_names_it() {
         let server = app.serve();
         assert_eq!(server.get("/posts/7", &["Host: acme.localhost"]), "ok");
         server.get("/boom", &["Host: acme.localhost"]);
+        // A page of rustango's own never comes to `trace`.
+        server.get("/login", &[OUTSIDE]);
         server.stop();
+        let page = collector.span("GET /login");
+        assert_ne!(hex(&page.trace_id), OUTSIDE_TRACE);
+        let queries = names(&collector, "SELECT rustango_");
+        assert!(!queries.is_empty(), "{:?}", names(&collector, ""));
         for name in ["GET /posts/{id}", "GET /boom"] {
             let tenant = attribute(&collector.span(name), "tenant");
             assert_eq!(tenant.as_deref(), named.then_some("acme"), "{name}");

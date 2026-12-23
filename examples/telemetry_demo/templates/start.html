@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Telemetry demo</h1>
+<p>Each link below shows one thing. Open it, wait ten seconds, then look for it in the tools:</p>
+<ul>
+  <li><a href="http://localhost:16686">Jaeger</a>: every request as a tree. Choose the service <code>telemetry-demo</code>.</li>
+  <li><a href="http://localhost:3000/d/telemetry-demo">Grafana</a>: how many requests, how slow, how many errors.</li>
+  <li><a href="http://localhost:9090">Prometheus</a>: the numbers behind Grafana.</li>
+</ul>
+<p>There are two tenants: <a href="http://acme.localhost:8080/">acme</a> and
+<a href="http://globex.localhost:8080/">globex</a>. You are on <b>{{ tenant }}</b>.</p>
+
+<article>
+  <h2><a href="/articles/7">A normal page</a></h2>
+  <p>Jaeger: open <code>GET /articles/{id}</code>. It has three steps, one after the other, with a query in each, and <code>tenant={{ tenant }}</code>.</p>
+  <p>Grafana: this page is the busiest line.</p>
+</article>
+<article>
+  <h2><a href="/n-plus-one">A page that asks too often</a></h2>
+  <p>Jaeger: under <code>GET /n-plus-one</code> you see <code>load_author</code> 50 times, and in each one <code>SELECT author</code>. That stair is the mistake.</p>
+  <p>Now open <a href="/one-query">the same page done right</a>: one query, <code>SELECT article author</code>, instead of 51.</p>
+</article>
+<article>
+  <h2><a href="/report">A slow page</a></h2>
+  <p>Jaeger: <code>GET /report</code> has two steps. The longer one, <code>load_every_article</code>, is where the time goes.</p>
+  <p>Grafana: it is at the top of "Slowest pages".</p>
+</article>
+<article>
+  <h2><a href="/broken">A page that fails</a></h2>
+  <p>Jaeger: <code>GET /broken</code> is red and has the status 500. The query <code>INSERT article</code> is red too: <code>23505</code> is the database's code for "this value is taken". The text of the error is in the app's log, not here: it can hold private data.</p>
+  <p>Grafana: it is the line in "Errors".</p>
+</article>
+<article>
+  <h2><a href="/price/7">A page that asks a second service</a></h2>
+  <p>Jaeger: one tree with two colours. <code>GET /prices/{article}</code> ran in the service <code>prices</code>.</p>
+  <p>Grafana: the service <code>prices</code> has its own line in "Requests by service".</p>
+</article>
+<article>
+  <h2><a href="/newsletter">Work in the background</a></h2>
+  <p>Jaeger: the page answers fast. The job runs later and is a trace of its own: search for <code>process send_newsletter</code>. Its links lead back to the request.</p>
+</article>
+{% endblock %}

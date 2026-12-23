@@ -178,7 +178,7 @@ const OPEN_WRITES_FIX: &str =
 /// Permission codenames required for each `ViewSet` action. The user
 /// needs every codename in an action's list and, when its `_any` list is
 /// not empty, one codename of that too. Both empty skips the check.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewSetPerms {
     /// Codenames required to call `GET /` (list).
@@ -877,7 +877,7 @@ impl WritePin {
 /// [`Principal`]: crate::auth::Principal
 /// [`ActingSubject`]: crate::auth::ActingSubject
 #[cfg(feature = "tenancy")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnedBy {
     column: &'static str,
     owner: Owner,
@@ -886,7 +886,7 @@ pub struct OwnedBy {
 
 /// Whose id fills the owner column.
 #[cfg(feature = "tenancy")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     /// The principal's user id.
     User,

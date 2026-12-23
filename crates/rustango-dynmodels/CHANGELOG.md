@@ -9,6 +9,9 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Added
 
+- Totals and groups: `DynQuerySet::values(&[..])` or `aggregate()`, then `annotate` with a function of `aggregates`
+  (`count_all`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`), `having`, `order_by`, `limit` and `offset`. The
+  value types are the same on every database, and a total that does not fit is an error. Rust only, no REST endpoint.
 - `insert`, `update`, `delete` and their `_on` forms work in a spawned task and in a job: their futures are `Send`.
 - `DynView::customize` sets the page size and its cap, the deepest offset, the count, cursor pages and the
   default order of a view. It also sets throttles, drops single write routes, caps a bulk create and adds row filters.
@@ -19,6 +22,12 @@ The first version as a crate of its own. It needs rustango 0.99.
 - A table name may hold `__`. A column name still may not; `DynIdent::column` checks one.
 - A table with a composite key or no key gives a query-only model: queries, counts and filtered deletes work, and a call
   by key is `NoSinglePrimaryKey`.
+
+### Fixed
+
+- A resolver that decides per caller no longer has one caller's view (fields, write routes, row filters) served to the
+  next one. The router now compares everything in a view, and keeps up to 8 different views per table.
+- One `DynRouter` mounted at two prefixes serves both. The second one answered 404.
 
 ### Changed
 

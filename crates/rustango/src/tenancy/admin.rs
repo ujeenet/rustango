@@ -57,6 +57,7 @@ use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn};
 use super::operator_console::flash;
 use super::pools::TenantPools;
 use super::resolver::OrgResolver;
+use super::routes::TenantPage;
 use super::tenant_console::{self, TenantSessionPayload};
 use crate::admin::access::{AccessRefused, AdminGrant};
 use crate::auth::signed_cookie::console_cookie;
@@ -637,22 +638,23 @@ async fn handle_request<DB: TenantDb>(
         let path = parts.uri.path().to_owned();
         let method = parts.method.clone();
 
-        // Public surface: login, logout, static assets. Paths come
-        // from `RouteConfig`, so an app can drop the `__` prefix.
-        let static_rustango_url = format!("{}/rustango.png", routes.static_url);
-        if path == static_rustango_url {
+        // The only way to a page outside `admin_url`: the server mounts
+        // every `TenantPage`, and an app's router hides any other address.
+        let page = TenantPage::at(routes, &path);
+        let is = |p: TenantPage| page.is_some_and(|(at, _)| at == p);
+        // Public surface: login, logout, static assets.
+        if page == Some((TenantPage::Static, "rustango.png")) {
             return rustango_png_response();
         }
         // Favicon. A square `icon.png`, not `.ico`: the shipped .ico
         // wraps a non-square image and renders poorly.
-        let static_icon_png_url = format!("{}/icon.png", routes.static_url);
-        if path == static_icon_png_url {
+        if page == Some((TenantPage::Static, "icon.png")) {
             return crate::server::welcome::icon_png_response();
         }
         // Impersonation handoff. Redeem the console's signed token,
         // set a host-scoped cookie, and redirect to the admin index.
         // `JtiBlacklist` makes the token single use.
-        if path == routes.impersonation_handoff_url && method == axum::http::Method::GET {
+        if is(TenantPage::ImpersonationHandoff) && method == axum::http::Method::GET {
             return redeem_impersonation_handoff(
                 &org,
                 cfg,
@@ -671,8 +673,7 @@ async fn handle_request<DB: TenantDb>(
         // the registry-wide `SharedSsoProvider` set.
         #[cfg(feature = "admin-sso")]
         if method == axum::http::Method::GET {
-            let sso_prefix = format!("{}/sso/", routes.login_url);
-            if let Some(rest) = path.strip_prefix(&sso_prefix) {
+            if let Some((TenantPage::Sso, rest)) = page {
                 let registry_pool = pools.registry_pool();
                 if let Some(slug) = rest.strip_suffix("/handoff") {
                     return super::sso::tenant_sso_handoff(
@@ -718,7 +719,7 @@ async fn handle_request<DB: TenantDb>(
             }
         }
         // A first admin's set-password link: anonymous, the link is the credential.
-        if path == routes.change_password_url {
+        if is(TenantPage::ChangePassword) {
             if let Some(query) = parts
                 .uri
                 .query()
@@ -743,7 +744,7 @@ async fn handle_request<DB: TenantDb>(
                 .await;
             }
         }
-        if path == routes.login_url {
+        if is(TenantPage::Login) {
             return match method {
                 axum::http::Method::GET => {
                     #[cfg(feature = "admin-sso")]
@@ -797,7 +798,7 @@ async fn handle_request<DB: TenantDb>(
             };
         }
         #[cfg(feature = "totp")]
-        if path == super::console_totp::code_url(routes) {
+        if is(TenantPage::LoginTotp) {
             return match totp_page(
                 &org,
                 cfg,
@@ -811,7 +812,7 @@ async fn handle_request<DB: TenantDb>(
                 Err(resp) => resp,
             };
         }
-        if path == routes.logout_url && method == axum::http::Method::POST {
+        if is(TenantPage::Logout) && method == axum::http::Method::POST {
             use crate::orm::signals::auth::{
                 meta_from_parts, send_user_logged_out, UserLoggedOutContext,
             };
@@ -870,7 +871,7 @@ async fn handle_request<DB: TenantDb>(
         // (`{{ admin_prefix }}/__end-impersonation`) but a
         // direct API caller might POST to `/__end-impersonation`.
         let end_imp_full = format!("{}/__end-impersonation", routes.admin_url);
-        if (path == end_imp_full || path == "/__end-impersonation")
+        if (path == end_imp_full || is(TenantPage::EndImpersonation))
             && method == axum::http::Method::POST
         {
             end_impersonation_session(&parts.headers, cfg, &org).await;
@@ -901,7 +902,7 @@ async fn handle_request<DB: TenantDb>(
         // doesn't rewrite the path before we get here. Requires
         // an authenticated session (handled above) — anonymous
         // visitors are bounced to the login page.
-        if path == routes.change_password_url {
+        if is(TenantPage::ChangePassword) {
             // An impersonation has no tenant user; 0 matches no row.
             let (user_id, session_exp) = match &actor {
                 Some(SessionActor::User { id, exp, .. }) => (*id, *exp),
@@ -936,7 +937,7 @@ async fn handle_request<DB: TenantDb>(
         // Before the access check, like the password page: a user who signs
         // in for app pages still enrols here.
         #[cfg(feature = "totp")]
-        if super::console_totp::is_account_path(routes, &path) {
+        if is(TenantPage::AccountTotp) || is(TenantPage::AccountTotpDisable) {
             let (user_id, exp) = match &actor {
                 Some(SessionActor::User { id, exp, .. }) => (*id, *exp),
                 _ => (0, 0),
@@ -2633,10 +2634,10 @@ fn tenant_login_facts(sso_providers: usize) -> serde_json::Value {
 /// The admin stylesheet and fonts under `static_url`: public, the same
 /// for every tenant, so served before any tenant or session check.
 fn admin_asset_response(path: &str, routes: &super::routes::RouteConfig) -> Option<Response> {
-    let rel = path
-        .strip_prefix(routes.static_url.as_str())?
-        .strip_prefix('/')?;
-    crate::styles::assets::response(rel)
+    match TenantPage::at(routes, path)? {
+        (TenantPage::Static, rel) => crate::styles::assets::response(rel),
+        _ => None,
+    }
 }
 
 /// The brand asset at `path` when it is under `routes.brand_url`, else `None`.
@@ -2645,7 +2646,9 @@ async fn brand_response(
     routes: &super::routes::RouteConfig,
     brand_storage: &BoxedStorage,
 ) -> Option<Response> {
-    let rest = path.strip_prefix(&format!("{}/", routes.brand_prefix()))?;
+    let Some((TenantPage::Brand, rest)) = TenantPage::at(routes, path) else {
+        return None;
+    };
     Some(match rest.split_once('/') {
         Some((slug, filename)) => serve_brand_asset(slug, filename, brand_storage).await,
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
