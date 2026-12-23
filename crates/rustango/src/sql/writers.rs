@@ -2325,7 +2325,7 @@ fn sum_cast(ty: Option<crate::core::FieldType>) -> Option<AggCast> {
 }
 
 /// Wrap an already-written aggregate call in the dialect's cast:
-/// `<expr>::bigint` on PG, `CAST(… AS SIGNED)` on MySQL, and
+/// `<expr>::bigint` on PG, `(ROUND(…) DIV 1)` on MySQL, and
 /// `CAST(… AS INTEGER)` on SQLite, or the float equivalents.
 fn apply_agg_cast(d: &dyn Dialect, kind: AggCast, inner: &str) -> String {
     match kind {

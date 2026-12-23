@@ -542,8 +542,9 @@ impl Dialect for MySql {
     }
 
     fn cast_aggregate_to_int(&self, expr: &str) -> String {
-        // MySQL has no `BIGINT` cast target; it is `SIGNED`.
-        format!("CAST({expr} AS SIGNED)")
+        // `CAST(.. AS SIGNED)` turns a sum past BIGINT into the largest one;
+        // `DIV` fails, as PostgreSQL does. `ROUND` keeps the cast's rounding.
+        format!("(ROUND({expr}) DIV 1)")
     }
 
     fn cast_aggregate_to_float(&self, expr: &str) -> String {

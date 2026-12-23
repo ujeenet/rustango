@@ -456,7 +456,7 @@ SELECT "id", "name" FROM "gold_author" WHERE EXISTS (SELECT "id", "author", "cat
 SELECT "author", COUNT(*) AS "n", SUM("views")::bigint AS "total" FROM "gold_post" WHERE "published" = $1 GROUP BY "author" HAVING COUNT(*) > $2
 [Bool(true), I64(2)]
 == aggregate_having / mysql ==
-SELECT `author`, COUNT(*) AS `n`, CAST(SUM(`views`) AS SIGNED) AS `total` FROM `gold_post` WHERE `published` = ? GROUP BY `author` HAVING COUNT(*) > ?
+SELECT `author`, COUNT(*) AS `n`, (ROUND(SUM(`views`)) DIV 1) AS `total` FROM `gold_post` WHERE `published` = ? GROUP BY `author` HAVING COUNT(*) > ?
 [Bool(true), I64(2)]
 == aggregate_having / sqlite ==
 SELECT "author", COUNT(*) AS "n", CAST(SUM("views") AS INTEGER) AS "total" FROM "gold_post" WHERE "published" = ? GROUP BY "author" HAVING COUNT(*) > ?

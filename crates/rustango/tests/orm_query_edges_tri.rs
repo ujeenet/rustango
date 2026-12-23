@@ -681,6 +681,46 @@ async fn a_long_in_list_matches_like_a_short_one(pool: &Pool) {
     }
 }
 
+/// An integer sum past `i64` fails; MySQL returned the largest `i64`.
+async fn a_sum_past_i64_is_an_error(pool: &Pool) {
+    use rustango::core::aggregates::sum;
+    use rustango::core::SqlValue;
+    for (id, num) in [(1, i64::MAX), (2, -1), (3, 1), (4, 5)] {
+        Country { id, num }.insert(pool).await.expect("country");
+    }
+    let up_to = |id: i64| Country::objects().filter_op("id", Op::Lte, id);
+    let total = |id: i64| async move { up_to(id).sum::<i64>("num", pool).await };
+    assert_eq!(total(2).await.expect("fits"), Some(i64::MAX - 1));
+    assert_eq!(total(3).await.expect("the largest i64"), Some(i64::MAX));
+    assert_eq!(total(0).await.expect("no rows"), None);
+    let over = total(4).await;
+    assert!(over.is_err(), "{over:?}");
+
+    // The same rows one by one, then in HAVING and under a filter.
+    let grouped = |id: i64| {
+        up_to(id)
+            .aggregate()
+            .annotate("total", sum("num").into())
+            .group_by("id")
+    };
+    let rows = grouped(4).fetch(pool).await.expect("one row a group");
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().any(|r| r["total"] == SqlValue::I64(i64::MAX)));
+    let having = up_to(4)
+        .aggregate()
+        .annotate("total", sum("num").into())
+        .filter("total", Op::Gt, 0_i64)
+        .fetch(pool)
+        .await;
+    assert!(having.is_err(), "{having:?}");
+    let filtered = up_to(4)
+        .aggregate()
+        .annotate("total", sum("num").filter(Country::id.ne(2)).into())
+        .fetch(pool)
+        .await;
+    assert!(filtered.is_err(), "{filtered:?}");
+}
+
 /// Reverse generic prefetch groups by the PK column's row key.
 async fn prefetch_reverse_generic_by_a_renamed_column(pool: &Pool) {
     use rustango::orm::contenttypes::{self, ContentType};
@@ -1894,6 +1934,7 @@ tri_dialect_test! {
         in_lists_match_alike_and_share_a_statement,
         int_list_against_a_text_column,
         a_long_in_list_matches_like_a_short_one,
+        a_sum_past_i64_is_an_error,
         distinct_values_ordered_by_another_column,
         page_past_the_end_keeps_its_total,
         date_buckets_are_utc,
