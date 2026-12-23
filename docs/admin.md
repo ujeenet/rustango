@@ -246,6 +246,10 @@ Override per field with `formfield_overrides = "field:widget"`:
 | `json` | Json | monospace `<textarea>` |
 | `hidden` | any | `<input type="hidden">` |
 
+**Line breaks.** Browsers send every line break as CRLF. The admin saves new and edited
+text with LF. Text that differs from the stored one only in its line breaks was not
+edited, so it stays as it is stored.
+
 ### Editing foreign keys
 
 A foreign key is a `<select>` with the names of the target's rows, in inline rows too.

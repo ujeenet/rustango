@@ -2676,7 +2676,7 @@ pub(crate) async fn create_submit(
     parts: axum::http::request::Parts,
     Path(table): Path<String>,
     state: AppState,
-    crate::http::Form(form): crate::http::Form,
+    crate::http::Form(mut form): crate::http::Form,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
     // A grant write's grantor, with what an app source grants it, read before its tx.
@@ -2694,6 +2694,7 @@ pub(crate) async fn create_submit(
     }
 
     let pk_field = primary_key_or_internal(model)?;
+    settle_line_breaks(model, &mut form, None);
     // A refused save shows the form again with what was typed.
     let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
     let refused = |msg: String| async move {
@@ -3067,6 +3068,37 @@ fn keep_unchanged(
     crate::forms::stamp_auto_now(model, values);
 }
 
+/// `s` with every line break as LF.
+fn lf(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// A browser submits CRLF line breaks, and drops the first one of a textarea.
+/// Text that differs from the stored one only so becomes the stored text;
+/// any other text is saved with LF. Run before `form` is parsed.
+pub(super) fn settle_line_breaks(
+    model: &'static crate::core::ModelSchema,
+    form: &mut HashMap<String, String>,
+    before: Option<&serde_json::Value>,
+) {
+    for f in model
+        .scalar_fields()
+        .filter(|f| f.ty == crate::core::FieldType::String)
+    {
+        let Some(sent) = form.get_mut(f.name) else {
+            continue;
+        };
+        *sent = lf(sent);
+        let Some(stored) = before.map(|row| render::render_value_for_input_json(row, f)) else {
+            continue;
+        };
+        let shown = lf(&stored);
+        if *sent == shown || shown.strip_prefix('\n') == Some(sent.as_str()) {
+            *sent = stored;
+        }
+    }
+}
+
 /// Drop each lossy prefill (a time shown to the millisecond, say) that
 /// `form` sent back as it was shown, so the stored value stays.
 pub(super) fn keep_echoed_lossy(
@@ -3082,8 +3114,7 @@ pub(super) fn keep_echoed_lossy(
             if !prefill_is_lossy(f, &shown) {
                 return false;
             }
-            // A textarea submits CRLF line breaks.
-            let sent = sent.replace("\r\n", "\n");
+            let sent = lf(sent);
             sent == shown
                 // Browsers may drop a zero seconds part.
                 || (matches!(f.ty, crate::core::FieldType::DateTime | crate::core::FieldType::Time)
@@ -3240,7 +3271,7 @@ pub(crate) async fn update_submit(
     parts: axum::http::request::Parts,
     Path((table, pk_raw)): Path<(String, String)>,
     state: AppState,
-    crate::http::Form(form): crate::http::Form,
+    crate::http::Form(mut form): crate::http::Form,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
     // A grant write's grantor, with what an app source grants it, read before its tx.
@@ -3253,20 +3284,6 @@ pub(crate) async fn update_submit(
     let pk_value = parse_pk(&state, model, pk_field, &pk_raw).await?;
     // `/x/007` and `/x/7` are one row: audit and signals name it one way.
     let pk_text = pk_value.to_display_string();
-    // A refused save shows the form again with what was typed.
-    let again_pk = (pk_value.clone(), pk_raw.clone());
-    let (state_ref, parts_ref, form_ref, again_pk_ref) = (&state, &parts, &form, &again_pk);
-    let refused = |msg: String| async move {
-        edit_form_again(
-            state_ref,
-            parts_ref,
-            model,
-            (&again_pk_ref.0, &again_pk_ref.1),
-            form_ref,
-            &msg,
-        )
-        .await
-    };
 
     // `has_change_permission(request, obj)`. Fetch the row first so
     // the hook sees the state before the update. A select error is
@@ -3297,6 +3314,22 @@ pub(crate) async fn update_submit(
             action: "change",
         });
     }
+
+    settle_line_breaks(model, &mut form, pre_update_row.as_ref());
+    // A refused save shows the form again with what was typed.
+    let again_pk = (pk_value.clone(), pk_raw.clone());
+    let (state_ref, parts_ref, form_ref, again_pk_ref) = (&state, &parts, &form, &again_pk);
+    let refused = |msg: String| async move {
+        edit_form_again(
+            state_ref,
+            parts_ref,
+            model,
+            (&again_pk_ref.0, &again_pk_ref.1),
+            form_ref,
+            &msg,
+        )
+        .await
+    };
 
     // Never SET the PK: identity must stay stable. Same for
     // `readonly_fields`. The form renders them as `readonly` inputs,

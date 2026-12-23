@@ -99,6 +99,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The admin no longer changes line breaks in text nobody edited. Browsers send CRLF, so saving a form rewrote text stored with LF, logged it as a change, and an inline row the user may not change refused the whole save. Text that is edited is now saved with LF line breaks.
 - An admin inline edit moves the child's `auto_now` columns, as an edit on its own page does. Before, `updated_at` kept its old value.
 - The role and grant functions refuse a name longer than its column with the new `GrantRefusal::TooLong`, before they open a transaction. Before, a grant failed with a general query error, a revoke did nothing and returned `Ok`, and `seed_reserved_codename` left it to the database, where MySQL without strict mode cuts the name. `max_codename_len()` and `max_role_name_len()` give the limits.
 - ViewSet `upsert_on_put()`: a body that leaves the key out keeps the digits of its decimals. Before, `12345678901234567.89` sent as a number was rounded. With `strict_bodies(true)` a `PUT` can replace a row whose key is the primary key; before, it answered `400` for a key the client did not send. A key the serializer renames is filled in under its new name.

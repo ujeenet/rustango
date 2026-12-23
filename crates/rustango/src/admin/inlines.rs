@@ -1594,6 +1594,14 @@ enum Own {
 struct OwnRows(HashMap<String, Own>);
 
 impl OwnRows {
+    /// The stored row, when it is this parent's and visible.
+    fn stored(&self, pk: &SqlValue) -> Option<&serde_json::Value> {
+        match self.0.get(&pk.to_display_string()) {
+            Some(Own::Row(row)) => Some(row),
+            _ => None,
+        }
+    }
+
     /// The child row under this parent; `None` when no row has this PK.
     ///
     /// # Errors
@@ -2043,7 +2051,7 @@ async fn plan_target(
     let mut links: Vec<PendingLink> = Vec::new();
     // Async: a derived-field hook may hash a password off the runtime.
     let planned: Result<(), InlinePlanError> = async {
-        for (idx, row) in rows.into_iter().enumerate() {
+        for (idx, mut row) in rows.into_iter().enumerate() {
             let raw_pk = row.get(target.pk.name).cloned().unwrap_or_default();
             let delete_flag = row
                 .get("DELETE")
@@ -2066,6 +2074,7 @@ async fn plan_target(
                 if !crate::auth::object_permissions::is_allowed(table, "add", parts, None) {
                     return Err(refused("add").into());
                 }
+                super::views::settle_line_breaks(target.child, &mut row, None);
                 let mut values = target.values(&row, false).map_err(|e| bad_row(idx, e))?;
                 #[cfg(feature = "tenancy")]
                 let claims = crate::tenancy::org_host::AdminClaims::of(table, &mut values, None)
@@ -2181,6 +2190,7 @@ async fn plan_target(
                 continue;
             }
 
+            super::views::settle_line_breaks(target.child, &mut row, own.stored(&pk));
             let mut values = target.values(&row, true).map_err(|e| bad_row(idx, e))?;
             if values.is_empty() {
                 continue;

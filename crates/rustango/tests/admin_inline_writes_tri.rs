@@ -312,10 +312,126 @@ async fn inline_edit_restamps_auto_now(pool: &Pool) {
     assert_eq!(rows[1].updated_at.get(), Some(&old_stamp()));
 }
 
+/// Refuses `change` on a comment that holds `keep out`, and counts its calls.
+static HOOK_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn not_kept_out(_parts: &axum::http::request::Parts, row: Option<&serde_json::Value>) -> bool {
+    HOOK_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    row.is_none_or(|r| !r["body"].as_str().unwrap_or("").contains("keep out"))
+}
+rustango::register_object_permission!("aiw_comment", "change", not_kept_out);
+
+/// Signal receivers and the hook counter are process-global.
+fn global_lock() -> &'static tokio::sync::Mutex<()> {
+    static M: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    M.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Rows sent back as a browser sends them, with CRLF, are untouched: no
+/// write, audit entry, signal or hook call, whatever line breaks are stored.
+async fn untouched_line_breaks_change_no_row(pool: &Pool) {
+    use rustango::orm::audit;
+    use rustango::orm::signals::admin as sig;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    audit::ensure_table(pool).await.expect("audit table");
+    let stored = ["\nkeep out\nb", "x\r\ny"];
+    let (post_id, ids) = seed_post(pool, "n1\nn2", &stored).await;
+    // Keys restart with the fresh tables, so older entries may share one.
+    for (table, pk) in [
+        ("aiw_post", post_id.to_string()),
+        ("aiw_comment", ids[0].clone()),
+        ("aiw_comment", ids[1].clone()),
+    ] {
+        audit::AuditLog::objects()
+            .filter("entity_table", table)
+            .filter("entity_pk", pk)
+            .delete_on(pool)
+            .await
+            .expect("clear audit rows");
+    }
+    let _guard = global_lock().lock().await;
+    sig::clear_all();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    sig::connect_admin_pre_save(move |x| {
+        log.lock().unwrap().push(x.table.to_owned());
+        async {}
+    });
+    HOOK_CALLS.store(0, Ordering::SeqCst);
+    // A textarea shows no first line break, so the browser does not send it.
+    let form = two_rows("p2", "n1\r\nn2", &ids, ["keep out\r\nb", "x\r\ny"]);
+    let (status, body) = post(pool, &format!("/aiw_post/{post_id}"), &form).await;
+    let calls = HOOK_CALLS.load(Ordering::SeqCst);
+    sig::clear_all();
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert_eq!(calls, 0, "the change hook ran for an untouched row");
+    assert_eq!(*seen.lock().unwrap(), ["aiw_post"]);
+    for (row, stored) in comments(pool, post_id).await.iter().zip(stored) {
+        assert_eq!(row.body, stored);
+        assert_eq!(row.updated_at.get(), Some(&old_stamp()));
+    }
+    for id in &ids {
+        let log = audit::fetch_for_entity(pool, "aiw_comment", id).await;
+        assert!(log.expect("audit").is_empty(), "an untouched row is logged");
+    }
+    let p = the_post(pool, post_id).await;
+    assert_eq!((p.name.as_str(), p.notes.as_str()), ("p2", "n1\nn2"));
+    let log = audit::fetch_for_entity(pool, "aiw_post", &post_id.to_string())
+        .await
+        .expect("audit");
+    assert_eq!(log.len(), 1);
+    assert!(
+        log[0].changes.get("notes").is_none(),
+        "{:?}",
+        log[0].changes
+    );
+}
+
+async fn the_post(pool: &Pool, id: i64) -> Post {
+    Post::objects()
+        .filter("id", id)
+        .fetch(pool)
+        .await
+        .expect("post")
+        .remove(0)
+}
+
+/// An edited text is saved with LF only, whatever was stored, on the main
+/// form and on inline rows; so is a new one.
+async fn edited_text_is_saved_with_lf(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (post_id, ids) = seed_post(pool, "n1\r\nn2", &["a\nb", "x\r\ny"]).await;
+    let mut form = two_rows("p", "n1\r\nn2\r\nn3", &ids, ["a\r\nb\r\nc", "x\r\ny\r\nz"]);
+    form[2] = ("aiw_comment-TOTAL_FORMS", "3");
+    form.push(("aiw_comment-2-body", "new\r\nrow"));
+    let (status, body) = post(pool, &format!("/aiw_post/{post_id}"), &form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert_eq!(the_post(pool, post_id).await.notes, "n1\nn2\nn3");
+    let bodies: Vec<String> = comments(pool, post_id)
+        .await
+        .into_iter()
+        .map(|c| c.body)
+        .collect();
+    assert_eq!(bodies, ["a\nb\nc", "x\ny\nz", "new\nrow"]);
+
+    let form = [("name", "made"), ("notes", "m1\r\nm2")];
+    let (status, body) = post(pool, "/aiw_post", &form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let made = Post::objects()
+        .filter("name", "made")
+        .fetch(pool)
+        .await
+        .expect("post")
+        .remove(0);
+    assert_eq!(made.notes, "m1\nm2");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
         inline_user_rows_run_the_derived_field_hooks,
         inline_edit_restamps_auto_now,
+        untouched_line_breaks_change_no_row,
+        edited_text_is_saved_with_lf,
     ],
 }
