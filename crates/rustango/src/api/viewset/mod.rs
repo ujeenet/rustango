@@ -2523,6 +2523,10 @@ impl ViewSet {
             return;
         };
         let pk = self.schema.primary_key().map(|f| f.name);
+        let hidden = self
+            .serializers
+            .list()
+            .map_or_else(Vec::new, |b| b.hidden_unless());
         for name in std::iter::once(field).chain(pk) {
             assert!(
                 self.rendered_key(name).is_some(),
@@ -2530,6 +2534,15 @@ impl ViewSet {
                  so no `next` token can be built. Add it to the serializer.",
                 self.schema.table
             );
+            // The token carries the value: a caller without the codename would read it.
+            if let Some((_, needs)) = hidden.iter().find(|(f, _)| f == name) {
+                panic!(
+                    "cursor_pagination(\"{field}\"): `{}.{name}` is shown only with {needs:?}, \
+                     and the cursor token carries its value to every caller. Page on a column \
+                     every caller sees.",
+                    self.schema.table
+                );
+            }
         }
     }
 

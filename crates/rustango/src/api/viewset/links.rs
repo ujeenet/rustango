@@ -83,6 +83,14 @@ impl ViewSet {
             refuse(format!("no model is registered for `{}`", rel.through));
         }
         if let Some(through) = through {
+            // The m2m manager's rule: a hidden link row would still block or count.
+            if !crate::core::m2m_through::visible(through) {
+                refuse(format!(
+                    "`{}` has a soft delete or global scopes; a link table may have neither, \
+                     as with `through = Model`",
+                    through.name
+                ));
+            }
             for col in [rel.src_col, rel.dst_col] {
                 if through.field_by_column(col).is_none() {
                     refuse(format!("`{}` has no column `{col}`", through.name));
