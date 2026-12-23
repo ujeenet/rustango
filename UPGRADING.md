@@ -385,6 +385,7 @@ untouched.
 - **A too big integer `sum` fails on MySQL and MariaDB.** `sum` over an integer column returned 9223372036854775807 when the real total was larger. Now the query fails, as on PostgreSQL and SQLite. If your totals can get that big, store the column as a `Decimal`: its sum is exact.
 - **`delete()` and `update()` refuse a `distinct_on` queryset** with `QueryError::DistinctOnDml`. They used to write every matching row. Read the keys first, then write with `filter("id__in", keys)`. A `Prunable` that returns such a queryset fails too, also with `--pretend`.
 - **A filter after a set operation is an error.** `a.union(b).filter(..)` filtered only `a`. Now `compile()` and every call that runs the query return `QueryError::AfterSetOperation`; the same goes for `exclude`, joins, `distinct`, `select_related`, `with_trashed` and scope changes, and for `find`, `contains_pk` and `in_bulk`, which filter themselves, and for a set operation as the child queryset of a prefetch. Filter each queryset before you combine them: `a.filter(..).union(b.filter(..))`. And `a.none().union(b)` now returns the rows of `b`; it returned nothing.
+- **MySQL and MariaDB: an `update` that swaps values through JSON paths or subqueries is refused**, as a plain `a = b, b = a` swap already was. It used to store a wrong value. Write it in two updates.
 
 ## 0.98.0
 

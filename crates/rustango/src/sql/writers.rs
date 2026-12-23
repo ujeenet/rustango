@@ -3025,7 +3025,7 @@ fn write_set(
     // MySQL assigns left to right, so an expression sees columns assigned
     // before it; the others read the row's old values.
     let set = if b.d.kind() == DialectKind::Mysql {
-        old_value_order(set, b.d.name())?
+        old_value_order(set, model.table, b.d.name())?
     } else {
         set.iter().collect()
     };
@@ -3046,15 +3046,12 @@ fn write_set(
 /// reads its old value; unchanged when none does.
 fn old_value_order<'a>(
     set: &'a [crate::core::Assignment],
+    table: &'static str,
     dialect: &'static str,
 ) -> Result<Vec<&'a crate::core::Assignment>, SqlError> {
     let reads: Vec<Vec<&'static str>> = set
         .iter()
-        .map(|a| {
-            let mut cols = Vec::new();
-            expr_reads(&a.value, &mut cols);
-            cols
-        })
+        .map(|a| TargetReads::of(table, &a.value))
         .collect();
     let mut left: Vec<usize> = (0..set.len()).collect();
     let mut order = Vec::with_capacity(set.len());
@@ -3075,46 +3072,253 @@ fn old_value_order<'a>(
     Ok(order)
 }
 
-/// The columns of the updated table `expr` reads.
-fn expr_reads(expr: &crate::core::Expr, out: &mut Vec<&'static str>) {
-    use crate::core::Expr;
-    match expr {
-        Expr::Column(c) => out.push(c),
-        Expr::BinOp { left, right, .. } => {
-            expr_reads(left, out);
-            expr_reads(right, out);
-        }
-        Expr::Function { args, .. } => args.iter().for_each(|a| expr_reads(a, out)),
-        Expr::Cast { expr, .. } => expr_reads(expr, out),
-        Expr::Case { branches, default } => {
-            for br in branches {
-                where_reads(&br.condition, out);
-                expr_reads(&br.then, out);
-            }
-            if let Some(d) = default {
-                expr_reads(d, out);
-            }
-        }
-        _ => {}
-    }
+/// Collects the columns of the updated table an expression reads, its
+/// subqueries included. A name too many only keeps an order; one too few
+/// stores a wrong value. No `_` arm and no `..`: a new variant or query part
+/// does not compile until it is read here.
+struct TargetReads {
+    table: &'static str,
+    /// Inside a subquery, a bare column is the subquery's own.
+    inner: bool,
+    cols: Vec<&'static str>,
 }
 
-fn where_reads(w: &WhereExpr, out: &mut Vec<&'static str>) {
-    match w {
-        WhereExpr::Predicate(f) => out.push(f.column),
-        WhereExpr::ColumnCompare(cf) => {
-            out.push(cf.column);
-            expr_reads(&cf.rhs, out);
+impl TargetReads {
+    fn of(table: &'static str, expr: &crate::core::Expr) -> Vec<&'static str> {
+        let mut reads = Self {
+            table,
+            inner: false,
+            cols: Vec::new(),
+        };
+        reads.expr(expr);
+        reads.cols
+    }
+
+    fn bare(&mut self, column: &'static str) {
+        if !self.inner {
+            self.cols.push(column);
         }
-        WhereExpr::ExprCompare { lhs, rhs, .. } => {
-            expr_reads(lhs, out);
-            expr_reads(rhs, out);
+    }
+
+    fn bares(&mut self, columns: &[&'static str]) {
+        columns.iter().for_each(|c| self.bare(c));
+    }
+
+    fn expr(&mut self, expr: &crate::core::Expr) {
+        use crate::core::Expr;
+        match expr {
+            Expr::Literal(_) => {}
+            Expr::Column(c) => self.bare(c),
+            Expr::AliasedColumn { alias, column } => {
+                if *alias == self.table {
+                    self.cols.push(column);
+                }
+            }
+            Expr::OuterRef(c) => self.cols.push(c),
+            Expr::BinOp { left, op: _, right } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            Expr::Function { kind: _, args } => args.iter().for_each(|a| self.expr(a)),
+            Expr::Cast { expr, ty: _ } => self.expr(expr),
+            Expr::JsonPath {
+                source,
+                path: _,
+                as_: _,
+            } => self.expr(source),
+            Expr::Case { branches, default } => {
+                for br in branches {
+                    self.filter(&br.condition);
+                    self.expr(&br.then);
+                }
+                if let Some(d) = default {
+                    self.expr(d);
+                }
+            }
+            Expr::Subquery(q) => self.select(q),
+            Expr::AggregateSubquery(q) => self.aggregate_query(q),
+            Expr::RelAggregate {
+                kind: _,
+                column: _,
+                table: _,
+                correlation,
+            } => self.correlation(correlation),
+            Expr::Window(w) => self.window(w),
+            Expr::Aggregate(a) => self.aggregate(a),
         }
-        WhereExpr::And(v) | WhereExpr::Or(v) | WhereExpr::Xor(v) => {
-            v.iter().for_each(|w| where_reads(w, out));
+    }
+
+    fn filter(&mut self, w: &WhereExpr) {
+        match w {
+            WhereExpr::Predicate(f) => self.bare(f.column),
+            WhereExpr::ColumnCompare(cf) => {
+                self.bare(cf.column);
+                self.expr(&cf.rhs);
+            }
+            WhereExpr::ExprCompare { lhs, op: _, rhs } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            WhereExpr::And(v) | WhereExpr::Or(v) | WhereExpr::Xor(v) => {
+                v.iter().for_each(|w| self.filter(w));
+            }
+            WhereExpr::Not(inner) => self.filter(inner),
+            WhereExpr::Exists(q) | WhereExpr::NotExists(q) => self.select(q),
+            WhereExpr::InSubquery {
+                column,
+                negated: _,
+                subquery,
+            } => {
+                self.bare(column);
+                self.select(subquery);
+            }
+            WhereExpr::RelExists {
+                table: _,
+                correlation,
+                negated: _,
+            } => self.correlation(correlation),
         }
-        WhereExpr::Not(inner) => where_reads(inner, out),
-        _ => {}
+    }
+
+    fn correlation(&mut self, c: &crate::core::RelCorrelation) {
+        use crate::core::RelCorrelation as C;
+        match c {
+            C::Fk { outer_column, .. } | C::Membership { outer_column, .. } => {
+                self.bare(outer_column);
+            }
+        }
+    }
+
+    fn window(&mut self, w: &crate::core::WindowExpr) {
+        w.args.iter().for_each(|a| self.expr(a));
+        self.bares(&w.partition_by);
+        w.order_by.iter().for_each(|o| self.bare(o.column));
+    }
+
+    fn aggregate(&mut self, a: &AggregateExpr) {
+        match a {
+            AggregateExpr::Count(None) => {}
+            AggregateExpr::Count(Some(c))
+            | AggregateExpr::CountDistinct(c)
+            | AggregateExpr::Sum(c)
+            | AggregateExpr::Avg(c)
+            | AggregateExpr::Max(c)
+            | AggregateExpr::Min(c)
+            | AggregateExpr::AnyValue(c)
+            | AggregateExpr::StdDev(c)
+            | AggregateExpr::StdDevPop(c)
+            | AggregateExpr::Variance(c)
+            | AggregateExpr::VariancePop(c)
+            | AggregateExpr::ArrayAgg {
+                column: c,
+                distinct: _,
+            }
+            | AggregateExpr::JsonbAgg { column: c } => self.bare(c),
+            AggregateExpr::StringAgg {
+                column,
+                delimiter: _,
+                distinct: _,
+                order_by,
+            } => {
+                self.bare(column);
+                order_by.iter().for_each(|o| self.bare(o.column));
+            }
+            AggregateExpr::Filtered { inner, filter } => {
+                self.aggregate(inner);
+                self.filter(filter);
+            }
+            AggregateExpr::Coalesced { inner, default: _ } => self.aggregate(inner),
+            AggregateExpr::Window(w) => self.window(w),
+            AggregateExpr::RelatedAggregate(e) => self.expr(e),
+        }
+    }
+
+    fn order(&mut self, items: &[crate::core::OrderItem]) {
+        use crate::core::OrderItem;
+        for item in items {
+            match item {
+                OrderItem::Column { column, .. } => self.bare(column),
+                OrderItem::Expr { expr, .. } => self.expr(expr),
+                OrderItem::Random => {}
+            }
+        }
+    }
+
+    /// Run `f` as inside a subquery.
+    fn nested(&mut self, f: impl FnOnce(&mut Self)) {
+        let prev = std::mem::replace(&mut self.inner, true);
+        f(self);
+        self.inner = prev;
+    }
+
+    fn select(&mut self, q: &SelectQuery) {
+        let SelectQuery {
+            model: _,
+            where_clause,
+            search: _,
+            joins,
+            subquery_joins,
+            order_by,
+            limit: _,
+            offset: _,
+            lock_mode: _,
+            compound,
+            projection: _,
+            distinct: _,
+            compound_order_by,
+            compound_limit: _,
+            compound_offset: _,
+            select_related: _,
+            run_time_limit: _,
+            computed,
+            index_hint: _,
+        } = q;
+        self.nested(|r| {
+            r.filter(where_clause);
+            joins.iter().for_each(|j| r.filter(&j.on));
+            for j in subquery_joins {
+                match &j.subquery {
+                    crate::core::DerivedSource::Select(q) => r.select(q),
+                    crate::core::DerivedSource::Aggregate(q) => r.aggregate_query(q),
+                }
+                r.filter(&j.on);
+            }
+            r.order(order_by);
+            r.order(compound_order_by);
+            compound.iter().for_each(|b| r.select(&b.query));
+            computed.iter().for_each(|e| r.expr(e));
+        });
+    }
+
+    fn aggregate_query(&mut self, q: &AggregateQuery) {
+        let AggregateQuery {
+            model: _,
+            joins,
+            where_clause,
+            group_by: _,
+            group_by_exprs,
+            aggregates,
+            aliases,
+            having,
+            order_by,
+            limit: _,
+            offset: _,
+            source,
+        } = q;
+        self.nested(|r| {
+            joins.iter().for_each(|j| r.filter(&j.on));
+            r.filter(where_clause);
+            group_by_exprs.iter().for_each(|e| r.expr(e));
+            let exprs = aggregates.iter().chain(aliases);
+            exprs.for_each(|(_, a)| r.aggregate(a));
+            if let Some(h) = having {
+                r.filter(h);
+            }
+            r.order(order_by);
+            if let Some(s) = source {
+                r.select(s);
+            }
+        });
     }
 }
 

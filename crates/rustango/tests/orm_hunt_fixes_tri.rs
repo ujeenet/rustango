@@ -359,6 +359,138 @@ async fn set_expressions_read_old_values(pool: &Pool) {
     }
 }
 
+/// The same through a JSON path, the table's own name and subqueries: MySQL
+/// stored the new value where the old one was read.
+async fn nested_set_expressions_read_old_values(pool: &Pool) {
+    use rustango::core::{case, Expr, JsonAs};
+    author(1, "none", "free")
+        .insert(pool).await.expect("author");
+    let write = |name: Expr| {
+        Author::objects()
+            .filter("id", 1_i64)
+            .update()
+            .set("profile", serde_json::json!({ "role": "pro" }))
+            .set_expr("name", name)
+            .execute_on(pool)
+    };
+    let role = rustango::core::funcs::json_path(F("profile"), &["role"], JsonAs::Text);
+    write(role).await.expect("json path");
+    let stored = Author::objects().fetch(pool).await.expect("fetch");
+    assert_eq!(stored[0].name, "free");
+    assert_eq!(stored[0].profile["role"], "pro");
+    // Each needs the other's old value: no order is right on MySQL.
+    let swap = Author::objects()
+        .update()
+        .set_expr(
+            "profile",
+            case()
+                .when(
+                    WhereExpr::Predicate(Filter::new("name", Op::Eq, "free")),
+                    Expr::Literal(serde_json::json!({ "role": "x" }).into()),
+                )
+                .default(F("profile")),
+        )
+        .set_expr(
+            "name",
+            rustango::core::funcs::json_path(F("profile"), &["role"], JsonAs::Text),
+        )
+        .execute_on(pool)
+        .await;
+    assert_eq!(swap.is_err(), kind(pool) == DialectKind::Mysql, "{swap:?}");
+
+    let reset = || async {
+        Item::objects().delete_on(pool).await.expect("clear");
+        let row = Item {
+            id: 1,
+            price: 5,
+            old_price: 0,
+            a: 1,
+            b: 2,
+        };
+        row.insert(pool).await.expect("item");
+        Tag::objects().delete_on(pool).await.expect("clear");
+        for (id, weight) in [(5, 50), (10, 100)] {
+            let tag = Tag {
+                id,
+                weight,
+                deleted_at: None,
+            };
+            tag.insert(pool).await.expect("tag");
+        }
+    };
+    // The tag whose id is the item's price: it weighs 50 before the write.
+    let matching = || {
+        Tag::objects()
+            .where_raw(WhereExpr::ExprCompare {
+                lhs: Expr::Column("id"),
+                op: Op::Eq,
+                rhs: Expr::OuterRef("price"),
+            })
+            .compile()
+            .expect("tags")
+    };
+    let weight = || {
+        let mut q = matching();
+        q.projection = Some(vec!["weight"]);
+        q
+    };
+    let flag = |cond: WhereExpr| {
+        case()
+            .when(cond, Expr::Literal(1_i64.into()))
+            .default(Expr::Literal(0_i64.into()))
+    };
+    let own = Expr::AliasedColumn {
+        alias: "q12_item",
+        column: "price",
+    };
+    let exists = |weight: i64| {
+        let mut q = matching();
+        q.where_clause = WhereExpr::And(vec![
+            q.where_clause,
+            WhereExpr::Predicate(Filter::new("weight", Op::Eq, weight)),
+        ]);
+        Box::new(q)
+    };
+    let cases: Vec<(&str, Expr, i64)> = vec![
+        ("aliased", own, 5),
+        ("subquery", Expr::Subquery(Box::new(weight())), 50),
+        ("exists", flag(WhereExpr::Exists(exists(50))).into(), 1),
+        ("not exists", flag(WhereExpr::NotExists(exists(100))).into(), 1),
+        (
+            "in subquery",
+            flag(WhereExpr::InSubquery {
+                column: "price",
+                negated: false,
+                subquery: Box::new({
+                    let five = Tag::objects().filter("weight", 50_i64);
+                    let mut q = five.compile().expect("five");
+                    q.projection = Some(vec!["id"]);
+                    q
+                }),
+            })
+            .into(),
+            1,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, expr, want) in cases {
+        reset().await;
+        Item::objects()
+            .filter("id", 1_i64)
+            .update()
+            .set("price", 10_i64)
+            .set_expr("old_price", expr)
+            .execute_on(pool)
+            .await
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let stored = Item::objects().fetch(pool).await.expect("fetch");
+        if (stored[0].price, stored[0].old_price) != (10, want) {
+            wrong.push((what, stored[0].old_price));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 // ---- uuid-v7 upsert ----
 
 async fn upsert_on_a_uuid_v7_pk_writes_the_row(pool: &Pool) {
@@ -941,6 +1073,7 @@ tri_dialect_test! {
     scenarios: [
         span_lookups_take_regex_and_json_contains,
         set_expressions_read_old_values,
+        nested_set_expressions_read_old_values,
         upsert_on_a_uuid_v7_pk_writes_the_row,
         upsert_reads_back_the_pk_of_a_unique_together_hit,
         audited_save_with_a_plain_pk_and_an_auto_now_field,
