@@ -14,7 +14,7 @@ use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 use opentelemetry_proto::tonic::common::v1::KeyValue;
 use opentelemetry_proto::tonic::logs::v1::LogRecord;
-use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+use opentelemetry_proto::tonic::metrics::v1::{metric::Data, AggregationTemporality};
 use opentelemetry_proto::tonic::trace::v1::Span;
 use prost::Message as _;
 
@@ -32,6 +32,8 @@ pub enum Answer {
     Ok,
     /// Takes the connection and never says a word.
     Hang,
+    /// Says yes after a while.
+    Slow(Duration),
     RedirectTo(String),
 }
 
@@ -91,6 +93,33 @@ impl Collector {
         span
     }
 
+    /// Who sent it: the facts of every batch, of all three kinds, once each.
+    pub fn senders(&self) -> Vec<String> {
+        let mut out = self.bodies("/v1/traces", |b| {
+            let batch = ExportTraceServiceRequest::decode(b).unwrap();
+            let sent = batch.resource_spans.into_iter();
+            sent.filter_map(|r| r.resource).collect::<Vec<_>>()
+        });
+        out.extend(self.bodies("/v1/metrics", |b| {
+            let batch = ExportMetricsServiceRequest::decode(b).unwrap();
+            let sent = batch.resource_metrics.into_iter();
+            sent.filter_map(|r| r.resource).collect()
+        }));
+        out.extend(self.bodies("/v1/logs", |b| {
+            let batch = ExportLogsServiceRequest::decode(b).unwrap();
+            let sent = batch.resource_logs.into_iter();
+            sent.filter_map(|r| r.resource).collect()
+        }));
+        let mut out: Vec<String> = out
+            .iter()
+            .flatten()
+            .map(|r| labels(&r.attributes))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn logs(&self) -> Vec<LogRecord> {
         self.bodies("/v1/logs", |b| ExportLogsServiceRequest::decode(b).unwrap())
             .into_iter()
@@ -136,6 +165,22 @@ impl Collector {
         last
     }
 
+    /// How the histogram `name` counts: since the start, or since the last report.
+    pub fn is_delta(&self, name: &str) -> bool {
+        let batches = self.bodies("/v1/metrics", |b| {
+            ExportMetricsServiceRequest::decode(b).unwrap()
+        });
+        let resources = batches.into_iter().flat_map(|b| b.resource_metrics);
+        let scopes = resources.flat_map(|r| r.scope_metrics);
+        let metric = scopes.flat_map(|s| s.metrics).find(|m| m.name == name);
+        match metric.expect(name).data {
+            Some(Data::Histogram(h)) => {
+                h.aggregation_temporality == AggregationTemporality::Delta as i32
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
     /// `true` when `text` is anywhere in what the collector got.
     pub fn has(&self, text: &str) -> bool {
         let received = self.received.lock().unwrap();
@@ -170,13 +215,23 @@ fn serve(mut stream: TcpStream, answer: &Answer, store: &Mutex<Vec<Received>>) {
             if buf.len() < end + 4 + length {
                 break;
             }
-            let body = buf[end + 4..end + 4 + length].to_vec();
+            let mut body = buf[end + 4..end + 4 + length].to_vec();
+            if head.contains("content-encoding: gzip") {
+                let mut unpacked = Vec::new();
+                let mut packed = flate2::read::GzDecoder::new(&body[..]);
+                packed.read_to_end(&mut unpacked).unwrap();
+                body = unpacked;
+            }
             buf.drain(..end + 4 + length);
             let path = head.split(' ').nth(1).unwrap().to_owned();
             store.lock().unwrap().push(Received { path, head, body });
             let _ = match answer {
                 Answer::Ok => stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"),
                 Answer::Hang => Ok(()),
+                Answer::Slow(wait) => {
+                    std::thread::sleep(*wait);
+                    stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                }
                 Answer::RedirectTo(url) => write!(
                     stream,
                     "HTTP/1.1 307 Temporary Redirect\r\nlocation: {url}/v1/traces\r\ncontent-length: 0\r\n\r\n"
@@ -268,6 +323,7 @@ impl App {
             .env("RUSTANGO_APEX_DOMAIN", "localhost")
             .env("NO_COLOR", "1")
             .env_remove("RUSTANGO_ENV")
+            .env_remove("OTEL_RESOURCE_ATTRIBUTES")
             .envs(self.env.iter().map(|(n, v)| (n, v)));
         cmd
     }

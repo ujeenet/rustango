@@ -163,6 +163,11 @@ async fn queue(init: JobsInit) -> Result<DatabaseJobQueue, JobsInitError> {
 Register each job on the queue **and** list it with `task`. The queue knows how to run it; the list says that a schedule
 may start it.
 
+Do you wrap the queue, for example with `traced_queue` from [telemetry](telemetry.md)? Give `install` the queue inside:
+`.install(queue.inner())`. With a wrapped queue, "Run now" waits for the worker's next look at the table (one second, if you
+did not change it), and a job that no worker knows is stored and waits. Without a wrapper it starts at once, and an unknown job is
+refused.
+
 ### 5. Give the function to your app
 
 ```rust
@@ -644,7 +649,8 @@ A key has 1 to 100 characters: `a-z`, `0-9`, `.`, `_` and `-`.
 | You see | Why | What to do |
 |---|---|---|
 | "You need the permission …" (403) | Your role does not have it | Ask an admin for the named permission |
-| "This server runs no schedules for this database" (503) | The app never called `install`, or `install_tenant` with tenants | Do step 4 of [Set it up](#set-it-up) |
+| "This server runs no schedules for this database" (503) | The app never called `install`, or `install_tenant` with tenants. Or your queue is wrapped, and the admin's pool has another database address than the queue | Do step 4 of [Set it up](#set-it-up). With a wrapped queue use one address for both |
+| "Run now" worked, but no job runs | The workers are stopped. Or your queue is wrapped, and no worker knows the job | Add `queue.register::<YourJob>()` and start the workers. Their log names a job without a handler |
 | "The database refused this" (500) | Often the tables are missing | Read the log; run `schedules sync`, then `dbmigrate apply` |
 | "The stored payload does not fit …" | The job's struct changed after the schedule was saved | Edit the payload, or give the new field a default with `#[serde(default)]` |
 | A yellow box, "1 schedule is late" | Nothing started what was due | Start the workers: `runserver` or `run-workers` |

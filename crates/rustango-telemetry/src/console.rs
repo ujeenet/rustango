@@ -11,6 +11,8 @@ use tracing_subscriber::filter::{filter_fn, FilterExt as _};
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
+use crate::log_ids::WithIds;
+
 pub(crate) type Erased = Box<dyn Layer<Registry> + Send + Sync>;
 
 /// The layers, what keeps the log file's writer alive, and warnings to log
@@ -108,7 +110,7 @@ fn sink(s: &LoggingSettings, format: &str, ansi: bool, writer: BoxMakeWriter) ->
         .with_thread_ids(s.with_thread_ids == Some(true))
         .with_line_number(s.with_line_numbers == Some(true))
         .with_ansi(ansi)
-        .with_writer(writer);
+        .with_writer(WithIds::new(writer, format == "json"));
     let filter = level(s).and(filter_fn(|m| !is_export_noise(m)));
     match format {
         "json" => base.json().with_filter(filter).boxed(),

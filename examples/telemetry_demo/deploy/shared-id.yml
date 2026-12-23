@@ -1,0 +1,6 @@
+# The mistake, on purpose: both copies say they are the same program. CI uses
+# it to see that `check.py` notices. Never do this in your app.
+services:
+  app:
+    environment:
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=the-same-for-both

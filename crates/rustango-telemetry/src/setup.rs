@@ -1,7 +1,9 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
 use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::{metrics::MeterProvider as _, KeyValue};
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
@@ -12,14 +14,17 @@ use rustango::config::Settings;
 use rustango::middleware::access_log::TenantField;
 use tracing::Metadata;
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::filter::{filter_fn, FilterExt as _};
+use tracing_subscriber::filter::{filter_fn, FilterExt as _, LevelFilter};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, Layer as _};
 
 use crate::console;
 use crate::export;
-use crate::layer::{self, Rules};
+use crate::layer;
+use crate::queries::{self, holds_sql, Queries};
+use crate::request::{is_the_request, Numbers, Pages, Requests, Rules};
+use crate::resource;
 use crate::target::{self, Plan, Signal};
 use crate::Error;
 
@@ -35,6 +40,9 @@ pub struct Setup {
     trusted: Vec<String>,
     spans: Option<String>,
     span_events: bool,
+    body_sizes: bool,
+    queries: queries::Options,
+    resource: Vec<KeyValue>,
 }
 
 impl Setup {
@@ -72,6 +80,10 @@ impl Setup {
 
     /// Which of your own spans leave, as a log filter. The default is `info`.
     /// It does not touch the log level.
+    ///
+    /// The crate's own spans, such as those of jobs, the cache and sign-ins, pass
+    /// this filter too: one that does not start with `info` hides them. Requests
+    /// and queries do not.
     pub fn spans(mut self, filter: impl Into<String>) -> Self {
         self.spans = Some(filter.into());
         self
@@ -81,6 +93,59 @@ impl Setup {
     /// personal data: a database error quotes the value it refused.
     pub fn span_events(mut self, on: bool) -> Self {
         self.span_events = on;
+        self
+    }
+
+    /// Count how big requests and answers are, too. Off, because it triples the
+    /// number of series a copy of the app makes in Prometheus.
+    pub fn body_sizes(mut self, on: bool) -> Self {
+        self.body_sizes = on;
+        self
+    }
+
+    /// One span for each database query, inside the request, job or span it runs
+    /// in. On by default. The SQL is never sent.
+    pub fn query_spans(mut self, on: bool) -> Self {
+        self.queries.spans = on;
+        self
+    }
+
+    /// Count how long queries take, `db.client.operation.duration`. Off, because
+    /// it looks at every query, also of a request that is not recorded.
+    pub fn query_metrics(mut self, on: bool) -> Self {
+        self.queries.metrics = on;
+        self
+    }
+
+    /// How many query spans one request sends at most: 200 when you do not say.
+    /// The request's span says how many were left out.
+    pub fn max_queries(mut self, most: u32) -> Self {
+        self.queries.most = most;
+        self
+    }
+
+    /// The name of the database program: `postgresql`, `mysql`, `mariadb`,
+    /// `sqlite`. The crate reads it from the app's database address, and that
+    /// says `mysql` for a `MariaDB` server too.
+    pub fn database_system(mut self, name: impl Into<String>) -> Self {
+        self.queries.system = Some(name.into());
+        self
+    }
+
+    /// Facts about this app that go with everything it sends, such as
+    /// `("deployment.environment.name", "staging")`. They win over the
+    /// `OTEL_*` variables and over what the crate finds out by itself.
+    ///
+    /// Leave `service.instance.id` out, or give each running process its own.
+    pub fn resource<I, K, V>(mut self, facts: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let facts = facts.into_iter();
+        self.resource
+            .extend(facts.map(|(k, v)| KeyValue::new(k.into(), v.into())));
         self
     }
 
@@ -96,15 +161,7 @@ impl Setup {
         if tracing::dispatcher::has_been_set() {
             return Err(Error::LogsAlreadySetUp);
         }
-        let settings = match self.settings {
-            Some(s) => s,
-            None => match Settings::load_from_env() {
-                Ok(s) => s,
-                // `Cli::with_settings_from_env` warns about it.
-                Err(e) if e.is_missing_config() => Settings::default(),
-                Err(e) => return Err(Error::Settings(e.location())),
-            },
-        };
+        let settings = self.settings.map_or_else(load_settings, Ok)?;
         let plans = Plans {
             traces: target::plan(Signal::Traces)?,
             metrics: target::plan(Signal::Metrics)?,
@@ -112,26 +169,50 @@ impl Setup {
         };
         target::check_sampler()?;
         let trusted = self.trusted.iter().map(|n| network(n));
-        let rules = Rules {
-            traces: matches!(plans.traces, Plan::On(_)),
-            metrics: matches!(plans.metrics, Plan::On(_)),
-            trusted: trusted.collect::<Result<_, _>>()?,
-            tenant: self.tenant,
-        };
+        let trusted = trusted.collect::<Result<_, _>>()?;
         let filter = self.spans.unwrap_or_else(|| "info".to_owned());
         let filter = EnvFilter::try_new(&filter).map_err(|e| Error::SpanFilter {
             filter,
             reason: e.to_string(),
         })?;
         let events = self.span_events;
-        let resource = Resource::builder().build();
+        let (resource, shared_id) = resource::resource(self.resource);
         let senders = Senders::build(&plans, events, &resource)?;
 
+        let tracer = |name| senders.traces.as_ref().map(|t| t.tracer(name));
+        let queries = Queries::new(
+            self.queries,
+            tracer("rustango_telemetry"),
+            senders
+                .metrics
+                .as_ref()
+                .map(|m| m.meter("rustango_telemetry")),
+        );
+        let queries = queries.map(Arc::new);
+        let rules = Arc::new(Rules {
+            tracer: tracer("rustango_telemetry"),
+            numbers: senders
+                .metrics
+                .as_ref()
+                .map(|m| Numbers::new(&m.meter("rustango_telemetry"), self.body_sizes)),
+            trusted,
+            tenant: self.tenant,
+            pages: Pages::new(&settings.routes),
+            queries: queries.clone(),
+        });
+
         let mut console = console::layers(&settings.logging);
+        if senders.traces.is_some() || senders.metrics.is_some() {
+            let only = filter_fn(is_the_request).with_max_level_hint(LevelFilter::INFO);
+            let requests = Requests(Arc::clone(&rules));
+            console.layers.push(requests.with_filter(only).boxed());
+        }
         if let Some(traces) = &senders.traces {
             // Whatever the filter says: rustango's own spans name operators and
             // double the request span.
-            let ours = filter_fn(move |m| (m.is_span() || events) && !is_rustangos(m));
+            let ours = filter_fn(move |m| {
+                (m.is_span() || events) && !is_rustangos(m) && !holds_sql(m.target())
+            });
             console.layers.push(
                 tracing_opentelemetry::layer()
                     .with_threads(false)
@@ -149,24 +230,26 @@ impl Setup {
             let level = console::level(&settings.logging);
             console.layers.push(
                 OpenTelemetryTracingBridge::new(logs)
-                    .with_filter(level.and(filter_fn(|m| !is_the_exports(m))))
+                    .with_filter(
+                        level.and(filter_fn(|m| !is_the_exports(m) && !holds_sql(m.target()))),
+                    )
                     .boxed(),
             );
+        }
+        // Last: what it does with a query must not come between a line and the
+        // layers that refused it.
+        if let Some(queries) = queries {
+            console.layers.push(queries::layer(queries));
         }
         tracing_subscriber::registry()
             .with(console.layers)
             .try_init()
             .map_err(|_| Error::LogsAlreadySetUp)?;
 
-        opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
-        if let Some(traces) = &senders.traces {
-            opentelemetry::global::set_tracer_provider(traces.clone());
-        }
-        if let Some(metrics) = &senders.metrics {
-            opentelemetry::global::set_meter_provider(metrics.clone());
-        }
+        senders.set_global();
         layer::set_up(rules);
-        for warning in &console.warnings {
+        let headers = target::other_propagators();
+        for warning in console.warnings.iter().chain(&shared_id).chain(&headers) {
             tracing::warn!(target: "rustango_telemetry", "{warning}");
         }
         plans.announce(&resource);
@@ -187,12 +270,11 @@ struct Plans {
 impl Plans {
     /// The one line that says what is sent, where to, and why not.
     fn announce(&self, resource: &Resource) {
-        let service = resource
-            .get(&"service.name".into())
-            .map_or_else(String::new, |v| v.to_string());
+        let service = resource::text(resource, "service.name");
+        let instance = resource::text(resource, "service.instance.id");
         tracing::info!(
             target: "rustango_telemetry",
-            service, traces = %self.traces, metrics = %self.metrics, logs = %self.logs,
+            service, instance, traces = %self.traces, metrics = %self.metrics, logs = %self.logs,
             "telemetry export"
         );
         let grpc = [&self.traces, &self.metrics, &self.logs]
@@ -224,7 +306,7 @@ impl Senders {
         if let Plan::On(target) = &plans.traces {
             let provider = SdkTracerProvider::builder()
                 .with_resource(resource.clone())
-                .with_batch_exporter(export::spans(target, events)?);
+                .with_span_processor(export::spans(target, events)?);
             out.traces = Some(provider.build());
         }
         if let Plan::On(target) = &plans.metrics {
@@ -240,6 +322,25 @@ impl Senders {
             out.logs = Some(provider.build());
         }
         Ok(out)
+    }
+
+    /// For code that asks OpenTelemetry itself.
+    fn set_global(&self) {
+        opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
+        if let Some(traces) = &self.traces {
+            opentelemetry::global::set_tracer_provider(traces.clone());
+        }
+        if let Some(metrics) = &self.metrics {
+            opentelemetry::global::set_meter_provider(metrics.clone());
+        }
+    }
+}
+
+fn load_settings() -> Result<Settings, Error> {
+    match Settings::load_from_env() {
+        // `Cli::with_settings_from_env` warns about it.
+        Err(e) if e.is_missing_config() => Ok(Settings::default()),
+        loaded => loaded.map_err(|e| Error::Settings(e.location())),
     }
 }
 

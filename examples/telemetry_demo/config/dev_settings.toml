@@ -1,0 +1,8 @@
+# telemetry_demo — local development tier
+# Loaded when RUSTANGO_ENV=dev, as docker-compose.yml sets it.
+
+[security]
+# Plain HTTP on this computer: no HSTS, and cookies without `Secure`.
+headers_preset    = "dev"
+hsts_max_age_secs = 0
+secure_cookies    = false

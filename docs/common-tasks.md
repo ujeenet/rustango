@@ -59,6 +59,7 @@ with the code. The pages assume the app from
 | Send a live event to browsers on every server | Use a `ClusterEventBus`: `table` on any database, `connect_postgres` for no delay on PostgreSQL. | [Across processes](websockets.md#across-processes) |
 | Tell AI agents on every server that their tools changed | Call `Cli::mcp_events(McpEvents::new())`. | [MCP](mcp.md) |
 | See where a slow request spends its time | Add the crate `rustango-telemetry` and wrap your routes in `rustango_telemetry::trace(..)`. It sends traces and metrics to an OpenTelemetry collector. | [Telemetry](telemetry.md) |
+| See which background job, cache call, mail or other service was slow | `rustango_telemetry::traced_queue(queue)`, `traced_cache`, `traced_mailer`, `send` and `task`: one line where you make it. | [Telemetry](telemetry.md#jobs-cache-files-mail-and-sign-ins) |
 | Test a view | Wrap your router in `TestClient` and send requests in process, with no server. | [Testing](testing.md#step-1--drive-your-app-with-testclient) |
 | Change or turn off the error pages | Put `errors/404.html` in `templates/`, or set `[errors] enabled = false`. | [Error pages](html-views.md#error-pages) |
 | Say where the database is | Set `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, or one `DATABASE_URL`. | [Where the database is](database-tuning.md#where-the-database-is) |

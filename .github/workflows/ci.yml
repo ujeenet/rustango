@@ -835,6 +835,7 @@ jobs:
         manifest:
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
+          - examples/telemetry_demo/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -868,6 +869,7 @@ jobs:
           - Cargo.toml
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
+          - examples/telemetry_demo/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -940,6 +942,11 @@ jobs:
           # The page promises a build without axum.
           tree="$(cargo tree --locked --no-default-features --features ${{ matrix.backend }})"
           ! grep axum <<< "$tree"
+      # PostgreSQL only: its compose file starts no other database.
+      - name: telemetry_demo
+        if: matrix.backend == 'postgres'
+        working-directory: examples/telemetry_demo
+        run: cargo check --locked --all-targets
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce
         # `--lib --bins`, not `--bins`. Every test in these examples lives
@@ -1291,7 +1298,12 @@ jobs:
               cargo check -p rustango-telemetry --features sqlite --all-targets &&
               cargo check -p rustango-telemetry --features postgres --all-targets &&
               cargo check -p rustango-telemetry --features mysql --all-targets &&
-              cargo test -p rustango-telemetry --features sqlite,tenancy
+              cargo check -p rustango-telemetry --features sqlite,jobs --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,cache --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,storage --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,email --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,login --all-targets &&
+              cargo test -p rustango-telemetry --features sqlite,tenancy,jobs,cache,storage,email,login
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1831,6 +1843,7 @@ jobs:
           binary(=jobs_tenant_tri) |
           binary(=schedules_engine_tri) |
           binary(=schedules_pages_tri) |
+          binary(=telemetry_jobs_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
           binary(=tenant_migrated_hook_tri) |
@@ -1886,6 +1899,7 @@ jobs:
           binary(=atomic_sites_tri) |
           binary(=on_commit_tri) |
           binary(=atomic_options_tri) |
+          binary(=query_spans_live) |
           binary(=raw_helpers_tri) |
           binary(=atomic_request_tri) |
           binary(=atomic_request_tenant_tri) |
@@ -2368,6 +2382,124 @@ jobs:
           name: playwright-report-${{ matrix.backend }}
           path: examples/showcase/e2e/playwright-report
 
+  # The telemetry crate against the real tools: the demo with a collector,
+  # Jaeger and Prometheus, two copies of the site and a worker, and a known
+  # number of visits. Release branches run it on Kubernetes too.
+  telemetry_compat:
+    # Images come from the GHCR mirror, see `postgres_test`.
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: examples/telemetry_demo
+    env:
+      RELEASE: ${{ startsWith(github.head_ref || github.ref_name, 'release/') || startsWith(github.base_ref, 'release/') }}
+    steps:
+      - uses: actions/checkout@v7
+      # The spans hang on what sqlx, the queue, the HTTP client and the request
+      # layers do, so a change there counts as well. Any other PR skips.
+      - name: Does this change touch telemetry?
+        id: touched
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR" ] && [ "$RELEASE" != true ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+            paths='^(crates/rustango-telemetry/|examples/telemetry_demo/|crates/rustango/src/(sql|jobs|http|middleware)/|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+            grep -qE "$paths" <<< "$files" || { echo "no"; exit 0; }
+          fi
+          echo "yes=true" >> "$GITHUB_OUTPUT"
+      - name: Free disk space
+        if: steps.touched.outputs.yes
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+      - name: Images from the mirror, under the names the demo uses
+        if: steps.touched.outputs.yes
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          while read -r ours theirs; do
+            docker pull -q "ghcr.io/ujeenet/$ours"
+            docker tag "ghcr.io/ujeenet/$ours" "$theirs"
+          done <<'IMAGES'
+          ci-postgres:16.16-alpine postgres:16.16-alpine
+          ci-nginx:1.30.9-alpine nginx:1.30.9-alpine
+          ci-otel-collector:0.167.0 otel/opentelemetry-collector-contrib:0.167.0
+          ci-jaeger:2.23.0 jaegertracing/jaeger:2.23.0
+          ci-prometheus:v3.17.0 prom/prometheus:v3.17.0
+          IMAGES
+      - name: Build the demo
+        if: steps.touched.outputs.yes
+        run: >-
+          docker build -q -t rustango-telemetry-demo -f Dockerfile
+          --build-context rust:1.94-bookworm=docker-image://ghcr.io/ujeenet/ci-rust:1.94-bookworm
+          --build-context debian:bookworm-slim=docker-image://ghcr.io/ujeenet/ci-debian:bookworm-slim
+          ../..
+      - name: Two copies, a worker and the tools
+        if: steps.touched.outputs.yes
+        run: |
+          docker compose up --detach --no-build --wait app worker prices gateway collector jaeger prometheus
+          python3 check.py
+      - name: One copy starts again
+        if: steps.touched.outputs.yes
+        run: |
+          docker restart "$(docker compose ps -q app | head -1)"
+          docker compose up --detach --no-build --wait app
+          # The gateway asks for the copies every 5 seconds.
+          sleep 6
+          python3 check.py --after-restart
+      # The control: the check must see what an id shared by two copies breaks.
+      - name: With one id for both copies the numbers are wrong
+        if: steps.touched.outputs.yes
+        run: |
+          docker compose down --volumes
+          compose="docker compose -f docker-compose.yml -f deploy/shared-id.yml"
+          $compose up --detach --no-build --wait app worker prices gateway collector jaeger prometheus
+          python3 check.py --shared-id
+          $compose down --volumes
+      - name: On Kubernetes
+        if: steps.touched.outputs.yes && env.RELEASE == 'true'
+        run: |
+          kind create cluster --wait 3m
+          kind load docker-image rustango-telemetry-demo postgres:16.16-alpine \
+            otel/opentelemetry-collector-contrib:0.167.0 jaegertracing/jaeger:2.23.0 prom/prometheus:v3.17.0
+          kubectl create namespace telemetry-demo
+          kubectl -n telemetry-demo create secret generic telemetry-demo \
+            --from-literal=DB_PASSWORD="$(openssl rand -hex 16)" \
+            --from-literal=RUSTANGO_SECRET_KEY="$(openssl rand -base64 32)" \
+            --from-literal=RUSTANGO_SESSION_SECRET="$(openssl rand -base64 32)" \
+            --from-literal=RUSTANGO_TENANT_ROLE_SECRET="$(openssl rand -base64 32)"
+          kubectl apply -k deploy
+          kubectl -n telemetry-demo wait --for=condition=available deployment --all --timeout=5m
+          # The traffic program makes the visits here. New pods get new names.
+          sleep 20
+          kubectl -n telemetry-demo rollout restart deployment web
+          kubectl -n telemetry-demo rollout status deployment web --timeout=3m
+          kubectl -n telemetry-demo port-forward service/jaeger 16686:16686 &
+          kubectl -n telemetry-demo port-forward service/prometheus 9090:9090 &
+          sleep 5
+          python3 check.py --kubernetes
+      - name: What the programs said
+        if: failure() && steps.touched.outputs.yes
+        run: |
+          docker compose logs --no-color --tail 150 || true
+          kubectl -n telemetry-demo get pods || true
+          kubectl -n telemetry-demo logs -l app=web --tail 100 || true
+
   # Playwright journey through the operator console's tenant-database
   # pages: save a server, create, hand over, rotate, refuse, purge. The
   # app is generated by the scaffolder in the job, so it cannot drift.
@@ -2637,6 +2769,7 @@ jobs:
       - live_parallel
       - postgis_live
       - e2e
+      - telemetry_compat
       - tenant_e2e
       - doc_examples
     steps:

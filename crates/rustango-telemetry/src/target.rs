@@ -226,6 +226,18 @@ fn is_this_machine(uri: &Uri) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// This crate reads and writes `traceparent` only.
+pub(crate) fn other_propagators() -> Option<String> {
+    let asked = var("OTEL_PROPAGATORS")?;
+    let mut names = asked.split(',').map(str::trim);
+    names
+        .any(|n| !matches!(n, "" | "none" | "tracecontext" | "baggage"))
+        .then(|| {
+            "OTEL_PROPAGATORS asks for another header than `traceparent`. This crate knows only that one (`tracecontext`)"
+                .to_owned()
+        })
+}
+
 /// The SDK falls back to "record everything" on a bad sampler, and says so
 /// before the logs exist.
 pub(crate) fn check_sampler() -> Result<(), Error> {
