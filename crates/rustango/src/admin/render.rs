@@ -546,7 +546,8 @@ fn render_named_widget(
             ))
         }
         "color" if matches!(field.ty, FieldType::String) => Some(format!(
-            r#"<input type="color" name="{name}" id="{name}" value="{val}"{required}{readonly}>"#
+            r#"<input type="color" name="{name}" id="{name}" value="{val}"{required}{readonly}>{}"#,
+            no_value_box(field, value, pk_locked)
         )),
         "email" if matches!(field.ty, FieldType::String) => Some(format!(
             r#"<input type="email" name="{name}" id="{name}" value="{val}"{required}{readonly}>"#
@@ -570,7 +571,8 @@ fn render_named_widget(
                 attrs.push_str(&format!(r#" max="{max}""#));
             }
             Some(format!(
-                r#"<input type="range" step="1" name="{name}" id="{name}" value="{val}"{attrs}{readonly}>"#
+                r#"<input type="range" step="1" name="{name}" id="{name}" value="{val}"{attrs}{readonly}>{}"#,
+                no_value_box(field, value, pk_locked)
             ))
         }
         // Unknown name or type mismatch → caller falls through to
@@ -578,6 +580,24 @@ fn render_named_widget(
         // dispatch site (`render_input_with_widget`).
         _ => None,
     }
+}
+
+/// The key of the "No value" box; no field name holds a `-`.
+pub(crate) fn empty_key(field: &FieldSchema) -> String {
+    format!("empty-{}", field.name)
+}
+
+/// The box beside a nullable input that cannot be empty itself, such as a
+/// colour. Ticked, the field has no value, whatever the input posts.
+fn no_value_box(field: &FieldSchema, value: &str, locked: bool) -> String {
+    if locked || !field.nullable {
+        return String::new();
+    }
+    let checked = if value.is_empty() { " checked" } else { "" };
+    format!(
+        r#" <label class="no-value"><input type="checkbox" name="{}" value="1" data-rustango-no-value{checked}> No value</label>"#,
+        escape(&empty_key(field))
+    )
 }
 
 // ============================================================== FK helpers

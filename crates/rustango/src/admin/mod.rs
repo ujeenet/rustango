@@ -40,6 +40,7 @@
 //!   Basic auth middleware.
 
 pub mod access;
+mod account_guard;
 mod action;
 mod audit;
 mod auth;

@@ -416,6 +416,9 @@ p.pager { display: flex; align-items: center; gap: var(--rg-s2); flex-wrap: wrap
 .content .field.is-bool input[type=checkbox]:checked::after { transform: translateX(16px); }
 .content .field.is-bool input[type=checkbox]:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--rg-focus-ring); }
 .error-summary strong { font-weight: 600; }
+/* a colour or slider that may have no value: faded while the box is ticked */
+.content label.no-value { display: inline-flex; align-items: center; gap: 6px; font-size: var(--rg-fs-sm); font-weight: 400; color: var(--rg-fg-muted); white-space: nowrap; }
+.content input:has(+ .no-value > input:checked) { opacity: 0.4; }
 .field-error { margin: 0; font-size: var(--rg-fs-sm); color: var(--rg-error-fg); }
 .inline-form-table .field-error, .inline-form-stacked .field-error { margin-top: var(--rg-s1); }
 /* change form and detail: main column plus a side panel */

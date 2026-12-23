@@ -244,10 +244,17 @@ Override per field with `formfield_overrides = "field:widget"`:
 | `email` | String | `<input type="email">` |
 | `url` | String | `<input type="url">` |
 | `color` | String | `<input type="color">` |
+| `range` | integers | `<input type="range">`, a slider from `min` to `max` |
 | `slug` | String | text input with a slug pattern |
 | `ipaddress` | String | text input with an IP pattern |
 | `json` | Json | monospace `<textarea>` |
 | `hidden` | any | `<input type="hidden">` |
+
+**A colour or slider with no value.** A browser cannot show an empty colour or slider: it
+sends black, or the middle of the slider. So a nullable field with the `color` or `range`
+widget gets a "No value" box beside it. While the box is ticked, the field is saved as empty.
+Picking a value unticks it. Tick it again to clear the field. A script that posts the form
+ticks it with `empty-<field>=1`.
 
 **Line breaks.** Browsers send every line break as CRLF. The admin saves new and edited
 text with LF. Text that differs from the stored one only in its line breaks was not

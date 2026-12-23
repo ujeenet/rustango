@@ -16,6 +16,40 @@ mod secrets;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
+/// A parent whose text key pins the user of that name inline.
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "acu_badge")]
+pub struct Badge {
+    #[rustango(primary_key, max_length = 64)]
+    pub code: String,
+    #[rustango(max_length = 32)]
+    pub note: String,
+}
+
+rustango::register_admin_inline!(
+    parent = "acu_badge",
+    child = "rustango_users",
+    fk = "username",
+    fields = &["active"],
+);
+
+/// The same for operators, on the registry.
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "acu_op_badge", scope = "registry")]
+pub struct OpBadge {
+    #[rustango(primary_key, max_length = 64)]
+    pub code: String,
+    #[rustango(max_length = 32)]
+    pub note: String,
+}
+
+rustango::register_admin_inline!(
+    parent = "acu_op_badge",
+    child = "rustango_operators",
+    fk = "username",
+    fields = &["active"],
+);
+
 fn slug() -> rustango::core::tenant::TenantSlug {
     rustango::core::tenant::TenantSlug::new(1, "t")
 }
@@ -33,6 +67,8 @@ async fn setup(pool: &Pool) {
     rustango::testkit::add_missing_columns::<rustango::admin::AdminUser>(pool)
         .await
         .expect("admin user columns");
+    rustango::testkit::matrix::fresh_table::<Badge>(pool).await;
+    rustango::testkit::matrix::fresh_table::<OpBadge>(pool).await;
 }
 
 /// Unique per run: the shared tables keep earlier runs' rows.
@@ -65,6 +101,7 @@ async fn send_as(
         "/rustango_shared_sso_providers",
         "/rustango_operators",
         "/rustango_orgs",
+        "/acu_op_badge",
     ];
     let app = if registry.iter().any(|t| uri.starts_with(t)) {
         builder.registry_mode()
@@ -847,6 +884,91 @@ async fn link_sources(pool: &Pool, subjects: &[&str]) -> Vec<Option<String>> {
     out
 }
 
+/// Save the parent `uri` with its one inline row `id` of `child`, and `set`.
+async fn save_inline(
+    pool: &Pool,
+    uri: &str,
+    child: &str,
+    id: i64,
+    set: &str,
+) -> (StatusCode, String) {
+    let body = format!(
+        "note=n&{child}-TOTAL_FORMS=1&{child}-INITIAL_FORMS=1&{child}-0-id={id}{}",
+        if set.is_empty() {
+            String::new()
+        } else {
+            format!("&{child}-0-{set}")
+        }
+    );
+    send(pool, Method::POST, uri, body).await
+}
+
+/// A user deleted in an inline row takes its links along, so a later user
+/// with the same id is not signed in through them.
+async fn inline_delete_of_a_user_deletes_its_links(pool: &Pool) {
+    use rustango::auth::sso::link::{create_link, linked_user, ProviderKey};
+    let name = unique("inl");
+    let (status, body) = create_user(pool, &name, &secrets::password("pw-inline-gone")).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let id = user_pk(pool, &name).await;
+    let tenant = seed_link(pool, "tenant", id).await;
+    let admin = seed_link(pool, "admin", id).await;
+    let (key, subject) = (ProviderKey::app("acu-app").unwrap(), unique("app"));
+    create_link(pool, &key, &subject, id).await.unwrap();
+    let badge = Badge {
+        code: name.clone(),
+        note: "n".into(),
+    };
+    badge.insert(pool).await.expect("badge");
+    let uri = format!("/acu_badge/{name}");
+    let (status, body) = save_inline(pool, &uri, "rustango_users", id, "DELETE=on").await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let gone = User::objects().where_(User::id.eq(id)).fetch(pool).await;
+    assert!(gone.unwrap().is_empty(), "the user is still there");
+
+    // The next user of that id.
+    let mut next = User::new(unique("nxt"), "x");
+    next.id = rustango::sql::Auto::Set(id);
+    next.insert(pool).await.expect("same id again");
+    let link = linked_user(pool, &key, &subject).await.unwrap();
+    assert!(link.is_none(), "the old link signs in user {id}: {link:?}");
+    assert_eq!(
+        link_sources(pool, &[&tenant, &admin]).await,
+        [None, Some("admin".to_owned())]
+    );
+}
+
+/// An inline row can neither delete nor deactivate the last active operator.
+async fn inline_rows_keep_the_last_active_operator(pool: &Pool) {
+    use rustango::tenancy::Operator;
+    Operator::objects()
+        .where_(Operator::active.eq(true))
+        .update()
+        .set_typed(Operator::active.set(false))
+        .execute(pool)
+        .await
+        .unwrap();
+    let name = unique("iop");
+    let id = seed_operator(pool, &name).await;
+    let badge = OpBadge {
+        code: name.clone(),
+        note: "n".into(),
+    };
+    badge.insert(pool).await.expect("badge");
+    let uri = format!("/acu_op_badge/{name}");
+    // An unticked box is not sent.
+    for set in ["DELETE=on", ""] {
+        let (status, html) = save_inline(pool, &uri, "rustango_operators", id, set).await;
+        assert_eq!(status, StatusCode::OK, "`{set}` was saved: {html}");
+        assert!(html.contains("last active operator"), "{html}");
+        assert_eq!(active_operators(pool).await, [id], "`{set}`");
+    }
+    let other = seed_operator(pool, &unique("iother")).await;
+    let (status, html) = save_inline(pool, &uri, "rustango_operators", id, "DELETE=on").await;
+    assert!(status.is_redirection(), "{status}: {html}");
+    assert_eq!(active_operators(pool).await, [other]);
+}
+
 /// Deleting a user in the admin deletes its links, so a later user given
 /// the same id does not sign in through them; an `admin` link points into
 /// the admin's own user table and stays.
@@ -1078,6 +1200,8 @@ tri_dialect_test! {
         superuser_rows_are_superuser_only,
         admin_password_fields_apply_the_policy,
         deleting_a_user_deletes_its_links,
+        inline_delete_of_a_user_deletes_its_links,
+        inline_rows_keep_the_last_active_operator,
         admin_link_sources_follow_the_database,
     ],
 }

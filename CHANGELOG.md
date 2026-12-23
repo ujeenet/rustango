@@ -58,6 +58,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Security
 
 - The sign-in hand-off value is now hidden in logs.
+- Deleting a user in an admin inline row deletes that user's SSO links, as the delete page does. Before, the links stayed, and a later user given the same id could be signed in through them. An inline row can no longer delete or deactivate the last active operator.
 - A user edited or added in an admin inline row gets a hashed password that passed the password policy, and unticking `active` there ends their sessions. Before, the typed password was stored as it was. Inline rows now run every `AdminDerivedField` hook, as the row's own page does. See UPGRADING.md.
 - The audit log stores `[set]` or `[changed]` for a foreign key whose target key is a secret, such as a session's token. Before, it stored the key itself. Rows written before keep it: remove them with `audit-cleanup` if you audit such a table.
 - The audit log masks a secret column that only a custom user model has, or any other model sharing a table. Before, it checked just the first model on the table, often the built-in `User`, and stored the value.
@@ -100,6 +101,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Rows an MCP tool changes are in the audit log under the agent (`mcp:agent:<id>`). Before, they were logged as `system`.
+- An empty nullable field with the `color` or `range` widget stays empty when the admin form is saved. Browsers send black or the middle value for it, and the admin stored that. The input now has a "No value" box, on the form and in inline rows, which also clears a value.
 - A refused admin form says what is wrong in plain words, such as "Rating must be a whole number.", and marks that input, in inline rows too. Before, it showed the Rust type and the parser's error. The save bar now sits flush at the end of the page.
 - Saving a parent in the admin no longer undoes another user's edit of an inline row. Only the fields you changed in a row are written; a row you did not touch gets no update, audit entry, signal or hook call. If both of you changed the same field, the last save wins. Before, every inline row was written back as the page had shown it.
 - The admin no longer changes line breaks in text nobody edited. Browsers send CRLF, so saving a form rewrote text stored with LF, logged it as a change, and an inline row the user may not change refused the whole save. Text that is edited is now saved with LF line breaks.

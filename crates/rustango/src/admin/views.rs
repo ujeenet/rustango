@@ -13,6 +13,7 @@ use crate::core::{
 use axum::extract::{Path, Query};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 
+use super::account_guard::AccountRemoval;
 use super::errors::AdminError;
 use super::fk_choices::FkChoices;
 use super::form_refusal::FormRefusal;
@@ -2695,7 +2696,7 @@ pub(crate) async fn create_submit(
     }
 
     let pk_field = primary_key_or_internal(model)?;
-    settle_line_breaks(model, &mut form, None);
+    settle_posted(model, &mut form, None);
     // A refused save shows the form again with what was typed.
     let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
     let refused = |why: FormRefusal| async move {
@@ -3076,14 +3077,23 @@ pub(super) fn lf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// What the browser posted, as the user meant it; run before `form` is parsed.
+/// A ticked "No value" box empties its input, a colour or a slider.
+///
 /// A browser submits CRLF line breaks, and drops the first one of a textarea.
 /// Text that differs from the stored one only so becomes the stored text;
-/// any other text is saved with LF. Run before `form` is parsed.
-pub(super) fn settle_line_breaks(
+/// any other text is saved with LF.
+pub(super) fn settle_posted(
     model: &'static crate::core::ModelSchema,
     form: &mut HashMap<String, String>,
     before: Option<&serde_json::Value>,
 ) {
+    let cfg = admin_config_or_default(model);
+    for f in model.scalar_fields() {
+        if super::helpers::says_no_value(&cfg, f, form, "") {
+            form.insert(f.name.to_owned(), String::new());
+        }
+    }
     for f in model
         .scalar_fields()
         .filter(|f| f.ty == crate::core::FieldType::String)
@@ -3318,7 +3328,7 @@ pub(crate) async fn update_submit(
         });
     }
 
-    settle_line_breaks(model, &mut form, pre_update_row.as_ref());
+    settle_posted(model, &mut form, pre_update_row.as_ref());
     // A refused save shows the form again with what was typed.
     let again_pk = (pk_value.clone(), pk_raw.clone());
     let (state_ref, parts_ref, form_ref, again_pk_ref) = (&state, &parts, &form, &again_pk);
@@ -3598,6 +3608,7 @@ pub(crate) async fn update_submit(
                 E::MaxNum { child } => format!("{} allows no more rows here.", child.name).into(),
                 #[cfg(feature = "tenancy")]
                 E::Claim { child, error } => claim_refusal(child, error),
+                E::Accounts(why) => why.into(),
                 E::Forbidden { child, action } => {
                     return Err(AdminError::Forbidden {
                         table: child.table.to_owned(),
@@ -3775,8 +3786,7 @@ pub(crate) async fn delete_submit(
     let list_url = format!("{}/{}", state.config.admin_prefix, model.table);
     // An `audit(...)` model's entry commits with the write, as on edit (#2390).
     let emit = crate::orm::audit::DiffEmit::for_model(model);
-    #[cfg(feature = "sso")]
-    let links = user_links(&state, model).await?;
+    let accounts = AccountRemoval::of(&state.pool, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
     // Judged again on the row locked here: the read above may be stale.
     let scope = RowScope::of(model, &parts);
@@ -3820,14 +3830,11 @@ pub(crate) async fn delete_submit(
     };
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     let grant_pk = pk_value.clone();
-    #[cfg(feature = "tenancy")]
-    let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
-        &mut tx,
-        model.table,
+    let (rows, pks) = (
         std::slice::from_ref(&before_row),
-    )
-    .await
-    {
+        std::slice::from_ref(&pk_value),
+    );
+    let left = match accounts.before(&mut tx, model.table, rows, pks).await {
         Ok(w) => w,
         Err(e) => {
             rollback_quietly(tx, model.table).await;
@@ -3841,16 +3848,6 @@ pub(crate) async fn delete_submit(
         stamp.where_clause = scope.constrain(stamp.where_clause);
         crate::sql::update_tx(&stamp, &mut tx).await
     } else {
-        #[cfg(feature = "sso")]
-        if let Some(links) = &links {
-            if let Err(e) = links
-                .drop_tx(&mut tx, std::slice::from_ref(&pk_value))
-                .await
-            {
-                rollback_quietly(tx, model.table).await;
-                return Err(e.into());
-            }
-        }
         let by_pk = DeleteQuery::by_pk(model, pk_field.column, pk_value).where_clause;
         let query = DeleteQuery::new(model, scope.constrain(by_pk));
         if let Err(e) = refuse_cascade(&state, &parts, &mut tx, &query).await {
@@ -3870,10 +3867,9 @@ pub(crate) async fn delete_submit(
         rollback_quietly(tx, model.table).await;
         return Ok(Redirect::to(&list_url).into_response());
     }
-    #[cfg(feature = "tenancy")]
-    if let Err(e) = operators.check(&mut tx).await {
+    if let Err(e) = accounts_left(left, &mut tx, &pk_raw).await {
         rollback_quietly(tx, model.table).await;
-        return Err(operator_refusal(e, pk_raw));
+        return Err(e);
     }
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     if let Err(e) = grants
@@ -3940,18 +3936,6 @@ pub(super) fn cascade_denied(
         .into_iter()
         .filter(|(t, how)| !state.allows(t, how.perm()))
         .collect()
-}
-
-/// The SSO links a hard delete of `model`'s users takes with it (soft delete keeps them).
-#[cfg(feature = "sso")]
-async fn user_links(
-    state: &AppState,
-    model: &'static crate::core::ModelSchema,
-) -> Result<Option<crate::auth::sso::link::UserLinks>, AdminError> {
-    if model.soft_delete_column.is_some() {
-        return Ok(None);
-    }
-    Ok(crate::auth::sso::link::UserLinks::of(&state.pool, model.table).await?)
 }
 
 /// A failed hard delete: a 409 naming who still points at the row when
@@ -4209,11 +4193,7 @@ pub(crate) async fn action_submit(
     };
     // An `audit(...)` model's entries commit with the write (#2390).
     let emit = crate::orm::audit::DiffEmit::for_model(model);
-    #[cfg(feature = "sso")]
-    let links = match builtin {
-        Some(BuiltinWrite::HardDelete) => user_links(&state, model).await?,
-        _ => None,
-    };
+    let accounts = AccountRemoval::of(&state.pool, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
     // Judged again on the rows locked here: the read above may be stale. A
     // row deleted or moved out of scope since keeps its own write (#1929).
@@ -4291,13 +4271,9 @@ pub(crate) async fn action_submit(
         send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
         return done(is_delete);
     };
-    #[cfg(feature = "tenancy")]
-    let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
-        &mut tx,
-        model.table,
-        &before_rows,
-    )
-    .await
+    let left = match accounts
+        .before(&mut tx, model.table, &before_rows, &pk_values)
+        .await
     {
         Ok(w) => w,
         Err(e) => {
@@ -4305,13 +4281,6 @@ pub(crate) async fn action_submit(
             return Err(e.into());
         }
     };
-    #[cfg(feature = "sso")]
-    if let Some(links) = &links {
-        if let Err(e) = links.drop_tx(&mut tx, &pk_values).await {
-            rollback_quietly(tx, model.table).await;
-            return Err(e.into());
-        }
-    }
     if matches!(builtin, BuiltinWrite::HardDelete) {
         for chunk in pk_values.chunks(BULK_WRITE_CHUNK) {
             let keys = Filter::new(pk_field.column, Op::In, SqlValue::List(chunk.to_vec()));
@@ -4330,10 +4299,9 @@ pub(crate) async fn action_submit(
         // Only a hard delete can hit an FK; else this is `Err(e.into())`.
         return refused_delete(&state, &parts, model, e);
     }
-    #[cfg(feature = "tenancy")]
-    if let Err(e) = operators.check(&mut tx).await {
+    if let Err(e) = accounts_left(left, &mut tx, "").await {
         rollback_quietly(tx, model.table).await;
-        return Err(operator_refusal(e, String::new()));
+        return Err(e);
     }
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     if let Err(e) = grants.check(&mut tx, acting.as_ref(), &pk_values).await {
@@ -4463,11 +4431,14 @@ fn grant_refusal(
 }
 
 /// A refused last-active-operator write: a 400; a driver error stays one.
-#[cfg(feature = "tenancy")]
-fn operator_refusal(e: crate::tenancy::operators::OperatorError, pk: String) -> AdminError {
-    match e {
-        crate::tenancy::operators::OperatorError::Driver(e) => e.into(),
-        e => AdminError::BadRequest(format!("operator {pk}: {e}")),
+async fn accounts_left(
+    left: super::account_guard::AccountsLeft,
+    tx: &mut crate::sql::PoolTx<'_>,
+    pk: &str,
+) -> Result<(), AdminError> {
+    match left.check(tx).await? {
+        Some(why) => Err(AdminError::BadRequest(format!("operator {pk}: {why}"))),
+        None => Ok(()),
     }
 }
 
