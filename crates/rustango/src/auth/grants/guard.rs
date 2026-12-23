@@ -71,6 +71,18 @@ pub enum GrantRefusal {
         /// The codename written.
         codename: String,
     },
+    /// A name is longer than its column holds; nothing was written.
+    #[error("`{model}.{field}` takes at most {max} characters, got {actual}")]
+    TooLong {
+        /// The model, e.g. `RolePermission`.
+        model: &'static str,
+        /// The field, e.g. `codename`.
+        field: &'static str,
+        /// The column's `max_length`.
+        max: u32,
+        /// The length given, in characters.
+        actual: u32,
+    },
 }
 
 /// Who makes a grant change: trusted, or a holder the rule judges.

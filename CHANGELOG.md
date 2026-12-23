@@ -75,6 +75,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The role and grant functions refuse a name longer than its column with the new `GrantRefusal::TooLong`, before they open a transaction. Before, a grant failed with a general query error, a revoke did nothing and returned `Ok`, and `seed_reserved_codename` left it to the database, where MySQL without strict mode cuts the name. `max_codename_len()` and `max_role_name_len()` give the limits.
 - The auth gates (`login_required`, `user_passes_test`, `permission_required` and their `_or_401` / `_or_403` forms) answer a failed tenant, session or user read with `503` and `Retry-After`. Before, a signed-in user got `401` or was sent to the login page during an outage or a pool timeout.
 - Route layers are built once on every serve path, also behind the engine v2 boot gate and on each host branch of a tenancy server. Before, there they were built again per request, so a layer's own state, such as a `ConcurrencyLimitLayer`'s limit, was not shared.
 - With a custom user model on `rustango_users`, FK write checks, `where_has` scopes, template views, fixtures and content types use it, not the framework `User`. The admin and the migrations now pick a table's model by the same rule.
