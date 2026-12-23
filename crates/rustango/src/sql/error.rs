@@ -855,17 +855,18 @@ const fn transient_sqlite(code: i32) -> bool {
     matches!(code & 0xff, 5 | 6)
 }
 
-/// SQLSTATE class 22 (data) or 23 (integrity).
+/// SQLSTATE class 22 (data) or 23 (integrity), or a trigger's own PL/pgSQL
+/// `RAISE EXCEPTION` (P0001).
 #[cfg(any(feature = "_axum", test))]
 fn refused_value_sqlstate(state: &str) -> bool {
-    state.starts_with("22") || state.starts_with("23")
+    state.starts_with("22") || state.starts_with("23") || state == "P0001"
 }
 
 /// The same classes, and those MySQL files under a general SQLSTATE: truncated
-/// (1265), no default (1364), wrong value (1366), CHECK (3819).
+/// (1265), no default (1364), wrong value (1366), a trigger's `SIGNAL` (1644), CHECK (3819).
 #[cfg(any(all(feature = "mysql", feature = "_axum"), test))]
 fn refused_value_mysql(number: u16, state: Option<&str>) -> bool {
-    matches!(number, 1265 | 1364 | 1366 | 3819) || state.is_some_and(refused_value_sqlstate)
+    matches!(number, 1265 | 1364 | 1366 | 1644 | 3819) || state.is_some_and(refused_value_sqlstate)
 }
 
 /// Any extended code of CONSTRAINT (19) or MISMATCH (20).
@@ -1326,7 +1327,7 @@ mod error_class_tests {
     /// on demand.
     #[test]
     fn only_data_and_constraint_codes_refuse_a_value() {
-        for s in ["22001", "22P02", "23502", "23514"] {
+        for s in ["22001", "22P02", "23502", "23514", "P0001"] {
             assert!(refused_value_sqlstate(s), "{s}");
         }
         for s in ["57014", "53100", "57P01", "XX000", "42703"] {
@@ -1337,6 +1338,7 @@ mod error_class_tests {
             (1062, "23000"),
             (1406, "22001"),
             (1452, "23000"),
+            (1644, "45000"),
             (3819, "HY000"),
         ] {
             assert!(refused_value_mysql(n, Some(s)), "{n}");

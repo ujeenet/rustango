@@ -107,22 +107,56 @@ async fn a_lock_timeout_is_a_503(pool: &Pool) {
     }
 }
 
-/// A ViewSet write: a value the database refuses is a 400, a server that is
-/// set up wrong (here a column that is gone) a 500.
-async fn only_a_refused_value_is_a_400(pool: &Pool) {
+/// The status of a ViewSet's create.
+async fn create(pool: &Pool, id: i64, name: &str) -> u16 {
+    let req = Request::post("/teams")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"id": id, "name": name}).to_string()))
+        .unwrap();
     let app = ViewSet::for_model(Team::SCHEMA, &["id", "name"])
         .allow_anonymous()
         .router("/teams", pool.clone());
-    let create = |id: i64, name: &'static str| {
-        let app = app.clone();
-        async move {
-            let req = Request::post("/teams")
-                .header("content-type", "application/json")
-                .body(Body::from(json!({"id": id, "name": name}).to_string()))
-                .unwrap();
-            app.oneshot(req).await.unwrap().status().as_u16()
-        }
+    app.oneshot(req).await.unwrap().status().as_u16()
+}
+
+/// Run `sql` as text: MySQL cannot prepare `CREATE TRIGGER`.
+async fn exec_text(pool: &Pool, sql: &str) {
+    use rustango::testkit::sql::raw_sql;
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => drop(raw_sql(sql).execute(p).await.expect(sql)),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => drop(raw_sql(sql).execute(p).await.expect(sql)),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(p) => drop(raw_sql(sql).execute(p).await.expect(sql)),
+        _ => unreachable!("unhandled variant"),
+    }
+}
+
+/// A trigger's own error refuses the value, on every backend.
+async fn a_triggers_refusal_is_a_400(pool: &Pool) {
+    let sql: &[&str] = match pool.dialect().kind() {
+        DialectKind::Postgres => &[
+            "CREATE OR REPLACE FUNCTION uerr_refuse() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'no more teams'; END $$",
+            "CREATE TRIGGER uerr_refuse BEFORE INSERT ON uerr_team \
+             FOR EACH ROW EXECUTE FUNCTION uerr_refuse()",
+        ],
+        DialectKind::Mysql => &["CREATE TRIGGER uerr_refuse BEFORE INSERT ON uerr_team \
+             FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no more teams'"],
+        _ => &["CREATE TRIGGER uerr_refuse BEFORE INSERT ON uerr_team \
+             BEGIN SELECT RAISE(ABORT, 'no more teams'); END"],
     };
+    for s in sql {
+        exec_text(pool, s).await;
+    }
+    assert_eq!(create(pool, 2, "blue").await, 400);
+}
+
+/// A ViewSet write: a value the database refuses is a 400, a server that is
+/// set up wrong (here a column that is gone) a 500.
+async fn only_a_refused_value_is_a_400(pool: &Pool) {
+    let create = |id, name| create(pool, id, name);
     let gone = "ALTER TABLE uerr_team DROP COLUMN note";
     let check = "ALTER TABLE uerr_team ADD COLUMN note INT NOT NULL";
     if pool.dialect().kind() != DialectKind::Sqlite {
@@ -145,5 +179,6 @@ tri_dialect_test! {
         each_error_has_its_status,
         a_lock_timeout_is_a_503,
         only_a_refused_value_is_a_400,
+        a_triggers_refusal_is_a_400,
     ]
 }

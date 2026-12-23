@@ -257,7 +257,6 @@ untouched.
   | the same: deadlock, lock timeout, no free connection | 500 | 503 with `Retry-After` |
   | A ViewSet write on PostgreSQL whose lock wait ran out, or a missed `NOWAIT` lock on PostgreSQL or MySQL | 400 | 503 with `Retry-After` |
   | A ViewSet write that fails for the server's sake: a statement timeout, a full disk, a missing column | 400 | 500 `internal_error` |
-  | A ViewSet write refused by a trigger's own error (`RAISE EXCEPTION`, `SIGNAL`), unless it sets a SQLSTATE of class 22 or 23 | 400 | 500 `internal_error` |
   | A query in a write hook: a unique value is taken | 500 | 409 `conflict` |
   | `atomic_requests`: a unique value is taken, found only at `COMMIT` | 500 | 409 `conflict` |
   | `atomic_requests`: a lock wait that ran out at `COMMIT` on PostgreSQL | 500 | 503 with `Retry-After` |

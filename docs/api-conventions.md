@@ -264,7 +264,7 @@ A handler that returns `RustangoResult<T>` can use `?` on a database call. The a
 
 `find` gives you an `Option`, so there you say it yourself: `.ok_or_else(|| ApiError::not_found("no such post"))`.
 
-A ViewSet uses the same rules for its writes. There, a value the database refuses (too long, a broken rule, no such parent row) is the client's fault, so it is a 400. A server that is in trouble (a full disk, a statement that ran too long, a missing column) is still a 500.
+A ViewSet uses the same rules for its writes. There, a value the database refuses (too long, a broken rule, no such parent row, a trigger that says no) is the client's fault, so it is a 400. A server that is in trouble (a full disk, a statement that ran too long, a missing column) is still a 500.
 
 ### One error format
 
