@@ -1,8 +1,26 @@
 //! SQL writer & executor errors.
 
-#[cfg(all(feature = "_dynmodels", feature = "_axum"))]
-use crate::__dynmodels::RuleText;
 use crate::core::QueryError;
+
+/// One rule of a table in words, for the person whose row breaks it. Passed
+/// with each request: a text that people type is never leaked.
+#[cfg(feature = "_dynmodels")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleText {
+    /// The constraint's name in the database.
+    pub name: String,
+    pub says: String,
+    /// The columns it is about.
+    pub columns: Vec<String>,
+}
+
+#[cfg(feature = "_dynmodels")]
+impl RuleText {
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!("This breaks the rule {}.", self.says)
+    }
+}
 
 /// Raised while lowering a `SelectQuery` to a parameterized statement.
 #[derive(Debug, thiserror::Error)]
@@ -674,7 +692,7 @@ fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
 
 /// The check in a SQLite (`CHECK constraint failed: x`), MySQL (`Check
 /// constraint 'x' is violated.`) or MariaDB (``CONSTRAINT `x` failed for …``) message.
-#[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+#[cfg(feature = "_dynmodels")]
 fn violated_check_in(msg: &str) -> Option<&str> {
     if let Some(name) = msg.strip_prefix("CHECK constraint failed: ") {
         return Some(name);
@@ -688,7 +706,7 @@ fn violated_check_in(msg: &str) -> Option<&str> {
 
 impl ExecError {
     /// The one of `rules` that refused the write.
-    #[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn broken_rule<'r>(&self, rules: &'r [RuleText]) -> Option<&'r RuleText> {
         if self.refusal() != Some(Refusal::Check) {
             return None;

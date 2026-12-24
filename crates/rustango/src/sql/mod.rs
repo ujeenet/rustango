@@ -37,7 +37,7 @@ mod compiled;
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
 mod dialect;
-mod error;
+pub(crate) mod error;
 pub(crate) mod executor;
 mod foreign_key;
 mod geometry;

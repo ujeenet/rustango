@@ -38,4 +38,5 @@ auth::grants -> tenancy: a source returns TenancyError
 auth::permissions -> admin: ACCESS_ADMIN_CODENAME is defined with the admin access rule
 __dynmodels -> tenancy: a tenant router resolves the request's org pool
 __dynmodels -> tenancy::extractors: a tenant router refuses with TenantRejection
+__dynmodels -> admin: the add-on's admin pages read AdminViewCtx, the picked rows and AdminUser
 migrate -> admin: the system chain seeds the managed staff role

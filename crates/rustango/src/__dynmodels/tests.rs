@@ -76,7 +76,6 @@ const NAMES: &[&str] = &[
     "struct Pinned",
     "struct RegisterOfTables",
     "struct RequestPin",
-    "struct RuleText",
     "struct Savepoint",
     "struct StoredQuery",
     "struct TableChange",
@@ -116,7 +115,10 @@ fn the_seam_has_these_names_and_no_other() {
     found.sort();
     assert_eq!(found, NAMES);
     // Re-exported from its own files only, so no other module leaks in through a `use`.
-    let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
+    // `RuleText` alone is lower: the errors of the database speak its words.
+    let lower = "pub use crate::sql::error::RuleText;";
+    let uses = root.lines().filter(|l| l.starts_with("pub use"));
+    let uses: Vec<&str> = uses.filter(|l| *l != lower).collect();
     assert!(
         uses.iter().all(|u| ["web", "admin", "ddl", "limit"]
             .iter()

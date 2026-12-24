@@ -21,6 +21,7 @@ use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::v2::typemap;
 use crate::query::QuerySet;
+pub use crate::sql::error::RuleText;
 use crate::sql::executor::row_to_json::Cell as RowCell;
 use crate::sql::schema_alias::{self, in_tenant_schema};
 use crate::sql::{
@@ -517,24 +518,6 @@ pub struct LiveIndex {
     pub unique: bool,
     /// It covers only the rows of its `WHERE`.
     pub partial: bool,
-}
-
-/// One rule of a table in words, for the person whose row breaks it. Passed
-/// with each request: a text that people type is never leaked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuleText {
-    /// The constraint's name in the database.
-    pub name: String,
-    pub says: String,
-    /// The columns it is about.
-    pub columns: Vec<String>,
-}
-
-impl RuleText {
-    #[must_use]
-    pub fn message(&self) -> String {
-        format!("This breaks the rule {}.", self.says)
-    }
 }
 
 /// Why the database refused the values of a row of a table with `rules`, for
