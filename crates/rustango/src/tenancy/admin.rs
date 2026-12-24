@@ -1968,8 +1968,7 @@ async fn pending_signups(
             return forbidden("You need the `sso.approve_signup` permission to decide sign-ups.")
         }
         Err(e) => {
-            let body = crate::error::body::server_error_body("pending sign-ups", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
         }
     }
     if *method == axum::http::Method::POST {
@@ -2005,8 +2004,7 @@ async fn pending_signups(
                     return forbidden("No one decides their own sign-up.")
                 }
                 Err(e) => {
-                    let body = crate::error::body::server_error_body("decide sign-up", &e);
-                    return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+                    return crate::http::api_errors::ApiError::page_fault("decide sign-up", &e);
                 }
             };
         return flash::signed_redirect(&cfg.secret, &url, flash);
@@ -2017,8 +2015,7 @@ async fn pending_signups(
     let rows = match approval::pending_signups(pool).await {
         Ok(r) => r,
         Err(e) => {
-            let body = crate::error::body::server_error_body("pending sign-ups", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
         }
     };
     let mut listed = Vec::with_capacity(rows.len());
@@ -2237,8 +2234,10 @@ async fn change_password_submit(
         Ok(true) => {}
         Ok(false) => return redir_err("Your password changed meanwhile; please try again."),
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", error = %e, "change-password update");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "update failed").into_response();
+            return crate::http::api_errors::ApiError::page_fault(
+                "tenant admin: change-password update",
+                &e,
+            );
         }
     }
     // The old cookie no longer matches the hash: re-issue this one, so only

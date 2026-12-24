@@ -62,7 +62,7 @@ pub(super) async fn audit_list(
     let total = match crate::orm::audit::count(&state.registry, &filter).await {
         Ok(n) => n,
         Err(e) => {
-            return super::server_error("could not count the audit log", &e);
+            return super::registry_fault("could not count the audit log", &e);
         }
     };
     let paged = Paged::from_total(total, q.page);
@@ -71,7 +71,7 @@ pub(super) async fn audit_list(
         match crate::orm::audit::list(&state.registry, &filter, paged.limit, paged.offset).await {
             Ok(e) => e,
             Err(e) => {
-                return super::server_error("could not read the audit log", &e);
+                return super::registry_fault("could not read the audit log", &e);
             }
         };
 

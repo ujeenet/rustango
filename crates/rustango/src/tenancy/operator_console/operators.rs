@@ -130,7 +130,7 @@ async fn page(
         match super::Paged::of_model(&state.registry, auth::Operator::SCHEMA, requested_page).await
         {
             Ok(p) => p,
-            Err(e) => return super::server_error("operator_console", &e),
+            Err(e) => return super::registry_fault("operator_console", &e),
         };
     let rows: Vec<auth::Operator> = match auth::Operator::objects()
         .order_by(&[("username", false)])
@@ -141,7 +141,7 @@ async fn page(
     {
         Ok(r) => r,
         Err(e) => {
-            return super::server_error("could not read the operator list", &e);
+            return super::registry_fault("could not read the operator list", &e);
         }
     };
     let me = match super::operator_id(op) {
@@ -161,7 +161,7 @@ async fn page(
     .await
     {
         Ok(n) => usize::try_from(n).unwrap_or(usize::MAX),
-        Err(e) => return super::server_error("operator_console", &e),
+        Err(e) => return super::registry_fault("operator_console", &e),
     };
 
     let view = rows

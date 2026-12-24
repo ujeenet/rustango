@@ -115,6 +115,7 @@ impl IntoResponseParts for KeepBody {
 #[cfg(any(
     feature = "admin",
     feature = "template_views",
+    feature = "tenancy",
     feature = "_http_layers"
 ))]
 pub(crate) fn with_page_words(mut res: Response) -> Response {

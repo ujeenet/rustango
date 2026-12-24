@@ -1452,6 +1452,12 @@ pub trait RetryError: From<ExecError> {
     fn is_transient(&self) -> bool {
         self.exec_error().is_some_and(ExecError::is_transient)
     }
+
+    /// Whether the database is away. For the framework's error answers; not public API.
+    #[doc(hidden)]
+    fn __is_outage(&self) -> bool {
+        self.exec_error().is_some_and(ExecError::is_outage)
+    }
 }
 
 impl RetryError for ExecError {

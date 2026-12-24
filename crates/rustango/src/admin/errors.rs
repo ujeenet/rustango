@@ -74,6 +74,8 @@ pub enum AdminError {
         details: serde_json::Value,
     },
     Internal(String),
+    /// The database is busy or away. Renders as a 503 with `Retry-After`.
+    Unavailable(crate::sql::ExecError),
 }
 
 /// Postgres SQLSTATE for "undefined table". Used to spot the "model
@@ -156,10 +158,7 @@ fn undefined_table_error(e: &sqlx::Error) -> Option<String> {
 
 impl From<sqlx::Error> for AdminError {
     fn from(e: sqlx::Error) -> Self {
-        if let Some(table) = undefined_table_error(&e) {
-            return Self::TableMissing { table };
-        }
-        Self::Internal(crate::sql::driver_message(&e))
+        crate::sql::ExecError::Driver(e).into()
     }
 }
 
@@ -190,6 +189,9 @@ impl From<crate::sql::ExecError> for AdminError {
         // check still runs and hosts get `TableMissing`, not a 500.
         if let Some(table) = missing_table(&e) {
             return Self::TableMissing { table };
+        }
+        if e.is_transient() || e.is_lock_wait() || e.is_outage() {
+            return Self::Unavailable(e);
         }
         Self::Internal(e.to_string())
     }
@@ -267,6 +269,7 @@ impl IntoResponse for AdminError {
                 &message,
                 ApiError::conflict(message.clone()).with_details(details),
             ),
+            Self::Unavailable(e) => ApiError::page_fault("admin", &e),
             Self::Internal(msg) => {
                 // Log the raw message for the operator and return a
                 // generic body. The raw text can hold table names,
