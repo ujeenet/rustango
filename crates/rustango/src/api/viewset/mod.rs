@@ -2183,12 +2183,13 @@ impl ViewSet {
         // statement; an error from a moved table marks the response.
         #[cfg(feature = "_dynmodels")]
         if let Some((_, schema)) = self.pinned {
+            let model = self.schema;
             return router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
                     let schema = schema.clone();
                     async move {
                         let run = crate::sql::schema_alias::in_tenant_schema(schema, next.run(req));
-                        let (mut resp, stale) = crate::sql::watch_stale(run).await;
+                        let (mut resp, stale) = crate::sql::watch_stale(model, run).await;
                         if stale {
                             resp.extensions_mut().insert(StaleSchema);
                         }
@@ -2230,6 +2231,8 @@ pub(crate) struct StaleSchema;
 #[derive(Clone)]
 pub(crate) struct PinnedRequest {
     pub(crate) pool: crate::sql::Pool,
+    /// Link columns whose target the caller may not view.
+    pub(crate) closed_links: Vec<String>,
     #[cfg(feature = "tenancy")]
     pub(crate) org: Option<Arc<crate::core::tenant::Org>>,
 }
@@ -3172,7 +3175,19 @@ fn fk_targets(
             .flat_map(|(_, backend)| backend.filter_with(parts, &no_params, model))
             .collect()
     };
-    fk_target::hooked_targets(writable.iter().copied(), (parts, state.vs.hooks), related)
+    #[cfg(feature = "_dynmodels")]
+    let closed = parts.extensions.get::<PinnedRequest>();
+    #[cfg(feature = "_dynmodels")]
+    let closed = closed.map_or(&[][..], |p| &p.closed_links);
+    #[cfg(not(feature = "_dynmodels"))]
+    let closed: &[String] = &[];
+    let (shut, open): (Vec<_>, Vec<_>) = writable
+        .iter()
+        .partition(|f| closed.iter().any(|c| c == f.column));
+    let mut targets = fk_target::hooked_targets(open, (parts, state.vs.hooks), related);
+    let schema = state.vs.schema;
+    targets.extend(shut.into_iter().map(|f| FkTarget::closed(schema, f)));
+    targets
 }
 
 /// The admin's superuser-only fields of `table`, unless the principal is a superuser.

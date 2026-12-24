@@ -656,6 +656,157 @@ async fn a_rename_reaches_every_use() {
     }
 }
 
+/// Every kind of part a table can have, each with a made name but one.
+fn with_parts(name: &str) -> DynModelSpec {
+    let free = |_: &str| false;
+    let spec = table(
+        name,
+        vec![
+            col("n", DynType::I64).nullable(),
+            text("s", 9).unique(),
+            col("up", DynType::I64)
+                .nullable()
+                .references(id("ud_x"), DynOnDelete::Cascade),
+            col("one", DynType::I64)
+                .nullable()
+                .unique()
+                .references(id("ud_x"), DynOnDelete::Cascade),
+        ],
+    );
+    let on = |s: &DynModelSpec, c: &str| DynIndex::on(s, vec![id(c)], &free);
+    let index = on(&spec, "n");
+    let link = on(&spec, "up");
+    let spec = spec.index(index).index(link);
+    let positive = c("n").compare(DynOp::Gt, DynExpr::value(0));
+    let check = DynCheck::named(&spec, "is_positive", positive, &free);
+    spec.check(check)
+}
+
+fn names_of(spec: &DynModelSpec) -> Vec<String> {
+    spec.part_names().map(ToString::to_string).collect()
+}
+
+/// A new table may have the old name, and all the same parts.
+#[tokio::test]
+async fn made_names_follow_a_rename() {
+    let _g = live_lock().lock().await;
+    for p in places("made_names_follow_a_rename").await {
+        let (e, at) = (&p.editor, p.label);
+        let ok = |r: Result<DynTable, DynModelError>| r.unwrap_or_else(|x| panic!("{at}: {x:?}"));
+        let (a, z) = (id("ud_a"), id("ud_z"));
+        ok(e.create(&table("ud_x", vec![]), "").await);
+        ok(e.create(&with_parts("ud_a"), "").await);
+        // A developer's own name stays.
+        let mine = DynIndex::new(id("ud_mine"), vec![id("s"), id("n")]);
+        ok(e.add_index(&a, mine).await);
+        let one = row(json!({"n": 1, "s": "x"}));
+        model(e, "ud_a").await.insert(&one, e.pool()).await.unwrap();
+
+        ok(e.rename_table(&a, &z).await);
+        let named = names_of(&e.get("ud_z").await.unwrap().table_spec().unwrap());
+        for name in ["ud_z_n_idx", "ud_z_up_idx", "ud_z_is_positive", "ud_mine"] {
+            assert!(named.contains(&name.to_owned()), "{at}: {named:?}");
+        }
+        ok(e.create(&with_parts("ud_a"), "").await);
+
+        ok(e.rename_column(&z, &id("n"), &id("size")).await);
+        ok(e.rename_column(&z, &id("up"), &id("parent")).await);
+        ok(e.rename_column(&z, &id("s"), &id("word")).await);
+        ok(e.rename_column(&z, &id("one"), &id("only")).await);
+        let now = e.get("ud_z").await.unwrap().table_spec().unwrap();
+        let named = names_of(&now);
+        for name in ["ud_z_size_idx", "ud_z_parent_idx", "ud_mine"] {
+            assert!(named.contains(&name.to_owned()), "{at}: {named:?}");
+        }
+        // The old names of the columns are free for new ones.
+        for mut c in with_parts("ud_z").columns.into_iter().skip(1) {
+            c.nullable = true;
+            ok(e.add_column(&z, c).await);
+        }
+        for c in ["n", "up"] {
+            let index = DynIndex::on(&now, vec![id(c)], &|_| false);
+            ok(e.add_index(&z, index).await);
+        }
+
+        // What the parts do is still done, and the row is there.
+        let m = model(e, "ud_z").await;
+        for bad in [
+            json!({"size": -1, "word": "y"}),
+            json!({"size": 1, "word": "x"}),
+            json!({"size": 1, "word": "y", "parent": 99}),
+            json!({"size": 1, "word": "y", "only": 99}),
+        ] {
+            assert!(
+                m.insert(&row(bad.clone()), e.pool()).await.is_err(),
+                "{at}: {bad}"
+            );
+        }
+        assert_eq!(m.objects().count(e.pool()).await.unwrap(), 1, "{at}");
+    }
+}
+
+/// A rule is told by its name and formula, but not one over a column the
+/// reader may not see.
+#[tokio::test]
+async fn a_rule_over_a_hidden_column_is_not_told() {
+    let pool = sqlite_file_pool().await;
+    let p = own("sqlite", pool, Box::new(())).await;
+    p.editor.create(&table("ud_x", vec![]), "").await.unwrap();
+    p.editor.create(&with_parts("ud_a"), "").await.unwrap();
+    let rules = async |opts| {
+        let m = p.editor.model("ud_a", opts).await.unwrap();
+        let all = m.schema.check_constraints.iter();
+        all.map(|c| c.says).collect::<Vec<_>>()
+    };
+    let open = rules(ReflectOptions::default()).await;
+    assert_eq!(open, [Some("\"Is positive\" (n > 0)")]);
+    let hidden = rules(ReflectOptions::default().secret(&["n"])).await;
+    assert_eq!(hidden, []);
+}
+
+/// The names go on, or come back, with the rename.
+#[tokio::test]
+async fn made_names_after_a_crash() {
+    let _g = live_lock().lock().await;
+    for p in places("made_names_after_a_crash").await {
+        let (e, at) = (&p.editor, p.label);
+        e.create(&table("ud_x", vec![]), "").await.unwrap();
+        for (undo, ran) in [(false, false), (false, true), (true, false), (true, true)] {
+            let at = format!("{at}, undo {undo}, ran {ran}");
+            let (from, to) = (format!("ud_{undo}_{ran}"), format!("ud_to_{undo}_{ran}"));
+            let old = with_parts(&from);
+            e.create(&old, "").await.unwrap();
+            let new = with_parts(&to);
+            if ran {
+                let q = |s: &str| p.ddl.dialect().quote_ident(s);
+                let sql = format!("ALTER TABLE {} RENAME TO {}", q(&from), q(&to));
+                raw(&sql, &p.ddl).await;
+            }
+            let mut steps = vec![DynStep::RenameTable { to: id(&to) }];
+            for (was, is) in old.indexes.iter().zip(&new.indexes) {
+                steps.push(DynStep::AddIndex(is.name.clone()));
+                steps.push(DynStep::DropIndex(was.name.clone()));
+            }
+            for (was, is) in old.checks.iter().zip(&new.checks) {
+                steps.push(DynStep::AddCheck(is.name.clone()));
+                steps.push(DynStep::DropCheck(was.name.clone()));
+            }
+            crash(e, &from, Some(&old), Some(&new), steps).await;
+            let done = match undo {
+                true => e.undo(&id(&from)).await,
+                false => e.resume(&id(&from)).await,
+            };
+            let done = done.unwrap_or_else(|x| panic!("{at}: {x}"));
+            let want = if undo { &old } else { &new };
+            assert_eq!(&done.table_spec().unwrap(), want, "{at}");
+            // The other name has nothing left.
+            let free = if undo { &to } else { &from };
+            let made = e.create(&with_parts(free), "").await;
+            made.unwrap_or_else(|x| panic!("{at}: {x}"));
+        }
+    }
+}
+
 /// Nothing in use goes, and a name that came back starts a new version.
 #[tokio::test]
 async fn a_used_table_is_not_dropped() {

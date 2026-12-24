@@ -47,6 +47,12 @@ impl DynModel {
         self.write_many(rows, Some(by), pool).await
     }
 
+    /// The columns of each index that lets no two rows be alike.
+    #[cfg(feature = "console")]
+    pub(crate) fn unique_columns(&self) -> &[Vec<String>] {
+        &self.links.unique
+    }
+
     /// `by` as columns, when no two rows can share them.
     pub(crate) fn unique_key(&self, by: &[&str]) -> Result<Vec<&'static str>, DynModelError> {
         let refuse = |why: String| DynModelError::NotUnique {

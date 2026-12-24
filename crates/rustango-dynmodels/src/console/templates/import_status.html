@@ -1,0 +1,30 @@
+{% include "style.html" %}
+<div class="record-main">
+<section class="card" aria-label="Import">
+  <div class="card-head"><h2>{{ file }}</h2></div>
+  <div class="card-body">
+  {% if silent %}
+  <p><strong>Nothing has happened for 10 minutes.</strong> The worker may be off. "Try again" goes on from where it stopped, and saves no row twice.</p>
+  {% elif runs %}
+  <p>{% if state == "waiting" %}Waiting for a worker.{% else %}Saving the rows: {{ percent }} %.{% endif %}</p>
+  <p><progress max="100" value="{{ percent }}">{{ percent }} %</progress></p>
+  <p class="faint">This page looks again by itself. You may leave it; the import goes on.</p>
+  {% elif state == "done" %}
+  <p><strong>Done.</strong> Rows saved: {{ saved }}.{% if refused > 0 %} Rows left out: {{ refused }}.{% endif %}{% if by %} Rows with the same {{ by }} were updated.{% endif %}</p>
+  {% else %}
+  <p><strong>The import stopped.</strong> {{ why }}{% if not may_choose %} Rows saved already: {{ saved }}. "Try again" goes on after them.{% endif %}</p>
+  {% endif %}
+  </div>
+</section>
+{% if more > 0 %}<p>The first of the wrong rows are here. There are {{ more }} more.</p>{% endif %}
+{% include "import_problems.html" %}
+<form method="post" action="{{ to }}" class="action-row">{{ csrf | safe }}
+  {% if state == "done" %}<a class="btn btn-primary" href="{{ list }}">See the rows</a> <a class="btn btn-secondary" href="{{ new }}">Import another file</a>
+  {% elif runs and not silent %}<a class="btn btn-secondary" href="{{ to }}">Look now</a> <a class="btn btn-ghost" href="{{ list }}">See the rows</a>
+  {% else %}
+  {% if may_keep %}<button type="submit" name="act" value="good" class="btn btn-primary">Save the good rows</button>{% else %}<button type="submit" name="act" value="again" class="btn btn-primary">Try again</button>{% endif %}
+  {% if may_choose %}<a class="btn btn-secondary" href="{{ to }}?change=1">Change the columns</a>{% endif %}
+  <button type="submit" name="act" value="drop" class="btn btn-ghost">Throw the file away</button>
+  {% endif %}
+</form>
+</div>

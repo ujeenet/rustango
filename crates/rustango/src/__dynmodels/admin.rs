@@ -4,7 +4,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
 
-use crate::core::ModelSchema;
+use axum::body::Body;
+use axum::extract::Query;
+use axum::http::request::Parts;
+use axum::http::Request;
+use axum::response::{IntoResponse as _, Response};
+
+use crate::admin::AdminViewCtx;
+use crate::core::{ModelSchema, SearchClause, WhereExpr};
 use crate::sql::Pool;
 
 /// What a finder answers.
@@ -35,6 +42,59 @@ pub trait AdminTables: Send + Sync + 'static {
 
     /// Every table on `pool`, for the sidebar and the lists of codenames.
     fn names<'a>(&'a self, pool: &'a Pool) -> AdminFound<'a, Vec<AdminTableName>>;
+
+    /// A page about all rows of `table`, at `<admin>/{table}/__data/{page}`.
+    /// The user holds `{table}.view`; the page asks the [`AdminViewCtx`] in
+    /// `req` for more.
+    fn page(
+        &'static self,
+        table: &'static ModelSchema,
+        page: String,
+        pool: Pool,
+        req: Request<Body>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send>>;
+
+    /// The buttons of those pages above the list of `table`.
+    fn buttons(&self, table: &str, ctx: &AdminViewCtx) -> Vec<AdminButton>;
+}
+
+/// A button above a list.
+#[derive(Clone, Copy, Debug)]
+pub struct AdminButton {
+    pub label: &'static str,
+    /// The page of [`AdminTables::page`] it opens.
+    pub page: &'static str,
+    /// The page is about the rows the list shows: it gets the same filters.
+    pub filtered: bool,
+}
+
+/// The rows one user sees in a list: its filters and search, the rows their
+/// role is limited to, and those the "view" hook allows.
+#[derive(Clone, Debug)]
+pub struct AdminRows {
+    pub only: WhereExpr,
+    pub search: Option<SearchClause>,
+    /// The hook would judge more rows than it may, so some of these may be hidden.
+    pub unsure: bool,
+}
+
+/// The rows of `model` the list shows for the query of `parts`.
+///
+/// # Errors
+/// The page that says what is wrong.
+pub async fn admin_rows(
+    ctx: &AdminViewCtx,
+    model: &'static ModelSchema,
+    parts: &Parts,
+) -> Result<AdminRows, Response> {
+    let query = Query::try_from_uri(&parts.uri).map_err(|e| e.into_response())?;
+    let picked = crate::admin::views::ListSelection::read(ctx.state(), parts, model, &query.0);
+    let picked = picked.await.map_err(|e| e.into_response())?;
+    Ok(AdminRows {
+        only: picked.where_clause(),
+        unsure: picked.aggregates_withheld,
+        search: picked.search,
+    })
 }
 
 /// One runtime table, as the database and as people call it.

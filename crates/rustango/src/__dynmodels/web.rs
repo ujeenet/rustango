@@ -45,6 +45,7 @@ impl RequestPin {
     pub fn fixed(pool: Pool) -> Self {
         Self(PinnedRequest {
             pool,
+            closed_links: Vec::new(),
             #[cfg(feature = "tenancy")]
             org: None,
         })
@@ -81,6 +82,7 @@ impl RequestPin {
         }
         Ok(Self(PinnedRequest {
             pool,
+            closed_links: Vec::new(),
             org: Some(org),
         }))
     }
@@ -162,6 +164,12 @@ impl RequestPin {
             }
         };
         outcome.refusal()
+    }
+
+    /// The caller may set no new value for these link columns: every key gets
+    /// one answer, whether or not the other table has it.
+    pub fn close_links(&mut self, columns: Vec<String>) {
+        self.0.closed_links = columns;
     }
 
     /// Run `router`, from [`mount`], on this request's pool and tenant. A

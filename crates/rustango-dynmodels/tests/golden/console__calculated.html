@@ -1,0 +1,70 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+<div class="record-main">
+<form method="post" action="/admin/dyn_table/1/new-formula" class="change-form">
+<input type="hidden" name="version" value="1">
+<fieldset class="form-fieldset">
+  <legend>Calculated column</legend>
+  <p class="help-text empty-note">The database works the value out for every row, and again when the row changes. Nobody types it.</p>
+  <div class="form-grid">
+    
+    <div class="field"><div class="field-head"><label for="name">Name</label></div><input type="text" id="name" name="name" maxlength="60" value="&lt;b&gt;"><p class="help-text">Such as Total.</p></div>
+    
+    
+    
+<div class="formula-box">
+<div class="field"><div class="field-head"><label for="formula">Formula</label></div>
+<textarea id="formula" name="formula" rows="3" maxlength="4000" spellcheck="false" autocapitalize="off" class="mono" placeholder="round(price * amount, 2)" aria-invalid="true" aria-describedby="formula-error">&lt;b&gt;</textarea>
+<p class="field-error" id="formula-error">&lt;b&gt;</p>
+<p class="formula-wrong mono">1 + <mark>&lt;b&gt;</mark></p>
+</div>
+<div class="formula-help">
+<details open><summary>Columns</summary><ul><li><code>city</code> <small class="faint">Text</small></li></ul></details>
+<details><summary>Functions</summary><ul><li><code>round(&lt;b&gt;)</code> <small class="faint">&lt;b&gt;</small></li></ul></details>
+<details><summary>How to write it</summary><ul>
+<li><code>+ - * /</code> <small class="faint">Calculate. A number divided by zero is empty.</small></li>
+<li><code>'text'</code> <small class="faint">A text stands between two '</small></li>
+<li><code>= &lt;&gt; &lt; &lt;= &gt; &gt;=</code> <small class="faint">Compare</small></li>
+<li><code>and or not</code> <small class="faint">Join two comparisons, or turn one around</small></li>
+<li><code>price is null</code> <small class="faint">The column is empty</small></li>
+<li><code>if(paid, price, 0)</code> <small class="faint">One of two values</small></li>
+</ul></details>
+</div>
+
+<section class="card list-card formula-look" aria-label="The first rows">
+
+<div class="table-wrap"><table class="table list-table">
+<thead><tr><th scope="col">&lt;b&gt;</th><th scope="col">Result</th></tr></thead>
+<tbody><tr><td data-label="&lt;b&gt;">&lt;b&gt;</td><td data-label="Result"><strong><span class="faint">Empty</span></strong></td></tr></tbody>
+</table></div>
+
+</section>
+
+</div>
+
+    <p class="field">The result is: <strong>Text</strong></p>
+    <div class="field"><div class="action-row"><button type="submit" name="act" value="look" class="btn btn-secondary">Look at the result</button> <button type="submit" name="act" value="save" class="btn btn-primary">Add the column</button> <a class="btn btn-ghost" href="/admin/dyn_table/1">Cancel</a></div></div>
+  </div>
+</fieldset>
+</form>
+
+
+</div>

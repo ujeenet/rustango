@@ -37,6 +37,19 @@ fn lowercase(name: &DynIdent) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a calculated column cannot read `c`.
+pub(crate) fn not_in_formula(c: &DynColumn, kind: DialectKind) -> Option<&'static str> {
+    Some(match &c.references {
+        _ if c.generated.is_some() => "another calculated column",
+        _ if c.auto => "the key, which has no number yet",
+        _ if c.is_hidden() => "a secret column",
+        Some(r) if kind == DialectKind::Mysql && r.on_delete != DynOnDelete::Restrict => {
+            "a relation that a delete changes, which MySQL and MariaDB cannot follow"
+        }
+        _ => return None,
+    })
+}
+
 impl DynColumn {
     /// Its formula names `column`.
     pub(crate) fn reads(&self, column: &str) -> bool {
@@ -132,16 +145,9 @@ impl DynColumn {
             let Some(c) = spec.column(name.as_str()) else {
                 continue; // Typing says so.
             };
-            let why = match &c.references {
-                _ if c.generated.is_some() => "another calculated column",
-                _ if c.auto => "the key, which has no number yet",
-                _ if c.is_hidden() => "a secret column",
-                Some(r) if kind == DialectKind::Mysql && r.on_delete != DynOnDelete::Restrict => {
-                    "a relation that a delete changes, which MySQL and MariaDB cannot follow"
-                }
-                _ => continue,
-            };
-            return is(&format!("and `{name}` is {why}"));
+            if let Some(why) = not_in_formula(c, kind) {
+                return is(&format!("and `{name}` is {why}"));
+            }
         }
         let gives = formula
             .typed(spec)

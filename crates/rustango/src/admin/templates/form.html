@@ -25,7 +25,7 @@
 <div class="record-layout">
 <div class="record-main">
 {% if error %}
-<div class="error error-summary" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><strong>This {{ model.label | lower }} was not saved.</strong> {{ error }}</div></div>
+<div class="error error-summary" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><strong>Your changes were not saved.</strong> {{ error }}</div></div>
 {% endif %}
 {% for set in fieldsets %}
   <fieldset class="form-fieldset">

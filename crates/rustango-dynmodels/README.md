@@ -83,6 +83,8 @@ Small programs to try, no server needed: `cargo run --example create_table --fea
 
 The feature `console` adds pages to the rustango admin. People make a table, share it with a role, add rows, link tables,
 and change or drop them later. They type no code and no JSON.
+They can also type a formula for a calculated column, and import and export CSV files. The import needs
+`Console::storage` and `Console::jobs`: see the guide.
 
 ```rust
 use rustango_dynmodels::{Console, DynModelError};

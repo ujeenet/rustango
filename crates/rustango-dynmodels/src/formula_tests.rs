@@ -212,3 +212,33 @@ fn the_deepest_formula_reads_back_from_its_json() {
     let pending = serde_json::json!({"old": spec, "new": spec}).to_string();
     serde_json::from_str::<serde_json::Value>(&pending).unwrap();
 }
+
+/// What does not fit the table is told at the innermost piece that is wrong.
+#[test]
+fn a_wrong_piece_has_its_place() {
+    use crate::text::Asked;
+    let spec = sales();
+    let fits = |piece: Asked<'_>| {
+        let source = |n: &str| spec.source(n);
+        match piece {
+            Asked::Value(e) => crate::formula::lower(e, &source).map(|_| ()),
+            Asked::Test(c) => crate::formula::lower_condition(c, &source).map(|_| ()),
+        }
+    };
+    let value = |text: &str| match DynExpr::read(text, &fits) {
+        Err(DynModelError::Formula { at, .. }) => at,
+        other => panic!("{text}: {other:?}"),
+    };
+    assert_eq!(value("price * nope"), 9);
+    assert_eq!(value("1 + round(price * nope, 2)"), 19);
+    assert_eq!(value("price + (qty * 'a')"), 16);
+    assert_eq!(value("nope + nope"), 1);
+    assert_eq!(value("if(nope > 1, 1, 2)"), 4);
+    assert_eq!(value("price *"), 8);
+    assert!(DynExpr::read("price * qty", &fits).is_ok());
+    let test = DynCondition::read("price > 0 and qty < nope", &fits);
+    assert!(
+        matches!(test, Err(DynModelError::Formula { at: 21, .. })),
+        "{test:?}"
+    );
+}

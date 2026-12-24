@@ -1067,6 +1067,11 @@ fn protected_routes(
         )
         .route("/{table}/{pk}/edit", get(views::edit_form))
         .route("/{table}/{pk}/delete", post(views::delete_submit));
+    #[cfg(feature = "_dynmodels")]
+    let routes = routes.route(
+        "/{table}/__data/{*page}",
+        axum::routing::any(super::runtime::data_page),
+    );
     // Extra routes a model registers for itself. Each inventory
     // entry is checked against the built-in routes, then mounted
     // on the same protected router.

@@ -2,7 +2,8 @@
 //! spec. A step that already ran is left out, so a change can run twice.
 
 use rustango::__dynmodels::{
-    column_slot, DdlTarget, LiveColumn, LiveIndex, LiveTable, TableChange,
+    column_slot, fk_constraint_name, unique_constraint_name, DdlTarget, LiveColumn, LiveIndex,
+    LiveTable, TableChange,
 };
 use rustango::core::{DecimalSpec, FieldType};
 use rustango::migrate::{IndexSnapshot, SchemaChange, SchemaSnapshot};
@@ -11,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::check::invalid;
 use crate::formula::{lower, lower_condition, Source};
-use crate::spec::{DynColumn, DynDefault, DynIndex, DynModelSpec};
+use crate::spec::{DynColumn, DynDefault, DynIndex, DynModelSpec, DynOnDelete};
 use crate::{DynCheck, DynCondition, DynExpr, DynIdent, DynModelError, DynStep, DynType};
 
 /// Turns specs and steps into the engine's snapshots and changes.
@@ -34,6 +35,32 @@ impl Lower<'_> {
         let mut changes = Vec::new();
         for step in steps {
             self.step(step, steps, old, new, live, &after, &mut changes)?;
+        }
+        if let (Some(old), Some(new), Some(live)) = (old, new, live) {
+            let kind = self.target.kind();
+            for (column, has) in old_constraints(live, old, new, kind) {
+                let (table, column) = (new.table.to_string(), column.to_string());
+                match has {
+                    // MySQL adds the relation of the column again with it.
+                    Constraint::Unique => {
+                        for unique in [false, true] {
+                            changes.push(SchemaChange::AlterColumnUnique {
+                                table: table.clone(),
+                                column: column.clone(),
+                                unique,
+                            });
+                        }
+                    }
+                    Constraint::Relation(on_delete) => {
+                        changes.push(SchemaChange::AlterFkOnDelete {
+                            table,
+                            column,
+                            from: None,
+                            to: Some(on_delete.sql().to_owned()),
+                        });
+                    }
+                }
+            }
         }
         // MySQL adds a relation after its column: a crash between leaves none.
         if let (Some(new), Some(live)) = (new, live) {
@@ -470,6 +497,54 @@ pub(super) fn leftover(live: &LiveTable, old: &DynModelSpec, new: &DynModelSpec)
     old.part_names()
         .find(|n| there(n.as_str()) && !new.part_names().any(|m| m == *n))
         .map(|n| format!("`{n}` is still there"))
+}
+
+/// A constraint named after its table and column.
+pub(super) enum Constraint {
+    Unique,
+    Relation(DynOnDelete),
+}
+
+/// The constraints of `new` that still have the name they got as part of
+/// `old`, where another table or column could not take that name.
+pub(super) fn old_constraints<'n>(
+    live: &LiveTable,
+    old: &DynModelSpec,
+    new: &'n DynModelSpec,
+    kind: DialectKind,
+) -> Vec<(&'n DynIdent, Constraint)> {
+    let mut out = Vec::new();
+    // Any other change keeps the columns' names, or their places.
+    let renamed = old.table != new.table || {
+        let gone = old
+            .columns
+            .iter()
+            .filter(|c| new.column(c.name.as_str()).is_none());
+        let same_places = old.columns.len() == new.columns.len();
+        same_places && gone.count() == 1
+    };
+    if kind == DialectKind::Sqlite || !renamed {
+        return out;
+    }
+    for (was, is) in old.columns.iter().zip(&new.columns) {
+        let moved = was.name != is.name;
+        // One schema has one index of a name on PostgreSQL, one relation on MySQL.
+        let pg = kind == DialectKind::Postgres;
+        let has = |name: fn(&str, &str) -> String| {
+            let was = name(old.table.as_str(), was.name.as_str());
+            let there = live.indexes.iter().any(|i| i.name == was)
+                || live.fks.iter().any(|f| f.name.as_ref() == Some(&was));
+            there && was != name(new.table.as_str(), is.name.as_str())
+        };
+        if is.unique && (moved || pg) && has(unique_constraint_name) {
+            out.push((&is.name, Constraint::Unique));
+        } else if let Some(r) = &is.references {
+            if (moved || !pg) && has(fk_constraint_name) {
+                out.push((&is.name, Constraint::Relation(r.on_delete)));
+            }
+        }
+    }
+    out
 }
 
 fn column_difference(

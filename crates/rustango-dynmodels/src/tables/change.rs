@@ -7,7 +7,7 @@ use rustango::sql::{atomic, CounterPool as _, FetcherPool as _, Pool};
 use rustango::Auto;
 use serde_json::Value;
 
-use super::lower::{difference, leftover, Lower};
+use super::lower::{difference, leftover, old_constraints, Lower};
 use super::models::{DynChange, DynState, DynTable, TABLE};
 use super::rights::Held;
 use super::{unknown, DataLoss, TableEditor};
@@ -86,7 +86,7 @@ impl Pending {
                     _ => None,
                 });
                 match renamed {
-                    Some(step) => vec![step],
+                    Some(step) => rename_steps(step, new, old),
                     None => reverse_plan(new, old)?,
                 }
             }
@@ -98,6 +98,25 @@ impl Pending {
             steps,
         })
     }
+}
+
+/// `rename`, then each index and check whose name follows: the new one is made
+/// before the old one goes, as MySQL may need it for a foreign key.
+fn rename_steps(rename: DynStep, from: &DynModelSpec, to: &DynModelSpec) -> Vec<DynStep> {
+    let mut steps = vec![rename];
+    for (was, is) in from.indexes.iter().zip(&to.indexes) {
+        if was.name != is.name {
+            steps.push(DynStep::AddIndex(is.name.clone()));
+            steps.push(DynStep::DropIndex(was.name.clone()));
+        }
+    }
+    for (was, is) in from.checks.iter().zip(&to.checks) {
+        if was.name != is.name {
+            steps.push(DynStep::AddCheck(is.name.clone()));
+            steps.push(DynStep::DropCheck(was.name.clone()));
+        }
+    }
+    steps
 }
 
 /// [`plan`], where a secret mark may go: it was not there before.
@@ -337,7 +356,24 @@ fn is_now(
         return Some("the table is not there".to_owned());
     };
     let old = pending.old.as_ref();
-    difference(live, new, kind).or_else(|| old.and_then(|old| leftover(live, old, new)))
+    difference(live, new, kind)
+        .or_else(|| old.and_then(|old| leftover(live, old, new)))
+        .or_else(|| {
+            let old_named = old_constraints(live, old?, new, kind);
+            let (c, _) = old_named.first()?;
+            Some(format!("a constraint of `{c}` has its old name"))
+        })
+}
+
+/// Whether a table other than `own` has an index or check named `name`, or is.
+pub(crate) fn part_is_taken(name: &str, own: &DynIdent, rows: &[DynTable]) -> bool {
+    let mut others = rows
+        .iter()
+        .filter(|r| r.name != own.as_str() && r.state != DynState::Dropped);
+    others.any(|r| {
+        let has = |s: DynModelSpec| s.part_names().any(|n| n.as_str() == name);
+        r.name == name || r.table_spec().is_ok_and(has)
+    })
 }
 
 impl Run<'_> {
@@ -386,6 +422,7 @@ impl Run<'_> {
             }
             Ok(())
         };
+        let taken = |name: &str| part_is_taken(name, self.table, rows);
         let out = match ask {
             Ask::Create { spec, .. } => {
                 reused(self.table)?;
@@ -415,12 +452,21 @@ impl Run<'_> {
                 if old.column(to.as_str()).is_some() {
                     return Err(invalid(self.table, format!("it has a column `{to}`")));
                 }
-                let new = renamed_column(&old, &from, &to);
-                start(
-                    Some(old),
-                    Some(new),
-                    vec![DynStep::RenameColumn { from, to }],
-                )
+                let mut new = renamed_column(&old, &from, &to);
+                // MySQL takes a calculated column that reads this one away and
+                // back, with its indexes: those keep their names.
+                let keeps: Vec<DynIdent> = new
+                    .indexes
+                    .iter()
+                    .filter(|i| {
+                        let mut all = new.columns.iter().filter(|c| c.reads(to.as_str()));
+                        all.any(|c| i.reads(c.name.as_str()))
+                    })
+                    .map(|i| i.name.clone())
+                    .collect();
+                new.follow(&old, &keeps, &taken);
+                let steps = rename_steps(DynStep::RenameColumn { from, to }, &old, &new);
+                start(Some(old), Some(new), steps)
             }
             Ask::RenameTable { to } => {
                 let old = stored()?;
@@ -436,7 +482,9 @@ impl Run<'_> {
                 let mut new = old.clone();
                 new.table = to.clone();
                 point_to(&mut new, &old.table, &to);
-                start(Some(old), Some(new), vec![DynStep::RenameTable { to }])
+                new.follow(&old, &[], &taken);
+                let steps = rename_steps(DynStep::RenameTable { to }, &old, &new);
+                start(Some(old), Some(new), steps)
             }
             Ask::Drop => {
                 self.may_lose(&[DynStep::DropTable])?;

@@ -3,8 +3,8 @@
 use axum::http::StatusCode;
 
 use crate::{
-    DynColumn, DynCondition, DynDefault, DynExpr, DynModelError, DynOnDelete, DynOp, DynStep,
-    DynType, DynValue,
+    DynColumn, DynCondition, DynDefault, DynExpr, DynFunction, DynModelError, DynOnDelete, DynOp,
+    DynStep, DynType, DynValue,
 };
 
 /// A column's kind.
@@ -106,6 +106,37 @@ pub(super) fn condition_text(c: &DynCondition) -> String {
             DynCondition::IsNull(e) => format!("{} is not empty", side(e)),
             x => format!("not ({})", condition_text(x)),
         },
+    }
+}
+
+/// How a function is written, and what it gives.
+pub(super) fn function_help(f: DynFunction) -> (&'static str, &'static str) {
+    use DynFunction as F;
+    match f {
+        F::Lower => ("lower(text)", "In small letters"),
+        F::Upper => ("upper(text)", "In capital letters"),
+        F::Trim => ("trim(text)", "Without spaces at both ends"),
+        F::Concat => ("concat(a, ' ', b)", "Texts and whole numbers in one text"),
+        F::Substr => ("substr(text, 1, 3)", "The first 3 letters"),
+        F::Replace => ("replace(text, 'a', 'b')", "Each a becomes b"),
+        F::Text => ("text(number)", "A whole number as text"),
+        F::Abs => ("abs(number)", "Without the minus"),
+        F::Round => ("round(number, 2)", "Rounded to 2 places"),
+        F::Coalesce => ("coalesce(a, b)", "The first one that is not empty"),
+        F::Nullif => ("nullif(a, b)", "Empty when both are the same, else a"),
+        F::Year => ("year(day)", "Such as 2026"),
+        F::Quarter => ("quarter(day)", "1 to 4"),
+        F::Month => ("month(day)", "1 to 12"),
+        F::Week => ("week(day)", "The week of the year, 1 to 53"),
+        F::Weekday => ("weekday(day)", "0 is Sunday"),
+        F::Day => ("day(day)", "1 to 31"),
+        F::Hour => ("hour(time)", "0 to 23"),
+        F::Minute => ("minute(time)", "0 to 59"),
+        F::Date => ("date(time)", "The day of a date and time"),
+        F::StartOfWeek => ("start_of_week(day)", "Its Monday"),
+        F::StartOfMonth => ("start_of_month(day)", "The first day of its month"),
+        F::StartOfQuarter => ("start_of_quarter(day)", "The first day of its quarter"),
+        F::StartOfYear => ("start_of_year(day)", "The first of January"),
     }
 }
 

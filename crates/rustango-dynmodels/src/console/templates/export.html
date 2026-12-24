@@ -1,0 +1,13 @@
+{% include "style.html" %}
+<form method="get" action="{{ to }}" class="change-form">
+{% for k in kept %}<input type="hidden" name="{{ k[0] }}" value="{{ k[1] }}">
+{% endfor %}<fieldset class="form-fieldset">
+  <legend>Export {{ label }}</legend>
+  <p class="help-text empty-note">The file gets the rows of the list, on all its pages, with your search and filters: <strong>{{ count }}</strong>. It is a CSV file. Excel, Numbers, Google Sheets and most programs can open it.</p>
+  <div class="form-grid">
+    <div class="field f-6"><div class="field-head"><label for="_split">Between two cells</label></div><select id="_split" name="_split">{% for s in splits %}<option value="{{ s[0] }}">{{ s[1] }}</option>{% endfor %}</select></div>
+    <div class="field"><label><input type="checkbox" name="_raw" value="1"> The file is for a program, not for a spreadsheet</label><p class="help-text">A text such as <code>=1+1</code> runs as a formula in a spreadsheet. So it gets a <code>'</code> in front. Tick this to write every text as it is.</p></div>
+    <div class="field"><div class="action-row"><button type="submit" class="btn btn-primary">Download</button> <a class="btn btn-ghost" href="{{ list }}">Cancel</a></div></div>
+  </div>
+</fieldset>
+</form>

@@ -423,6 +423,24 @@ fn action(method: &axum::http::Method) -> &'static str {
     }
 }
 
+fn writes(method: &axum::http::Method) -> bool {
+    matches!(action(method), "add" | "change")
+}
+
+/// The links of `model` to a table whose `{table}.view` the caller lacks. The
+/// admin closes the same ones.
+async fn closed_links(model: &DynModel, pin: &RequestPin, parts: &mut Parts) -> Vec<String> {
+    let mut closed = Vec::new();
+    for link in &model.links.relations {
+        let view = format!("{}.view", link.to);
+        let need = CallerNeed::Codename(&view);
+        if pin.refusal(parts, need).await.is_some() {
+            closed.push(link.column.clone());
+        }
+    }
+    closed
+}
+
 /// Serves `{prefix}/{table}` and `{prefix}/{table}/{pk}` for whatever the
 /// resolver allows. Cheap to clone; clones share the view cache.
 #[derive(Clone)]
@@ -532,7 +550,7 @@ impl DynRouter {
         req: Request,
     ) -> Response {
         let (mut parts, body) = req.into_parts();
-        let pin = match pin_of(source, &parts).await {
+        let mut pin = match pin_of(source, &parts).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -544,7 +562,7 @@ impl DynRouter {
             pin.slug().map(str::to_owned),
             table,
         );
-        let router = match self.view_router(&key, &parts, pin.pool(), prefix).await {
+        let (router, model) = match self.view_router(&key, &parts, pin.pool(), prefix).await {
             Ok(Some(r)) => r,
             // Refused looks like unknown: no table oracle.
             Ok(None) => return seam::not_found(),
@@ -557,6 +575,9 @@ impl DynRouter {
                 return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e).into_response();
             }
         };
+        if self.access == DynAccess::Codenames && writes(&parts.method) {
+            pin.close_links(closed_links(&model, &pin, &mut parts).await);
+        }
         let answer = pin.serve(router, Request::from_parts(parts, body)).await;
         // The table moved under the view: the next request re-reads it.
         if answer.stale {
@@ -575,7 +596,7 @@ impl DynRouter {
         parts: &Parts,
         pool: &Pool,
         prefix: &str,
-    ) -> Result<Option<Router>, DynModelError> {
+    ) -> Result<Option<(Router, DynModel)>, DynModelError> {
         let table = key.2.as_str();
         let (cached, generation) = {
             let cache = self.lock();
@@ -614,7 +635,7 @@ impl DynRouter {
         let mut views = cache.entries.get_mut(key).into_iter().flatten();
         if let Some(m) = views.find(|m| m.prefix == prefix && m.view.same(&view)) {
             m.last_used = tick;
-            return Ok(Some(m.router.clone()));
+            return Ok(Some((m.router.clone(), view.model)));
         }
         let router = mount_view(&view, &format!("{prefix}/{table}"), &self.throttle)?;
         if self.access == DynAccess::Codenames && !view.has_default_perms() {
@@ -625,9 +646,10 @@ impl DynRouter {
                  use `DynAccess::SignedIn` (or `Public` for public reads)"
             );
         }
+        let model = view.model.clone();
         // An invalidation ran while this resolved: serve, but keep nothing.
         if cache.generation != generation {
-            return Ok(Some(router));
+            return Ok(Some((router, model)));
         }
         let new = Mounted {
             view,
@@ -636,7 +658,7 @@ impl DynRouter {
             last_used: tick,
         };
         cache.keep(key, new, self.cap);
-        Ok(Some(router))
+        Ok(Some((router, model)))
     }
 
     /// Remember that `key` names no table, unless an invalidation ran

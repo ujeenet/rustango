@@ -417,7 +417,7 @@ fn read_row(
             "" if !f.nullable => Err("a value is needed".to_owned()),
             _ => model
                 .value_from_text(f.name, text)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| unfit(f, text).unwrap_or_else(|| e.to_string())),
         };
         let value = value.map_err(|why| problem(at, Some(header), why))?;
         row.insert(f.name.to_owned(), value);
@@ -428,6 +428,16 @@ fn read_row(
         other => problem(at, None, other),
     })?;
     Ok(row)
+}
+
+/// What is wrong with the text of a cell, for people.
+fn unfit(field: &FieldSchema, text: &str) -> Option<String> {
+    let words = rustango::__dynmodels::unfit_value(field, text)?;
+    let words = words.trim_end_matches('.');
+    Some(match words.strip_prefix(": ") {
+        Some(says) => says.to_owned(),
+        None => format!("it{words}"),
+    })
 }
 
 /// A short number for what was read so far (FNV-1a): not a secret, only a
@@ -607,6 +617,17 @@ impl Run {
         Ok(done.report)
     }
 
+    /// What is wrong with a row, when another one may still go in.
+    fn of_a_row(&self, e: &DynModelError) -> Option<String> {
+        match e {
+            DynModelError::Exec(e) => rustango::__dynmodels::refused_values(e, self.model.schema()),
+            DynModelError::Row { why, .. } if matches!(**why, DynModelError::Deleted { .. }) => {
+                Some(why.to_string())
+            }
+            _ => None,
+        }
+    }
+
     fn another_file(&self) -> DynModelError {
         let name = self.name.as_deref().unwrap_or_default();
         DynModelError::Csv {
@@ -634,21 +655,19 @@ impl Run {
                     *at = next;
                     Ok(())
                 }
-                Err(e) if is_of_a_row(&e) => {
+                Err(e) => {
+                    let Some(why) = self.of_a_row(&e) else {
+                        return Err(e);
+                    };
                     if let [item] = items {
                         let mut item = item.clone();
-                        let e = match e {
-                            DynModelError::Row { why, .. } => *why,
-                            e => e,
-                        };
-                        item.row = Err(problem(item.line, None, e));
+                        item.row = Err(problem(item.line, None, why));
                         return self.save(&[item], at).await;
                     }
                     let (first, rest) = items.split_at(items.len() / 2);
                     self.save(first, at).await?;
                     self.save(rest, at).await
                 }
-                Err(e) => Err(e),
             }
         })
     }
@@ -689,15 +708,6 @@ impl Run {
             })
         })
         .await
-    }
-}
-
-/// Another row may still go in.
-fn is_of_a_row(e: &DynModelError) -> bool {
-    match e {
-        DynModelError::Exec(e) => rustango::__dynmodels::refuses_values(e),
-        DynModelError::Row { why, .. } => matches!(**why, DynModelError::Deleted { .. }),
-        _ => false,
     }
 }
 

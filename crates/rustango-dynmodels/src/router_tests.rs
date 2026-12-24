@@ -1772,6 +1772,78 @@ mod tenants {
         }
     }
 
+    /// Writing a link must not tell which keys a table has that the caller
+    /// may not view: an existing and a missing key get one answer.
+    async fn a_link_tells_nothing_of_a_closed_table<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    ) {
+        use rustango::testkit::two_tenants::Side;
+        let a = tt.org(Side::A);
+        let ddl = tt.pools().ddl_pool(a).await.unwrap();
+        drop_table(&ddl, "dyn_kid").await;
+        let id = [("id", "BIGINT PRIMARY KEY")];
+        let all = ["dyn_kid.view", "dyn_kid.add", "dyn_kid.change"];
+        let clerk = table_and_user(tt, Side::A, "dyn_par", &id, &all).await;
+        let d = ddl.dialect();
+        let [kid, par, key, link] =
+            ["dyn_kid", "dyn_par", "id", "par_id"].map(|n| d.quote_ident(n));
+        let columns = format!("{key} BIGINT PRIMARY KEY, {link} BIGINT NULL");
+        let fk = format!("FOREIGN KEY ({link}) REFERENCES {par} ({key})");
+        exec(&ddl, &format!("CREATE TABLE {kid} ({columns}, {fk})")).await;
+        let pool = tt.pool(Side::A).await.unwrap();
+        exec(&pool, &format!("INSERT INTO {par} VALUES (1), (2)")).await;
+        exec(&pool, &format!("INSERT INTO {kid} VALUES (1, 1)")).await;
+        let tables = DynTables::allow(&[("dyn_kid", &["id", "par_id"])]).unwrap();
+        let app = tenant_app(tt, &DynRouter::new(tables));
+        let write = |method: &'static str, uri: &'static str, body: serde_json::Value, su| {
+            let app = app.clone();
+            async move { as_user(&app, method, uri, a, Some((clerk, a, su)), Some(body)).await }
+        };
+        for (method, uri) in [("POST", "/api/dyn_kid"), ("PATCH", "/api/dyn_kid/1")] {
+            let to = |par: i64| match method {
+                "POST" => serde_json::json!({"id": 3, "par_id": par}),
+                _ => serde_json::json!({"par_id": par}),
+            };
+            let there = write(method, uri, to(2), false).await;
+            let gone = write(method, uri, to(9), false).await;
+            assert_eq!(
+                there, gone,
+                "{method}: a key that exists has its own answer"
+            );
+            assert_eq!(
+                there.0,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{method}: {}",
+                there.1
+            );
+        }
+        // What the row holds may be sent back, and no link is a link less.
+        for par in [serde_json::json!(1), serde_json::Value::Null] {
+            let same = serde_json::json!({"par_id": par});
+            let (s, body) = write("PATCH", "/api/dyn_kid/1", same, false).await;
+            assert_eq!(s, StatusCode::OK, "{body}");
+        }
+        let two = serde_json::json!({"id": 2, "par_id": 2});
+        let (s, body) = write("POST", "/api/dyn_kid", two.clone(), true).await;
+        assert_eq!(s, StatusCode::CREATED, "a superuser: {body}");
+        use rustango::auth::permissions::{set_user_perm, Grantor};
+        let who = rustango::auth::UserId::new(clerk);
+        let view = "dyn_par.view";
+        set_user_perm(Grantor::System, who, view, true, &pool)
+            .await
+            .unwrap();
+        let (s, body) = write(
+            "PATCH",
+            "/api/dyn_kid/1",
+            serde_json::json!({"par_id": 2}),
+            false,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "with {view}: {body}");
+        drop_table(&ddl, "dyn_kid").await;
+        drop_table(&ddl, "dyn_par").await;
+    }
+
     rustango::two_tenants_test! {
         scenarios: [
             tenant_router_checks_the_callers_tenant,
@@ -1779,6 +1851,7 @@ mod tenants {
             owned_by_scopes_rows_to_the_caller,
             one_table_name_in_two_tenants_never_crosses,
             aliases_resolve_per_tenant,
+            a_link_tells_nothing_of_a_closed_table,
         ],
     }
 }

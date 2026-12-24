@@ -7,6 +7,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
+- A `multipart/form-data` form passes the CSRF check without JavaScript, when the hidden `_csrf` field is its first field, before the file. Before, an upload needed the `X-CSRF-Token` header. The body is not read ahead: a field further back does not count.
+- `CheckConstraint::says(text, columns)`: the admin and a runtime table's REST API tell this text when a row breaks the check. Without it the answer is the general one, as before.
+
+### Changed
+
+- The admin's form says "Your changes were not saved." above its errors.
 
 ### Fixed
 

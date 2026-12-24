@@ -23,14 +23,17 @@ use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 
 use crate::check::invalid;
+use crate::names::MadeOf;
 use crate::spec::{DynColumn, DynIndex, DynModelSpec, DynOnDelete};
 use crate::{plan, DynExpr, DynIdent, DynModel, DynModelError, DynPlan, ReflectOptions};
+#[cfg(feature = "console")]
+pub(crate) use change::part_is_taken;
 use change::Ask;
 
 pub use command::{sync_migrations, MIGRATIONS};
 pub use export::CsvExport;
 pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
-pub use models::{DynChange, DynImport, DynState, DynTable};
+pub use models::{DynChange, DynImport, DynState, DynTable, DynUpload, DynUploadState};
 
 /// What to do about a half-done change.
 const FINISH: &str = "finish it with `resume`, or take it back with `undo`";
@@ -317,7 +320,8 @@ impl TableEditor {
             columns.push(c);
         }
         let pair = vec![DynIdent::column(a)?, DynIdent::column(b)?];
-        let index = DynIndex::new(DynIdent::new(format!("{name}_pair"))?, pair).unique();
+        let mut index = DynIndex::new(DynIdent::new(format!("{name}_pair"))?, pair).unique();
+        index.made_of = Some(MadeOf::Words("pair".to_owned()));
         self.create(&DynModelSpec::new(name.clone(), columns).index(index), "")
             .await
     }
@@ -470,7 +474,8 @@ impl TableEditor {
         .await
     }
 
-    /// Rename a column, also in the table's indexes, checks and formulas.
+    /// Rename a column, also in the table's indexes, checks and formulas. The
+    /// names the crate made for them follow; those chosen in code stay.
     ///
     /// # Errors
     /// As [`Self::apply`].
@@ -488,7 +493,8 @@ impl TableEditor {
     }
 
     /// Rename the table, also in the relations of the tables that point to it
-    /// and in the `{table}.…` rights people hold.
+    /// and in the `{table}.…` rights people hold. The names the crate made for
+    /// its indexes and checks follow; those chosen in code stay.
     ///
     /// # Errors
     /// As [`Self::apply`]; [`DynModelError::Exists`] when `to` is taken.

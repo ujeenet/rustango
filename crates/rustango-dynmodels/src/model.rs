@@ -3,7 +3,7 @@
 
 use super::ident::guard_table;
 use super::query::not_filterable;
-use super::spec::{DynModelSpec, ReflectOptions};
+use super::spec::{DynCheck, DynModelSpec, ReflectOptions};
 use super::DynQuerySet;
 use super::{DynIdent, DynModelError, SpecMismatchKind};
 use std::sync::Arc;
@@ -11,7 +11,9 @@ use std::sync::Arc;
 use rustango::__dynmodels::{
     self as seam, Interner, Leak, LiveColumn, LiveTable, MappedType, Pinned, TablePlace, TenantPin,
 };
-use rustango::core::{AdminConfig, FieldSchema, FieldType, ModelSchema, ModelScope};
+use rustango::core::{
+    AdminConfig, CheckConstraint, FieldSchema, FieldType, ModelSchema, ModelScope,
+};
 use rustango::sql::{DialectKind, Pool, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
@@ -35,7 +37,7 @@ pub(crate) fn room_for(columns: usize) -> Result<(), DynModelError> {
 /// and a call that names one row by its key is `NoSinglePrimaryKey`.
 #[derive(Clone)]
 pub struct DynModel {
-    pub(super) schema: &'static ModelSchema,
+    pub(crate) schema: &'static ModelSchema,
     pub(super) pk: Option<&'static FieldSchema>,
     pub(super) pin: TenantPin,
     pub(super) links: Arc<Links>,
@@ -334,6 +336,8 @@ struct Shape {
     table: String,
     soft_delete: Option<String>,
     columns: Vec<Col>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<Rule>,
     /// Set for the admin's own shape of the table.
     #[serde(skip_serializing_if = "Option::is_none")]
     admin: Option<AdminShape>,
@@ -345,6 +349,35 @@ pub(crate) struct AdminShape {
     pub(crate) label: String,
     /// `(column, table it links to, that table's key)`.
     pub(crate) links: Vec<(String, String, String)>,
+}
+
+/// A check, and what it asks in words.
+#[derive(serde::Serialize)]
+struct Rule {
+    name: String,
+    says: String,
+    columns: Vec<String>,
+}
+
+impl Rule {
+    fn of(c: &DynCheck) -> Self {
+        let mut columns: Vec<String> = Vec::new();
+        for name in c.condition.columns() {
+            if !columns.iter().any(|n| n == name.as_str()) {
+                columns.push(name.to_string());
+            }
+        }
+        let says = match c.label() {
+            Some(label) => format!("\"{label}\" ({})", c.condition),
+            None => c.condition.to_string(),
+        };
+        let name = c.name.to_string();
+        Self {
+            name,
+            says,
+            columns,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -439,9 +472,20 @@ impl Shape {
             }
         }
         let name = leak.str(&self.table);
+        // What a rule over a secret column asks is a secret too.
+        let secret = |c: &String| !fields.iter().any(|f| f.column == c && !f.is_credential());
+        let told = |r: &&Rule| !r.columns.iter().any(secret);
+        let rules: Vec<&Rule> = self.rules.iter().filter(told).collect();
         // The table's own name and schema are set by `TablePlace::model`.
         let mut schema = ModelSchema::new(name, name);
         schema.fields = leak.slice(fields);
+        let rules = rules.into_iter().map(|r| {
+            let columns: Vec<_> = r.columns.iter().map(|c| leak.str(c)).collect();
+            let (name, says) = (leak.str(&r.name), leak.str(&r.says));
+            CheckConstraint::new(name, says).says(says, leak.slice(columns))
+        });
+        let rules = rules.collect();
+        schema.check_constraints = leak.slice(rules);
         schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
         schema.scope = ModelScope::Tenant;
         schema.managed = false;
@@ -575,6 +619,7 @@ fn reflect_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
+        rules: Vec::new(),
         admin: None,
     }
     .finish(kind, &live.name, keyed)
@@ -662,6 +707,7 @@ fn spec_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
+        rules: spec.checks.iter().map(Rule::of).collect(),
         admin: None,
     }
     .finish(kind, &live.name, true)

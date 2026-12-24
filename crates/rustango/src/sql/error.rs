@@ -588,7 +588,12 @@ pub(crate) enum Refusal {
     Check,
 }
 
-#[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
+#[cfg(any(
+    feature = "template_views",
+    feature = "admin",
+    feature = "tenancy",
+    all(feature = "_dynmodels", feature = "_axum")
+))]
 impl Refusal {
     /// A plain message for the refused write; never the driver's text.
     pub(crate) const fn message(self) -> &'static str {
@@ -657,7 +662,73 @@ fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
     }
 }
 
+/// The check in a SQLite (`CHECK constraint failed: x`), MySQL (`Check
+/// constraint 'x' is violated.`) or MariaDB (``CONSTRAINT `x` failed for …``) message.
+#[cfg(any(
+    feature = "admin",
+    feature = "tenancy",
+    all(feature = "_dynmodels", feature = "_axum")
+))]
+fn violated_check_in(msg: &str) -> Option<&str> {
+    if let Some(name) = msg.strip_prefix("CHECK constraint failed: ") {
+        return Some(name);
+    }
+    let (rest, end) = match msg.strip_prefix("Check constraint '") {
+        Some(rest) => (rest, '\''),
+        None => (msg.strip_prefix("CONSTRAINT `")?, '`'),
+    };
+    rest.split_once(end).map(|(name, _)| name)
+}
+
 impl ExecError {
+    /// The rule of `model` that refused the write, when the model has words
+    /// for people about it. Never the driver's own.
+    #[cfg(any(
+        feature = "admin",
+        feature = "tenancy",
+        all(feature = "_dynmodels", feature = "_axum")
+    ))]
+    pub(crate) fn broken_rule(
+        &self,
+        model: &'static crate::core::ModelSchema,
+    ) -> Option<(String, &'static [&'static str])> {
+        if self.refusal() != Some(Refusal::Check) {
+            return None;
+        }
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return None;
+        };
+        let name = db
+            .constraint()
+            .or_else(|| violated_check_in(db.message()))?;
+        let rule = model.check_constraints.iter().find(|c| c.name == name)?;
+        Some((
+            format!("This breaks the rule {}.", rule.says?),
+            rule.columns,
+        ))
+    }
+
+    /// Why the values of a row of `model` were refused, for people; `None` for
+    /// any other error.
+    #[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+    pub(crate) fn refused_values(
+        &self,
+        model: &'static crate::core::ModelSchema,
+    ) -> Option<String> {
+        if !self.is_refused_value() {
+            return None;
+        }
+        if let Some((says, _)) = self.broken_rule(model) {
+            return Some(says);
+        }
+        let words = self.refusal().map(Refusal::message);
+        Some(
+            words
+                .unwrap_or("A value does not fit its column.")
+                .to_owned(),
+        )
+    }
+
     /// For derive-generated code; not public API.
     #[doc(hidden)]
     #[must_use]
@@ -1189,16 +1260,21 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
 
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 tokio::task_local! {
-    static STALE_SCHEMA: std::cell::Cell<bool>;
+    /// The runtime model a request serves, and whether it is out of date.
+    static SERVED: (&'static crate::core::ModelSchema, std::cell::Cell<bool>);
 }
 
-/// Run `fut`, and say whether it met an error [`ExecError::is_stale_schema`].
+/// Run `fut`, which serves the runtime `model`, and say whether it met an
+/// error [`ExecError::is_stale_schema`].
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
-pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, bool) {
-    STALE_SCHEMA
-        .scope(std::cell::Cell::new(false), async {
+pub(crate) async fn watch_stale<F: std::future::Future>(
+    model: &'static crate::core::ModelSchema,
+    fut: F,
+) -> (F::Output, bool) {
+    SERVED
+        .scope((model, std::cell::Cell::new(false)), async {
             let out = fut.await;
-            (out, STALE_SCHEMA.with(std::cell::Cell::get))
+            (out, SERVED.with(|(_, stale)| stale.get()))
         })
         .await
 }
@@ -1208,9 +1284,24 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 pub(crate) fn note_stale(e: &ExecError) {
     #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     if e.is_stale_schema() {
-        let _ = STALE_SCHEMA.try_with(|c| c.set(true));
+        let _ = SERVED.try_with(|(_, stale)| stale.set(true));
     }
     let _ = e;
+}
+
+/// [`ExecError::broken_rule`] of the runtime model [`watch_stale`] serves.
+#[cfg(feature = "_axum")]
+pub(crate) fn broken_rule_here(e: &ExecError) -> Option<String> {
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    return SERVED
+        .try_with(|(model, _)| e.broken_rule(model))
+        .ok()?
+        .map(|(says, _)| says);
+    #[cfg(not(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy"))))]
+    {
+        let _ = e;
+        None
+    }
 }
 
 #[cfg(test)]

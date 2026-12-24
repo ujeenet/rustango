@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts as _, RawPathParams};
+use axum::extract::{FromRequestParts as _, Path, RawPathParams, Request};
 use axum::http::request::Parts;
+use axum::response::Response;
 
 use super::app_heading::heading_of;
 use super::errors::AdminError;
+use super::frame::AdminViewCtx;
 use super::urls::{AppState, StateSource};
-use crate::__dynmodels::{admin_tables, AdminTableError, AdminTableName, AdminTables};
+use crate::__dynmodels::{admin_tables, AdminButton, AdminTableError, AdminTableName, AdminTables};
 use crate::core::{FieldSchema, ModelSchema, Relation};
 
 /// What the add-on found for one request; empty for a registered table.
@@ -175,6 +177,52 @@ pub(crate) async fn find(mut state: AppState, parts: &mut Parts) -> Result<AppSt
         }
     }
     Ok(state)
+}
+
+/// `/{table}/__data/{page}`: an add-on's own page about a runtime table's rows.
+pub(crate) async fn data_page(
+    state: AppState,
+    Path((table, page)): Path<(String, String)>,
+    mut req: Request,
+) -> Result<Response, AdminError> {
+    let found = state.runtime.page.map(|(m, _)| m);
+    let model = found.filter(|m| m.table == table);
+    let (Some(finder), Some(model)) = (finder(&state), model) else {
+        return Err(AdminError::TableNotFound { table });
+    };
+    let pool = state.pool.clone();
+    let ctx = AdminViewCtx::admitted(state, model.table, req.extensions());
+    req.extensions_mut().insert(ctx);
+    Ok(finder.page(model, page, pool, req).await)
+}
+
+/// The add-on's buttons above the list of `model`, as links; `query` is the
+/// list's own.
+pub(crate) fn buttons(
+    state: &AppState,
+    parts: &Parts,
+    model: &'static ModelSchema,
+    query: &str,
+) -> Vec<serde_json::Value> {
+    if state
+        .runtime
+        .page
+        .is_none_or(|(m, _)| m.table != model.table)
+    {
+        return Vec::new();
+    }
+    let ctx = AdminViewCtx::admitted(state.clone(), model.table, &parts.extensions);
+    let buttons = finder(state).map(|f| f.buttons(model.table, &ctx));
+    let link = |b: AdminButton| {
+        let query = query.trim_start_matches('&');
+        let query = match b.filtered && !query.is_empty() {
+            true => format!("?{query}"),
+            false => String::new(),
+        };
+        let path = format!("/{}/__data/{}{query}", model.table, b.page);
+        serde_json::json!({ "label": b.label, "url": ctx.url(&path) })
+    };
+    buttons.into_iter().flatten().map(link).collect()
 }
 
 fn refused(table: &str, e: AdminTableError) -> AdminError {

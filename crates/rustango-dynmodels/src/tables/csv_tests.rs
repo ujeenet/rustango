@@ -110,6 +110,9 @@ async fn a_preview_tells_the_line_and_writes_nothing() {
                 (9, Some("Code"))
             ]
         );
+        // The words of the admin's forms, and no type of the program.
+        assert_eq!(seen.problems[0].why, "it must be a number");
+        assert_eq!(seen.problems[2].why, "it must be a date");
         assert_eq!(seen.columns[1].column.as_deref(), Some("full_name"));
         assert_eq!(seen.columns[2].looks_like, DynType::String);
     }

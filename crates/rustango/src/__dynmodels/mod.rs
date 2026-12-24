@@ -33,9 +33,13 @@ mod web;
 #[cfg(feature = "admin")]
 pub(crate) use admin::admin_tables;
 #[cfg(feature = "admin")]
-pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables};
+pub use admin::{
+    admin_rows, install_admin_tables, AdminButton, AdminFound, AdminRows, AdminTableError,
+    AdminTableName, AdminTables,
+};
 pub use ddl::{
-    apply_change, column_slot, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange,
+    apply_change, column_slot, fk_constraint_name, unique_constraint_name, ChangeError, Changer,
+    DdlTarget, Found, ObjectChange, TableChange,
 };
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
@@ -399,16 +403,26 @@ pub struct LiveIndex {
     pub partial: bool,
 }
 
-/// The database refused the values of a row, so another row may still go in.
+/// Why the database refused the values of a row of `model`, for people; `None`
+/// for any other error. Another row may still go in.
 /// Here because the codes of the drivers are read in the core only.
 #[cfg(feature = "_axum")]
 #[must_use]
-pub fn refuses_values(e: &ExecError) -> bool {
-    e.is_refused_value()
+pub fn refused_values(e: &ExecError, model: &'static ModelSchema) -> Option<String> {
+    e.refused_values(model)
+}
+
+/// Why `text` cannot be a value of `field`, in words that follow its name;
+/// `None` when it can. The admin's forms use the same words.
+#[must_use]
+pub fn unfit_value(field: &FieldSchema, text: &str) -> Option<String> {
+    crate::forms::words::unfit(field, text)
 }
 
 /// One live foreign key.
 pub struct LiveFk {
+    /// `None` on SQLite when it has no name.
+    pub name: Option<String>,
     pub columns: Vec<String>,
     pub to: String,
     pub to_columns: Vec<String>,
@@ -499,6 +513,7 @@ impl LiveTable {
                 .fks
                 .into_iter()
                 .map(|fk| LiveFk {
+                    name: fk.name,
                     columns: fk.columns,
                     to: fk.ref_table,
                     to_columns: fk.ref_columns,

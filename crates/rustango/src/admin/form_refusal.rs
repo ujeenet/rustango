@@ -3,7 +3,8 @@
 
 use super::forms::FormError;
 use super::render::{caption, escape};
-use crate::core::{ArrayElem, FieldSchema, FieldType, ModelSchema, QueryError};
+use crate::core::{FieldSchema, ModelSchema, QueryError};
+use crate::forms::words::{limit_words, value_words};
 
 /// Shown above the refused form, and under the input it is about.
 pub(crate) struct FormRefusal {
@@ -60,9 +61,14 @@ impl FormRefusal {
             format!("this {}", labels.join(" and "))
         };
         let message = format!("A {} with {which} already exists.", model.name);
+        Self::at(model, columns, message)
+    }
+
+    /// `message` at the fields of `columns`; one the model has not is left out.
+    pub(crate) fn at(model: &'static ModelSchema, columns: &[&str], message: String) -> Self {
+        let fields = columns.iter().filter_map(|c| model.field_by_column(c));
         Self {
             inputs: fields
-                .iter()
                 .map(|f| (f.name.to_owned(), message.clone()))
                 .collect(),
             message,
@@ -88,7 +94,7 @@ impl FormRefusal {
             FormError::Parse { field, value, .. } => {
                 let rest = model
                     .field(field)
-                    .map_or(" is not a valid value.", |f| bad_value(f, value));
+                    .map_or(" is not a valid value.", |f| value_words(f, value));
                 (field, rest)
             }
             FormError::UnsupportedPk { field, .. } => (field, " cannot be used as a key here."),
@@ -106,30 +112,8 @@ impl FormRefusal {
 
     /// A value outside its field's declared limits.
     pub(crate) fn of_limits(model: &'static ModelSchema, e: &QueryError) -> Self {
-        let (field, rest) = match e {
-            QueryError::MaxLengthExceeded {
-                field, max, actual, ..
-            } => (
-                field,
-                format!(" is too long: {actual} characters, at most {max} are allowed."),
-            ),
-            QueryError::OutOfRange {
-                field, min, max, ..
-            } => (
-                field,
-                match (min, max) {
-                    (Some(lo), Some(hi)) => format!(" must be between {lo} and {hi}."),
-                    (Some(lo), None) => format!(" must be {lo} or more."),
-                    (None, Some(hi)) => format!(" must be {hi} or less."),
-                    (None, None) => " is out of range.".to_owned(),
-                },
-            ),
-            QueryError::InvalidChoice { field, value, .. } => (
-                field,
-                format!(": value `{value}` is not one of the declared choices."),
-            ),
-            QueryError::ValidatorFailed { field, reason, .. } => (field, format!(": {reason}")),
-            _ => return e.to_string().into(),
+        let Some((field, rest)) = limit_words(e) else {
+            return e.to_string().into();
         };
         match model.field(field) {
             Some(f) => Self::about(f, &rest),
@@ -177,65 +161,5 @@ impl FormRefusal {
             r#"{marked}<p class="field-error" id="{name}-error">{}</p>"#,
             escape(text)
         )
-    }
-}
-
-/// What is wrong with `value`, after the field's label.
-fn bad_value(field: &FieldSchema, value: &str) -> &'static str {
-    let out_of_range = || match value.starts_with('-') {
-        true => " is too small.",
-        false => " is too large.",
-    };
-    match field.ty {
-        FieldType::I16 | FieldType::I32 | FieldType::I64 => {
-            let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                out_of_range()
-            } else {
-                " must be a whole number."
-            }
-        }
-        FieldType::F32 | FieldType::F64 | FieldType::Decimal => {
-            // "inf" and "nan" parse as floats but are no numbers here.
-            if value.contains(|c: char| c.is_ascii_digit()) && value.parse::<f64>().is_ok() {
-                out_of_range()
-            } else {
-                " must be a number."
-            }
-        }
-        FieldType::Bool => " must be yes or no.",
-        FieldType::Date => " must be a date.",
-        FieldType::DateTime => " must be a date and time.",
-        FieldType::Time => " must be a time.",
-        FieldType::Uuid => " must be a UUID (32 letters a-f and digits).",
-        FieldType::Json => " must be valid JSON.",
-        FieldType::Binary => " must be hex digits, two for each byte.",
-        FieldType::Array(ArrayElem::Text) => " must be a list, separated by commas.",
-        FieldType::Array(_) => " must be whole numbers, separated by commas.",
-        FieldType::HStore => " must be a JSON object of texts.",
-        FieldType::Vector(_) => " must be a JSON list of numbers.",
-        FieldType::Geometry(_) => " must be a JSON point with x and y.",
-        _ => " is not a valid value.",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn words(ty: FieldType, value: &str) -> &'static str {
-        bad_value(&FieldSchema::new("n", "n", ty), value)
-    }
-
-    #[test]
-    fn a_bad_number_says_what_is_wrong() {
-        for v in ["many", "", "-", "3.5", " 5"] {
-            assert_eq!(words(FieldType::I64, v), " must be a whole number.", "{v}");
-        }
-        assert_eq!(words(FieldType::I16, "40000"), " is too large.");
-        assert_eq!(words(FieldType::I16, "-40000"), " is too small.");
-        assert_eq!(words(FieldType::F64, "1e999"), " is too large.");
-        assert_eq!(words(FieldType::F64, "inf"), " must be a number.");
-        assert_eq!(words(FieldType::Decimal, "x1"), " must be a number.");
     }
 }

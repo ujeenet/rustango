@@ -1,4 +1,4 @@
-//! The two stored models: an object's spec, and what changed when.
+//! The stored models: an object's spec, what changed when, and the imports.
 
 use chrono::{DateTime, Utc};
 use rustango::{Auto, Model, TextEnum};
@@ -178,7 +178,58 @@ pub struct DynImport {
     pub updated_at: Auto<DateTime<Utc>>,
 }
 
+/// Where a file somebody gave to the admin is.
+#[derive(TextEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynUploadState {
+    /// Its columns are still being chosen.
+    Draft,
+    /// A job was queued.
+    Waiting,
+    Running,
+    Done,
+    /// It stopped, and can go on.
+    Failed,
+}
+
+/// A CSV file that somebody imports in the admin; the file itself is in the
+/// storage of the [`Console`](crate::Console) until it is done.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "dyn_upload", app = "dyn", access = "never")]
+#[non_exhaustive]
+pub struct DynUpload {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    /// The [`DynTable`] it goes to: its name may change meanwhile.
+    pub table_id: i64,
+    /// Its key in the storage; empty once it was removed.
+    #[rustango(max_length = 300)]
+    pub file: String,
+    /// The name it had on the computer of the user.
+    #[rustango(max_length = 200)]
+    pub name: String,
+    pub size: i64,
+    /// Bytes read so far.
+    pub done: i64,
+    #[rustango(max_length = 150)]
+    pub who: String,
+    /// How to read it, as the pages keep it.
+    pub choices: Value,
+    #[rustango(text_enum, max_length = 16)]
+    pub state: DynUploadState,
+    /// Why it stopped, for people.
+    pub why: String,
+    /// A [`crate::CsvReport`].
+    pub report: Value,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(auto_now, index)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
 // Their rows stay when `flush` empties the app: the live tables do too.
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_table"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_change"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_import"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_upload"));

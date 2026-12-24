@@ -241,10 +241,8 @@ impl ApiError {
         if status.is_server_error() {
             return Self::logged(status, context, e);
         }
-        Self::from_status(
-            status,
-            crate::error::body::client_error_body(context, e, true),
-        )
+        let logged = crate::error::body::client_error_body(context, e, true);
+        Self::from_status(status, crate::sql::broken_rule_here(e).unwrap_or(logged))
     }
 
     /// Reword the message, such as to name the bulk entry it is about.

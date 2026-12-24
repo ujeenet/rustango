@@ -27,8 +27,12 @@ sqlite = ["rustango/sqlite"]
 admin = ["rustango/admin", "dep:async-trait", "dep:axum"]
 # The same, and `DynRouter::tenant_router`.
 tenancy = ["rustango/tenancy", "dep:async-trait", "dep:axum"]
-# `Console`: people make tables in the admin, and work with their rows.
-console = ["admin", "tables", "dep:tera"]
+# `Console`: people make tables in the admin, work with their rows, and
+# import and export them.
+console = [
+    "admin", "tables", "rustango/jobs-postgres", "rustango/uploads",
+    "dep:futures-util", "dep:tera", "dep:tokio",
+]
 # Staff logins for that admin.
 admin-staff = ["console", "rustango/admin-staff"]
 
@@ -41,11 +45,13 @@ async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 chrono = { workspace = true }
 csv = { version = "1.4", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 rust_decimal = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tera = { workspace = true, optional = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"], optional = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 

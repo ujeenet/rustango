@@ -20,6 +20,7 @@ mod formula;
 mod ident;
 mod join;
 mod model;
+mod names;
 mod plan;
 mod query;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -60,7 +61,8 @@ pub use spec::{
 #[cfg(feature = "tables")]
 pub use tables::{
     sync_migrations, CsvColumn, CsvExport, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow,
-    DataLoss, DynChange, DynImport, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
+    DataLoss, DynChange, DynImport, DynState, DynTable, DynUpload, DynUploadState, TableEditor,
+    TableRules, MIGRATIONS,
 };
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;

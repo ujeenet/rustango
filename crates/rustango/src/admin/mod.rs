@@ -94,7 +94,7 @@ pub mod user;
 pub(crate) mod render;
 pub(crate) mod templates;
 pub(crate) mod urls;
-mod views;
+pub(crate) mod views;
 
 pub use crate::auth::object_permissions::{AdminSuperuserFields, AdminWrite, ObjectPermissionFn};
 pub use action::{ActionCtx, ActionFn};

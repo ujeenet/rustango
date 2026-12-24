@@ -5,19 +5,30 @@
 
 pub mod common;
 
-use axum::Router;
+use std::sync::Arc;
+
+use axum::{Extension, Router};
 use rustango::admin::access::ConsoleAccess;
 use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
 use rustango::admin::{AdminSessionSecret, AdminUser};
+use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::Pool;
+use rustango::storage::InMemoryStorage;
 use rustango_dynmodels::Console;
 
 const PASSWORD: &str = "try-the-console";
 
 /// The admin at `/admin`, with the page "Tables".
 pub async fn site(pool: &Pool) -> Result<Router, common::BoxError> {
-    // Once in a process: every table made here is named `ud_…`.
-    Console::new("ud_")?.install()?;
+    // Once in a process: every table made here is named `ud_…`. An uploaded
+    // file waits in memory here, so use a disk that all your servers share.
+    let console = Console::new("ud_")?.storage(Arc::new(InMemoryStorage::default()));
+    // An import runs in this queue.
+    DatabaseJobQueue::ensure_table(pool).await?;
+    let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 1));
+    console.jobs(&*queue).await;
+    queue.start().await;
+    console.install()?;
 
     let mut anna = AdminUser::new_with_password("anna", PASSWORD, true)?;
     anna.insert(pool).await?;
@@ -39,7 +50,7 @@ pub async fn site(pool: &Pool) -> Result<Router, common::BoxError> {
         .with_session_auth(AdminSessionSecret::from_env_or_random())
         .console_access(ConsoleAccess::AccessAdmin)
         .build();
-    Ok(Router::new().nest("/admin", admin))
+    Ok(Router::new().nest("/admin", admin).layer(Extension(queue)))
 }
 
 #[tokio::main]

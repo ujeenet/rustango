@@ -319,7 +319,7 @@ pub(crate) fn lower_condition(c: &DynCondition, column: ColumnOf<'_>) -> Result<
 }
 
 /// `v` as a column of type `ty` holds it; a text may write a date or a time.
-fn fit(v: &DynValue, ty: DynType) -> Option<SqlValue> {
+pub(crate) fn fit(v: &DynValue, ty: DynType) -> Option<SqlValue> {
     let ty = ty.field_type();
     v.as_type(ty).or_else(|| match (v, ty) {
         (DynValue::Text(s), FieldType::Date) => s.parse().ok().map(SqlValue::Date),

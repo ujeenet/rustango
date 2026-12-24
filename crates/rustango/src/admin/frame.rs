@@ -188,6 +188,11 @@ impl AdminViewCtx {
         }
     }
 
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn state(&self) -> &AppState {
+        &self.state
+    }
+
     /// Whether this is a tenant's admin, whose rows are that tenant's. Pass
     /// the context to [`TenantJobs::on`](crate::jobs::TenantJobs::on) for its queue.
     #[cfg(feature = "tenancy")]

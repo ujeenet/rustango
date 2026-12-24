@@ -13,6 +13,22 @@ The first version as a crate of its own. It needs rustango 0.99.
   tables, and work with the rows in the admin's own pages. The maker gets the new table's four codenames. Each write is in
   the audit log, and secret columns are on no page. `Console::sync_permissions` lists the codenames of tables made in code.
   The feature `admin-staff` adds staff logins.
+- The admin calculates: a formula box for a calculated column, a rule, and an index over some rows (not on MySQL and
+  MariaDB). It lists the columns and functions, shows the result for the first rows before anything is saved, and marks the
+  word that is wrong.
+- The admin imports a CSV file: upload, choose the columns, look at the wrong rows, then a job saves all rows or the good
+  ones, or updates rows by a unique column. The page shows how far it is and can go on after a stop. It needs
+  `Console::storage` and `Console::jobs`; `Console::max_upload` is 20 MB. The new table `dyn_upload` keeps the uploads: run
+  `manage dynmodels sync` and migrate.
+- The admin exports the rows a list shows as a CSV file, safe to open in a spreadsheet. It is sent while it is read.
+- A wrong row of a `CsvReport` says why in plain words, not in those of the database.
+- The history on a table's page also shows who was let in and who was not any more, read from the audit log.
+- A row that breaks a rule is told which one, by its name and formula, in the admin and in the REST API. The database's own
+  words stay in the log.
+- Names the pages make for indexes and rules follow a rename of the table or a column, and so do the database's own names
+  for links and unique columns. So a new table may have the old name and all the same parts. Names chosen in code stay.
+- REST (`DynAccess::Codenames`): a link to a table whose `{table}.view` the caller lacks takes no new value. Every key gets
+  the same answer, so nobody learns which rows are there.
 - The console also changes tables: add, change, rename and drop columns, indexes and rules, rename or drop the table, link
   two tables, and finish or undo a change that stopped. Each page shows the history. A change that loses data asks first.
 - "Who may see and edit this": the maker shares a table with a role, all choices saved or none. A person sees only the

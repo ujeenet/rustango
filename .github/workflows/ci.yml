@@ -2089,6 +2089,7 @@ jobs:
           package(=rustango-dynmodels) |
           binary(=console_tri) |
           binary(=console_tables_tri) |
+          binary(=console_import_tri) |
           binary(=console_staff_tri) |
           binary(=console_queries_tri) |
           binary(=schedules_tenants_tri) |

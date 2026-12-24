@@ -352,6 +352,178 @@ fn nul_free(value: &str) -> Result<&str, AdminError> {
     crate::query::list_params::reject_nul(value).map_err(|e| AdminError::BadRequest(e.to_string()))
 }
 
+/// The rows the query of a list page picks, for the page and for a copy of its rows.
+pub(crate) struct ListSelection {
+    q: Option<String>,
+    search_columns: Vec<&'static str>,
+    pub(crate) search: Option<SearchClause>,
+    field_filters: Vec<(&'static str, Filter)>,
+    /// The URL pairs of the field filters in force.
+    active_field_filters: Vec<(String, String)>,
+    active_custom_filters: Vec<(&'static str, String)>,
+    /// Every other filter, the row scope and the "view" hook with them.
+    filters: Vec<Filter>,
+    trashed: bool,
+    date_sel: crate::admin::date_hierarchy::DateSelection,
+    /// The "view" hook judges more rows than it may read: they are in here still.
+    pub(crate) aggregates_withheld: bool,
+}
+
+impl ListSelection {
+    pub(crate) fn where_clause(&self) -> WhereExpr {
+        WhereExpr::and_predicates(
+            self.field_filters
+                .iter()
+                .map(|(_, f)| f.clone())
+                .chain(self.filters.iter().cloned())
+                .collect(),
+        )
+    }
+
+    pub(crate) async fn read(
+        state: &AppState,
+        parts: &axum::http::request::Parts,
+        model: &'static crate::core::ModelSchema,
+        params: &HashMap<String, String>,
+    ) -> Result<Self, AdminError> {
+        let admin_cfg = &admin_config_or_default(model);
+        let q = params
+            .get("q")
+            .map(|s| nul_free(s))
+            .transpose()?
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        // Build per-field filters from extra query params. Unknown fields
+        // and unparseable values are dropped: a bad URL should not 500.
+        // Field filters stay apart so a facet can count without its own (#2004).
+        let mut field_filters: Vec<(&'static str, Filter)> = Vec::new();
+        let mut filters: Vec<Filter> = Vec::new();
+        // The URL pairs of the field filters in force.
+        let mut active_field_filters: Vec<(String, String)> = Vec::new();
+        // Names claimed by custom list filters, so `?status=draft` is not
+        // also read as a field filter on a column of the same name.
+        let custom_filter_names: Vec<&'static str> =
+            crate::admin::list_filters::for_table(model.table)
+                .map(|f| f.parameter_name)
+                .collect();
+        for (key, value) in params {
+            if RESERVED_PARAMS.contains(&key.as_str()) {
+                continue;
+            }
+            if custom_filter_names.contains(&key.as_str()) {
+                continue;
+            }
+            if value.is_empty() {
+                continue;
+            }
+            let (name, lookup) = FieldLookup::parse(key);
+            // Only fields the list shows or filters on (#2031).
+            let Some(field) = model
+                .field(name)
+                .filter(|f| url_filterable(model, admin_cfg, f))
+            else {
+                continue;
+            };
+            nul_free(value)?;
+            if lookup != FieldLookup::Eq && value != "1" {
+                continue;
+            }
+            let (op, v) = match lookup {
+                FieldLookup::IsNull => (Op::IsNull, SqlValue::Bool(true)),
+                FieldLookup::IsEmpty if field.ty == crate::core::FieldType::String => {
+                    (Op::Eq, SqlValue::String(String::new()))
+                }
+                FieldLookup::IsEmpty => continue,
+                FieldLookup::Eq => {
+                    let Ok(v) = forms::parse_form_value(field, Some(value)) else {
+                        continue;
+                    };
+                    (Op::Eq, v)
+                }
+            };
+            field_filters.push((
+                field.name,
+                Filter {
+                    column: field.column,
+                    op,
+                    value: v,
+                },
+            ));
+            active_field_filters.push((lookup.key(field.name), value.clone()));
+        }
+        active_field_filters.sort();
+
+        // Custom list filters: a named filter with its own choices. When
+        // a filter's parameter is present in the URL, call its predicate
+        // function and add the predicates it returns.
+        let mut active_custom_filters: Vec<(&'static str, String)> = Vec::new();
+        for cf in crate::admin::list_filters::for_table(model.table) {
+            if let Some(value) = params.get(cf.parameter_name) {
+                if value.is_empty() {
+                    continue;
+                }
+                filters.extend((cf.to_filters)(nul_free(value)?));
+                active_custom_filters.push((cf.parameter_name, value.clone()));
+            }
+        }
+
+        // Queryset hooks only add WHERE conjuncts, so they compose with
+        // search, facets, the date hierarchy and pagination.
+        let trashed = model.soft_delete_column.is_some()
+            && params.get("trashed").map(String::as_str) == Some("1");
+        let scope = if trashed {
+            RowScope::trashed(model, parts)
+        } else {
+            RowScope::of(model, parts)
+        };
+        filters.extend(scope.filters().iter().cloned());
+
+        // Date hierarchy. With `admin(date_hierarchy = "field")` set and
+        // `?year[&month[&day]]` in the URL, add the half-open `[lo, hi)`
+        // range predicates and keep the selection for the strip.
+        let date_sel = crate::admin::date_hierarchy::DateSelection::parse(&params);
+        if !admin_cfg.date_hierarchy.is_empty() {
+            filters.extend(crate::admin::date_hierarchy::predicates(
+                model,
+                admin_cfg.date_hierarchy,
+                date_sel,
+            ));
+        }
+
+        let search_columns = search_columns(model, admin_cfg);
+        let search = q.as_ref().map(|qstr| SearchClause {
+            columns: search_columns.clone(),
+            query: qstr.clone(),
+        });
+
+        // The "view" hook as a PK filter, so totals, pages, facets, date
+        // buckets and search all leave its denied rows out. Every list query
+        // shares `filters` and the search, so the scan reads only those rows.
+        let aggregates_withheld =
+            match view_hook_rows(state, parts, model, &filters, search.as_ref()).await? {
+                ViewHookRows::All => false,
+                ViewHookRows::Only(f) => {
+                    filters.push(f);
+                    false
+                }
+                ViewHookRows::TooMany => true,
+            };
+        Ok(Self {
+            q,
+            search_columns,
+            search,
+            field_filters,
+            active_field_filters,
+            active_custom_filters,
+            filters,
+            trashed,
+            date_sel,
+            aggregates_withheld,
+        })
+    }
+}
+
 #[allow(clippy::too_many_lines)] // mostly linear HTML emission; splitting hurts readability
 pub(crate) async fn table_view(
     parts: axum::http::request::Parts,
@@ -374,135 +546,20 @@ pub(crate) async fn table_view(
         ADMIN_MAX_OFFSET,
     )
     .map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let q = params
-        .get("q")
-        .map(|s| nul_free(s))
-        .transpose()?
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    // Build per-field filters from extra query params. Unknown fields
-    // and unparseable values are dropped: a bad URL should not 500.
-    // Field filters stay apart so a facet can count without its own (#2004).
-    let mut field_filters: Vec<(&'static str, Filter)> = Vec::new();
-    let mut filters: Vec<Filter> = Vec::new();
-    // The URL pairs of the field filters in force.
-    let mut active_field_filters: Vec<(String, String)> = Vec::new();
-    // Names claimed by custom list filters, so `?status=draft` is not
-    // also read as a field filter on a column of the same name.
-    let custom_filter_names: Vec<&'static str> = crate::admin::list_filters::for_table(model.table)
-        .map(|f| f.parameter_name)
-        .collect();
-    for (key, value) in &params {
-        if RESERVED_PARAMS.contains(&key.as_str()) {
-            continue;
-        }
-        if custom_filter_names.contains(&key.as_str()) {
-            continue;
-        }
-        if value.is_empty() {
-            continue;
-        }
-        let (name, lookup) = FieldLookup::parse(key);
-        // Only fields the list shows or filters on (#2031).
-        let Some(field) = model
-            .field(name)
-            .filter(|f| url_filterable(model, &admin_cfg, f))
-        else {
-            continue;
-        };
-        nul_free(value)?;
-        if lookup != FieldLookup::Eq && value != "1" {
-            continue;
-        }
-        let (op, v) = match lookup {
-            FieldLookup::IsNull => (Op::IsNull, SqlValue::Bool(true)),
-            FieldLookup::IsEmpty if field.ty == crate::core::FieldType::String => {
-                (Op::Eq, SqlValue::String(String::new()))
-            }
-            FieldLookup::IsEmpty => continue,
-            FieldLookup::Eq => {
-                let Ok(v) = forms::parse_form_value(field, Some(value)) else {
-                    continue;
-                };
-                (Op::Eq, v)
-            }
-        };
-        field_filters.push((
-            field.name,
-            Filter {
-                column: field.column,
-                op,
-                value: v,
-            },
-        ));
-        active_field_filters.push((lookup.key(field.name), value.clone()));
-    }
-    active_field_filters.sort();
-
-    // Custom list filters: a named filter with its own choices. When
-    // a filter's parameter is present in the URL, call its predicate
-    // function and add the predicates it returns.
-    let mut active_custom_filters: Vec<(&'static str, String)> = Vec::new();
-    for cf in crate::admin::list_filters::for_table(model.table) {
-        if let Some(value) = params.get(cf.parameter_name) {
-            if value.is_empty() {
-                continue;
-            }
-            filters.extend((cf.to_filters)(nul_free(value)?));
-            active_custom_filters.push((cf.parameter_name, value.clone()));
-        }
-    }
-
-    // Queryset hooks only add WHERE conjuncts, so they compose with
-    // search, facets, the date hierarchy and pagination.
-    let trashed = model.soft_delete_column.is_some()
-        && params.get("trashed").map(String::as_str) == Some("1");
-    let scope = if trashed {
-        RowScope::trashed(model, &parts)
-    } else {
-        RowScope::of(model, &parts)
-    };
-    filters.extend(scope.filters().iter().cloned());
-
-    // Date hierarchy. With `admin(date_hierarchy = "field")` set and
-    // `?year[&month[&day]]` in the URL, add the half-open `[lo, hi)`
-    // range predicates and keep the selection for the strip.
-    let date_sel = crate::admin::date_hierarchy::DateSelection::parse(&params);
-    if !admin_cfg.date_hierarchy.is_empty() {
-        filters.extend(crate::admin::date_hierarchy::predicates(
-            model,
-            admin_cfg.date_hierarchy,
-            date_sel,
-        ));
-    }
-
-    let search_columns = search_columns(model, &admin_cfg);
-    let search = q.as_ref().map(|qstr| SearchClause {
-        columns: search_columns.clone(),
-        query: qstr.clone(),
-    });
-
-    // The "view" hook as a PK filter, so totals, pages, facets, date
-    // buckets and search all leave its denied rows out. Every list query
-    // shares `filters` and the search, so the scan reads only those rows.
-    let aggregates_withheld =
-        match view_hook_rows(&state, &parts, model, &filters, search.as_ref()).await? {
-            ViewHookRows::All => false,
-            ViewHookRows::Only(f) => {
-                filters.push(f);
-                false
-            }
-            ViewHookRows::TooMany => true,
-        };
-
-    let where_clause = WhereExpr::and_predicates(
-        field_filters
-            .iter()
-            .map(|(_, f)| f.clone())
-            .chain(filters.iter().cloned())
-            .collect(),
-    );
+    let selection = ListSelection::read(&state, &parts, model, &params).await?;
+    let where_clause = selection.where_clause();
+    let ListSelection {
+        q,
+        search_columns,
+        search,
+        field_filters,
+        active_field_filters,
+        active_custom_filters,
+        filters,
+        trashed,
+        date_sel,
+        aggregates_withheld,
+    } = selection;
 
     // Skip `SELECT COUNT(*)` on big tables. Turned on per table by
     // `Builder::skip_count_for(...)`, or per request by `?count=skip`
@@ -1027,6 +1084,15 @@ pub(crate) async fn table_view(
         })
         .collect();
 
+    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
+    let mut view_links = state.view_links(model.table, None);
+    #[cfg(feature = "_dynmodels")]
+    view_links.extend(super::runtime::buttons(
+        &state,
+        &parts,
+        model,
+        &pager_suffix_str,
+    ));
     let mut ctx = serde_json::json!({
         "model": {
             "name": model.name,
@@ -1045,7 +1111,7 @@ pub(crate) async fn table_view(
         "read_only": read_only,
         "managed_elsewhere": crate::auth::grants::managed_elsewhere(model.table),
         "can_add": may_add(&state, &parts, model.table),
-        "view_links": state.view_links(model.table, None),
+        "view_links": view_links,
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.
         "search_help_text": admin_cfg.search_help_text,
@@ -2964,7 +3030,10 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
             Some(f) => FormRefusal::about(f, " points to a row that does not exist."),
             None => Refusal::ForeignKey.message().to_owned().into(),
         },
-        Some(r) => r.message().to_owned().into(),
+        Some(r) => match e.broken_rule(model) {
+            Some((says, columns)) => FormRefusal::at(model, columns, says),
+            None => r.message().to_owned().into(),
+        },
         None => "The change could not be saved.".to_owned().into(),
     };
     msg.with_error_id(&id)
