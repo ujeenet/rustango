@@ -903,15 +903,8 @@ async fn totp_enroll_form(state: AppState) -> Response {
         Some(s) => s,
         None => {
             let s = crate::auth::totp::TotpSecret::generate();
-            if super::totp_store::start_enrollment(&state.pool, user_id, &s)
-                .await
-                .is_err()
-            {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "could not start enrollment",
-                )
-                    .into_response();
+            if let Err(e) = super::totp_store::start_enrollment(&state.pool, user_id, &s).await {
+                return crate::http::api_errors::ApiError::page_fault("TOTP enrolment", &e);
             }
             s
         }
@@ -1207,21 +1200,21 @@ async fn logout_submit(
             GateCheck::Live {
                 sessions_revoked_at,
                 ..
-            } => crate::auth::signed_cookie::revoke_sessions::<AdminUser>(
-                &state.pool,
-                auth.user_id,
-                sessions_revoked_at,
-                auth.iat,
-            )
-            .await
-            .map_err(|e| e.to_string()),
+            } => {
+                crate::auth::signed_cookie::revoke_sessions::<AdminUser>(
+                    &state.pool,
+                    auth.user_id,
+                    sessions_revoked_at,
+                    auth.iat,
+                )
+                .await
+            }
             GateCheck::Reject => Ok(()),
             // Never report a logout that did not happen.
-            GateCheck::DbError => Err("session lookup failed".to_owned()),
+            GateCheck::DbError(e) => Err(e),
         };
         if let Err(e) = revoked {
-            tracing::warn!(target: "rustango::admin", error = %e, "logout revoke failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "logout failed").into_response();
+            return crate::http::api_errors::ApiError::page_fault("logout", &e);
         }
     }
 
@@ -1297,12 +1290,11 @@ pub(crate) async fn require_session(
             // Row found + fingerprint matches: trust the LIVE flag.
             GateCheck::Live { is_superuser, .. } => session.is_superuser = is_superuser,
             // DB error: fail closed, but keep the cookie for a retry.
-            GateCheck::DbError => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "admin temporarily unavailable",
+            GateCheck::DbError(e) => {
+                return crate::http::error_pages::with_page_words(
+                    crate::http::api_errors::ApiError::outage("admin session check", e)
+                        .into_response(),
                 )
-                    .into_response()
             }
         }
         let grant = admin_access(
@@ -1500,7 +1492,7 @@ enum GateCheck {
     /// account deactivated.
     Reject,
     /// The live state could not be read; the caller fails closed.
-    DbError,
+    DbError(crate::sql::ExecError),
 }
 
 /// The row's logout cut-off; `Err` when it is set but unreadable.
@@ -1564,7 +1556,7 @@ async fn live_check(
             }
         }
         Ok(None) => GateCheck::Reject, // user deleted
-        Err(_) => GateCheck::DbError,
+        Err(e) => GateCheck::DbError(e),
     }
 }
 

@@ -339,6 +339,9 @@ Cold pool builds are bounded: at most 16 at once (`max_concurrent_pool_builds`)
 and 600 a minute (`max_pool_builds_per_minute`); past either a request gets a
 503 with `Retry-After`. `0` lifts a limit.
 
+A tenant lookup ends with a 503 when the registry does not answer within the
+pool's acquire timeout plus 5 seconds.
+
 Generic tenancy code takes `DB: TenantDb`, a sealed trait for Postgres, MySQL
 and SQLite (as `sized` above does). `DB::into_pool(p)` turns a `rustango::sql::DbPool<DB>`
 into a `rustango::sql::Pool`. `pools.scoped_pool(&org)` returns a tenant's

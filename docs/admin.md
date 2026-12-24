@@ -343,12 +343,17 @@ blank rows, and one without `delete` no Delete boxes. Inline rows pass the child
 secret fields are never shown, and an extra row with a typed natural PK inserts.
 A row is saved as on the child's own page: a typed password is checked and hashed.
 
-**Two people at once.** In an existing inline row only the fields you changed are saved.
-If a colleague edits a comment while you have its post open, your save of the post keeps
-their edit. If you both changed the same field, the last save wins. A row your colleague
-deleted meanwhile stops your save with a message. The page carries a digest of each shown
-value for this (`<prefix>-<n>-shown-<field>`, never for a secret). A script that posts the
-form without it writes every field it sends.
+**Two people at once.** Only the fields you changed are saved, on the edit form and in each
+existing inline row. Say you fix a typo in a product's text while a shop sells three pieces:
+your save writes the text, and the new stock stays. If you both changed the same field, the
+last save wins. A save with no change writes nothing: no audit entry, no signal and no hook
+call. An inline row your colleague deleted meanwhile stops your save with a message.
+
+The page carries a digest of each shown value for this (`shown-<field>`, in a row
+`<prefix>-<n>-shown-<field>`, never for a secret). A script that posts the form without it
+writes every field it sends. A hook of `AdminDerivedField` gets the changed fields in `values`;
+read the others from `before`. The operator console's tenant form and shared single sign-on
+form work the same way.
 
 [![A post's detail page: read-only fields, the Comments inline table, and the audit-trail card showing the create entry as a JSON diff](img/admin-detail.png)](img/admin-detail.png)
 
@@ -600,6 +605,7 @@ audit log. Without the add-on, nothing changes.
   `ud_parts.view` the page is a 404, as if there were no such table.
 - **Sidebar.** The group "Data" has the page **Tables** and up to 50 tables that this
   person may view. With more, a last line leads to the page **Tables**, which lists them all.
+  The home page shows the same tables as tiles.
 - **Links.** The form shows the rows of the linked table by name. If this person may not view
   that table, the field is closed and says why.
 - **Cost.** Each admin page reads the names of the tables once. Without the console it reads nothing.

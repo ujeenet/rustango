@@ -1,4 +1,5 @@
-//! Admin inline rows are saved as on the child's own page, on every backend.
+//! Admin inline rows are saved as on the child's own page, and both forms write
+//! only what the user changed, on every backend.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -19,6 +20,10 @@ use tower::ServiceExt as _;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+
+#[path = "support/browser_form.rs"]
+mod browser;
+use browser::{browser_form, Form};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "aiw_team")]
@@ -125,7 +130,65 @@ rustango::register_admin_inline_generic!(
     extra = 1,
 );
 
+/// One field of each kind an edit form treats in its own way.
+#[derive(Model, Debug, Clone, PartialEq)]
+#[rustango(
+    table = "aiw_sheet",
+    audit(track = "title, stock, total, ready"),
+    admin(
+        readonly_fields = "code",
+        formfield_overrides = "tint: color, pin: password"
+    )
+)]
+pub struct Sheet {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 40)]
+    pub title: String,
+    pub stock: i64,
+    pub price: i64,
+    /// `stock * price`, from the hook below.
+    #[rustango(editable = false)]
+    pub total: i64,
+    pub ready: bool,
+    #[rustango(max_length = 16, choices = "draft:Draft, live:Live")]
+    pub status: String,
+    pub at: DateTime<Utc>,
+    pub meta: Option<serde_json::Value>,
+    #[rustango(max_length = 40)]
+    pub memo: Option<String>,
+    #[rustango(max_length = 16)]
+    pub tint: String,
+    #[rustango(max_length = 40)]
+    pub pin: String,
+    #[rustango(max_length = 40)]
+    pub code: String,
+    #[rustango(auto_now)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
+static DERIVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `total` from the values written, else from the stored row.
+fn derive_total(
+    ctx: rustango::admin::derived_fields::DeriveContext<'_>,
+) -> rustango::admin::derived_fields::DeriveFuture<'_> {
+    use rustango::core::SqlValue;
+    DERIVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let number = |name: &str| match ctx.values.iter().find(|(c, _)| *c == name) {
+        Some((_, SqlValue::I64(n))) => *n,
+        _ => ctx.before.and_then(|b| b[name].as_i64()).unwrap_or(0),
+    };
+    let total = number("stock") * number("price");
+    ctx.values.push(("total", SqlValue::I64(total)));
+    Box::pin(async { Ok(()) })
+}
+rustango::core::inventory::submit! {
+    rustango::admin::derived_fields::AdminDerivedField::new("aiw_sheet", derive_total)
+}
+
 async fn setup(pool: &Pool) {
+    fresh_table::<Sheet>(pool).await;
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool)
         .await
@@ -584,6 +647,17 @@ async fn edited_text_is_saved_with_lf(pool: &Pool) {
     assert_eq!(made.notes, "m1\nm2");
 }
 
+/// Submit the form to the open admin.
+trait Submit {
+    async fn post(&self, pool: &Pool, uri: &str) -> (StatusCode, String);
+}
+
+impl Submit for Form {
+    async fn post(&self, pool: &Pool, uri: &str) -> (StatusCode, String) {
+        Site::open(pool).request("POST", uri, &self.body()).await
+    }
+}
+
 /// What a browser submits for the edit page at `uri` as it was shown.
 async fn shown_form(pool: &Pool, uri: &str) -> Form {
     Site::open(pool).shown_form(uri).await
@@ -594,69 +668,6 @@ impl Site {
         let (status, html) = self.request("GET", &format!("{uri}/edit"), "").await;
         assert_eq!(status, StatusCode::OK, "{html}");
         browser_form(&html)
-    }
-}
-
-/// The controls of `html`, with CRLF line breaks and without unticked boxes.
-fn browser_form(html: &str) -> Form {
-    let unescape = |s: &str| {
-        s.replace("&quot;", "\"")
-            .replace("&#x27;", "'")
-            .replace("&#39;", "'")
-            .replace("&#x2F;", "/")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&")
-    };
-    let attr = |tag: &str, name: &str| {
-        let open = format!(" {name}=\"");
-        let v = &tag[tag.find(&open)? + open.len()..];
-        Some(unescape(&v[..v.find('"')?]))
-    };
-    let mut out = Vec::new();
-    for (at, _) in html.match_indices('<') {
-        let rest = &html[at..];
-        let Some(end) = rest.find('>') else { continue };
-        let tag = &rest[..end];
-        let Some(name) = attr(tag, "name") else {
-            continue;
-        };
-        let value = if tag.starts_with("<textarea") {
-            let body = &rest[end + 1..rest.find("</textarea>").expect("closed")];
-            unescape(body.strip_prefix('\n').unwrap_or(body))
-        } else if tag.starts_with("<input") {
-            if tag.contains(r#"type="checkbox""#) && !tag.contains(" checked") {
-                continue;
-            }
-            attr(tag, "value").unwrap_or_else(|| "on".into())
-        } else {
-            continue;
-        };
-        // The parser reads CRLF as LF; a submit sends CRLF.
-        let value = value.replace("\r\n", "\n").replace('\n', "\r\n");
-        out.push((name, value));
-    }
-    Form(out)
-}
-
-#[derive(Clone)]
-struct Form(Vec<(String, String)>);
-
-impl Form {
-    fn set(mut self, name: &str, value: &str) -> Self {
-        self.0.retain(|(k, _)| k != name);
-        self.0.push((name.into(), value.into()));
-        self
-    }
-
-    fn without(mut self, part: &str) -> Self {
-        self.0.retain(|(k, _)| !k.contains(part));
-        self
-    }
-
-    async fn post(&self, pool: &Pool, uri: &str) -> (StatusCode, String) {
-        let body = serde_urlencoded::to_string(&self.0).unwrap();
-        Site::open(pool).request("POST", uri, &body).await
     }
 }
 
@@ -836,6 +847,222 @@ async fn untouched_generic_inline_row_keeps_another_users_edit(pool: &Pool) {
     assert_eq!(tags[0].name, "theirs", "the other edit was undone");
 }
 
+/// Values an input shows with less than is stored: micros, `{}`, `""`, `#AABBCC`.
+async fn seed_sheet(pool: &Pool) -> (Sheet, String) {
+    rustango::orm::audit::ensure_table(pool)
+        .await
+        .expect("audit table");
+    let mut s = Sheet {
+        id: Auto::default(),
+        title: "old".into(),
+        stock: 10,
+        price: 2,
+        total: 20,
+        ready: true,
+        status: "draft".into(),
+        at: DateTime::from_timestamp_micros(1_700_000_000_123_456).unwrap(),
+        meta: Some(serde_json::json!({})),
+        memo: Some(String::new()),
+        tint: "#AABBCC".into(),
+        pin: "1234".into(),
+        code: "c-1".into(),
+        updated_at: Auto::default(),
+    };
+    s.insert(pool).await.expect("sheet");
+    let id = *s.id.get().expect("pk");
+    // An old stamp, so a new one shows.
+    Sheet::objects()
+        .filter("id", id)
+        .update()
+        .set("updated_at", old_stamp())
+        .execute(pool)
+        .await
+        .expect("age the row");
+    clear_log(pool).await;
+    (sheet(pool, id).await, format!("/aiw_sheet/{id}"))
+}
+
+/// Keys restart with the fresh table, so an older entry may share one.
+async fn clear_log(pool: &Pool) {
+    rustango::orm::audit::AuditLog::objects()
+        .filter("entity_table", "aiw_sheet")
+        .delete_on(pool)
+        .await
+        .expect("clear audit rows");
+}
+
+async fn sheet(pool: &Pool, id: i64) -> Sheet {
+    let mut found = Sheet::objects().filter("id", id).fetch(pool).await;
+    found.as_mut().expect("sheet").remove(0)
+}
+
+/// What another user stores in every field while the form is open.
+async fn change_all(pool: &Pool, was: &Sheet) -> Sheet {
+    let mut now = was.clone();
+    now.title = "theirs".into();
+    now.stock = 7;
+    now.price = 3;
+    now.ready = false;
+    now.status = "live".into();
+    now.at = DateTime::from_timestamp_micros(1_600_000_000_654_321).unwrap();
+    now.meta = Some(serde_json::json!({"by": "them"}));
+    now.memo = Some("theirs".into());
+    now.tint = "#112233".into();
+    now.pin = "9999".into();
+    now.code = "c-2".into();
+    now.save(pool).await.expect("other edit");
+    clear_log(pool).await;
+    sheet(pool, *was.id.get().unwrap()).await
+}
+
+async fn sheet_log(pool: &Pool, id: i64) -> Vec<serde_json::Value> {
+    rustango::orm::audit::fetch_for_entity(pool, "aiw_sheet", &id.to_string())
+        .await
+        .expect("audit")
+        .into_iter()
+        .map(|e| e.changes)
+        .collect()
+}
+
+/// The main form too keeps every field nobody changed here, whatever the
+/// other user did to it; on the same field the last save wins.
+async fn main_form_writes_only_the_changed_fields(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (was, uri) = seed_sheet(pool).await;
+    let id = *was.id.get().unwrap();
+    let form = shown_form(pool, &uri).await.set("title", "mine");
+    let theirs = change_all(pool, &was).await;
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let now = sheet(pool, id).await;
+    assert!(now.updated_at.get() >= theirs.updated_at.get());
+    let want = Sheet {
+        title: "mine".into(),
+        // The hook sees the stored stock and price.
+        total: 21,
+        updated_at: now.updated_at,
+        ..theirs
+    };
+    assert_eq!(now, want, "another user's edit was undone");
+    let log = sheet_log(pool, id).await;
+    assert_eq!(log.len(), 1, "{log:?}");
+    let mut keys: Vec<_> = log[0].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["title", "total"], "only what changed");
+
+    // Ticking and unticking a box and emptying a field are changes too.
+    let form = shown_form(pool, &uri).await.set("ready", "true");
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert!(sheet(pool, id).await.ready);
+    let form = shown_form(pool, &uri).await.untick("ready").set("memo", "");
+    let (status, body) = form.set("pin", "new").post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let now = sheet(pool, id).await;
+    assert_eq!(
+        (now.ready, now.memo, now.pin.as_str()),
+        (false, None, "new")
+    );
+    assert_eq!((now.stock, now.tint.as_str()), (7, "#112233"));
+}
+
+/// A save with nothing changed writes nothing: no stamp, audit entry, signal
+/// or hook call. Its inline rows are saved all the same.
+async fn main_form_without_a_change_writes_nothing(pool: &Pool) {
+    use rustango::orm::signals::admin as sig;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    let _guard = global_lock().lock().await;
+    let (was, uri) = seed_sheet(pool).await;
+    let id = *was.id.get().unwrap();
+    let (post_id, _) = seed_post(pool, "n", &["a"]).await;
+    let post_uri = format!("/aiw_post/{post_id}");
+    let form = shown_form(pool, &uri).await;
+    let parent = shown_form(pool, &post_uri)
+        .await
+        .set("aiw_comment-0-body", "b");
+    sig::clear_all();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (before, after) = (seen.clone(), seen.clone());
+    sig::connect_admin_pre_save(move |x| {
+        before.lock().unwrap().push(format!("pre {}", x.table));
+        async {}
+    });
+    sig::connect_admin_post_save(move |x| {
+        after.lock().unwrap().push(format!("post {}", x.table));
+        async {}
+    });
+    DERIVES.store(0, Ordering::SeqCst);
+    let (status, body) = form.post(pool, &uri).await;
+    let derives = DERIVES.load(Ordering::SeqCst);
+    let (parent_status, parent_body) = parent.post(pool, &post_uri).await;
+    sig::clear_all();
+    assert!(status.is_redirection(), "{status}: {body}");
+    assert_eq!(sheet(pool, id).await, was, "an untouched form wrote");
+    assert_eq!(derives, 0, "the hook ran");
+    assert!(sheet_log(pool, id).await.is_empty());
+    assert!(parent_status.is_redirection(), "{parent_body}");
+    assert_eq!(comments(pool, post_id).await[0].body, "b");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["pre aiw_comment", "post aiw_comment"]
+    );
+}
+
+/// After a refused save the main form still compares with what it showed first.
+async fn reshown_main_form_keeps_its_first_baseline(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (was, uri) = seed_sheet(pool).await;
+    let id = *was.id.get().unwrap();
+    let form = shown_form(pool, &uri).await.set("price", "many");
+    let theirs = change_all(pool, &was).await;
+    let (status, html) = form.post(pool, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let form = browser_form(&html).set("price", "5");
+    let (status, body) = form.post(pool, &uri).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let now = sheet(pool, id).await;
+    let want = Sheet {
+        price: 5,
+        total: 35,
+        updated_at: now.updated_at,
+        ..theirs
+    };
+    assert_eq!(now, want, "the other edit was undone");
+}
+
+/// Without marks, or with forged ones, every field sent is written; a mark
+/// never opens a field the form does not take.
+async fn unmarked_main_form_writes_what_it_sends(pool: &Pool) {
+    let _guard = global_lock().lock().await;
+    let (was, uri) = seed_sheet(pool).await;
+    let id = *was.id.get().unwrap();
+    let shown = shown_form(pool, &uri).await;
+    for f in ["title", "stock", "ready", "status", "at", "meta", "tint"] {
+        assert!(shown.has(&format!("shown-{f}")), "{f}");
+    }
+    for f in ["id", "pin", "code", "total", "updated_at"] {
+        assert!(!shown.has(&format!("shown-{f}")), "{f}");
+    }
+    let bare = shown.clone().without("shown-").set("code", "mine");
+    let mut forged = bare.clone();
+    for f in ["title", "stock", "code", "pin", "total"] {
+        forged = forged.set(&format!("shown-{f}"), "\"><script>");
+    }
+    for form in [bare, forged.clone().set("total", "99")] {
+        change_all(pool, &was).await;
+        let (status, body) = form.post(pool, &uri).await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        let now = sheet(pool, id).await;
+        assert_eq!((now.title.as_str(), now.stock, now.total), ("old", 10, 20));
+        assert_eq!((now.code.as_str(), now.pin.as_str()), ("c-2", "9999"));
+    }
+    // A forged mark comes back escaped.
+    let (status, html) = forged.set("price", "many").post(pool, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!html.contains("\"><script>"), "{html}");
+}
+
 /// The words shown under the input `name`, which is the only one marked.
 fn marked(html: &str, name: &str) -> String {
     assert_eq!(html.matches("aria-invalid").count(), 1, "{name}: {html}");
@@ -940,6 +1167,10 @@ tri_dialect_test! {
         forged_baseline_is_a_plain_checked_write,
         secret_inline_field_has_no_baseline,
         untouched_generic_inline_row_keeps_another_users_edit,
+        main_form_writes_only_the_changed_fields,
+        main_form_without_a_change_writes_nothing,
+        reshown_main_form_keeps_its_first_baseline,
+        unmarked_main_form_writes_what_it_sends,
         refused_value_marks_its_input,
         mark_follows_a_renumbered_row,
     ],

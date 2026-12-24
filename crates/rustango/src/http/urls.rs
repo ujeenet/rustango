@@ -1063,8 +1063,8 @@ mod tera_tests {
 ///
 /// ```jinja
 /// <!-- request.query_string = "q=hello&page=1&sort=asc" -->
-/// <a href="?{{ request.query_string | querystring(page=2) | safe }}">page 2</a>
-/// <!--                                       ↑ → "?q=hello&page=2&sort=asc" -->
+/// <a href="{{ request.query_string | querystring(page=2) | safe }}">page 2</a>
+/// <!-- the result has its own `?`: "?q=hello&page=2&sort=asc" -->
 /// ```
 ///
 /// The rules are:

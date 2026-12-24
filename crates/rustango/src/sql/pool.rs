@@ -293,9 +293,28 @@ pub(crate) fn checkout_check<DB: sqlx::Database>(
         )
 }
 
+/// Most time one step of the framework's own bookkeeping may take.
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `step` for [`STEP_TIMEOUT`] past the wait for a connection: a database that
+/// went silent with its connections open never answers.
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) async fn within<T>(
+    pool: &Pool,
+    step: impl std::future::Future<Output = T>,
+) -> Result<T, super::ExecError> {
+    let limit = pool.acquire_timeout().saturating_add(STEP_TIMEOUT);
+    tokio::time::timeout(limit, step).await.map_err(|_| {
+        let late = format!("the database did not answer in {limit:?}");
+        let late = std::io::Error::new(std::io::ErrorKind::TimedOut, late);
+        super::ExecError::Driver(sqlx::Error::Io(late))
+    })
+}
+
 impl Pool {
     /// The longest a caller waits for a connection.
-    #[cfg(feature = "jobs-postgres")]
+    #[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
     pub(crate) fn acquire_timeout(&self) -> std::time::Duration {
         match self {
             #[cfg(feature = "postgres")]

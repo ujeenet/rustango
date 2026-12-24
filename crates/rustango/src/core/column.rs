@@ -827,6 +827,8 @@ pub(crate) mod seal {
     pub trait ModelExpr {}
     pub trait WindowOrder {}
     pub trait ColumnRef {}
+
+    pub trait AggArg {}
     pub trait ColumnOf {}
     pub trait Related {}
     pub trait ForeignKey {}
@@ -1223,6 +1225,7 @@ model_free_expr! {
     SqlValue,
     super::CaseBuilder,
     super::window::WindowBuilder,
+    super::Bucket,
 }
 
 /// `ModelExpr<M> <op> rhs`, where `rhs` is any [`IntoModelExpr<M>`].
@@ -1273,6 +1276,49 @@ impl<C: Column> ColumnRef for C {
     fn column_ref(self) -> &'static str {
         C::COLUMN
     }
+}
+
+/// What an aggregate builder (`sum`, `avg`, …) works over: a SQL column name,
+/// a typed column, or an expression such as `Item::price.f() * Item::qty`.
+pub trait AggArg: seal::AggArg {
+    #[doc(hidden)]
+    fn into_agg_arg(self) -> Expr;
+}
+
+impl seal::AggArg for &'static str {}
+impl AggArg for &'static str {
+    fn into_agg_arg(self) -> Expr {
+        Expr::Column(self)
+    }
+}
+impl<C: Column> seal::AggArg for C {}
+impl<C: Column> AggArg for C {
+    fn into_agg_arg(self) -> Expr {
+        Expr::Column(C::COLUMN)
+    }
+}
+impl<M: Model> seal::AggArg for ModelExpr<M> {}
+impl<M: Model> AggArg for ModelExpr<M> {
+    fn into_agg_arg(self) -> Expr {
+        self.inner
+    }
+}
+
+macro_rules! agg_arg_expr {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl seal::AggArg for $ty {}
+        impl AggArg for $ty {
+            fn into_agg_arg(self) -> Expr {
+                self.into()
+            }
+        }
+    )+};
+}
+
+agg_arg_expr! {
+    Expr,
+    super::CaseBuilder,
+    super::Bucket,
 }
 
 /// A field of `M`, for builders that know their model (`group_by`, the

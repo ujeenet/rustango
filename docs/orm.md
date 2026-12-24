@@ -23,6 +23,7 @@ A few Rust terms recur throughout. `&pool` is a shared reference to a database c
 Recent releases added a batch of features that aren't yet woven into every section below. Quick pointers:
 
 - **`Q!` macro + `query::Q` runtime builder** — compile-time-safe filters. `User::objects().where_(Q!(User.email__icontains = "alice"))` fails to build on a typo'd field name. Runtime-composable variant for admin filter chips: `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
+- **Totals over a formula and per month** — `sum(Sale::price.f() * Sale::qty)`, `bucket(Sale::placed_at.f(), DateKind::Month)`. See [Totals over a formula](#totals-over-a-formula) and [Sales per month](#sales-per-month-date-buckets).
 - **`.distinct_on(&["author"])`** — PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
 - **`bulk_upsert(rows, unique_fields, update_fields, &pool)`** — insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
 - **`explain_pool()`** — tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
@@ -780,14 +781,14 @@ Or build a `Vec<Expr>` and pass it directly — same shape, same result.
 
 ### Date & time functions
 
-The `now()`, `extract_*`, and `trunc_*` builders work on dates and timestamps. Use them for cohort queries, time-bucket aggregates, and stamping the current time on write — all in the database, without round-tripping rows through the app.
+The `now()`, `extract_*`, and `bucket()` builders work on dates and timestamps. Use them for cohort queries, time-bucket aggregates, and stamping the current time on write — all in the database, without round-tripping rows through the app.
 
 ```rust
 use rustango::core::funcs::{
-    now, trunc_date, trunc_month,
+    bucket, now,
     extract_year, extract_month, extract_weekday,
 };
-use rustango::core::F;
+use rustango::core::{DateKind, F};
 
 let id: i64 = 42;
 // 1. Stamp server-side current time on write.
@@ -812,13 +813,9 @@ let friday_signups = Signup::objects()
     .where_(Signup::weekday.eq(5_i64))            // 5 = Friday (0=Sun)
     .fetch(&pool).await?;
 
-// 4. For range filters where you'd be tempted to write
-// `created_at >= trunc_year(now())` directly: don't. The function
-// builders for `Trunc*` return text on MySQL/SQLite (see caveats
-// below), so a column-vs-trunc comparison in WHERE only behaves
-// well on PG. Compute the boundary in Rust instead and pass it as a
-// typed literal — works the same on every backend and uses the
-// index on `created_at`:
+// 4. To filter on a range, compare the plain column with a time you work
+// out in Rust. The database can then use the index on `created_at`. A
+// function around the column would make it read every row.
 use chrono::{Datelike, TimeZone};
 use rustango::sql::UpdaterPool as _;
 let this_year = chrono::Utc::now().year();
@@ -828,18 +825,12 @@ let recent = Order::objects()
     .where_(Order::created_at.gte(year_start))
     .fetch(&pool).await?;
 
-// 5. `Trunc*` shines on the *write* side. `trunc_date` is the
-// one trunc-family builder with identical SQL on every dialect
-// (`DATE(x)`) — handy for grouping by day without the type-divergence
-// caveat the year/month variants carry.
+// 5. `bucket` gives the first day of the month (or week, year, …). Store it
+// in a DATE column, or group by it: see "Sales per month" under Aggregations.
 Order::objects()
     .update()
-    .set_expr("day_bucket", trunc_date(F("created_at")))     // DATE column on every backend
-    .set_expr("month_bucket", trunc_month(F("created_at")))  // see caveat
+    .set_expr("day_bucket", bucket(F("created_at"), DateKind::Month))
     .execute(&pool).await?;
-// `month_bucket` should be `TIMESTAMPTZ` on PG and `VARCHAR(10)` /
-// `TEXT` on MySQL/SQLite — parse client-side when reading if you
-// need a typed `chrono::NaiveDate`.
 ```
 
 **Per-dialect emission:**
@@ -852,14 +843,12 @@ Order::objects()
 | `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, range 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, from the week's Thursday |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
 | `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
-| `trunc_date(x)` | `DATE(x)` | `DATE(x)` | `DATE(x)` |
-| `trunc_year(x)` | `DATE_TRUNC('year', x)` → timestamp | `DATE_FORMAT(x, '%Y-01-01')` → **string** | `strftime('%Y-01-01', x)` → **string** |
-| `trunc_month(x)` | `DATE_TRUNC('month', x)` → timestamp | `DATE_FORMAT(x, '%Y-%m-01')` → **string** | `strftime('%Y-%m-01', x)` → **string** |
-| `trunc_day(x)` | `DATE_TRUNC('day', x)` → timestamp | `DATE(x)` → date | `date(x)` → text |
+| `bucket(x, DateKind::Day)` | `DATE((x AT TIME ZONE 'UTC'))` | `DATE(x)` | `date(x)` |
+| `bucket(x, DateKind::Month)` | `DATE_TRUNC('month', (x AT TIME ZONE 'UTC'))::date` | `DATE(DATE_FORMAT(x, '%Y-%m-01'))` | `date(strftime('%Y-%m-01', x))` |
 
 **Caveats specific to date/time:**
 
-- **`trunc_year/month` return type diverges**: timestamp on PG, text on MySQL/SQLite. Cast on the app side when reading if you need a typed `chrono::NaiveDate` — or store the bucket as a plain integer (`extract_year` + `extract_month`) and reconstruct in code.
+- **`bucket` always gives a date** (`chrono::NaiveDate`), on every database. The days are UTC days, unless you add `.zone(…)`.
 - **`extract_weekday` is normalized to 0 = Sunday** across all three dialects. MySQL's native `DAYOFWEEK()` returns 1=Sunday, so the writer subtracts 1.
 - **`extract_week` and `__week` are the ISO 8601 week** (Monday start, 1–53) on all three dialects: 2023-01-01 is week 52.
 - **`extract_quarter` on SQLite** has no native quarter token, so the writer computes it from the month: `((month + 2) / 3)`. It works on all three dialects.
@@ -1053,8 +1042,9 @@ You rarely write `GROUP BY` yourself — **Rustango** infers it from the query's
 | **Summary row** | `.aggregate().annotate("n", count_all().into())` | (no `GROUP BY` — one row for the whole queryset) |
 | **Window-only** | `.aggregate().annotate("rn", row_number()…)` | (no `GROUP BY` — window funcs are per-row) |
 | **Explicit override** | `.aggregate().group_by("month").annotate(...)` | `GROUP BY "month"` — explicit wins |
+| **A formula** | `.aggregate().group_by_expr("month", bucket(...)).annotate(...)` | `GROUP BY 1` — the formula's place in the SELECT |
 
-The classifier `AggregateExpr::is_aggregating()` distinguishes the row-collapsing variants (`Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` / `StdDev*` / `Variance*` / `AnyValue` / `ArrayAgg` / `StringAgg` / `JsonbAgg` / `RelatedAggregate` — plus recursive `Filtered` / `Coalesced` wrappers) from `Window`, which is per-row. Only the aggregating variants trigger Shape 3 inference.
+The classifier `AggregateExpr::is_aggregating()` distinguishes the row-collapsing variants (`CountAll` / `Agg` / `ArrayAgg` / `StringAgg` / `JsonbAgg` / `RelatedAggregate` — plus recursive `Filtered` / `Coalesced` wrappers) from `Window`, which is per-row. Only the aggregating variants trigger Shape 3 inference.
 
 ```rust
 use rustango::core::aggregates::{count_all, sum};
@@ -1079,6 +1069,97 @@ Post::objects()
 ```
 
 **Pure projection.** `.values(cols)` *alone* (no aggregate annotation) returns `QueryError::ValuesRequiresAggregate` — that path is reserved for GROUP BY, and a window annotation does not satisfy it either, since a window does not aggregate. Pure projection-as-dicts **has shipped**: use `.values_dict(...)`, `.values_list(...)` or `.values_list_flat(...)`, described above under *Selecting specific columns*. The error's own message names them.
+
+### Totals over a formula
+
+`sum`, `avg`, `min`, `max` and `count` take a formula too, not only a column. A shop wants its revenue: price times quantity, added up over all sales. The database does the math, so no rows travel to your app.
+
+```rust
+use rustango::core::aggregates::{avg, sum};
+use rustango::core::funcs::decimal_div;
+
+let rows = Sale::objects()
+    .aggregate()
+    .annotate("revenue", sum(Sale::price.f() * Sale::qty).into())
+    .annotate("pieces", sum(Sale::qty.f() * 2_i64).default(0_i64).into())
+    .annotate("price_per_kilo", avg(decimal_div(Sale::price.f(), Sale::kilos.f())).into())
+    .fetch(&pool).await?;
+let revenue = &rows[0]["revenue"]; // SqlValue::Decimal
+```
+
+`Sale::price.f()` turns the column into the start of a formula. The compiler checks that every column in it belongs to `Sale`.
+
+What you get back is the same on every database:
+
+| The formula has | `sum` | `avg` | `min` / `max` |
+|---|---|---|---|
+| only whole numbers | `I64` | `F64` | `I64` |
+| a `Decimal` | `Decimal` | `F64` | `Decimal` |
+| a float | `F64` | `F64` | the float |
+
+Good to know:
+
+- **No rows gives `NULL`**, as in SQL. Add `.default(…)` for a zero.
+- **A `NULL` in the formula leaves that row out** of the total.
+- **Too big is an error.** A whole number past `i64`, in one row or in the total, fails the query. You never get a wrong number.
+- **Decimals keep their digits.** Two places times three places gives five. SQLite stores decimals as floats, so there about 15 digits are exact.
+- **A `Decimal` with a float is refused** (`SqlError::Arithmetic`), because it loses cents. Turn one of them into the other first: `cast(F("weight"), FieldType::Decimal)`.
+
+**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
+
+### Sales per month (date buckets)
+
+How much did we sell each month? Think of twelve boxes with a month on each. `bucket` tells every sale which box it goes in: the first day of its month. Then you group by the box.
+
+```rust
+use rustango::core::aggregates::{count_all, sum};
+use rustango::core::funcs::bucket;
+use rustango::core::{DateKind, WeekStart};
+
+let per_month = Sale::objects()
+    .aggregate()
+    .group_by_expr("month", bucket(Sale::placed_at.f(), DateKind::Month))
+    .annotate("sales", count_all().into())
+    .annotate("revenue", sum(Sale::price.f() * Sale::qty).into())
+    .order_by(&[("month", false)])
+    .fetch(&pool).await?;
+// [{month: 2026-01-01, sales: 12, revenue: 340.00}, {month: 2026-02-01, …}]
+
+// Weeks that start on Monday, by the clock of a shop in India (+05:30).
+let india = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+let week = bucket(Sale::placed_at.f(), DateKind::Week(WeekStart::Monday)).zone(india);
+let per_week = Sale::objects()
+    .aggregate()
+    .group_by_expr("week", week)
+    .annotate("sales", count_all().into())
+    .fetch(&pool).await?;
+```
+
+- **Sizes:** `Day`, `Week(WeekStart::Monday)`, `Week(WeekStart::Sunday)`, `Month`, `Quarter`, `Year`. You always say which day a week starts on. A week may begin in the old year: 1 January 2026 is in the week of 29 December 2025.
+- **Result:** a `SqlValue::Date` on every database, or `NULL` when the time is `NULL`.
+- **Clock:** UTC days. `.zone(offset)` moves the start of the day. The offset is fixed: it does not follow summer time. A plain date column has no clock, so `.zone` on it is refused (`SqlError::DateBucket`).
+- **Empty months are not there.** The database only returns boxes that hold something.
+- **Filter on the column, not on the bucket:** `.where_(Sale::placed_at.gte(start))` can use an index.
+
+`.dates(field, DateKind::Week(WeekStart::Monday))` gives just the list of weeks.
+
+### Grouping by any formula
+
+`.group_by_expr(name, formula)` groups by any formula and returns its value as `name`. Call it more than once for more keys. It adds to the columns of `.group_by(…)` and `.values(…)`, and `.order_by` knows the name.
+
+```rust
+use rustango::core::aggregates::count_all;
+use rustango::core::funcs::upper;
+
+let rows = Author::objects()
+    .aggregate()
+    .group_by_expr("initials", upper(Author::name.f()))
+    .annotate("n", count_all().into())
+    .order_by(&[("n", true)])
+    .fetch(&pool).await?;
+```
+
+A column of a joined table works too, in keys and in totals: `aliased("s", "region")` from `rustango::core::joins`. The name must be new: one that is a column or is used twice fails with `QueryError::GroupNameTaken`.
 
 ### Conditional & statistical aggregates
 
@@ -1124,7 +1205,7 @@ let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 | `stddev(col)` / `stddev_pop(col)` | `STDDEV_SAMP` / `STDDEV_POP` |
 | `variance(col)` / `variance_pop(col)` | `VAR_SAMP` / `VAR_POP` |
 
-`col` is a typed column (`sum(Post::view_count)`), or the column or field name (`sum("view_count")`). A misspelled name fails with `QueryError::UnknownField` before the query reaches the database, in every aggregate, in `.filter(alias, ..)` and in `.having(..)`, where a plain column is checked too. A column of a joined model works too. Each returns an `AggregateBuilder` with two chainable modifiers:
+`col` is a typed column (`sum(Post::view_count)`), the column or field name (`sum("view_count")`), or a [formula](#totals-over-a-formula). A misspelled name fails with `QueryError::UnknownField` before the query reaches the database, in every aggregate, in `.filter(alias, ..)` and in `.having(..)`, where a plain column is checked too. A column of a joined model works too. Each returns an `AggregateBuilder` with two chainable modifiers:
 
 - `.filter(predicate)` — wrap in `FILTER (WHERE predicate)`. The predicate is any `WhereExpr` (typed `.eq()` / `.and()` / raw `WhereExpr::Or(...)`), so it composes the same way as a normal WHERE.
 - `.default(value)` — wrap in `COALESCE(..., value)` so an empty queryset returns the default instead of `NULL`.

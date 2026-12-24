@@ -155,6 +155,20 @@ untouched.
 
 ## 0.99.0
 
+- **`trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are gone: use `bucket`.** It gives a real date (`chrono::NaiveDate`) on every database. PostgreSQL gave a timestamp before, and MySQL and SQLite gave text, so a column you store it in should now be a `DATE`. `trunc_with_tz` stays.
+
+  | Before | After |
+  |---|---|
+  | `trunc_year(F("at"))` | `bucket(F("at"), DateKind::Year)` |
+  | `trunc_month(F("at"))` | `bucket(F("at"), DateKind::Month)` |
+  | `trunc_day(F("at"))`, `trunc_date(F("at"))` | `bucket(F("at"), DateKind::Day)` |
+
+  Import `rustango::core::funcs::bucket` and `rustango::core::DateKind`. Where an `Expr` is expected exactly, add `.into()`. `bucket` refuses a source that is not a known date or time: wrap it in `cast(…, FieldType::DateTime)`. The `ScalarFn` variants `TruncYear`, `TruncMonth` and `TruncDay` are gone too.
+- **`AggregateExpr` has one form for a total.** `AggregateExpr::Sum("price")`, `Count(None)` and the others still build one, so most code does not change. They are functions now, so a `match` or `matches!` on them does not compile: match `AggregateExpr::Agg { func: AggFunc::Sum, arg, .. }`, or `CountAll` for `COUNT(*)`; or compare with `==`.
+- **`AggregateQuery::group_by_exprs` holds `GroupExpr`.** Only for code that builds the query by hand: wrap each expression in `GroupExpr::hidden(expr)`, or `GroupExpr::named("key", expr)` to return its value.
+- **SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`**, as on PostgreSQL and MySQL. It was a `SqlValue::Decimal`, only in the rows of `.fetch()`.
+- **MySQL: `/` between two integers is a whole number in more places**, as on the other databases: also when one side is a `cast` to an integer, `length` or `extract_*`. Use `decimal_div` for the fraction.
+- **An admin save writes only the changed fields.** An `AdminDerivedField` hook gets only those in `values`, on the main form too: read the others from `before`. A save with no change sends no `admin_pre_save` or `admin_post_save` and runs no hook, also when only inline rows changed; those send their own signals. A form posted without the hidden `shown-<field>` inputs, such as from a script or your own `form.html` that does not print `input`, is written as before.
 - **Reset passwords that were typed in an admin inline row.** This matters only if you registered an inline whose child is a user table with a password field, such as a custom user model. Such a row stored the password as typed, so that user could not sign in: set a new password on the user's own page, and replace the old one wherever else it is used. The audit log never held it.
 - **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
 - **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.
@@ -472,6 +486,9 @@ untouched.
 - **Admin "Save and continue editing" redirects to `/<table>/<pk>/edit`**, not to the detail page. This matters only to a test or a script that reads the `Location`.
 - **Over-long role names and codenames fail with `GrantRefusal::TooLong`.** Before, a grant or a new role failed with `TenancyError::Exec`, and `revoke_role_perm` or `clear_user_perm` did nothing and returned `Ok`. Check with `max_codename_len()` and `max_role_name_len()` first.
 - **A tenant page whose database is down answers 503, not 500**: sign-in, admin, logout and `/api/auth`. An alert or a test that waits for the 500 must expect 503.
+- **More answers are a 503 with `Retry-After` during an outage.** ViewSet reads, the HTML views, the console and the cached session store answered 500. A Bearer token whose revocation store is down got a 401; the client should now retry and keep the token.
+- **New variants for an outage:** `AdminError::Unavailable` and `AuthError::Revocations`. Both enums are `#[non_exhaustive]`, so a `match` still compiles; map them to a 503.
+- **A tenant lookup ends after the pool's acquire timeout plus 5 seconds**, also in a resolver of your own. A resolver that needs longer must cache its answer.
 - **Setting `active` on a tenant whose create did not finish is refused** in the registry admin and with a 409 by a ViewSet over `rustango_orgs`. Resume the create instead.
 - **`TenantPools::ddl_pool(org)` opens a new small pool on every call**, also for a tenant with its own PostgreSQL or MySQL database. Take it for a table change, then call `close().await` on it. Do not use it for each request: `scoped_pool(org)` is the shared one.
 

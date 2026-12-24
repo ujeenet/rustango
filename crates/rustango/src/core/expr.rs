@@ -381,6 +381,9 @@ pub enum ScalarFn {
     Least,
     /// `NULLIF(a, b)` — `NULL` when `a == b`, else `a`. Universal.
     NullIf,
+    /// `a / b` as a decimal, NULL when `b` is zero. Built by
+    /// [`crate::core::funcs::decimal_div`].
+    DecimalDiv,
 
     // --- Date / time ---
     /// The server's wall-clock timestamp. 0-arg. `NOW()` on PG, `UTC_TIMESTAMP(6)`
@@ -417,16 +420,12 @@ pub enum ScalarFn {
     /// `DATE(x)` — drop the time part, returning a `DATE`. Same SQL
     /// on all three backends.
     TruncDate,
-    /// Start of the year. PG: `DATE_TRUNC('year', x)`. MySQL:
-    /// `DATE_FORMAT(x, '%Y-01-01')`. SQLite: `strftime('%Y-01-01', x)`.
-    /// **PG returns a timestamp, the other two text** — cast app-side
-    /// if you need a typed date.
-    TruncYear,
-    /// Start of the month. Same return-type split as `TruncYear`.
-    TruncMonth,
-    /// Start of the day. PG: `DATE_TRUNC('day', x)` (timestamp).
-    /// MySQL / SQLite: `DATE(x)` / `date(x)` (date).
-    TruncDay,
+    /// The first day of `unit` that holds the argument, a `DATE` on every
+    /// backend. 1-arg; built by [`crate::core::funcs::bucket`].
+    DateBucket {
+        unit: super::DateKind,
+        zone: super::Zone,
+    },
 
     // --- JSON helpers ---
     /// `JSON_ARRAY_LENGTH(x)` — element count of a JSON array.
@@ -608,6 +607,30 @@ pub enum ScalarFn {
 }
 
 impl Expr {
+    /// Collect the joined `(alias, column)`s that give this value.
+    pub(crate) fn joined_columns(&self, out: &mut Vec<(&'static str, &'static str)>) {
+        if let Self::AliasedColumn { alias, column } = self {
+            out.push((alias, column));
+        }
+        for part in self.value_parts() {
+            part.joined_columns(out);
+        }
+    }
+
+    /// The parts that give this value. A CASE condition is not one.
+    pub(crate) fn value_parts(&self) -> Vec<&Self> {
+        match self {
+            Self::BinOp { left, right, .. } => vec![left, right],
+            Self::Function { args, .. } => args.iter().collect(),
+            Self::Cast { expr, .. } | Self::JsonPath { source: expr, .. } => vec![expr],
+            Self::Case { branches, default } => {
+                let thens = branches.iter().map(|b| &b.then);
+                thens.chain(default.as_deref()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Build a column-reference expression. Sugar for `Expr::Column`.
     #[must_use]
     pub fn col(name: &'static str) -> Self {

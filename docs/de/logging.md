@@ -211,7 +211,6 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::semaphore` | `Semaphore`-Permits, die nicht erneuert werden konnten oder verloren gingen |
 | `rustango::server` | Serverstart und -shutdown |
 | `rustango::session` | Session- und Schlüsseldateien: geladen, erzeugt, Rechte verschärft |
-| `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |
 | `rustango::shutdown` | Signalbehandlung und Shutdown-Hooks |
 | `rustango::sql` | Query-Ausführung |
 | `rustango::sql::pool` | Verbindungspool: fehlgeschlagene Pings, Fehler in `after_connect`, SQLite-WAL-Checkpoints |

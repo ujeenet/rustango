@@ -4,18 +4,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Added
-
-- The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
-
-### Fixed
-
-- The admin's detail page keeps the line breaks of a long text.
-
 ## [0.99.0] — 2026-12-24
 
 ### Breaking changes
 
+- `trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are replaced by `bucket(x, DateKind::Month)`, which gives a date on every database. Before, PostgreSQL gave a timestamp and the others text. See UPGRADING.md.
+- `AggregateExpr` has one form for a total, `Agg { func, arg, distinct }`, and `CountAll`. `AggregateExpr::Sum("col")` and the others are functions that build it. `AggregateQuery::group_by_exprs` holds `GroupExpr`. See UPGRADING.md.
+- SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`, as on the other databases.
 - A database queue that fails to store a job returns `JobError::Store`, not `JobError::Queue`, from `enqueue` and `dispatch`. So does a `cancel` whose database fails. `Queue` now only means a job the queue refused, such as one without a handler. Before this, a schedule whose job insert failed once, for example on a lock timeout, was recorded as "Task missing" and lost that run. Now the clock rolls back and tries again. See UPGRADING.md.
 - A ViewSet with a cursor on a `requires_perm` column, or a `many(writable)` over a link table with a soft delete or global scopes, does not mount. The cursor token carried the hidden value, or the pages failed; a hidden link row blocked a new link. See UPGRADING.md.
 - Runtime models moved to the new crate `rustango-dynmodels`. `rustango::dynmodel` and the feature `dyn_models` are gone, also from `batteries`. The log target is now `rustango_dynmodels`, and `DynModel::pk` returns an `Option`. See UPGRADING.md.
@@ -80,6 +75,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
+- Totals over a formula: `sum(Sale::price.f() * Sale::qty)`, also with a joined column. Whole numbers are 64 bits wide on every database, and past that an error; a `Decimal` stays exact. Mixing a `Decimal` with a float is refused.
+- `bucket(x, DateKind::Month)`: date buckets for day, week, month, quarter and year, in UTC or a fixed offset, with the first day of the week you name. `.dates()` takes weeks and quarters too.
+- `.group_by_expr("month", expr)` groups by an expression and returns its value.
+- `decimal_div(a, b)`: a decimal division with 10 places, the same on every database, and `NULL` for a zero divisor.
 - `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks and a history. New guide: `docs/data-warehouse.md`.
 - `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
@@ -106,18 +106,22 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin: a labelled GET custom view gets a button in the top bar of its table's list page, or of a row's page for a `{param}/path` suffix.
 - `TenantProvisioner::complete`, `dry_run` (returns `DryRun`: slug, server, database name, host), `has_setup`, `tenant_status`, `database_name_rule`. The console's **Test connection** shows the names a create would use.
 - `ProvisionEvent::App` and `ProvisionEvent::DatabaseNamed`; `ProvisionStep::AppSetup`, `AppDatabase`, `AppRollback`; `OperationStep::AppCleanup`, `DropAppDatabases`; `TenancyError::ProvisionHook`; `decommission::Report::app_databases_dropped`; `TenantDatabase::made_by_app`.
-
 - `AdminAppHeading`: your own words over an app in the admin's side menu and home page. The schedules are under "Schedules", no longer "sched".
 - `create-admin-role --perm` takes the permissions of tables made at run time.
 
 ### Fixed
 
+- The admin's detail page keeps the line breaks of a long text.
+- **MariaDB keeps dates before 1970 and after January 2038.** A `DateTime<Utc>` outside that range was saved as NULL without an error, and a filter with one found nothing. MySQL, PostgreSQL and SQLite were not affected. Rows saved before this release stay NULL: check nullable date-time columns that can hold such dates.
 - The admin's bulk menu lists only the actions this user may run, by the rule that runs them. "Delete selected" was offered without the right to delete, and hidden from users who may delete but not change.
 - `flush`, `dumpdata` and `loaddata` leave the two tables of `rustango-dynmodels` alone, because their rows describe tables that exist.
 - On MariaDB a nullable column without a default is read as having none. It was read as the text `NULL` where runtime models compare a table with its spec.
 - **Tenant job workers start every job they find.** One look at a tenant started only one job, so a short job waited for a long one to end when another process had sent both, also in another queue or with a free place (`per_tenant`).
 - A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
 - A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.
+- The generated API, HTML views, admin and operator console answer 503 with `Retry-After` while their database is down. Lists and other reads answered 500 before.
+- A valid access, refresh or MCP token gets a 503 with `Retry-After` while the revocation store cannot be read. Before, it got a 401, so clients signed their users out. The request is still refused.
+- A request no longer hangs when the registry database goes silent during the tenant lookup. The lookup now has a time limit and answers 503.
 - A `DatabaseJobQueue` frees the limit seat a dead worker left in a queue that no process runs any more, for example after a rename, once its lock is over 5 minutes old. Before, that key had one seat less for good, so its jobs could wait for ever. `TenantJobs` already did this.
 - Job workers no longer hang for ever when the database host goes silent and the connections stay open. A claim, a heartbeat and a sweep now have a time limit, and a write of how a job ended gives its worker back after 30 minutes. A job that an unanswered claim had taken goes back with its attempt. Before, the workers took no new jobs until a restart, most of all on MySQL.
 - Tenant workers start a job for a free queue within 250 ms when another queue of the tenant, or a limit key, is full. Before, a job dispatched in that state waited up to 5 s.
@@ -208,6 +212,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cargo rustango new --rustango-path ../rustango/crates/rustango` writes a relative path into `Cargo.toml`. Before, it wrote an absolute one, which breaks on another machine.
 - `TenantPools::ddl_pool(org)` always returns a pool of its own. Before, a PostgreSQL or MySQL tenant with its own database got the pool its requests share, so closing it broke them until the next restart. See UPGRADING.md.
 - A file upload form passes the CSRF check with `{{ csrf_input | safe }}`, without JavaScript, when the token comes before the file. Before, it always got a 403. The check reads at most the first 64 KiB and never holds the file in memory.
+- Saving an edit form in the admin no longer undoes another user's change. Only the fields you changed are written, as in inline rows, also on tables made at run time and on tenant users. If both of you changed the same field, the last save wins. A save without a change writes nothing: no audit entry, signal or hook call. Before, a form opened before a sale put the old stock back. See UPGRADING.md.
+- The operator console's tenant form and shared single sign-on form write only the fields you changed too, and their audit entries name only those.
+- `create-user` and `create-superuser` say that the username or the email is taken. Before, they printed the database's error.
+- A form or JSON body over the size limit is refused in plain words. Before, the page said "Failed to buffer the request body".
+- The admin home page lists tables made at run time, as the side menu does.
+- A read-only date and time in an admin form is no longer cut off.
+- `TenantQueue` is `Clone`.
+- The login session of an app's own users works without the `sso` feature: `tenancy::member_session` has the cookie, `CurrentMember` and `logout`. The names in `tenancy::member_auth` stay.
+- The example of the `querystring` template filter no longer gives a link with two question marks.
 
 ## [0.98.0] — 2026-12-21
 

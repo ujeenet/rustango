@@ -65,6 +65,10 @@ pub enum AuthError {
     InvalidToken,
     #[error("account is inactive")]
     Inactive,
+    /// The revocation store did not answer, so the token is refused for now.
+    /// Answer 503: a 401 makes a client drop a good token.
+    #[error(transparent)]
+    Revocations(#[from] crate::auth::jti_store::JtiStoreError),
     /// Locked out or password hashing busy; answer with its response.
     #[error("login refused: {0:?}")]
     Refused(crate::auth::login_throttle::LoginRefused),
@@ -1022,7 +1026,7 @@ impl AuthBackend for JwtBackend {
             jti.as_deref(),
             session.as_ref().map(|s| s.fam.as_str()),
         )
-        .await
+        .await?
         {
             return Err(AuthError::InvalidToken);
         }
@@ -1050,7 +1054,7 @@ impl AuthBackend for JwtBackend {
                     families: None,
                     cap_secs: None,
                 };
-                session.admits(&check, &user).await
+                session.admits(&check, &user).await?
             }
             None => {
                 user.password_changed_at
@@ -1166,7 +1170,7 @@ mod tests {
         assert!(
             matches!(
                 unbound.authenticate(&parts, &pool).await,
-                Err(AuthError::InvalidToken)
+                Err(AuthError::Revocations(_))
             ),
             "no registry bound: refused"
         );
@@ -1652,6 +1656,20 @@ mod tests {
     /// The tenant `bearer` binds a slug to: org 1.
     fn acme() -> crate::core::tenant::TenantSlug {
         crate::core::tenant::TenantSlug::new(1, "acme")
+    }
+
+    /// A revocation store that is down is not a bad token.
+    #[tokio::test]
+    async fn a_down_revocation_store_is_not_an_invalid_token() {
+        let (pool, user) = jwt_user("jwt_store_down").await;
+        let token = test_backend().issue(user.user_id().unwrap());
+        let down =
+            test_backend().with_jti_store(std::sync::Arc::new(crate::auth::jti_store::DownStore));
+        let r = bearer(&down, &token, None, &pool).await;
+        assert!(matches!(r, Err(AuthError::Revocations(_))), "{r:?}");
+        use axum::response::IntoResponse as _;
+        let resp = crate::RustangoError::from(r.unwrap_err()).into_response();
+        assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
     }
 
     /// An unsaved user gets no token: its `sub` would be 0, and a

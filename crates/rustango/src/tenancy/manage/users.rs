@@ -222,7 +222,25 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         email: email.as_deref(),
     }
     .insert(&scoped)
-    .await?;
+    .await;
+    let user = match user {
+        Err(TenancyError::Exec(e)) if e.is_unique_violation() => {
+            let same_name = crate::auth::User::objects()
+                .where_(crate::auth::User::username.eq(username.clone()))
+                .limit(1)
+                .fetch(&scoped)
+                .await?;
+            return Err(TenancyError::Validation(
+                match (same_name.is_empty(), &email) {
+                    (true, Some(e)) => {
+                        format!("a user with the email `{e}` already exists in tenant `{slug}`")
+                    }
+                    _ => format!("user `{username}` already exists in tenant `{slug}`"),
+                },
+            ));
+        }
+        user => user?,
+    };
     let row_id: i64 = user.id.require()?;
     if auto_promoted {
         writeln!(

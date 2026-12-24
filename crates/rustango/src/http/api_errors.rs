@@ -209,7 +209,12 @@ impl ApiError {
 
     /// A failed read of something the request needs: a [`logged`](Self::logged)
     /// `503` with `Retry-After: 1`.
-    #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
+    #[cfg(any(
+        feature = "admin",
+        feature = "template_views",
+        feature = "tenancy",
+        feature = "sessions"
+    ))]
     #[must_use]
     pub(crate) fn outage(context: &str, cause: impl std::fmt::Display) -> Self {
         Self::logged(StatusCode::SERVICE_UNAVAILABLE, context, cause).with_retry_after(1)
@@ -222,14 +227,8 @@ impl ApiError {
     /// refuses `rejected`, the rest a `500`. Driver text is logged, not sent.
     #[must_use]
     pub(crate) fn database(context: &str, e: &crate::sql::ExecError, rejected: StatusCode) -> Self {
-        crate::sql::note_stale(e);
-        if e.is_transient() || e.is_lock_wait() {
-            tracing::warn!(target: "rustango::error", context, error = %e, "lost a conflict; answered 503");
-            return Self::unavailable("conflict, try again", 1);
-        }
-        if e.is_outage() {
-            tracing::error!(target: "rustango::error", context, error = %e, "database away; answered 503");
-            return Self::unavailable("the database is not available, try again", 1);
+        if let Some(later) = Self::try_later(context, e) {
+            return later;
         }
         let status = if e.is_unique_violation() {
             StatusCode::CONFLICT
@@ -245,6 +244,56 @@ impl ApiError {
             status,
             crate::error::body::client_error_body(context, e, true),
         )
+    }
+
+    /// The `503` for an error that carries a lost conflict or a database that
+    /// is away; `None` for any other.
+    pub(crate) fn try_later<E>(context: &str, e: &E) -> Option<Self>
+    where
+        E: crate::sql::RetryError + std::fmt::Display,
+    {
+        let exec = e.exec_error();
+        if let Some(exec) = exec {
+            crate::sql::note_stale(exec);
+        }
+        if e.is_transient() || exec.is_some_and(crate::sql::ExecError::is_lock_wait) {
+            tracing::warn!(target: "rustango::error", context, error = %e, "lost a conflict; answered 503");
+            return Some(Self::unavailable("conflict, try again", 1));
+        }
+        if e.__is_outage() {
+            tracing::error!(target: "rustango::error", context, error = %e, "database away; answered 503");
+            return Some(Self::unavailable(
+                "the database is not available, try again",
+                1,
+            ));
+        }
+        None
+    }
+
+    /// A failure the client did not cause: [`Self::try_later`], else a logged `500`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn fault<E>(context: &str, e: &E) -> Self
+    where
+        E: crate::sql::RetryError + std::fmt::Display,
+    {
+        Self::try_later(context, e)
+            .unwrap_or_else(|| Self::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e))
+    }
+
+    /// The same for a page: its `500` is plain text.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
+    pub(crate) fn page_fault<E>(context: &str, e: &E) -> Response
+    where
+        E: crate::sql::RetryError + std::fmt::Display,
+    {
+        match Self::try_later(context, e) {
+            Some(later) => crate::http::error_pages::with_page_words(later.into_response()),
+            None => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body::server_error_body(context, e),
+            )
+                .into_response(),
+        }
     }
 
     /// Reword the message, such as to name the bulk entry it is about.

@@ -441,7 +441,7 @@ extractor — the member analogue of `SessionUser`. It's infallible
 so it composes with public routes:
 
 ```rust
-use rustango::tenancy::member_auth::CurrentMember;
+use rustango::tenancy::CurrentMember;
 
 async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response::IntoResponse {
     match member {
@@ -450,6 +450,10 @@ async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response:
     }
 }
 ```
+
+The session itself needs no `sso` feature: the cookie, `CurrentMember` and
+`logout` live in `rustango::tenancy::member_session`. An app with its own
+password form uses them with the `tenancy` feature alone.
 
 By default member SSO offers the tenant's own `SsoProvider` rows on the
 `member` page. `MemberAuthConfig::shared_providers = true` also offers the

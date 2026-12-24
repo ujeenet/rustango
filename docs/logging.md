@@ -207,7 +207,6 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::semaphore` | `Semaphore` permits that could not be renewed or were lost |
 | `rustango::server` | Server boot and shutdown |
 | `rustango::session` | Session and secret key files: loaded, generated, permissions tightened |
-| `rustango::sessions` | Session store failures in `SessionLayer` |
 | `rustango::shutdown` | Signal handling and shutdown hooks |
 | `rustango::sql` | Query execution |
 | `rustango::sql::pool` | Connection pool: failed pings, `after_connect` errors, SQLite WAL checkpoints |
