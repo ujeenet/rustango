@@ -3,7 +3,7 @@
 /// Show `heading` over the models of the app `app`, not the app's own label,
 /// which migrations keep and people need not read.
 ///
-/// ```ignore
+/// ```
 /// rustango::inventory::submit! { rustango::admin::AdminAppHeading::new("sched", "Schedules") }
 /// ```
 #[non_exhaustive]

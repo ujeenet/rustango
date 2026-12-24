@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tera::Context;
 
 use super::flash::{redirect, Flash};
-use super::{auth, emit_registry_audit, inject_op_brand, render, server_error, ConsoleState};
+use super::{auth, emit_registry_audit, inject_op_brand, registry_fault, render, ConsoleState};
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
@@ -369,7 +369,7 @@ async fn render_list(
         .await
     {
         Ok(r) => r,
-        Err(e) => return server_error("operator_console", &e),
+        Err(e) => return registry_fault("operator_console", &e),
     };
     let central = crate::tenancy::sso_central::sso_central_host()
         .ok()
@@ -463,7 +463,7 @@ pub(super) async fn create(
     .await;
     match outcome {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return server_error("create failed", &e),
+        Ok(Err(e)) => return registry_fault("create failed", &e),
         Err(msg) => {
             let callbacks = Callbacks::load(&state, &headers, apex.map(|Extension(a)| a)).await;
             return render_list(
@@ -533,7 +533,7 @@ async fn fetch(state: &ConsoleState, id: i64) -> Result<Option<SharedSsoProvider
         .fetch(&state.registry)
         .await
         .map(|v| v.into_iter().next())
-        .map_err(|e| server_error("operator_console", &e))
+        .map_err(|e| registry_fault("operator_console", &e))
 }
 
 fn not_found() -> Response<Body> {
@@ -612,7 +612,7 @@ pub(super) async fn edit_submit(
         );
     }
     if let Err(e) = row.save(&state.registry).await {
-        return server_error("update failed", &e);
+        return registry_fault("update failed", &e);
     }
     let d = detail(&row, Some(!form.client_secret.is_empty()));
     audit(&state, &op, id, "sso_shared_update", d).await;
@@ -681,7 +681,7 @@ pub(super) async fn set_email_link(
             redirect("/sso-shared", Flash::Notice("email linking updated"))
         }
         Ok(_) => (StatusCode::NOT_FOUND, "no such shared provider").into_response(),
-        Err(e) => server_error("update failed", &e),
+        Err(e) => registry_fault("update failed", &e),
     }
 }
 
@@ -701,14 +701,14 @@ pub(super) async fn delete(
             Some(crate::core::SqlValue::String(s)) => s,
             _ => return (StatusCode::NOT_FOUND, "no such shared provider").into_response(),
         },
-        Err(e) => return server_error("operator_console", &e),
+        Err(e) => return registry_fault("operator_console", &e),
     };
     if let Err(e) = SharedSsoProvider::objects()
         .filter("id", id)
         .delete_on(&state.registry)
         .await
     {
-        return server_error("delete failed", &e);
+        return registry_fault("delete failed", &e);
     }
     let mut detail = serde_json::Map::new();
     detail.insert("slug".into(), serde_json::json!(slug));

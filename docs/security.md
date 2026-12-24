@@ -345,7 +345,17 @@ let api = Router::new()
 
 **Exempting collector endpoints.** `CsrfConfig::exempt_prefix("/path")` (repeatable) skips CSRF enforcement for unsafe methods on requests whose path starts with the given prefix. This is for append-only, no-auth-state endpoints hit via `navigator.sendBeacon` — e.g. an analytics collector — which can't set an `X-CSRF-Token` header and, when the page is served from a CDN cache that strips `Set-Cookie`, may carry no CSRF cookie at all. Keep prefixes narrow and never exempt anything that reads or writes auth state.
 
-**Multipart forms.** In a `multipart/form-data` form (an upload) put `{{ csrf_input | safe }}` before every other field. Only the first field is read for the token, so that a file is not read before the check. With JavaScript you can send the token in the `X-CSRF-Token` header instead, read from the `rustango_csrf` cookie (it is not `HttpOnly`):
+**Upload forms.** A `multipart/form-data` form passes with the same hidden field. Put it before the file:
+
+```html
+<form method="post" action="/profiles/1/avatar" enctype="multipart/form-data">
+  {{ csrf_input | safe }}
+  <input type="file" name="avatar">
+  <button>Upload</button>
+</form>
+```
+
+The layer looks for `_csrf` in the first 64 KiB only and never holds the whole file in memory. A token after that is refused with `403`. A script can send the token in the `X-CSRF-Token` header instead, read from the `rustango_csrf` cookie (it is not `HttpOnly`):
 
 ```js
 const token = document.cookie.match(/(?:^|; )rustango_csrf=([^;]+)/)?.[1];

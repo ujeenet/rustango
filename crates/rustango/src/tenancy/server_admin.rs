@@ -28,9 +28,9 @@ use crate::sql::sqlx;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TenantDbError {
-    #[error("database `{0}` already exists — choose another slug, or drop it first")]
+    #[error("database `{0}` already exists — choose another slug or database name")]
     DatabaseExists(DatabaseName),
-    #[error("login `{0}` already exists — choose another, or drop it first")]
+    #[error("login `{0}` already exists — choose another slug or database name")]
     LoginExists(LoginName),
     /// Open sessions, or a lock another session held past the wait.
     #[error("database `{0}` is in use: another session holds it open or locked, so it was not dropped — end that session and drop again")]
@@ -86,6 +86,10 @@ impl From<TenantDbError> for TenancyError {
                 what: format!("database `{db}`"),
             },
             TenantDbError::Connect(d) => Self::Validation(d.summary()),
+            TenantDbError::DatabaseExists(db) => {
+                super::error::TakenName::Database(db.to_string()).into()
+            }
+            TenantDbError::LoginExists(l) => super::error::TakenName::Login(l.to_string()).into(),
             // The causes carry driver text: logged, not shown.
             TenantDbError::RollbackFailed {
                 cause,

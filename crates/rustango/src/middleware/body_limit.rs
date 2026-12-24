@@ -235,20 +235,6 @@ impl http_body::Body for Unsized {
     }
 }
 
-/// Whether a body read failed on a size cap, not on the stream.
-// Its callers (ViewSet, idempotency) are behind their own features.
-#[cfg_attr(not(feature = "admin"), allow(dead_code))]
-pub(crate) fn over_cap(e: &axum::Error) -> bool {
-    let mut err: Option<&(dyn std::error::Error + 'static)> = Some(e);
-    while let Some(e) = err {
-        if e.is::<http_body_util::LengthLimitError>() {
-            return true;
-        }
-        err = e.source();
-    }
-    false
-}
-
 fn too_large(limit: usize) -> Response {
     let status = StatusCode::PAYLOAD_TOO_LARGE;
     // The words let an error page dress this JSON for a browser.

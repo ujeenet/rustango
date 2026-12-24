@@ -579,7 +579,15 @@ pub fn app_keeps_rights() -> bool {
 
 /// A model's table whose rows say which runtime tables exist. `flush`,
 /// `dumpdata` and `loaddata` leave it out: they do not move those tables.
-pub struct RegisterOfTables(pub &'static str);
+#[non_exhaustive]
+pub struct RegisterOfTables(&'static str);
+
+impl RegisterOfTables {
+    #[must_use]
+    pub const fn new(table: &'static str) -> Self {
+        Self(table)
+    }
+}
 
 inventory::collect!(RegisterOfTables);
 

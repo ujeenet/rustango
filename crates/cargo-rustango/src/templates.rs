@@ -288,7 +288,7 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
       POSTGRES_DB: {name}_dev
     # Without this the data lives in the container's writable layer, so
     # `docker compose down` deletes your development database and `up`
-    # hands back an empty one, with nothing said either way (#1309).
+    # hands back an empty one, with nothing said either way.
     volumes:
       - postgres-data:/var/lib/postgresql/data
     ports:
@@ -314,7 +314,7 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
       MYSQL_PASSWORD: rustango
     # Without this the data lives in the container's writable layer, so
     # `docker compose down` deletes your development database and `up`
-    # hands back an empty one, with nothing said either way (#1309).
+    # hands back an empty one, with nothing said either way.
     volumes:
       - mysql-data:/var/lib/mysql
     ports:
@@ -341,7 +341,7 @@ pub fn docker_compose(name: &str, backend: Backend) -> String {
       MARIADB_PASSWORD: rustango
     # Without this the data lives in the container's writable layer, so
     # `docker compose down` deletes your development database and `up`
-    # hands back an empty one, with nothing said either way (#1309).
+    # hands back an empty one, with nothing said either way.
     volumes:
       - mariadb-data:/var/lib/mysql
     ports:
@@ -1562,7 +1562,7 @@ retention_days = 365
 # this section live: add `.with_logging()`, and change `src/main.rs` to
 # `#[rustango::main(logging = false)]` so the macro's own subscriber steps
 # aside — `tracing` keeps the first one installed, so without that the
-# settings here are read and discarded (#1465).
+# settings here are read and discarded.
 # `RUST_LOG` overrides `level` either way, and works today.
 # [logging]
 # level  = "info"

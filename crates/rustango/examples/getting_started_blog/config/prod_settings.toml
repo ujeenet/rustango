@@ -30,7 +30,7 @@ retention_days = 365
 # this section live: add `.with_logging()`, and change `src/main.rs` to
 # `#[rustango::main(logging = false)]` so the macro's own subscriber steps
 # aside — `tracing` keeps the first one installed, so without that the
-# settings here are read and discarded (#1465).
+# settings here are read and discarded.
 # `RUST_LOG` overrides `level` either way, and works today.
 # [logging]
 # level  = "info"

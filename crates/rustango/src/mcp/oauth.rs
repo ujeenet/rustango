@@ -191,12 +191,12 @@ async fn oauth_token_in(
             "server_error",
             "token issuance failed",
         ),
-        Err(MintError::Refused(refused)) => {
-            let (status, retry_after) = match refused {
-                LoginRefused::Busy => (StatusCode::SERVICE_UNAVAILABLE, 1),
-                LoginRefused::Throttled { retry_after_secs } => {
+        Err(e @ (MintError::Refused(_) | MintError::Unavailable)) => {
+            let (status, retry_after) = match e {
+                MintError::Refused(LoginRefused::Throttled { retry_after_secs }) => {
                     (StatusCode::TOO_MANY_REQUESTS, retry_after_secs)
                 }
+                _ => (StatusCode::SERVICE_UNAVAILABLE, 1),
             };
             let mut resp = oauth_error(status, "temporarily_unavailable", "try again");
             resp.headers_mut()

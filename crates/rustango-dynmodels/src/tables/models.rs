@@ -229,7 +229,7 @@ pub struct DynUpload {
 }
 
 // Their rows stay when `flush` empties the app: the live tables do too.
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_table"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_change"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_import"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_upload"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_table"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_change"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_import"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_upload"));

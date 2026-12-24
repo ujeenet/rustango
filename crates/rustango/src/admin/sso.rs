@@ -300,8 +300,15 @@ async fn sso_callback(
             return login_error(&state, "nouser");
         }
     };
-    let Ok(Some(user)) = accounts.user(uid).await else {
-        return login_error(&state, "nouser");
+    let user = match accounts.user(uid).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return login_error(&state, "nouser"),
+        Err(e) => {
+            return crate::http::api_errors::ApiError::page_outage(
+                "admin SSO: reading the user",
+                &e,
+            )
+        }
     };
     if !user.active {
         signal_refused(
@@ -518,8 +525,15 @@ mod second_factor {
         else {
             return login_error(&state, "expired");
         };
-        let Ok(Some(user)) = AdminAccounts(&state.pool).user(pending.uid).await else {
-            return login_error(&state, "nouser");
+        let user = match AdminAccounts(&state.pool).user(pending.uid).await {
+            Ok(Some(user)) => user,
+            Ok(None) => return login_error(&state, "nouser"),
+            Err(e) => {
+                return crate::http::api_errors::ApiError::page_outage(
+                    "admin SSO: reading the user",
+                    &e,
+                )
+            }
         };
         if !user.active || !pending.pwf.matches(secret, &user.password_hash) {
             return login_error(&state, "expired");
@@ -539,16 +553,29 @@ mod second_factor {
         .await
         {
             Ok(Some(device)) => device,
-            Ok(None) | Err(_) => {
+            Ok(None) => {
                 attempt.prompted().await;
                 return login_error(&state, "expired");
             }
+            Err(e) => {
+                attempt.prompted().await;
+                return crate::http::api_errors::ApiError::page_outage(
+                    "admin SSO: reading the TOTP device",
+                    &e,
+                );
+            }
         };
         let code = form.totp_code.as_deref().unwrap_or("").trim();
-        let accepted = !code.is_empty()
-            && super::super::totp_store::redeem_code(&state.pool, pending.uid, &device, code)
-                .await
-                .unwrap_or(false);
+        let redeem = super::super::totp_store::redeem_code(&state.pool, pending.uid, &device, code);
+        let (attempt, accepted) = match attempt.check_code(code, redeem).await {
+            Ok(checked) => checked,
+            Err(e) => {
+                return crate::http::api_errors::ApiError::page_outage(
+                    "admin SSO: redeeming a code",
+                    &e,
+                )
+            }
+        };
         if !accepted {
             if code.is_empty() {
                 attempt.prompted().await;

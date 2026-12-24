@@ -534,20 +534,21 @@ impl std::fmt::Display for CodeError {
 #[cfg(feature = "totp")]
 impl std::error::Error for CodeError {}
 
-/// Whether the tenant's SSO rules let `user` use a password (always without `sso`).
+/// Whether the tenant's SSO rules let `user` use a password (always without
+/// `sso`). An error is no answer: say "try again" and count no failure.
 pub(crate) async fn password_login_allowed(
     pool: &crate::sql::Pool,
     registry: Option<&crate::sql::Pool>,
     user: &User,
-) -> bool {
+) -> Result<bool, crate::sql::ExecError> {
     #[cfg(feature = "sso")]
     {
-        crate::auth::sso::lifecycle::password_login_allowed(pool, registry, user).await
+        crate::auth::sso::lifecycle::password_rules(pool, registry, user).await
     }
     #[cfg(not(feature = "sso"))]
     {
         let _ = (pool, registry, user);
-        true
+        Ok(true)
     }
 }
 
@@ -568,7 +569,7 @@ async fn check_user_password(
         return Ok(None);
     }
     if let Some(pool) = pool {
-        if !password_login_allowed(pool, None, &user).await {
+        if !password_login_allowed(pool, None, &user).await? {
             return Ok(None);
         }
     }

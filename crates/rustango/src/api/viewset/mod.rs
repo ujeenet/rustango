@@ -2953,10 +2953,11 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
     ApiError::logged(status, "viewset", msg).into_response()
 }
 
-/// A 500 whose cause is logged under `context`, not sent.
+/// A 500 whose cause is logged under `context`, not sent; a 503 when the
+/// database is busy or away.
 fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Response {
     if let Some(e) = (e as &dyn std::any::Any).downcast_ref::<crate::sql::ExecError>() {
-        crate::sql::note_stale(e);
+        return ApiError::fault(context, e).into_response();
     }
     ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e).into_response()
 }
@@ -3610,18 +3611,13 @@ impl Refusal {
     }
 }
 
-/// Unwrap, or return a `500` JSON error carrying the message.
-///
-/// `$expr` must be a `Result<_, E>` where `E: Display`.
+/// Unwrap a list read, or return its [`json_server_error`].
 macro_rules! or_500 {
     ($expr:expr) => {
         match $expr {
             ::core::result::Result::Ok(v) => v,
             ::core::result::Result::Err(e) => {
-                return json_error(
-                    ::axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    &::std::string::ToString::to_string(&e),
-                );
+                return json_server_error("viewset::list", &e);
             }
         }
     };
@@ -6838,7 +6834,7 @@ async fn read_capped(
         .map_err(|e| {
             // Our own cap or an outer `BodyLimitLayer` stream cap.
             #[cfg(feature = "_http_layers")]
-            if crate::middleware::body_limit::over_cap(&e) {
+            if crate::http::body::over_cap(&e) {
                 return BodyError::TooLarge;
             }
             BodyError::Bad(e.to_string())

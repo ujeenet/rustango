@@ -70,7 +70,7 @@ impl LoginGeneration {
 }
 
 /// Why the login secret could not be read. Carries its fix.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SecretError {
     /// Unset on the prod tier.
@@ -86,6 +86,18 @@ pub enum SecretError {
         var: &'static str,
         problem: SecretProblem,
     },
+}
+
+/// The text too: a `main` that returns the error prints its `Debug`, and
+/// `Missing` alone names no setting.
+impl std::fmt::Debug for SecretError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::Missing => "Missing",
+            Self::Unusable { .. } => "Unusable",
+        };
+        write!(f, "{variant}: {self}")
+    }
 }
 
 /// What is wrong with a set secret.
@@ -245,6 +257,15 @@ impl TenantLogin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `main` prints the `Debug` form: it names the setting and its fix.
+    #[test]
+    fn the_debug_form_says_which_secret_is_missing() {
+        let e = crate::tenancy::TenancyError::from(LoginError::from(SecretError::Missing));
+        let shown = format!("Error: {e:?}");
+        assert!(shown.contains(ROLE_SECRET_ENV), "{shown}");
+        assert!(shown.contains("openssl rand -base64 32"), "{shown}");
+    }
     use crate::sql::server::{DbIdent, ServerHost};
     use crate::sql::DialectKind;
 

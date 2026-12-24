@@ -229,6 +229,7 @@ pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) ->
         // Signed-in pages only: the login page names no version.
         "rustango_version": env!("CARGO_PKG_VERSION"),
         "backend": state.pool.backend_name(),
+        // Only a reader is told: the admin always writes the log.
         "audit_on": state.audit_reader().is_some(),
         // An empty index means "nothing shared with you yet" for a scoped user.
         "scoped": state.grant.is_scoped(),

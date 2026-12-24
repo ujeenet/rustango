@@ -446,11 +446,7 @@ async fn editor_get(
             let (locales, rows) = pivot(&triples);
             Html(render_editor(&locales, &rows, "editor", html_escape)).into_response()
         }
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body::server_error_body("translations editor", &e),
-        )
-            .into_response(),
+        Err(e) => crate::http::api_errors::ApiError::page_fault("translations editor", &e),
     }
 }
 
@@ -483,11 +479,7 @@ async fn editor_post(
     let form: Vec<(String, String)> = serde_urlencoded::from_bytes(&body).unwrap_or_default();
 
     if let Err(e) = apply_form(&pool, &form, &updated_by).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body::server_error_body("save translations", &e),
-        )
-            .into_response();
+        return crate::http::api_errors::ApiError::page_fault("save translations", &e);
     }
     // The rows are saved; a failed reload only delays them until the next one.
     if let Err(e) = crate::i18n::db::refresh_live_translators(&pool).await {
@@ -501,7 +493,7 @@ async fn export_get(
     pool: Pool,
     _req: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
-    use axum::http::{header, StatusCode};
+    use axum::http::header;
     use axum::response::IntoResponse;
     match editor_rows(&pool).await {
         Ok(triples) => (
@@ -509,11 +501,7 @@ async fn export_get(
             export_json(&triples),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body::server_error_body("export translations", &e),
-        )
-            .into_response(),
+        Err(e) => crate::http::api_errors::ApiError::page_fault("export translations", &e),
     }
 }
 

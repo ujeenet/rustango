@@ -4,9 +4,12 @@
 
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
+#[path = "support/refuse_updates.rs"]
+mod refuse_updates;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -50,6 +53,8 @@ fn unique(prefix: &str) -> String {
 /// A tenant on its host, with its neighbour for cross-tenant checks.
 struct Site {
     db: Pool,
+    /// May change the tenant's tables.
+    ddl: Pool,
     other_db: Pool,
     host: String,
     other_host: String,
@@ -112,6 +117,11 @@ fn resolver() -> ChainResolver {
 
 async fn site<DB: TenantDb>(tt: TwoTenants<DB>) -> Site {
     let db = tt.pool(Side::A).await.expect("tenant pool");
+    let ddl = tt
+        .pools()
+        .ddl_pool(tt.org(Side::A))
+        .await
+        .expect("ddl pool");
     let other_db = tt.pool(Side::B).await.expect("tenant pool");
     let admin = TenantAdminBuilder::new(tt.pools().clone(), tt.registry_url(), resolver())
         .routes(RouteConfig::legacy())
@@ -152,6 +162,7 @@ async fn site<DB: TenantDb>(tt: TwoTenants<DB>) -> Site {
         .expect("server");
     Site {
         db,
+        ddl,
         other_db,
         host: tt.host(Side::A).to_owned(),
         other_host: tt.host(Side::B).to_owned(),
@@ -168,6 +179,7 @@ struct Reply {
     location: String,
     session: Option<String>,
     pending: Option<String>,
+    retry_after: bool,
     body: String,
 }
 
@@ -216,12 +228,14 @@ impl Site {
             .to_owned();
         let session = set_cookie(&res, tenant_console::COOKIE_NAME);
         let pending = set_cookie(&res, PENDING);
+        let retry_after = res.headers().contains_key(header::RETRY_AFTER);
         let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
         Reply {
             status,
             location,
             session,
             pending,
+            retry_after,
             body: String::from_utf8_lossy(&bytes).into_owned(),
         }
     }
@@ -637,6 +651,41 @@ async fn authenticate_user_owes_the_code(pool: &Pool) {
     }
 }
 
+/// A database that cannot check the code says "try again" on every page and
+/// the JWT login: no lock, and the code still works afterwards.
+async fn a_failing_database_does_not_judge_the_code(pool: &Pool) {
+    const TABLE: &str = "rustango_user_totp";
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let (secret, session) = site.enrol(&user).await;
+        let pending = site.login(&user).await.pending.expect("pending");
+        let right = code(&secret, 1);
+        refuse_updates::refuse_updates(&site.ddl, TABLE, true).await;
+        // More tries than the five that lock an account.
+        for _ in 0..4 {
+            let form = site.code(&site.host, &pending, &right).await;
+            assert_eq!(form.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(form.retry_after && form.session.is_none());
+            let (status, _) = site.jwt_login(&user, Some(&right)).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let off = site
+            .send(
+                &site.host,
+                "POST",
+                "/__account/totp/disable",
+                format!("totp_code={right}&_csrf=t"),
+                &session,
+            )
+            .await;
+        assert_eq!(off.status, StatusCode::SERVICE_UNAVAILABLE, "{}", off.body);
+        refuse_updates::refuse_updates(&site.ddl, TABLE, false).await;
+        let ok = site.code(&site.host, &pending, &right).await;
+        assert!(ok.session.is_some(), "{} {}", ok.status, ok.body);
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -648,5 +697,6 @@ tri_dialect_test! {
         the_jwt_login_needs_the_code,
         basic_auth_refuses_an_enrolled_user,
         the_form_and_jwt_share_the_code_lock,
+        a_failing_database_does_not_judge_the_code,
     ],
 }

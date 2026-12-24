@@ -37,14 +37,14 @@ use crate::sql::{DecodeModel, ExecError, FetcherPool, Pool};
 /// `Result<_, ShortcutError>` gets the right status on its own:
 ///
 /// - [`Self::NotFound`] → `404 Not Found`, with `message` as the body.
-/// - [`Self::Database`] → `500 Internal Server Error`, with the
-///   [`ExecError`] in the body.
+/// - [`Self::Database`] → `503` with `Retry-After` when the database is busy
+///   or away, else a logged `500`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ShortcutError {
     /// No row matched the queryset. Rendered as 404.
     NotFound { message: String },
-    /// Driver / SQL failure on the underlying query. Rendered as 500.
+    /// Driver / SQL failure on the underlying query. Rendered as 503 or 500.
     Database(ExecError),
 }
 crate::sql::retry_error!(ShortcutError, [Database]);
@@ -81,17 +81,15 @@ impl IntoResponse for ShortcutError {
     fn into_response(self) -> Response {
         match self {
             Self::NotFound { message } => (StatusCode::NOT_FOUND, message).into_response(),
-            Self::Database(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body::server_error_body("shortcuts::get_object", &e),
-            )
-                .into_response(),
+            Self::Database(e) => {
+                crate::http::api_errors::ApiError::page_fault("shortcuts::get_object", &e)
+            }
         }
     }
 }
 
 impl From<ExecError> for ShortcutError {
-    /// Driver errors become `Database`, which renders as `500`, so `?` in
+    /// Driver errors become `Database`, which renders as `503` or `500`, so `?` in
     /// a handler never turns a database failure into a 404.
     fn from(e: ExecError) -> Self {
         Self::Database(e)

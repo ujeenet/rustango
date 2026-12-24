@@ -100,33 +100,106 @@ impl HostFrom {
     }
 }
 
+/// How many names one create tries before it gives up.
+pub(crate) const SLUG_TRIES: usize = 5;
+
+/// A slug made from a tenant's name. Nothing reserves it, so another create
+/// may take it first: [`Self::again`] then makes the next one.
+#[derive(Debug, Clone)]
+pub(crate) struct PickedSlug {
+    name: String,
+    host: HostFrom,
+    /// Set once the request's host was made from the slug.
+    apex: Option<String>,
+    /// Every slug picked so far; the last is the current one.
+    tried: Vec<String>,
+}
+
+impl PickedSlug {
+    pub(crate) async fn first(
+        registry: &Pool,
+        name: &str,
+        host: HostFrom,
+    ) -> Result<Self, TenancyError> {
+        Ok(Self {
+            name: name.to_owned(),
+            host,
+            apex: None,
+            tried: vec![free_slug(registry, name, host, &[]).await?],
+        })
+    }
+
+    pub(crate) fn slug(&self) -> &str {
+        self.tried.last().map_or("", String::as_str)
+    }
+
+    /// The request's host is `<slug>.<apex>`.
+    pub(crate) fn host_on(&mut self, apex: String) {
+        self.apex = Some(apex);
+    }
+
+    pub(crate) fn tries_left(&self) -> bool {
+        self.tried.len() < SLUG_TRIES
+    }
+
+    /// `request` under the next free slug, its default host included.
+    pub(crate) async fn again(
+        mut self,
+        registry: &Pool,
+        request: &super::provision::ProvisionRequest,
+    ) -> Result<super::provision::ProvisionRequest, TenancyError> {
+        let slug = free_slug(registry, &self.name, self.host, &self.tried).await?;
+        let mut out = request.clone();
+        if let Some(apex) = &self.apex {
+            out.host_pattern = Some(super::provision::host_on_apex(&slug, apex));
+        }
+        self.tried.push(slug.clone());
+        out.slug = slug;
+        out.picked = Some(self);
+        Ok(out)
+    }
+}
+
 /// A free slug for a tenant called `name`, or `base-2`, `base-3`, … up to
 /// `base-99`, then `base-` plus four random hex digits. A slug is taken
 /// when a tenant has it, a run is creating a database for it, an open run
 /// is provisioning it, the schema rule refuses it, or its default host is
-/// another tenant's.
-pub(crate) async fn free_slug(
+/// another tenant's. Never one of `tried`; after two of those only random
+/// digits, so many creates of one name do not meet again.
+async fn free_slug(
     registry: &Pool,
     name: &str,
     host: HostFrom,
+    tried: &[String],
 ) -> Result<String, TenancyError> {
     let base = slug_from_name(name);
-    first_free_slug(&base, |slug| slug_taken(registry, slug, host)).await
+    let numbered: u32 = if tried.len() < 2 { 99 } else { 0 };
+    first_free_slug(&base, numbered, |slug| async move {
+        Ok(tried.contains(&slug) || slug_taken(registry, slug, host).await?)
+    })
+    .await
 }
 
-async fn first_free_slug<F, Fut>(base: &str, taken: F) -> Result<String, TenancyError>
+async fn first_free_slug<F, Fut>(
+    base: &str,
+    numbered: u32,
+    taken: F,
+) -> Result<String, TenancyError>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<bool, TenancyError>>,
 {
     let random = (0..5).map(|_| format!("{base}-{}", crate::crypto::random::random_hex(4)));
-    crate::text::first_untaken(crate::text::numbered_slugs(base, 99).chain(random), taken)
-        .await?
-        .ok_or_else(|| {
-            TenancyError::Naming(super::error::NamingError::SlugsTaken {
-                base: base.to_owned(),
-            })
+    crate::text::first_untaken(
+        crate::text::numbered_slugs(base, numbered).chain(random),
+        taken,
+    )
+    .await?
+    .ok_or_else(|| {
+        TenancyError::Naming(super::error::NamingError::SlugsTaken {
+            base: base.to_owned(),
         })
+    })
 }
 
 /// Whether a new tenant may not take `slug`.
@@ -1377,11 +1450,15 @@ mod tests {
     #[tokio::test]
     async fn a_taken_slug_gets_the_next_number() {
         let taken = ["acme", "acme-2"];
-        let free = first_free_slug("acme", |s| async move { Ok(taken.contains(&s.as_str())) })
-            .await
-            .unwrap();
+        let free = first_free_slug(
+            "acme",
+            99,
+            |s| async move { Ok(taken.contains(&s.as_str())) },
+        )
+        .await
+        .unwrap();
         assert_eq!(free, "acme-3");
-        let free = first_free_slug("solo", |_| async { Ok(false) })
+        let free = first_free_slug("solo", 99, |_| async { Ok(false) })
             .await
             .unwrap();
         assert_eq!(free, "solo");
@@ -1389,13 +1466,13 @@ mod tests {
 
     #[tokio::test]
     async fn after_ninety_nine_a_random_suffix_is_tried() {
-        let free = first_free_slug("busy", |s| async move {
+        let free = first_free_slug("busy", 99, |s| async move {
             Ok(!s.starts_with("busy-") || s[5..].parse::<u32>().is_ok())
         })
         .await
         .unwrap();
         assert_eq!(free.len(), "busy-".len() + 4, "{free}");
-        let none = first_free_slug("full", |_| async { Ok(true) }).await;
+        let none = first_free_slug("full", 99, |_| async { Ok(true) }).await;
         assert!(matches!(
             none,
             Err(TenancyError::Naming(

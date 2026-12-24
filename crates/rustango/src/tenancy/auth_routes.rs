@@ -440,6 +440,10 @@ impl JwtAuth {
                     tracing::error!(target: "rustango::tenancy", error = %e, "verify_for_tenant: user lookup");
                     Err("user lookup failed")
                 }
+                Err(SessionLookup::Store(e)) => {
+                    tracing::error!(target: "rustango::tenancy", error = %e, "verify_for_tenant: revocation lookup");
+                    Err("revocation lookup failed")
+                }
             }
         }
     }
@@ -563,27 +567,31 @@ impl RefreshSession {
 
     /// The one session check every bearer path runs: family unrevoked,
     /// under the cap, and `user`'s row still admits it (#2119, #2247).
-    pub(crate) async fn admits(&self, check: &SessionCheck<'_>, user: &crate::auth::User) -> bool {
+    pub(crate) async fn admits(
+        &self,
+        check: &SessionCheck<'_>,
+        user: &crate::auth::User,
+    ) -> Result<bool, crate::auth::jti_store::JtiStoreError> {
         let now = chrono::Utc::now().timestamp();
         let end = check
             .cap_secs
             .map_or(self.sxp, |cap| Some(self.ends_at(cap)));
         if end.is_some_and(|end| now >= end) {
-            return false;
+            return Ok(false);
         }
         if let Some(store) = check.families {
-            if crate::tenancy::jwt_lifecycle::family_revoked_in(store, &self.fam).await {
-                return false;
+            if crate::tenancy::jwt_lifecycle::family_revoked_in(store, &self.fam).await? {
+                return Ok(false);
             }
         }
-        crate::tenancy::session::session_survives(
+        Ok(crate::tenancy::session::session_survives(
             check.pwf_secret,
             &self.pwf,
             self.sat,
             &user.password_hash,
             user.password_changed_at,
             user.sessions_revoked_at,
-        )
+        ))
     }
 
     /// When the family stops mattering: its own end or the absolute cap,
@@ -804,7 +812,9 @@ async fn login_in(
     // Its extra reads are not timing-hidden; the caller knew the password.
     let registry = crate::tenancy::middleware::session_keys(&extensions).map(|k| k.registry);
     let ok = ok
-        && crate::tenancy::auth::password_login_allowed(t.pool(), registry.as_ref(), &user).await;
+        && crate::tenancy::auth::password_login_allowed(t.pool(), registry.as_ref(), &user)
+            .await
+            .map_err(outage)?;
     if !ok {
         attempt.failed().await;
         send_user_login_failed(fire_failed(AuthFailureReason::InvalidCredentials)).await;
@@ -823,7 +833,7 @@ async fn login_in(
                 {
                     Ok(attempt) => attempt,
                     Err(refused) => {
-                        if refused == CodeRefusal::Invalid {
+                        if matches!(refused, CodeRefusal::Invalid) {
                             send_user_login_failed(fire_failed(
                                 AuthFailureReason::InvalidCredentials,
                             ))
@@ -882,12 +892,14 @@ async fn login_in(
 
 /// Why a JWT sign-in's second factor did not pass.
 #[cfg(feature = "totp")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum CodeRefusal {
     /// No code was sent.
     Required,
     /// Wrong, or already used.
     Invalid,
+    /// The database could not say; nothing was counted.
+    Unchecked(crate::sql::ExecError),
 }
 
 #[cfg(feature = "totp")]
@@ -900,6 +912,7 @@ impl CodeRefusal {
                 ErrorCode::TotpInvalid,
                 "the two-factor code is wrong or was already used",
             ),
+            Self::Unchecked(e) => return outage(e),
         };
         ApiError::from_code(code, text).into_response()
     }
@@ -920,10 +933,12 @@ async fn owed_code(
         attempt.prompted().await;
         return Err(CodeRefusal::Required);
     }
-    if crate::tenancy::user_totp::redeem(pool, owner, device, code)
+    let redeem = crate::tenancy::user_totp::redeem(pool, owner, device, code);
+    let (attempt, right) = attempt
+        .check_code(code, redeem)
         .await
-        .unwrap_or(false)
-    {
+        .map_err(CodeRefusal::Unchecked)?;
+    if right {
         return Ok(attempt);
     }
     attempt
@@ -1158,7 +1173,11 @@ async fn refresh_in(
         let Some(user) = users.into_iter().next().filter(|u| u.active) else {
             return Err(refused());
         };
-        if !session.admits(&auth.session_check(), &user).await {
+        if !session
+            .admits(&auth.session_check(), &user)
+            .await
+            .map_err(outage)?
+        {
             return Err(refused());
         }
         user
@@ -1494,6 +1513,7 @@ async fn session_user(
         .map_err(|e| match e {
             SessionLookup::Refused => unauthorized("invalid or expired token"),
             SessionLookup::Db(e) => read_failed(e),
+            SessionLookup::Store(e) => outage(e),
         })
 }
 
@@ -1501,6 +1521,8 @@ async fn session_user(
 enum SessionLookup {
     Refused,
     Db(crate::sql::ExecError),
+    /// The revocation store did not answer: not a bad token.
+    Store(crate::auth::jti_store::JtiStoreError),
 }
 
 async fn session_user_in(
@@ -1525,6 +1547,7 @@ async fn session_user_in(
         session.as_ref().map(|s| s.fam.as_str()),
     )
     .await
+    .map_err(SessionLookup::Store)?
     {
         return Err(SessionLookup::Refused);
     }
@@ -1544,7 +1567,11 @@ async fn session_user_in(
         families: None,
         ..auth.session_check()
     };
-    Ok(session.admits(&check, &user).await.then_some(user))
+    let admitted = session
+        .admits(&check, &user)
+        .await
+        .map_err(SessionLookup::Store)?;
+    Ok(admitted.then_some(user))
 }
 
 /// The resolved tenant tokens bind to; a 500 for an org with no id.
@@ -1584,7 +1611,6 @@ fn not_recorded(message: &'static str) -> Response {
 }
 
 /// 503 with `Retry-After`: a lookup the sign-in needs failed; logged.
-#[cfg(feature = "totp")]
 fn outage(cause: impl std::fmt::Display) -> Response {
     crate::http::api_errors::ApiError::outage("auth_routes", cause).into_response()
 }
@@ -1930,6 +1956,44 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(resp.headers().contains_key(axum::http::header::RETRY_AFTER));
         assert!(store.0.lock().unwrap().is_empty(), "the family was revoked");
+    }
+
+    /// With the revocation store down a good token is a 503, not a 401: a
+    /// client drops its token on a 401. It is still refused.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_good_token_answers_503_while_the_revocation_store_is_down() {
+        let (up, pool, user) = refresh_env_cfg(Config::default()).await;
+        let id = *user.id.get().unwrap();
+        let pair = issue_login_pair(&up, &user, id, &tenant()).unwrap();
+        let down = JwtAuth::new(Config {
+            session_secret: Some(vec![7; 32]),
+            jti_store: Some(Arc::new(crate::auth::jti_store::DownStore)),
+            ..Config::default()
+        });
+        let t = || TenantScope::for_test(org(), pool.clone());
+        let Err(resp) = session_user(&down, &pair.access, &t()).await else {
+            panic!("let through without a revocation check");
+        };
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key(axum::http::header::RETRY_AFTER));
+        let body = RefreshInput {
+            refresh: pair.refresh.clone(),
+        };
+        let Err(resp) = refresh_in(down.clone(), t(), body).await else {
+            panic!("refreshed without a revocation check");
+        };
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // A forged token stays a 401.
+        let Err(resp) = session_user(&down, "a.b.c", &t()).await else {
+            panic!("a forged token was let through");
+        };
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        // The same token works with the store back.
+        assert!(matches!(
+            session_user(&up, &pair.access, &t()).await,
+            Ok(Some(_))
+        ));
     }
 
     /// Like Redis `SET NX EX`: a TTL of zero or less is refused, nothing stored.

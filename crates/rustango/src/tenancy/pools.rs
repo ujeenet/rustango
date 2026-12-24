@@ -171,7 +171,9 @@ pub struct TenantPoolsConfig {
     /// Most database-mode pools built per minute; past it a build fails
     /// with [`TenancyError::PoolBusy`]. Bounds the reconnect storm when
     /// requests cycle through more tenants than the cache holds.
-    /// `0` means no limit. Default: 600.
+    /// `0` means no limit. Default: 600, and job workers and sweeps then
+    /// have the same amount for themselves, so requests cannot starve them;
+    /// any other value is one budget for all.
     pub max_pool_builds_per_minute: u32,
 
     /// The app's media disks. With the `media` feature, purging a tenant
@@ -309,7 +311,7 @@ impl Default for TenantPoolsConfig {
             scoped_pool_max_connections: 3,
             scoped_held_pool_max_connections: 1,
             max_concurrent_pool_builds: 16,
-            max_pool_builds_per_minute: 600,
+            max_pool_builds_per_minute: POOL_BUILDS_PER_MINUTE,
             media_storage: None,
             schema_tenant_roles: true,
             #[cfg(feature = "testkit")]
@@ -763,11 +765,25 @@ fn shared_error(e: &TenancyError) -> TenancyError {
     }
 }
 
+/// The default of [`TenantPoolsConfig::max_pool_builds_per_minute`].
+const POOL_BUILDS_PER_MINUTE: u32 = 600;
+
+/// Whose minute budget a pool build is taken from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuildFor {
+    Requests,
+    /// Job workers and sweeps.
+    Background,
+}
+
 /// Bounds cold database-mode pool builds: how many run at once and how
 /// many start per minute, from [`TenantPoolsConfig`].
 pub(crate) struct BuildGate {
     slots: tokio::sync::Semaphore,
     per_minute: Option<crate::middleware::rate_limit::RateLimitLayer>,
+    /// The background work's own budget, only beside the default one: a
+    /// limit someone chose stays the total.
+    background: Option<crate::middleware::rate_limit::RateLimitLayer>,
     wait: std::time::Duration,
 }
 
@@ -777,23 +793,30 @@ impl BuildGate {
             0 => tokio::sync::Semaphore::MAX_PERMITS,
             n => n.min(tokio::sync::Semaphore::MAX_PERMITS),
         };
-        let minute = std::time::Duration::from_secs(60);
+        let limit = config.max_pool_builds_per_minute;
+        let budget = || {
+            let minute = std::time::Duration::from_secs(60);
+            crate::middleware::rate_limit::RateLimitLayer::global(limit, minute)
+        };
         Self {
             slots: tokio::sync::Semaphore::new(slots),
-            per_minute: (config.max_pool_builds_per_minute > 0).then(|| {
-                crate::middleware::rate_limit::RateLimitLayer::global(
-                    config.max_pool_builds_per_minute,
-                    minute,
-                )
-            }),
+            per_minute: (limit > 0).then(budget),
+            background: (limit == POOL_BUILDS_PER_MINUTE).then(budget),
             wait: config.database_pool_acquire_timeout,
         }
     }
 
     /// A build slot, held for the build; [`TenancyError::PoolBusy`] when
     /// the minute's budget is spent or no slot frees up in time.
-    pub(crate) async fn admit(&self) -> Result<tokio::sync::SemaphorePermit<'_>, TenancyError> {
-        if let Some(limit) = &self.per_minute {
+    pub(crate) async fn admit(
+        &self,
+        who: BuildFor,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, TenancyError> {
+        let own = self
+            .background
+            .as_ref()
+            .filter(|_| who == BuildFor::Background);
+        if let Some(limit) = own.or(self.per_minute.as_ref()) {
             limit.take("").await.map_err(|_| TenancyError::PoolBusy)?;
         }
         match tokio::time::timeout(self.wait, self.slots.acquire()).await {
@@ -827,7 +850,7 @@ pub(super) fn evict_to_fit<DB: Database>(
     evicted
 }
 
-/// Connections a never-cached background pool may open.
+/// Connections a never-cached pool (background work, DDL) may open.
 const BACKGROUND_MAX_CONNECTIONS: u32 = 2;
 
 /// A tenant pool for background work: the cached one, or one of its own
@@ -2190,14 +2213,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         org: &Org,
         of: PoolUse,
     ) -> Result<Arc<crate::sql::DbPool<DB>>, TenancyError> {
-        // Another backend's URL must not open here: SQLite would take it as a file name.
-        if org.backend_kind != DB::BACKEND {
-            return Err(TenancyError::BackendMismatch {
-                slug: org.slug.clone(),
-                org: org.backend_kind,
-                serving: DB::BACKEND,
-            });
-        }
+        self.refuse_other_backend(org)?;
         let source = PoolSource::database(org, &self.secrets_for_logins);
         if let Some(pool) = self.cached_database_pool(&org.slug, &source, of).await {
             return Ok(pool);
@@ -2235,7 +2251,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             let _slot = self
                 .gate
                 .get_or_init(|| BuildGate::new(&self.config))
-                .admit()
+                .admit(BuildFor::Requests)
                 .await?;
             let resolve_start = std::time::Instant::now();
             // Resolve + connect outside the write lock so vault calls
@@ -2400,14 +2416,17 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// A pool on `org`'s tables for DDL at runtime, such as
     /// `DatabaseJobQueue::ensure_table`. A schema tenant's own role
     /// cannot change tables, so this one logs in as the registry on the
-    /// tenant's schema. Not cached: drop it when done, and keep row work
-    /// on [`Self::scoped_pool`].
+    /// tenant's schema. Always a small pool of its own, never cached: close
+    /// or drop it when done, and keep row work on [`Self::scoped_pool`].
     ///
     /// # Errors
     /// As [`Self::scoped_pool`].
     pub async fn ddl_pool(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
         // Runtime app code: a parked tenant stays refused.
         self.refuse_maintenance(&org.slug).await?;
+        if org.storage_mode == StorageMode::Database {
+            return self.own_database_pool(org, BuildFor::Requests).await;
+        }
         Ok(self.operator_pool_dyn(org).await?.0)
     }
 
@@ -2424,27 +2443,13 @@ impl<DB: TenantDb> TenantPools<DB> {
         self.refuse_maintenance(&org.slug).await?;
         match org.storage_mode {
             StorageMode::Database => {
-                if org.backend_kind != DB::BACKEND {
-                    return Err(TenancyError::BackendMismatch {
-                        slug: org.slug.clone(),
-                        org: org.backend_kind,
-                        serving: DB::BACKEND,
-                    });
-                }
+                self.refuse_other_backend(org)?;
                 let source = PoolSource::database(org, &self.secrets_for_logins);
                 if let Some(pool) = self.peek_database_pool(&org.slug, &source).await {
                     return Ok(BackgroundPool::cached(DB::into_pool((*pool).clone())));
                 }
-                let _slot = self
-                    .gate
-                    .get_or_init(|| BuildGate::new(&self.config))
-                    .admit()
-                    .await?;
-                let login = self.pool_login(org).await?;
-                let mut config = self.config.clone();
-                config.database_pool_max_connections = BACKGROUND_MAX_CONNECTIONS;
-                let pool = self.open_database_pool(org, &login, &config, 0).await?;
-                Ok(BackgroundPool::own(DB::into_pool(pool)))
+                let own = self.own_database_pool(org, BuildFor::Background).await?;
+                Ok(BackgroundPool::own(own))
             }
             StorageMode::Schema => {
                 #[cfg(feature = "postgres")]
@@ -2458,6 +2463,38 @@ impl<DB: TenantDb> TenantPools<DB> {
                 })
             }
         }
+    }
+
+    /// Another backend's URL must not open here: SQLite would take it as a
+    /// file name.
+    fn refuse_other_backend(&self, org: &Org) -> Result<(), TenancyError> {
+        if org.backend_kind == DB::BACKEND {
+            return Ok(());
+        }
+        Err(TenancyError::BackendMismatch {
+            slug: org.slug.clone(),
+            org: org.backend_kind,
+            serving: DB::BACKEND,
+        })
+    }
+
+    /// A small pool on database tenant `org`, the caller's own to close.
+    async fn own_database_pool(
+        &self,
+        org: &Org,
+        who: BuildFor,
+    ) -> Result<crate::sql::Pool, TenancyError> {
+        self.refuse_other_backend(org)?;
+        let _slot = self
+            .gate
+            .get_or_init(|| BuildGate::new(&self.config))
+            .admit(who)
+            .await?;
+        let login = self.pool_login(org).await?;
+        let mut config = self.config.clone();
+        config.database_pool_max_connections = BACKGROUND_MAX_CONNECTIONS;
+        let pool = self.open_database_pool(org, &login, &config, 0).await?;
+        Ok(DB::into_pool(pool))
     }
 
     /// With no watcher running (a worker or CLI binary), read the
@@ -3977,6 +4014,31 @@ mod tests {
         }
     }
 
+    /// Requests that spend the default budget leave the job workers theirs;
+    /// a limit someone set stays one total.
+    #[tokio::test]
+    async fn requests_do_not_spend_the_workers_builds() {
+        for (config, workers_go_on) in [
+            (TenantPoolsConfig::default(), true),
+            (
+                TenantPoolsConfig::default().with_max_pool_builds_per_minute(5),
+                false,
+            ),
+        ] {
+            let gate = BuildGate::new(&config);
+            let mut n = 0;
+            while gate.admit(BuildFor::Requests).await.is_ok() {
+                n += 1;
+                assert!(n < 2000, "the requests' limit still holds");
+            }
+            assert!(n >= config.max_pool_builds_per_minute);
+            assert_eq!(
+                gate.admit(BuildFor::Background).await.is_ok(),
+                workers_go_on
+            );
+        }
+    }
+
     /// Only `max_concurrent_pool_builds` builds run at once.
     #[tokio::test]
     async fn concurrent_builds_wait_for_a_slot() {
@@ -3985,10 +4047,16 @@ mod tests {
             database_pool_acquire_timeout: std::time::Duration::from_millis(50),
             ..TenantPoolsConfig::default()
         });
-        let held = gate.admit().await.expect("first slot");
-        assert!(matches!(gate.admit().await, Err(TenancyError::PoolBusy)));
+        let held = gate.admit(BuildFor::Requests).await.expect("first slot");
+        assert!(matches!(
+            gate.admit(BuildFor::Requests).await,
+            Err(TenancyError::PoolBusy)
+        ));
         drop(held);
-        assert!(gate.admit().await.is_ok(), "slot back after the build");
+        assert!(
+            gate.admit(BuildFor::Requests).await.is_ok(),
+            "slot back after the build"
+        );
     }
 
     /// A watcher whose runtime ends hands the maintenance read back to

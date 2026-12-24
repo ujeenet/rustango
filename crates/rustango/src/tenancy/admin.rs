@@ -829,22 +829,21 @@ async fn handle_request<DB: TenantDb>(
                                 ..
                             },
                         iat,
-                    } => {
-                        crate::auth::signed_cookie::revoke_sessions::<super::auth::User>(
-                            &pool,
-                            id,
-                            sessions_revoked_at,
-                            iat,
-                        )
-                        .await
-                    }
+                    } => crate::auth::signed_cookie::revoke_sessions::<super::auth::User>(
+                        &pool,
+                        id,
+                        sessions_revoked_at,
+                        iat,
+                    )
+                    .await
+                    .map_err(super::TenancyError::from),
                     // Never report a logout that did not happen.
                     SessionCheck::Error(e) => Err(e),
                     _ => Ok(()),
                 };
             if let Err(e) = revoked {
                 warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "logout revoke failed");
-                return TenantRejection::page("tenancy::admin::logout", e.into());
+                return TenantRejection::page("tenancy::admin::logout", e);
             }
             send_user_logged_out(UserLoggedOutContext {
                 source: "tenant_admin",
@@ -884,7 +883,7 @@ async fn handle_request<DB: TenantDb>(
                 return redirect_to_tenant_login(&path, routes, cookie_path).into_response();
             }
             SessionCheck::Error(e) => {
-                return TenantRejection::page("tenancy::admin::session", e.into());
+                return TenantRejection::page("tenancy::admin::session", e);
             }
         }
 
@@ -1090,7 +1089,7 @@ enum SessionCheck {
         iat: i64,
     },
     Anonymous,
-    Error(crate::sql::ExecError),
+    Error(super::TenancyError),
 }
 
 /// Who a live session acts as. An impersonating operator is named by id
@@ -1202,8 +1201,15 @@ async fn validate_session(
         let Some(sid) = payload.sid.as_deref() else {
             return SessionCheck::Anonymous;
         };
-        if cfg.jti.session_ended(sid).await {
-            return SessionCheck::Anonymous;
+        match cfg.jti.session_ended(sid).await {
+            Ok(false) => {}
+            Ok(true) => return SessionCheck::Anonymous,
+            // Not "ended": the cookie may still be good, so it is not dropped.
+            Err(e) => {
+                return SessionCheck::Error(super::TenancyError::Driver(sqlx::Error::Io(
+                    std::io::Error::other(e),
+                )))
+            }
         }
         let ops: Vec<super::auth::Operator> = match super::auth::Operator::objects()
             .where_(super::auth::Operator::id.eq(operator_id))
@@ -1218,7 +1224,7 @@ async fn validate_session(
                     error = %e,
                     "operator re-check failed during impersonation session validation",
                 );
-                return SessionCheck::Error(e);
+                return SessionCheck::Error(e.into());
             }
         };
         return match ops.into_iter().next() {
@@ -1258,7 +1264,7 @@ async fn validate_session(
                 error = %e,
                 "tenant user lookup failed during session validation",
             );
-            return SessionCheck::Error(e);
+            return SessionCheck::Error(e.into());
         }
     };
     let Some(user) = users.into_iter().next() else {
@@ -1587,8 +1593,21 @@ async fn login_submit(
 
     // Only after a right password, so the refusal reads as a wrong one.
     // Its extra reads are not timing-hidden; the caller knew the password.
-    let ok =
-        ok && super::auth::password_login_allowed(tenant_pool, Some(registry_pool), &user).await;
+    let ok = match ok {
+        false => false,
+        true => {
+            match super::auth::password_login_allowed(tenant_pool, Some(registry_pool), &user).await
+            {
+                Ok(allowed) => allowed,
+                Err(e) => {
+                    return crate::http::api_errors::ApiError::page_outage(
+                        "tenant sign-in rules",
+                        &e,
+                    )
+                }
+            }
+        }
+    };
     if !user.active || !ok || uid == 0 {
         attempt.failed().await;
         let reason = if !user.active {
@@ -1970,8 +1989,7 @@ async fn pending_signups(
             return forbidden("You need the `sso.approve_signup` permission to decide sign-ups.")
         }
         Err(e) => {
-            let body = crate::error::body::server_error_body("pending sign-ups", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
         }
     }
     if *method == axum::http::Method::POST {
@@ -2007,8 +2025,7 @@ async fn pending_signups(
                     return forbidden("No one decides their own sign-up.")
                 }
                 Err(e) => {
-                    let body = crate::error::body::server_error_body("decide sign-up", &e);
-                    return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+                    return crate::http::api_errors::ApiError::page_fault("decide sign-up", &e);
                 }
             };
         return flash::signed_redirect(&cfg.secret, &url, flash);
@@ -2019,8 +2036,7 @@ async fn pending_signups(
     let rows = match approval::pending_signups(pool).await {
         Ok(r) => r,
         Err(e) => {
-            let body = crate::error::body::server_error_body("pending sign-ups", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
         }
     };
     let mut listed = Vec::with_capacity(rows.len());
@@ -2239,8 +2255,10 @@ async fn change_password_submit(
         Ok(true) => {}
         Ok(false) => return redir_err("Your password changed meanwhile; please try again."),
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", error = %e, "change-password update");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "update failed").into_response();
+            return crate::http::api_errors::ApiError::page_fault(
+                "tenant admin: change-password update",
+                &e,
+            );
         }
     }
     // The old cookie no longer matches the hash: re-issue this one, so only
@@ -2338,9 +2356,11 @@ async fn set_password(
                         {
                             Ok(_) => Ok(true),
                             Err(AuthFlowError::WeakPassword(m)) => Err(m),
+                            // The link is unused and stays good.
                             Err(AuthFlowError::Database(e)) => {
-                                warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "set-password write");
-                                Err("Could not set the password; please try again.".to_owned())
+                                return crate::http::error_pages::with_page_words(
+                                    e.answer("set-password write").into_response(),
+                                )
                             }
                             Err(_) => Err(DEAD.to_owned()),
                         },

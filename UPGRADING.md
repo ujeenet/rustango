@@ -490,7 +490,15 @@ untouched.
 - **Admin "Save and continue editing" redirects to `/<table>/<pk>/edit`**, not to the detail page. This matters only to a test or a script that reads the `Location`.
 - **Over-long role names and codenames fail with `GrantRefusal::TooLong`.** Before, a grant or a new role failed with `TenancyError::Exec`, and `revoke_role_perm` or `clear_user_perm` did nothing and returned `Ok`. Check with `max_codename_len()` and `max_role_name_len()` first.
 - **A tenant page whose database is down answers 503, not 500**: sign-in, admin, logout and `/api/auth`. An alert or a test that waits for the 500 must expect 503.
+- **More answers are a 503 with `Retry-After` during an outage.** ViewSet reads, the HTML views, the console and the cached session store answered 500. A Bearer token whose revocation store is down got a 401; the client should now retry and keep the token.
+- **New variants for an outage:** `AdminError::Unavailable` and `AuthError::Revocations`. Both enums are `#[non_exhaustive]`, so a `match` still compiles; map them to a 503.
+- **A tenant lookup ends after the pool's acquire timeout plus 5 seconds**, also in a resolver of your own. A resolver that needs longer must cache its answer.
 - **Setting `active` on a tenant whose create did not finish is refused** in the registry admin and with a 409 by a ViewSet over `rustango_orgs`. Resume the create instead.
+- **`TenantPools::ddl_pool(org)` opens a new small pool on every call**, also for a tenant with its own PostgreSQL or MySQL database. Take it for a table change, then call `close().await` on it. Do not use it for each request: `scoped_pool(org)` is the shared one.
+- **A taken tenant name is `TenancyError::Taken(TakenName)`.** Before, it was `Validation` with a text that said "drop it first". If you match that text, match the variant. Progress streams have a new `ProvisionEvent::SlugChanged`, sent when a slug made from a name was just taken and the next one is used, so read the final slug from the outcome.
+- **`AuthFlowError::Database` holds a `DatabaseFault`, not a `String`.** It still prints the same text. `is_try_later()` says whether to answer 503 or 500. `AuthFlowError::from(exec_error)` builds one.
+- **`JtiBlacklist::session_ended` returns a `Result`.** On an error refuse the request with a 503 and keep the cookie.
+- **A second factor or an SSO password rule that cannot be read is a 503**, not a 401 or a page with a wrong-code text. `ModelBackend` returns `AuthError::Exec` for it, and `authenticate_user` an error instead of `None`.
 
 ## 0.98.0
 
