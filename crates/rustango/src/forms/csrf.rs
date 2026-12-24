@@ -5,8 +5,9 @@
 //! the response. On unsafe methods (`POST`, `PUT`, `PATCH`,
 //! `DELETE`) the layer enforces that the request carries an
 //! `X-CSRF-Token` header (or `_csrf` form field, when the body is
-//! `application/x-www-form-urlencoded`) whose value matches the
-//! `rustango_csrf` cookie. Mismatch / missing → `403 Forbidden`.
+//! `application/x-www-form-urlencoded`, or the first field of a
+//! `multipart/form-data` one) whose value matches the `rustango_csrf`
+//! cookie. Mismatch / missing → `403 Forbidden`.
 //!
 //! The cookie is `HttpOnly = false` (the SPA / form code MUST be
 //! able to read it) and `SameSite = Lax`. `Secure` comes from
@@ -846,6 +847,14 @@ async fn check_request(
         }
         return Ok(req);
     }
+    if let Some(boundary) = multipart_boundary(&req) {
+        let (parts, body) = req.into_parts();
+        let (token, body) = leading_token(body, &boundary).await;
+        if !tokens_match(expected, token.as_deref()) {
+            return Err(reject.respond(CsrfFailure::Token));
+        }
+        return Ok(Request::from_parts(parts, body));
+    }
     if !is_form_encoded(&req) {
         // Neither header nor form body — reject.
         return Err(reject.respond(CsrfFailure::Token));
@@ -866,6 +875,70 @@ async fn check_request(
         return Err(reject.respond(CsrfFailure::Token));
     }
     Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
+/// The boundary of a `multipart/form-data` body.
+fn multipart_boundary(req: &Request<Body>) -> Option<String> {
+    if media_type(req).as_deref() != Some("multipart/form-data") {
+        return None;
+    }
+    let header = req.headers().get(axum::http::header::CONTENT_TYPE)?;
+    let mut params = header.to_str().ok()?.split(';').skip(1);
+    let value = params.find_map(|p| {
+        let (name, value) = p.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("boundary")
+            .then_some(value)
+    })?;
+    Some(value.trim().trim_matches('"').to_owned()).filter(|b| !b.is_empty())
+}
+
+/// How much of a multipart body is read to find the token.
+const LEADING_PART_CAP: usize = 8 * 1024;
+
+/// The value of the body's first part when that is the `_csrf` field, and the
+/// body as it came: a file after it is not read here.
+async fn leading_token(body: Body, boundary: &str) -> (Option<String>, Body) {
+    use futures_util::StreamExt as _;
+    let mut rest = body.into_data_stream();
+    let mut read = Vec::new();
+    let mut seen: Vec<u8> = Vec::new();
+    let mut token = None;
+    while token.is_none() && seen.len() < LEADING_PART_CAP {
+        let Some(chunk) = rest.next().await else {
+            break;
+        };
+        if let Ok(bytes) = &chunk {
+            let room = LEADING_PART_CAP - seen.len();
+            seen.extend_from_slice(&bytes[..bytes.len().min(room)]);
+            token = first_part_token(&seen, boundary);
+        }
+        let failed = chunk.is_err();
+        read.push(chunk);
+        if failed {
+            break;
+        }
+    }
+    let whole = futures_util::stream::iter(read).chain(rest);
+    (token, Body::from_stream(whole))
+}
+
+/// `None` until the whole first part is in `seen`, or when it is another field.
+fn first_part_token(seen: &[u8], boundary: &str) -> Option<String> {
+    let seen = String::from_utf8_lossy(seen);
+    let part = seen.strip_prefix("--")?.strip_prefix(boundary)?;
+    let (head, value) = part.strip_prefix("\r\n")?.split_once("\r\n\r\n")?;
+    let is_token = head.split("\r\n").any(|line| {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        let field = format!("name=\"{CSRF_FORM_FIELD}\"");
+        name.eq_ignore_ascii_case("content-disposition")
+            && value.split(';').any(|p| p.trim() == field)
+            && !value.contains("filename")
+    });
+    let (value, _) = value.split_once(&format!("\r\n--{boundary}"))?;
+    is_token.then(|| value.to_owned())
 }
 
 /// The form read's cap when nothing outside bounds it.
@@ -947,10 +1020,8 @@ fn read_csrf_cookie_from_headers(headers: &axum::http::HeaderMap, name: &str) ->
     crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
-/// `true` when the request body is `application/x-www-form-urlencoded`
-/// — the only format the CSRF middleware knows how to scan for the
-/// `_csrf` field. Multipart uploads use a different MIME and are
-/// expected to send the token via the `X-CSRF-Token` header.
+/// `true` when the request body is `application/x-www-form-urlencoded`,
+/// which is read whole for the `_csrf` field.
 fn is_form_encoded(req: &Request<Body>) -> bool {
     media_type(req).as_deref() == Some("application/x-www-form-urlencoded")
 }
@@ -1913,6 +1984,58 @@ mod tests {
             .headers()
             .get("set-cookie")
             .is_some());
+    }
+
+    /// An upload form works without JavaScript when its first field is the
+    /// token; the handler still gets every byte.
+    #[tokio::test]
+    async fn a_multipart_form_carries_its_token_first() {
+        use tower::ServiceExt as _;
+        let part = |name: &str, value: &str| {
+            format!("--xYz\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+        };
+        let file = part("file\"; filename=\"a.csv", &"x".repeat(20_000));
+        let end = "--xYz--\r\n";
+        for (body, passes) in [
+            (part("_csrf", "tok") + &file + end, true),
+            (part("_csrf", "tok") + end, true),
+            (part("_csrf", "bad") + &file + end, false),
+            (file.clone() + &part("_csrf", "tok") + end, false),
+            (part("other", "tok") + end, false),
+            (part("_csrf\"; filename=\"a", "tok") + end, false),
+            ("--xYz\r\n".to_owned(), false),
+        ] {
+            // A few bytes at a time, as a slow client sends them.
+            let app = axum::Router::new()
+                .route(
+                    "/up",
+                    axum::routing::post(|b: axum::body::Bytes| async { b }),
+                )
+                .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()));
+            let bytes = axum::body::Bytes::from(body.clone());
+            let chunks: Vec<Result<_, Infallible>> = bytes
+                .chunks(7)
+                .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+                .collect();
+            let req = Request::post("/up")
+                .header("cookie", "rustango_csrf=tok")
+                .header("content-type", "multipart/form-data; boundary=\"xYz\"")
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status().is_success(),
+                passes,
+                "{}",
+                &body[..60.min(body.len())]
+            );
+            if passes {
+                let got = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                assert_eq!(got, body);
+            }
+        }
     }
 
     /// #1714 — a large form (a long text field) is not refused for its
