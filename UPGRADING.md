@@ -155,6 +155,7 @@ untouched.
 
 ## 0.99.0
 
+- **`funcs::length` counts characters on MySQL and MariaDB.** It wrote `LENGTH(x)` there, which counts bytes, so `é` was 2. Now it writes `CHAR_LENGTH(x)`, as PostgreSQL and SQLite always counted. Do you need the bytes? Read the text and use `str::len`. A MySQL index on the expression `LENGTH(x)` no longer helps such a filter: make it over `CHAR_LENGTH(x)`. Numbers you stored with `length` keep the old count until you write them again.
 - **`trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are gone: use `bucket`.** It gives a real date (`chrono::NaiveDate`) on every database. PostgreSQL gave a timestamp before, and MySQL and SQLite gave text, so a column you store it in should now be a `DATE`. `trunc_with_tz` stays.
 
   | Before | After |

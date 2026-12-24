@@ -35,6 +35,13 @@ pub trait DynResolve: Send + Sync + 'static {
         pool: &Pool,
         cached: Option<&DynView>,
     ) -> Result<Option<DynView>, DynModelError>;
+
+    /// Whether the table of `view` is being changed, or is another one by now.
+    /// Asked only after `view` answered with a server error: a `true` makes it a
+    /// 503 with `Retry-After`.
+    async fn changed_since(&self, _view: &DynView, _pool: &Pool) -> bool {
+        false
+    }
 }
 
 /// What a runtime table serves: fields, lookups and access, checked when
@@ -55,6 +62,8 @@ pub struct DynView {
     owned_by: Option<rustango::api::viewset::OwnedBy>,
     /// What `customize` set, run on each `ViewSet` this builds.
     tuning: Vec<Step>,
+    /// `customize` set a row filter, so callers may see different rows.
+    filters_rows: bool,
     version: i64,
 }
 
@@ -103,6 +112,7 @@ impl DynView {
             #[cfg(feature = "tenancy")]
             owned_by: None,
             tuning: Vec::new(),
+            filters_rows: false,
             version: 0,
         })
     }
@@ -212,6 +222,7 @@ impl DynView {
     ) -> Result<Self, DynModelError> {
         let mut tuning = DynTuning::new(&self.model, &self.fields);
         hook(&mut tuning);
+        self.filters_rows |= tuning.filters_rows;
         self.tuning.extend(tuning.finish()?);
         Ok(self)
     }
@@ -220,6 +231,16 @@ impl DynView {
     #[must_use]
     pub fn model(&self) -> &DynModel {
         &self.model
+    }
+
+    /// The columns a caller reads, and whether it hides rows from some callers.
+    #[cfg(feature = "tables")]
+    pub(crate) fn shows(&self) -> (&[String], bool) {
+        #[cfg(feature = "tenancy")]
+        let owned = self.owned_by.is_some();
+        #[cfg(not(feature = "tenancy"))]
+        let owned = false;
+        (&self.fields, self.filters_rows || owned)
     }
 
     /// A version a resolver keys its views on; a new one remounts.
@@ -249,6 +270,7 @@ impl DynView {
             #[cfg(feature = "tenancy")]
             owned_by,
             tuning,
+            filters_rows,
             version,
         } = self;
         // A hook has no equality, so only a clone's hooks are the same.
@@ -272,6 +294,7 @@ impl DynView {
             && *read_only == other.read_only
             && same_owner
             && same_tuning
+            && *filters_rows == other.filters_rows
             && *version == other.version
     }
 
@@ -544,25 +567,34 @@ impl DynRouter {
             pin.slug().map(str::to_owned),
             table,
         );
-        let router = match self.view_router(&key, &parts, pin.pool(), prefix).await {
-            Ok(Some(r)) => r,
+        let (router, view) = match self.view_router(&key, &parts, pin.pool(), prefix).await {
+            Ok(Some(found)) => found,
             // Refused looks like unknown: no table oracle.
             Ok(None) => return seam::not_found(),
             Err(e) if e.is_unknown_table() => return seam::not_found(),
-            Err(e @ (DynModelError::InternLimit { .. } | DynModelError::UnknownFormat { .. })) => {
-                return ApiError::from(e).into_response()
-            }
+            Err(
+                e @ (DynModelError::InternLimit { .. }
+                | DynModelError::TenantLimit { .. }
+                | DynModelError::Busy { .. }
+                | DynModelError::HalfDone { .. }
+                | DynModelError::UnknownFormat { .. }),
+            ) => return ApiError::from(e).into_response(),
             // A resolver's or a view's failure is the server's, never the client's.
             Err(e) => {
                 return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e).into_response();
             }
         };
+        let pool = pin.pool().clone();
         let answer = pin.serve(router, Request::from_parts(parts, body)).await;
         // The table moved under the view: the next request re-reads it.
         if answer.stale {
             let mut cache = self.lock();
             cache.generation += 1;
             cache.entries.remove(&key);
+        }
+        let failed = answer.response.status() == StatusCode::INTERNAL_SERVER_ERROR;
+        if failed && self.resolver.changed_since(&view, &pool).await {
+            return ApiError::from(DynModelError::Busy { table: key.2 }).into_response();
         }
         answer.response
     }
@@ -575,7 +607,7 @@ impl DynRouter {
         parts: &Parts,
         pool: &Pool,
         prefix: &str,
-    ) -> Result<Option<Router>, DynModelError> {
+    ) -> Result<Option<(Router, DynView)>, DynModelError> {
         let table = key.2.as_str();
         let (cached, generation) = {
             let cache = self.lock();
@@ -614,7 +646,7 @@ impl DynRouter {
         let mut views = cache.entries.get_mut(key).into_iter().flatten();
         if let Some(m) = views.find(|m| m.prefix == prefix && m.view.same(&view)) {
             m.last_used = tick;
-            return Ok(Some(m.router.clone()));
+            return Ok(Some((m.router.clone(), view)));
         }
         let router = mount_view(&view, &format!("{prefix}/{table}"), &self.throttle)?;
         if self.access == DynAccess::Codenames && !view.has_default_perms() {
@@ -627,16 +659,16 @@ impl DynRouter {
         }
         // An invalidation ran while this resolved: serve, but keep nothing.
         if cache.generation != generation {
-            return Ok(Some(router));
+            return Ok(Some((router, view)));
         }
         let new = Mounted {
-            view,
+            view: view.clone(),
             prefix: prefix.to_owned(),
             router: router.clone(),
             last_used: tick,
         };
         cache.keep(key, new, self.cap);
-        Ok(Some(router))
+        Ok(Some((router, view)))
     }
 
     /// Remember that `key` names no table, unless an invalidation ran
@@ -712,16 +744,22 @@ impl From<DynModelError> for ApiError {
     fn from(e: DynModelError) -> Self {
         match e {
             e if e.is_unknown_table() => Self::not_found("not found"),
+            // A moment later the change is over.
+            e if e.table_changed() => {
+                Self::logged(StatusCode::SERVICE_UNAVAILABLE, LOG, e).with_retry_after(1)
+            }
             DynModelError::InternLimit { .. }
+            | DynModelError::TenantLimit { .. }
             | DynModelError::UnknownFormat { .. }
-            | DynModelError::HalfDone { .. }
-            | DynModelError::TooSlow { .. }
-            | DynModelError::Busy { .. } => Self::logged(StatusCode::SERVICE_UNAVAILABLE, LOG, e),
+            | DynModelError::TooSlow { .. } => {
+                Self::logged(StatusCode::SERVICE_UNAVAILABLE, LOG, e)
+            }
             // Fixed text: the field list is the server's, and the table name is not the client's to learn.
             DynModelError::UnknownField { .. } => Self::bad_request("unknown field"),
             DynModelError::Form(_)
             | DynModelError::NotFilterable { .. }
             | DynModelError::ReadOnly { .. } => Self::bad_request(e.to_string()),
+            DynModelError::Forbidden { why, .. } => Self::forbidden(why),
             // Without the table name.
             DynModelError::Totals { why, .. } => Self::bad_request(why.to_string()),
             other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, other),

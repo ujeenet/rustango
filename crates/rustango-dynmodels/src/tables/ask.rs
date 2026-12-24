@@ -9,6 +9,7 @@ use rustango::core::{
 };
 use rustango::sql::DialectKind;
 
+use crate::check::MAX_COLUMNS;
 use crate::formula::{lower, lower_condition, DynResult, Source};
 use crate::join::{ALIASES, MAX_JOINS};
 use crate::query::no_plain_use;
@@ -48,6 +49,12 @@ pub(super) struct Asked {
     pub(super) outputs: Vec<DynColumn>,
     /// The places in `outputs`, as the database gives them: groups come first.
     pub(super) given: Vec<usize>,
+}
+
+/// What the SQL calls the output at `place`. No column has such a name, so the
+/// name of an output never hides a column in ORDER BY or HAVING.
+pub(super) fn alias(place: usize) -> String {
+    format!("__{place}")
 }
 
 /// The specs a query reads: its own table, then one for each join.
@@ -166,19 +173,32 @@ impl Lowering<'_> {
             let key = names
                 .column(i + 1, key, &to.columns[key])
                 .ok_or_else(lost)?;
-            let on = WhereExpr::ExprCompare {
+            let mut on = vec![WhereExpr::ExprCompare {
                 lhs: aliased(ALIASES[i], key),
                 op: Op::Eq,
                 rhs: aliased(parent, own),
-            };
+            }];
+            if !j.with_deleted {
+                on.extend(self.not_deleted(Some(j.name.as_str())));
+            }
             // A row that one join lost stays only when the next keeps it too.
             let kind = match j.left {
                 true => JoinKind::Left,
                 false => JoinKind::Inner,
             };
-            out.push(Join::new(model, ALIASES[i], kind, on));
+            out.push(Join::new(model, ALIASES[i], kind, WhereExpr::And(on)));
         }
         Ok(out)
+    }
+
+    /// Without the rows the table marks as deleted.
+    fn not_deleted(&self, join: Option<&str>) -> Option<WhereExpr> {
+        let mark = self.specs[self.table(join)?].soft_delete.as_ref()?;
+        Some(WhereExpr::ExprCompare {
+            lhs: self.source(join, mark.as_str())?.sql,
+            op: Op::IsNull,
+            rhs: Expr::Literal(true.into()),
+        })
     }
 
     fn output(&self, value: &DynShown, kind: DialectKind) -> Result<Output, String> {
@@ -242,6 +262,9 @@ impl Lowering<'_> {
         if q.outputs.is_empty() {
             return Err("it shows no columns".to_owned());
         }
+        if q.outputs.len() > MAX_COLUMNS {
+            return Err(format!("it shows more than {MAX_COLUMNS} columns"));
+        }
         let joins = self.joins()?;
         let mut cells: Vec<Output> = Vec::with_capacity(q.outputs.len());
         let mut outputs = Vec::with_capacity(q.outputs.len());
@@ -263,20 +286,24 @@ impl Lowering<'_> {
         let mut query = AggregateQuery::new(model, Vec::new());
         query.joins = joins;
         let mut given = Vec::with_capacity(cells.len());
-        for (i, (cell, o)) in cells.iter().zip(&q.outputs).enumerate() {
+        for (i, cell) in cells.iter().enumerate() {
             if grouped && !cell.total {
-                let key = GroupExpr::named(o.name.to_string(), cell.sql.clone());
+                let key = GroupExpr::named(alias(i), cell.sql.clone());
                 query.group_by_exprs.push(key);
                 given.push(i);
             }
         }
-        for (i, (cell, o)) in cells.iter().zip(&q.outputs).enumerate() {
+        for (i, cell) in cells.iter().enumerate() {
             if !grouped || cell.total {
                 // The ORM's form of one value beside others, written as it is.
                 let value = AggregateExpr::RelatedAggregate(Box::new(cell.sql.clone()));
-                query.aggregates.push((o.name.to_string().into(), value));
+                query.aggregates.push((alias(i).into(), value));
                 given.push(i);
             }
+        }
+        let mut only: Vec<WhereExpr> = Vec::new();
+        if !q.with_deleted {
+            only.extend(self.not_deleted(None));
         }
         if let Some(c) = &q.only {
             let mut why = None;
@@ -285,9 +312,9 @@ impl Lowering<'_> {
                 return Err(why);
             }
             let source = |j: Option<&str>, n: &str| self.source(j, n);
-            query.where_clause =
-                lower_condition(c, &source).map_err(|w| format!("its filter: {w}"))?;
+            only.push(lower_condition(c, &source).map_err(|w| format!("its filter: {w}"))?);
         }
+        query.where_clause = WhereExpr::And(only);
         let shown = |name: &str| q.outputs.iter().position(|o| o.name.as_str() == name);
         if let Some(c) = &q.having {
             if !grouped {
@@ -301,7 +328,10 @@ impl Lowering<'_> {
             let having = lower_condition(c, &source).map_err(|w| format!("its `having`: {w}"))?;
             query.having = Some(having);
         }
-        for o in &q.order {
+        for (i, o) in q.order.iter().enumerate() {
+            if q.order[..i].iter().any(|p| p.name == o.name) {
+                return Err(format!("it is ordered by `{}` twice", o.name));
+            }
             let at = shown(o.name.as_str());
             let at =
                 at.ok_or_else(|| format!("it is ordered by `{}`, which it does not show", o.name))?;
@@ -388,13 +418,17 @@ pub(super) fn answer_spec<'s>(
     Ok(spec)
 }
 
-/// The SQL of the view `spec`.
+/// The SQL of `q` as a view.
 pub(super) fn view_query<'s>(
     target: &DdlTarget,
-    source: &DynSource,
+    q: &DynQuerySpec,
     find: impl Fn(&DynIdent) -> Option<&'s DynModelSpec>,
 ) -> Result<StoredQuery, String> {
-    let specs = specs_of(source.query(), find)?;
-    let asked = ask(source.query(), &specs, Names::Places, target.kind())?;
-    target.query(&asked.query, &names(&specs))
+    let specs = specs_of(q, find)?;
+    let asked = ask(q, &specs, Names::Places, target.kind())?;
+    let columns = asked
+        .given
+        .iter()
+        .map(|i| asked.outputs[*i].name.to_string());
+    target.query(&asked.query, &names(&specs), columns.collect())
 }

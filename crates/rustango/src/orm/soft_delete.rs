@@ -321,6 +321,7 @@ mod tests {
         name: "Post",
         table: "posts",
         table_schema: None,
+        shape: None,
         fields: FIELDS_WITH_SD,
         display: None,
         app_label: None,
@@ -359,6 +360,7 @@ mod tests {
         name: "Tag",
         table: "tags",
         table_schema: None,
+        shape: None,
         fields: FIELDS_WITH_SD, // same fields, but no soft_delete_column
         display: None,
         app_label: None,

@@ -22,7 +22,7 @@ pub(crate) const MAX_DIGITS: u32 = 28;
 const MYSQL_KEY_BYTES: u64 = 3072;
 
 /// `why` this spec cannot be a table.
-pub(crate) fn invalid(table: &DynIdent, why: impl Into<String>) -> DynModelError {
+pub(crate) fn invalid(table: impl ToString, why: impl Into<String>) -> DynModelError {
     DynModelError::InvalidSpec {
         table: table.to_string(),
         why: why.into(),
@@ -345,6 +345,23 @@ impl DynModelSpec {
                 ));
             }
         }
+        if let Some(name) = &self.soft_delete {
+            let marks = |c: &&DynColumn| {
+                c.name == *name
+                    && c.nullable
+                    && c.ty == DynType::DateTime
+                    && c.default.is_none()
+                    && c.generated.is_none()
+            };
+            if self.source.is_some() {
+                return Err("its query says which rows it shows".to_owned());
+            }
+            if !self.columns.iter().any(|c| marks(&c)) {
+                return Err(format!(
+                    "`{name}` marks deleted rows, so it must be a DateTime that can be empty, without a default"
+                ));
+            }
+        }
         if self.is_view() && self.part_names().next().is_some() {
             return Err("a view has no indexes or checks".to_owned());
         }
@@ -407,10 +424,12 @@ impl DynModelSpec {
         let indexes = self.indexes.iter().filter(|i| i.reads(column));
         let checks = self.checks.iter().filter(|c| c.condition.reads(column));
         let formulas = self.columns.iter().filter(|c| c.reads(column));
+        let marks = self.soft_delete.iter().filter(|c| c.as_str() == column);
         indexes
             .map(|i| format!("index {}", i.name))
             .chain(checks.map(|c| format!("check {}", c.name)))
             .chain(formulas.map(|c| format!("calculated column {}", c.name)))
+            .chain(marks.map(|_| "the soft delete".to_owned()))
             .collect()
     }
 }

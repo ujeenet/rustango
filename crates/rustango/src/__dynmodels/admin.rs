@@ -15,6 +15,8 @@ pub type AdminFound<'a, T> = Pin<Box<dyn Future<Output = Result<T, AdminTableErr
 pub enum AdminTableError {
     /// Words for the user, who may view the table.
     Shown(String),
+    /// The table is being changed: a 503 with `Retry-After`.
+    Changing,
     /// For the log only.
     Logged(String),
 }

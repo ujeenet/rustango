@@ -774,7 +774,7 @@ Or build a `Vec<Expr>` and pass it directly — same shape, same result.
 
 ### Caveats
 
-- **`length` byte-vs-char**: PG returns chars on `TEXT`/`VARCHAR`, MySQL returns **bytes** (wrap the column in `CHAR_LENGTH` yourself if you need the same char count on every backend).
+- **`length` counts characters** on every backend: `LENGTH` on PG and SQLite, `CHAR_LENGTH` on MySQL.
 - **`round(x, n)` on PG**: PG's 2-arg form requires `numeric`, not `double`. Either pass an integer column or cast the float first; MySQL and SQLite accept either type.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported — SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.

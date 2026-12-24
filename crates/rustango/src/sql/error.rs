@@ -804,7 +804,7 @@ impl ExecError {
 
     /// The table or a column is not what the model was read as: a missing
     /// table or column, or a cell that does not decode.
-    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn is_stale_schema(&self) -> bool {
         if self.is_row_decode()
             || matches!(
@@ -821,10 +821,11 @@ impl ExecError {
         matches!(
             db.code().as_deref(),
             Some("42P01" | "42703" | "42S02" | "42S22")
-        ) || (db.code().as_deref() == Some("1")
-            && ["no such table", "no such column"]
-                .iter()
-                .any(|m| db.message().starts_with(m)))
+        ) || (db.code().as_deref() == Some("0A000") && db.message().starts_with("cached plan"))
+            || (db.code().as_deref() == Some("1")
+                && ["no such table", "no such column"]
+                    .iter()
+                    .any(|m| db.message().starts_with(m)))
     }
 
     /// A deadlock the database broke by aborting this transaction:
@@ -852,7 +853,7 @@ impl ExecError {
     }
 
     /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
-    #[cfg(any(feature = "_axum", feature = "jobs-postgres"))]
+    #[cfg(any(feature = "_axum", feature = "_dynmodels", feature = "jobs-postgres"))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
     }

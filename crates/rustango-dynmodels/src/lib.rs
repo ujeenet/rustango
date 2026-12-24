@@ -20,6 +20,7 @@ mod formula;
 mod ident;
 mod join;
 mod model;
+mod patch;
 mod plan;
 mod query;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -47,6 +48,7 @@ pub use expr::{DynCondition, DynExpr, DynMathOp, DynOp, DynValue, DynWhen};
 pub use formula::{DynFunction, DynResult};
 pub use ident::DynIdent;
 pub use model::DynModel;
+pub use patch::DynPatch;
 pub use plan::{plan, DynPlan, DynStep};
 pub use query::DynQuerySet;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -64,8 +66,8 @@ pub use tables::RefreshSummary;
 #[cfg(feature = "tables")]
 pub use tables::{
     refresh_summary, sync_migrations, CsvColumn, CsvExport, CsvImport, CsvPreview, CsvProblem,
-    CsvReport, CsvRow, DataLoss, DynChange, DynImport, DynPreview, DynRefresh, DynState, DynTable,
-    TableEditor, TableRules, MIGRATIONS,
+    CsvReport, CsvRow, DataLoss, DynChange, DynImport, DynPreview, DynReader, DynRefresh, DynState,
+    DynTable, TableEditor, TableRules, MIGRATIONS,
 };
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;

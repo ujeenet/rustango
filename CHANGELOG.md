@@ -8,6 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- MySQL and MariaDB: `funcs::length` counts characters (`CHAR_LENGTH`), as on PostgreSQL and SQLite. Before, it counted bytes. See UPGRADING.md.
 - `trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are replaced by `bucket(x, DateKind::Month)`, which gives a date on every database. Before, PostgreSQL gave a timestamp and the others text. See UPGRADING.md.
 - `AggregateExpr` has one form for a total, `Agg { func, arg, distinct }`, and `CountAll`. `AggregateExpr::Sum("col")` and the others are functions that build it. `AggregateQuery::group_by_exprs` holds `GroupExpr`. See UPGRADING.md.
 - SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`, as on the other databases.

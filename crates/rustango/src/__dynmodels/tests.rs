@@ -6,21 +6,24 @@ use super::*;
 /// core: add it here only when that crate cannot do without it.
 const NAMES: &[&str] = &[
     "enum AdminTableError",
+    "enum Asks",
     "enum CallerNeed",
     "enum ChangeError",
     "enum RequestRefused",
+    "enum Stopped",
     "enum ViewChange",
     "fn answer_cell",
     "fn app_keeps_rights",
     "fn apply_change",
-    "fn char_length",
     "fn check_cursor_field",
     "fn check_json_path",
     "fn column_slot",
     "fn install_admin_tables",
     "fn is_credential_name",
+    "fn is_lock_wait",
     "fn is_lookup",
     "fn is_reserved_table",
+    "fn is_stale_table",
     "fn leaked_bytes",
     "fn mount",
     "fn not_found",
@@ -33,6 +36,7 @@ const NAMES: &[&str] = &[
     "fn server_version",
     "fn table_slot",
     "fn viewset",
+    "fn within",
     "struct AdminTableName",
     "struct BudgetSpent",
     "struct CatalogError",
@@ -82,6 +86,7 @@ fn the_seam_has_these_names_and_no_other() {
         include_str!("web.rs"),
         include_str!("admin.rs"),
         include_str!("ddl.rs"),
+        include_str!("limit.rs"),
     ];
     let mut found: Vec<String> = files.into_iter().flat_map(public_items).collect();
     found.sort();
@@ -89,7 +94,7 @@ fn the_seam_has_these_names_and_no_other() {
     // Re-exported from its own files only, so no other module leaks in through a `use`.
     let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
     assert!(
-        uses.iter().all(|u| ["web", "admin", "ddl"]
+        uses.iter().all(|u| ["web", "admin", "ddl", "limit"]
             .iter()
             .any(|m| u.starts_with(&format!("pub use {m}::")))),
         "{uses:?}"

@@ -20,13 +20,20 @@ static DYN: Interner = Interner::new("dynmodels", 16 << 20);
 /// Room for one more shape of `columns` columns, asked before a table is made
 /// that nobody could then read.
 #[cfg(feature = "tables")]
-pub(crate) fn room_for(columns: usize) -> Result<(), DynModelError> {
+pub(crate) fn room_for(columns: usize, pool: &Pool) -> Result<(), DynModelError> {
     // A field, its names and its default.
     let bytes = (columns + 1) * (std::mem::size_of::<FieldSchema>() + 256);
-    if DYN.has_room(bytes) {
-        return Ok(());
+    Ok(DYN.has_room(pool, bytes)?)
+}
+
+impl From<seam::BudgetSpent> for DynModelError {
+    fn from(spent: seam::BudgetSpent) -> Self {
+        let bytes = spent.bytes;
+        match spent.share {
+            Some(share) => Self::TenantLimit { share, bytes },
+            None => Self::InternLimit { bytes },
+        }
     }
-    Err(DynModelError::InternLimit { bytes: 16 << 20 })
 }
 
 /// A model for a table known only at runtime, bound to the pool it was read from.
@@ -174,9 +181,7 @@ impl DynModel {
             }
         }
         let key = serde_json::to_vec(shape).expect("a shape always serialises");
-        let (schema, pin) = place
-            .model(&DYN, &key, |leak| shape.build(leak))
-            .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
+        let (schema, pin) = place.model(&DYN, &key, |leak| shape.build(leak))?;
         let pk = schema.primary_key();
         Ok(Self {
             schema,
@@ -331,6 +336,7 @@ pub(crate) enum Refused {
     NotFilterable { field: String },
     Credential { table: String, field: String },
     Join { table: String, why: String },
+    Condition { table: String, why: String },
     Query(rustango::core::QueryError),
 }
 
@@ -344,6 +350,7 @@ impl From<Refused> for DynModelError {
                 fields: vec![field],
             },
             Refused::Join { table, why } => Self::Join { table, why },
+            Refused::Condition { table, why } => super::check::invalid(table, why),
             Refused::Query(e) => Self::Query(Box::new(e)),
         }
     }
@@ -719,9 +726,10 @@ fn spec_shape(
         }
         columns.push(col);
     }
+    let marked = || spec.soft_delete.as_ref().map(ToString::to_string);
     Shape {
         table: live.name.clone(),
-        soft_delete: opts.soft_delete.clone(),
+        soft_delete: opts.soft_delete.clone().or_else(marked),
         columns,
         admin: None,
     }

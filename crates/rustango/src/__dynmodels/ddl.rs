@@ -18,9 +18,7 @@ use std::time::Duration;
 use super::{Cell, Interner, LiveTable};
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::{Org, StorageMode};
-use crate::core::{
-    AggregateQuery, Expr, FieldSchema, FieldType, ModelSchema, ScalarFn, SqlValue, WhereExpr,
-};
+use crate::core::{AggregateQuery, Expr, FieldSchema, FieldType, ModelSchema, SqlValue, WhereExpr};
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::{LockScope, MigrateError, SchemaChange, SchemaSnapshot};
@@ -62,8 +60,11 @@ pub enum ViewChange {
     },
 }
 
-/// The SQL of a view, which only [`DdlTarget::query`] writes.
-pub struct StoredQuery(String);
+/// The SQL of a view, which only [`DdlTarget::query`] writes, and its columns.
+pub struct StoredQuery {
+    sql: String,
+    columns: Vec<String>,
+}
 
 /// A live table or view, and what in the database uses it.
 pub struct Found {
@@ -201,6 +202,7 @@ impl DdlTarget {
 
     /// `query` for a view, over the places of [`query_slot`] and [`table_slot`]:
     /// `tables` are their names, each table's own first and then its columns.
+    /// `columns` name what the query gives, in its order.
     ///
     /// # Errors
     /// As [`Self::condition`].
@@ -208,6 +210,7 @@ impl DdlTarget {
         &self,
         query: &AggregateQuery,
         tables: &[Vec<&str>],
+        columns: Vec<String>,
     ) -> Result<StoredQuery, String> {
         let mut names = vec![""; TABLES * SLOTS + TABLES];
         for (i, table) in tables.iter().enumerate().take(TABLES) {
@@ -217,7 +220,8 @@ impl DdlTarget {
                 names[i * SLOTS + place] = column;
             }
         }
-        crate::sql::inline_query(self.rows.dialect(), query, &names).map(StoredQuery)
+        let sql = crate::sql::inline_query(self.rows.dialect(), query, &names)?;
+        Ok(StoredQuery { sql, columns })
     }
 
     /// `value` as a column default.
@@ -313,23 +317,12 @@ fn slot(table: usize, place: usize, ty: FieldType) -> Option<&'static FieldSchem
     table_slot(table)?.field_by_column(&slot_name(table * SLOTS + place, ty))
 }
 
-/// The cell of an answer named `name`, of type `ty`: no model has it.
+/// The cell `key` of an answer, of type `ty`, which the query calls `label`:
+/// no model has it.
 #[must_use]
-pub fn answer_cell(name: &str, ty: FieldType) -> Option<Cell<'_>> {
-    Some(Cell {
-        field: slot(0, 0, ty)?,
-        label: name,
-        key: name,
-    })
-}
-
-/// The characters of a text; `funcs::length` counts bytes on MySQL.
-#[must_use]
-pub fn char_length(text: Expr) -> Expr {
-    Expr::Function {
-        kind: ScalarFn::CharLength,
-        args: vec![text],
-    }
+pub fn answer_cell<'a>(label: &'a str, key: &'a str, ty: FieldType) -> Option<Cell<'a>> {
+    let field = slot(0, 0, ty)?;
+    Some(Cell { field, label, key })
 }
 
 /// The two halves of a change, both run under the migrate lock.
@@ -438,7 +431,13 @@ async fn view_steps(
     for v in views {
         let name = match v {
             ViewChange::Make { name, query } => {
-                last.extend(crate::sql::create_view(d, name, &query.0, invoker));
+                last.extend(crate::sql::create_view(
+                    d,
+                    name,
+                    &query.columns,
+                    &query.sql,
+                    invoker,
+                ));
                 name
             }
             ViewChange::Drop { name } => name,

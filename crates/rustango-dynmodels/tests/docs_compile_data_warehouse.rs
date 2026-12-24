@@ -21,12 +21,12 @@ use b_0a70ebbe as guessed;
 use b_0f924b2f as history;
 use b_44b73bcf as many;
 use b_502f94ae as indexes;
+use b_53d5fb2c as api;
 use b_7a8cd38d as duplicates;
 use b_7d669c1e as exported;
+use b_7ee646a5 as rights;
 /// The page's fences, by hash: editing one changes its line here.
 use b_84f962d0 as calculate;
-use b_53d5fb2c as api;
-use b_7ee646a5 as rights;
 use b_877acab4 as half_done;
 use b_8c90e347 as imported;
 use b_9e0eaf82 as join;
@@ -41,10 +41,15 @@ use b_c838ae20 as top;
 use b_cdbcf8fe as form;
 use b_d0e7303b as create;
 
-use b_39efbea9 as kept;
-use b_4019b000 as requery;
+use b_246dd40e as bin;
+use b_26d37b47 as take;
+use b_63717e87 as requery;
+use b_a90a0ce4 as changing;
+use b_ab303544 as reader;
+use b_bc694185 as buy;
 use b_c8133779 as question;
-use b_d66647ca as saved;
+use b_e9c30712 as saved;
+use b_ff418843 as kept;
 
 use b_b5c501e6 as pages;
 
@@ -148,6 +153,13 @@ async fn the_story_runs() {
     assert_eq!(saved::save(&tables, &q).await.unwrap().kind, "view");
     let done = kept::keep(&tables, &q).await.unwrap();
     assert_eq!(done.row_count, Some(1));
+    bin::use_a_bin(&tables).await.unwrap();
+    let specs = rustango_dynmodels::DynSpecs::new::<rustango_dynmodels::DynTable>("ud_").unwrap();
+    let anna = reader::reader_for(&q, &specs, |right| right.ends_with(".view"), &pool).await;
+    tables.preview(&q, &anna.unwrap()).await.unwrap();
+    let bo = reader::reader_for(&q, &specs, |right| right == "ud_orders.view", &pool).await;
+    let bo = tables.preview(&q, &bo.unwrap()).await;
+    assert!(matches!(bo, Err(DynModelError::Forbidden { .. })), "{bo:?}");
     requery::change_the_view(&tables).await.unwrap();
 
     change::change_customers(&tables).await.unwrap();
@@ -175,6 +187,42 @@ async fn the_story_runs() {
     assert!(matches!(again, Err(DynModelError::ConsoleInstalled)));
 }
 
+#[tokio::test]
+async fn the_shop_never_sells_what_it_does_not_have() {
+    use rustango_dynmodels::{DynColumn, DynIdent, DynModelSpec, DynType};
+    let (pool, _folder) = common::new_database().await.unwrap();
+    let tables = setup::editor(&pool, "anna").unwrap();
+    let make = async |table: &str, columns: [&str; 2]| {
+        let id = |n: &str| DynIdent::new(n.to_owned()).unwrap();
+        let mut all = vec![DynColumn::id(id("id"))];
+        all.extend(columns.map(|c| DynColumn::new(id(c), DynType::I64)));
+        let spec = DynModelSpec::new(id(table), all);
+        tables.create(&spec, "").await.unwrap();
+        tables
+            .model(table, ReflectOptions::default())
+            .await
+            .unwrap()
+    };
+    let goods = make("ud_goods", ["stock", "sold"]).await;
+    let sales = make("ud_sales", ["goods_id", "qty"]).await;
+    let pens = json!({"stock": 4, "sold": 0});
+    goods
+        .insert(pens.as_object().unwrap(), &pool)
+        .await
+        .unwrap();
+    assert!(take::take(&goods, 1, 3, &pool).await.unwrap());
+    assert!(!take::take(&goods, 1, 3, &pool).await.unwrap());
+    assert!(buy::buy_a_pen(&goods, &sales, &pool).await.unwrap());
+    assert!(!buy::buy_a_pen(&goods, &sales, &pool).await.unwrap());
+    let specs = rustango_dynmodels::DynSpecs::new::<rustango_dynmodels::DynTable>("ud_").unwrap();
+    let all = changing::all_goods(&specs, &pool).await.unwrap();
+    assert_eq!(
+        (all[0].get("stock"), all[0].get("sold")),
+        (Some(&json!(0)), Some(&json!(3)))
+    );
+    assert_eq!(sales.objects().count(&pool).await.unwrap(), 1);
+}
+
 #[test]
 fn the_page_explains_every_error_of_a_change() {
     let page = include_str!("../../../docs/data-warehouse.md");
@@ -186,6 +234,8 @@ fn the_page_explains_every_error_of_a_change() {
         "Exists",
         "Limit",
         "Busy",
+        "TenantLimit",
+        "Forbidden",
         "WouldLoseData",
         "StillUsed",
         "Stale",

@@ -4,8 +4,8 @@
 mod common;
 
 use rustango_dynmodels::{
-    DataLoss, DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec, DynQuerySpec, DynTotal,
-    DynType, ReflectOptions, TableEditor, TableRules,
+    DataLoss, DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec, DynQuerySpec, DynReader,
+    DynTotal, DynType, ReflectOptions, TableEditor, TableRules,
 };
 use serde_json::json;
 
@@ -41,7 +41,7 @@ pub async fn main() -> Result<(), common::BoxError> {
             DynExpr::parse("price * qty")?,
         )
         .order_by(DynIdent::column("sold")?, true);
-    for row in tables.preview(&question).await?.rows {
+    for row in tables.preview(&question, &DynReader::app()).await?.rows {
         println!("{:?} bought for {:?}", row.get("city"), row.get("sold"));
     }
 
@@ -50,9 +50,11 @@ pub async fn main() -> Result<(), common::BoxError> {
         DynIdent::new("ud_cities")?,
         DynIdent::new("ud_city_totals")?,
     );
-    tables.create_view(&view, &question, "Cities").await?;
     tables
-        .create_summary(&summary, &question, "Totals by city")
+        .create_view(&view, &question, "Cities", &DynReader::app())
+        .await?;
+    tables
+        .create_summary(&summary, &question, "Totals by city", &DynReader::app())
         .await?;
     tables.refresh(&summary).await?;
     sell("Lima", "9", 1).await?;

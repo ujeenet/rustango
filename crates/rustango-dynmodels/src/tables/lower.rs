@@ -260,7 +260,7 @@ impl Lower<'_> {
                     .as_ref()
                     .map(|r| r.on_delete.sql().to_owned()),
             }),
-            DynStep::ChangeRules(_) | DynStep::ChangeQuery => {}
+            DynStep::ChangeRules(_) | DynStep::ChangeSoftDelete | DynStep::ChangeQuery => {}
             DynStep::AddIndex(i) => {
                 if !has_index(i.as_str()) || all.contains(&DynStep::DropIndex(i.clone())) {
                     push_index(i, out);

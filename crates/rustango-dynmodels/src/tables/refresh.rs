@@ -3,10 +3,9 @@
 
 use std::time::Duration;
 
+use rustango::__dynmodels::{within, Asks, Stopped};
 use rustango::core::{Column as _, DeleteQuery, WhereExpr};
-use rustango::sql::{
-    atomic_with, AtomicOptions, DialectKind, FetcherPool as _, Isolation, Pool, UpdaterPool as _,
-};
+use rustango::sql::{DialectKind, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::Auto;
 
 use super::ask::{ask, specs_of, Names};
@@ -15,7 +14,8 @@ use crate::check::invalid;
 use crate::spec::DynModelSpec;
 use crate::{DynIdent, DynModel, DynModelError, DynQuerySpec, DynSource, ReflectOptions};
 
-/// The longest one refresh may take. SQLite lets nobody else write meanwhile.
+/// The longest one refresh may take, before the database stops it. SQLite lets
+/// nobody else write meanwhile.
 const LONGEST: Duration = Duration::from_secs(600);
 const LONGEST_SQLITE: Duration = Duration::from_secs(60);
 
@@ -47,14 +47,11 @@ pub(super) async fn refresh_within(
     let row = found(name, pool).await?;
     summary_of(&row.table_spec()?)?;
     let id = began(row.id.get().copied().unwrap_or_default(), pool).await?;
-    let filled = tokio::time::timeout(limit, fill(name, id, pool)).await;
-    let failed = match filled {
-        Ok(Ok(done)) => return Ok(done),
-        Ok(Err(e)) => e,
-        Err(_) => DynModelError::TooSlow {
-            table: name.to_owned(),
-            seconds: limit.as_secs(),
-        },
+    let (summary, on) = (name.to_owned(), pool.clone());
+    let fill = move || async move { fill_locked(&summary, id, &on, limit).await };
+    let failed = match within(pool, limit, Asks::Writes, fill).await {
+        Ok(done) => return Ok(done),
+        Err(e) => stopped(e, name, limit),
     };
     let why: String = failed.to_string().chars().take(500).collect();
     let noted = DynRefresh::objects()
@@ -68,6 +65,17 @@ pub(super) async fn refresh_within(
         tracing::warn!(target: "rustango_dynmodels", summary = name, error = %e, "a failed refresh is not noted");
     }
     Err(failed)
+}
+
+/// The error of a block with a limit.
+pub(super) fn stopped(e: Stopped<DynModelError>, table: &str, limit: Duration) -> DynModelError {
+    match e {
+        Stopped::Failed(e) => e,
+        Stopped::TooSlow => DynModelError::TooSlow {
+            table: table.to_owned(),
+            seconds: limit.as_secs(),
+        },
+    }
 }
 
 async fn found(name: &str, pool: &Pool) -> Result<DynTable, DynModelError> {
@@ -116,22 +124,15 @@ async fn began(summary: i64, pool: &Pool) -> Result<i64, DynModelError> {
     })
 }
 
-async fn fill(name: &str, note: i64, pool: &Pool) -> Result<DynRefresh, DynModelError> {
-    // Each statement sees what is committed: the second of two refreshes
-    // deletes the rows of the first.
-    let mut options = AtomicOptions::new();
-    if pool.dialect().kind() != DialectKind::Sqlite {
-        options = options.isolation(Isolation::ReadCommitted);
-    }
-    let (name, on) = (name.to_owned(), pool.clone());
-    atomic_with(pool, options, move |_tx| {
-        Box::pin(async move { fill_locked(&name, note, &on).await })
-    })
-    .await
-}
-
-async fn fill_locked(name: &str, note: i64, pool: &Pool) -> Result<DynRefresh, DynModelError> {
-    // The lock on this row puts refreshes and changes of the table in a line.
+async fn fill_locked(
+    name: &str,
+    note: i64,
+    pool: &Pool,
+    limit: Duration,
+) -> Result<DynRefresh, DynModelError> {
+    // The lock on this row puts refreshes in a line, and a change of the table
+    // gives way to it. Each statement sees what is committed: the second of two
+    // refreshes deletes the rows of the first.
     let row = DynTable::objects()
         .where_(DynTable::name.eq(name.to_owned()))
         .select_for_update()
@@ -160,7 +161,7 @@ async fn fill_locked(name: &str, note: i64, pool: &Pool) -> Result<DynRefresh, D
     target.on(pool)?.delete(&every).await?;
     let rows = target
         .on(pool)?
-        .fill(target.schema(), &columns, &asked.query)
+        .fill(target.schema(), &columns, &asked.query, limit)
         .await?;
     let mine = || DynRefresh::objects().where_(DynRefresh::id.eq(note));
     mine()

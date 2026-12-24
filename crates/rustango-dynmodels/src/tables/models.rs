@@ -27,7 +27,8 @@ pub(crate) fn kind_of(spec: &DynModelSpec) -> &'static str {
 pub enum DynState {
     /// The table exists, as its spec says.
     Ready,
-    /// A change began and did not end; the table is not served.
+    /// A change began and did not end. The old shape is served while the table
+    /// still has it, else the answer is 503.
     Pending,
     /// The table is gone; the row keeps its version number.
     Dropped,
@@ -119,7 +120,7 @@ impl crate::DynSpecSource for DynTable {
     const LABEL_FIELD: Option<&'static str> = Some("label");
     const GATE_FIELDS: &'static [&'static str] = &["state", "kind", "format"];
 
-    /// Only a ready table is served, and none of an unknown format.
+    /// Every table that was not dropped, and none of an unknown format.
     fn servable(name: &str, row: &serde_json::Map<String, Value>) -> Result<bool, DynModelError> {
         use rustango::core::TextEnum as _;
         let text = |f: &str| row.get(f).and_then(Value::as_str).unwrap_or_default();
@@ -128,7 +129,12 @@ impl crate::DynSpecSource for DynTable {
         }
         let format = row.get("format").and_then(Value::as_i64);
         known(name, text("kind"), format.unwrap_or_default())?;
-        Ok(text("state") == DynState::Ready.as_str())
+        Ok(true)
+    }
+
+    fn changing(row: &serde_json::Map<String, Value>) -> bool {
+        use rustango::core::TextEnum as _;
+        row.get("state").and_then(Value::as_str) == Some(DynState::Pending.as_str())
     }
 }
 

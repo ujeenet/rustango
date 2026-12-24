@@ -97,12 +97,17 @@ async fn a_view_and_a_summary_table_show_an_answer() {
         let line = |n: &str, o: i64, s: &str| json!({"name": n, "orders": o, "sold": s});
         let want = vec![line("Ada", 2, "12.50"), line("Bo", 1, "4.00")];
 
-        let seen = e.preview(&q).await.unwrap_or_else(|x| panic!("{at}: {x}"));
+        let seen = e
+            .preview(&q, &DynReader::app())
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
         let rows: Vec<_> = seen.rows.into_iter().map(|r| r.into_map()).collect();
         assert_eq!(json!(rows), json!(want), "{at}");
         assert_eq!(seen.columns.len(), 3);
 
-        let view = e.create_view(&id("ud_best"), &q, "Best").await;
+        let view = e
+            .create_view(&id("ud_best"), &q, "Best", &DynReader::app())
+            .await;
         let view = view.unwrap_or_else(|x| panic!("{at}: {x}"));
         assert_eq!((view.kind.as_str(), view.state), ("view", DynState::Ready));
         assert_eq!(sorted(all(e, "ud_best").await), want, "{at}");
@@ -111,7 +116,9 @@ async fn a_view_and_a_summary_table_show_an_answer() {
         let big = m.objects().filter("sold__gte", Decimal::from(5));
         assert_eq!(big.count(e.pool()).await.unwrap(), 1, "{at}");
 
-        let made = e.create_summary(&id("ud_totals"), &q, "Totals").await;
+        let made = e
+            .create_summary(&id("ud_totals"), &q, "Totals", &DynReader::app())
+            .await;
         let made = made.unwrap_or_else(|x| panic!("{at}: {x}"));
         assert_eq!(made.kind, "summary", "{at}");
         assert_eq!(all(e, "ud_totals").await, Vec::<Value>::new(), "{at}");
@@ -194,7 +201,9 @@ async fn a_view_holds_every_part_of_a_query() {
             .only(cond("total > 2.50 and paid = true"))
             .order_by(id("half"), true)
             .limit(2);
-        let made = e.create_view(&id("ud_rows"), &rows, "").await;
+        let made = e
+            .create_view(&id("ud_rows"), &rows, "", &DynReader::app())
+            .await;
         made.unwrap_or_else(|x| panic!("{at}: {x}"));
         let m = model(e, "ud_rows").await;
         // It shows the key of its table, so one row can be read by it.
@@ -216,7 +225,7 @@ async fn a_view_holds_every_part_of_a_query() {
             .total(id("mean"), DynTotal::Avg, f("total"))
             .total(id("most"), DynTotal::Max, f("total"))
             .having(cond("orders > 1"));
-        e.create_view(&id("ud_groups"), &groups, "")
+        e.create_view(&id("ud_groups"), &groups, "", &DynReader::app())
             .await
             .unwrap_or_else(|x| panic!("{at}: {x}"));
         let want =
@@ -233,8 +242,12 @@ async fn what_a_query_reads_follows_or_stays() {
         shop(&p).await;
         let (e, at) = (&p.editor, p.label);
         let (view, sum) = (id("ud_best"), id("ud_totals"));
-        e.create_view(&view, &by_customer(), "").await.unwrap();
-        e.create_summary(&sum, &by_customer(), "").await.unwrap();
+        e.create_view(&view, &by_customer(), "", &DynReader::app())
+            .await
+            .unwrap();
+        e.create_summary(&sum, &by_customer(), "", &DynReader::app())
+            .await
+            .unwrap();
         e.refresh(&sum).await.unwrap();
         let want = all(e, "ud_best").await;
 
@@ -291,16 +304,16 @@ async fn what_a_query_reads_follows_or_stays() {
         assert_eq!(all(e, "ud_top").await.len(), 2, "{at}");
         assert!(e.get("ud_best").await.is_err(), "{at}");
         let few = DynQuerySpec::new(orders.clone()).count(id("n"));
-        ok(e.change_query(&id("ud_top"), &few).await);
+        ok(e.change_query(&id("ud_top"), &few, &DynReader::app()).await);
         assert_eq!(json!(all(e, "ud_top").await), json!([{"n": 4}]), "{at}");
-        ok(e.change_query(&sum, &few).await);
+        ok(e.change_query(&sum, &few, &DynReader::app()).await);
         assert!(all(e, "ud_totals").await.is_empty(), "{at}");
         assert!(e.last_refresh(&sum).await.unwrap().is_none(), "{at}");
         e.refresh(&sum).await.unwrap();
         assert_eq!(json!(all(e, "ud_totals").await), json!([{"n": 4}]), "{at}");
         // The same columns: the old rows stay until the refresh.
         let less = few.clone().only(cond("price > 5"));
-        ok(e.change_query(&sum, &less).await);
+        ok(e.change_query(&sum, &less, &DynReader::app()).await);
         assert_eq!(json!(all(e, "ud_totals").await), json!([{"n": 4}]), "{at}");
         e.refresh(&sum).await.unwrap();
         assert_eq!(json!(all(e, "ud_totals").await), json!([{"n": 2}]), "{at}");
@@ -318,7 +331,11 @@ async fn what_a_query_reads_follows_or_stays() {
             InvalidSpec,
             at
         );
-        refused!(e.change_query(&orders, &few).await, InvalidSpec, at);
+        refused!(
+            e.change_query(&orders, &few, &DynReader::app()).await,
+            InvalidSpec,
+            at
+        );
         let history = e.history("ud_totals", 50).await.unwrap();
         assert!(!history.is_empty(), "{at}");
     }
@@ -331,7 +348,7 @@ async fn a_bad_query_is_refused() {
     for p in places("a_bad_query_is_refused").await {
         shop(&p).await;
         let (e, at) = (&p.editor, p.label);
-        e.create_view(&id("ud_best"), &by_customer(), "")
+        e.create_view(&id("ud_best"), &by_customer(), "", &DynReader::app())
             .await
             .unwrap();
         let orders = || DynQuerySpec::new(id("ud_orders"));
@@ -369,19 +386,27 @@ async fn a_bad_query_is_refused() {
                 with().total(id("x"), DynTotal::Sum, f("customer.name")),
             ),
         ] {
-            refused!(e.preview(&q).await, InvalidSpec, format!("{at}, {why}"));
-            let made = e.create_view(&id("ud_bad"), &q, "").await;
+            refused!(
+                e.preview(&q, &DynReader::app()).await,
+                InvalidSpec,
+                format!("{at}, {why}")
+            );
+            let made = e
+                .create_view(&id("ud_bad"), &q, "", &DynReader::app())
+                .await;
             refused!(made, InvalidSpec, format!("{at}, {why}"));
             assert!(e.get("ud_bad").await.is_err(), "{at}, {why}");
         }
         let taken = orders().show(id("id"), f("qty"));
         refused!(
-            e.create_summary(&id("ud_bad"), &taken, "").await,
+            e.create_summary(&id("ud_bad"), &taken, "", &DynReader::app())
+                .await,
             InvalidSpec,
             at
         );
         refused!(
-            e.create_view(&id("ud_orders"), &by_customer(), "").await,
+            e.create_view(&id("ud_orders"), &by_customer(), "", &DynReader::app())
+                .await,
             Exists,
             at
         );
@@ -407,7 +432,9 @@ async fn refreshes_at_once_do_not_mix() {
         let q = DynQuerySpec::new(id("ud_orders"))
             .show(id("nr"), f("id"))
             .show(id("total"), f("total"));
-        e.create_summary(&sum, &q, "").await.unwrap();
+        e.create_summary(&sum, &q, "", &DynReader::app())
+            .await
+            .unwrap();
         for round in 0..5 {
             let other = p.server.as_ref().unwrap_or(e);
             let on = |e: &TableEditor| {
@@ -439,7 +466,9 @@ async fn a_failed_refresh_keeps_the_old_rows() {
         e.create(&table("ud_big", big), "").await.unwrap();
         insert(&p, "ud_big", json!({"n": 1})).await;
         let q = DynQuerySpec::new(id("ud_big")).show(id("twice"), f("n * 2"));
-        e.create_summary(&sum, &q, "").await.unwrap();
+        e.create_summary(&sum, &q, "", &DynReader::app())
+            .await
+            .unwrap();
         e.refresh(&sum).await.unwrap();
         let was = e.last_refresh(&sum).await.unwrap().unwrap();
 
@@ -499,7 +528,9 @@ async fn a_slow_refresh_ends() {
         }
         shop(&p).await;
         let sum = id("ud_totals");
-        e.create_summary(&sum, &by_customer(), "").await.unwrap();
+        e.create_summary(&sum, &by_customer(), "", &DynReader::app())
+            .await
+            .unwrap();
         e.refresh(&sum).await.unwrap();
         let (free, held) = tokio::sync::oneshot::channel::<()>();
         let (has, had) = tokio::sync::oneshot::channel::<()>();
@@ -541,7 +572,7 @@ async fn views_are_made_again_after_a_crash() {
         shop(&p).await;
         let (e, at) = (&p.editor, p.label);
         let orders = id("ud_orders");
-        e.create_view(&id("ud_best"), &by_customer(), "")
+        e.create_view(&id("ud_best"), &by_customer(), "", &DynReader::app())
             .await
             .unwrap();
         let want = all(e, "ud_best").await;
@@ -592,21 +623,27 @@ async fn a_view_reads_a_summary_table() {
         shop(&p).await;
         let (e, at) = (&p.editor, p.label);
         let (sum, view) = (id("ud_totals"), id("ud_rich"));
-        e.create_summary(&sum, &by_customer(), "").await.unwrap();
+        e.create_summary(&sum, &by_customer(), "", &DynReader::app())
+            .await
+            .unwrap();
         e.refresh(&sum).await.unwrap();
         let rich = DynQuerySpec::new(sum.clone())
             .show(id("name"), f("name"))
             .only(cond("sold > 5"));
-        e.create_view(&view, &rich, "")
+        e.create_view(&view, &rich, "", &DynReader::app())
             .await
             .unwrap_or_else(|x| panic!("{at}: {x}"));
         assert_eq!(json!(all(e, "ud_rich").await), json!([{"name": "Ada"}]));
         let few = DynQuerySpec::new(id("ud_orders")).count(id("n"));
-        let why = refused!(e.change_query(&sum, &few).await, StillUsed, at);
+        let why = refused!(
+            e.change_query(&sum, &few, &DynReader::app()).await,
+            StillUsed,
+            at
+        );
         assert!(why.contains("ud_rich"), "{at}: {why}");
         // One more column is fine: the view is made again over the new table.
         let more = by_customer().total(id("most"), DynTotal::Max, f("total"));
-        e.change_query(&sum, &more)
+        e.change_query(&sum, &more, &DynReader::app())
             .await
             .unwrap_or_else(|x| panic!("{at}: {x}"));
         assert!(all(e, "ud_rich").await.is_empty(), "{at}");
@@ -634,11 +671,13 @@ async fn rest_reads_views_and_summary_tables() {
         let rows = DynQuerySpec::new(id("ud_orders"))
             .show(id("id"), f("id"))
             .show(id("total"), f("total"));
-        e.create_view(&id("ud_rows"), &rows, "").await.unwrap();
-        e.create_view(&id("ud_best"), &by_customer(), "")
+        e.create_view(&id("ud_rows"), &rows, "", &DynReader::app())
             .await
             .unwrap();
-        e.create_summary(&id("ud_totals"), &by_customer(), "")
+        e.create_view(&id("ud_best"), &by_customer(), "", &DynReader::app())
+            .await
+            .unwrap();
+        e.create_summary(&id("ud_totals"), &by_customer(), "", &DynReader::app())
             .await
             .unwrap();
         e.refresh(&id("ud_totals")).await.unwrap();
@@ -828,7 +867,9 @@ async fn the_job_refreshes() {
     for p in places("the_job_refreshes").await {
         shop(&p).await;
         let (e, at, sum) = (&p.editor, p.label, id("ud_totals"));
-        e.create_summary(&sum, &by_customer(), "").await.unwrap();
+        e.create_summary(&sum, &by_customer(), "", &DynReader::app())
+            .await
+            .unwrap();
         DatabaseJobQueue::ensure_table(&p.ddl).await.unwrap();
         let queue = DatabaseJobQueue::with_workers(e.pool().clone(), 2)
             .poll_interval(std::time::Duration::from_millis(50));

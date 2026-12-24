@@ -3,8 +3,8 @@
 
 use rustango::core::funcs as f;
 use rustango::core::{
-    BinOp, CaseBranch, ColumnFilter, DateKind, Expr, FieldType, Filter, Op, SqlValue, WeekStart,
-    WhereExpr,
+    BinOp, CaseBranch, ColumnFilter, DateKind, Expr, FieldSchema, FieldType, Filter, Op, SqlValue,
+    WeekStart, WhereExpr,
 };
 
 use super::check::{invalid, MAX_DIGITS, MAX_TEXT};
@@ -144,6 +144,33 @@ impl DynResult {
             ty: c.ty,
             max_length: c.max_length,
             decimal: c.decimal,
+        }
+    }
+
+    pub(crate) fn of_field(f: &FieldSchema) -> Self {
+        use FieldType as F;
+        Self {
+            ty: match f.ty {
+                F::I16 => DynType::I16,
+                F::I32 => DynType::I32,
+                F::I64 => DynType::I64,
+                F::F32 => DynType::F32,
+                F::F64 => DynType::F64,
+                F::Bool => DynType::Bool,
+                F::String => DynType::String,
+                F::DateTime => DynType::DateTime,
+                F::Date => DynType::Date,
+                F::Time => DynType::Time,
+                F::Uuid => DynType::Uuid,
+                F::Decimal => DynType::Decimal,
+                // No formula reads one.
+                _ => DynType::Json,
+            },
+            max_length: f.max_length,
+            decimal: f.decimal.map(|d| DynDecimal {
+                digits: d.max_digits(),
+                places: d.decimal_places(),
+            }),
         }
     }
 
@@ -342,6 +369,48 @@ pub(crate) fn lower(e: &DynExpr, column: ColumnOf<'_>) -> Result<(Expr, DynResul
     let typed = Walk::new(column).expr(e, 0)?;
     let is = typed.is;
     Ok((typed.settled(), is))
+}
+
+/// `e` as the new value of a column that holds `to`.
+pub(crate) fn lower_into(e: &DynExpr, to: DynResult, column: ColumnOf<'_>) -> Result<Expr, String> {
+    if let DynExpr::Value(v) = e {
+        let v = fit(v, to.ty).ok_or("the value does not fit the column")?;
+        return Ok(Expr::Literal(v));
+    }
+    let (sql, is) = lower(e, column)?;
+    let unlike = || format!("the column holds {:?}, and the formula gives {is}", to.ty);
+    if to.is_whole() {
+        return match is.decimal {
+            _ if is.is_whole() => Ok(sql),
+            Some(d) if d.places == 0 => Ok(f::cast(sql, FieldType::I64)),
+            _ if is.is_number() => Err(format!("{}: use `floor` or `ceil`", unlike())),
+            _ => Err(unlike()),
+        };
+    }
+    match to.ty {
+        DynType::Decimal if is.is_whole() => Ok(sql),
+        DynType::Decimal => match (is.decimal, to.decimal) {
+            (Some(is), Some(to)) if is.places > to.places => Ok(f::round_to(sql, small(to.places))),
+            (Some(_), _) => Ok(sql),
+            (None, _) => Err(unlike()),
+        },
+        DynType::F32 | DynType::F64 if is.is_number() => Ok(sql),
+        DynType::String if is.ty == DynType::String => {
+            let longer = match (is.max_length, to.max_length) {
+                (_, None) => false,
+                (None, Some(_)) => true,
+                (Some(is), Some(to)) => is > to,
+            };
+            match (longer, to.max_length) {
+                (true, Some(n)) => Err(format!(
+                    "the text can be longer than the {n} letters of the column: use `substr`"
+                )),
+                _ => Ok(sql),
+            }
+        }
+        _ if is.ty == to.ty => Ok(sql),
+        _ => Err(unlike()),
+    }
 }
 
 /// `c` as the ORM's own condition.
@@ -705,7 +774,7 @@ impl Walk<'_> {
             F::Length => {
                 takes(1..=1)?;
                 wants(&x, x.is.ty == DynType::String, "text")?;
-                Typed::new(rustango::__dynmodels::char_length(x.sql), int)
+                Typed::new(f::length(x.sql), int)
             }
             F::Ceil | F::Floor => {
                 takes(1..=1)?;

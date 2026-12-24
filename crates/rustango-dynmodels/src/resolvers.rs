@@ -139,10 +139,23 @@ pub trait DynSpecSource: rustango::core::Model {
     ) -> Result<bool, DynModelError> {
         Ok(true)
     }
+
+    /// Whether the table of this row is being changed now. Its old shape is
+    /// served while the table has it, else the answer is a 503.
+    fn changing(_row: &serde_json::Map<String, serde_json::Value>) -> bool {
+        false
+    }
 }
 
-type Servable =
-    fn(&str, &serde_json::Map<String, serde_json::Value>) -> Result<bool, DynModelError>;
+type RowOf = serde_json::Map<String, serde_json::Value>;
+
+/// What a [`DynSpecSource`] reads of a row before its spec.
+#[derive(Clone, Copy, Debug)]
+struct Gate {
+    fields: &'static [&'static str],
+    servable: fn(&str, &RowOf) -> Result<bool, DynModelError>,
+    changing: fn(&RowOf) -> bool,
+}
 
 /// Serves tables a spec row declares; every name needs the prefix. A view is
 /// served only with a key; it and a summary table take no writes.
@@ -152,7 +165,7 @@ pub struct DynSpecs {
     model: &'static rustango::core::ModelSchema,
     fields: [&'static str; 3],
     label: Option<&'static str>,
-    gate: (&'static [&'static str], Servable),
+    gate: Gate,
     opts: ReflectOptions,
     hook: Option<ViewHook>,
 }
@@ -186,13 +199,18 @@ impl DynSpecs {
             model: S::SCHEMA,
             fields: own,
             label: S::LABEL_FIELD,
-            gate: (S::GATE_FIELDS, S::servable),
+            gate: Gate {
+                fields: S::GATE_FIELDS,
+                servable: S::servable,
+                changing: S::changing,
+            },
             opts: ReflectOptions::default(),
             hook: None,
         })
     }
 
-    /// Options for every table (code, not data).
+    /// Options for every table (code, not data). A view and a summary table
+    /// take those for columns they have; which rows they show, their query says.
     #[must_use]
     pub fn options(mut self, opts: ReflectOptions) -> Self {
         self.opts = opts;
@@ -228,7 +246,9 @@ impl DynSpecs {
     }
 
     /// The stored spec of the table `name` and its version, for code outside a
-    /// request; `None` for a name without the prefix or a table not served now.
+    /// request; `None` for a name without the prefix or a dropped table. While
+    /// the table is being changed it is the old one: a model of it that does not
+    /// fit any more is [`DynModelError::table_changed`].
     ///
     /// # Errors
     /// The row cannot be read, or holds no spec of this table.
@@ -241,6 +261,56 @@ impl DynSpecs {
         Ok(row.map(|r| (r.spec, r.version)))
     }
 
+    /// What this resolver serves for the table `name`, with its options and its
+    /// hook; `None` as for a request. It asks for no permission.
+    ///
+    /// # Errors
+    /// As [`Self::load`], and the hook's own.
+    pub async fn served(&self, name: &str, pool: &Pool) -> Result<Option<DynView>, DynModelError> {
+        match self.row(name, pool).await? {
+            Some(row) => self.view_of(&row, pool).await,
+            None => Ok(None),
+        }
+    }
+
+    /// `e`, met while `row` was served: busy when the table changed under it.
+    async fn explain(&self, row: &SpecRow, e: DynModelError, pool: &Pool) -> DynModelError {
+        if !(e.table_changed() || e.is_unknown_table()) {
+            return e;
+        }
+        let table = row.spec.table.as_str();
+        match self.changed(table, row.version, pool).await {
+            Ok(true) => DynModelError::Busy {
+                table: table.to_owned(),
+            },
+            _ => e,
+        }
+    }
+
+    /// The table `name` is being changed, or is no longer the one of `version`.
+    async fn changed(&self, name: &str, version: i64, pool: &Pool) -> Result<bool, DynModelError> {
+        let now = self.row(name, pool).await?;
+        Ok(now.is_none_or(|r| r.changing || r.version != version))
+    }
+
+    async fn view_of(&self, row: &SpecRow, pool: &Pool) -> Result<Option<DynView>, DynModelError> {
+        let spec = &row.spec;
+        let opts = match spec.source {
+            Some(_) => self.opts.clone().for_answer(spec),
+            None => self.opts.clone(),
+        };
+        let model = match DynModel::from_spec(spec, opts, pool).await {
+            Ok(model) => model,
+            Err(e) => return Err(self.explain(row, e, pool).await),
+        };
+        // The rows of such a view have no address.
+        if spec.is_view() && model.pk().is_none() {
+            return Ok(None);
+        }
+        let view = DynView::new(&model, &visible(&model))?.with_version(row.version);
+        hooked(view, self.hook).map(Some)
+    }
+
     /// The served row of the table `name`; `None` too for a row of another spelling.
     async fn row(&self, name: &str, pool: &Pool) -> Result<Option<SpecRow>, DynModelError> {
         if !self.may_name(name) {
@@ -250,16 +320,18 @@ impl DynSpecs {
         let select = seam::queryset::<Unbound>(self.model)
             .filter(n, name)
             .limit(1);
-        let gate = self.gate.0.iter().copied();
+        let gate = self.gate.fields.iter().copied();
         let fields = [s, v].into_iter().chain(gate).chain(self.label);
         let rows = self.rows(select, fields, pool).await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };
+        let mut changing = false;
         if let Some(row) = row.as_object() {
-            if !(self.gate.1)(name, row)? {
+            if !(self.gate.servable)(name, row)? {
                 return Ok(None);
             }
+            changing = (self.gate.changing)(row);
         }
         let bad = |why: String| DynModelError::SpecMismatch {
             column: name.to_owned(),
@@ -281,6 +353,7 @@ impl DynSpecs {
             label: label.unwrap_or_default().to_owned(),
             spec,
             version,
+            changing,
         }))
     }
 }
@@ -289,6 +362,7 @@ impl DynSpecs {
 struct SpecRow {
     spec: DynModelSpec,
     version: i64,
+    changing: bool,
     /// Empty when the row names none.
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     label: String,
@@ -332,6 +406,10 @@ impl DynSpecs {
         }
         let about = AdminShape { label, links };
         let model = DynModel::for_admin(&row.spec, self.opts.clone(), about, pool).await;
+        let model = match model {
+            Err(e) => Err(self.explain(&row, e, pool).await),
+            ok => ok,
+        };
         match model {
             Ok(m) => Ok(Some(m)),
             Err(e) if e.is_unknown_table() => Ok(None),
@@ -362,12 +440,12 @@ impl DynSpecs {
     pub(crate) async fn labels(&self, pool: &Pool) -> Result<Vec<(String, String)>, DynModelError> {
         let [n, ..] = self.fields;
         let all = seam::queryset::<Unbound>(self.model).order_by(&[(n, false)]);
-        let gate = self.gate.0.iter().copied();
+        let gate = self.gate.fields.iter().copied();
         let fields = std::iter::once(n).chain(gate).chain(self.label);
         let rows = self.rows(all, fields, pool).await?;
         let served = |r: &serde_json::Value| {
             let name = r[n].as_str().filter(|n| self.may_name(n))?;
-            let ok = matches!((self.gate.1)(name, r.as_object()?), Ok(true));
+            let ok = matches!((self.gate.servable)(name, r.as_object()?), Ok(true));
             let label = self.label.and_then(|l| r[l].as_str()).unwrap_or_default();
             ok.then(|| (name.to_owned(), self.label_of(name, label)))
         };
@@ -384,18 +462,18 @@ impl DynResolve for DynSpecs {
         pool: &Pool,
         cached: Option<&DynView>,
     ) -> Result<Option<DynView>, DynModelError> {
-        let Some(SpecRow { spec, version, .. }) = self.row(name, pool).await? else {
+        let Some(row) = self.row(name, pool).await? else {
             return Ok(None);
         };
-        if let Some(view) = cached.filter(|c| c.version() == version) {
+        if let Some(view) = cached.filter(|c| c.version() == row.version) {
             return Ok(Some(view.clone()));
         }
-        let model = DynModel::from_spec(&spec, self.opts.clone(), pool).await?;
-        // The rows of such a view have no address.
-        if spec.is_view() && model.pk().is_none() {
-            return Ok(None);
-        }
-        let view = DynView::new(&model, &visible(&model))?.with_version(version);
-        hooked(view, self.hook).map(Some)
+        self.view_of(&row, pool).await
+    }
+
+    async fn changed_since(&self, view: &DynView, pool: &Pool) -> bool {
+        let table = view.model().table();
+        let changed = self.changed(table, view.version(), pool).await;
+        changed.unwrap_or(false)
     }
 }

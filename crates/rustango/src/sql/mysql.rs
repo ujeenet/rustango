@@ -1524,6 +1524,37 @@ pub(crate) fn session_lock_held_sql() -> String {
     )
 }
 
+/// The server's number of the connection `pool` runs on: in a block, the
+/// block's own.
+///
+/// # Errors
+/// The driver's.
+#[cfg(all(feature = "mysql", feature = "_dynmodels"))]
+pub(crate) async fn connection_id(pool: &crate::sql::Pool) -> Result<u64, crate::sql::ExecError> {
+    let sql = "SELECT CAST(CONNECTION_ID() AS SIGNED)";
+    let rows: Vec<(i64,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
+    let id = rows.first().and_then(|r| u64::try_from(r.0).ok());
+    id.ok_or_else(|| sqlx::Error::RowNotFound.into())
+}
+
+/// Stop what connection `id` runs, from a new connection of the same login:
+/// the pool may have none free. A failure is logged; the caller tries again.
+#[cfg(all(feature = "mysql", feature = "_dynmodels"))]
+pub(crate) async fn stop_statement(pool: &crate::sql::MySqlPool, id: u64) {
+    use sqlx::{ConnectOptions as _, Connection as _, Executor as _};
+    let options = pool.connect_options();
+    let stop = async {
+        let mut conn = options.connect().await?;
+        let sql = sqlx::AssertSqlSafe(format!("KILL QUERY {id}"));
+        conn.execute(sqlx::raw_sql(sql)).await?;
+        conn.close().await
+    };
+    let stop = tokio::time::timeout(std::time::Duration::from_secs(5), stop).await;
+    if let Ok(Err(e)) = stop {
+        tracing::warn!(target: "rustango::sql", error = %e, "a slow statement is not stopped");
+    }
+}
+
 /// Bound prefix + SHA1 of the bound target database, never the session's:
 /// 57 chars, under MySQL's 64-char cap, and the name `SHA1(DATABASE())` gave.
 fn my_db_lock_name(prefix: impl std::fmt::Display, database: impl std::fmt::Display) -> String {
@@ -2699,6 +2730,7 @@ mod tests {
             name: table,
             table,
             table_schema: None,
+            shape: None,
             fields: leaked,
             display: None,
             app_label: None,

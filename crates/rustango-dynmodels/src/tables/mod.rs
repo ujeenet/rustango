@@ -1,6 +1,8 @@
 //! Make and change tables at runtime, with their specs and history kept in
 //! the tenant's own database.
 
+#[cfg(all(test, feature = "sqlite"))]
+mod answer_tests;
 mod ask;
 mod change;
 mod command;
@@ -12,8 +14,11 @@ mod data_tests;
 mod edge_tests;
 mod export;
 mod import;
+#[cfg(all(test, feature = "sqlite", feature = "tenancy"))]
+mod live_tests;
 mod lower;
 mod models;
+mod reader;
 mod refresh;
 mod rights;
 mod sheet;
@@ -22,7 +27,7 @@ mod tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod view_tests;
 
-use rustango::__dynmodels::{DdlTarget, TablePlace};
+use rustango::__dynmodels::{within, Asks, DdlTarget, TablePlace};
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 
@@ -38,6 +43,7 @@ pub use command::{sync_migrations, MIGRATIONS};
 pub use export::CsvExport;
 pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
 pub use models::{DynChange, DynImport, DynRefresh, DynState, DynTable};
+pub use reader::DynReader;
 pub use refresh::refresh_summary;
 #[cfg(feature = "jobs")]
 pub use refresh::RefreshSummary;
@@ -447,23 +453,27 @@ impl TableEditor {
     }
 
     /// Make a view: `query` as a table to read, asked anew on each read.
-    /// People need the right to read it, not one for each table behind it.
+    /// Whoever has the right to read the view sees its answer, without a right
+    /// to the tables behind it; so `reader` says what its maker may read.
     ///
     /// # Errors
     /// [`DynModelError::InvalidSpec`] when the query does not fit the tables,
-    /// else as [`Self::create`].
+    /// [`DynModelError::Forbidden`] when `reader` may not read them, else as
+    /// [`Self::create`].
     pub async fn create_view(
         &self,
         name: &DynIdent,
         query: &DynQuerySpec,
         label: &str,
+        reader: &DynReader,
     ) -> Result<DynTable, DynModelError> {
-        self.create_from(name, DynSource::View(query.clone()), label)
+        self.create_from(name, DynSource::View(query.clone()), label, reader)
             .await
     }
 
     /// Make a summary table: a table with an `id` that keeps the answer of
-    /// `query`. It is empty until its first [`Self::refresh`].
+    /// `query`. It is empty until its first [`Self::refresh`]. Who may read it
+    /// sees all of it, as with [`Self::create_view`].
     ///
     /// # Errors
     /// As [`Self::create_view`].
@@ -472,8 +482,9 @@ impl TableEditor {
         name: &DynIdent,
         query: &DynQuerySpec,
         label: &str,
+        reader: &DynReader,
     ) -> Result<DynTable, DynModelError> {
-        self.create_from(name, DynSource::Summary(query.clone()), label)
+        self.create_from(name, DynSource::Summary(query.clone()), label, reader)
             .await
     }
 
@@ -482,14 +493,22 @@ impl TableEditor {
         name: &DynIdent,
         source: DynSource,
         label: &str,
+        reader: &DynReader,
     ) -> Result<DynTable, DynModelError> {
         let label = label.chars().take(200).collect();
-        let ask = Ask::CreateFrom { source, label };
+        let reader = reader.clone();
+        let ask = Ask::CreateFrom {
+            source,
+            label,
+            reader,
+        };
         self.run(name, ask, DataLoss::Refuse).await
     }
 
     /// Give a view or a summary table another query. A summary table with other
-    /// columns than before is empty until its next [`Self::refresh`].
+    /// columns than before is empty until its next [`Self::refresh`]. Everyone
+    /// who may read it sees the new answer, so `reader` must be allowed all of
+    /// the new query, whoever made the old one.
     ///
     /// # Errors
     /// As [`Self::create_view`]; [`DynModelError::StillUsed`] while a view reads
@@ -498,38 +517,64 @@ impl TableEditor {
         &self,
         name: &DynIdent,
         query: &DynQuerySpec,
+        reader: &DynReader,
     ) -> Result<DynTable, DynModelError> {
-        let ask = Ask::ChangeQuery(query.clone());
+        let ask = Ask::ChangeQuery {
+            query: query.clone(),
+            reader: reader.clone(),
+        };
         self.run(name, ask, DataLoss::Refuse).await
     }
 
-    /// What `query` gives, at most 20 rows of it. Nothing is saved.
+    /// What `query` gives, at most 20 rows of it, to show to `reader`. Nothing
+    /// is saved, and an open `atomic` block refuses it.
     ///
     /// # Errors
     /// [`DynModelError::InvalidSpec`] when the query does not fit the tables,
-    /// [`DynModelError::TooSlow`] after 10 seconds, else the database's own.
-    pub async fn preview(&self, query: &DynQuerySpec) -> Result<DynPreview, DynModelError> {
+    /// [`DynModelError::Forbidden`] when `reader` may not read them,
+    /// [`DynModelError::TooSlow`] after 10 seconds, when the database stops it,
+    /// else the database's own.
+    pub async fn preview(
+        &self,
+        query: &DynQuerySpec,
+        reader: &DynReader,
+    ) -> Result<DynPreview, DynModelError> {
+        self.preview_within(PREVIEW_TIME, query, reader).await
+    }
+
+    async fn preview_within(
+        &self,
+        limit: std::time::Duration,
+        query: &DynQuerySpec,
+        reader: &DynReader,
+    ) -> Result<DynPreview, DynModelError> {
         let bad = |why: String| invalid(&query.from, why);
         let known = change::specs_in(&self.list().await?);
-        let specs = ask::specs_of(query, |t| known.get(t.as_str())).map_err(bad)?;
+        let find = |t: &DynIdent| known.get(t.as_str());
+        reader.check(query, find)?;
+        // It could be a view, so its SQL is not too long either.
+        ask::view_query(&self.target, query, find).map_err(bad)?;
+        let specs = ask::specs_of(query, find).map_err(bad)?;
         let models = refresh::models_of(&specs, self.pool()).await?;
         let names = ask::Names::Models(&models);
         let mut asked = ask::ask(query, &specs, names, self.target.kind()).map_err(bad)?;
         let most = asked.query.limit.map_or(PREVIEW, |n| n.min(PREVIEW));
         asked.query.limit = Some(most);
-        let cells = asked.outputs.iter().map(|c| {
-            let cell = rustango::__dynmodels::answer_cell(c.name.as_str(), c.ty.field_type());
-            cell.expect("every type of a column has one")
-        });
-        let cells: Vec<_> = cells.collect();
-        let answer = models[0].on(self.pool())?.answer(&asked.query, &cells);
-        let rows = tokio::time::timeout(PREVIEW_TIME, answer).await;
-        let rows = rows.map_err(|_| DynModelError::TooSlow {
-            table: query.from.to_string(),
-            seconds: PREVIEW_TIME.as_secs(),
-        })??;
-        drop(cells);
-        let columns = asked.outputs;
+        let (columns, asks) = (asked.outputs, asked.query);
+        let (on, shown) = (self.pool().clone(), columns.clone());
+        let answer = move || async move {
+            let labels: Vec<String> = (0..shown.len()).map(ask::alias).collect();
+            let cells = shown.iter().zip(&labels).map(|(c, label)| {
+                let (name, ty) = (c.name.as_str(), c.ty.field_type());
+                let cell = rustango::__dynmodels::answer_cell(label, name, ty);
+                cell.expect("every type of a column has one")
+            });
+            let cells: Vec<_> = cells.collect();
+            let run = models[0].on(&on)?.answer(&asks, &cells, limit);
+            Ok::<_, DynModelError>(run.await?)
+        };
+        let rows = within(self.pool(), limit, Asks::Reads, answer).await;
+        let rows = rows.map_err(|e| refresh::stopped(e, query.from.as_str(), limit))?;
         let rows = rows.into_iter().map(|mut row| {
             // SQLite and a computed value keep no trailing zeros.
             for c in &columns {

@@ -21,7 +21,7 @@ pub(super) struct Place {
     pub(super) label: &'static str,
     pub(super) editor: TableEditor,
     /// A neighbour on the same server: the other tenant, when there is one.
-    other: Option<TableEditor>,
+    pub(super) other: Option<TableEditor>,
     /// The same database from another server, with connections of its own.
     pub(super) server: Option<TableEditor>,
     /// For raw DDL in tests.
@@ -793,7 +793,8 @@ async fn a_half_done_change_is_finished_or_taken_back() {
             #[cfg(feature = "tenancy")]
             {
                 let specs = crate::DynSpecs::new::<DynTable>("ud_").unwrap();
-                assert!(specs.load(&name, e.pool()).await.unwrap().is_none(), "{at}");
+                let (spec, _) = specs.load(&name, e.pool()).await.unwrap().unwrap();
+                assert_eq!(spec, old, "{at}: the old shape");
             }
             let done = if undo {
                 e.undo(&t).await

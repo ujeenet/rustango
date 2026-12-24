@@ -202,7 +202,12 @@ pub enum NoTenant {
 ///
 /// Cheap to clone. [`SchemaNames::physical`] maps a logical name.
 #[derive(Debug, Clone)]
-pub struct SchemaNames(Inner);
+pub struct SchemaNames(
+    Inner,
+    /// A schema-mode tenant's own schema, for its runtime tables.
+    #[cfg(feature = "_dynmodels")]
+    Option<Arc<str>>,
+);
 
 #[derive(Debug, Clone)]
 enum Inner {
@@ -304,13 +309,30 @@ impl Refusal {
 }
 
 impl SchemaNames {
+    fn of(inner: Inner) -> Self {
+        Self(
+            inner,
+            #[cfg(feature = "_dynmodels")]
+            None,
+        )
+    }
+
+    /// With the schema `find` gives for the tenant's runtime tables.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn owning(mut self, find: impl FnOnce() -> Option<Arc<str>>) -> Self {
+        if self.1.is_none() && marked() {
+            self.1 = find();
+        }
+        self
+    }
+
     /// Logical names used as they are: the behaviour with no rule.
     pub(crate) fn logical() -> Self {
-        Self(Inner::Logical)
+        Self::of(Inner::Logical)
     }
 
     pub(crate) fn refused(why: Refusal) -> Self {
-        Self(Inner::Refused(Arc::new(why)))
+        Self::of(Inner::Refused(Arc::new(why)))
     }
 
     /// `true` for a tenant name the rule's pattern does not match.
@@ -337,7 +359,7 @@ impl SchemaNames {
             check_identifier(&v, "physical name")?;
             out.insert(k, v);
         }
-        Ok(Self(Inner::Mapped(Arc::new(Mapped {
+        Ok(Self::of(Inner::Mapped(Arc::new(Mapped {
             tenant: tenant.into(),
             names: out,
         }))))
@@ -664,7 +686,7 @@ impl SchemaAliasRule {
             }
             names.insert(logical.clone(), physical);
         }
-        Some(SchemaNames(Inner::Mapped(Arc::new(Mapped {
+        Some(SchemaNames::of(Inner::Mapped(Arc::new(Mapped {
             tenant: tenant.to_owned(),
             names,
         }))))
@@ -1010,6 +1032,13 @@ pub(crate) fn tagged_tenant(pool: &Pool) -> Option<String> {
 /// schema or database, cached per name; the registry gets `no_tenant`, and
 /// so does an untagged pool unless it sits on a tenant's place.
 pub(crate) fn for_pool(pool: &Pool) -> SchemaNames {
+    let names = aliases_of(pool);
+    #[cfg(feature = "_dynmodels")]
+    let names = names.owning(|| super::tenant_schema_of(pool).map(Arc::from));
+    names
+}
+
+fn aliases_of(pool: &Pool) -> SchemaNames {
     if !schema_aliases_configured() {
         return SchemaNames::logical();
     }
@@ -1294,6 +1323,33 @@ fn request_names() -> Option<SchemaNames> {
 #[cfg(feature = "_dynmodels")]
 pub(crate) const TENANT_SCHEMA_MARK: &str = "\u{1}tenant";
 
+/// Set with the first model that has the mark: a process without one looks up
+/// no tenant schema.
+#[cfg(feature = "_dynmodels")]
+static MARKED: AtomicBool = AtomicBool::new(false);
+
+/// [`TENANT_SCHEMA_MARK`], from now on resolved for every executor that knows
+/// its tenant.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn mark() -> &'static str {
+    MARKED.store(true, Ordering::Release);
+    TENANT_SCHEMA_MARK
+}
+
+#[cfg(feature = "_dynmodels")]
+fn marked() -> bool {
+    MARKED.load(Ordering::Acquire)
+}
+
+/// Whether a statement's names depend on the pool it runs on.
+pub(crate) fn names_matter() -> bool {
+    #[cfg(feature = "_dynmodels")]
+    if marked() {
+        return true;
+    }
+    schema_aliases_configured()
+}
+
 #[cfg(feature = "_dynmodels")]
 tokio::task_local! {
     /// The tenant schema a runtime model's statements run in.
@@ -1312,10 +1368,12 @@ pub(crate) async fn in_tenant_schema<F: std::future::Future>(
     }
 }
 
-/// The schema [`in_tenant_schema`] set for this task.
+/// The schema of the runtime tables of the statement written now: its
+/// executor's, else the one [`in_tenant_schema`] set for this task.
 #[cfg(feature = "_dynmodels")]
 pub(crate) fn running_tenant_schema() -> Option<std::sync::Arc<str>> {
-    TENANT_SCHEMA.try_with(Clone::clone).ok()
+    let own = RENDER.with(|r| r.borrow().as_ref().and_then(|n| n.1.clone()));
+    own.or_else(|| TENANT_SCHEMA.try_with(Clone::clone).ok())
 }
 
 /// Run `f` (a synchronous compile) with `names` for every aliased table
@@ -1363,7 +1421,7 @@ pub fn compile_with_names<R>(names: SchemaNames, f: impl FnOnce() -> R) -> R {
 
 /// Compile with `pool`'s names.
 pub(crate) fn render_on<R>(pool: &Pool, f: impl FnOnce() -> R) -> R {
-    if !schema_aliases_configured() {
+    if !names_matter() {
         return f();
     }
     render_in(Some(for_pool(pool)), f)

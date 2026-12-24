@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use rustango::__dynmodels::{
-    apply_change, server_version, ChangeError, Changer, Found, LiveTable, TableChange, ViewChange,
+    apply_change, is_lock_wait, server_version, ChangeError, Changer, Found, LiveTable,
+    TableChange, ViewChange,
 };
 use rustango::core::{Column as _, FieldType, SqlValue};
 use rustango::sql::{atomic, CounterPool as _, DialectKind, FetcherPool as _, Pool};
@@ -15,13 +16,16 @@ use super::ask::{answer_spec, view_query};
 use super::lower::{differs, leftover, Lower};
 use super::models::{kind_of, DynChange, DynRefresh, DynState, DynTable, KINDS};
 use super::rights::Held;
-use super::{unknown, DataLoss, TableEditor};
+use super::{unknown, DataLoss, DynReader, TableEditor};
 use crate::check::invalid;
 use crate::spec::DynModelSpec;
 use crate::{
     plan, DynExpr, DynIdent, DynModel, DynModelError, DynPlan, DynQuerySpec, DynSource, DynStep,
     ReflectOptions,
 };
+
+/// How long a change waits for a refresh of its table to end.
+const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What the caller wants.
 pub(super) enum Ask {
@@ -33,6 +37,7 @@ pub(super) enum Ask {
     CreateFrom {
         source: DynSource,
         label: String,
+        reader: DynReader,
     },
     Apply {
         old: Box<DynModelSpec>,
@@ -40,7 +45,10 @@ pub(super) enum Ask {
         /// Make this calculated column again when someone changed its formula.
         repair: Option<DynIdent>,
     },
-    ChangeQuery(DynQuerySpec),
+    ChangeQuery {
+        query: DynQuerySpec,
+        reader: DynReader,
+    },
     RenameColumn {
         from: DynIdent,
         to: DynIdent,
@@ -185,6 +193,7 @@ pub(super) async fn run(
         _ => {}
     }
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    not_refreshing(table, editor.pool()).await?;
     let mut run = Run {
         editor,
         table,
@@ -300,7 +309,7 @@ impl Changer for Run<'_> {
         }
         claimed.state = DynState::Pending;
         claimed.pending = Some(json(&pending));
-        store(&mut claimed, self.pool()).await?;
+        self.claim(&mut claimed, &pending).await?;
         self.row = Some(claimed);
         self.pending = Some(pending);
         Ok(change)
@@ -344,7 +353,11 @@ impl Changer for Run<'_> {
         // A change that began before may have put a new formula there.
         let resumed = self.was.as_ref().is_some_and(|r| r.pending.is_some());
         let unknown_formula = resumed && !self.formulas.is_empty();
+        // No catalog tells which query a view has.
+        let query = |s: &Option<DynModelSpec>| s.as_ref().and_then(|s| s.source.clone());
+        let unknown_query = resumed && query(&pending.old) != query(&pending.new);
         let unchanged = !unknown_formula
+            && !unknown_query
             && match (&pending.old, at_old) {
                 (None, None) => at_new.is_none(),
                 (Some(old), Some(f)) => {
@@ -482,24 +495,28 @@ impl Run<'_> {
                 }
                 start(None, Some(*spec), vec![DynStep::CreateTable])
             }
-            Ask::CreateFrom { source, .. } => {
+            Ask::CreateFrom { source, reader, .. } => {
                 reused(self.table)?;
                 if row.is_some_and(|r| r.state != DynState::Dropped) {
                     return Err(DynModelError::Exists {
                         table: self.table.to_string(),
                     });
                 }
-                let spec = self.answer_spec(self.table, &source, &specs_in(rows))?;
+                let specs = specs_in(rows);
+                reader.check(source.query(), |t| specs.get(t.as_str()))?;
+                let spec = self.answer_spec(self.table, &source, &specs)?;
                 start(None, Some(spec), vec![DynStep::CreateTable])
             }
-            Ask::ChangeQuery(query) => {
+            Ask::ChangeQuery { query, reader } => {
                 let old = stored()?;
+                let specs = specs_in(rows);
+                reader.check(&query, |t| specs.get(t.as_str()))?;
                 let source = match &old.source {
                     Some(DynSource::View(_)) => DynSource::View(query),
                     Some(DynSource::Summary(_)) => DynSource::Summary(query),
                     None => return Err(invalid(self.table, "a plain table has no query")),
                 };
-                let mut new = self.answer_spec(self.table, &source, &specs_in(rows))?;
+                let mut new = self.answer_spec(self.table, &source, &specs)?;
                 new.indexes.clone_from(&old.indexes);
                 let steps = match old.is_view() || old.columns == new.columns {
                     true => vec![DynStep::ChangeQuery],
@@ -677,7 +694,7 @@ impl Run<'_> {
                 limit: rules.max_changes,
             });
         }
-        crate::model::room_for(new.columns.len())
+        crate::model::room_for(new.columns.len(), self.pool())
     }
 
     /// The live table is what the row says, so the change starts from there.
@@ -730,8 +747,11 @@ impl Run<'_> {
         specs: &Specs,
     ) -> Result<DynModelSpec, DynModelError> {
         let find = |t: &DynIdent| specs.get(t.as_str());
-        let kind = self.editor.target.kind();
-        answer_spec(table, source, find, kind).map_err(|why| invalid(table, why))
+        let target = &self.editor.target;
+        let spec = answer_spec(table, source, find, target.kind());
+        // Its SQL is not too long; a view's is written again under its names.
+        let short = |s| view_query(target, source.query(), find).map(|_| s);
+        spec.and_then(short).map_err(|why| invalid(table, why))
     }
 
     /// The objects whose query reads the table, changed to follow it. An error
@@ -803,7 +823,7 @@ impl Run<'_> {
         let find = |t: &DynIdent| specs.get(t.as_str());
         let make = |spec: &DynModelSpec| {
             let source = spec.source.as_ref().expect("a view");
-            let query = view_query(&self.editor.target, source, find);
+            let query = view_query(&self.editor.target, source.query(), find);
             let query = query.map_err(|why| invalid(&spec.table, why))?;
             Ok::<_, DynModelError>(ViewChange::Make {
                 name: spec.table.to_string(),
@@ -939,6 +959,33 @@ impl Run<'_> {
         })
     }
 
+    /// Store the start of the change. It waits for no refresh, as it holds the
+    /// migrate lock: one that runs ends the change, and one that comes later
+    /// finds the table not ready.
+    async fn claim(&self, row: &mut DynTable, p: &Pending) -> Result<(), DynModelError> {
+        let pool = self.pool().clone();
+        let mut mine = row.clone();
+        let stored = atomic(&pool, {
+            let pool = pool.clone();
+            move |_tx| {
+                Box::pin(async move {
+                    lock_now(&mine.name, &pool).await?;
+                    store(&mut mine, &pool).await?;
+                    Ok::<_, DynModelError>(mine)
+                })
+            }
+        });
+        *row = stored.await.map_err(|e| busy(self.table, e))?;
+        for r in self.readers.iter().filter(|r| !r.spec.is_view()) {
+            let free = lock_now(&r.row.name, &pool).await;
+            if let Err(e) = free {
+                self.release(row.clone(), p).await?;
+                return Err(busy(self.table, e));
+            }
+        }
+        Ok(())
+    }
+
     /// Nothing ran: the row is as before.
     async fn release(&self, row: DynTable, pending: &Pending) -> Result<(), DynModelError> {
         match &self.was {
@@ -1032,6 +1079,41 @@ impl Run<'_> {
             })
         })
         .await
+    }
+}
+
+/// Lock the row of `name` until the block ends, or fail at once when a refresh
+/// holds it.
+async fn lock_now(name: &str, pool: &Pool) -> Result<(), DynModelError> {
+    let row = DynTable::objects().where_(DynTable::name.eq(name.to_owned()));
+    row.nowait().silent_on_sqlite().fetch(pool).await?;
+    Ok(())
+}
+
+/// [`DynModelError::Busy`] for a lock that another transaction holds.
+fn busy(table: &DynIdent, e: DynModelError) -> DynModelError {
+    match e {
+        DynModelError::Exec(e) if is_lock_wait(&e) => DynModelError::Busy {
+            table: table.to_string(),
+        },
+        e => e,
+    }
+}
+
+/// Wait for a refresh of `table` to end, before the change takes the migrate
+/// lock that others need.
+async fn not_refreshing(table: &DynIdent, pool: &Pool) -> Result<(), DynModelError> {
+    let until = std::time::Instant::now() + REFRESH_WAIT;
+    loop {
+        match lock_now(table.as_str(), pool)
+            .await
+            .map_err(|e| busy(table, e))
+        {
+            Err(DynModelError::Busy { .. }) if std::time::Instant::now() < until => {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            done => return done,
+        }
     }
 }
 
@@ -1203,6 +1285,7 @@ fn renamed_column(spec: &DynModelSpec, from: &DynIdent, to: &DynIdent) -> DynMod
             only.rename_column(from, to);
         }
     }
+    out.soft_delete.iter_mut().for_each(swap);
     for c in &mut out.checks {
         c.condition.rename_column(from, to);
     }
@@ -1214,6 +1297,27 @@ pub(super) fn json(v: &impl serde::Serialize) -> Value {
 }
 
 async fn store(row: &mut DynTable, pool: &Pool) -> Result<(), DynModelError> {
-    row.save(pool).await?;
-    Ok(())
+    let deep = depth(&row.spec).max(row.pending.as_ref().map_or(0, depth));
+    let saved = row.save(pool).await;
+    saved.map(drop).map_err(|e| match deep > MARIADB_JSON {
+        true => DynModelError::InvalidSpec {
+            table: row.name.clone(),
+            why: "a formula is nested deeper than this database stores: put a part of it in a \
+                  column of its own"
+                .to_owned(),
+        },
+        false => e.into(),
+    })
+}
+
+/// MariaDB stores no JSON with more levels.
+const MARIADB_JSON: usize = 31;
+
+/// How many lists and objects stand inside each other.
+fn depth(v: &serde_json::Value) -> usize {
+    match v {
+        serde_json::Value::Array(all) => 1 + all.iter().map(depth).max().unwrap_or(0),
+        serde_json::Value::Object(all) => 1 + all.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
 }

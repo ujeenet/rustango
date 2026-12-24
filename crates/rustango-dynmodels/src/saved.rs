@@ -25,6 +25,9 @@ pub struct DynQuerySpec {
     pub order: Vec<DynOrder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Count the deleted rows of `from` too, where the table marks them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_deleted: bool,
 }
 
 /// One relation a query follows, from a row to the row it points to.
@@ -44,6 +47,9 @@ pub struct DynJoin {
     /// Keep the rows that point to nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    /// Follow it to a deleted row too; without it, that row is not there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_deleted: bool,
 }
 
 impl DynJoin {
@@ -56,6 +62,7 @@ impl DynJoin {
             table,
             through: None,
             left: false,
+            with_deleted: false,
         }
     }
 
@@ -70,6 +77,13 @@ impl DynJoin {
     #[must_use]
     pub fn left(mut self) -> Self {
         self.left = true;
+        self
+    }
+
+    /// Follow the relation to a deleted row too.
+    #[must_use]
+    pub fn with_deleted(mut self) -> Self {
+        self.with_deleted = true;
         self
     }
 }
@@ -119,6 +133,7 @@ impl DynQuerySpec {
             having: None,
             order: Vec::new(),
             limit: None,
+            with_deleted: false,
         }
     }
 
@@ -179,6 +194,14 @@ impl DynQuerySpec {
     #[must_use]
     pub fn limit(mut self, n: u32) -> Self {
         self.limit = Some(n);
+        self
+    }
+
+    /// Count the deleted rows of its own table too. A joined table has
+    /// [`DynJoin::with_deleted`].
+    #[must_use]
+    pub fn with_deleted(mut self) -> Self {
+        self.with_deleted = true;
         self
     }
 
@@ -247,8 +270,16 @@ impl DynQuerySpec {
     /// Whether it names `column` of `table`.
     pub(crate) fn reads(&self, table: &DynIdent, column: &DynIdent) -> bool {
         let mut found = false;
+        self.visit(&mut |t, name| found |= name == column && t == table);
+        found
+    }
+
+    /// Every column it names, with its table.
+    pub(crate) fn visit(&self, on: &mut dyn FnMut(&DynIdent, &DynIdent)) {
         let mut see = |join: Option<&DynIdent>, name: &DynIdent| {
-            found |= name == column && self.table_of(join) == Some(table);
+            if let Some(table) = self.table_of(join) {
+                on(table, name);
+            }
         };
         for j in &self.joins {
             see(j.through.as_ref(), &j.column);
@@ -262,7 +293,6 @@ impl DynQuerySpec {
         if let Some(c) = &self.only {
             c.visit(&mut see);
         }
-        found
     }
 
     /// Follow a renamed column. The names of its outputs stay.

@@ -1223,6 +1223,9 @@ pub struct AtomicOptions {
     settings: Vec<TxSetting>,
     /// Only a begin the caller asked for; `None` is the caller's default.
     begin: Option<Begin>,
+    /// SQLite: when its running statement is interrupted.
+    #[cfg(feature = "_dynmodels")]
+    interrupt_at: Option<std::time::Instant>,
 }
 
 impl AtomicOptions {
@@ -1247,16 +1250,36 @@ impl AtomicOptions {
 
     /// PG: a read-only transaction whose statements each stop after `limit`.
     /// MySQL and MariaDB take the limit in the query, `run_time_limit`.
-    #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+    #[cfg(any(
+        feature = "_dynmodels",
+        all(feature = "admin", feature = "jobs-postgres")
+    ))]
     pub(crate) fn read_only_within(mut self, limit: Duration) -> Self {
-        let set = |name: &str, value: String| TxSetting {
-            name: name.to_owned(),
-            value,
-        };
-        self.settings.extend([
-            set("transaction_read_only", "on".to_owned()),
-            set("statement_timeout", limit.as_millis().to_string()),
-        ]);
+        self.settings.push(TxSetting {
+            name: "transaction_read_only".to_owned(),
+            value: "on".to_owned(),
+        });
+        self.each_within(limit)
+    }
+
+    /// PG: a transaction whose statements each stop after `limit`.
+    #[cfg(any(
+        feature = "_dynmodels",
+        all(feature = "admin", feature = "jobs-postgres")
+    ))]
+    pub(crate) fn each_within(mut self, limit: Duration) -> Self {
+        self.settings.push(TxSetting {
+            name: "statement_timeout".to_owned(),
+            value: limit.as_millis().to_string(),
+        });
+        self
+    }
+
+    /// SQLite: interrupt what runs in the block at `end`, also when its caller
+    /// is gone. No effect on PG and MySQL.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn interrupt_at(mut self, end: std::time::Instant) -> Self {
+        self.interrupt_at = Some(end);
         self
     }
 
@@ -1270,6 +1293,10 @@ impl AtomicOptions {
     }
 
     fn changes_the_begin(&self) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        if self.interrupt_at.is_some() {
+            return true;
+        }
         self.isolation.is_some() || !self.settings.is_empty() || self.begin.is_some()
     }
 }
@@ -1609,6 +1636,12 @@ where
     tx.on_sqlite_rollback(move || hook.store(true, Ordering::SeqCst))
         .await
         .map_err(ExecError::from)?;
+    #[cfg(feature = "_dynmodels")]
+    if let Some(end) = begin.1.interrupt_at {
+        tx.interrupt_sqlite_at(end, Arc::clone(&fatal))
+            .await
+            .map_err(ExecError::from)?;
+    }
     let state = Arc::new(tokio::sync::Mutex::new(TxState {
         tx: Some(tx),
         depth: 0,

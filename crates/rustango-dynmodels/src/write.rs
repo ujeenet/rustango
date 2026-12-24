@@ -43,27 +43,26 @@ impl DynModel {
         self.check_writable()?;
         let mut out = JsonBody::default();
         for (k, v) in values {
-            let field = self.schema.field(k);
-            match field {
-                Some(f) if f.is_credential() => {
-                    return Err(DynModelError::CredentialField {
-                        table: self.table().to_owned(),
-                        fields: vec![k.clone()],
-                    })
-                }
-                Some(f) if Self::writable(f) => {
-                    exact_decimal(f, v)?;
-                    out.set(f, v);
-                }
-                _ => {
-                    return Err(DynModelError::UnknownField {
-                        table: self.table().to_owned(),
-                        field: k.clone(),
-                    })
-                }
-            }
+            let f = self.settable(k)?;
+            exact_decimal(f, v)?;
+            out.set(f, v);
         }
         Ok(out)
+    }
+
+    /// The column `name`, when a caller may set it.
+    pub(crate) fn settable(&self, name: &str) -> Result<&'static FieldSchema, DynModelError> {
+        match self.schema.field(name) {
+            Some(f) if f.is_credential() => Err(DynModelError::CredentialField {
+                table: self.table().to_owned(),
+                fields: vec![name.to_owned()],
+            }),
+            Some(f) if Self::writable(f) => Ok(f),
+            _ => Err(DynModelError::UnknownField {
+                table: self.table().to_owned(),
+                field: name.to_owned(),
+            }),
+        }
     }
 
     fn set(&self, members: &JsonBody) -> Result<Vec<Assignment>, DynModelError> {

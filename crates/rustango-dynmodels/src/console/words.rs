@@ -98,9 +98,8 @@ fn side(e: &DynExpr) -> String {
             format!("{}({})", function.name(), args.join(", "))
         }
         DynExpr::Case { when, otherwise } => {
-            let one = |w: &DynWhen| {
-                format!("if {} then {}", condition_text(&w.condition), side(&w.then))
-            };
+            let one =
+                |w: &DynWhen| format!("if {} then {}", condition_text(&w.condition), side(&w.then));
             let mut parts: Vec<String> = when.iter().map(one).collect();
             parts.extend(otherwise.iter().map(|e| format!("else {}", side(e))));
             format!("({})", parts.join(", "))
@@ -151,6 +150,7 @@ pub(super) fn step_text(step: &DynStep) -> String {
         S::DropIndex(i) => format!("Dropped the index {i}"),
         S::AddCheck(c) => format!("Added the rule {c}"),
         S::DropCheck(c) => format!("Dropped the rule {c}"),
+        S::ChangeSoftDelete => "Changed how rows are deleted".to_owned(),
         S::ChangeQuery => "Changed the query".to_owned(),
     }
 }
@@ -227,6 +227,15 @@ pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
                     .to_owned(),
             )
         }
+        E::TenantLimit { .. } => {
+            tracing::warn!(target: "rustango::dynmodels", error = %e, "table page");
+            conflict(
+                "You have changed your tables very often. They go on working, but no more changes \
+                 fit until the person who runs the server starts it again."
+                    .to_owned(),
+            )
+        }
+        E::Forbidden { why, .. } => (StatusCode::FORBIDDEN, plain(why)),
         E::UnknownFormat { .. } => conflict(
             "A newer version of the app made this table. This one cannot show it.".to_owned(),
         ),

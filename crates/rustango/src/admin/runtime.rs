@@ -157,6 +157,9 @@ pub(crate) async fn find(mut state: AppState, parts: &mut Parts) -> Result<AppSt
     let Some(model) = model.filter(|m| m.table == table) else {
         return Ok(state);
     };
+    if let Some(served) = parts.extensions.get::<Served>() {
+        let _ = served.0.set((model, state.pool.clone()));
+    }
     state.runtime.page = Some((model, finder.listed_by()));
     for f in model.scalar_fields() {
         let Some(Relation::Fk { to, .. } | Relation::O2O { to, .. }) = f.relation else {
@@ -177,11 +180,44 @@ pub(crate) async fn find(mut state: AppState, parts: &mut Parts) -> Result<AppSt
     Ok(state)
 }
 
+/// The runtime table a request read, for [`Served::check`].
+#[derive(Clone, Default)]
+pub(crate) struct Served(
+    std::sync::Arc<std::sync::OnceLock<(&'static ModelSchema, crate::sql::Pool)>>,
+);
+
+impl Served {
+    /// `response`, or a 503 when it failed because its table changed under it.
+    pub(crate) async fn check(
+        self,
+        response: axum::response::Response,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+        let failed = response.status().is_server_error();
+        let (Some((was, pool)), Some(tables)) = (self.0.get().filter(|_| failed), admin_tables())
+        else {
+            return response;
+        };
+        let changed = match tables.find(was.table, pool).await {
+            Ok(now) => now.is_none_or(|now| !std::ptr::eq(now, *was)),
+            Err(e) => matches!(e, AdminTableError::Changing),
+        };
+        if !changed {
+            return response;
+        }
+        let table = was.table.to_owned();
+        AdminError::TableChanging { table }.into_response()
+    }
+}
+
 fn refused(table: &str, e: AdminTableError) -> AdminError {
     match e {
         AdminTableError::Shown(message) => AdminError::Conflict {
             message,
             details: serde_json::json!({ "table": table }),
+        },
+        AdminTableError::Changing => AdminError::TableChanging {
+            table: table.to_owned(),
         },
         AdminTableError::Logged(e) => AdminError::Internal(e),
     }

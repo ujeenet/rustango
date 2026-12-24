@@ -460,8 +460,10 @@ impl<'d> Sql<'d> {
                 }
                 None => {
                     self.alias_error
-                        .get_or_insert(super::SchemaAliasError::NoTenant {
-                            logical: format!("{name}'s tenant schema"),
+                        .get_or_insert(super::SchemaAliasError::Unsupported {
+                            logical: format!("the tenant schema of the runtime table {name}"),
+                            reason: "this connection names no schema-mode tenant: run the query \
+                                     on the tenant's pool, or in a transaction of it",
                         });
                 }
             },
@@ -4625,11 +4627,9 @@ fn write_function(
         // -------- text: simple FN(arg) — unary, arity-checked --------
         F::Lower => write_call_unary(b, "LOWER", args),
         F::Upper => write_call_unary(b, "UPPER", args),
+        // MySQL's own `LENGTH` counts bytes.
+        F::Length if b.d.kind() == DialectKind::Mysql => write_call_unary(b, "CHAR_LENGTH", args),
         F::Length => write_call_unary(b, "LENGTH", args),
-        F::CharLength if b.d.kind() == DialectKind::Mysql => {
-            write_call_unary(b, "CHAR_LENGTH", args)
-        }
-        F::CharLength => write_call_unary(b, "LENGTH", args),
         F::Trim => write_call_unary(b, "TRIM", args),
         F::LTrim => write_call_unary(b, "LTRIM", args),
         F::RTrim => write_call_unary(b, "RTRIM", args),
@@ -6406,27 +6406,56 @@ pub(crate) fn compile_fill(
     target: &'static ModelSchema,
     columns: &[&str],
     query: &AggregateQuery,
+    limit: std::time::Duration,
 ) -> Result<CompiledStatement, SqlError> {
     let mut b = Sql::new(d);
+    b.limit_run_time(Some(limit));
     write_insert_head(&mut b, target, columns);
     write_aggregate_as(&mut b, query, Scope::plain(query.model))?;
     b.finish()
 }
 
-/// `query` as the view `name`, in statements to run in this order. `invoker`:
+/// `query`, stopped by MySQL and MariaDB after `limit`.
+///
+/// # Errors
+/// What the writer refuses.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn compile_answer(
+    d: &dyn Dialect,
+    query: &AggregateQuery,
+    limit: std::time::Duration,
+) -> Result<CompiledStatement, SqlError> {
+    let mut b = Sql::new(d);
+    b.limit_run_time(Some(limit));
+    write_aggregate(&mut b, query)?;
+    b.finish()
+}
+
+/// `query` as the view `name` of `columns`, in statements to run in this order. `invoker`:
 /// a PostgreSQL server knows `security_invoker`, so the reader's rights count.
 #[cfg(feature = "_dynmodels")]
-pub(crate) fn create_view(d: &dyn Dialect, name: &str, query: &str, invoker: bool) -> Vec<String> {
+pub(crate) fn create_view(
+    d: &dyn Dialect,
+    name: &str,
+    columns: &[String],
+    query: &str,
+    invoker: bool,
+) -> Vec<String> {
     let view = d.quote_ident(name);
+    let columns: Vec<String> = columns.iter().map(|c| d.quote_ident(c)).collect();
+    let columns = columns.join(", ");
     match d.kind() {
         DialectKind::Mysql => vec![format!(
-            "CREATE OR REPLACE SQL SECURITY INVOKER VIEW {view} AS {query}"
+            "CREATE OR REPLACE SQL SECURITY INVOKER VIEW {view} ({columns}) AS {query}"
         )],
         DialectKind::Postgres if invoker => vec![format!(
-            "CREATE VIEW {view} WITH (security_invoker = true) AS {query}"
+            "CREATE VIEW {view} ({columns}) WITH (security_invoker = true) AS {query}"
         )],
-        DialectKind::Postgres => vec![format!("CREATE VIEW {view} AS {query}")],
-        DialectKind::Sqlite => vec![drop_view(d, name), format!("CREATE VIEW {view} AS {query}")],
+        DialectKind::Postgres => vec![format!("CREATE VIEW {view} ({columns}) AS {query}")],
+        DialectKind::Sqlite => vec![
+            drop_view(d, name),
+            format!("CREATE VIEW {view} ({columns}) AS {query}"),
+        ],
     }
 }
 
