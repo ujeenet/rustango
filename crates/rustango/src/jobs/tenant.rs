@@ -2234,16 +2234,15 @@ impl<DB: TenantDb> Turn<DB> {
         };
         if let Some(older_than) = self.reclaim_after() {
             let mut reclaimed = None;
-            // A dead pod's seat in a queue no one here runs still counts. That
-            // queue's workers may beat slower: never below the default age.
-            let seat_age = older_than.max(pg::DEFAULT_RECLAIM_AFTER);
+            // A dead pod's seat in a queue no one here runs still counts.
+            let seat_age = pg::seat_age(older_than);
             if due.stale_seat(seat_age) {
                 let reclaim = pg::reclaim_seats(
                     bg.pool(),
                     seat_age,
                     cluster.is_some(),
                     (&shape, columns),
-                    &self.slug.slug,
+                    Some(&self.slug.slug),
                 );
                 match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
                     Ok(Ok(n)) => *reclaimed.get_or_insert(0) += n,

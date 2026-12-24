@@ -1186,7 +1186,10 @@ gives the job to another worker.
 Jobs run at least once: a reclaimed job runs again, so key the job's own
 writes on `(ctx.id(), ctx.attempt())`. A queue sweeps only its own rows (its
 `queue_name`, or unnamed rows for an unnamed queue), so differently named queues
-sharing a table do not free each other's jobs. Unnamed queues share the unnamed
+sharing a table do not free each other's jobs. One exception: a job with a
+[limit](#limits-over-all-processes) whose lock is older than the threshold, and at
+least 5 minutes, is freed in every queue, so a dead worker of a queue you renamed
+does not hold the limit for good. Unnamed queues share the unnamed
 rows, so unnamed queues in several processes need the same `heartbeat_interval`.
 `reclaim_stuck_jobs` sweeps every queue's rows.
 

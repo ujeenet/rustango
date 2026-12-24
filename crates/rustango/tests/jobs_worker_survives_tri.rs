@@ -12,14 +12,15 @@
 
 use rustango::prelude::*;
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{
-    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, JobRegistry,
-    JobSink, JobState, RunHistory, UniqueKey,
+    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobLimit, JobQueue,
+    JobRegistry, JobSink, JobState, RunHistory, UniqueKey,
 };
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
@@ -1095,6 +1096,48 @@ async fn a_sweep_leaves_another_queues_rows_alone(pool: &Pool) {
     }
 }
 
+/// A dead worker's limit seat in a queue nobody runs any more is freed, so
+/// the key's next job runs; a seat two minutes old may be live and is kept.
+async fn a_dead_seat_of_a_dropped_queue_is_freed(pool: &Pool) {
+    let limit = || Dispatch::now().limit(JobLimit::new("smtp", NonZeroU32::MIN).unwrap());
+    let lock = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead:w0'",
+        pool.dialect().placeholder(1)
+    );
+    for (minutes, freed) in [(60, true), (2, false)] {
+        rustango::sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
+            .await
+            .expect("clear");
+        let dropped = queue(pool, 1, Duration::from_secs(10)).await;
+        let held = Tick {
+            token: token(pool, "dropped_queue"),
+        };
+        let dropped = dropped.queue_name("before");
+        dropped.enqueue(&held, limit()).await.unwrap();
+        let since = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+        rustango::sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(since)], pool)
+            .await
+            .expect("lock as a dead worker");
+        let next = token(pool, &format!("renamed_queue_{minutes}"));
+        let q = queue(pool, 1, Duration::from_millis(10))
+            .await
+            .reclaim_stuck_after(Duration::from_millis(50))
+            .queue_name("after");
+        let tick = Tick {
+            token: next.clone(),
+        };
+        q.enqueue(&tick, limit()).await.unwrap();
+        q.start().await;
+        if freed {
+            wait_for("the job behind a dead seat", || counts(&next).1 == 1).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!(counts(&next).1, 0, "a live seat was taken away");
+        }
+        q.shutdown().await;
+    }
+}
+
 /// A threshold of five heartbeats leaves a live long job alone.
 async fn the_sweep_does_not_reclaim_a_live_job(pool: &Pool) {
     let slow = token(pool, "sweep_live");
@@ -2037,6 +2080,7 @@ tri_dialect_test! {
         a_row_out_of_attempts_is_dead_lettered_not_run,
         a_dead_workers_row_is_reclaimed_while_running,
         a_dead_workers_row_is_reclaimed_at_boot,
+        a_dead_seat_of_a_dropped_queue_is_freed,
         the_sweep_does_not_reclaim_a_live_job,
         a_heartbeat_keeps_a_long_job_leased,
         a_reclaim_beside_heartbeats_does_not_fail,
