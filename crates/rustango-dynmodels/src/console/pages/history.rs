@@ -18,6 +18,7 @@ struct Entry {
 }
 
 /// A name of the table, and when it had it.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 struct Named {
     name: String,
     since: DateTime<Utc>,
@@ -28,6 +29,7 @@ struct Named {
 pub(super) async fn of(page: &Page, row: &DynTable) -> Vec<Value> {
     let changes = changes(page, &row.name).await.unwrap_or_default();
     let mut all: Vec<Entry> = changes.iter().map(entry).collect();
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     all.extend(rights_given(page, &named(&row.name, &changes)).await);
     // Stable: what is of one moment stays in its order.
     all.sort_by(|a, b| b.at.cmp(&a.at));
@@ -40,6 +42,7 @@ pub(super) async fn of(page: &Page, row: &DynTable) -> Vec<Value> {
 }
 
 /// The names `changes` tell of, back to the oldest of them.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 fn named(now: &str, changes: &[DynChange]) -> Vec<Named> {
     let Some(oldest) = changes.last() else {
         let since = DateTime::UNIX_EPOCH;
@@ -132,11 +135,6 @@ fn entry(c: &DynChange) -> Entry {
         who: c.who.clone(),
         said,
     }
-}
-
-#[cfg(not(any(feature = "tenancy", feature = "admin-staff")))]
-async fn rights_given(_: &Page, _: &[Named]) -> Vec<Entry> {
-    Vec::new()
 }
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
