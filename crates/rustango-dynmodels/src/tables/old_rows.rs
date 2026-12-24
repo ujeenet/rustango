@@ -2,13 +2,15 @@
 //! row there before it changes, so its columns must hold all that ever stood in
 //! the first table: it only grows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustango::__dynmodels::{trigger_names, DdlTarget, KeepOld, RowTriggers, TriggerChange};
 
 use super::change::{self, Ask};
+use super::refresh::ready;
 use super::{unknown, DataLoss, DynTable, TableEditor};
 use crate::check::{invalid, MAX_DIGITS};
+use crate::names::MadeOf;
 use crate::plan::retype;
 use crate::spec::{DynColumn, DynModelSpec, DynOldRows};
 use crate::{
@@ -30,43 +32,60 @@ impl TableEditor {
     ///
     /// # Errors
     /// As [`Self::apply`] and [`Self::create`]; [`DynModelError::InvalidSpec`]
-    /// where the database cannot do it for this table.
+    /// where the database cannot do it for this table; [`DynModelError::Exists`]
+    /// when there are old rows of another table that had this name.
     pub async fn keep_old_rows(&self, table: &DynIdent) -> Result<DynTable, DynModelError> {
         let old = self.get(table.as_str()).await?.table_spec()?;
         let mut new = old.clone();
         let into = DynIdent::new(format!("{table}_old"))?;
-        let keep = || DynOldRows::new(into);
-        let keep = new.old_rows.get_or_insert_with(keep).clone();
-        new.validate(self.target.kind())?;
-        match self.get(keep.table.as_str()).await {
-            Ok(_) => {}
+        let keep = new.old_rows.get_or_insert_with(|| DynOldRows::new(into));
+        keep.stopped = false;
+        let there = keep.table.clone();
+        match self.get(there.as_str()).await {
+            Ok(row) => {
+                // Rows of a table that had this name before are not its own.
+                if old.old_rows.is_none() && self.has_rows(&row).await? {
+                    return Err(DynModelError::Exists {
+                        table: there.to_string(),
+                    });
+                }
+                new.validate(self.target.kind())?;
+            }
             Err(DynModelError::NotFound { .. }) => {
-                let (_, spec) = fit(&new, None, None)?;
+                keep.named.clear();
+                new.validate(self.target.kind())?;
+                let (keep, spec) = fit(&new, None, &BTreeSet::new())?;
+                new.old_rows = Some(keep);
                 let label = format!("Old rows of {table}");
-                self.run(
-                    &keep.table,
-                    Ask::MakeOwn {
-                        spec: Box::new(spec),
-                        label,
-                    },
-                    DataLoss::Refuse,
-                )
-                .await?;
+                let ask = Ask::MakeOwn {
+                    spec: Box::new(spec),
+                    label,
+                };
+                self.run(&there, ask, DataLoss::Refuse).await?;
             }
             Err(e) => return Err(e),
         }
-        self.widen(&old, &mut new).await?;
+        self.widen(&mut new).await?;
         self.own(table, old, new).await
     }
 
-    /// Keep no more old rows of `table`. Those that are there stay.
+    async fn has_rows(&self, row: &DynTable) -> Result<bool, DynModelError> {
+        let spec = ready(row)?;
+        let model = DynModel::from_spec(&spec, ReflectOptions::default(), self.pool()).await?;
+        model.objects().exists(self.pool()).await
+    }
+
+    /// Keep no more old rows of `table`. Those that are there stay, and
+    /// [`Self::keep_old_rows`] goes on with them.
     ///
     /// # Errors
     /// As [`Self::apply`].
     pub async fn stop_keeping(&self, table: &DynIdent) -> Result<DynTable, DynModelError> {
         let old = self.get(table.as_str()).await?.table_spec()?;
         let mut new = old.clone();
-        new.old_rows = None;
+        if let Some(keep) = &mut new.old_rows {
+            keep.stopped = true;
+        }
         self.own(table, old, new).await
     }
 
@@ -125,33 +144,52 @@ impl TableEditor {
 
     /// Make room for the rows of `new` in the table of its old rows, before the
     /// table itself changes: what is there too early does no harm.
-    pub(super) async fn widen(
-        &self,
-        old: &DynModelSpec,
-        new: &mut DynModelSpec,
-    ) -> Result<(), DynModelError> {
-        let Some(keep) = &new.old_rows else {
+    pub(super) async fn widen(&self, new: &mut DynModelSpec) -> Result<(), DynModelError> {
+        let Some((was, wide)) = self.room(new).await? else {
             return Ok(());
         };
-        let table = keep.table.clone();
-        let was = self.get(table.as_str()).await?.table_spec()?;
-        let (keep, wide) = fit(new, Some(old), Some(&was))?;
-        new.old_rows = Some(keep);
-        if wide != was {
-            self.own(&table, was, wide).await?;
+        self.own(&was.table.clone(), was, wide).await.map(drop)
+    }
+
+    /// Choose the places of `new` there; the table of old rows now and as it
+    /// must be, when it is not wide enough.
+    pub(super) async fn room(
+        &self,
+        new: &mut DynModelSpec,
+    ) -> Result<Option<(DynModelSpec, DynModelSpec)>, DynModelError> {
+        let Some(keep) = new.keeps() else {
+            return Ok(None);
+        };
+        let was = self.get(keep.table.as_str()).await?.table_spec()?;
+        // A place that a change made before it failed holds nothing.
+        let mut unused = BTreeSet::new();
+        let others = new
+            .columns
+            .iter()
+            .filter(|c| !keep.named.contains_key(&c.name));
+        for c in others.filter(|c| was.column(c.name.as_str()).is_some()) {
+            let there = DynModel::from_spec(&was, ReflectOptions::default(), self.pool()).await?;
+            let used = there.objects().with_secrets();
+            let used = used.filter(&format!("{}__isnull", c.name), false);
+            if !used.exists(self.pool()).await? {
+                unused.insert(c.name.clone());
+            }
         }
-        Ok(())
+        let (keep, wide) = fit(new, Some(&was), &unused)?;
+        wide.validate(self.target.kind())?;
+        new.old_rows = Some(keep);
+        Ok((wide != was).then_some((was, wide)))
     }
 }
 
 /// Where each column of `base` goes, and the spec of the table of old rows that
-/// holds them. `before` is the table before this change and `was` that spec now.
+/// holds them. `was` is that spec now, and nothing ever stood in its columns
+/// `unused`.
 pub(super) fn fit(
     base: &DynModelSpec,
-    before: Option<&DynModelSpec>,
     was: Option<&DynModelSpec>,
+    unused: &BTreeSet<DynIdent>,
 ) -> Result<(DynOldRows, DynModelSpec), DynModelError> {
-    let bad = |why: String| invalid(&base.table, why);
     let mut keep = base.old_rows.clone().expect("it keeps old rows");
     let source = DynSource::OldRows(base.table.clone());
     let mut spec = match was {
@@ -173,51 +211,46 @@ pub(super) fn fit(
             spec
         }
     };
-    let known = |c: &DynColumn| before.is_some_and(|b| b.column(c.name.as_str()).is_some());
-    let (old, new): (Vec<_>, Vec<_>) = base.columns.iter().partition(|c| known(c));
-    let mut taken: Vec<DynIdent> = [KEY, AT, WHAT]
-        .into_iter()
-        .map(DynIdent::column)
-        .collect::<Result<_, _>>()?;
     let mut named = BTreeMap::new();
-    for c in old.into_iter().chain(new) {
-        let first = keep.named.get(&c.name).unwrap_or(&c.name).clone();
-        let mut place = None;
-        for n in 1..=base.columns.len() + 2 {
-            let name = match n {
-                1 => first.clone(),
-                n => DynIdent::column(format!("{first}_{n}"))?,
-            };
-            if taken.contains(&name) {
-                continue;
-            }
-            let Some(there) = spec.columns.iter_mut().find(|t| t.name == name) else {
-                spec.columns.push(plain(c, &name));
-                place = Some(name);
-                break;
-            };
-            // An older column of this name may hold something else.
-            if let Some(wide) = holding_both(there, c) {
-                wide.clone_into(there);
-                place = Some(name);
-                break;
-            }
-        }
-        let place =
-            place.ok_or_else(|| bad(format!("`{}` has no place in `{}`", c.name, keep.table)))?;
-        taken.push(place.clone());
-        if place != c.name {
-            named.insert(c.name.clone(), place);
-        }
+    for c in &base.columns {
+        // Its own place, as long as what it holds fits there.
+        let own = keep.named.get(&c.name).or_else(|| unused.get(&c.name));
+        let there = own.and_then(|own| spec.columns.iter_mut().find(|t| t.name == *own));
+        let wide = there.and_then(|there| Some((holding_both(there, c)?, there)));
+        let place = if let Some((wide, there)) = wide {
+            wide.clone_into(there);
+            there.name.clone()
+        } else {
+            let place = free_name(&c.name, &spec)?;
+            spec.columns.push(plain(c, &place));
+            place
+        };
+        named.insert(c.name.clone(), place);
     }
     keep.named = named;
     if spec.indexes.is_empty() {
-        let key = base.key().ok_or_else(|| bad("it has no key".to_owned()))?;
+        let key = base.key();
+        let key = key.ok_or_else(|| invalid(&base.table, "it has no key".to_owned()))?;
         let key = keep.place(&key.name).clone();
         let name = DynIdent::new(format!("{}_key", keep.table))?;
-        spec.indexes.push(DynIndex::new(name, vec![key]));
+        let mut index = DynIndex::new(name, vec![key]);
+        index.made_of = Some(MadeOf::Words("key".to_owned()));
+        spec.indexes.push(index);
     }
     Ok((keep, spec))
+}
+
+/// `name`, or `name_2` and so on: a place where nothing ever stood.
+fn free_name(name: &DynIdent, spec: &DynModelSpec) -> Result<DynIdent, DynModelError> {
+    // Room for the number, as a name has 63 letters.
+    let short: String = name.as_str().chars().take(60).collect();
+    let mut place = name.clone();
+    let mut n = 1;
+    while spec.column(place.as_str()).is_some() {
+        n += 1;
+        place = DynIdent::column(format!("{short}_{n}"))?;
+    }
+    Ok(place)
 }
 
 /// `c` as a column that only keeps its values.
@@ -252,7 +285,7 @@ fn holding_both(there: &DynColumn, c: &DynColumn) -> Option<DynColumn> {
 
 /// What the triggers of `spec` do; `None` when it has none.
 pub(super) fn triggers_of(spec: &DynModelSpec) -> Option<RowTriggers> {
-    if spec.touched.is_none() && spec.old_rows.is_none() {
+    if spec.touched.is_none() && spec.keeps().is_none() {
         return None;
     }
     let plain = spec.columns.iter().filter(|c| c.generated.is_none());
@@ -271,7 +304,7 @@ pub(super) fn triggers_of(spec: &DynModelSpec) -> Option<RowTriggers> {
         key: spec.key()?.name.to_string(),
         columns: plain.map(|c| c.name.to_string()).collect(),
         touched: spec.touched.as_ref().map(ToString::to_string),
-        keep: spec.old_rows.as_ref().map(keep),
+        keep: spec.keeps().map(keep),
     })
 }
 

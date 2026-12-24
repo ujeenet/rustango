@@ -1,6 +1,6 @@
 //! Formulas with a name, in every place.
 
-use rustango::sql::raw_query_pool;
+use rustango::sql::{raw_query_pool, CounterPool as _};
 use rustango::testkit::matrix::live_lock;
 use serde_json::{json, Value};
 
@@ -237,6 +237,11 @@ async fn a_formula_in_use_stays_right() {
         let more = margin("price - cost + 1");
         refused!(e.change_function(&more).await, Drifted, at);
         assert_eq!(gains(e).await, [json!("14.02"), json!("0.50")], "{at}");
+        assert_eq!(
+            e.functions().await.unwrap().get("margin"),
+            Some(&margin("price - cost")),
+            "{at}"
+        );
         let column = format!("ALTER TABLE {} DROP COLUMN {}", q("ud_goods"), q("odd"));
         raw(&column, &p.ddl).await;
         e.change_function(&more)
@@ -293,5 +298,222 @@ async fn a_formula_in_use_stays_right() {
         let why = refused!(e.create(&spec, "").await, InvalidSpec, at);
         assert!(why.contains("there is no formula"), "{at}: {why}");
         assert_eq!(e.functions().await.unwrap().iter().count(), 0, "{at}");
+    }
+}
+
+/// A change that cannot end leaves the formula and every table as they were.
+#[tokio::test]
+async fn a_new_formula_is_checked_before_anything_changes() {
+    let _g = live_lock().lock().await;
+    for p in places("a_new_formula_is_checked_before_anything_changes").await {
+        let (e, at) = (&p.editor, p.label);
+        goods(&p).await;
+        let same = async |why: &str| {
+            let now = e.functions().await.unwrap();
+            assert_eq!(
+                now.get("margin"),
+                Some(&margin("price - cost")),
+                "{at}: {why}"
+            );
+            assert_eq!(
+                gains(e).await,
+                [json!("14.02"), json!("0.50")],
+                "{at}: {why}"
+            );
+        };
+        let before = e.get("ud_goods").await.unwrap().version;
+
+        // Both goods would break the rule of the table.
+        let why = refused!(
+            e.change_function(&margin("cost - price")).await,
+            InvalidSpec,
+            at
+        );
+        assert!(why.contains("ud_goods_no_loss"), "{at}: {why}");
+        same("a broken rule").await;
+
+        // The formula, the table and the summary table need three changes.
+        let half = margin("(price - cost) * 0.5");
+        let made = DynChange::objects().count(e.pool()).await.unwrap();
+        let mut few = e.clone();
+        few.rules.max_changes = u64::try_from(made).unwrap() + 2;
+        refused!(few.change_function(&half).await, Limit, at);
+        same("too many changes").await;
+
+        // Another tool reads the column that must be made again.
+        let q = |s: &str| p.ddl.dialect().quote_ident(s);
+        let (view, gain) = (q("alien"), q("gain"));
+        raw(
+            &format!("CREATE VIEW {view} AS SELECT {gain} FROM {}", q("ud_goods")),
+            &p.ddl,
+        )
+        .await;
+        let why = refused!(e.change_function(&half).await, StillUsed, at);
+        assert!(why.contains("alien"), "{at}: {why}");
+        same("a view of another tool").await;
+        raw(&format!("DROP VIEW {view}"), &p.ddl).await;
+
+        assert_eq!(e.get("ud_goods").await.unwrap().version, before, "{at}");
+        few.rules.max_changes += 1;
+        few.change_function(&half)
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(gains(e).await, [json!("7.010"), json!("0.250")], "{at}");
+    }
+}
+
+/// A rule over the calculated column sees its new value.
+#[tokio::test]
+async fn a_rule_over_a_calculated_column_is_checked_too() {
+    let _g = live_lock().lock().await;
+    for p in places("a_rule_over_a_calculated_column_is_checked_too").await {
+        let (e, at) = (&p.editor, p.label);
+        e.create_function(&margin("price - cost"), "")
+            .await
+            .unwrap();
+        let all = e.functions().await.unwrap();
+        let cash = |n: &str| col(n, DynType::Decimal).decimal(12, 2);
+        let spec = table("ud_goods", vec![cash("price"), cash("cost")])
+            .calculated(id("gain"), all.parse("margin(price, cost)").unwrap())
+            .unwrap()
+            .check(DynCheck::new(
+                id("ud_goods_g"),
+                all.parse_condition("gain > 5").unwrap(),
+            ));
+        e.create(&spec, "").await.unwrap();
+        let new = row(json!({"price": "10", "cost": "3"}));
+        model(e, "ud_goods")
+            .await
+            .insert(&new, e.pool())
+            .await
+            .unwrap();
+        let why = refused!(
+            e.change_function(&margin("price - cost - 2")).await,
+            InvalidSpec,
+            at
+        );
+        assert!(why.contains("ud_goods_g"), "{at}: {why}");
+        assert_eq!(gains(e).await, [json!("7.00")], "{at}");
+        assert_eq!(
+            e.functions().await.unwrap().get("margin"),
+            Some(&margin("price - cost")),
+            "{at}"
+        );
+        e.change_function(&margin("price - cost - 1"))
+            .await
+            .unwrap();
+        assert_eq!(gains(e).await, [json!("6.00")], "{at}");
+    }
+}
+
+/// A summary table that calls the formula and reads what it changes, and one
+/// that reads this one: both follow, and both have an answer.
+#[tokio::test]
+async fn summary_tables_follow_a_formula_and_are_filled() {
+    let _g = live_lock().lock().await;
+    for p in places("summary_tables_follow_a_formula_and_are_filled").await {
+        let (e, at) = (&p.editor, p.label);
+        goods(&p).await;
+        let all_of = e.functions().await.unwrap();
+        let (app, sum) = (DynReader::app(), DynTotal::Sum);
+        let q = DynQuerySpec::new(id("ud_goods"))
+            .total(id("sum"), sum, DynExpr::column(id("gain")))
+            .total(id("one"), sum, all_of.parse("margin(price, cost)").unwrap());
+        e.create_summary(&id("ud_z_first"), &q, "", &app)
+            .await
+            .unwrap();
+        let q = DynQuerySpec::new(id("ud_z_first"))
+            .total(id("again"), sum, DynExpr::column(id("sum")))
+            .total(id("less"), sum, all_of.parse("margin(sum, 1)").unwrap());
+        e.create_summary(&id("ud_a_second"), &q, "", &app)
+            .await
+            .unwrap();
+        // It was never asked, so it stays empty.
+        let q = DynQuerySpec::new(id("ud_goods")).total(
+            id("sum"),
+            sum,
+            all_of.parse("margin(price, cost)").unwrap(),
+        );
+        e.create_summary(&id("ud_never"), &q, "", &app)
+            .await
+            .unwrap();
+        for name in ["ud_sums", "ud_z_first", "ud_a_second"] {
+            e.refresh(&id(name)).await.unwrap();
+        }
+        let half = margin("(price - cost) * 0.5");
+        e.change_function(&half)
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(gains(e).await, [json!("7.010"), json!("0.250")], "{at}");
+        assert_eq!(all(e, "ud_sums").await, [json!({"sum": "3.755"})], "{at}");
+        assert_eq!(
+            all(e, "ud_z_first").await,
+            [json!({"sum": "7.260", "one": "3.755"})],
+            "{at}"
+        );
+        let second = json!({"again": "7.260", "less": "3.130"});
+        assert_eq!(all(e, "ud_a_second").await, [second], "{at}");
+        assert_eq!(all(e, "ud_never").await, [] as [Value; 0], "{at}");
+    }
+}
+
+/// Another tool keeps its view and its rights while the types stay.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_function_is_replaced_in_place() {
+    let _g = live_lock().lock().await;
+    for p in places("a_function_is_replaced_in_place").await {
+        let (e, at) = (&p.editor, p.label);
+        if !at.starts_with('p') {
+            continue;
+        }
+        e.create_function(&margin("price - cost"), "")
+            .await
+            .unwrap();
+        raw("CREATE VIEW alien AS SELECT ud_margin(10, 4) AS m", &p.ddl).await;
+        raw(
+            "REVOKE EXECUTE ON FUNCTION ud_margin(numeric, numeric) FROM PUBLIC",
+            &p.ddl,
+        )
+        .await;
+        // A second one of that name, with other arguments, is not ours.
+        raw(
+            "CREATE FUNCTION ud_margin(n text) RETURNS text LANGUAGE sql AS 'SELECT n'",
+            &p.ddl,
+        )
+        .await;
+        let more = margin("price - cost + 1");
+        e.change_function(&more)
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(told("SELECT m::text FROM alien", e).await, "7.00", "{at}");
+        let closed = "SELECT has_function_privilege('public', oid, 'EXECUTE')::text FROM pg_proc \
+                      WHERE proname = 'ud_margin' AND pronargs = 2 \
+                      AND pronamespace = current_schema()::regnamespace";
+        assert_eq!(told(closed, e).await, "false", "{at}");
+        // Another result needs another function, which the view does not let go.
+        refused!(
+            e.change_function(&margin("if(price > cost, 1, 0)")).await,
+            Ddl,
+            at
+        );
+        assert_eq!(
+            e.functions().await.unwrap().get("margin"),
+            Some(&more),
+            "{at}"
+        );
+        raw("DROP VIEW alien", &p.ddl).await;
+        e.change_function(&margin("if(price > cost, 1, 0)"))
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(told("SELECT ud_margin(10, 4)::text", e).await, "1", "{at}");
+        e.drop_function(&id("margin"))
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(
+            told("SELECT ud_margin('mine'::text)", e).await,
+            "mine",
+            "{at}"
+        );
     }
 }

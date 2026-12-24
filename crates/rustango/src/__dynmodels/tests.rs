@@ -24,6 +24,7 @@ const NAMES: &[&str] = &[
     "fn check_cursor_field",
     "fn check_json_path",
     "fn column_slot",
+    "fn column_slots",
     "fn database_answer",
     "fn fk_constraint_name",
     "fn held_now",

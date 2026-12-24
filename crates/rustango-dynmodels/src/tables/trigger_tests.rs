@@ -289,6 +289,213 @@ async fn keeping_ends_and_begins_again() {
     }
 }
 
+/// A renamed column goes on in its first place after a pause, and a new column
+/// never gets the place of another one.
+#[tokio::test]
+async fn a_pause_mixes_no_columns() {
+    let _g = live_lock().lock().await;
+    for p in places("a_pause_mixes_no_columns").await {
+        let (e, t) = (&p.editor, id("ud_prices"));
+        let at = p.label;
+        let ok = |x: DynModelError| -> DynModelError { panic!("{at}: {x}") };
+        let touch = async |new: Value| {
+            let m = model(e, "ud_prices").await;
+            let done = m.update(1_i64, &row(new), e.pool()).await;
+            done.unwrap_or_else(|x| panic!("{at}: {x}"));
+        };
+        both(&p).await;
+        put(e, "ud_prices", json!({"name": "pen", "price": 1})).await;
+        touch(json!({"price": 2})).await;
+        e.rename_column(&t, &id("price"), &id("cost"))
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.add_column(&t, col("price", DynType::I64).nullable())
+            .await
+            .map_err(ok)
+            .unwrap();
+        touch(json!({"price": 100})).await;
+        e.stop_keeping(&t).await.map_err(ok).unwrap();
+        // A name in use before the pause is another column after it.
+        e.drop_column(&t, &id("name"), DataLoss::Allow)
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.add_column(&t, text("name", 20).nullable())
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.rename_column(&t, &id("cost"), &id("paid"))
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.keep_old_rows(&t).await.map_err(ok).unwrap();
+        e.keep_old_rows(&t).await.map_err(ok).unwrap();
+        touch(json!({"paid": 3, "name": "new"})).await;
+        touch(json!({"paid": 4})).await;
+        let old = kept(e, "ud_prices_old", &["price", "price_2", "name", "name_2"]).await;
+        let want = [
+            json!(["update", 1, null, "pen", null]),
+            json!(["update", 2, null, "pen", null]),
+            json!(["update", 2, 100, null, null]),
+            json!(["update", 3, 100, null, "new"]),
+        ];
+        assert_eq!(old, want, "{at}");
+
+        // Without a pause too, a column that comes back is a new one.
+        e.drop_column(&t, &id("price"), DataLoss::Allow)
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.add_column(&t, col("price", DynType::I64).nullable())
+            .await
+            .map_err(ok)
+            .unwrap();
+        touch(json!({"price": 7})).await;
+        touch(json!({"price": 8})).await;
+        let old = kept(e, "ud_prices_old", &["price", "price_2", "price_3"]).await;
+        assert_eq!(old[5], json!(["update", 4, null, 7]), "{at}");
+        e.check(&t).await.map_err(ok).unwrap();
+        e.check(&id("ud_prices_old")).await.map_err(ok).unwrap();
+        // Paused, its old rows may go.
+        e.stop_keeping(&t).await.map_err(ok).unwrap();
+        e.drop_table(&id("ud_prices_old"), DataLoss::Allow)
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.keep_old_rows(&t).await.map_err(ok).unwrap();
+        touch(json!({"price": 9})).await;
+        assert_eq!(
+            kept(e, "ud_prices_old", &["price"]).await,
+            [json!(["update", 8])],
+            "{at}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_new_table_does_not_go_on_with_old_rows_of_another() {
+    let _g = live_lock().lock().await;
+    for p in places("a_new_table_does_not_go_on_with_old_rows_of_another").await {
+        let (e, t) = (&p.editor, id("ud_prices"));
+        let at = p.label;
+        let ok = |x: DynModelError| -> DynModelError { panic!("{at}: {x}") };
+        both(&p).await;
+        put(e, "ud_prices", json!({"name": "pen", "price": 1})).await;
+        model(e, "ud_prices")
+            .await
+            .delete(1_i64, e.pool())
+            .await
+            .unwrap();
+        e.drop_table(&t, DataLoss::Allow).await.map_err(ok).unwrap();
+        e.create(&prices(), "").await.map_err(ok).unwrap();
+        refused!(e.keep_old_rows(&t).await, Exists, at);
+        assert!(
+            e.get("ud_prices")
+                .await
+                .unwrap()
+                .table_spec()
+                .unwrap()
+                .old_rows
+                .is_none(),
+            "{at}"
+        );
+        // Under another name they stay, and the new table has its own.
+        e.rename_table(&id("ud_prices_old"), &id("ud_prices_2025"))
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.keep_old_rows(&t).await.map_err(ok).unwrap();
+        put(e, "ud_prices", json!({"name": "cup", "price": 5})).await;
+        model(e, "ud_prices")
+            .await
+            .delete(1_i64, e.pool())
+            .await
+            .unwrap();
+        for (table, name) in [("ud_prices_old", "cup"), ("ud_prices_2025", "pen")] {
+            assert_eq!(
+                kept(e, table, &["name"]).await,
+                [json!(["delete", name])],
+                "{at}"
+            );
+        }
+    }
+}
+
+/// Two writes of one transaction have two times.
+#[tokio::test]
+async fn an_old_row_has_the_time_of_its_write() {
+    let _g = live_lock().lock().await;
+    for p in places("an_old_row_has_the_time_of_its_write").await {
+        let (e, at) = (&p.editor, p.label);
+        both(&p).await;
+        put(e, "ud_prices", json!({"name": "pen", "price": 1})).await;
+        let m = model(e, "ud_prices").await;
+        let mut tx = rustango::sql::transaction_pool(e.pool()).await.unwrap();
+        for price in [2, 3] {
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            m.update_on(1_i64, &row(json!({"price": price})), &mut tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let old = all(e, "ud_prices_old", "old_id").await;
+        assert_ne!(old[0]["old_at"], old[1]["old_at"], "{at}: {old:?}");
+        assert_ne!(old[0]["seen"], old[1]["seen"], "{at}: {old:?}");
+    }
+}
+
+/// The table of old rows has more room than the table, and says when it is full.
+#[tokio::test]
+async fn a_wide_table_keeps_its_old_rows() {
+    let _g = live_lock().lock().await;
+    for p in places("a_wide_table_keeps_its_old_rows").await {
+        let (e, t) = (&p.editor, id("ud_wide"));
+        let at = p.label;
+        let ok = |x: DynModelError| -> DynModelError { panic!("{at}: {x}") };
+        let cells =
+            |from: i32, to: i32| (from..to).map(|n| col(&format!("c{n}"), DynType::I64).nullable());
+        e.create(&table("ud_wide", cells(1, 50).collect()), "")
+            .await
+            .map_err(ok)
+            .unwrap();
+        e.keep_old_rows(&t).await.map_err(ok).unwrap();
+        // 3 of its own and 50: there are 64 places.
+        for (from, n) in [(50, 11), (61, 1)] {
+            let old = e.get("ud_wide").await.unwrap().table_spec().unwrap();
+            let mut new = old.clone();
+            new.columns.truncate(50 - n);
+            new.columns
+                .extend(cells(from, from + i32::try_from(n).unwrap()));
+            let done = e.apply(&old, &new, DataLoss::Allow).await;
+            if n == 11 {
+                done.map_err(ok).unwrap();
+                continue;
+            }
+            let why = refused!(done, InvalidSpec, at);
+            assert!(
+                why.contains("ud_wide_old") && why.contains("64"),
+                "{at}: {why}"
+            );
+        }
+        // Every other change still goes.
+        let index = crate::DynIndex::new(id("ud_wide_i"), vec![id("c1")]);
+        e.add_index(&t, index).await.map_err(ok).unwrap();
+        e.rename_column(&t, &id("c1"), &id("first"))
+            .await
+            .map_err(ok)
+            .unwrap();
+        put(e, "ud_wide", json!({"first": 1, "c60": 60})).await;
+        model(e, "ud_wide")
+            .await
+            .delete(1_i64, e.pool())
+            .await
+            .unwrap();
+        let old = kept(e, "ud_wide_old", &["c1", "c60"]).await;
+        assert_eq!(old, [json!(["delete", 1, 60])], "{at}");
+    }
+}
+
 /// Drop the trigger that keeps an updated row, as another tool would.
 async fn lose(p: &Place) {
     let name = p.ddl.dialect().quote_ident("ud_prices_old_u");
@@ -466,4 +673,58 @@ async fn a_table_without_its_triggers_is_not_ready() {
 async fn all_seen(e: &TableEditor) -> bool {
     let rows = all(e, "ud_prices", "id").await;
     !rows.is_empty() && rows.iter().all(|r| r["seen"].is_string())
+}
+
+/// A login of another tool writes with the grants of the guide, not without.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn another_login_needs_two_grants_for_old_rows() {
+    use rustango::sql::{raw_execute_on, transaction_pool};
+    let _g = live_lock().lock().await;
+    for p in places("another_login_needs_two_grants_for_old_rows").await {
+        let e = &p.editor;
+        if p.label != "postgres" {
+            continue;
+        }
+        both(&p).await;
+        put(e, "ud_prices", json!({"name": "pen", "price": 1})).await;
+        let tool = format!("tapi_tool_{}", std::process::id());
+        raw(&format!("CREATE ROLE {tool}"), e.pool()).await;
+        raw(&format!("GRANT USAGE ON SCHEMA public TO {tool}"), e.pool()).await;
+        raw(
+            &format!("GRANT SELECT, UPDATE ON ud_prices TO {tool}"),
+            e.pool(),
+        )
+        .await;
+        let write = async || {
+            let mut tx = transaction_pool(e.pool()).await.unwrap();
+            let role = format!("SET LOCAL ROLE {tool}");
+            raw_execute_on(&role, Vec::new(), &mut tx).await.unwrap();
+            let sql = "UPDATE ud_prices SET price = price + 1";
+            let done = raw_execute_on(sql, Vec::new(), &mut tx).await;
+            tx.commit().await.unwrap();
+            done
+        };
+        let without = write().await.unwrap_err().to_string();
+        raw(
+            &format!("GRANT INSERT ON ud_prices_old TO {tool}"),
+            e.pool(),
+        )
+        .await;
+        let sequence = "ud_prices_old_old_id_seq";
+        raw(
+            &format!("GRANT USAGE ON SEQUENCE {sequence} TO {tool}"),
+            e.pool(),
+        )
+        .await;
+        let with = write().await;
+        raw(&format!("DROP OWNED BY {tool}"), e.pool()).await;
+        raw(&format!("DROP ROLE {tool}"), e.pool()).await;
+        assert!(without.contains("ud_prices_old"), "{without}");
+        assert_eq!(with.unwrap(), 1);
+        assert_eq!(
+            kept(e, "ud_prices_old", &["price"]).await,
+            [json!(["update", 1])]
+        );
+    }
 }

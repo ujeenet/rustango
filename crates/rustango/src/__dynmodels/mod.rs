@@ -42,9 +42,9 @@ pub use admin::{
     AdminRows, AdminTable, AdminTableError, AdminTableName, AdminTables, HeldNow,
 };
 pub use ddl::{
-    answer_cell, apply_change, column_slot, fk_constraint_name, own_function, query_slot,
-    server_version, table_slot, trigger_names, unique_constraint_name, ChangeError, Changer,
-    DdlTarget, Found, FunctionChange, KeepOld, RowTriggers, StoredQuery, TableChange,
+    answer_cell, apply_change, column_slot, column_slots, fk_constraint_name, own_function,
+    query_slot, server_version, table_slot, trigger_names, unique_constraint_name, ChangeError,
+    Changer, DdlTarget, Found, FunctionChange, KeepOld, RowTriggers, StoredQuery, TableChange,
     TriggerChange, ViewChange,
 };
 pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};

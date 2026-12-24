@@ -1417,6 +1417,32 @@ pub(crate) async fn own_function(pool: &Pool, name: &str) -> Result<Option<bool>
     Ok((!rows.is_empty()).then(|| rows.iter().all(|r| r.0)))
 }
 
+/// The arguments of each PostgreSQL function `name` that rustango wrote, and
+/// whether it can be replaced by one `like` this.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn own_functions(
+    pool: &Pool,
+    name: &str,
+    like: Option<&crate::sql::routines::Signature>,
+) -> Result<Vec<(String, bool)>, CatalogError> {
+    let sql = "SELECT pg_get_function_identity_arguments(oid), \
+                      COALESCE(oid = to_regprocedure($3)::oid \
+                          AND COALESCE(array_to_string(proargnames, ','), '') = $4 \
+                          AND prorettype = to_regtype($5)::oid, false) \
+               FROM pg_proc \
+               WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace \
+                 AND obj_description(oid, 'pg_proc') = $2";
+    let (call, names, gives) = like.map_or(("", "", ""), |s| (&s.call, &s.names, s.gives));
+    let own = crate::sql::routines::OWN_FUNCTION;
+    let binds = [name, own, call, names, gives].map(|t| SqlValue::from(t.to_owned()));
+    raw_query_pool(sql, binds.to_vec(), pool)
+        .await
+        .map_err(Into::into)
+}
+
 /// Whether the name at `at` is a view.
 ///
 /// # Errors

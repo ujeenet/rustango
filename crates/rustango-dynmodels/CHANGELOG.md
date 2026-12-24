@@ -96,6 +96,11 @@ The first version as a crate of its own. It needs rustango 0.99.
   The new table `dyn_function` holds them.
 - `TableEditor::set_touched` lets the database note the time of each write, and `keep_old_rows` lets it copy each row to a
   table of its own before an update or a delete, whoever writes. `forget_old_rows` deletes the ones that are too old.
+  A column that comes back never gets the place of an older one, also after `stop_keeping`, and a new table never goes on
+  with the old rows of a dropped one (`Exists`).
+- `change_function` changes nothing when rows would break a rule, a table was changed outside, another tool's view reads a
+  column, or too few changes are left for today. Summary tables follow in the right order and are filled again. On
+  PostgreSQL the function is replaced in its place, so other tools keep their views and rights.
 - `DynReader`: `preview`, `create_view`, `create_summary` and `change_query` ask what the caller may read. A person sees
   only the tables and columns that `DynSpecs::served` shows them, else `DynModelError::Forbidden`.
 - `DynModelSpec::soft_delete` marks deleted rows. Reads, joins, previews, views and refreshes leave them out, unless the

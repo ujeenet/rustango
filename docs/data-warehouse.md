@@ -782,12 +782,21 @@ pub async fn name_the_margin(tables: &TableEditor) -> Result<(), DynModelError> 
 - An **argument** has a name and a type. `margin(1, 2)` puts 1 where the formula says `price`, and 2 where it says `cost`.
 - A formula can call another one. `parse_condition` reads a rule or a filter that calls them.
 - `change_function` changes the formula **everywhere**: calculated columns are filled in again, views and rules are made
-  again. It first looks if everything can follow, and changes nothing if not. Large tables take their time. If it stops
-  half way, call it again with the same formula and it goes on. A summary table shows the new numbers after its next
-  `refresh`.
+  again. Large tables take their time.
+- It looks first, and a "no" changes nothing. It asks: Do all types still fit? Does some row break a rule then? Are there
+  enough changes left for today? (It needs one for the formula and one for each table that changes.) Did somebody change a
+  table outside of the editor? Does a view of another tool read the column?
+- If the database still stops it half way, for example because two rows are equal under a unique index then, call it again
+  with the same formula and it goes on. Or give it the old formula, and all is as before.
+- A summary table shows the new numbers after its next `refresh`. Only when the formula gives another type, say 3 places
+  after the point and not 2, is the table made new. Then it is refreshed at once. If just that refresh fails, you get its
+  error, and the summary table is empty until you call `refresh`.
 - `drop_function` gives `StillUsed` while something calls it. `function_history` tells who changed what.
 - On PostgreSQL there is also a real function with your prefix, `ud_margin(price, cost)`, for your other tools. The other
   databases cannot call a function in a calculated column, so rustango writes the formula itself into each place there.
+  A new formula with the same arguments and the same type of result goes into the same function: the views and rights of
+  your other tools stay. With other types it is a new function, and PostgreSQL says no while a view of another tool calls
+  the old one.
 - A decimal argument rounds what it gets to its places. A formula has at most 10 arguments and uses each of them, and one
   tenant has at most 200 formulas.
 
@@ -863,11 +872,27 @@ table itself, if it was there already.
   your app that hides a column by its name does not know the first name of a renamed one: mark such a column
   [`secret()`](runtime-models.md) in the spec instead.
 - Change the table as you like. A new column is added there first. A dropped column stays there with its old values. A
-  renamed column keeps its first name there. If a new column needs a name that is taken, it gets `name_2`; the spec of
-  `ud_lines` says where each one goes, in `old_rows`.
-- `stop_keeping` ends it, and the old rows stay. They also stay when you drop `ud_lines`. Then, and only then, you can
-  drop `ud_lines_old`.
+  renamed column keeps its first name there. If a new column needs a name that is taken, it gets `name_2`, also when you
+  drop a column and add it again. The spec of `ud_lines` says where each one goes, in `old_rows`.
+- `ud_lines_old` holds 64 columns at most: its own three, those of `ud_lines`, and the dropped ones. When it is full, you
+  cannot add a column to `ud_lines`. Then begin a new drawer: `stop_keeping`, `rename_table` for `ud_lines_old`, and
+  `keep_old_rows` again.
+- `stop_keeping` is a pause. The old rows stay, and `keep_old_rows` goes on with them. They also stay when you drop
+  `ud_lines`. You can rename or drop `ud_lines_old` only in a pause or after that.
+- You drop `ud_lines` and make a new table with the same name? Its rows count from 1 again, so old and new would be mixed.
+  `keep_old_rows` gives `Exists` then. Rename or drop the old `ud_lines_old` first.
+- `old_at` and the time of the last change are the time of the write itself, also inside of a long transaction.
 - A row with a [soft delete](#deleted-rows) is an `update`, because the row is still there.
+
+**Another program writes to the table on PostgreSQL?** The copy is made with the rights of the login that writes. A login of
+your own for another tool so needs the right to add old rows too, or its updates and deletes fail:
+
+```sql
+GRANT INSERT ON ud_lines_old TO other_tool;
+GRANT USAGE ON SEQUENCE ud_lines_old_old_id_seq TO other_tool;
+```
+
+It cannot read the old rows with this. The logins that rustango makes for a tenant have all they need.
 
 **Good to know about both:**
 
@@ -1794,7 +1819,8 @@ What each database cannot do:
 
 ## Limits
 
-- One table has at most 50 columns, 20 indexes and 20 checks. Names have at most 63 letters.
+- One table has at most 50 columns, 20 indexes and 20 checks. Names have at most 63 letters. A table of old rows has at
+  most 64 columns, with the dropped ones.
 - One tenant has at most 200 tables and makes at most 500 changes in 24 hours. `TableRules` changes both.
 - Every new shape of a table takes a little memory in each server until it restarts. The limit of changes keeps that
   small.

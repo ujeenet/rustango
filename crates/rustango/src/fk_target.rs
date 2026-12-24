@@ -98,6 +98,7 @@ impl FkTarget {
 
     /// An FK of `owner` with no row in reach: a key that exists and one that
     /// does not get the same answer. The target is never read.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn closed(owner: &'static ModelSchema, field: &'static FieldSchema) -> Self {
         let rows = TargetRows {
             model: owner,

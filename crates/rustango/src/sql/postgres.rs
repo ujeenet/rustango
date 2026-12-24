@@ -83,6 +83,10 @@ impl Dialect for Postgres {
         "statement_timestamp()".to_owned()
     }
 
+    fn write_time_sql(&self) -> String {
+        "clock_timestamp()".to_owned()
+    }
+
     fn utc_now_plus_secs_sql(&self, secs: &str) -> String {
         format!(
             "({} + make_interval(secs => CAST({secs} AS double precision)))",

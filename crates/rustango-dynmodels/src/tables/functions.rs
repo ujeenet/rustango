@@ -1,6 +1,8 @@
 //! Formulas with a name, stored once and used by tables, views and queries. On
 //! PostgreSQL each is a function too, for other tools; rustango never calls it.
 
+use std::collections::BTreeSet;
+
 use rustango::__dynmodels::{
     apply_change, column_slot, own_function, ChangeError, Changer, Found, FunctionChange,
     TableChange,
@@ -10,7 +12,7 @@ use rustango::sql::{atomic, FetcherPool as _, Pool};
 use rustango::Auto;
 
 use super::ask::answer_spec;
-use super::change::{json, may_change, named, specs_in, Pending};
+use super::change::{self, json, may_change, named, specs_in, Pending, Specs};
 use super::models::{DynChange, DynSavedFormula, DynState, DynTable, FORMAT, FORMULA};
 use super::{DataLoss, DynReader, TableEditor};
 use crate::check::invalid;
@@ -50,7 +52,7 @@ pub(super) fn check_stored<'f>(
 
 impl DynModelSpec {
     /// This spec with the definition `to`; `None` when nothing changes.
-    fn redefined(&self, to: &DynFormula) -> Result<Option<Self>, DynModelError> {
+    pub(super) fn redefined(&self, to: &DynFormula) -> Result<Option<Self>, DynModelError> {
         let mut new = self.clone();
         new.each_mut(&mut |e| redefine(e, to));
         if new == *self {
@@ -67,6 +69,24 @@ impl DynModelSpec {
 async fn stored(pool: &Pool) -> Result<Vec<DynSavedFormula>, DynModelError> {
     let rows = DynSavedFormula::objects().order_by(&[("name", false)]);
     Ok(rows.fetch(pool).await?)
+}
+
+/// The change of `old` to `new` that the new definition `to` asks for.
+fn following(old: &DynModelSpec, new: &DynModelSpec, to: &DynFormula) -> change::Ask {
+    let follows = Some(to.clone());
+    match new.source.as_ref().and_then(DynSource::query) {
+        Some(q) => change::Ask::ChangeQuery {
+            query: q.clone(),
+            reader: DynReader::app(),
+            follows,
+        },
+        None => change::Ask::Apply {
+            old: Box::new(old.clone()),
+            new: Box::new(new.clone()),
+            repair: None,
+            follows,
+        },
+    }
 }
 
 /// What stands in the text of an object that is changed now, before and after.
@@ -137,64 +157,119 @@ impl TableEditor {
 
     /// Give a formula another definition, everywhere it is used: calculated
     /// columns are filled in again, and views and rules made again. A summary
-    /// table keeps its old answer until its next [`Self::refresh`].
+    /// table whose columns get another type is refreshed at once, and any other
+    /// keeps its old answer until its next [`Self::refresh`].
     ///
-    /// Everything is checked first. When a later step still fails, call it again
-    /// with the same definition: it goes on with what is left.
+    /// Everything is checked first, and a refusal changes nothing. When the
+    /// database still stops a later step, call it again with the same
+    /// definition: it goes on with what is left. The old definition takes it back.
     ///
     /// # Errors
     /// As [`Self::create_function`]; [`DynModelError::NotFound`], and the error of
-    /// the table that cannot follow.
+    /// the table that cannot follow, such as rows that break a rule then. The one
+    /// of a refresh comes last: only that summary table is still empty.
     pub async fn change_function(
         &self,
         formula: &DynFormula,
     ) -> Result<DynSavedFormula, DynModelError> {
-        self.all_follow(&self.list().await?, formula)?;
+        let now = self.functions().await?;
+        let Some(now) = now.get(formula.name.as_str()) else {
+            return Err(DynModelError::NotFound {
+                table: formula.name.to_string(),
+            });
+        };
+        let (steps, after) = self.followed(&self.list().await?, formula)?;
+        let mut changes = u64::from(now != formula);
+        let mut with_a_table = BTreeSet::new();
+        for (old, new) in &steps {
+            if !with_a_table.contains(old.table.as_str()) {
+                let look = change::look(self, &old.table, following(old, new, formula), &after);
+                let looked = look.await?;
+                changes += looked.changes;
+                with_a_table.extend(looked.views);
+            }
+        }
+        may_change(&self.rules, changes, self.pool()).await?;
+
         let row = self
             .run_function(&formula.name, Ask::Change(formula))
             .await?;
-        // Tables first: what reads them follows on its own as far as it can.
-        let mut rows = self.list().await?;
-        rows.sort_by_key(|r| r.kind != super::models::KINDS[0]);
-        for row in rows {
-            let table = DynIdent::new(row.name.as_str())?;
+        let mut emptied = Vec::new();
+        for table in steps.into_iter().map(|(old, _)| old.table) {
             // A change of another table may have changed this one.
-            let old = self.get(&row.name).await?.table_spec()?;
+            let old = self.get(table.as_str()).await?.table_spec()?;
             let Some(new) = old.redefined(formula)? else {
                 continue;
             };
-            match new.source.as_ref().and_then(DynSource::query) {
-                Some(q) => self.change_query(&table, q, &DynReader::app()).await?,
-                None => self.apply(&old, &new, DataLoss::Refuse).await?,
+            let filled = match &old.source {
+                Some(DynSource::Summary(_)) => self.last_refresh(&table).await?,
+                _ => None,
             };
+            let ask = following(&old, &new, formula);
+            let done = self
+                .run(&table, ask, DataLoss::Refuse)
+                .await?
+                .table_spec()?;
+            if filled.is_some_and(|r| r.finished_at.is_some()) && done.columns != old.columns {
+                emptied.push(table);
+            }
+        }
+        for table in &emptied {
+            self.refresh(table).await?;
         }
         Ok(row.expect("changed"))
     }
 
-    /// Every object can take the new definition, before anything changes.
-    fn all_follow(&self, rows: &[DynTable], to: &DynFormula) -> Result<(), DynModelError> {
+    /// What changes with the new definition, before and after, in an order in
+    /// which each reads what is done; and all specs after it.
+    #[allow(clippy::type_complexity)]
+    fn followed(
+        &self,
+        rows: &[DynTable],
+        to: &DynFormula,
+    ) -> Result<(Vec<(DynModelSpec, DynModelSpec)>, Specs), DynModelError> {
         let mut specs = specs_in(rows);
+        let mut steps = Vec::new();
+        let mut asking = Vec::new();
         for row in rows {
-            if let Some(new) = self.follows(row, to)? {
-                specs.insert(row.name.clone(), new);
+            let (old, new) = (row.table_spec()?, self.follows(row, to)?);
+            if old.source.as_ref().is_some_and(|s| s.query().is_some()) {
+                asking.push((row, old, new));
+            } else if let Some(new) = new {
+                specs.insert(row.name.clone(), new.clone());
+                steps.push((old, new));
             }
         }
-        let find = |t: &DynIdent| specs.get(t.as_str());
-        for row in rows {
-            let (Some(new), old) = (specs.get(&row.name), row.table_spec()?) else {
-                continue;
+        while !asking.is_empty() {
+            let reads = |s: &DynModelSpec, name: &str| {
+                let q = s.source.as_ref().and_then(DynSource::query);
+                q.is_some_and(|q| q.tables().any(|t| t.as_str() == name))
             };
-            let Some(source) = new.source.as_ref().filter(|s| s.query().is_some()) else {
+            let next = asking
+                .iter()
+                .position(|(_, s, _)| asking.iter().all(|(other, ..)| !reads(s, &other.name)));
+            let (row, old, new) = asking.remove(next.unwrap_or(0));
+            // One that is not ready and does not call it stays as it is.
+            if new.is_none() && !specs.contains_key(&row.name) {
                 continue;
-            };
+            }
+            let follows = new.is_some();
+            let new = new.unwrap_or_else(|| old.clone());
+            let source = new.source.as_ref().expect("it asks");
+            let find = |t: &DynIdent| specs.get(t.as_str());
             let after = answer_spec(&new.table, source, find, self.target.kind());
-            let after = after.map_err(|why| cannot_follow(row, to, &why))?;
+            let mut after = after.map_err(|why| cannot_follow(row, to, &why))?;
             // Its stored rows keep their types until its own query changes.
-            if *new == old && !old.is_view() && after.columns != old.columns {
+            if !follows && !old.is_view() && after.columns != old.columns {
                 return Err(cannot_follow(row, to, "its columns would change"));
             }
+            after.indexes.clone_from(&old.indexes);
+            specs.insert(row.name.clone(), after.clone());
+            if follows {
+                steps.push((old, after));
+            }
         }
-        Ok(())
+        Ok((steps, specs))
     }
 
     fn follows(
@@ -405,7 +480,7 @@ impl Changer for Run<'_> {
                 updated_at: Auto::default(),
             });
         }
-        may_change(&self.editor.rules, pool).await?;
+        may_change(&self.editor.rules, 1, pool).await?;
         let mut row = row.expect("found or new");
         row.spec = json(new);
         let mut save = vec![row];

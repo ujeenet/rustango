@@ -33,16 +33,45 @@ fn text(d: &dyn Dialect, text: &str) -> Result<String, String> {
     literal::write(d, &SqlValue::String(text.to_owned())).map_err(str::to_owned)
 }
 
+/// What must stay the same for PostgreSQL to replace a function in its place.
+pub(crate) struct Signature {
+    /// `"name"(types)`: another tool may have a function of this name.
+    pub(crate) call: String,
+    /// The names of its arguments, with a comma between.
+    pub(crate) names: String,
+    pub(crate) gives: &'static str,
+}
+
+pub(crate) fn signature(
+    d: &dyn Dialect,
+    name: &str,
+    args: &[(String, FieldType)],
+    gives: FieldType,
+) -> Result<Signature, String> {
+    let ty = |ty| d.cast_type(ty).ok_or("no function takes this type");
+    let types = args.iter().map(|(_, is)| ty(*is));
+    let types = types.collect::<Result<Vec<_>, _>>()?.join(", ");
+    let names: Vec<&str> = args.iter().map(|(n, _)| n.as_str()).collect();
+    Ok(Signature {
+        call: format!("{}({types})", d.quote_ident(name)),
+        names: names.join(","),
+        gives: ty(gives)?,
+    })
+}
+
 /// The PostgreSQL function `name` of `args` that gives `body`, an
 /// [`inline_expr`](super::inline_expr) over their names. Its path is fixed, so
-/// no other function gets in.
+/// no other function gets in. `replace` one of ours that is there, which keeps
+/// its rights and what uses it.
 pub(crate) fn create_function(
     d: &dyn Dialect,
     name: &str,
     args: &[(String, FieldType)],
     gives: FieldType,
     body: &str,
+    replace: bool,
 ) -> Result<Vec<String>, String> {
+    let call = signature(d, name, args, gives)?.call;
     let ty = |ty| d.cast_type(ty).ok_or("no function takes this type");
     let mut takes = Vec::with_capacity(args.len());
     for (arg, is) in args {
@@ -50,12 +79,13 @@ pub(crate) fn create_function(
     }
     let (name, takes, gives) = (d.quote_ident(name), takes.join(", "), ty(gives)?);
     let body = text(d, &format!("SELECT CAST({body} AS {gives})"))?;
+    let or = if replace { "OR REPLACE " } else { "" };
     Ok(vec![
         format!(
-            "CREATE FUNCTION {name}({takes}) RETURNS {gives} LANGUAGE sql IMMUTABLE PARALLEL SAFE \
+            "CREATE {or}FUNCTION {name}({takes}) RETURNS {gives} LANGUAGE sql IMMUTABLE PARALLEL SAFE \
              SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS {body}"
         ),
-        note(&name),
+        note(&call),
     ])
 }
 
@@ -63,9 +93,9 @@ fn note(function: &str) -> String {
     format!("COMMENT ON FUNCTION {function} IS '{OWN_FUNCTION}'")
 }
 
-/// Drop the PostgreSQL function `name`, whatever its arguments: there is one.
-pub(crate) fn drop_function(d: &dyn Dialect, name: &str) -> String {
-    format!("DROP FUNCTION IF EXISTS {}", d.quote_ident(name))
+/// Drop the PostgreSQL function `name` of `args`, as the catalog writes them.
+pub(crate) fn drop_function(d: &dyn Dialect, name: &str, args: &str) -> String {
+    format!("DROP FUNCTION IF EXISTS {}({args})", d.quote_ident(name))
 }
 
 /// The names its triggers have: after an insert and an update, then those that
@@ -103,7 +133,7 @@ pub(crate) fn drop_triggers(d: &dyn Dialect, table: &str) -> Vec<String> {
 /// Make the triggers of `t`, after [`drop_triggers`].
 pub(crate) fn create_triggers(d: &dyn Dialect, t: &RowTriggers) -> Result<Vec<String>, String> {
     let q = |name: &str| d.quote_ident(name);
-    let now = d.translate_default_expr("now()", "datetime", None);
+    let now = d.write_time_sql();
     let table = q(&t.table);
     let [set_i, set_u, old_u, old_d] = names(&t.table);
     let mut out = Vec::new();
