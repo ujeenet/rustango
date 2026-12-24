@@ -33,8 +33,18 @@ pub trait AdminTables: Send + Sync + 'static {
         pool: &'a Pool,
     ) -> AdminFound<'a, Option<&'static ModelSchema>>;
 
-    /// The names of every table on `pool`.
-    fn names<'a>(&'a self, pool: &'a Pool) -> AdminFound<'a, Vec<String>>;
+    /// Every table on `pool`, for the sidebar and the lists of codenames.
+    fn names<'a>(&'a self, pool: &'a Pool) -> AdminFound<'a, Vec<AdminTableName>>;
+
+    /// The sidebar heading over the tables and the page that lists them.
+    fn heading(&self) -> &'static str;
+}
+
+/// One runtime table, as the database and as people call it.
+#[derive(Clone, Debug)]
+pub struct AdminTableName {
+    pub name: String,
+    pub label: String,
 }
 
 static TABLES: OnceLock<Box<dyn AdminTables>> = OnceLock::new();

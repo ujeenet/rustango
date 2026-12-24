@@ -10,6 +10,7 @@ const NAMES: &[&str] = &[
     "enum ChangeError",
     "enum ObjectChange",
     "enum RequestRefused",
+    "fn app_keeps_rights",
     "fn apply_change",
     "fn check_cursor_field",
     "fn check_json_path",
@@ -24,6 +25,7 @@ const NAMES: &[&str] = &[
     "fn pool_addr",
     "fn queryset",
     "fn viewset",
+    "struct AdminTableName",
     "struct BudgetSpent",
     "struct CatalogError",
     "struct DdlTarget",
@@ -77,10 +79,9 @@ fn the_seam_has_these_names_and_no_other() {
     // Re-exported from its own files only, so no other module leaks in through a `use`.
     let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
     assert!(
-        uses.iter()
-            .all(|u| ["web", "admin", "ddl"]
-                .iter()
-                .any(|m| u.starts_with(&format!("pub use {m}::")))),
+        uses.iter().all(|u| ["web", "admin", "ddl"]
+            .iter()
+            .any(|m| u.starts_with(&format!("pub use {m}::")))),
         "{uses:?}"
     );
 }

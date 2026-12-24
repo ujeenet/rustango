@@ -16,6 +16,8 @@ The first version as a crate of its own. It needs rustango 0.99.
 - The feature `tables`: `TableEditor` makes and changes real tables while the app runs, with columns, relations, link
   tables, indexes and checks. A change that may lose data is refused without `DataLoss::Allow`. Each change is in a history,
   and a change that stopped half way on MySQL or MariaDB can go on (`resume`) or go back (`undo`).
+- The rights people hold on a table (`{table}.view` and the like) are deleted with it and renamed with it, in the
+  transaction that records the change. In an app with its own permission source a dropped name is not used again.
 - `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
 - `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
   and `checks`. A spec saved before still reads.

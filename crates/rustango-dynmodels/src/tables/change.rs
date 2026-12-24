@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::lower::{difference, leftover, Lower};
 use super::models::{DynChange, DynState, DynTable, TABLE};
+use super::rights::Held;
 use super::{unknown, DataLoss, TableEditor};
 use crate::check::invalid;
 use crate::spec::DynModelSpec;
@@ -330,8 +331,20 @@ impl Run<'_> {
             new,
             steps,
         };
+        // Rights kept by the app itself cannot be deleted here, so a name that
+        // had some is never used twice.
+        let reused = |name: &DynIdent| {
+            let gone = |r: &DynTable| r.name == name.as_str() && r.state == DynState::Dropped;
+            if rows.iter().any(gone) && rustango::__dynmodels::app_keeps_rights() {
+                return Err(DynModelError::NameUsedBefore {
+                    table: name.to_string(),
+                });
+            }
+            Ok(())
+        };
         let out = match ask {
             Ask::Create { spec, .. } => {
+                reused(self.table)?;
                 if row.is_some_and(|r| r.state != DynState::Dropped) {
                     return Err(DynModelError::Exists {
                         table: self.table.to_string(),
@@ -367,6 +380,7 @@ impl Run<'_> {
             }
             Ask::RenameTable { to } => {
                 let old = stored()?;
+                reused(&to)?;
                 if rows
                     .iter()
                     .any(|r| r.name == to.as_str() && r.state != DynState::Dropped)
@@ -664,14 +678,22 @@ impl Run<'_> {
             after: p.new.as_ref().map(json),
             steps: json(&p.steps),
         };
+        // A name in use before may still have rights, given while it was being dropped.
+        let anew = p.old.is_none() && row.version > 1;
+        let over = (p.new.is_none() || anew).then(|| name.clone());
         let moved = (name != row.name).then_some(name);
         let on = pool.clone();
+        let held = Held::on(&pool).await?;
         atomic(&pool, move |_tx| {
             Box::pin(async move {
                 let pool = &on;
                 if let Some(to) = moved {
                     let from = std::mem::replace(&mut row.name, to);
                     move_name(&from, &mut row, pool).await?;
+                    held.rename(&from, &row.name, pool).await?;
+                }
+                if let Some(gone) = over {
+                    held.forget(&gone, pool).await?;
                 }
                 store(&mut row, pool).await?;
                 let mut change = change;

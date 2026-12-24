@@ -333,6 +333,11 @@ pub async fn change_customers(tables: &TableEditor) -> Result<(), DynModelError>
 - **No surprise from outside.** Did somebody change the table by hand, with a database tool? Then you get `Drifted`, and
   the editor does not touch it.
 
+**Rights follow the table.** People hold rights such as `ud_customers.view`. Drop the table, and those rights are deleted
+with it, in the same step. So a new table with the old name starts closed. Rename the table, and the rights get the new
+name. Does your app keep rights in its own tables, with a [permission source](auth-backends.md)? The editor cannot delete
+those. So it does not use a dropped name again, and you get `NameUsedBefore`.
+
 After a change, call `tables.model(..)` again. An old model still has the old columns.
 
 ## Who changed what
@@ -408,6 +413,7 @@ can show it.
 | `InvalidName` | A name with a space, a capital letter in the prefix, a quote or another sign. | Use `a` to `z`, `0` to `9` and `_`. |
 | `Prefix` | The table's name does not start with your prefix. | Call it `ud_orders`, not `orders`. |
 | `Exists` | A table, view or index has this name. | Choose another name, or change the table that is there. |
+| `NameUsedBefore` | A dropped table had this name, and your app's own permission source may still give rights to it. | Choose another name. |
 | `Limit` | Too many tables, or too many changes in 24 hours. | Drop a table you do not need, wait, or raise the limit in `TableRules`. |
 | `Busy` | A migration, another change or a long query holds the table. | Try again in a moment. |
 | `WouldLoseData` | The change drops or shortens data. `steps` says where. | Ask the user. Then call again with `DataLoss::Allow`. |
