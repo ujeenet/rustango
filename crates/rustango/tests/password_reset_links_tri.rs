@@ -16,7 +16,7 @@ use rustango::auth::flows::{
     confirm_password_reset, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::auth::User;
-use rustango::sql::{FetcherPool as _, Pool};
+use rustango::sql::{DialectKind, FetcherPool as _, Pool};
 use rustango::tri_dialect_test;
 
 const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
@@ -153,9 +153,9 @@ async fn a_link_without_an_issue_time_is_refused(pool: &Pool) {
 async fn an_outage_keeps_the_link(pool: &Pool) {
     let id = user(pool, None).await;
     let url = link(pool, id);
-    let own = match pool.dialect().name() {
-        "postgres" => std::env::var("DATABASE_URL").unwrap(),
-        "mysql" => std::env::var("MYSQL_TEST_URL").unwrap(),
+    let own = match pool.dialect().kind() {
+        DialectKind::Postgres => std::env::var("DATABASE_URL").unwrap(),
+        DialectKind::Mysql => std::env::var("MYSQL_TEST_URL").unwrap(),
         _ => "sqlite::memory:".to_owned(),
     };
     let away = Pool::connect(&own).await.expect("a pool of its own");

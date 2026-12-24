@@ -222,7 +222,10 @@ impl ApiError {
 
     /// The same for a page. Used where a second factor cannot be checked: the
     /// answer is always "try again", never a refusal of the code.
-    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[cfg(any(
+        feature = "tenancy",
+        all(feature = "admin", any(feature = "totp", feature = "sso"))
+    ))]
     pub(crate) fn page_outage(context: &str, cause: impl std::fmt::Display) -> Response {
         crate::http::error_pages::with_page_words(Self::outage(context, cause).into_response())
     }
