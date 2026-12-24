@@ -163,8 +163,8 @@ async fn every_write_of_code_is_in_the_log() {
     }
 }
 
-/// Two writers of new rows side by side both end, also on MySQL, where their
-/// first looks lock the same gap.
+/// Writers of new rows side by side all end, also on MySQL, where their first
+/// looks lock the same gap.
 #[tokio::test]
 async fn audited_upserts_run_side_by_side() {
     let _g = live_lock().lock().await;
@@ -173,15 +173,21 @@ async fn audited_upserts_run_side_by_side() {
         make(&p, "ud_parts", vec![text("sku", 20).unique()]).await;
         let parts = model(&p, "ud_parts", ReflectOptions::default().audit_all()).await;
         for round in 0..10 {
-            let new = |who: &str| rows(&[json!({"sku": format!("{who}{round}")})]);
-            let (a, b) = (new("a"), new("b"));
-            let (a, b) = tokio::join!(
+            let new = |who: &str| {
+                let sku = |n: i32| json!({"sku": format!("{round} {n} {who}")});
+                rows(&(0..40).map(sku).collect::<Vec<_>>())
+            };
+            let (a, b, c) = (new("a"), new("b"), new("c"));
+            let (a, b, c) = tokio::join!(
                 parts.upsert_many(&a, &["sku"], pool),
-                parts.upsert_many(&b, &["sku"], pool)
+                parts.upsert_many(&b, &["sku"], pool),
+                parts.upsert_many(&c, &["sku"], pool)
             );
-            assert_eq!((a.unwrap(), b.unwrap()), (1, 1), "{at}: {round}");
+            for done in [a, b, c] {
+                assert_eq!(done.unwrap_or_else(|e| panic!("{at}: {round}: {e}")), 40);
+            }
         }
-        assert_eq!(log(pool, "ud_parts").await.len(), 20, "{at}");
+        assert_eq!(log(pool, "ud_parts").await.len(), 1200, "{at}");
     }
 }
 
