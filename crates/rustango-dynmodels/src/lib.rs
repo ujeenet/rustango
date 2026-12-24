@@ -7,9 +7,12 @@
 //! Guide: <https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md>
 
 mod aggregate;
+mod check;
 mod error;
+mod expr;
 mod ident;
 mod model;
+mod plan;
 mod query;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod resolvers;
@@ -17,6 +20,8 @@ mod resolvers;
 mod router;
 mod row;
 mod spec;
+#[cfg(feature = "tables")]
+mod tables;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod tuning;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -24,16 +29,26 @@ mod view;
 mod write;
 
 pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder};
+pub use check::MAX_COLUMNS;
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
+pub use expr::{DynCondition, DynExpr, DynOp, DynValue};
 pub use ident::DynIdent;
 pub use model::DynModel;
+pub use plan::{plan, DynPlan, DynStep};
 pub use query::DynQuerySet;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use resolvers::{DynSpecSource, DynSpecs, DynTables, ViewHook};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use router::{DynAccess, DynResolve, DynRouter, DynView};
 pub use row::DynRow;
-pub use spec::{DynColumn, DynModelSpec, DynType, ReflectOptions};
+pub use spec::{
+    DynCheck, DynColumn, DynDecimal, DynDefault, DynIndex, DynIndexColumn, DynIndexMethod,
+    DynModelSpec, DynOnDelete, DynRef, DynType, ReflectOptions,
+};
+#[cfg(feature = "tables")]
+pub use tables::{
+    sync_migrations, DataLoss, DynChange, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
+};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;
 

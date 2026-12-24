@@ -857,6 +857,7 @@ impl ExecError {
     /// The database is away: a refused or lost connection, a server that
     /// stops or starts, or one without free connections. Not
     /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
+    #[cfg_attr(not(feature = "_axum"), allow(dead_code))]
     pub(crate) fn is_outage(&self) -> bool {
         match self {
             Self::Driver(sqlx::Error::Io(_) | sqlx::Error::PoolClosed) => true,
@@ -1195,11 +1196,10 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 /// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
 #[cfg(feature = "_axum")]
 pub(crate) fn note_stale(e: &ExecError) {
-    #[cfg(feature = "_dynmodels")]
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     if e.is_stale_schema() {
         let _ = STALE_SCHEMA.try_with(|c| c.set(true));
     }
-    #[cfg(not(feature = "_dynmodels"))]
     let _ = e;
 }
 

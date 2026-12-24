@@ -6,9 +6,13 @@ use super::*;
 /// core: add it here only when that crate cannot do without it.
 const NAMES: &[&str] = &[
     "enum CallerNeed",
+    "enum ChangeError",
+    "enum ObjectChange",
     "enum RequestRefused",
+    "fn apply_change",
     "fn check_cursor_field",
     "fn check_json_path",
+    "fn is_credential_name",
     "fn is_lookup",
     "fn is_reserved_table",
     "fn mount",
@@ -20,18 +24,24 @@ const NAMES: &[&str] = &[
     "fn viewset",
     "struct BudgetSpent",
     "struct CatalogError",
+    "struct DdlTarget",
+    "struct Found",
     "struct Interner",
     "struct JsonBody",
     "struct Leak",
     "struct LiveColumn",
+    "struct LiveFk",
+    "struct LiveIndex",
     "struct LiveTable",
     "struct MappedType",
     "struct Pinned",
     "struct RequestPin",
+    "struct TableChange",
     "struct TablePlace",
     "struct TenantPin",
     "struct Throttle",
     "struct WebAnswer",
+    "trait Changer",
 ];
 
 /// The `pub` items at the start of a line.
@@ -49,14 +59,18 @@ fn public_items(src: &str) -> impl Iterator<Item = String> + '_ {
 
 #[test]
 fn the_seam_has_these_names_and_no_other() {
-    let (root, web) = (include_str!("mod.rs"), include_str!("web.rs"));
-    let mut found: Vec<String> = public_items(root).chain(public_items(web)).collect();
+    let root = include_str!("mod.rs");
+    let mut found: Vec<String> = [root, include_str!("web.rs"), include_str!("ddl.rs")]
+        .into_iter()
+        .flat_map(public_items)
+        .collect();
     found.sort();
     assert_eq!(found, NAMES);
-    // Re-exported from `web` only, so no other module leaks in through a `use`.
+    // Re-exported from its own files only, so no other module leaks in through a `use`.
     let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
     assert!(
-        uses.iter().all(|u| u.starts_with("pub use web::")),
+        uses.iter()
+            .all(|u| u.starts_with("pub use web::") || u.starts_with("pub use ddl::")),
         "{uses:?}"
     );
 }

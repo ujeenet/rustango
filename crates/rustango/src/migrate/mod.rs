@@ -131,6 +131,8 @@ pub use rebuild::TableRebuild;
 // Engine v1 internals and the per-ledger permutations `Builder` covers.
 #[doc(hidden)]
 pub use runner::migrate_dry_run_with_ledger;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use runner::change_table;
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use runner::migrate_pool_locked;
 #[doc(hidden)]
