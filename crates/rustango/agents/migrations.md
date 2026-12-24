@@ -47,7 +47,7 @@ async fn migrate(pool: &Pool) -> Result<(), MigrateError> {
 
 ## Errors
 
-- Exit 65: a file is refused, a rerun changes nothing; read the `MV2-E…` code. 69: a lock, try again. 75: stopped, the next run goes on. 1: a statement failed.
+- Exit 65: a file is refused or a flag is wrong, a rerun changes nothing; read the message or its `MV2-E…` code. 69: a lock, try again. 75: stopped, the next run goes on. 1: a statement failed.
 
 ## Traps
 

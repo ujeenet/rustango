@@ -74,13 +74,13 @@ Status values:
 | AI agents | Built-in MCP server | done | Behind the `mcp` feature. See [MCP](mcp.md). |
 | Testing | Test client, factories, database helpers | done | Test client behind `admin` or `test-client`. See [testing](testing.md). |
 | Deployment | Kubernetes guidance | done | [Deploying on Kubernetes](deploying-kubernetes.md): Job or boot migrate, probes, exit codes, PgBouncer and fleet rollouts, tested with real replicas on all three backends. Helm chart: planned (1.6.0). |
-| Observability | Request spans, metrics, request ids | partial | Spans use OpenTelemetry names and join an incoming `traceparent`; exporting them needs your own `tracing-opentelemetry` layer. Built-in OpenTelemetry export, query and job spans and error tracking: planned (1.2.0). See [logging](logging.md). |
+| Observability | Request spans, metrics, request ids | partial | The add-on crate `rustango-telemetry` sends request spans, metrics and logs to an OpenTelemetry collector and joins the traces of trusted callers. Query and job spans and error tracking: planned (1.2.0). See [telemetry](telemetry.md) and [logging](logging.md). |
 | Databases | PostgreSQL | done | The default backend. |
 | Databases | MySQL 8 | done | Engine v2 needs 8.0.16 or later. |
 | Databases | SQLite | done | 3.35 or later, bundled. |
 | Databases | MariaDB | partial | Runs on the MySQL driver with migrations engine v1 only; engine v2 refuses it. |
 | Databases | MongoDB | planned | Low priority. |
-| Models | Models defined at run time | done | Behind `dyn_models` (in `batteries`). See [runtime models](runtime-models.md). |
+| Models | Models defined at run time | done | The add-on crate `rustango-dynmodels`. See [runtime models](runtime-models.md). |
 
 ## Parity with other frameworks
 
@@ -166,7 +166,7 @@ Status values for the comparison:
 | Front end | Blade, Livewire, Inertia starter kits | partial | Tera server-rendered views. No Livewire- or Inertia-style layer. |
 | Testing | Pest, HTTP tests, fakes, Dusk browser tests | partial | Test client, an in-memory mailer, factories, one suite on three backends. No browser tests. Browser tests: planned (1.6.0). |
 | CLI | Artisan, `make:*`, Tinker | done | Manage verbs and `make:*` generators. No REPL like Tinker. Interactive shell: planned (1.6.0). |
-| Monitoring | Telescope, Pulse, Nightwatch | partial | A development debug panel, Prometheus metrics and request ids. No production dashboard. OpenTelemetry export and a production monitoring page: planned (1.2.0). |
+| Monitoring | Telescope, Pulse, Nightwatch | partial | A development debug panel, Prometheus metrics and request ids. OpenTelemetry export is in the add-on crate `rustango-telemetry`. No production dashboard: planned (1.2.0). |
 | AI tooling | AI SDK, Boost (MCP) | partial | A built-in MCP server, aware of tenants. No LLM SDK (not planned: use a Rust crate). |
 | Deployment | Forge, Vapor, Cloud, Octane | partial | One binary and a scaffolded Dockerfile. No hosting product (not planned). |
 | Ecosystem | Large first-party and community package set | partial | Far smaller. |

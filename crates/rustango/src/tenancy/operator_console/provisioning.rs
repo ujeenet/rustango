@@ -42,8 +42,10 @@ use crate::core::tenant::{BackendKind, StorageMode};
 use crate::sql::connect_diagnosis::redact;
 use crate::tenancy::auth;
 use crate::tenancy::first_admin::{FirstAdmin, Handover};
+use crate::tenancy::form_once;
 use crate::tenancy::preflight::{self, Preflight};
 use crate::tenancy::provision::{self, DatabaseSource, ProvisionRequest, TenantStorage};
+use crate::tenancy::provision_hooks::HostFrom;
 use crate::tenancy::provision_store::{self as store, RunState};
 
 /// How often the stream looks for new events.
@@ -85,6 +87,7 @@ async fn render_form(
     let prefill: HashMap<&String, &String> =
         form.iter().filter(|(k, _)| *k != "database_url").collect();
     ctx.insert("prefill", &prefill);
+    ctx.insert("form_token", &form_once::token());
     ctx.insert("error", &error);
     ctx.insert("resume_run", &resume_run);
     ctx.insert("key_warning", &super::db_servers::key_warning());
@@ -110,6 +113,20 @@ async fn render_form(
         if servers.is_empty() { "url" } else { "server" },
     );
     ctx.insert("servers", &servers);
+    ctx.insert(
+        "default_server",
+        &provision::default_server(&state.registry)
+            .await
+            .ok()
+            .and_then(|d| d.name().map(ToOwned::to_owned)),
+    );
+    ctx.insert(
+        "database_name_rule",
+        &state
+            .provisioner
+            .as_ref()
+            .and_then(|p| p.database_name_rule()),
+    );
     // The first-admin fields appear only where a handover is set up.
     let handover = state
         .provisioner
@@ -160,11 +177,30 @@ fn request_from_form(
     form: &HashMap<String, String>,
     registry_url: Option<&str>,
 ) -> Result<ProvisionRequest, String> {
+    parse_form(form, registry_url, true)
+}
+
+/// [`request_from_form`], but a name without a slug is enough: the
+/// provisioner makes the slug.
+fn request_from_named(
+    form: &HashMap<String, String>,
+    registry_url: Option<&str>,
+) -> Result<ProvisionRequest, String> {
+    parse_form(form, registry_url, false)
+}
+
+fn parse_form(
+    form: &HashMap<String, String>,
+    registry_url: Option<&str>,
+    need_slug: bool,
+) -> Result<ProvisionRequest, String> {
     let field = |k: &str| form.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
 
-    let slug = field("slug")
-        .ok_or("A slug is required — it is the tenant's globally unique name.")?
-        .to_owned();
+    let slug = match (field("slug"), field("display_name")) {
+        (Some(slug), _) => slug.to_owned(),
+        (None, Some(_)) if !need_slug => String::new(),
+        (None, _) => return Err("Enter the tenant's name — the slug is made from it.".into()),
+    };
 
     let mode = match field("storage_mode").unwrap_or("database") {
         "schema" => StorageMode::Schema,
@@ -202,9 +238,8 @@ fn request_from_form(
             TenantStorage::Schema(field("schema_name").map(ToOwned::to_owned))
         }
         (_, Some("server")) => TenantStorage::Database(DatabaseSource::Server(
-            field("server")
-                .ok_or("Choose the saved database server to create the database on.")?
-                .to_owned(),
+            // Blank: the default server.
+            field("server").unwrap_or_default().to_owned(),
         )),
         (_, Some("url")) => TenantStorage::Database(DatabaseSource::Url(
             field("database_url")
@@ -260,6 +295,9 @@ fn existing_database_url<'a>(
 ) -> Result<String, String> {
     match field("database_url") {
         Some(explicit) => Ok(explicit.to_owned()),
+        None if slug.is_empty() && field("database_name").is_none() => {
+            Err("Enter the slug or the database name.".into())
+        }
         None => {
             // A blank database name means the default the form shows:
             // `tenant_<slug>`. Applying it here and not only in the
@@ -282,6 +320,30 @@ fn existing_database_url<'a>(
     }
 }
 
+/// The form with a slug: the operator's, or one made from the name
+/// that no tenant uses yet.
+async fn with_slug(
+    registry: &crate::sql::Pool,
+    form: &HashMap<String, String>,
+) -> Result<HashMap<String, String>, String> {
+    let field = |k: &str| form.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let mut out = form.clone();
+    if field("slug").is_none() {
+        if let Some(name) = field("display_name") {
+            let given = |k: &str| field(k).map(ToOwned::to_owned);
+            let host = HostFrom::of(&given("host_pattern"), &given("path_prefix"));
+            let slug = crate::tenancy::provision_hooks::free_slug(registry, name, host)
+                .await
+                .map_err(|e| {
+                    e.user_facing()
+                        .unwrap_or_else(|| "Could not check which slugs are taken.".to_owned())
+                })?;
+            out.insert("slug".to_owned(), slug);
+        }
+    }
+    Ok(out)
+}
+
 /// Create the tenant, then redirect to its run.
 pub(super) async fn org_new_submit(
     State(state): State<ConsoleState>,
@@ -295,7 +357,18 @@ pub(super) async fn org_new_submit(
         .expect("provisioning routes are only mounted when a provisioner is supplied");
 
     let registry_url = provisioner.registry_url();
-    let request = match request_from_form(&form, Some(&registry_url)) {
+    // Before the slug: a second click would else get the next free one.
+    let key = form_once::key(&form, "display_name");
+    match form_once::earlier(&state.registry, key.as_deref()).await {
+        Ok(None) => {}
+        Ok(Some(run_id)) => return Redirect::to(&format!("provision/{run_id}")).into_response(),
+        Err(e) => return super::server_error("operator_console", &e),
+    }
+    let filled = match with_slug(&state.registry, &form).await {
+        Ok(f) => f,
+        Err(msg) => return render_form(&state, &op, &form, Some(&msg), None).await,
+    };
+    let request = match request_from_form(&filled, Some(&registry_url)) {
         Ok(r) => r,
         Err(msg) => return render_form(&state, &op, &form, Some(&msg), None).await,
     };
@@ -314,8 +387,13 @@ pub(super) async fn org_new_submit(
     // just submitted. The stream view is for *re*-connecting, not for
     // escaping this wait.
     let outcome = provisioner
-        .provision(&request, Some(&op.username), None)
+        .provision(&request, Some(&op.username), key.as_deref())
         .await;
+    if outcome.is_err() {
+        if let Some(run_id) = form_once::twin(&state.registry, key.as_deref()).await {
+            return Redirect::to(&format!("provision/{run_id}")).into_response();
+        }
+    }
     let mut extra = serde_json::Map::new();
     // A failure can come after the Org row lands, so it is audited too.
     let verb = match &outcome {
@@ -395,6 +473,7 @@ async fn show_outcome(
             _ => None,
         },
         mail_failed: matches!(admin.handover, Some(Handover::MailFailed(_))),
+        by_app: matches!(admin.handover, Some(Handover::ByApp)),
         link: admin
             .handover
             .as_ref()
@@ -586,55 +665,48 @@ pub(super) async fn test_connection(
         let rights = crate::tenancy::rights::RightsReport::for_new_schema(&state.registry).await;
         let probe = super::db_servers::ServerProbe::of(
             &rights,
-            "Schema mode uses the registry's login (DATABASE_URL).".to_owned(),
+            "Schema mode uses the registry's login (DB_USER or DATABASE_URL).".to_owned(),
         );
         return axum::Json(probe).into_response();
     }
 
     // A new database on a saved server: report its admin's rights.
     if field("storage_mode") != Some("schema") && field("database_source") == Some("server") {
-        let Some(name) = field("server") else {
-            return probe_bad("Choose a saved database server first.");
+        let name = match field("server") {
+            Some(n) => n.to_owned(),
+            // Blank: the default server, as a submit would pick it.
+            None => match provision::default_server(&state.registry).await {
+                Ok(provision::DefaultServer::One(n)) => n,
+                _ => return probe_bad("Choose a saved database server first."),
+            },
         };
         // The rights first, listed; a refused server needs no dry run.
-        let probe = super::db_servers::server_probe(&state, &op, name).await;
+        let probe = super::db_servers::server_probe(&state, &op, &name).await;
         if !probe.is_ok() {
             return axum::Json(probe).into_response();
         }
-        // With a slug, everything a submit checks before DDL, dry.
-        if field("slug").is_some() {
+        // With a name or a slug, everything a submit checks before DDL, dry.
+        if field("slug").is_some() || field("display_name").is_some() {
             let Some(p) = state.provisioner.as_ref() else {
                 return probe_bad("This console cannot create tenants.");
             };
-            let request = match request_from_form(&form, None) {
+            let mut named = form.clone();
+            named.insert("server".to_owned(), name.clone());
+            let request = match request_from_named(&named, None) {
                 Ok(r) => r,
                 Err(msg) => return probe_bad(&msg),
             };
-            let secrets = state
-                .pools
-                .as_ref()
-                .map_or_else(crate::tenancy::TenantSecrets::standard, |p| {
-                    p.tenant_secrets()
-                });
-            let dry = provision::dry_run(
-                &state.registry,
-                &secrets,
-                &|| login_deriver(&state),
-                &p.registry_url(),
-                &request,
-            )
-            .await;
-            if let Err(e) = dry {
-                let msg = e.user_facing().unwrap_or_else(|| {
+            return match p.dry_run(&request).await {
+                Ok(dry) => axum::Json(probe.with_note(&would_use(&dry))).into_response(),
+                Err(e) => probe_bad(&e.user_facing().unwrap_or_else(|| {
                     withheld(
                         "operator_console::test_connection",
-                        name,
+                        &name,
                         "Could not check",
                         &e,
                     )
-                });
-                return probe_bad(&msg);
-            }
+                })),
+            };
         }
         return axum::Json(probe).into_response();
     }
@@ -653,20 +725,17 @@ pub(super) async fn test_connection(
         .map_or_else(crate::tenancy::TenantSecrets::standard, |p| {
             p.tenant_secrets()
         });
-    let resolved = if field("slug").is_some() {
+    let resolved = if field("slug").is_some() || field("display_name").is_some() {
         // Everything a submit checks before it writes, dry.
+        let form = match with_slug(&state.registry, &form).await {
+            Ok(f) => f,
+            Err(msg) => return probe_bad(&msg),
+        };
         let request = match request_from_form(&form, Some(&registry_url)) {
             Ok(r) => r,
             Err(msg) => return probe_bad(&msg),
         };
-        provision::dry_run(
-            &state.registry,
-            &secrets,
-            &|| login_deriver(&state),
-            &registry_url,
-            &request,
-        )
-        .await
+        p.dry_run(&request).await.map(|d| d.url)
     } else {
         // No slug yet: only an explicit URL can be probed.
         let url = match field("database_source") {
@@ -789,15 +858,21 @@ impl IntoResponse for Probe {
     }
 }
 
-/// The deriver a create here makes its login with: the pools', else the environment's.
-fn login_deriver(
-    state: &ConsoleState,
-) -> Result<crate::tenancy::logins::LoginDeriver, crate::tenancy::logins::LoginError> {
-    match &state.pools {
-        Some(p) => p.tenant_login_deriver(),
-        None => crate::tenancy::logins::LoginDeriver::from_env()
-            .map_err(crate::tenancy::logins::LoginError::Secret),
+/// The names a create would use, as one line for the probe.
+fn would_use(dry: &provision::DryRun) -> String {
+    let mut out = format!("The tenant's slug will be `{}`", dry.slug);
+    use std::fmt::Write as _;
+    if let Some(db) = &dry.database_name {
+        let _ = write!(out, ", its database `{db}`");
     }
+    if let Some(server) = &dry.server {
+        let _ = write!(out, " on server `{server}`");
+    }
+    if let Some(host) = &dry.host {
+        let _ = write!(out, ", its host `{host}`");
+    }
+    out.push('.');
+    out
 }
 
 fn probe_bad(message: &str) -> Response<Body> {
@@ -914,6 +989,7 @@ struct HandoverView {
     mailed_to: Option<String>,
     mail_failed: bool,
     link: Option<String>,
+    by_app: bool,
     hours: u64,
 }
 
@@ -1012,7 +1088,7 @@ struct StepRow<'a> {
 
 fn step_rows(events: &[store::ProvisioningEvent]) -> Vec<StepRow<'_>> {
     let mut rows: Vec<StepRow<'_>> = Vec::with_capacity(events.len());
-    for e in events {
+    for e in events.iter().filter(|e| e.is_step()) {
         let row = StepRow {
             seq: e.seq,
             step: &e.step,
@@ -1129,6 +1205,9 @@ pub(super) async fn provision_run_stream(
                 Ok(events) => {
                     for event in events {
                         last = event.seq;
+                        if !event.is_step() {
+                            continue;
+                        }
                         let data = serde_json::json!({
                             "seq": event.seq,
                             "step": event.step,
@@ -1172,6 +1251,78 @@ pub(super) async fn provision_run_stream(
 
     // A watcher reconnects with `Last-Event-ID`, so shutdown just ends it.
     Sse::new(shutdown.cut(stream)).keep_alive(KeepAlive::default())
+}
+
+// ----------------------------------------------------------- rerun setup
+
+/// `POST /orgs/{slug}/setup`: run the app's setup hooks again on a live
+/// tenant, in a run of its own.
+pub(super) async fn rerun_setup(
+    State(state): State<ConsoleState>,
+    Extension(op): Extension<auth::Operator>,
+    Path(slug): Path<String>,
+) -> Response<Body> {
+    use crate::core::Column as _;
+    let Some(provisioner) = state.provisioner.clone() else {
+        return (StatusCode::NOT_FOUND, "this console cannot run setup").into_response();
+    };
+    if !provisioner.has_setup() {
+        return (StatusCode::NOT_FOUND, "the app has no setup hooks").into_response();
+    }
+    let org = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
+        .first(&state.registry)
+        .await
+    {
+        Ok(Some(o)) => o,
+        Ok(None) => return (StatusCode::NOT_FOUND, format!("no tenant `{slug}`")).into_response(),
+        Err(e) => return super::server_error("could not read the tenant", &e),
+    };
+    let run = match store::open_operation_run(
+        &state.registry,
+        store::RunKind::Setup,
+        &org,
+        Some(&op.username),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return super::server_error("could not open a run", &e),
+    };
+    let run_id = match run.id.require() {
+        Ok(id) => id,
+        Err(e) => return super::unsaved_response(e),
+    };
+    let mut extra = serde_json::Map::new();
+    extra.insert("run_id".into(), serde_json::json!(run_id));
+    super::emit_op_audit(&state.registry, &slug, &op, "rerun_setup", extra).await;
+    // Detached: the run records the outcome.
+    tokio::spawn(async move {
+        let _ = provisioner.setup_in_run(run_id, &slug).await;
+    });
+    Redirect::to(&format!("/orgs/provision/{run_id}")).into_response()
+}
+
+/// The app's status lines for `slug`, or a line saying why there are none.
+pub(super) async fn status_lines(
+    state: &ConsoleState,
+    slug: &str,
+) -> Option<Vec<crate::tenancy::StatusLine>> {
+    let p = state.provisioner.as_ref()?;
+    match p.tenant_status(slug).await {
+        Ok(lines) => lines,
+        Err(e) => Some(vec![crate::tenancy::StatusLine::new(
+            "status",
+            e.user_facing().unwrap_or_else(|| {
+                withheld(
+                    "operator_console::status",
+                    slug,
+                    "Could not read the status",
+                    &e,
+                )
+            }),
+        )]),
+    }
 }
 
 #[cfg(test)]
@@ -1296,12 +1447,13 @@ mod tests {
         .expect("valid");
         assert_eq!(r.server(), Some("main"));
         assert_eq!(r.database_url(), None);
-        let err = request_from_form(
+        // No server chosen: the default server, picked by the run.
+        let r = request_from_form(
             &form(&[("slug", "acme"), ("database_source", "server")]),
             Some(TEST_REGISTRY),
         )
-        .expect_err("no server chosen");
-        assert!(err.contains("server"), "{err}");
+        .expect("the default server");
+        assert_eq!(r.server(), Some(""));
     }
 
     /// Blank fields are absent fields. A form posts every input it

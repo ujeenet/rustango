@@ -27,6 +27,7 @@ pub enum OperatorError {
     LastActive,
     Driver(crate::sql::ExecError),
 }
+crate::sql::retry_error!(OperatorError, [Driver]);
 
 impl std::fmt::Display for OperatorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

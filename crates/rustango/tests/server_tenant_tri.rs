@@ -538,6 +538,76 @@ async fn purge_ends_the_tenants_sessions_on_other_pods(pool: &Pool) {
     assert!(!env.database_exists(&a).await, "the database survived");
 }
 
+/// A lock another session holds ends the purge of a server tenant with "in
+/// use"; run again it finishes, also when the first run got past the drop.
+async fn purge_reports_a_locked_database_and_runs_again(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "purge_reports_a_locked_database_and_runs_again")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("lock");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    env.server_tenant(&a).await;
+    let db = db_name(&a);
+
+    let hold = async |sql: String| match &env.registry {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => {
+            let mut tx = p.begin().await.unwrap();
+            rustango::testkit::sql::query(&sql)
+                .execute(&mut *tx)
+                .await
+                .expect(&sql);
+            Box::new(tx) as Box<dyn std::any::Any>
+        }
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => {
+            let mut tx = p.begin().await.unwrap();
+            rustango::testkit::sql::query(&sql)
+                .execute(&mut *tx)
+                .await
+                .expect(&sql);
+            Box::new(tx) as Box<dyn std::any::Any>
+        }
+        _ => unreachable!("no server to run {sql} on"),
+    };
+    let held: Box<dyn std::any::Any> = if env.backend() == BackendKind::Postgres {
+        hold(format!("COMMENT ON DATABASE \"{db}\" IS 'held'")).await
+    } else {
+        hold(format!("SELECT * FROM `{db}`.st_notes")).await
+    };
+    let err = env.purge(&a).await.expect_err("locked");
+    assert!(matches!(err, TenancyError::InUse { .. }), "{err:?}");
+    assert!(err.to_string().contains(db.as_str()), "{err}");
+    assert!(env.database_exists(&a).await, "the database went");
+    assert!(!env.records(&a).await.is_empty(), "the record went");
+    drop(held);
+
+    // As if that run had stopped right after the drop.
+    exec_text(
+        &env.registry,
+        &if env.backend() == BackendKind::Postgres {
+            format!("DROP DATABASE \"{db}\" WITH (FORCE)")
+        } else {
+            format!("DROP DATABASE `{db}`")
+        },
+    )
+    .await;
+    env.purge(&a).await.expect("purge again");
+    assert!(env.org(&a).await.is_none(), "the row survived");
+    assert!(env.records(&a).await.is_empty(), "the record survived");
+    assert!(env.nothing_left(&a).await, "the login survived");
+}
+
 /// A pod that reconnects as soon as its session ends cannot slip in before
 /// the drop. MySQL drops a database with sessions in it, so only Postgres
 /// had the race; SQLite deletes the file whatever holds it open.
@@ -1268,6 +1338,18 @@ async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
     env.server_tenant(&a).await;
     let org = env.org(&a).await.unwrap();
 
+    // The app's setup makes databases a purge must see.
+    let setup = store::open_operation_run(&env.registry, RunKind::Setup, &org, None)
+        .await
+        .expect("a setup run");
+    let err = env.purge(&a).await.expect_err("a purge during a setup");
+    assert!(err.to_string().contains("a setup"), "{err}");
+    assert!(env.org(&a).await.unwrap().active);
+    let id = setup.id.get().copied().unwrap();
+    store::finish_run_text(&env.registry, id, RunState::Succeeded, None)
+        .await
+        .unwrap();
+
     let running = store::open_operation_run(&env.registry, RunKind::RotatePassword, &org, None)
         .await
         .expect("first run");
@@ -1471,6 +1553,7 @@ tri_dialect_test! {
         an_unreadable_tenant_url_blocks_the_drop,
         purge_drops_a_server_tenant_as_the_admin,
         purge_ends_the_tenants_sessions_on_other_pods,
+    purge_reports_a_locked_database_and_runs_again,
         purge_wins_against_a_pod_that_reconnects,
         a_moved_tenant_is_refused_before_anything_changes,
         a_brought_database_is_dropped_off_postgres,

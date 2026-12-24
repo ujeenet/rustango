@@ -296,6 +296,30 @@ macro_rules! from_driver {
 }
 pub(crate) use from_driver;
 
+/// [`RetryError`](crate::sql::RetryError) for a framework error: the variants
+/// that hold an error with the trait, and the one that holds a raw sqlx error.
+macro_rules! retry_error {
+    ($t:ty, [$($v:ident),+] $(, driver $driver:ident)?) => {
+        impl $crate::sql::RetryError for $t {
+            fn exec_error(&self) -> Option<&$crate::sql::ExecError> {
+                match self {
+                    $(Self::$v(e) => $crate::sql::RetryError::exec_error(e),)+
+                    _ => None,
+                }
+            }
+
+            fn is_transient(&self) -> bool {
+                match self {
+                    $(Self::$v(e) => $crate::sql::RetryError::is_transient(e),)+
+                    $(Self::$driver(e) => $crate::sql::is_transient_driver(e),)?
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+pub(crate) use retry_error;
+
 /// Raised while compiling, writing, or executing a query end-to-end.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -588,6 +612,41 @@ fn not_null_column_in(msg: &str) -> Option<&str> {
         .filter(|c| !c.is_empty())
 }
 
+/// The key that refused a write, as the database names it.
+#[cfg(feature = "admin")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ViolatedKey {
+    /// SQLite names the columns.
+    Columns(Vec<String>),
+    /// PostgreSQL and MySQL name the constraint or index.
+    Named(String),
+    Primary,
+}
+
+/// The key in a SQLite (`UNIQUE constraint failed: t.a, t.b`, or `index 'x'`)
+/// or MySQL (`Duplicate entry 'v' for key 't.x'`, no `t.` on MariaDB) message.
+#[cfg(feature = "admin")]
+fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
+    let bare = |s: &str| s.rsplit('.').next().unwrap_or(s).to_owned();
+    if let Some(rest) = msg.strip_prefix("UNIQUE constraint failed: ") {
+        return Some(match rest.strip_prefix("index '") {
+            Some(name) => ViolatedKey::Named(name.trim_end_matches('\'').to_owned()),
+            None => ViolatedKey::Columns(rest.split(", ").map(bare).collect()),
+        });
+    }
+    // "... a foreign key constraint fails (`db`.`t`, CONSTRAINT `x` FOREIGN KEY ...)"
+    if let Some(rest) = msg.strip_prefix("Cannot add or update a child row: ") {
+        let name = rest.split_once("CONSTRAINT `")?.1.split('`').next()?;
+        return Some(ViolatedKey::Named(name.to_owned()));
+    }
+    // The last one: the entry itself may hold the same words.
+    let (_, key) = msg.rsplit_once(" for key '")?;
+    match bare(key.trim_end_matches('\'')).as_str() {
+        "PRIMARY" => Some(ViolatedKey::Primary),
+        name => Some(ViolatedKey::Named(name.to_owned())),
+    }
+}
+
 impl ExecError {
     /// For derive-generated code; not public API.
     #[doc(hidden)]
@@ -663,6 +722,19 @@ impl ExecError {
         not_null_column_in(db.message()).map(str::to_owned)
     }
 
+    /// The unique or foreign key a refusal names: PG reports it, MySQL only
+    /// in the message, and SQLite never names a foreign key.
+    #[cfg(feature = "admin")]
+    pub(crate) fn violated_key(&self) -> Option<ViolatedKey> {
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return None;
+        };
+        match db.constraint() {
+            Some(name) => Some(ViolatedKey::Named(name.to_owned())),
+            None => violated_key_in(db.message()),
+        }
+    }
+
     /// A UNIQUE or primary-key violation, on any backend: answer 409
     /// "already taken" on a sign-up instead of matching driver errors.
     #[must_use]
@@ -714,7 +786,7 @@ impl ExecError {
 
     /// The table or a column is not what the model was read as: a missing
     /// table or column, or a cell that does not decode.
-    #[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     pub(crate) fn is_stale_schema(&self) -> bool {
         if self.is_row_decode()
             || matches!(
@@ -740,21 +812,29 @@ impl ExecError {
     /// A deadlock the database broke by aborting this transaction:
     /// MySQL 1213, PG 40P01.
     pub(crate) fn is_deadlock(&self) -> bool {
+        matches!(self, Self::Driver(e) if is_deadlock_driver(e))
+    }
+
+    /// The database refused the values of a write: the data and constraint
+    /// classes only, so a timeout or a full disk is not one.
+    #[cfg(feature = "_axum")]
+    pub(crate) fn is_refused_value(&self) -> bool {
         let Self::Driver(sqlx::Error::Database(db)) = self else {
             return false;
         };
         #[cfg(feature = "mysql")]
-        if db
-            .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-            .is_some_and(|m| m.number() == 1213)
-        {
-            return true;
+        if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+            return refused_value_mysql(m.number(), m.code());
         }
-        db.code().as_deref() == Some("40P01")
+        #[cfg(feature = "sqlite")]
+        if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+            return sqlite_code(db.as_ref()).is_some_and(refused_value_sqlite);
+        }
+        db.code().as_deref().is_some_and(refused_value_sqlstate)
     }
 
-    /// A lock another session holds: MySQL 1205, PG 55P03.
-    #[cfg(feature = "jobs-postgres")]
+    /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
+    #[cfg(any(feature = "_axum", feature = "jobs-postgres"))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
     }
@@ -766,33 +846,98 @@ impl ExecError {
     }
 
     /// A conflict a retry can win: a deadlock, a serialization failure
-    /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY`, or no free
-    /// pool connection. Repeat the whole transaction, not the one statement:
+    /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY` or
+    /// `SQLITE_LOCKED`, or no free pool connection. Repeat the whole transaction, not the one statement:
     /// [`atomic_retry`](crate::sql::atomic_retry) does.
     #[must_use]
     pub fn is_transient(&self) -> bool {
-        if self.is_deadlock() {
-            return true;
-        }
-        let db = match self {
-            Self::Driver(sqlx::Error::PoolTimedOut) => return true,
-            Self::Driver(sqlx::Error::Database(db)) => db,
-            _ => return false,
-        };
-        #[cfg(feature = "mysql")]
-        if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
-            return m.number() == 1205;
-        }
-        #[cfg(feature = "sqlite")]
-        if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
-            // Every extended code of SQLITE_BUSY (5).
-            return db
-                .code()
-                .and_then(|c| c.parse::<i32>().ok())
-                .is_some_and(|c| c & 0xff == 5);
-        }
-        db.code().as_deref() == Some("40001")
+        matches!(self, Self::Driver(e) if is_transient_driver(e))
     }
+
+    /// The database is away: a refused or lost connection, a server that
+    /// stops or starts, or one without free connections. Not
+    /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
+    #[cfg(feature = "_axum")]
+    pub(crate) fn is_outage(&self) -> bool {
+        match self {
+            Self::Driver(sqlx::Error::Io(_) | sqlx::Error::PoolClosed) => true,
+            // MySQL has SQLSTATEs of class 08 for these too. 08P01 is a
+            // client's protocol fault.
+            Self::Driver(sqlx::Error::Database(db)) => db.code().is_some_and(|c| {
+                matches!(&*c, "57P01" | "57P02" | "57P03" | "53300")
+                    || (c.len() == 5 && c.starts_with("08") && c != "08P01")
+            }),
+            _ => false,
+        }
+    }
+}
+
+/// [`ExecError::is_deadlock`] on the driver's error.
+fn is_deadlock_driver(e: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db) = e else {
+        return false;
+    };
+    #[cfg(feature = "mysql")]
+    if db
+        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        .is_some_and(|m| m.number() == 1213)
+    {
+        return true;
+    }
+    db.code().as_deref() == Some("40P01")
+}
+
+/// [`ExecError::is_transient`] on the driver's error.
+pub(crate) fn is_transient_driver(e: &sqlx::Error) -> bool {
+    if is_deadlock_driver(e) {
+        return true;
+    }
+    let db = match e {
+        sqlx::Error::PoolTimedOut => return true,
+        sqlx::Error::Database(db) => db,
+        _ => return false,
+    };
+    #[cfg(feature = "mysql")]
+    if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        return m.number() == 1205;
+    }
+    #[cfg(feature = "sqlite")]
+    if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+        return sqlite_code(db.as_ref()).is_some_and(transient_sqlite);
+    }
+    db.code().as_deref() == Some("40001")
+}
+
+/// SQLite's extended result code.
+#[cfg(feature = "sqlite")]
+fn sqlite_code(db: &dyn sqlx::error::DatabaseError) -> Option<i32> {
+    db.code()?.parse().ok()
+}
+
+/// Any extended code of BUSY (5) or LOCKED (6).
+#[cfg(any(feature = "sqlite", test))]
+const fn transient_sqlite(code: i32) -> bool {
+    matches!(code & 0xff, 5 | 6)
+}
+
+/// SQLSTATE class 22 (data) or 23 (integrity), or a trigger's own PL/pgSQL
+/// `RAISE EXCEPTION` (P0001).
+#[cfg(any(feature = "_axum", test))]
+fn refused_value_sqlstate(state: &str) -> bool {
+    state.starts_with("22") || state.starts_with("23") || state == "P0001"
+}
+
+/// The same classes, and those MySQL files under a general SQLSTATE: truncated
+/// (1265), no default (1364), wrong value (1366), a trigger's `SIGNAL` (1644), CHECK (3819).
+#[cfg(any(all(feature = "mysql", feature = "_axum"), test))]
+fn refused_value_mysql(number: u16, state: Option<&str>) -> bool {
+    matches!(number, 1265 | 1364 | 1366 | 1644 | 3819) || state.is_some_and(refused_value_sqlstate)
+}
+
+/// Any extended code of CONSTRAINT (19) or MISMATCH (20).
+#[cfg(any(all(feature = "sqlite", feature = "_axum"), test))]
+const fn refused_value_sqlite(code: i32) -> bool {
+    matches!(code & 0xff, 19 | 20)
 }
 
 /// The one answer to "was this refused for want of rights": PG `42501`;
@@ -805,10 +950,7 @@ pub(crate) fn is_permission_denied(d: &dyn sqlx::error::DatabaseError) -> bool {
     }
     #[cfg(feature = "sqlite")]
     if d.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
-        return d
-            .code()
-            .and_then(|c| c.parse::<i32>().ok())
-            .is_some_and(permission_denied_sqlite);
+        return sqlite_code(d).is_some_and(permission_denied_sqlite);
     }
     d.code().as_deref() == Some("42501")
 }
@@ -1035,13 +1177,13 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
     false
 }
 
-#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 tokio::task_local! {
     static STALE_SCHEMA: std::cell::Cell<bool>;
 }
 
 /// Run `fut`, and say whether it met an error [`ExecError::is_stale_schema`].
-#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, bool) {
     STALE_SCHEMA
         .scope(std::cell::Cell::new(false), async {
@@ -1052,13 +1194,13 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 }
 
 /// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
-#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[cfg(feature = "_axum")]
 pub(crate) fn note_stale(e: &ExecError) {
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     if e.is_stale_schema() {
         let _ = STALE_SCHEMA.try_with(|c| c.set(true));
     }
-    #[cfg(not(feature = "dyn_models"))]
+    #[cfg(not(feature = "_dynmodels"))]
     let _ = e;
 }
 
@@ -1239,6 +1381,53 @@ mod driver_message_tests {
             driver_message(&sqlx::Error::RowNotFound),
             sqlx::Error::RowNotFound.to_string()
         );
+    }
+}
+
+#[cfg(test)]
+mod error_class_tests {
+    use super::{refused_value_mysql, refused_value_sqlite, refused_value_sqlstate};
+
+    /// A server fault is never the client's: codes no test server can raise
+    /// on demand.
+    #[test]
+    fn only_data_and_constraint_codes_refuse_a_value() {
+        for s in ["22001", "22P02", "23502", "23514", "P0001"] {
+            assert!(refused_value_sqlstate(s), "{s}");
+        }
+        for s in ["57014", "53100", "57P01", "XX000", "42703"] {
+            assert!(!refused_value_sqlstate(s), "{s}");
+        }
+        for (n, s) in [
+            (1048, "23000"),
+            (1062, "23000"),
+            (1406, "22001"),
+            (1452, "23000"),
+            (1644, "45000"),
+            (3819, "HY000"),
+        ] {
+            assert!(refused_value_mysql(n, Some(s)), "{n}");
+        }
+        for (n, s) in [(3024, "HY000"), (1054, "42S22"), (1021, "HY000")] {
+            assert!(!refused_value_mysql(n, Some(s)), "{n}");
+        }
+        // CONSTRAINT_NOTNULL, CONSTRAINT_TRIGGER, MISMATCH.
+        for c in [1299, 1811, 20] {
+            assert!(refused_value_sqlite(c), "{c}");
+        }
+        // ERROR, IOERR_WRITE, FULL.
+        for c in [1, 778, 13] {
+            assert!(!refused_value_sqlite(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn sqlite_busy_and_locked_can_be_tried_again() {
+        // BUSY, BUSY_SNAPSHOT, LOCKED, LOCKED_SHAREDCACHE.
+        for c in [5, 517, 6, 262] {
+            assert!(super::transient_sqlite(c), "{c}");
+        }
+        assert!(!super::transient_sqlite(1));
     }
 }
 

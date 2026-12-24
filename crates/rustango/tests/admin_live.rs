@@ -513,7 +513,7 @@ async fn create_submit_for_auto_pk_assigns_pk_and_redirects() {
         "expected /__admin/admin_widget/<id>, got `{location}`"
     );
     let pk: i64 = location[prefix.len()..]
-        .strip_suffix("?_notice=created")
+        .strip_suffix("/edit?_notice=created")
         .expect("the created notice")
         .parse()
         .expect("redirect should include numeric PK");
@@ -557,7 +557,7 @@ async fn create_submit_inserts_row_and_redirects() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert_eq!(location, "/__admin/admin_user/42?_notice=created");
+    assert_eq!(location, "/__admin/admin_user/42/edit?_notice=created");
 
     // Verify the row landed via direct sqlx.
     let row = sqlx::query("SELECT name, age, is_active FROM admin_user WHERE id = 42")
@@ -623,7 +623,7 @@ async fn create_submit_validation_error_re_renders_form() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_string(response).await;
     assert!(
-        body.contains("field `AdminUser.age` value 200 is not between 0 and 150"),
+        body.contains("Age must be between 0 and 150."),
         "missing validation error: {body}",
     );
     // The submitted values should be preserved in the re-rendered form.
@@ -697,7 +697,7 @@ async fn edit_submit_updates_row_and_redirects() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         response.headers().get(header::LOCATION).unwrap(),
-        "/__admin/admin_user/1?_notice=saved",
+        "/__admin/admin_user/1/edit?_notice=saved",
     );
 
     let row = sqlx::query("SELECT name, age FROM admin_user WHERE id = 1")
@@ -1894,10 +1894,10 @@ async fn no_admin_attr_falls_back_to_all_scalar_fields() {
     let body = body_string(resp).await;
     let head = body.split("<tbody").next().expect("tbody marker present");
     for col in [
-        r#"<th scope="col">ID <small>(pk)</small></th>"#,
-        r#"<th scope="col">Name</th>"#,
-        r#"<th class="num" scope="col">Age</th>"#,
-        r#"<th scope="col">Is active</th>"#,
+        r#"<th scope="col" aria-sort="ascending"><a class="th-sort" href="/__admin/admin_user?sort=-id" title="Sort descending">ID <small>(pk)</small><svg"#,
+        r#"<th scope="col"><a class="th-sort" href="/__admin/admin_user?sort=name" title="Sort ascending">Name<svg"#,
+        r#"<th class="num" scope="col"><a class="th-sort" href="/__admin/admin_user?sort=age" title="Sort ascending">Age<svg"#,
+        r#"<th scope="col"><a class="th-sort" href="/__admin/admin_user?sort=is_active" title="Sort ascending">Is active<svg"#,
     ] {
         assert!(
             head.contains(col),

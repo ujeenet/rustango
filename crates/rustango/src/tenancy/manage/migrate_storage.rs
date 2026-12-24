@@ -69,6 +69,7 @@ use crate::core::TextEnum as _;
 use std::io::Write;
 use std::process::Stdio;
 
+use crate::cli_args::ArgError;
 use crate::core::tenant::{Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::Dialect as _;
@@ -80,7 +81,7 @@ use crate::tenancy::pools::TenantPools;
 use crate::tenancy::SchemaName;
 
 /// Parsed `migrate-tenant-storage` arguments.
-struct MigrateStorageArgs {
+pub(super) struct MigrateStorageArgs {
     slug: String,
     target: StorageMode,
     /// `Some` exactly when `target = Database`; [`parse_args`] refuses the rest.
@@ -119,6 +120,19 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         return Err(TenancyError::Validation(format!(
             "tenant `{}` is already in `{}` mode — nothing to do",
             parsed.slug, parsed.target
+        )));
+    }
+    // Only the tenant's own schema or database moves; siblings would stay behind.
+    let siblings = crate::tenancy::siblings::siblings_of(&pools.registry_pool(), &org.slug).await?;
+    if !siblings.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "tenant `{}` has sibling schemas from `[tenancy.schema_aliases]` ({}), and \
+             migrate-tenant-storage cannot move them. Nothing was changed. Keep the tenant \
+             where it is, or create a new tenant in `{}` mode and copy the data of all its \
+             schemas into it",
+            parsed.slug,
+            siblings.join(", "),
+            parsed.target
         )));
     }
     // Secret references (`env://…`) resolve to connect; only the
@@ -169,6 +183,11 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     // The database rustango made for the tenant stays behind; its record
     // goes with the move, so purge and rotate never act on it again.
     let made = TenantDatabase::of_org(&pools.registry_pool(), &org).await?;
+    // Checked again in the switch: a setup rerun may make one meanwhile.
+    refuse_app_databases(
+        &parsed.slug,
+        &TenantDatabase::app_databases(&pools.registry_pool(), &org).await?,
+    )?;
     if matches!(parsed.target, StorageMode::Database) && parsed.database_url.is_some() {
         crate::tenancy::provision::registry_alias(&target_url, &pools.registry_pool()).await?;
     }
@@ -219,6 +238,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     };
 
     // 2. Every refusal before the tenant goes offline.
+    client_tools_run().await?;
     let restore = match (&target_schema, &source_schema) {
         (Some(schema), _) => {
             let allowed = &parsed.allow_extensions;
@@ -233,51 +253,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             )
         }
         // A database-mode tenant lives in `public` (#2189).
-        (None, Some(schema)) => {
-            check_public_is_replaceable(&target_url).await?;
-            // The dump names their objects where the registry has them; they
-            // move with the tables into `public` (#2210).
-            let used =
-                extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
-            refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
-            let pool = crate::sql::PgPoolOptions::new()
-                .max_connections(1)
-                .connect(&target_url)
-                .await?;
-            // Only what the target lacks needs trust to create (#2385).
-            let refused = async {
-                let missing = missing_on(&pool, &used, schema.as_str()).await?;
-                let present = used
-                    .iter()
-                    .filter(|e| !missing.iter().any(|m| m.name == e.name));
-                refuse_foreign_owned(&pool, present).await?;
-                refuse_untrusted(&pool, &missing, &parsed.allow_extensions, "the target").await
-            }
-            .await;
-            pool.close().await;
-            refused?;
-            // One in the tenant's schema comes with the dump, which creates
-            // that schema; `before` cannot (#2386).
-            let (own, other): (Vec<&Extension>, _) =
-                used.iter().partition(|e| e.schema == schema.as_str());
-            let extensions = own.iter().map(|e| e.name.clone()).collect();
-            let before = other.iter().flat_map(|e| e.create_in(&e.schema)).collect();
-            let mut after: Vec<String> = used
-                .iter()
-                .flat_map(|e| e.move_to(schema.as_str()))
-                .collect();
-            // `--no-acl` drops the default grant, which other app roles need.
-            after.extend([
-                "DROP SCHEMA public".to_owned(),
-                format!("ALTER SCHEMA {} RENAME TO public", schema.quoted()),
-                "GRANT USAGE ON SCHEMA public TO PUBLIC".to_owned(),
-            ]);
-            Restore::Dump {
-                extensions,
-                before,
-                after,
-            }
-        }
+        (None, Some(schema)) => into_public(pools, &parsed, &target_url, schema).await?,
         (None, None) => Restore::Dump {
             extensions: Vec::new(),
             before: Vec::new(),
@@ -347,12 +323,27 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     .await?;
 
     writeln!(writer, "  Org row updated")?;
-    // The old copy stays for the operator; its login must not.
+    // The old copy stays for the operator; its login must not, unless
+    // another tenant on the same schema logs in with it.
     if let Some(s) = &source_schema {
-        if let Err(e) = pools.drop_tenant_role(s.as_str()).await {
+        let registry = pools.registry_pool();
+        let claimed =
+            crate::tenancy::org_host::schema_claimed(&registry, s.as_str(), Some(id)).await;
+        let dropped = match claimed {
+            Ok(true) => {
+                writeln!(
+                    writer,
+                    "  the old schema's login role stays: another tenant uses schema `{s}` too"
+                )?;
+                Ok(())
+            }
+            Ok(false) => pools.drop_tenant_role(s.as_str()).await,
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = dropped {
             writeln!(
                 writer,
-                "  ! could not drop the old schema's login role: {e}"
+                "  ! the old schema's login role was not dropped: {e}"
             )?;
         }
     }
@@ -372,6 +363,56 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         old_copy_advice(source_schema.as_ref(), &source_ref, made.as_ref())
     )?;
     Ok(())
+}
+
+/// The plan for a schema-mode tenant moving into `public` of its own database.
+async fn into_public(
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
+    parsed: &MigrateStorageArgs,
+    target_url: &str,
+    schema: &SchemaName,
+) -> Result<Restore, TenancyError> {
+    check_public_is_replaceable(target_url).await?;
+    // The dump names their objects where the registry has them; they
+    // move with the tables into `public` (#2210).
+    let used = extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
+    refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
+    let pool = crate::sql::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(target_url)
+        .await?;
+    // Only what the target lacks needs trust to create (#2385).
+    let refused = async {
+        let missing = missing_on(&pool, &used, schema.as_str()).await?;
+        let present = used
+            .iter()
+            .filter(|e| !missing.iter().any(|m| m.name == e.name));
+        refuse_foreign_owned(&pool, present).await?;
+        refuse_untrusted(&pool, &missing, &parsed.allow_extensions, "the target").await
+    }
+    .await;
+    pool.close().await;
+    refused?;
+    // One in the tenant's schema comes with the dump, which creates
+    // that schema; `before` cannot (#2386).
+    let (own, other): (Vec<&Extension>, _) = used.iter().partition(|e| e.schema == schema.as_str());
+    let extensions = own.iter().map(|e| e.name.clone()).collect();
+    let before = other.iter().flat_map(|e| e.create_in(&e.schema)).collect();
+    let mut after: Vec<String> = used
+        .iter()
+        .flat_map(|e| e.move_to(schema.as_str()))
+        .collect();
+    // `--no-acl` drops the default grant, which other app roles need.
+    after.extend([
+        "DROP SCHEMA public".to_owned(),
+        format!("ALTER SCHEMA {} RENAME TO public", schema.quoted()),
+        "GRANT USAGE ON SCHEMA public TO PUBLIC".to_owned(),
+    ]);
+    Ok(Restore::Dump {
+        extensions,
+        before,
+        after,
+    })
 }
 
 /// How the data moves, decided before the tenant goes offline.
@@ -649,6 +690,14 @@ impl MoveCtx<'_> {
         let mut tx = self.pools.pg_registry(&self.parsed.slug)?.begin().await?;
         let n = update.execute_on(&mut *tx).await?;
         expect_one(n, &self.parsed.slug)?;
+        // The update holds the tenant's row, which a setup locks to record a
+        // database: none can come after this read.
+        let extra = TenantDatabase::objects()
+            .where_(TenantDatabase::org_id.eq(Some(self.id)))
+            .where_(TenantDatabase::made_by_app.eq(true))
+            .fetch_on(&mut *tx)
+            .await?;
+        refuse_app_databases(&self.parsed.slug, &extra)?;
         if let Some(id) = self.made.and_then(|r| r.id.get().copied()) {
             TenantDatabase::objects()
                 .where_(TenantDatabase::id.eq(id))
@@ -658,6 +707,20 @@ impl MoveCtx<'_> {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// A move takes the tenant's own database only: `extra` would stay behind,
+/// linked to a tenant that lives elsewhere.
+fn refuse_app_databases(slug: &str, extra: &[TenantDatabase]) -> Result<(), TenancyError> {
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = extra.iter().map(|d| d.database_name.as_str()).collect();
+    Err(TenancyError::Validation(format!(
+        "tenant `{slug}` has databases its app made ({}); a move would leave them behind. \
+         Purge the tenant, or keep it on its saved server",
+        names.join(", ")
+    )))
 }
 
 /// Set the tenant's `active` column alone, and drop this process's caches.
@@ -750,12 +813,17 @@ fn old_copy_advice(
     )
 }
 
-fn parse_args(args: &[String]) -> Result<MigrateStorageArgs, TenancyError> {
+const USAGE: &str = "migrate-tenant-storage <slug> --to schema|database \
+     [--database-url <conninfo>] [--schema-name <s>] \
+     [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]";
+
+pub(super) fn parse_args(args: &[String]) -> Result<MigrateStorageArgs, TenancyError> {
+    super::args::reject_leading_flag(args, "migrate-tenant-storage", "slug", USAGE)?;
     let mut iter = args.iter();
     let slug = iter
         .next()
         .cloned()
-        .ok_or_else(|| TenancyError::Validation("migrate-tenant-storage: missing <slug>".into()))?;
+        .ok_or_else(|| super::args::usage_error("migrate-tenant-storage: missing <slug>".into()))?;
     let mut target: Option<StorageMode> = None;
     let mut database_url: Option<String> = None;
     let mut schema_name: Option<String> = None;
@@ -776,30 +844,20 @@ fn parse_args(args: &[String]) -> Result<MigrateStorageArgs, TenancyError> {
             "--drain-secs" => {
                 let v = next_value(&mut iter, "--drain-secs")?;
                 drain_secs = v.parse().map_err(|_| {
-                    TenancyError::Validation(format!("--drain-secs must be a number, got `{v}`"))
+                    super::args::usage_error(format!("--drain-secs must be a number, got `{v}`"))
                 })?;
             }
             "--dry-run" => dry_run = true,
-            "--help" | "-h" => {
-                return Err(TenancyError::Validation(
-                    "migrate-tenant-storage <slug> --to schema|database \
-                     [--database-url <conninfo>] [--schema-name <s>] \
-                     [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]"
-                        .into(),
-                ));
-            }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "migrate-tenant-storage: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("migrate-tenant-storage", other, USAGE).into());
             }
         }
     }
     let target = target.ok_or_else(|| {
-        TenancyError::Validation("migrate-tenant-storage: --to schema|database is required".into())
+        super::args::usage_error("migrate-tenant-storage: --to schema|database is required".into())
     })?;
     let refuse = |m: &str| {
-        Err(TenancyError::Validation(format!(
+        Err(super::args::usage_error(format!(
             "migrate-tenant-storage: {m}"
         )))
     };
@@ -1252,6 +1310,24 @@ async fn pipe(
     Ok(())
 }
 
+/// Both client tools start here, checked while the tenant is still online.
+async fn client_tools_run() -> Result<(), TenancyError> {
+    for tool in ["pg_dump", "psql"] {
+        let mut cmd = tokio::process::Command::new(tool);
+        cmd.arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let status = spawn(&mut cmd, tool)?.wait().await?;
+        if !status.success() {
+            return Err(TenancyError::Validation(format!(
+                "`{tool} --version` failed ({status}); fix the Postgres client tools first"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn spawn(
     cmd: &mut tokio::process::Command,
     what: &str,
@@ -1464,7 +1540,7 @@ mod tests {
     #[test]
     fn parse_args_rejects_unknown_flag() {
         let err = parse_args(&s(&["acme", "--to", "schema", "--foo"])).unwrap_err();
-        assert!(format!("{err}").contains("unknown argument `--foo`"));
+        assert!(format!("{err}").contains("unknown flag `--foo`"));
     }
 
     #[test]
@@ -1638,6 +1714,60 @@ mod tests {
         sqlx::query(drop_db).execute(&admin).await.unwrap();
     }
 
+    /// A tenant with a database its app made cannot move: the app record
+    /// would outlive the own one and read as the tenant's database.
+    #[tokio::test]
+    async fn a_tenant_with_app_databases_is_not_moved() {
+        use crate::sql::{sqlx, Auto};
+        let Ok(admin_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let admin = crate::sql::PgPool::connect(&admin_url).await.unwrap();
+        let drop_db = "DROP DATABASE IF EXISTS rustango_t_appmove WITH (FORCE)";
+        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE rustango_t_appmove")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let (base, _) = admin_url.rsplit_once('/').unwrap();
+        let url = format!("{base}/rustango_t_appmove");
+        let pg = crate::sql::PgPool::connect(&url).await.unwrap();
+        let registry = crate::sql::Pool::Postgres(pg.clone());
+        crate::testkit::migrate_framework(&registry).await.unwrap();
+        let mut org = crate::testkit::org_with(|o| {
+            o.database_url = Some(url.clone());
+        });
+        org.insert(&registry).await.unwrap();
+        let id = *org.id.get().unwrap();
+        for (name, login) in [("acme", Some("acme")), ("acme_extra", None)] {
+            let mut record = TenantDatabase {
+                id: Auto::default(),
+                org_slug: "acme".into(),
+                org_id: Some(id),
+                server_name: "s".into(),
+                database_name: name.into(),
+                login_name: login.map(Into::into),
+                created: true,
+                made_by_app: login.is_none(),
+                created_at: Auto::default(),
+            };
+            record.insert(&registry).await.unwrap();
+        }
+        let pools = TenantPools::new(pg.clone());
+        let mut out = Vec::new();
+        let moved = migrate_tenant_storage_cmd(
+            &pools,
+            &url,
+            &s(&["acme", "--to", "schema", "--dry-run"]),
+            &mut out,
+        )
+        .await;
+        pg.close().await;
+        sqlx::query(drop_db).execute(&admin).await.unwrap();
+        let e = moved.expect_err("refused");
+        assert!(e.to_string().contains("acme_extra"), "{e}");
+    }
+
     /// A move away from a database rustango made deletes its record with the
     /// switch, and the advice names the login left on the server.
     #[tokio::test]
@@ -1672,6 +1802,7 @@ mod tests {
             database_name: "acme".into(),
             login_name: Some("acme".into()),
             created: true,
+            made_by_app: false,
             created_at: Auto::default(),
         };
         record.insert(&registry).await.unwrap();
@@ -1692,11 +1823,21 @@ mod tests {
             generation: crate::tenancy::logins::LoginGeneration::ZERO,
             made,
         };
+        // A setup rerun made a database after the move's first check.
+        let mut late = TenantDatabase::new("acme", "s", "acme_late");
+        (late.org_id, late.made_by_app) = (Some(id), true);
+        late.insert(&registry).await.unwrap();
+        let refused = ctx(Some(&record)).switch().await;
+        let kept = TenantDatabase::of_org(&registry, &org).await.unwrap();
+        late.delete(&registry).await.unwrap();
         ctx(Some(&record)).switch().await.unwrap();
         let left = TenantDatabase::of_org(&registry, &org).await.unwrap();
         let moved: Vec<Org> = Org::objects().fetch_on(&pg).await.unwrap();
         pg.close().await;
         sqlx::query(drop_db).execute(&admin).await.unwrap();
+        let e = refused.expect_err("an app database would stay behind");
+        assert!(e.to_string().contains("acme_late"), "{e}");
+        assert_eq!(kept.unwrap().database_name, "acme");
         assert!(left.is_none(), "the record is still linked");
         assert_eq!(moved[0].storage_mode, StorageMode::Schema);
         let advice = old_copy_advice(None, "postgres://acme:pw@db.example/acme", Some(&record));
@@ -1717,6 +1858,7 @@ mod tests {
             database_name: "acme".into(),
             login_name: Some("acme".into()),
             created: false,
+            made_by_app: false,
             created_at: crate::sql::Auto::default(),
         };
         let advice = old_copy_advice(None, "postgres://acme@db.example/acme", Some(&record));

@@ -79,7 +79,7 @@ Los horarios necesitan la cola de trabajos que vive en la base de datos (`Databa
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["sqlite", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["sqlite", "admin-staff"] }
 ```
 
 Elige la base de datos de tu app y las páginas que quieras:

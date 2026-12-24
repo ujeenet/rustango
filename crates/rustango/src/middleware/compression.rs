@@ -50,7 +50,7 @@ use axum::Router;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 
-use crate::middleware::body_limit::collect_capped;
+use crate::http::body::collect_capped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -719,7 +719,7 @@ mod tests {
                 "/stream",
                 get(|| async {
                     // No size hint: a stream.
-                    let body = Body::new(crate::middleware::body_limit::Prefixed {
+                    let body = Body::new(crate::http::body::Prefixed {
                         head: Some("y".repeat(32 * 1024).into()),
                         rest: Body::from("y".repeat(32 * 1024)),
                     });
@@ -744,7 +744,7 @@ mod tests {
             .route(
                 "/stream",
                 get(|| async {
-                    let body = Body::new(crate::middleware::body_limit::Prefixed {
+                    let body = Body::new(crate::http::body::Prefixed {
                         head: Some("y".repeat(2048).into()),
                         rest: Body::from("y".repeat(2048)),
                     });

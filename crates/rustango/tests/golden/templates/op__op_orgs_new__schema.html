@@ -217,27 +217,38 @@ connection check passes.</p>
 
 <form method="post" action="/op/orgs/new" class="edit-form">
   <input type="hidden" name="csrf_token" value="TOKEN">
+  <input type="hidden" name="form_token" value="t0k">
   <fieldset class="section">
     <legend>Identity</legend>
     <table>
       <tr>
-        <th><label for="slug">slug label</label></th>
-        <td><input type="text" id="slug" name="slug" required autofocus
-                 value="acme"
-                 pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
-                 maxlength="63"
-                 title="Lowercase letters, digits and hyphens; cannot start or end with a hyphen."
-                 placeholder="acme">
-          <div class="field-helper">About <code>slug</code></div>
+        <th><label for="display_name">display_name label</label></th>
+        <td>
+          <input type="text" id="display_name" name="display_name" autofocus
+                 value=""
+                 maxlength="255"
+                 placeholder="Acme Corp">
+          <div class="field-helper">About <code>display_name</code></div>
+          <div class="field-helper">The only field you need. The slug, the host
+          and the database name are made from it.</div>
         </td>
       </tr>
       <tr>
-        <th><label for="display_name">display_name label</label></th>
+        <th><label for="slug">slug label</label></th>
         <td>
-          <input type="text" id="display_name" name="display_name"
-                 value=""
-                 placeholder="defaults to the slug">
-          <div class="field-helper">About <code>display_name</code></div>
+          <code id="slug-preview">acme</code>
+          <details id="slug-advanced" open>
+            <summary>Advanced: choose the slug yourself</summary><input type="text" id="slug" name="slug"
+                   value="acme"
+                   pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+                   maxlength="63"
+                   title="Lowercase letters, digits and hyphens; cannot start or end with a hyphen."
+                   placeholder="made from the name">
+            <div class="field-helper">About <code>slug</code></div>
+          </details>
+          <div class="field-helper">Blank makes it from the name: lowercase,
+          accents dropped, other characters become hyphens. A taken slug gets
+          <code>-2</code>, <code>-3</code>…</div>
         </td>
       </tr>
     </table>
@@ -257,7 +268,7 @@ connection check passes.</p>
           database of its own. Choose below where it comes from.</div>
           <div class="field-helper mode-schema" hidden>Schema: the data lives in a
           schema in the registry database. It uses the registry's login
-          (<code>DATABASE_URL</code>); tenants share it and get no login of their own.
+          (<code>DB_USER</code> or <code>DATABASE_URL</code>); tenants share it and get no login of their own.
           Needs: that login may create schemas there (<code>CREATE</code> on the database).</div>
           
           <div class="field-helper">Schema mode needs a Postgres
@@ -294,7 +305,7 @@ connection check passes.</p>
                  >
             A database on the registry's server (uses the registry's login — not isolated)</label>
           <div class="field-helper">Not isolated: the tenant uses the registry's login
-          (<code>DATABASE_URL</code>) and shares it. Nothing is created; the database
+          (<code>DB_USER</code> or <code>DATABASE_URL</code>) and shares it. Nothing is created; the database
           must exist.</div>
           
           <div class="field-helper">No saved database server yet —
@@ -310,9 +321,9 @@ connection check passes.</p>
             
           </select>
           <div class="field-helper">The database is named
-          <code class="slug-echo">&lt;slug&gt;</code>, and gets a login of
-          its own with a random password, granted that database only.
-          It must not exist yet.</div>
+          <code class="slug-echo">&lt;slug&gt;</code>,
+          and gets a login of its own with a random password, granted that
+          database only. It must not exist yet. Test connection shows the name.</div>
         </td>
       </tr>
       <tr class="mode-database source-registry">
@@ -419,7 +430,7 @@ connection check passes.</p>
   
 
   <p class="form-actions">
-    <button type="submit" class="btn btn-primary">Create tenant</button>
+    <button type="submit" id="create-tenant" class="btn btn-primary">Create tenant</button>
     <a href="/op/orgs" class="btn-link">Cancel</a>
   </p>
 </form>
@@ -461,8 +472,18 @@ connection check passes.</p>
       }
     }
 
+    const displayName = document.getElementById("display_name");
+    const preview = document.getElementById("slug-preview");
+    // A preview only: the server makes the real slug, and adds -2, -3
+    // when one is taken.
+    function slugify(name) {
+      return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56).replace(/-+$/, "");
+    }
+
     function applySlug() {
-      const s = slug.value.trim() || "<slug>";
+      const s = slug.value.trim() || slugify(displayName.value) || "<slug>";
+      if (preview) { preview.textContent = s; }
       for (const echo of document.querySelectorAll(".slug-echo")) {
         echo.textContent = s;
       }
@@ -478,10 +499,17 @@ connection check passes.</p>
       radio.addEventListener("change", applyMode);
     }
     slug.addEventListener("input", applySlug);
+    displayName.addEventListener("input", applySlug);
     dbName.addEventListener("input", applySlug);
     applyMode();
     applySlug();
   })();
+
+  // One click only: the first answer may hold a link shown once.
+  const create = document.getElementById("create-tenant");
+  create.form.addEventListener("submit", () => { create.disabled = true; });
+  // Back shows the page as it was left.
+  window.addEventListener("pageshow", () => { create.disabled = false; });
 
   // Posts just the URL to the probe endpoint and shows the result in
   // place, so an operator can check a URL without losing
@@ -508,6 +536,7 @@ connection check passes.</p>
           database_url: document.getElementById("database_url").value,
           database_name: document.getElementById("database_name").value,
           slug: document.getElementById("slug").value,
+          display_name: document.getElementById("display_name").value,
         }),
       });
       await showProbe(out, res);

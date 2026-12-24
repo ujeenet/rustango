@@ -170,7 +170,6 @@ Cada evento lleva un **target**, y es contra eso que casa
 
 | Target | Qué cubre |
 |---|---|
-| `rustango::access` | Comprobaciones de acceso a rutas que fallaron por un error de base de datos |
 | `rustango::admin` | Rutas y registro del admin |
 | `rustango::admin::audit` | Escrituras del log de auditoría |
 | `rustango::admin::sso` | SSO del admin |
@@ -178,7 +177,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::cache` | Backends de caché |
 | `rustango::cache_page` | Middleware de caché de página |
 | `rustango::cors` | Decisiones de política CORS |
-| `rustango::dyn_models` | Modelos en tiempo de ejecución: una vista con sus propios codenames que la comprobación de codenames del router sigue bloqueando |
+| `rustango_dynmodels` | Modelos en tiempo de ejecución: una vista con sus propios codenames que la comprobación de codenames del router sigue bloqueando |
 | `rustango::email::smtp` | Transporte SMTP |
 | `rustango::email_jobs` | Dos colas en una tabla de jobs con mailers distintos |
 | `rustango::error` | La causa de un 5xx, que el cuerpo de la respuesta omite |

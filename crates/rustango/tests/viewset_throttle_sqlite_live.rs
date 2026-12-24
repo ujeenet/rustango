@@ -1,6 +1,6 @@
 //! End-to-end live test for `ViewSet` per-action throttling on SQLite
 //! (issue #1010). Fixed-window, process-local,
-//! keyed by client (trusted IP → socket → global). Asserts the
+//! keyed by signed-in user, else client (trusted IP → socket → global). Asserts the
 //! limit trips with a 429 + `Retry-After`, buckets are per-client, and
 //! throttles are per-action.
 
@@ -235,4 +235,56 @@ async fn bulk_create_spends_one_unit_per_row() {
     assert_eq!(resp.await.unwrap().status(), StatusCode::CREATED);
     let one = send(Method::POST, "8.8.8.8", r#"{"title":"d"}"#);
     assert_eq!(status(&app, one).await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// [`get`] as user `id`, whose credential names `tenant` when there is one.
+fn get_as(ip: &str, id: i64, tenant: Option<i64>) -> Request<Body> {
+    use rustango::auth::{AuthenticatedUser, UserId};
+    let mut req = get(Some(ip));
+    let ext = req.extensions_mut();
+    ext.insert(AuthenticatedUser::new(UserId::new(id), "ann"));
+    if let Some(org) = tenant {
+        ext.insert(rustango::core::tenant::TenantSlug::new(
+            org,
+            format!("t{org}"),
+        ));
+    }
+    req
+}
+
+/// On shared rows the credential's tenant keeps two users 7 apart.
+#[tokio::test]
+async fn shared_rows_count_a_user_in_their_own_tenant() {
+    let app = router(ViewSetThrottle::all(1, 60)).await;
+    assert_eq!(
+        status(&app, get_as("1.0.0.1", 7, Some(1))).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status(&app, get_as("1.0.0.2", 7, Some(1))).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        status(&app, get_as("1.0.0.1", 7, Some(2))).await,
+        StatusCode::OK,
+        "user 7 of tenant 2 is someone else"
+    );
+    assert_eq!(
+        status(&app, get_as("1.0.0.1", 7, None)).await,
+        StatusCode::OK
+    );
+}
+
+/// A user id whose tenant is not known names nobody: count by IP.
+#[tokio::test]
+async fn a_user_of_an_unknown_tenant_counts_by_ip() {
+    let app = router(ViewSetThrottle::all(1, 60)).await;
+    let routed = |id| {
+        let mut req = get_as("2.0.0.1", id, None);
+        req.extensions_mut()
+            .insert(rustango::core::tenant::RequestTenant::Unknown);
+        req
+    };
+    assert_eq!(status(&app, routed(7)).await, StatusCode::OK);
+    assert_eq!(status(&app, routed(8)).await, StatusCode::TOO_MANY_REQUESTS);
 }

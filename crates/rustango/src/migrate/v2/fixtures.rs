@@ -49,3 +49,41 @@ fn fixtures_load_with_their_golden_checksum() {
         assert_eq!(loaded.checksum, *want, "{name}");
     }
 }
+
+/// `(file name, text, checksum, state hash)` of checkpoints as 0.98.0 writes
+/// them: one with tables in another schema, which makes it `format` 2, and one
+/// without. Adopted projects hold such hashes.
+const CHECKPOINTS_OF_0_98: &[(&str, &str, &str, &str)] = &[
+    (
+        "0016_adopt_state.json",
+        include_str!("fixtures/0016_adopt_state.json"),
+        "8ab590935e46c2df4a749531ea7004b774f613d9812c8576129ad03680f20e5c",
+        // From an independent implementation, too.
+        "bd266ee695784130dac0a74aea7558ea24d6a7b38b5bed3ef2891eab16717bbe",
+    ),
+    (
+        "0017_adopt_unplaced.json",
+        include_str!("fixtures/0017_adopt_unplaced.json"),
+        "778062be77cb6e5916e5082263ee4de43de20a95c2e12e353656007fcdbbed01",
+        "8eae8577b67c436af482f62aba65ba6e36dd218338df7ee8cf2d73307876788b",
+    ),
+];
+
+/// Checkpoints using every field a state has keep loading, with the hashes
+/// 0.98.0 recorded.
+#[test]
+fn the_checkpoint_state_hash_is_frozen() {
+    use super::state::{HashMemo, State};
+    for (name, text, checksum, want) in CHECKPOINTS_OF_0_98 {
+        let loaded = super::load::load_file(std::path::Path::new(name), text)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(loaded.checksum, *checksum, "{name}");
+        let state = State::from_doc(loaded.file.state.expect("a checkpoint has a state"));
+        assert_eq!(state.hash(&mut HashMemo::default()), *want, "{name}");
+        assert_eq!(
+            loaded.file.base.expect("base").state_sha256,
+            *want,
+            "{name}"
+        );
+    }
+}

@@ -22,15 +22,17 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let apply = match args {
-        [] => false,
-        [flag] if flag == "--apply" => true,
-        _ => {
-            return Err(TenancyError::Validation(
-                "usage: reseal-tenant-secrets [--apply]".into(),
-            ))
-        }
-    };
+    let apply = super::args::parse(
+        args,
+        &super::args::Spec {
+            verb: "reseal-tenant-secrets",
+            usage: "reseal-tenant-secrets [--apply]",
+            switches: &["--apply"],
+            valued: &[],
+            max_positionals: 0,
+        },
+    )?
+    .has("--apply");
     if crate::crypto::aead::key_status() == crate::crypto::aead::KeyStatus::Missing {
         return Err(TenancyError::Validation(format!(
             "{} is not set or blank, so nothing can be sealed",
@@ -905,8 +907,8 @@ pub(super) async fn reseal_jobs<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let apply =
-        crate::manage::migrate::jobs::reseal_apply_flag(args).map_err(TenancyError::Validation)?;
+    let apply = crate::manage::migrate::jobs::reseal_apply_flag(args)?;
+    crate::manage::migrate::jobs::need_seal_key().map_err(TenancyError::Validation)?;
     let mut total = crate::jobs::pg::SealedRows::default();
     let mut failed = 0usize;
     for (label, rows) in job_payloads(pools, apply).await? {

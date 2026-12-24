@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use super::fk_choices::FkWidget;
 use crate::core::{FieldSchema, FieldType};
 
 /// Escape for HTML body or attribute context: the crate's one escaper (#1663).
@@ -286,6 +287,58 @@ pub(crate) fn render_codename_picker(
     )
 }
 
+/// An FK input: the `<select>` or search box `fk` asks for, else the
+/// field's usual input. `id` is the `name` attribute the page posts.
+pub(crate) fn render_fk_input(
+    field: &FieldSchema,
+    value: &str,
+    locked: bool,
+    widget: Option<&str>,
+    id: &str,
+    fk: Option<FkWidget<'_>>,
+) -> String {
+    match fk {
+        None => render_input_with_widget(field, value, locked, widget),
+        Some(FkWidget::Select(options)) => {
+            let optional = field.nullable || field.blank;
+            let required = if optional { "" } else { " required" };
+            // With nothing picked yet, a blank option comes first: a
+            // browser would send the first row.
+            let field = FieldSchema {
+                nullable: optional || value.is_empty(),
+                ..*field
+            };
+            render_select(
+                &field,
+                value,
+                locked,
+                required,
+                options
+                    .iter()
+                    .map(|(v, label)| (v.as_str(), label.as_str())),
+            )
+        }
+        // `form.html` fills the `<datalist>` from the URL as you type.
+        Some(FkWidget::Search(url)) => {
+            // A name is typed here, so one line of text whatever the key's type.
+            let typed = FieldSchema {
+                ty: FieldType::String,
+                ..*field
+            };
+            let widget = widget.filter(|w| *w == "hidden").unwrap_or("text");
+            let input = render_input_with_widget(&typed, value, locked, Some(widget));
+            let list = format!("{}_options", escape(id));
+            let own = format!(r#"name="{}""#, escape(field.name));
+            let wired = format!(
+                r#"{own} list="{list}" autocomplete="off" data-fk-search="{}""#,
+                escape(&url)
+            );
+            let input = input.replacen(&own, &wired, 1);
+            format!(r#"{input} <datalist id="{list}"></datalist>"#)
+        }
+    }
+}
+
 /// A `password`-widget input: always empty, `required` only when asked.
 pub(crate) fn render_secret_input(field: &FieldSchema, locked: bool, required: bool) -> String {
     let name = escape(field.name);
@@ -368,17 +421,11 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
                 r#"<input type="number" step="any" name="{name}" id="{name}" value="{val}"{required}{readonly}>"#
             )
         }
-        FieldType::String => match field.max_length {
-            Some(n) if n <= 80 => format!(
-                r#"<input type="text" name="{name}" id="{name}" value="{val}" maxlength="{n}"{required}{readonly}>"#
-            ),
-            Some(n) => format!(
-                r#"<textarea name="{name}" id="{name}" maxlength="{n}"{required}{readonly}>{val}</textarea>"#
-            ),
-            None => format!(
-                r#"<textarea name="{name}" id="{name}"{required}{readonly}>{val}</textarea>"#
-            ),
-        },
+        FieldType::String => {
+            let short = field.max_length.is_some_and(|n| n <= 80);
+            let widget = if short { "text" } else { "textarea" };
+            render_named_widget(field, value, pk_locked, widget).unwrap_or_default()
+        }
         FieldType::Date => format!(
             r#"<input type="date" name="{name}" id="{name}" value="{val}"{required}{readonly}>"#
         ),
@@ -412,6 +459,10 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
         ),
         // #341 — PG array: comma-separated text input (the form parser
         // splits on `,`). Placeholder hints the expected shape.
+        // A line break inside an element needs more than one line.
+        FieldType::Array(_) if value.contains(['\r', '\n']) => {
+            format!(r#"<textarea name="{name}" id="{name}"{required}{readonly}>{val}</textarea>"#)
+        }
         FieldType::Array(_) => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" placeholder="comma, separated, values"{required}{readonly}>"#
         ),
@@ -431,6 +482,16 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
         FieldType::Geometry(_) => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" placeholder="{{&quot;x&quot;: 0, &quot;y&quot;: 0, &quot;srid&quot;: 4326}}"{required}{readonly}>"#
         ),
+    }
+}
+
+/// The widget that sends `value` back whole. A browser drops the line breaks
+/// of a one-line input, and the outer spaces of an email or a URL.
+fn lossless_widget<'w>(widget: &'w str, value: &str) -> &'w str {
+    match widget {
+        "text" | "email" | "url" | "tel" | "search" if value.contains(['\r', '\n']) => "textarea",
+        "email" | "url" if value.trim_ascii() != value => "text",
+        w => w,
     }
 }
 
@@ -463,7 +524,7 @@ fn render_named_widget(
     };
     let readonly = if pk_locked { " readonly" } else { "" };
 
-    match widget {
+    match lossless_widget(widget, value) {
         // `"hidden"` is the universal override — any FieldType.
         "hidden" => Some(format!(
             r#"<input type="hidden" name="{name}" id="{name}" value="{val}">"#
@@ -493,7 +554,8 @@ fn render_named_widget(
             ))
         }
         "color" if matches!(field.ty, FieldType::String) => Some(format!(
-            r#"<input type="color" name="{name}" id="{name}" value="{val}"{required}{readonly}>"#
+            r#"<input type="color" name="{name}" id="{name}" value="{val}"{required}{readonly}>{}"#,
+            no_value_box(field, value, pk_locked)
         )),
         "email" if matches!(field.ty, FieldType::String) => Some(format!(
             r#"<input type="email" name="{name}" id="{name}" value="{val}"{required}{readonly}>"#
@@ -517,7 +579,8 @@ fn render_named_widget(
                 attrs.push_str(&format!(r#" max="{max}""#));
             }
             Some(format!(
-                r#"<input type="range" step="1" name="{name}" id="{name}" value="{val}"{attrs}{readonly}>"#
+                r#"<input type="range" step="1" name="{name}" id="{name}" value="{val}"{attrs}{readonly}>{}"#,
+                no_value_box(field, value, pk_locked)
             ))
         }
         // Unknown name or type mismatch → caller falls through to
@@ -525,6 +588,62 @@ fn render_named_widget(
         // dispatch site (`render_input_with_widget`).
         _ => None,
     }
+}
+
+/// The key of the "No value" box; no field name holds a `-`.
+pub(crate) fn empty_key(field: &FieldSchema) -> String {
+    format!("empty-{}", field.name)
+}
+
+/// The box beside a nullable input that cannot be empty itself, such as a
+/// colour. Ticked, the field has no value, whatever the input posts.
+fn no_value_box(field: &FieldSchema, value: &str, locked: bool) -> String {
+    if locked || !field.nullable {
+        return String::new();
+    }
+    let checked = if value.is_empty() { " checked" } else { "" };
+    format!(
+        r#" <label class="no-value"><input type="checkbox" name="{}" value="1" data-rustango-no-value{checked}> No value</label>"#,
+        escape(&empty_key(field))
+    )
+}
+
+/// The key of the "Keep" box; no field name holds a `-`.
+pub(crate) fn keep_key(field: &FieldSchema) -> String {
+    format!("keep-{}", field.name)
+}
+
+/// Whether the `color` or `range` input can show `value`. Another colour is
+/// drawn as black or respelled, and a slider stops at its ends (0 and 100
+/// where the field declares none).
+fn widget_shows(widget: &str, field: &FieldSchema, value: &str) -> bool {
+    match (widget, field.ty) {
+        ("color", FieldType::String) => value
+            .strip_prefix('#')
+            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())),
+        ("range", FieldType::I16 | FieldType::I32 | FieldType::I64) => value
+            .parse::<i64>()
+            .is_ok_and(|n| (field.min.unwrap_or(0)..=field.max.unwrap_or(100)).contains(&n)),
+        _ => true,
+    }
+}
+
+/// The box beside an edit input that cannot show the stored `value`. Ticked,
+/// the field stays as it is, whatever the input posts.
+pub(crate) fn keep_box(field: &FieldSchema, value: &str, widget: Option<&str>) -> String {
+    // An empty nullable field has its "No value" box.
+    let shown = widget.is_none_or(|w| widget_shows(w, field, value));
+    if shown || (value.is_empty() && field.nullable) {
+        return String::new();
+    }
+    let label = match value {
+        "" => "Keep it empty".to_owned(),
+        v => format!("Keep <code>{}</code>", escape(v)),
+    };
+    format!(
+        r#" <label class="no-value"><input type="checkbox" name="{}" value="1" data-rustango-no-value checked> {label}</label>"#,
+        escape(&keep_key(field))
+    )
 }
 
 // ============================================================== FK helpers

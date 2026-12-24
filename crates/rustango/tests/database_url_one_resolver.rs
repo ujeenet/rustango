@@ -3,12 +3,31 @@
 //! A raw `std::env::var("DATABASE_URL")` ignores `DB_HOST`, `DB_USER`
 //! and the rest, so `manage`, `migrate` and the server each refused a
 //! deployment configured with the separate vars. Test modules are exempt:
-//! they read a test database's URL, not the app's configuration.
+//! they read a test database's URL, not the app's configuration. The tests
+//! of the examples are not.
 
 use std::path::{Path, PathBuf};
 
-/// Raw reads of the variable that bypass `env::database_url_from_env`.
-const RAW: &[&str] = &["var(\"DATABASE_URL\")", "var_os(\"DATABASE_URL\")"];
+/// Raw reads that bypass `env::database_url_from_env`: any call with only
+/// the name, such as `var("DATABASE_URL")` or `required::<String>(..)`.
+const RAW: &[&str] = &[
+    "(\"DATABASE_URL\")",
+    "(\"DB_HOST\")",
+    "(\"DB_USER\")",
+    "(\"DB_PASSWORD\")",
+    "(\"DB_NAME\")",
+];
+
+/// The other places with app or framework code, from this crate's root.
+const OTHER_ROOTS: &[&str] = &[
+    "../cargo-rustango/src",
+    "../rustango-dynmodels/src",
+    "../rustango-schedules/src",
+    "../rustango-schedules/examples",
+    "../rustango-telemetry/src",
+    "examples",
+    "../../examples",
+];
 
 /// Files allowed a raw read, with the reason.
 const ALLOWED: &[(&str, &str)] = &[
@@ -19,19 +38,47 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Calls that only look like a raw read, with the reason: file, call.
+const NOT_A_READ: &[(&str, &str, &str)] = &[
+    (
+        "examples/cookbook_blog/tests/cookbook_chapter01_manage.rs",
+        ".env_remove(\"DATABASE_URL\")",
+        "takes the variable away from a child process",
+    ),
+    (
+        "examples/cookbook_blog/tests/cookbook_chapter21_secrets.rs",
+        "secrets.get(\"DB_PASSWORD\")",
+        "the store adds its prefix: it reads COOKBOOK21_DB_PASSWORD",
+    ),
+];
+
+/// `line` of `file` without the calls [`NOT_A_READ`] lists for it.
+fn without_known_calls(file: &str, line: &str) -> String {
+    NOT_A_READ
+        .iter()
+        .filter(|(f, _, _)| *f == file)
+        .fold(line.to_owned(), |l, (_, call, _)| l.replace(call, ""))
+}
+
 fn crate_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
-fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// `tests` is for the examples: people copy their tests, and those read the
+/// app's own database. This crate's tests read a test database's URL.
+fn source_files(dir: &Path, tests: bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            source_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
+            let skip = matches!(name.as_str(), "target" | "node_modules");
+            if !skip && (tests || name != "tests") {
+                source_files(&path, tests, out);
+            }
+        } else if name.ends_with(".rs") && (tests || !name.ends_with("tests.rs")) {
             out.push(path);
         }
     }
@@ -97,8 +144,13 @@ fn without_test_modules(src: &str) -> String {
 fn production_code_resolves_the_database_url_in_one_place() {
     let root = crate_root();
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    source_files(&root.join("src"), false, &mut files);
     assert!(!files.is_empty(), "found no source files to scan");
+    for other in OTHER_ROOTS {
+        let before = files.len();
+        source_files(&root.join(other), other.ends_with("examples"), &mut files);
+        assert!(files.len() > before, "no source files in `{other}`");
+    }
 
     let mut problems = Vec::new();
     for path in &files {
@@ -118,7 +170,8 @@ fn production_code_resolves_the_database_url_in_one_place() {
             if t.starts_with("//") || t.starts_with('*') {
                 continue;
             }
-            if RAW.iter().any(|raw| line.contains(raw)) {
+            let checked = without_known_calls(&rel, line);
+            if RAW.iter().any(|raw| checked.contains(raw)) {
                 problems.push(format!("{rel}:{}: {}", idx + 1, line.trim()));
             }
         }
@@ -138,6 +191,20 @@ fn every_allowed_path_still_exists() {
     for (rel, _why) in ALLOWED {
         assert!(root.join(rel).is_file(), "ALLOWED names missing `{rel}`");
     }
+    for (rel, call, _why) in NOT_A_READ {
+        let text = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
+        assert!(text.contains(call), "`{rel}` has no `{call}` any more");
+    }
+}
+
+/// A listed call hides only itself, and only in its own file.
+#[test]
+fn a_known_call_does_not_hide_a_read_beside_it() {
+    let (file, call, _) = NOT_A_READ[0];
+    let read = "std::env::var(\"DATABASE_URL\")";
+    let line = format!("{call}; {read}");
+    assert!(without_known_calls(file, &line).contains(read));
+    assert_eq!(without_known_calls("src/other.rs", call), call);
 }
 
 #[test]

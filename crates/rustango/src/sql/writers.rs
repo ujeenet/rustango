@@ -21,6 +21,9 @@ use crate::core::{
 
 use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
 
+#[cfg(feature = "jobs-postgres")]
+pub(crate) mod queue;
+
 /// Where a FROM, JOIN or DML table name is qualified. A qualified table is
 /// still exposed under its bare name, so `<table>.<column>` stays as it is.
 #[derive(Clone, Copy)]
@@ -32,7 +35,7 @@ enum TableSchema<'a> {
     /// A model's `schema = "…"`: a logical name the statement's names resolve.
     Logical(&'a str),
     /// A schema-mode tenant's runtime model: the task's tenant schema.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     Tenant,
 }
 
@@ -92,6 +95,8 @@ pub(super) struct Sql<'d> {
     /// `(table, keys)` of the longest `IN` list bound one key per bind; past
     /// the bind cap, `finish` refuses it rather than leave it to the driver.
     in_list: Option<(&'static str, usize)>,
+    /// Binds spent on short `IN` lists; see [`Dialect::short_in_list`].
+    short_in: usize,
     /// The model whose columns open the result set; see [`super::compiled::LeadingColumns`].
     leading: Option<&'static ModelSchema>,
 }
@@ -182,6 +187,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            short_in: 0,
             leading: None,
         }
     }
@@ -209,6 +215,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            short_in: 0,
             leading: None,
         }
     }
@@ -352,7 +359,7 @@ impl<'d> Sql<'d> {
     /// model is qualified with its physical schema.
     fn schema_of(&mut self, model: &'static ModelSchema) -> TableSchema<'static> {
         if !model.temporary {
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             if model.table_schema == Some(super::schema_alias::TENANT_SCHEMA_MARK) {
                 return TableSchema::Tenant;
             }
@@ -379,7 +386,7 @@ impl<'d> Sql<'d> {
                 self.sql.push('.');
             }
             // Never bare: a dropped tenant table must not fall through to `public`.
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             TableSchema::Tenant => match super::schema_alias::running_tenant_schema() {
                 Some(schema) => {
                     self.write_ident(&schema);
@@ -547,8 +554,15 @@ impl<'d> Sql<'d> {
                 .into_iter()
                 .find(|kw| self.sql[start..].starts_with(kw));
             if let Some(kw) = kw {
-                self.sql
-                    .insert_str(start + kw.len(), &statement_vars_hint(&self.statement_vars));
+                let at = start + kw.len();
+                let hints = statement_vars_hints(&self.statement_vars);
+                // MySQL reads only the first comment, so join an index hint's.
+                if self.sql[at..].starts_with(HINT_OPEN) {
+                    self.sql
+                        .insert_str(at + HINT_OPEN.len(), &format!("{hints} "));
+                } else if !hints.is_empty() {
+                    self.sql.insert_str(at, &format!("{HINT_OPEN}{hints} */"));
+                }
                 // MariaDB ignores the hint and takes SET STATEMENT.
                 self.sql
                     .insert_str(0, &statement_vars_prefix(&self.statement_vars));
@@ -626,14 +640,23 @@ const RUN_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(4_000_0
 /// The most MySQL takes for `lock_wait_timeout`: a year.
 const LOCK_WAIT_MAX_SECS: u64 = 31_536_000;
 
-/// The hint MySQL reads after the statement's first keyword, if any of
-/// `vars` has one. MariaDB ignores it.
-fn statement_vars_hint(vars: &[StatementVar]) -> String {
+/// Opens MySQL's hint comment, right after a statement's first keyword.
+const HINT_OPEN: &str = " /*+ ";
+
+/// The hints MySQL has for `vars`. MariaDB ignores them.
+fn statement_vars_hints(vars: &[StatementVar]) -> String {
     let hints: Vec<&str> = vars.iter().filter_map(|v| v.mysql.as_deref()).collect();
-    if hints.is_empty() {
-        return String::new();
+    hints.join(" ")
+}
+
+/// [`SelectQuery::index_hint`] behind the `SELECT` of the block that reads `table`.
+fn write_index_hint(b: &mut Sql<'_>, query: &SelectQuery, table: &str) {
+    if let Some(index) = query
+        .index_hint
+        .filter(|_| b.d.kind() == DialectKind::Mysql)
+    {
+        let _ = write!(b.sql, "{HINT_OPEN}INDEX({table} {index}) */");
     }
-    format!(" /*+ {} */", hints.join(" "))
 }
 
 /// What a statement with `vars` starts with: MariaDB's `SET STATEMENT`.
@@ -658,18 +681,6 @@ pub(crate) fn split_statement_vars(sql: &str) -> (&str, &str) {
         .then(|| sql.find(end))
         .flatten();
     sql.split_at(at.map_or(0, |at| at + end.len()))
-}
-
-/// How a hand-written read starts to stop after `limit`, as
-/// `SelectQuery::run_time_limit` does for a compiled one.
-#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
-pub(crate) fn limited_select_keyword(d: &dyn Dialect, limit: std::time::Duration) -> String {
-    if d.kind() != DialectKind::Mysql {
-        return "SELECT".to_owned();
-    }
-    let vars = [StatementVar::run_time(limit)];
-    let (prefix, hint) = (statement_vars_prefix(&vars), statement_vars_hint(&vars));
-    format!("{prefix}SELECT{hint}")
 }
 
 /// The `::TYPE` a bind for a column gets on Postgres.
@@ -823,6 +834,7 @@ fn write_empty_in(b: &mut Sql<'_>, op: Op) {
 /// The right side of `IN` / `NOT IN`. A list of one bindable type is one
 /// bind where the dialect has a form for it (`= ANY($1)`, a JSON array), so
 /// every list length shares one statement; NULLs keep the same meaning.
+/// A short list may be padded plain binds: [`Dialect::short_in_list`].
 fn write_in_list(
     b: &mut Sql<'_>,
     op: Op,
@@ -850,6 +862,22 @@ fn write_in_list(
             b.sql.push(')');
         }
         Some(ListBind::Json) => {
+            let room = b.d.max_bind_params().saturating_sub(b.params.len());
+            let short = b.d.short_in_list(elements.len(), b.short_in);
+            if let Some(len) = short.filter(|len| *len <= room) {
+                b.short_in += len;
+                b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
+                // A repeated value changes neither `IN` nor `NOT IN`.
+                let last = elements.last().into_iter().cycle();
+                for (i, elem) in elements.iter().chain(last).take(len).enumerate() {
+                    if i > 0 {
+                        b.sql.push_str(", ");
+                    }
+                    b.write_bind(elem.clone());
+                }
+                b.sql.push(')');
+                return;
+            }
             let numeric = !matches!(elements[0], SqlValue::String(_) | SqlValue::Uuid(_));
             let p = b.bind(SqlValue::String(json_list(elements)));
             b.d.write_in_json(&mut b.sql, &p, numeric, negated, lhs);
@@ -946,7 +974,8 @@ fn keep_where<T>(items: Vec<T>, keep: Vec<bool>) -> Vec<T> {
         .collect()
 }
 
-/// The binds an `IN` list over `elements` takes on `d`.
+/// The binds an `IN` list over `elements` needs on `d`; a short one takes
+/// more only where they are free.
 pub(crate) fn in_list_binds(d: &dyn Dialect, elements: &[SqlValue]) -> usize {
     if list_bind(d, elements).is_some() {
         1
@@ -986,6 +1015,7 @@ pub(super) fn write_insert_select(
     }
     if let Some(projection) = &query.source.projection {
         let values = projection.len()
+            + query.source.computed.len()
             + query
                 .source
                 .joins
@@ -1155,6 +1185,8 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
         compound_offset: _,
         select_related: _,
         run_time_limit: _,
+        computed,
+        index_hint,
     } = query;
     let head = SelectQuery {
         where_clause: where_clause.clone(),
@@ -1166,6 +1198,8 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
         offset: *offset,
         projection: projection.clone(),
         distinct: distinct.clone(),
+        computed: computed.clone(),
+        index_hint: *index_hint,
         ..SelectQuery::new(model)
     };
     // An INTERSECT after a UNION / EXCEPT since the last wrap closes one.
@@ -1427,6 +1461,12 @@ fn write_distinct_on_via_window(
             b.write_joined_label(join.alias, col);
         }
     }
+    for i in 0..query.computed.len() {
+        if !std::mem::take(&mut first_col) {
+            b.sql.push_str(", ");
+        }
+        b.write_ident(&distinct_on_value_label(i));
+    }
     // Counted over the survivors, which `sub` exposes.
     if let Some(child) = b.child_count.take() {
         write_child_count(b, "sub", child);
@@ -1434,7 +1474,9 @@ fn write_distinct_on_via_window(
     b.sql.push_str(" FROM (");
 
     // Inner SELECT: the same projection plus __rn.
-    b.sql.push_str("SELECT ");
+    b.sql.push_str("SELECT");
+    write_index_hint(b, query, scope.name);
+    b.sql.push(' ');
     let mut inner_first = true;
     if let Some(cols) = query.projection.as_ref() {
         for col in cols {
@@ -1464,6 +1506,14 @@ fn write_distinct_on_via_window(
             b.sql.push_str(" AS ");
             b.write_joined_label(join.alias, col);
         }
+    }
+    for (i, value) in query.computed.iter().enumerate() {
+        if !std::mem::take(&mut inner_first) {
+            b.sql.push_str(", ");
+        }
+        write_expr(b, value, None)?;
+        b.sql.push_str(" AS ");
+        b.write_ident(&distinct_on_value_label(i));
     }
     // Each sort key, so the outer ORDER BY can read relation and unprojected ones.
     for (i, item) in query.order_by.iter().enumerate() {
@@ -1534,6 +1584,10 @@ fn write_distinct_on_via_window(
 
 fn distinct_on_order_label(i: usize) -> String {
     format!("__rustango_order{i}")
+}
+
+fn distinct_on_value_label(i: usize) -> String {
+    format!("__rustango_value{i}")
 }
 
 /// Derived-table joins: `JOIN [LATERAL] (<subquery>) AS alias ON …`.
@@ -1674,7 +1728,9 @@ fn write_select_body_qualified(
     let scope = b.scope_or(query.model);
     // Only a SELECT that opens the statement sets its result columns.
     let opens_statement = b.sql.is_empty();
-    b.sql.push_str("SELECT ");
+    b.sql.push_str("SELECT");
+    write_index_hint(b, query, scope.name);
+    b.sql.push(' ');
     // Plain `DISTINCT` works on every dialect; `DISTINCT ON` is PG
     // only, and the other dialects already returned above.
     if let Some(distinct) = &query.distinct {
@@ -1726,7 +1782,20 @@ fn write_select_body_qualified(
             b.write_ident(col);
             b.sql.push_str(" AS ");
             b.write_joined_label(join.alias, col);
+            first_col = false;
         }
+    }
+    let aggregates = std::mem::replace(&mut b.aggregate_allowed, true);
+    let computed = query.computed.iter().try_for_each(|value| {
+        if !std::mem::take(&mut first_col) {
+            b.sql.push_str(", ");
+        }
+        write_expr(b, value, None)
+    });
+    b.aggregate_allowed = aggregates;
+    computed?;
+    if first_col {
+        b.sql.push('1');
     }
     let needs_helpers = query.distinct.is_some() && distinct_order_helpers(query).next().is_some();
     if order_helpers && needs_helpers {
@@ -2227,14 +2296,17 @@ enum AggCast {
 
 /// The cast a flat aggregate needs, or `None` when the decoder
 /// already handles its type. Count, Max and Min return i64
-/// everywhere. `SUM` follows its column, read from the current scope.
+/// everywhere. `SUM` follows its column, the current scope's or a joined one.
 fn aggregate_cast_kind(b: &Sql<'_>, expr: &AggregateExpr) -> Option<AggCast> {
     match expr {
-        AggregateExpr::Sum(col) => sum_cast(
-            b.scope_model()
-                .and_then(|m| m.field_by_column(col))
-                .map(|f| f.ty),
-        ),
+        AggregateExpr::Sum(col) => {
+            let depth = b.scope_stack.len();
+            let joins = b.join_types.iter().filter(move |(d, _, _)| *d == depth);
+            let field = b.scope_model().and_then(|m| {
+                crate::core::aggregate_field(m, joins.map(|(_, a, m)| (*a, *m)), col)
+            });
+            sum_cast(field.map(|f| f.ty))
+        }
         AggregateExpr::Avg(_)
         | AggregateExpr::StdDev(_)
         | AggregateExpr::StdDevPop(_)
@@ -2244,19 +2316,22 @@ fn aggregate_cast_kind(b: &Sql<'_>, expr: &AggregateExpr) -> Option<AggCast> {
     }
 }
 
-/// The cast a `SUM` over a column of type `ty` needs.
+/// The cast a `SUM` over a column of type `ty` needs. Only a known integer
+/// becomes one: an unknown column may hold fractions, which that would round.
 fn sum_cast(ty: Option<crate::core::FieldType>) -> Option<AggCast> {
     use crate::core::FieldType;
     match ty {
         Some(FieldType::F32 | FieldType::F64) => Some(AggCast::Float),
+        Some(FieldType::I16 | FieldType::I32 | FieldType::I64 | FieldType::Bool) => {
+            Some(AggCast::Int)
+        }
         // Exact NUMERIC / DECIMAL, which the decoders read as-is.
-        Some(FieldType::Decimal) => None,
-        _ => Some(AggCast::Int),
+        _ => None,
     }
 }
 
 /// Wrap an already-written aggregate call in the dialect's cast:
-/// `<expr>::bigint` on PG, `CAST(… AS SIGNED)` on MySQL, and
+/// `<expr>::bigint` on PG, `(ROUND(…) DIV 1)` on MySQL, and
 /// `CAST(… AS INTEGER)` on SQLite, or the float equivalents.
 fn apply_agg_cast(d: &dyn Dialect, kind: AggCast, inner: &str) -> String {
     match kind {
@@ -2689,7 +2764,7 @@ pub(super) fn write_insert(b: &mut Sql<'_>, query: Cow<'_, InsertQuery>) -> Resu
 }
 
 /// `insert`'s row, written only when `gate` changed one: one statement, on a
-/// dialect with data-modifying CTEs. `gate` is an UPDATE or DELETE and its binds.
+/// dialect with data-modifying CTEs. `gate` stays what it is, its binds first.
 ///
 /// # Errors
 /// [`SqlError::FeatureNotSupportedInDialect`] on another dialect, or for an
@@ -2697,7 +2772,7 @@ pub(super) fn write_insert(b: &mut Sql<'_>, query: Cow<'_, InsertQuery>) -> Resu
 #[cfg(feature = "jobs-postgres")]
 pub(crate) fn compile_insert_if_changed(
     d: &dyn Dialect,
-    (gate, binds): (&str, Vec<SqlValue>),
+    gate: &crate::core::RowChange,
     insert: InsertQuery,
 ) -> Result<CompiledStatement, SqlError> {
     const GATE: &str = "_rustango_gate";
@@ -2712,12 +2787,10 @@ pub(crate) fn compile_insert_if_changed(
         return Err(SqlError::EmptyInsert);
     }
     let mut b = Sql::new(d);
-    // The gate's placeholders are numbered already: its binds come first.
-    b.params = binds;
     b.sql.push_str("WITH ");
     b.write_ident(GATE);
     b.sql.push_str(" AS (");
-    b.sql.push_str(gate);
+    queue::write_change(&mut b, gate)?;
     b.sql.push_str(" RETURNING 1) ");
     let (insert, values) = split_values(Cow::<InsertQuery>::Owned(insert));
     write_insert_values(&mut b, &insert, values.into(), Some(GATE))?;
@@ -2936,32 +3009,12 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
         return Err(SqlError::EmptyUpdateSet);
     }
     b.limit_table_lock_wait(query.table_lock_wait)?;
-    // MySQL assigns left to right, so an expression sees columns assigned
-    // before it; the others read the row's old values.
-    let set = if b.d.kind() == DialectKind::Mysql {
-        old_value_order(&query.set, b.d.name())?
-    } else {
-        query.set.iter().collect()
-    };
     b.scope_stack.push(Scope::plain(query.model));
     b.dml_target = Some(query.model.table);
     let r = (|| {
         b.sql.push_str("UPDATE ");
         b.write_model_target(query.model);
-        b.sql.push_str(" SET ");
-
-        let mut first = true;
-        for assignment in set {
-            if !first {
-                b.sql.push_str(", ");
-            }
-            first = false;
-            b.write_ident(assignment.column);
-            b.sql.push_str(" = ");
-            let cast = null_cast_for(b.d, query.model, assignment.column);
-            write_expr(b, &assignment.value, cast)?;
-        }
-
+        write_set(b, query.model, &query.set)?;
         write_where(b, &query.where_clause, Some(query.model))?;
         Ok(())
     })();
@@ -2969,19 +3022,42 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
     r
 }
 
+/// ` SET <column> = <value>, …`.
+fn write_set(
+    b: &mut Sql<'_>,
+    model: &'static ModelSchema,
+    set: &[crate::core::Assignment],
+) -> Result<(), SqlError> {
+    // MySQL assigns left to right, so an expression sees columns assigned
+    // before it; the others read the row's old values.
+    let set = if b.d.kind() == DialectKind::Mysql {
+        old_value_order(set, model.table, b.d.name())?
+    } else {
+        set.iter().collect()
+    };
+    b.sql.push_str(" SET ");
+    for (i, assignment) in set.into_iter().enumerate() {
+        if i > 0 {
+            b.sql.push_str(", ");
+        }
+        b.write_ident(assignment.column);
+        b.sql.push_str(" = ");
+        let cast = null_cast_for(b.d, model, assignment.column);
+        write_expr(b, &assignment.value, cast)?;
+    }
+    Ok(())
+}
+
 /// `set` ordered so each column is assigned after every expression that
 /// reads its old value; unchanged when none does.
 fn old_value_order<'a>(
     set: &'a [crate::core::Assignment],
+    table: &'static str,
     dialect: &'static str,
 ) -> Result<Vec<&'a crate::core::Assignment>, SqlError> {
     let reads: Vec<Vec<&'static str>> = set
         .iter()
-        .map(|a| {
-            let mut cols = Vec::new();
-            expr_reads(&a.value, &mut cols);
-            cols
-        })
+        .map(|a| TargetReads::of(table, &a.value))
         .collect();
     let mut left: Vec<usize> = (0..set.len()).collect();
     let mut order = Vec::with_capacity(set.len());
@@ -3002,46 +3078,253 @@ fn old_value_order<'a>(
     Ok(order)
 }
 
-/// The columns of the updated table `expr` reads.
-fn expr_reads(expr: &crate::core::Expr, out: &mut Vec<&'static str>) {
-    use crate::core::Expr;
-    match expr {
-        Expr::Column(c) => out.push(c),
-        Expr::BinOp { left, right, .. } => {
-            expr_reads(left, out);
-            expr_reads(right, out);
-        }
-        Expr::Function { args, .. } => args.iter().for_each(|a| expr_reads(a, out)),
-        Expr::Cast { expr, .. } => expr_reads(expr, out),
-        Expr::Case { branches, default } => {
-            for br in branches {
-                where_reads(&br.condition, out);
-                expr_reads(&br.then, out);
-            }
-            if let Some(d) = default {
-                expr_reads(d, out);
-            }
-        }
-        _ => {}
-    }
+/// Collects the columns of the updated table an expression reads, its
+/// subqueries included. A name too many only keeps an order; one too few
+/// stores a wrong value. No `_` arm and no `..`: a new variant or query part
+/// does not compile until it is read here.
+struct TargetReads {
+    table: &'static str,
+    /// Inside a subquery, a bare column is the subquery's own.
+    inner: bool,
+    cols: Vec<&'static str>,
 }
 
-fn where_reads(w: &WhereExpr, out: &mut Vec<&'static str>) {
-    match w {
-        WhereExpr::Predicate(f) => out.push(f.column),
-        WhereExpr::ColumnCompare(cf) => {
-            out.push(cf.column);
-            expr_reads(&cf.rhs, out);
+impl TargetReads {
+    fn of(table: &'static str, expr: &crate::core::Expr) -> Vec<&'static str> {
+        let mut reads = Self {
+            table,
+            inner: false,
+            cols: Vec::new(),
+        };
+        reads.expr(expr);
+        reads.cols
+    }
+
+    fn bare(&mut self, column: &'static str) {
+        if !self.inner {
+            self.cols.push(column);
         }
-        WhereExpr::ExprCompare { lhs, rhs, .. } => {
-            expr_reads(lhs, out);
-            expr_reads(rhs, out);
+    }
+
+    fn bares(&mut self, columns: &[&'static str]) {
+        columns.iter().for_each(|c| self.bare(c));
+    }
+
+    fn expr(&mut self, expr: &crate::core::Expr) {
+        use crate::core::Expr;
+        match expr {
+            Expr::Literal(_) => {}
+            Expr::Column(c) => self.bare(c),
+            Expr::AliasedColumn { alias, column } => {
+                if *alias == self.table {
+                    self.cols.push(column);
+                }
+            }
+            Expr::OuterRef(c) => self.cols.push(c),
+            Expr::BinOp { left, op: _, right } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            Expr::Function { kind: _, args } => args.iter().for_each(|a| self.expr(a)),
+            Expr::Cast { expr, ty: _ } => self.expr(expr),
+            Expr::JsonPath {
+                source,
+                path: _,
+                as_: _,
+            } => self.expr(source),
+            Expr::Case { branches, default } => {
+                for br in branches {
+                    self.filter(&br.condition);
+                    self.expr(&br.then);
+                }
+                if let Some(d) = default {
+                    self.expr(d);
+                }
+            }
+            Expr::Subquery(q) => self.select(q),
+            Expr::AggregateSubquery(q) => self.aggregate_query(q),
+            Expr::RelAggregate {
+                kind: _,
+                column: _,
+                table: _,
+                correlation,
+            } => self.correlation(correlation),
+            Expr::Window(w) => self.window(w),
+            Expr::Aggregate(a) => self.aggregate(a),
         }
-        WhereExpr::And(v) | WhereExpr::Or(v) | WhereExpr::Xor(v) => {
-            v.iter().for_each(|w| where_reads(w, out));
+    }
+
+    fn filter(&mut self, w: &WhereExpr) {
+        match w {
+            WhereExpr::Predicate(f) => self.bare(f.column),
+            WhereExpr::ColumnCompare(cf) => {
+                self.bare(cf.column);
+                self.expr(&cf.rhs);
+            }
+            WhereExpr::ExprCompare { lhs, op: _, rhs } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            WhereExpr::And(v) | WhereExpr::Or(v) | WhereExpr::Xor(v) => {
+                v.iter().for_each(|w| self.filter(w));
+            }
+            WhereExpr::Not(inner) => self.filter(inner),
+            WhereExpr::Exists(q) | WhereExpr::NotExists(q) => self.select(q),
+            WhereExpr::InSubquery {
+                column,
+                negated: _,
+                subquery,
+            } => {
+                self.bare(column);
+                self.select(subquery);
+            }
+            WhereExpr::RelExists {
+                table: _,
+                correlation,
+                negated: _,
+            } => self.correlation(correlation),
         }
-        WhereExpr::Not(inner) => where_reads(inner, out),
-        _ => {}
+    }
+
+    fn correlation(&mut self, c: &crate::core::RelCorrelation) {
+        use crate::core::RelCorrelation as C;
+        match c {
+            C::Fk { outer_column, .. } | C::Membership { outer_column, .. } => {
+                self.bare(outer_column);
+            }
+        }
+    }
+
+    fn window(&mut self, w: &crate::core::WindowExpr) {
+        w.args.iter().for_each(|a| self.expr(a));
+        self.bares(&w.partition_by);
+        w.order_by.iter().for_each(|o| self.bare(o.column));
+    }
+
+    fn aggregate(&mut self, a: &AggregateExpr) {
+        match a {
+            AggregateExpr::Count(None) => {}
+            AggregateExpr::Count(Some(c))
+            | AggregateExpr::CountDistinct(c)
+            | AggregateExpr::Sum(c)
+            | AggregateExpr::Avg(c)
+            | AggregateExpr::Max(c)
+            | AggregateExpr::Min(c)
+            | AggregateExpr::AnyValue(c)
+            | AggregateExpr::StdDev(c)
+            | AggregateExpr::StdDevPop(c)
+            | AggregateExpr::Variance(c)
+            | AggregateExpr::VariancePop(c)
+            | AggregateExpr::ArrayAgg {
+                column: c,
+                distinct: _,
+            }
+            | AggregateExpr::JsonbAgg { column: c } => self.bare(c),
+            AggregateExpr::StringAgg {
+                column,
+                delimiter: _,
+                distinct: _,
+                order_by,
+            } => {
+                self.bare(column);
+                order_by.iter().for_each(|o| self.bare(o.column));
+            }
+            AggregateExpr::Filtered { inner, filter } => {
+                self.aggregate(inner);
+                self.filter(filter);
+            }
+            AggregateExpr::Coalesced { inner, default: _ } => self.aggregate(inner),
+            AggregateExpr::Window(w) => self.window(w),
+            AggregateExpr::RelatedAggregate(e) => self.expr(e),
+        }
+    }
+
+    fn order(&mut self, items: &[crate::core::OrderItem]) {
+        use crate::core::OrderItem;
+        for item in items {
+            match item {
+                OrderItem::Column { column, .. } => self.bare(column),
+                OrderItem::Expr { expr, .. } => self.expr(expr),
+                OrderItem::Random => {}
+            }
+        }
+    }
+
+    /// Run `f` as inside a subquery.
+    fn nested(&mut self, f: impl FnOnce(&mut Self)) {
+        let prev = std::mem::replace(&mut self.inner, true);
+        f(self);
+        self.inner = prev;
+    }
+
+    fn select(&mut self, q: &SelectQuery) {
+        let SelectQuery {
+            model: _,
+            where_clause,
+            search: _,
+            joins,
+            subquery_joins,
+            order_by,
+            limit: _,
+            offset: _,
+            lock_mode: _,
+            compound,
+            projection: _,
+            distinct: _,
+            compound_order_by,
+            compound_limit: _,
+            compound_offset: _,
+            select_related: _,
+            run_time_limit: _,
+            computed,
+            index_hint: _,
+        } = q;
+        self.nested(|r| {
+            r.filter(where_clause);
+            joins.iter().for_each(|j| r.filter(&j.on));
+            for j in subquery_joins {
+                match &j.subquery {
+                    crate::core::DerivedSource::Select(q) => r.select(q),
+                    crate::core::DerivedSource::Aggregate(q) => r.aggregate_query(q),
+                }
+                r.filter(&j.on);
+            }
+            r.order(order_by);
+            r.order(compound_order_by);
+            compound.iter().for_each(|b| r.select(&b.query));
+            computed.iter().for_each(|e| r.expr(e));
+        });
+    }
+
+    fn aggregate_query(&mut self, q: &AggregateQuery) {
+        let AggregateQuery {
+            model: _,
+            joins,
+            where_clause,
+            group_by: _,
+            group_by_exprs,
+            aggregates,
+            aliases,
+            having,
+            order_by,
+            limit: _,
+            offset: _,
+            source,
+        } = q;
+        self.nested(|r| {
+            joins.iter().for_each(|j| r.filter(&j.on));
+            r.filter(where_clause);
+            group_by_exprs.iter().for_each(|e| r.expr(e));
+            let exprs = aggregates.iter().chain(aliases);
+            exprs.for_each(|(_, a)| r.aggregate(a));
+            if let Some(h) = having {
+                r.filter(h);
+            }
+            r.order(order_by);
+            if let Some(s) = source {
+                r.select(s);
+            }
+        });
     }
 }
 
@@ -3130,7 +3413,12 @@ fn write_expr(
                         dialect: b.d.name(),
                     })?;
             b.sql.push_str("CAST(");
-            write_expr(b, expr, None)?;
+            // Nothing to bind: the type is all a cast NULL says.
+            if matches!(**expr, Expr::Literal(SqlValue::Null)) {
+                b.sql.push_str("NULL");
+            } else {
+                write_expr(b, expr, None)?;
+            }
             b.sql.push_str(" AS ");
             b.sql.push_str(ty_token);
             b.sql.push(')');
@@ -3186,7 +3474,7 @@ fn write_expr(
                 RelAggKind::Sum => {
                     let bare = format!("SUM({})", col_sql(*column, "SUM")?);
                     // The relation table has no scope frame; find its model by name.
-                    let ty = crate::core::ModelEntry::for_base_table(table)
+                    let ty = crate::core::ModelEntry::for_table(table)
                         .and_then(|e| e.schema.field_by_column((*column)?))
                         .map(|f| f.ty);
                     match sum_cast(ty) {
@@ -6083,7 +6371,7 @@ fn write_rel_correlation(
 /// ` AND <scope>` for each global scope of the model owning `table`: these
 /// nodes carry no [`SelectQuery`], so the writer looks the model up.
 fn write_rel_scopes(b: &mut Sql<'_>, table: &str) -> Result<(), SqlError> {
-    let Some(model) = crate::core::ModelEntry::for_base_table(table).map(|e| e.schema) else {
+    let Some(model) = crate::core::ModelEntry::for_table(table).map(|e| e.schema) else {
         return Ok(());
     };
     let scopes = model.global_scope_exprs(&[]);
@@ -6511,10 +6799,20 @@ fn write_lhs_op(
             }
         }
         Op::ExactEq if matches!(value, SqlValue::String(_)) => {
+            // The plain `=` finds the rows by index, the exact one keeps the right ones.
+            let by_index = b.d.exact_text_hides_index();
+            if by_index {
+                b.sql.push('(');
+                simple_op(b, &qualified_col, " = ", value.clone(), cast);
+                b.sql.push_str(" AND ");
+            }
             b.params.push(value.clone());
             let ph = b.d.placeholder(b.params.len());
             let eq = b.d.exact_text_eq(qualified_col, &ph);
             b.sql.push_str(&eq);
+            if by_index {
+                b.sql.push(')');
+            }
         }
         Op::ExactEq => simple_op(b, &qualified_col, " = ", value.clone(), cast),
         Op::Ne => simple_op(b, &qualified_col, " <> ", value.clone(), cast),

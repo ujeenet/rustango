@@ -11,9 +11,17 @@
 
 
 
+<label class="sort-narrow">Sort by
+  <select data-nav>
+    <option data-href="/rc_post">Default order</option>
+    <option data-href="/rc_post?sort=id">ID, ascending</option><option data-href="/rc_post?sort=-id">ID, descending</option><option data-href="/rc_post?sort=title">Title, ascending</option><option data-href="/rc_post?sort=-title">Title, descending</option><option data-href="/rc_post?sort=body">Body, ascending</option><option data-href="/rc_post?sort=-body">Body, descending</option><option data-href="/rc_post?sort=status">Status, ascending</option><option data-href="/rc_post?sort=-status">Status, descending</option><option data-href="/rc_post?sort=score">Score, ascending</option><option data-href="/rc_post?sort=-score">Score, descending</option><option data-href="/rc_post?sort=author_id">Author ID, ascending</option><option data-href="/rc_post?sort=-author_id">Author ID, descending</option><option data-href="/rc_post?sort=category_id">Category ID, ascending</option><option data-href="/rc_post?sort=-category_id">Category ID, descending</option>
+  </select>
+</label>
 <form method="post" action="/rc_post/__action" class="list-form" data-rustango-bulk>
   
   
+  <input type="hidden" name="_list" value="">
+  <input type="hidden" name="_ask" value="1">
   
   <div class="table-wrap">
   <table class="table list-table">
@@ -21,19 +29,19 @@
       <tr>
       
       
-        <th scope="col">ID <small>(pk)</small></th>
+        <th scope="col" aria-sort="ascending"><a class="th-sort" href="/rc_post?sort=-id" title="Sort descending">ID <small>(pk)</small><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
-        <th scope="col">Title</th>
+        <th scope="col"><a class="th-sort" href="/rc_post?sort=title" title="Sort ascending">Title<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
-        <th scope="col">Body</th>
+        <th scope="col"><a class="th-sort" href="/rc_post?sort=body" title="Sort ascending">Body<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
-        <th scope="col">Status</th>
+        <th scope="col"><a class="th-sort" href="/rc_post?sort=status" title="Sort ascending">Status<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
-        <th class="num" scope="col">Score</th>
+        <th class="num" scope="col"><a class="th-sort" href="/rc_post?sort=score" title="Sort ascending">Score<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
-        <th scope="col">Author ID</th>
+        <th scope="col"><a class="th-sort" href="/rc_post?sort=author_id" title="Sort ascending">Author ID<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
-        <th scope="col">Category ID</th>
+        <th scope="col"><a class="th-sort" href="/rc_post?sort=category_id" title="Sort ascending">Category ID<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
         <th class="col-actions"><span class="sr-only">Actions</span></th>
       </tr>

@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to `rustango-dynmodels`. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crate has its own version number.
+
+## [0.1.0] — 2026-12-24
+
+The first version as a crate of its own. It needs rustango 0.99.
+
+### Added
+
+- Totals and groups: `DynQuerySet::values(&[..])` or `aggregate()`, then `annotate` with a function of `aggregates`
+  (`count_all`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`), `having`, `order_by`, `limit` and `offset`. The
+  value types are the same on every database, and a total that does not fit is an error. Rust only, no REST endpoint.
+- `insert`, `update`, `delete` and their `_on` forms work in a spawned task and in a job: their futures are `Send`.
+- `DynView::customize` sets the page size and its cap, the deepest offset, the count, cursor pages and the
+  default order of a view. It also sets throttles, drops single write routes, caps a bulk create and adds row filters.
+  It cannot change the codenames.
+- A `POST`, `PUT` or `PATCH` that would leave a row outside a filter backend answers 403 and saves nothing. On any other
+  `ViewSet` this stays as it was.
+- The framework's own tables are refused after any leading underscores too, such as `__rustango_migrations__`.
+- A table name may hold `__`. A column name still may not; `DynIdent::column` checks one.
+- A table with a composite key or no key gives a query-only model: queries, counts and filtered deletes work, and a call
+  by key is `NoSinglePrimaryKey`.
+
+### Fixed
+
+- A resolver that decides per caller no longer has one caller's view (fields, write routes, row filters) served to the
+  next one. The router now compares everything in a view, and keeps up to 8 different views per table.
+- One `DynRouter` mounted at two prefixes serves both. The second one answered 404.
+
+### Changed
+
+- The code moved here from `rustango::dynmodel` (feature `dyn_models`). Names stay the same.
+- `DynModel::pk` returns an `Option`: `None` for a query-only model. The reflection of such a table was an error.
+- `insert_on`, `update_on` and `delete_on` return a boxed future.
+- The log target is `rustango_dynmodels`. It was `rustango::dyn_models`.

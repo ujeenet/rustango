@@ -387,10 +387,10 @@ use serde_json::json;
 /// is a foreign key, so an id with no row fails the insert).
 async fn app() -> (TestClient, i64) {
     // `cargo test` does not read `.env`; load it as main.rs does.
-    let _ = dotenvy::dotenv();
-    // `Pool::connect` picks the backend from the URL scheme, so the
+    rustango::env::load_dotenv();
+    // `connect_from_env` reads `DB_*` or `DATABASE_URL`, so the
     // same test runs against sqlite, Postgres or MySQL.
-    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
+    let pool = Pool::connect_from_env().await.unwrap();
     let mut author = Author {
         id: Auto::default(),
         name: "Test author".into(),
@@ -801,7 +801,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `limit_offset_pagination()` | `?limit=&offset=` windowing. |
 | `pagination(PaginationStyle::…)` | Set the style explicitly. |
 | `filter_backend(closure)` | Add custom `WHERE` predicates beyond `filter_fields`. |
-| `throttle(…)` / `throttle_all(max, secs)` | Per-action fixed-window rate limits; `QUERY` spends the list budget. |
+| `throttle(…)` / `throttle_all(max, secs)` | Per-action rate limits, per signed-in user, else per IP (`ViewSetThrottle::with_key`); `QUERY` spends the list budget. |
 | `skip_object_permissions()` | Skip the app's object-permission hooks and queryset scopes, for an API that guards its rows itself. The framework's own hooks still run. |
 | `view_hook_scan_cap(n)` | Most rows a list reads to run the `"view"` hook (default 2 000, the admin's is 10 000; at most 100 000); past it a page or offset list is a `400` (cursor lists keep working). A serializer `nested` / `many` / `slug` field onto a table with a `view` hook panics at mount, unless `skip_object_permissions()`; queryset scopes apply to the related rows. |
 | `router(prefix, pool)` | Mount tri-dialect (PG / SQLite / MySQL). |
@@ -1017,6 +1017,7 @@ Independently of a serializer, the write path always enforces the **schema**:
   never read as text: `true` or `5` on a string field, or `1` on a bool, is a
   `400`. Arrays and objects fit only JSON, array, range, hstore, vector and
   geometry fields. JSON strings read as before (`"5"` fills an integer field).
+  A text array takes only strings, so `["a", null]` is a `400`.
 - **Required / NOT NULL** — a missing non-nullable field (or empty string for a
   non-nullable `String`) is a `400`; nullable fields accept empty → `NULL`.
   In a JSON body only `null` is `NULL`: `""` on a nullable `String` stays `""`.
@@ -1038,13 +1039,14 @@ your own handlers send:
 {"error": "<machine code>", "message": "<sentence>", "status": 400}
 ```
 
-- `error` is a stable code (`bad_request`, `unauthorized`, `not_found`,
-  `validation_failed`, `rate_limited`, `internal_error`, …). Branch on it.
+- `error` is a stable code, see [all codes](api-conventions.md#error-codes).
+  Branch on it.
 - Serializer validation is a `422` `validation_failed`, with the field map in
   `details`:
   `{"title": ["Ensure this value has at most 200 characters."], "non_field_errors": [ … ]}`.
   The type-coercion and required `400`s above are `bad_request` with the reason
   in `message`; a database-constraint `400` withholds the driver text.
+- A write that lost a conflict is a `503` with `Retry-After`. Send it again.
 - A `5xx` never carries the cause unless `RUSTANGO_DISCLOSE_ERRORS` is set. It
   is logged; `message` is generic.
 
@@ -1178,11 +1180,11 @@ tables, `rustango_operators`,
 and the SSO tables are refused by
 `ViewSet::for_model` and by the five template views.
 
-**Throttling** applies fixed-window per-client limits, per action:
+**Throttling** limits how many requests one caller may send in a time window, per action:
 
 ```rust
 ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
-    .throttle_all(60, 60)              // 60 requests / 60s per client, every action
+    .throttle_all(60, 60)              // 60 requests / 60s per caller, every action
     .router("/api/posts", pool);
 ```
 
@@ -1196,9 +1198,45 @@ use rustango::api::viewset::{ThrottleRule, ViewSetThrottle};
     .with_actions(Some(ThrottleRule::new(30, 60)))) // your own actions, each its own count
 ```
 
-Over-limit → `429 Too Many Requests` + `Retry-After`. Counters are per-process;
-the client key is the trusted client IP (`TrustedRealIp`, else the socket; see [security.md](security.md)).
-Under `tenant_router` each tenant has its own budgets.
+Over the limit, the answer is `429 Too Many Requests` with `Retry-After`.
+
+**Who is one caller?** A signed-in user counts as that user, from any address. Think
+of a library card: it is yours in every branch. Everybody else counts by IP address
+(`TrustedRealIp`, else the socket; see [security.md](security.md)).
+
+- Only a login that an auth layer has checked counts as a user. Wrong tokens count by
+  IP, so sending a new bad token each time does not help. Put the auth layer around
+  the ViewSet, as you do for permissions.
+- Each tenant counts on its own. User 7 of `acme` and user 7 of `other` are two people.
+- An agent token counts as the user who owns it.
+- Your build decides which logins are known. With the `tenancy` feature, all logins of the
+  framework count as users. Without it, only a `SessionLayer` login does (feature
+  `sessions`, see [sessions](auth-sessions.md)). Any other login, such as your own token
+  check, then counts by IP.
+- Can anyone sign up? Then one person can make many accounts. Limit the sign-up route
+  too, or count by IP only:
+
+```rust
+use rustango::api::viewset::{ThrottleKey, ViewSetThrottle};
+
+.throttle(ViewSetThrottle::all(60, 60).with_key(ThrottleKey::Ip))
+```
+
+**Several servers.** The counts live in the app's shared cache, so all servers share one
+limit: `[cache] backend = "redis"`, or any shared cache you give to
+`cache::configure_shared`, such as the database cache ([caching](caching.md)). Each
+request with a limit then costs one more cache call. Without a shared cache, or while it
+is down, each process counts alone, and boot logs a warning. A bulk create or a bulk delete
+spends one unit per row there too, all or none.
+
+- You need no extra feature for this. Only Redis needs one: `cache-redis`.
+- Do you use the database cache and [`atomic_requests`](transactions.md)? Give the cache
+  **its own pool**. A count must stay even when the request fails and its transaction is
+  undone, so the cache refuses to count inside that transaction. Each process then counts
+  writes alone, and the log says so once.
+
+**One limit per place.** Each mount has its own limit, by its full path. `/v1/posts` and
+`/v2/posts` count apart, also when you nest the same router twice.
 
 ---
 
@@ -1316,6 +1354,8 @@ POST /api/pages {"slug": "news", "title": "News"}
 - The match is exact on every database: `Hello` does not find `hello`. (MySQL
   usually ignores case; here it does not.) On MySQL, two slugs that differ only in
   case still clash when you save them, as a `409`.
+- A `PUT` whose body names another slug than the URL is a `400`, and nothing is saved.
+  To rename a row, send the new slug with `PATCH`.
 - After the lookup, the request goes on with the primary key, so every other rule
   works as before.
 
@@ -1340,8 +1380,9 @@ PUT /api/pages/about {"title": "About"}        200  (the row exists now: replace
   A caller with only one of them gets a `404` or a `403` for the other case.
 - The create follows the create's rules: its writable fields, its filter-backend pins,
   its `add` hooks and its throttle.
-- If the body names another key than the URL, the answer is a `400`. A JSON body may
-  leave the key out: it comes from the URL.
+- If the body names another key than the URL, the answer is a `400`, whether the row
+  exists or not. A JSON body may
+  leave the key out: it comes from the URL. This works with `strict_bodies(true)` too.
 - The key must be one the client picks: a lookup field, or a primary key the database
   does not number. With an auto-numbered key the router panics at startup.
 - Two `PUT`s for the same new key at the same time: one creates the row, the other

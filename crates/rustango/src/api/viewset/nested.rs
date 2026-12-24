@@ -216,6 +216,21 @@ impl ViewSet {
                 .any(|a| a.needs(self).0.all.len() + a.needs(self).0.any.len() > 0)
     }
 
+    /// Whether every write gets `field` from the server: the parent's key, or
+    /// a filter backend's pin.
+    #[cfg(feature = "openapi")]
+    pub(super) fn is_pinned(&self, field: &str) -> bool {
+        let parent = self
+            .nested
+            .as_ref()
+            .and_then(|n| self.schema.field(&n.field));
+        parent.is_some_and(|f| f.name == field)
+            || self
+                .filter_backends
+                .iter()
+                .any(|b| b.pinned_fields().contains(&field))
+    }
+
     /// The parent's path parameter, for the OpenAPI document.
     #[cfg(feature = "openapi")]
     pub(super) fn parent_param(&self, prefix: &str) -> Option<crate::api::openapi::Parameter> {

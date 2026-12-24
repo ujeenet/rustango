@@ -12,8 +12,11 @@ use futures_util::future::BoxFuture;
 
 use super::{Org, TenantSlug};
 
-/// A mounted context's org lookup; the error is rendered.
-pub(crate) type Resolving<'a> = BoxFuture<'a, Result<Option<Arc<Org>>, String>>;
+/// A mounted context's org lookup.
+pub(crate) type Resolving<'a> = BoxFuture<'a, Result<Option<Arc<Org>>, LookupError>>;
+
+/// Why a lookup gave no usable tenant; stored beside [`RequestTenant::Unknown`].
+pub(crate) type LookupError = <Mounted as MountedLookup>::Error;
 
 /// The tenant context mounted on a request. `tenancy`, which owns the
 /// contexts, implements [`MountedLookup`] for it: without that impl the crate
@@ -22,10 +25,21 @@ pub(crate) struct Mounted;
 
 /// The lookup the tenant contexts provide; implemented once, for [`Mounted`].
 pub(crate) trait MountedLookup {
+    type Error: Clone + std::fmt::Debug + Send + Sync + 'static;
     /// The org of the context mounted on `parts`; `None` when none is.
     fn resolve(parts: &Parts) -> Option<Resolving<'_>>;
     /// Whether a tenant context is mounted on these extensions.
     fn mounted(ext: &Extensions) -> bool;
+    /// The error for an org without an id.
+    fn no_id(org: &Org) -> Self::Error;
+    /// The answer to a request that needs the tenant; `None` when the cause
+    /// was not stored, as with an `Unknown` an outer layer set.
+    fn refusal(why: Option<&Self::Error>) -> axum::response::Response;
+}
+
+/// The one answer to a request whose tenant is [`RequestTenant::Unknown`].
+pub(crate) fn refusal(ext: &Extensions) -> axum::response::Response {
+    Mounted::refusal(ext.get::<LookupError>())
 }
 
 /// Who a request's cache keys, limits and permission checks belong to.
@@ -68,11 +82,10 @@ impl RequestTenant {
         };
         let found = pending.await;
         if let Err(e) = &found {
-            tracing::warn!(target: "rustango::tenancy", error = %e, "tenant resolution failed");
+            tracing::warn!(target: "rustango::tenancy", error = ?e, "tenant resolution failed");
         }
-        let tenant = Self::from_resolution(found.as_ref().map(Option::as_deref));
-        parts.extensions.insert(tenant.clone());
-        tenant
+        let found = found.as_ref().map(Option::as_deref).map_err(Clone::clone);
+        Self::store(&mut parts.extensions, found)
     }
 
     /// [`Self::resolve`] for a whole request.
@@ -85,14 +98,23 @@ impl RequestTenant {
         (axum::http::Request::from_parts(parts, body), tenant)
     }
 
-    /// The answer for a resolver's result. An org without an id cannot be
-    /// told from a later one with its slug, so it is `Unknown`.
-    pub(crate) fn from_resolution<E>(found: Result<Option<&super::Org>, &E>) -> Self {
-        match found {
-            Ok(Some(org)) => TenantSlug::of(org).map_or(Self::Unknown, Self::Tenant),
-            Ok(None) => Self::Unmatched,
-            Err(_) => Self::Unknown,
-        }
+    /// Store the answer for a resolver's result, and why it is `Unknown`. An
+    /// org without an id cannot be told from a later one with its slug.
+    fn store(ext: &mut Extensions, found: Result<Option<&Org>, LookupError>) -> Self {
+        let known = match found {
+            Ok(Some(org)) => TenantSlug::of(org)
+                .map(Self::Tenant)
+                .ok_or_else(|| Mounted::no_id(org)),
+            Ok(None) => Ok(Self::Unmatched),
+            Err(e) => Err(e),
+        };
+        ext.remove::<LookupError>();
+        let tenant = known.unwrap_or_else(|why| {
+            ext.insert(why);
+            Self::Unknown
+        });
+        ext.insert(tenant.clone());
+        tenant
     }
 
     /// `true` when [`Self::resolve`] would answer `Global` only because
@@ -197,18 +219,20 @@ pub(crate) fn store_org(ext: &mut Extensions, org: std::sync::Arc<super::Org>) {
 /// Store the dispatcher's answer on `ext`: the [`RequestTenant`] marker, the
 /// org, and the prefix when the request is under it. Replaces whatever an
 /// outer layer stored.
-pub(crate) fn store_dispatched<E>(
+pub(crate) fn store_dispatched(
     ext: &mut Extensions,
-    found: Result<Option<std::sync::Arc<super::Org>>, E>,
+    found: Result<Option<Arc<Org>>, LookupError>,
     prefix: Option<&str>,
 ) {
     ext.remove::<DispatchedOrg>();
     ext.remove::<RequestPool>();
     ext.remove::<TenantPathPrefix>();
-    ext.insert(RequestTenant::from_resolution(
-        found.as_ref().map(Option::as_deref),
-    ));
-    if let Ok(Some(org)) = found {
+    let org = found.as_ref().ok().cloned().flatten();
+    RequestTenant::store(
+        ext,
+        found.as_ref().map(Option::as_deref).map_err(Clone::clone),
+    );
+    if let Some(org) = org {
         if let Some(p) = prefix {
             ext.insert(TenantPathPrefix(p.trim_end_matches('/').to_owned()));
         }
@@ -250,17 +274,17 @@ mod tests {
         let org = crate::testkit::org_with(|o| {
             o.slug = "acme".into();
         });
+        let mut ext = Extensions::new();
         assert_eq!(
-            RequestTenant::from_resolution::<()>(Ok(Some(&org))),
+            RequestTenant::store(&mut ext, Ok(Some(&org))),
             RequestTenant::Unknown
         );
+        // Not an outage: trying again does not help.
+        assert_eq!(refusal(&ext).status().as_u16(), 500);
         assert_eq!(
-            RequestTenant::from_resolution::<()>(Ok(None)),
+            RequestTenant::store(&mut ext, Ok(None)),
             RequestTenant::Unmatched
         );
-        assert_eq!(
-            RequestTenant::from_resolution(Err(&())),
-            RequestTenant::Unknown
-        );
+        assert!(ext.get::<LookupError>().is_none(), "a stale cause");
     }
 }

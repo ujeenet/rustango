@@ -18,14 +18,15 @@
 //! // Many tenants, every request with an agent token:
 //! let api = axum::Router::new().nest("/mcp", rustango::mcp::secure_tenant_router());
 //!
-//! // One tenant, for signed-in users:
-//! let mcp = rustango::mcp::router(pool).with_auth(rustango::mcp::McpAuth::signed_in());
+//! // One tenant, transport only (`initialize`, `ping`): tools need an
+//! // agent token.
+//! let mcp = rustango::mcp::router(pool).allow_unauthenticated("no tools here");
 //! let api = axum::Router::new().nest("/mcp", mcp);
 //! rustango::manage::Cli::new().api(api).run().await?;
 //! ```
 //!
 //! [`router`] and [`tenant_router`] check no token, so they mount only
-//! behind an [`McpAuth`], a `.with_custom_auth(layer, "what it checks")`,
+//! behind an [`McpAuth`] (it needs a tenant, so not with [`router`]), a `.with_custom_auth(layer, "what it checks")`,
 //! or with `.allow_unauthenticated("reason")`.
 //! Either way, the client starts with `initialize` to agree on
 //! capabilities, acks with `notifications/initialized`, and can then

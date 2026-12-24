@@ -18,14 +18,13 @@ path = "src/main.rs"
 
 [dependencies]
 # In-repo example → path dep on the framework. Default features include the
-# admin + audit; a real project uses `rustango = "0.98"` from crates.io.
+# admin + audit; a real project uses `rustango = "0.99"` from crates.io.
 rustango = { path = "../.." }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "form", "query"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
-dotenvy = "0.15"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

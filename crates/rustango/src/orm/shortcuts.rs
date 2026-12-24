@@ -61,7 +61,7 @@ use crate::sql::{
 use std::future::Future;
 
 /// The row-not-found error the throwing shortcuts return.
-fn not_found() -> ExecError {
+pub(crate) fn not_found() -> ExecError {
     ExecError::Driver(sqlx::Error::RowNotFound)
 }
 

@@ -109,8 +109,38 @@ impl IntoResponseParts for KeepBody {
     }
 }
 
+/// Give a framework JSON error a [`Message`], so a browser that loads it as
+/// a page sees an error page. For routes that serve pages, not for an API.
+/// A response with its own words, or that is no JSON error, stays as it is.
+#[cfg(any(
+    feature = "admin",
+    feature = "template_views",
+    feature = "_http_layers"
+))]
+pub(crate) fn with_page_words(mut res: Response) -> Response {
+    let json = res
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_some_and(|ct| ct.as_bytes().starts_with(b"application/json"));
+    if !json || res.extensions().get::<Message>().is_some() {
+        return res;
+    }
+    let Some(crate::http::error_format::FrameworkError(err)) = res.extensions().get() else {
+        return res;
+    };
+    // "not found" and "permission denied" say less than the status's words.
+    let words = match err.status().as_u16() {
+        401 | 403 | 404 => error_words(err.status()).1,
+        _ => err.message(),
+    };
+    let words = Message::new(words);
+    res.extensions_mut().insert(words);
+    res
+}
+
 /// Marks every HTML 4xx/5xx of a framework router as [`KeepBody`]: such a
-/// page (a form re-shown with its error) is rendered on purpose.
+/// page (a form re-shown with its error) is rendered on purpose. Its JSON
+/// errors get [`with_page_words`].
 #[cfg(feature = "admin")]
 pub(crate) fn own_pages<S: Clone + Send + Sync + 'static>(
     router: axum::Router<S>,
@@ -118,7 +148,7 @@ pub(crate) fn own_pages<S: Clone + Send + Sync + 'static>(
     router.layer(axum::middleware::map_response(
         |mut res: Response| async move {
             keep_own_page(&mut res);
-            res
+            with_page_words(res)
         },
     ))
 }
@@ -144,11 +174,18 @@ pub(crate) fn keep_own_page(res: &mut Response) {
 /// Whether the client takes an HTML page (`Accept: text/html`).
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get_all(axum::http::header::ACCEPT)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|a| a.to_ascii_lowercase().contains("text/html"))
+    accept_mentions(headers, "text/html")
+}
+
+/// Whether an `Accept` header holds `text`, in any case. Runs on every
+/// request, so it copies nothing.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) fn accept_mentions(headers: &axum::http::HeaderMap, text: &str) -> bool {
+    headers.get_all(axum::http::header::ACCEPT).iter().any(|v| {
+        v.as_bytes()
+            .windows(text.len())
+            .any(|w| w.eq_ignore_ascii_case(text.as_bytes()))
+    })
 }
 
 /// A handler error for the error page: a 4xx carries its message, a
@@ -256,6 +293,10 @@ pub fn error_words(status: axum::http::StatusCode) -> (&'static str, &'static st
         429 => (
             "Slow down",
             "Too many requests. Wait a moment and try again.",
+        ),
+        503 => (
+            "Not available",
+            "This is not available right now. Try again in a moment.",
         ),
         s if s >= 500 => (
             "Something went wrong",

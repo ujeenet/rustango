@@ -85,7 +85,7 @@ async fn pool_write_inside_a_default_atomic(pool: &Pool) {
         }
         .insert(&p)
         .await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     })
     .await
     .expect("a pool write inside atomic");

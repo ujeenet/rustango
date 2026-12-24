@@ -25,6 +25,39 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
+### 0.99.0 (2026-12-24)
+
+This is the last release that may break your code before 1.0. API errors become clear and the same everywhere, you can trace slow requests, and runtime models move to their own crate. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0990) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.0)
+
+What is new, and who needs it:
+
+- **Clear API errors.** A missing row is a 404, a duplicate a 409, and a busy or broken database a 503 with `Retry-After`. Every code is in the enum `ErrorCode`. The text of a server error goes to the log, never to the client. A browser gets an HTML error page. *For every API.* Guide: [Errors](api-conventions.md#errors).
+- **See where the time goes.** The new crate `rustango-telemetry` sends a trace for each request, job and query to tools such as Jaeger or Prometheus. It works with many pods and one server alike. *For finding slow pages.* Guide: [Telemetry](telemetry.md).
+- **Runtime models in their own crate.** Tables your users define at run time now live in `rustango-dynmodels`, with totals and groups. *For apps where users build their own tables.* Guide: [Runtime models](runtime-models.md#totals-and-groups).
+- **The database address in parts.** Set `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, or `[database]` keys, in place of one long URL. *For Kubernetes and secret stores.* Guide: [Where the database is](database-tuning.md#where-the-database-is).
+- **Admin lists sort by a click** on a column header, and forms show a foreign key as a list to pick from. Guide: [The list view](admin.md#the-list-view).
+- **Shared ViewSet limits.** A throttle counts per signed-in user and is shared by all servers when you have a shared cache. Guide: [Permissions and throttling](viewsets.md#permissions-and-throttling).
+- **Create a tenant from its name.** Type "Acme Inc" and rustango picks the slug, the database name and the server. Your own rule decides how databases are named, and your app can set up more after the create, such as a second database. New tenant and Purge are in the registry admin too. *For apps with one database per customer.* Guide: [Create a tenant from its name](tenant-databases.md#7-create-a-tenant-from-its-name).
+- **Safer tenant purge.** A purge no longer waits forever for a lock, and it deletes files only after the database is gone. Guide: [Purge a tenant](tenant-databases.md#6-purge-a-tenant).
+- **Two people, one admin page.** When you save a parent, child rows you did not touch keep what someone else changed. Errors are in plain words, next to the field. Guide: [Inlines](admin.md#inlines).
+- **Secrets in the address stay out of the log.** List path shapes such as `/t/{token}` in `[audit] redact_paths`. Guide: [Logging](logging.md).
+- **Many fixes** for MySQL and MariaDB indexes, sums, migrations that stopped part way, and the audit log. See the changelog.
+
+What can break:
+
+- **Cookies are `Secure`** unless `RUSTANGO_ENV` is `dev` or `test`. Set it on your laptop. Guide: [Secure cookies](security.md#secure-cookies).
+- **Runtime models moved.** Add the crate `rustango-dynmodels` and change `rustango::dynmodel` paths.
+- **`DB_HOST` and friends win over `DATABASE_URL`** when all of them are set.
+- **Use `rustango::env::load_dotenv()`** in place of `dotenvy::dotenv()`.
+- **Data steps get a new hash.** Run `apply` once with 0.99.0 before you change the compiler or reformat a step. Finish partial or failed steps before you upgrade.
+- **Run `migrate` before you start the new version** if you have tenants. It adds one column to the registry; without it, creating or purging a tenant on a saved server fails.
+- **A job that could not be stored is `JobError::Store`,** not `JobError::Queue`.
+- **Queue names match exactly on MySQL and MariaDB.** `Reports` and `reports` are now two queues.
+- **A text array in JSON takes only strings,** on PostgreSQL. `null` or `5` inside it is a 400.
+- **`ModelForm::for_update` fails when the row is gone.** Before, it said the save worked.
+- **Wrong command arguments exit with 65.** Scripts that check for 1 need a change.
+- **Some ViewSets refuse to mount:** a cursor on a `requires_perm` column, or a writable many-to-many over a link table with a soft delete.
+
 ### 0.98.0 (2026-12-21)
 
 This release is about background work you can watch, and about apps that run on several servers. APIs also learn many new tricks. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0980) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.98.0)

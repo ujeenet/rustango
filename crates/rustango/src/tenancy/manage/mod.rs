@@ -14,7 +14,7 @@
 //! ```ignore
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let registry_url = std::env::var("DATABASE_URL")?;
+//!     let registry_url = rustango::env::database_url_from_env()?;
 //!     let pool = rustango::sql::PgPool::connect(&registry_url).await?;
 //!     let pools = crate::tenancy::TenantPools::new(pool);
 //!     let dir = std::path::Path::new("./migrations");
@@ -237,7 +237,35 @@ pub(super) async fn dispatch<W: Write + Send, DB: TenantDb>(
     .await
 }
 
+/// `--help` on any verb ends well, however deep the verb asked for it.
 async fn dispatch_with<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+    args: Vec<String>,
+    writer: &mut W,
+    init_fn: InitTenancyFn,
+    facts: CliFacts,
+) -> Result<(), TenancyError> {
+    let done = crate::migrate::boxed(|| {
+        dispatch_verb(pools, registry_url, dir, args, &mut *writer, init_fn, facts)
+    })
+    .await;
+    // A verb shared with the single-database mode wraps its usage error.
+    match done {
+        Err(
+            TenancyError::Usage(e) | TenancyError::Migrate(crate::migrate::MigrateError::Usage(e)),
+        ) => {
+            if e.is_help() {
+                return Ok(writeln!(writer, "{e}")?);
+            }
+            Err(TenancyError::Usage(e))
+        }
+        done => done,
+    }
+}
+
+async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
     dir: &Path,
@@ -259,6 +287,9 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         pools,
         registry_url,
     };
+    if let Some(done) = boxed(|| access_verb(pools, registry_url, cmd, &args[1..], writer)).await {
+        return done;
+    }
 
     match cmd {
         "" | "help" | "--help" | "-h" => {
@@ -328,6 +359,8 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         }
         #[cfg(feature = "postgres")]
         "migrate-tenant-storage" => {
+            // Wrong arguments are wrong on every backend.
+            migrate_storage::parse_args(&args[1..])?;
             // PG-only: uses pg_dump | psql + schema-mode dispatch.
             // Downcast through `Any` so the generic dispatcher path
             // can still compile on multi-backend builds.
@@ -336,7 +369,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
                 .ok_or_else(|| {
                     TenancyError::Validation(
                         "migrate-tenant-storage is Postgres-only (uses pg_dump | psql + \
-                         schema-mode dispatch). Re-run with a postgres:// DATABASE_URL."
+                         schema-mode dispatch). Re-run with a PostgreSQL database (DB_DRIVER=postgres, or a postgres:// DATABASE_URL)."
                             .into(),
                     )
                 })?;
@@ -374,41 +407,13 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         "list-runs" => boxed(|| inspect::list_runs(pools, &args[1..], writer)).await,
         "show-run" => boxed(|| inspect::show_run(pools, &args[1..], writer)).await,
         "audit-log" => boxed(|| inspect::audit_log(pools, &args[1..], writer)).await,
-        "create-user" => {
-            boxed(|| users::create_user_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "create-superuser" => {
-            boxed(|| users::create_superuser_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "set-superuser" => {
-            boxed(|| users::set_superuser_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "passkey")]
-        "revoke-passkey" => {
-            boxed(|| users::revoke_passkey_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "totp")]
-        "reset-user-totp" => {
-            boxed(|| users::reset_user_totp_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "reset-password" => {
-            boxed(|| users::reset_password_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "set-password-link" => {
-            boxed(|| tenants::set_password_link(pools, &args[1..], writer)).await
-        }
-        "reset-operator-password" => {
-            boxed(|| users::reset_operator_password_cmd(pools, &args[1..], writer)).await
-        }
-        "change-password" => {
-            boxed(|| users::change_password_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        "change-operator-password" => {
-            boxed(|| users::change_operator_password_cmd(pools, &args[1..], writer)).await
-        }
         "run-server" | "runserver" => server::run_server_cmd(),
-        "init-tenancy" => migrations::init_tenancy_cmd_with(dir, writer, init_fn),
+        "init-tenancy" => {
+            args::no_args(&args[1..], cmd)?;
+            migrations::init_tenancy_cmd_with(dir, writer, init_fn)
+        }
         "wizard" | "init" => {
+            args::no_args(&args[1..], cmd)?;
             // Interactive setup wizard (roadmap #2, v0.30.14).
             // Reads from stdin, writes to the same writer the
             // dispatcher uses. `init` is an alias the muscle
@@ -424,6 +429,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         // The wizard above is a linear first-run setup; this is the standing
         // list of everything you can do afterwards (#1345).
         "menu" | "actions" => {
+            args::no_args(&args[1..], cmd)?;
             // Off a terminal there is nobody to answer, and rendering the
             // menu to a log while exiting 0 looks like success (#1357).
             if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -463,67 +469,6 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
             "db:restore --clean is refused in a tenancy project: schema `public` is the registry"
                 .into(),
         )),
-        "create-role" => boxed(|| roles::create_role_cmd(pools, &args[1..], writer)).await,
-        "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, &args[1..], writer)).await,
-        "clear-builtin-grants" => {
-            boxed(|| roles::clear_builtin_grants_cmd(pools, &args[1..], writer)).await
-        }
-        "list-roles" => boxed(|| roles::list_roles_cmd(pools, &args[1..], writer)).await,
-        "assign-role" => boxed(|| roles::assign_role_cmd(pools, &args[1..], writer)).await,
-        "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, &args[1..], writer)).await,
-        "grant-perm" => boxed(|| roles::grant_perm_cmd(pools, &args[1..], writer)).await,
-        "revoke-perm" => boxed(|| roles::revoke_perm_cmd(pools, &args[1..], writer)).await,
-        "create-api-key" => boxed(|| roles::create_api_key_cmd(pools, &args[1..], writer)).await,
-        #[cfg(feature = "mcp")]
-        "create-agent" => {
-            boxed(|| agents::create_agent_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "rotate-agent-secret" => {
-            boxed(|| agents::rotate_agent_secret_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "list-agents" => {
-            boxed(|| agents::list_agents_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "create-skill" => {
-            boxed(|| agents::create_skill_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "grant-skill" => {
-            boxed(|| agents::grant_skill_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "revoke-skill" => {
-            boxed(|| agents::revoke_skill_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "list-skills" => {
-            boxed(|| agents::list_skills_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "create-user-key" => {
-            boxed(|| agents::create_user_key_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "list-user-keys" => {
-            boxed(|| agents::list_user_keys_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "revoke-user-key" => {
-            boxed(|| agents::revoke_user_key_cmd(pools, registry_url, &args[1..], writer)).await
-        }
-        #[cfg(feature = "mcp")]
-        "map-skill-permission" => {
-            boxed(|| agents::map_skill_permission_cmd(pools, registry_url, &args[1..], writer))
-                .await
-        }
-        #[cfg(feature = "mcp")]
-        "unmap-skill-permission" => {
-            boxed(|| agents::unmap_skill_permission_cmd(pools, registry_url, &args[1..], writer))
-                .await
-        }
         // The SSO providers live per tenant, which the registry pool can't see (#2359).
         // Tenant-scoped files are compared with each tenant's ledger.
         "check" => {
@@ -564,6 +509,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
             .map_err(TenancyError::Migrate)
         }
         "showmigrations" | "status" => {
+            args::no_args(&args[1..], cmd)?;
             boxed(|| migrations::showmigrations_cmd(pools, dir, writer)).await
         }
         // Tenant-scoped migrations live in the tenant ledgers, not the registry's.
@@ -605,6 +551,101 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         .await
         .map_err(TenancyError::Migrate),
     }
+}
+
+/// The user, role, permission and agent verbs; `None` for any other verb.
+async fn access_verb<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    cmd: &str,
+    rest: &[String],
+    writer: &mut W,
+) -> Option<Result<(), TenancyError>> {
+    let done = match cmd {
+        "create-user" => boxed(|| users::create_user_cmd(pools, registry_url, rest, writer)).await,
+        "create-superuser" => {
+            boxed(|| users::create_superuser_cmd(pools, registry_url, rest, writer)).await
+        }
+        "set-superuser" => {
+            boxed(|| users::set_superuser_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "passkey")]
+        "revoke-passkey" => {
+            boxed(|| users::revoke_passkey_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "totp")]
+        "reset-user-totp" => {
+            boxed(|| users::reset_user_totp_cmd(pools, registry_url, rest, writer)).await
+        }
+        "reset-password" => {
+            boxed(|| users::reset_password_cmd(pools, registry_url, rest, writer)).await
+        }
+        "set-password-link" => boxed(|| tenants::set_password_link(pools, rest, writer)).await,
+        "reset-operator-password" => {
+            boxed(|| users::reset_operator_password_cmd(pools, rest, writer)).await
+        }
+        "change-password" => {
+            boxed(|| users::change_password_cmd(pools, registry_url, rest, writer)).await
+        }
+        "change-operator-password" => {
+            boxed(|| users::change_operator_password_cmd(pools, rest, writer)).await
+        }
+        "create-role" => boxed(|| roles::create_role_cmd(pools, rest, writer)).await,
+        "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, rest, writer)).await,
+        "clear-builtin-grants" => {
+            boxed(|| roles::clear_builtin_grants_cmd(pools, rest, writer)).await
+        }
+        "list-roles" => boxed(|| roles::list_roles_cmd(pools, rest, writer)).await,
+        "assign-role" => boxed(|| roles::assign_role_cmd(pools, rest, writer)).await,
+        "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, rest, writer)).await,
+        "grant-perm" => boxed(|| roles::grant_perm_cmd(pools, rest, writer)).await,
+        "revoke-perm" => boxed(|| roles::revoke_perm_cmd(pools, rest, writer)).await,
+        "create-api-key" => boxed(|| roles::create_api_key_cmd(pools, rest, writer)).await,
+        #[cfg(feature = "mcp")]
+        "create-agent" => {
+            boxed(|| agents::create_agent_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "rotate-agent-secret" => {
+            boxed(|| agents::rotate_agent_secret_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "list-agents" => boxed(|| agents::list_agents_cmd(pools, registry_url, rest, writer)).await,
+        #[cfg(feature = "mcp")]
+        "create-skill" => {
+            boxed(|| agents::create_skill_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "grant-skill" => boxed(|| agents::grant_skill_cmd(pools, registry_url, rest, writer)).await,
+        #[cfg(feature = "mcp")]
+        "revoke-skill" => {
+            boxed(|| agents::revoke_skill_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "list-skills" => boxed(|| agents::list_skills_cmd(pools, registry_url, rest, writer)).await,
+        #[cfg(feature = "mcp")]
+        "create-user-key" => {
+            boxed(|| agents::create_user_key_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "list-user-keys" => {
+            boxed(|| agents::list_user_keys_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "revoke-user-key" => {
+            boxed(|| agents::revoke_user_key_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "map-skill-permission" => {
+            boxed(|| agents::map_skill_permission_cmd(pools, registry_url, rest, writer)).await
+        }
+        #[cfg(feature = "mcp")]
+        "unmap-skill-permission" => {
+            boxed(|| agents::unmap_skill_permission_cmd(pools, registry_url, rest, writer)).await
+        }
+        _ => return None,
+    };
+    Some(done)
 }
 
 use crate::migrate::boxed;
@@ -982,6 +1023,10 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         w,
         "                       Move a tenant between storage modes via pg_dump → psql."
     )?;
+    writeln!(
+        w,
+        "                       Refused for a tenant with sibling schemas ([tenancy.schema_aliases])."
+    )?;
     writeln!(w)?;
     writeln!(w, "ROLES & PERMISSIONS:")?;
     writeln!(w, "  create-role <slug> <name> [--description <s>]")?;
@@ -1272,7 +1317,51 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     role_schema_audit(&pools.registry_pool(), timeout, &mut out).await;
     builtin_grants_audit(pools, &mut out).await;
     unroutable_audit(&pools.registry_pool(), &mut out).await;
+    pool_cap_audit(&pools.registry_pool(), pools.pool_config(), &mut out).await;
     out
+}
+
+/// A cap on cached tenant pools below the active tenants: nothing fails, but
+/// the server keeps closing and opening pools.
+async fn pool_cap_audit(
+    registry: &crate::sql::Pool,
+    config: &crate::tenancy::TenantPoolsConfig,
+    out: &mut rustango::manage::migrate::DeployAuditFindings,
+) {
+    use crate::core::tenant::{Org, StorageMode};
+    use crate::core::Column as _;
+    use crate::sql::CounterPool as _;
+    for (mode, kind, key, cap) in [
+        (
+            StorageMode::Database,
+            "with their own database",
+            "max_cached_database_pools",
+            config.max_cached_database_pools,
+        ),
+        (
+            StorageMode::Schema,
+            "in schema mode",
+            "max_cached_scoped_pools",
+            config.max_cached_scoped_pools,
+        ),
+    ] {
+        let active = Org::objects()
+            .where_(Org::storage_mode.eq(mode))
+            .where_(Org::active.eq(true))
+            .count(registry)
+            .await;
+        match active {
+            Ok(n) if usize::try_from(n).is_ok_and(|n| n > cap) => out.warnings.push(format!(
+                "[tenancy] {key} is {cap}, but {n} tenants {kind} are active — the pools of \
+                 idle tenants are closed and opened again all the time; set it to {n} or more \
+                 and check the database server allows that many connections"
+            )),
+            Ok(_) => {}
+            Err(e) => out.warnings.push(format!(
+                "could not count the active tenants to check [tenancy] {key}: {e}"
+            )),
+        }
+    }
 }
 
 /// Each database whose sealed job payloads still need the previous key;

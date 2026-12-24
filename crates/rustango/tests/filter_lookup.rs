@@ -3,7 +3,7 @@
 //! pin the SQL string + the placeholder dialect shape + the
 //! transformed-value (e.g. `%rust%` wrapping for `__icontains`).
 
-use rustango::core::SqlValue;
+use rustango::core::{Op, SqlValue};
 use rustango::sql::{Dialect, MySql, Postgres, Sqlite};
 use rustango::Model;
 
@@ -571,6 +571,21 @@ fn mysql_uses_backticks_for_filter_columns() {
         "MySQL backticks: {}",
         stmt.sql
     );
+}
+
+/// The plain `=` lets MySQL use the column's index; the bytes decide.
+#[test]
+fn an_exact_match_keeps_the_index_on_mysql() {
+    let draft = SqlValue::String("draft".into());
+    let qs = Post::objects().filter_op("status", Op::ExactEq, draft.clone());
+    let query = qs.compile().unwrap();
+    let stmt = MySql.compile_select(&query).unwrap();
+    let both = "(`status` = ? AND `status` = CAST(? AS BINARY))";
+    assert!(stmt.sql.contains(both), "{}", stmt.sql);
+    assert_eq!(stmt.params(), vec![draft.clone(), draft.clone()]);
+    let stmt = Sqlite.compile_select(&query).unwrap();
+    assert!(stmt.sql.contains(r#""status" = ?"#), "{}", stmt.sql);
+    assert_eq!(stmt.params(), vec![draft]);
 }
 
 #[test]

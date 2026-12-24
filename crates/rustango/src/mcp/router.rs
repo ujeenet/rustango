@@ -207,8 +207,10 @@ impl UnauthedMcpRouter {
     }
 }
 
-/// The MCP router for a single-tenant app, with no auth of its own:
-/// `Router::new().nest("/mcp", rustango::mcp::router(pool).with_auth(McpAuth::signed_in()))`.
+/// The MCP router for a single-tenant app, with no auth of its own. It is
+/// transport only (`initialize`, `ping`): tools need an agent token.
+/// An [`McpAuth`] needs a tenant and answers `401` here; use your own layer:
+/// `Router::new().nest("/mcp", rustango::mcp::router(pool).with_custom_auth(layer, "what it checks"))`.
 pub fn router(pool: crate::sql::Pool) -> UnauthedMcpRouter {
     UnauthedMcpRouter(routes(McpState::new(Some(pool))))
 }

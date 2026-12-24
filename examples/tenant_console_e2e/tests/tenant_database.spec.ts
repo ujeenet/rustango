@@ -123,6 +123,7 @@ test('creates a tenant on the saved server and shows its link once', async ({ pa
   const j = journey();
   await signIn(page);
   await page.goto('/orgs/new');
+  await page.getByText(/advanced: choose the slug yourself/i).click();
   await page.getByLabel(/^slug$/i).fill(j.slug);
   await expect(page.getByLabel(/create a new database on a saved server/i)).toBeChecked();
   await page.getByLabel(/^server$/i).selectOption(j.server);
@@ -188,6 +189,7 @@ test('refuses a slug whose database exists and leaves nothing behind', async ({ 
   try {
     await signIn(page);
     await page.goto('/orgs/new');
+    await page.getByText(/advanced: choose the slug yourself/i).click();
     await page.getByLabel(/^slug$/i).fill(j.taken);
     await page.getByLabel(/^server$/i).selectOption(j.server);
     await page.getByRole('button', { name: /^test connection$/i }).click();

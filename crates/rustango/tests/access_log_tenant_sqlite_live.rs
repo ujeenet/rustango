@@ -328,3 +328,91 @@ async fn the_builder_access_log_names_the_client_behind_a_trusted_proxy() {
         "expected the forwarded client, got:\n{line}"
     );
 }
+
+/// Two routes that panic with a secret in the path; the nested one has a
+/// guard of its own, as an app may mount.
+#[cfg(feature = "config")]
+fn panicking_routes() -> Router {
+    async fn boom() -> &'static str {
+        panic!("boom")
+    }
+    let nested = Router::new().route("/t/{token}", get(boom));
+    Router::new()
+        .route("/t/{token}", get(boom))
+        .nest("/own", rustango::server::catch_panics(nested))
+}
+
+/// Settings that hide the token of both routes, with the access log off.
+#[cfg(feature = "config")]
+fn hiding_settings() -> rustango::config::Settings {
+    let mut s = rustango::config::Settings::default();
+    s.audit.redact_paths = vec!["/t/{token}".into(), "/own/t/{token}".into()];
+    s.logging.access_log = Some(false);
+    s
+}
+
+/// Both panic lines of `app` hide the token, and nothing else shows it.
+#[cfg(feature = "config")]
+async fn assert_panic_lines_hide_the_token(app: Router, host: &str) {
+    let buf = CaptureWriter::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    for uri in ["/t/abc123secret", "/own/t/abc123secret"] {
+        let req = Request::builder()
+            .uri(uri)
+            .header("host", host)
+            .body(Body::empty())
+            .expect("request");
+        let resp = app.clone().oneshot(req).await.expect("response");
+        assert_eq!(resp.status(), 500, "{uri}");
+    }
+    let out = buf.contents();
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("handler panicked"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(lines[0].contains(" path=/t/[redacted]"), "{out}");
+    assert!(lines[1].contains(" path=/own/t/[redacted]"), "{out}");
+    assert!(!out.contains("abc123secret"), "the token leaked:\n{out}");
+}
+
+/// `[audit] redact_paths` hides the path of a panic in a `Cli` app.
+#[cfg(all(feature = "manage", feature = "config"))]
+#[tokio::test]
+async fn a_cli_panic_line_hides_the_path_secret() {
+    let _g = lock().lock().await;
+    let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
+    let app = rustango::manage::Cli::new()
+        .with_settings(&hiding_settings())
+        .api(panicking_routes())
+        .__served_router(pool)
+        .expect("assemble");
+    assert_panic_lines_hide_the_token(app, "localhost").await;
+}
+
+/// The same in a hand-built `server::Builder`.
+#[cfg(all(feature = "admin", feature = "config"))]
+#[tokio::test]
+async fn a_builder_panic_line_hides_the_path_secret() {
+    use rustango::sql::sqlx;
+    let _g = lock().lock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
+    let app = rustango::server::Builder::<sqlx::Sqlite>::from_pool(pool, url, "localhost")
+        .api(panicking_routes())
+        .observability(None)
+        .span_redact_paths(hiding_settings().audit.redact_paths)
+        .into_router()
+        .await
+        .expect("assemble");
+    assert_panic_lines_hide_the_token(app, "acme.localhost").await;
+}

@@ -544,11 +544,7 @@ impl Rejection {
         match self {
             Self::Text => forbid_response(failure.detail()),
             Self::Json => {
-                axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::new(
-                    StatusCode::FORBIDDEN,
-                    "csrf_failed",
-                    failure.detail(),
-                ))
+                axum::response::IntoResponse::into_response(csrf_failed(failure.detail()))
             }
             Self::Custom(f) => f(failure),
         }
@@ -1154,6 +1150,11 @@ fn tokens_match(cookie: Option<&str>, submitted: Option<&str>) -> bool {
     }
 }
 
+fn csrf_failed(detail: &'static str) -> crate::http::api_errors::ApiError {
+    use crate::http::api_errors::{ApiError, ErrorCode};
+    ApiError::from_code(ErrorCode::CsrfFailed, detail)
+}
+
 /// Plain text, tagged so the error renderer answers it in the app's format.
 fn forbid_response(detail: &'static str) -> Response<Body> {
     let mut response = Response::new(Body::from(detail));
@@ -1161,10 +1162,7 @@ fn forbid_response(detail: &'static str) -> Response<Body> {
     response
         .headers_mut()
         .insert("Content-Type", HeaderValue::from_static("text/plain"));
-    crate::http::error_format::tagged(
-        response,
-        crate::http::api_errors::ApiError::new(StatusCode::FORBIDDEN, "csrf_failed", detail),
-    )
+    crate::http::error_format::tagged(response, csrf_failed(detail))
 }
 
 // ============================================================== template helpers (issue #15)

@@ -128,6 +128,43 @@ pub struct Item {
     pub shop: ForeignKey<Shop, String, rustango::col!(Shop::code)>,
 }
 
+/// A forum's threads soft delete; its replies are reached through them.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "rel_scope_forum",
+    app = "rel2293",
+    reverse_has(name = "threads", child = "Thread", child_fk_column = "forum_id"),
+    through(
+        name = "replies",
+        far = "Reply",
+        far_fk_column = "thread_id",
+        intermediate = "Thread",
+        intermediate_fk_column = "forum_id",
+    )
+)]
+pub struct Forum {
+    #[rustango(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "rel_scope_thread", app = "rel2293")]
+pub struct Thread {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub forum_id: ForeignKey<Forum>,
+    #[rustango(soft_delete)]
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "rel_scope_reply", app = "rel2293")]
+pub struct Reply {
+    #[rustango(primary_key)]
+    pub id: i64,
+    pub thread_id: ForeignKey<Thread>,
+}
+
 /// Points at any model through a generic FK.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "rel2293_note", app = "rel2293")]
@@ -369,6 +406,8 @@ async fn setup(pool: &Pool) {
         Shift::SCHEMA,
         TAGGABLES,
         DatedKid::SCHEMA,
+        Reply::SCHEMA,
+        Thread::SCHEMA,
     ] {
         drop_table(pool, t.table).await;
     }
@@ -399,6 +438,9 @@ async fn setup(pool: &Pool) {
     fresh_table::<VaultGem>(pool).await;
     fresh_table::<Dated>(pool).await;
     fresh_table::<DatedKid>(pool).await;
+    fresh_table::<Forum>(pool).await;
+    fresh_table::<Thread>(pool).await;
+    fresh_table::<Reply>(pool).await;
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
@@ -1015,16 +1057,6 @@ async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
     let sliced = [
         ("limit", Row::objects().limit(5), 5),
         ("offset", Row::objects().offset(5), 5),
-        (
-            "head limit",
-            Row::objects().limit(5).union(Row::objects()),
-            10,
-        ),
-        (
-            "head offset",
-            Row::objects().offset(5).union(Row::objects()),
-            10,
-        ),
     ];
     for (what, qs, want) in sliced {
         let got = qs
@@ -1033,6 +1065,20 @@ async fn sliced_in_bulk_past_the_bind_cap_binds_once(pool: &Pool) {
             .unwrap_or_else(|e| panic!("{what}: one list bind: {e}"));
         assert_eq!(got.len(), want, "{what}");
     }
+    // The key list would filter the first queryset only.
+    let err = Row::objects()
+        .limit(5)
+        .union(Row::objects())
+        .in_bulk(Row::id, 0..70_000_i64, |r| r.id, pool)
+        .await
+        .expect_err("keys after a set operation");
+    assert!(
+        matches!(
+            err,
+            ExecError::Query(rustango::core::QueryError::AfterSetOperation { .. })
+        ),
+        "{err}"
+    );
 }
 
 const KEYS: i64 = 70_000;
@@ -1335,6 +1381,34 @@ async fn reverse_has_helpers_follow_self_pk_column(pool: &Pool) {
         .map(|s| s.id)
         .collect();
     assert_eq!(with.len(), 2);
+}
+
+/// A trashed thread is hidden from the generated `whereHas` helpers and
+/// bridges no replies, as `where_has` and the count already treat it.
+async fn relation_helpers_hide_trashed_rows(pool: &Pool) {
+    Forum { id: 1 }.insert(pool).await.expect("forum");
+    let mut thread = Thread {
+        id: 1,
+        forum_id: ForeignKey::new(1),
+        deleted_at: None,
+    };
+    thread.insert(pool).await.expect("thread");
+    Reply {
+        id: 1,
+        thread_id: ForeignKey::new(1),
+    }
+    .insert(pool)
+    .await
+    .expect("reply");
+    thread.soft_delete(pool).await.expect("trash");
+    let forum = Forum { id: 1 };
+    assert_eq!(forum.threads_count(pool).await.unwrap(), 0);
+    let ids = |rows: Vec<Forum>| rows.iter().map(|f| f.id).collect::<Vec<_>>();
+    let has = Forum::objects().where_raw(Forum::threads_exists_expr());
+    assert_eq!(ids(has.fetch(pool).await.unwrap()), Vec::<i64>::new());
+    let lacks = Forum::objects().where_raw(Forum::threads_not_exists_expr());
+    assert_eq!(ids(lacks.fetch(pool).await.unwrap()), [1]);
+    assert!(forum.replies_through_fetch(pool).await.unwrap().is_empty());
 }
 
 async fn prefetch_matches_an_fk_on_a_unique_column(pool: &Pool) {
@@ -1903,6 +1977,7 @@ tri_dialect_test! {
         prefetch_soft_past_the_bind_cap,
         prefetch_matches_an_fk_on_a_unique_column,
         reverse_has_helpers_follow_self_pk_column,
+        relation_helpers_hide_trashed_rows,
         bulk_update_is_all_or_none,
         m2m_set_ignores_repeated_ids,
         m2m_aggregate_on_a_renamed_target_pk,

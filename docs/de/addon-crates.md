@@ -13,6 +13,8 @@ Waffeln machst, sonst steht es im Weg.
 |---|---|---|---|
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | „Anmelden mit *Deiner App*“: andere Apps nutzen die Konten deiner App | 0.1 | 0.97 |
 | [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs zu festen Zeiten, in der Datenbank gespeichert, mit Admin-Seiten zum Ansehen und Ändern | 0.1 | 0.98 |
+| [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Dynamische Modelle: Tabellen abfragen, schreiben und ausliefern, die dein Code beim Kompilieren nicht kennt | 0.1 | 0.99 |
+| [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry) | Traces, Metriken und Logs, gesendet an einen OpenTelemetry-Collector | 0.1, noch nicht veröffentlicht | 0.98 |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | Ein Seiteneditor für Inhaltsseiten: Seitenbaum, Live-Vorschau, Headless-API | 0.5 | 0.69 |
 
 **Sieh zuerst in die letzte Spalte.** Ein Zusatz muss für die rustango-Version deiner App gebaut sein. Sind die Versionen
@@ -48,11 +50,39 @@ zehn Servern.
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin-staff"] }
 ```
 
 Folge der Anleitung: [Zeitpläne](schedules.md). **Soll ein Job nur einmal laufen**, jetzt oder morgen? Dafür brauchst du
 keinen Zusatz: siehe [Hintergrund-Jobs](jobs.md).
+
+## rustango-dynmodels
+
+**Nimm es, wenn** deine Kunden eigene Tabellen oder Felder anlegen („Custom Objects“) oder deine App mit der Tabelle eines
+anderen Programms arbeiten muss. Es liest die Spalten aus der Datenbank, während die App läuft. Dann filterst und schreibst
+du die Tabelle und gibst sie als JSON aus, ohne Struct und ohne SQL.
+
+```toml
+[dependencies]
+rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
+```
+
+Folge der Anleitung: [Laufzeit-Modelle](runtime-models.md). **Kennst du die Spalten schon beim Schreiben des Codes?** Dann
+brauchst du keinen Zusatz: Schreibe ein normales [Modell](models.md).
+
+## rustango-telemetry
+
+**Nimm es, wenn** du sehen willst, wo die Zeit einer langsamen Anfrage bleibt, oder eine Anfrage durch mehrere Dienste
+verfolgen willst. Es sendet einen Eintrag pro Anfrage, mit deinen eigenen Schritten darin, und zählt Anfragen und ihre
+Dauer. Es passt zu jedem Monitoring-Dienst, der OpenTelemetry spricht, die gemeinsame Sprache dafür.
+
+```toml
+[dependencies]
+rustango-telemetry = "0.1"
+```
+
+Folge der Anleitung: [Telemetry](https://rustango.com/docs/guides/telemetry) (auf Englisch). **Willst du nur lesen, was passiert ist?** Dann brauchst du keinen
+Zusatz: siehe [Logging](logging.md).
 
 ## rustango-cms
 

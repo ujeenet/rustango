@@ -11,8 +11,8 @@ use rustango::sql::Pool;
 use rustango::testkit::client::TestClient;
 
 async fn pool() -> Pool {
-    let _ = dotenvy::dotenv();
-    Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+    rustango::env::load_dotenv();
+    Pool::connect_from_env()
         .await
         .unwrap()
 }

@@ -45,11 +45,11 @@
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{Method, StatusCode};
+use axum::http::Method;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
-use crate::http::api_errors::ApiError;
+use crate::http::api_errors::{ApiError, ErrorCode};
 
 /// Extractor that reads `T` from the querystring on GET/HEAD and from the
 /// request body on QUERY. See the [module docs](self).
@@ -169,9 +169,8 @@ impl IntoResponse for ParamsRejection {
             ParamsRejection::DeserializeBody(msg) => {
                 ApiError::validation(format!("could not parse QUERY body: {msg}")).into_response()
             }
-            ParamsRejection::UnsupportedMediaType(ct) => ApiError::new(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "unsupported_media_type",
+            ParamsRejection::UnsupportedMediaType(ct) => ApiError::from_code(
+                ErrorCode::UnsupportedMediaType,
                 format!(
                     "QUERY body Content-Type `{ct}` is not supported; \
                      use application/x-www-form-urlencoded or application/json"
@@ -179,9 +178,8 @@ impl IntoResponse for ParamsRejection {
             )
             .into_response(),
             ParamsRejection::MethodNotAllowed => {
-                let mut resp = ApiError::new(
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    "method_not_allowed",
+                let mut resp = ApiError::from_code(
+                    ErrorCode::MethodNotAllowed,
                     "the Params extractor accepts GET, HEAD, and QUERY only",
                 )
                 .into_response();
@@ -202,6 +200,7 @@ mod tests {
     use super::*;
     use crate::http::query_string::QueryRouterExt;
     use axum::body::Body;
+    use axum::http::StatusCode;
     use axum::routing::{get, post};
     use axum::Router;
     use serde::Deserialize;

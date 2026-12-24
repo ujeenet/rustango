@@ -132,6 +132,11 @@ const GATED_COLUMNS: &[(&str, &str, &str)] = &[
         "signup_approval",
         "rustango_sso_signup_approval",
     ),
+    (
+        "rustango_tenant_databases",
+        "made_by_app",
+        "rustango_tenancy_tenant_database_app",
+    ),
     ("rustango_users", "email", "rustango_sso"),
     ("rustango_users", "joined_at", "rustango_auth_joined"),
 ];

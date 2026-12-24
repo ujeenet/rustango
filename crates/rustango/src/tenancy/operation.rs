@@ -14,7 +14,9 @@ pub enum OperationStep {
     Check,
     /// `active = false`, so the tenant stops serving first.
     Deactivate,
-    /// Delete the tenant's media objects from storage.
+    /// Write down the tenant's media files, before the rows naming them go.
+    ListMedia,
+    /// Delete the listed media files from storage.
     PurgeMedia,
     DropSchema,
     DropDatabase,
@@ -45,6 +47,10 @@ pub enum OperationStep {
     HandOver,
     /// Store the raised `login_generation`.
     StoreGeneration,
+    /// The app's [`on_tenant_purged`](super::TenantPools::on_tenant_purged) hooks.
+    AppCleanup,
+    /// Drop the databases an app's setup hook made, and their records.
+    DropAppDatabases,
 }
 
 impl OperationStep {
@@ -54,6 +60,7 @@ impl OperationStep {
         match self {
             Self::Check => "check",
             Self::Deactivate => "deactivate",
+            Self::ListMedia => "list_media",
             Self::PurgeMedia => "purge_media",
             Self::DropSchema => "drop_schema",
             Self::DropDatabase => "drop_database",
@@ -71,6 +78,8 @@ impl OperationStep {
             Self::Settle => "settle",
             Self::HandOver => "hand_over",
             Self::StoreGeneration => "store_generation",
+            Self::AppCleanup => "app_cleanup",
+            Self::DropAppDatabases => "drop_app_databases",
         }
     }
 }
@@ -180,9 +189,80 @@ impl<'a> OpReporter<'a> {
         self.emit_kept(step, StepStatus::Ok, &text).await
     }
 
+    /// The run, when recording.
+    #[cfg(feature = "media")]
+    pub(crate) fn run_id(&self) -> Option<i64> {
+        self.store.as_ref().map(|s| s.run_id)
+    }
+
+    /// Keep `list` in the run, for this purge or a later one to delete; its
+    /// event's id. An operation without a run holds no list, so it is refused.
+    #[cfg(feature = "media")]
+    pub(crate) async fn media_list(&self, list: &store::MediaList) -> Result<i64, TenancyError> {
+        let Some(s) = &self.store else {
+            return Err(TenancyError::Validation(
+                "a purge needs a run to keep its media list in".to_owned(),
+            ));
+        };
+        let seq = s.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        store::append_media_list(s.registry, s.run_id, seq, list).await
+    }
+
+    /// `step` is still running and this far; also shows that the run lives.
+    pub(crate) async fn progress(&self, step: OperationStep, text: RunText) {
+        self.emit(step, StepStatus::Started, &text).await;
+    }
+
+    /// The tenant's main storage is gone, though drop `step` goes on: a
+    /// later purge may delete the media files this one listed.
+    pub(crate) async fn storage_gone(&self, step: OperationStep) {
+        let Some(s) = &self.store else {
+            return;
+        };
+        let seq = s.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let text = RunText::fixed("the tenant's own storage is gone");
+        let kept = store::append_event_text(
+            s.registry,
+            s.run_id,
+            seq,
+            step.as_str(),
+            store::STORAGE_GONE,
+            &text,
+        );
+        if let Err(e) = kept.await {
+            tracing::warn!(target: "rustango::tenancy::operation", run_id = s.run_id, error = %e, "could not record a step; the run continues");
+        }
+    }
+
     pub(crate) async fn started(&self, step: OperationStep) {
         self.emit(step, StepStatus::Started, &RunText::default())
             .await;
+    }
+
+    /// [`Self::started`] for a step of a purge, which a test can stop here.
+    pub(crate) async fn begin(&self, step: OperationStep) -> Result<(), TenancyError> {
+        self.started(step).await;
+        self.stop_before(step, 0).await
+    }
+
+    /// Fail before item `n` of `step`, so tests can stop a purge anywhere
+    /// (`RUSTANGO_PURGE_FAIL_AT=<step>:<n>`).
+    pub(crate) async fn stop_before(
+        &self,
+        step: OperationStep,
+        n: usize,
+    ) -> Result<(), TenancyError> {
+        #[cfg(feature = "testkit")]
+        {
+            let here = format!("{}:{n}", step.as_str());
+            if std::env::var("RUSTANGO_PURGE_FAIL_AT").is_ok_and(|s| s == here) {
+                let e = TenancyError::Validation(format!("injected failure at {here}"));
+                return self.fail(step, e).await;
+            }
+        }
+        #[cfg(not(feature = "testkit"))]
+        let _ = (step, n);
+        Ok(())
     }
 
     pub(crate) async fn ok(&self, step: OperationStep) {
@@ -237,7 +317,7 @@ impl<'a> OpReporter<'a> {
                 let text = RunText::user_facing(e)
                     .or(last)
                     .unwrap_or_else(|| s.log.failure(&s.slug, "Failed", e));
-                (RunState::Failed, Some(text))
+                (RunState::Failed, Some(text.with_gone(e)))
             }
         };
         if let Err(e) = store::finish_run_text(s.registry, s.run_id, state, error.as_ref()).await {

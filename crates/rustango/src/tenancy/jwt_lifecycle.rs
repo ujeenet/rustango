@@ -287,6 +287,9 @@ pub(crate) fn check_tenant_claims(
 pub(crate) const CLAIM_PWF: &str = "pwf";
 pub(crate) const CLAIM_SAT: &str = "sat";
 pub(crate) const CLAIM_FAM: &str = "fam";
+/// When the session ends, for a login with a limit of its own (SSO).
+/// No token that carries it lives longer.
+pub(crate) const CLAIM_SXP: &str = "sxp";
 
 /// The claims every lifecycle token carries; [`JwtClaims`] holds them as fields.
 const STANDARD_CLAIMS: [&str; 5] = ["sub", "exp", "iat", "jti", "typ"];
@@ -307,6 +310,7 @@ pub const RESERVED_CLAIM_NAMES: &[&str] = &[
     CLAIM_PWF,
     CLAIM_SAT,
     CLAIM_FAM,
+    CLAIM_SXP,
 ];
 
 /// A token's custom payload: an app's, checked against
@@ -930,7 +934,9 @@ impl JwtLifecycle {
         // Custom claims first — the standard claims set below CANNOT be overridden.
         let mut payload = custom.0.clone();
         payload.insert("sub".into(), serde_json::Value::from(sub));
-        payload.insert("exp".into(), serde_json::Value::from(now + ttl_secs));
+        let session_end = payload.get(CLAIM_SXP).and_then(serde_json::Value::as_i64);
+        let exp = session_end.map_or(now + ttl_secs, |end| end.min(now + ttl_secs));
+        payload.insert("exp".into(), serde_json::Value::from(exp));
         payload.insert("iat".into(), serde_json::Value::from(iat));
         payload.insert("jti".into(), serde_json::Value::String(jti));
         payload.insert("typ".into(), typ.as_str().into());

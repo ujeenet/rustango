@@ -230,7 +230,7 @@ where
 /// # Errors
 /// Any driver failure that is not "already exists", including a
 /// missing table.
-#[cfg(all(feature = "admin", feature = "totp"))]
+#[cfg(any(all(feature = "admin", feature = "totp"), feature = "jobs-postgres"))]
 pub(crate) async fn add_columns_idempotent(
     pool: &Pool,
     snapshot: &super::SchemaSnapshot,

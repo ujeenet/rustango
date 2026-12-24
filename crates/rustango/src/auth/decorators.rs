@@ -71,9 +71,9 @@ use axum::extract::Request;
 use axum::http::{header, HeaderValue, StatusCode};
 #[cfg(feature = "tenancy")]
 use axum::middleware::Next;
-use axum::response::Response;
 #[cfg(feature = "tenancy")]
-use {crate::http::api_errors::ApiError, axum::response::IntoResponse as _};
+use axum::response::IntoResponse as _;
+use axum::response::Response;
 
 /// Where the redirecting gates send anonymous users. Pass it, or just a
 /// login URL, to [`login_required`] and its siblings. Defaults:
@@ -507,26 +507,27 @@ async fn handle_permission_required(
 }
 
 /// The gate's signed-in user, with its active `User` row when `row` asks
-/// for it. An unresolved tenant or a failed read signs nobody in; `Err`
-/// refuses a credential bound to another tenant.
+/// for it. `Ok(None)` is nobody signed in; `Err` refuses a credential bound
+/// to another tenant, and a failed tenant, session or user read is a `503`
+/// (never a `401`, which a client takes for "signed out").
 #[cfg(feature = "tenancy")]
 async fn gate_user(
     parts: &mut axum::http::request::Parts,
     row: bool,
 ) -> Result<Option<crate::auth::access::SignedIn>, Response> {
-    use crate::auth::access::{Caller, Outcome};
-    let Some(Ok(Some(org))) =
-        crate::tenancy::middleware::request_org(parts, &parts.extensions).await
-    else {
-        return Ok(None);
+    use crate::auth::access::Caller;
+    let org = match crate::tenancy::middleware::request_org(parts, &parts.extensions).await {
+        Some(Ok(Some(org))) => org,
+        Some(Err(e)) => return Err(tenant_refusal(e.into())),
+        Some(Ok(None)) | None => return Ok(None),
     };
     let mut user = match Caller::signed_in(parts, &org).await {
         Ok(Some(user)) => user,
-        Ok(None) | Err(Outcome::Unavailable(_)) => return Ok(None),
-        Err(refused) => return Err(refused.refusal().unwrap_or_else(forbidden)),
+        Ok(None) => return Ok(None),
+        Err(outcome) => return Err(refused(outcome)),
     };
     if row && user.row.is_none() {
-        user.row = user_row(parts, &org, user.caller.id).await;
+        user.row = user_row(parts, &org, user.caller.id).await?;
         if user.row.is_none() {
             return Ok(None);
         }
@@ -534,30 +535,30 @@ async fn gate_user(
     Ok(Some(user))
 }
 
-/// `id`'s row in `org`, if it is active.
+/// `id`'s row in `org`, if it is active; a failed read is a `503`.
 #[cfg(feature = "tenancy")]
 async fn user_row(
     parts: &axum::http::request::Parts,
     org: &crate::core::tenant::Org,
     id: crate::core::UserId,
-) -> Option<crate::auth::User> {
+) -> Result<Option<crate::auth::User>, Response> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let pool = crate::tenancy::middleware::request_pool(&parts.extensions, org)
-        .await?
-        .ok()?;
-    crate::auth::User::objects()
+    let pool = match crate::tenancy::middleware::request_pool(&parts.extensions, org).await {
+        Some(Ok(pool)) => pool,
+        Some(Err(e)) => return Err(tenant_refusal(e.into())),
+        None => return Ok(None),
+    };
+    let rows = crate::auth::User::objects()
         .where_(crate::auth::User::id.eq(id.get()))
         .fetch(&pool)
         .await
-        .ok()?
-        .into_iter()
-        .next()
-        .filter(|u| u.active)
+        .map_err(|e| refused(crate::auth::access::Outcome::Unavailable(e.to_string())))?;
+    Ok(rows.into_iter().next().filter(|u| u.active))
 }
 
 /// The tenant pool the perm engine reads, on any backend. An unresolved
-/// tenant cannot be authorised, so it fails closed with 500.
+/// tenant cannot be authorised, so it is refused.
 #[cfg(feature = "tenancy")]
 async fn tenant_scope(
     parts: &mut axum::http::request::Parts,
@@ -565,7 +566,13 @@ async fn tenant_scope(
     use axum::extract::FromRequestParts as _;
     crate::tenancy::extractors::TenantScope::from_request_parts(parts, &())
         .await
-        .map_err(|_| ApiError::internal("tenant unavailable").into_response())
+        .map_err(tenant_refusal)
+}
+
+/// A tenant the gate cannot use, in the app's format; a browser gets a page.
+#[cfg(feature = "tenancy")]
+fn tenant_refusal(r: crate::tenancy::extractors::TenantRejection) -> Response {
+    crate::http::error_pages::with_page_words(r.into_response())
 }
 
 /// A failed permission read is an outage, not a missing permission:
@@ -587,10 +594,11 @@ fn forbidden() -> Response {
     refused(crate::auth::access::Outcome::Forbidden)
 }
 
-/// The one refusal every gate sends, shared with `RouteAccess`.
+/// The one refusal every gate sends, shared with `RouteAccess`; a browser
+/// gets it as an error page.
 #[cfg(feature = "tenancy")]
 fn refused(outcome: crate::auth::access::Outcome) -> Response {
-    outcome.refusal().expect("a refusal, not Allow")
+    crate::http::error_pages::with_page_words(outcome.refusal().expect("a refusal, not Allow"))
 }
 
 #[cfg(feature = "tenancy")]

@@ -108,7 +108,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
-use crate::http::api_errors::ApiError;
+use crate::http::api_errors::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -796,8 +796,10 @@ fn classify(
 ) -> Option<MediaAction> {
     use axum::http::Method;
 
+    // As the handler's `crate::http::Json` reads it, so a repeated key
+    // cannot show the gate one value and the handler another.
     fn parse<T: serde::de::DeserializeOwned>(body: Option<&[u8]>) -> Option<T> {
-        body.and_then(|b| serde_json::from_slice(b).ok())
+        body.and_then(crate::http::extract::json_body_as)
     }
 
     let seg: Vec<String> = path
@@ -928,15 +930,26 @@ pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: 
                             // Over the cap, or the stream failed. Refusing
                             // keeps the gate from being a place to make a
                             // server buffer.
-                            let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
-                                tracing::debug!(
-                                    target: "rustango::media::auth",
-                                    path = %parts.uri.path(),
-                                    "refused: request body could not be read within the \
-                                     gate's limit"
-                                );
-                                return ApiError::forbidden("request body too large to authorize")
-                                    .into_response();
+                            let read = axum::body::to_bytes(body, limit).await;
+                            let bytes = match read {
+                                Ok(bytes) => bytes,
+                                Err(e) => {
+                                    tracing::debug!(
+                                        target: "rustango::media::auth",
+                                        path = %parts.uri.path(),
+                                        "refused: request body could not be read within the \
+                                         gate's limit"
+                                    );
+                                    let err = if crate::middleware::body_limit::over_cap(&e) {
+                                        ApiError::from_code(
+                                            ErrorCode::PayloadTooLarge,
+                                            "request body too large",
+                                        )
+                                    } else {
+                                        ApiError::bad_request("request body could not be read")
+                                    };
+                                    return err.into_response();
+                                }
                             };
                             // `Bytes` clones by refcount, not by copy.
                             (Some(bytes.clone()), axum::body::Body::from(bytes))
@@ -1312,11 +1325,15 @@ struct ContentsQuery {
 
 impl IntoResponse for MediaError {
     fn into_response(self) -> Response {
-        let status = match &self {
+        let status = match self {
+            MediaError::Db(e) => {
+                let e = crate::sql::ExecError::Driver(e);
+                return ApiError::database("media", &e, StatusCode::INTERNAL_SERVER_ERROR)
+                    .into_response();
+            }
             MediaError::UnknownDisk(_) => StatusCode::BAD_REQUEST,
             MediaError::Storage(_) => StatusCode::BAD_GATEWAY,
-            MediaError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            MediaError::Other(m) if m.contains("not found") => StatusCode::NOT_FOUND,
+            MediaError::NotFound { .. } => StatusCode::NOT_FOUND,
             MediaError::Other(_) => StatusCode::BAD_REQUEST,
         };
         ApiError::logged(status, "media", &self).into_response()
@@ -1388,7 +1405,7 @@ async fn get_media_handler(
     let m = manager
         .get(id)
         .await?
-        .ok_or_else(|| MediaError::Other(format!("media {id} not found")))?;
+        .ok_or_else(|| MediaError::not_found("media", id))?;
     let resp = MediaResponse::from_row(&manager, m).await?;
     Ok(Json(resp))
 }
@@ -1400,7 +1417,7 @@ async fn delete_media_handler(
     let m = manager
         .get(id)
         .await?
-        .ok_or_else(|| MediaError::Other(format!("media {id} not found")))?;
+        .ok_or_else(|| MediaError::not_found("media", id))?;
     manager.delete(&m).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1408,7 +1425,7 @@ async fn delete_media_handler(
 async fn move_media_handler(
     State(manager): State<Arc<MediaManager>>,
     Path(id): Path<i64>,
-    Json(body): Json<MoveBody>,
+    crate::http::Json(body): crate::http::Json<MoveBody>,
 ) -> Result<StatusCode, MediaError> {
     manager.move_to_collection(id, body.collection_id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1471,7 +1488,7 @@ async fn get_collection_handler(
     let c = manager
         .get_collection(id)
         .await?
-        .ok_or_else(|| MediaError::Other(format!("collection {id} not found")))?;
+        .ok_or_else(|| MediaError::not_found("collection", id))?;
     Ok(Json(c.into()))
 }
 
@@ -1579,6 +1596,47 @@ async fn media_with_tag_handler(
 // Keeps the `MediaStatus` import used even if no handler names it.
 #[allow(dead_code)]
 fn _media_status_marker(_: MediaStatus) {}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::{classify, MediaAction, MediaTarget};
+    use axum::http::Method;
+
+    /// A repeated key reaches the handler with its last value, so the
+    /// gate must see that value too, not an empty target.
+    #[test]
+    fn a_repeated_key_shows_the_gate_what_the_handler_reads() {
+        let upload = br#"{"disk":"s3","mime":"image/png","original_filename":"a.png",
+            "size_bytes":1,"uploaded_by_id":1,"uploaded_by_id":3,
+            "collection_id":9,"collection_id":9}"#;
+        let Some(MediaAction::Add(MediaTarget::NewUpload {
+            uploaded_by_id,
+            collection_id,
+            ..
+        })) = classify(&Method::POST, "/uploads/begin", None, Some(upload))
+        else {
+            panic!("not an upload");
+        };
+        assert_eq!((uploaded_by_id, collection_id), (Some(3), Some(9)));
+
+        let coll = br#"{"name":"n","slug":"s","parent_id":4,"parent_id":5}"#;
+        assert_eq!(
+            classify(&Method::POST, "/collections", None, Some(coll)),
+            Some(MediaAction::Add(MediaTarget::NewCollection {
+                parent_id: Some(5)
+            }))
+        );
+
+        let mv = br#"{"collection_id":2,"collection_id":7}"#;
+        assert_eq!(
+            classify(&Method::POST, "/media/1/move", None, Some(mv)),
+            Some(MediaAction::Change(MediaTarget::MediaMove {
+                id: 1,
+                collection_id: Some(7)
+            }))
+        );
+    }
+}
 
 #[cfg(all(test, feature = "tenancy"))]
 mod tests {

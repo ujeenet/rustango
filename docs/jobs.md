@@ -298,7 +298,7 @@ use myblog::urls;
 use rustango::jobs::{InMemoryJobQueue, JobQueue}; // NEW
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -530,10 +530,10 @@ use rustango::sql::{FetcherPool, Pool};
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A worker never runs main.rs, so it loads `.env` and the settings itself.
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let settings = rustango::config::Settings::load_from_env()?;
     let mailer = rustango::email::from_settings(&settings.mail)?;
-    let pool = Pool::connect_from_env().await?; // DATABASE_URL
+    let pool = Pool::connect_from_env().await?; // DB_* or DATABASE_URL
     DatabaseJobQueue::ensure_table(&pool).await?;
 
     let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
@@ -578,7 +578,8 @@ refused. A started queue frees a crashed worker's rows itself (see
 Two different queues on one table (say, a mailer and a report runner with their
 own handlers) pick each other's jobs. Give each its own name with
 `.queue_name("mailer")` on the dispatching and the working side: a named queue
-runs only its jobs, an unnamed one only unnamed jobs.
+runs only its jobs, an unnamed one only unnamed jobs. Spell the name the same
+on both sides: "Mailer" and "mailer" are two queues.
 Workers from before `queue_name` existed ignore it and run named jobs too:
 stop them before you dispatch on a named queue.
 
@@ -762,7 +763,8 @@ CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
 
 `max_attempts` is the run limit the job died with. `budget` is how many runs a
-retry gives; it is empty until the first retry, and then `max_attempts` counts.
+retry gives; while it is empty, `max_attempts` counts. A retry sets it, and so
+does a dead job that could not be moved here at once.
 `rustango_jobs` has a `budget INTEGER` column too.
 
 **Missing indexes.** `migrate` and `ensure_table` add them to tables you already
@@ -900,8 +902,8 @@ The history never stores the payload. It does store the error text, cut at 4 KB,
 and an error can quote anything: "no mailbox for ann@example.com".
 
 - A [sealed job](#sealed-payloads-keep-a-jobs-data-secret) keeps its secrets: the
-  history shows only the length and a hash of its error. If the texts are
-  harmless, set `const HISTORY_ERRORS: bool = true` on the job.
+  history, `last_error` and the dead row show only the length and a hash of its
+  error. If the texts are harmless, set `const HISTORY_ERRORS: bool = true` on the job.
 - Somebody asks you to delete their data? `DatabaseJobQueue::forget_runs(&pool, &job_id)`
   blanks the errors of that job. **Delete** on the Jobs page does the same.
   **Cancel** does not: a try that failed before you cancelled is still true, so
@@ -1139,8 +1141,10 @@ key, never the key. The framework's email job is sealed.
 - A plain row for a sealed job (queued by an older release) is never run: it
   is retried, so a worker of that release can still take it, and after
   `MAX_ATTEMPTS` it is dead-lettered.
-- `last_error` holds fixed text, never the payload, and `on_dead_letter` gets
-  `{"$rustango_sealed":1}`. Dead rows stay sealed.
+- `last_error` and the dead row's `error` hold only the length and a hash of
+  your handler's error, unless `HISTORY_ERRORS` is `true`: the text can quote
+  the payload. The framework's own fixed texts, such as a missing key, stay. The log line of a dead job with no callback follows the same rule. `on_dead_letter` gets the full text and `{"$rustango_sealed":1}`.
+  Dead rows stay sealed.
 - The job name and unique key stay plain. The in-memory queue keeps payloads in
   memory and does not seal them.
 - Sealing needs the `email` feature; a sealed job in a build without it does
@@ -1174,10 +1178,25 @@ threshold is raised to at least three heartbeats. Change it with
 let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await?;
 ```
 
+A worker holds a job until it has written how the job ended. If that write waits
+for a locked table, the job stays held and does not run twice. The worker waits
+like this for 30 minutes at most. After that it logs an error and takes new jobs,
+and the next sweep gives the old job to a worker again.
+
+**A database that goes silent.** Sometimes a database host disappears and the
+connections stay open, so no answer and no error ever comes. A worker that asks for
+a job waits for the pool's `acquire_timeout` plus 5 seconds, logs an error and tries
+again on another connection. If the lost request had taken a job, the worker gives
+it back first, with its attempt. What it cannot give back, the next sweep frees.
+You do not have to restart the process.
+
 Jobs run at least once: a reclaimed job runs again, so key the job's own
 writes on `(ctx.id(), ctx.attempt())`. A queue sweeps only its own rows (its
 `queue_name`, or unnamed rows for an unnamed queue), so differently named queues
-sharing a table do not free each other's jobs. Unnamed queues share the unnamed
+sharing a table do not free each other's jobs. One exception: a job with a
+[limit](#limits-over-all-processes) whose lock is older than the threshold, and at
+least 5 minutes, is freed in every queue, so a dead worker of a queue you renamed
+does not hold the limit for good. Unnamed queues share the unnamed
 rows, so unnamed queues in several processes need the same `heartbeat_interval`.
 `reclaim_stuck_jobs` sweeps every queue's rows.
 
@@ -1391,11 +1410,13 @@ one who arrives at midnight. The rules:
 - The org list is read again when this process writes `rustango_orgs`, when
   the registry fingerprint moves (every `RUSTANGO_HOST_GEN_CHECK_SECS`, 5 s by
   default), and at least every 10 s (30 s with the poll off), so an edited
-  `database_url` or schema reaches the workers too.
+  `database_url` or schema reaches the workers too. These reads run beside the
+  jobs: while the registry does not answer, the known tenants' jobs run on.
 
 | Job dispatched by | Picked up after |
 |---|---|
 | this process (`on`, `for_org`) | at once |
+| this process, while another queue or limit key of the tenant is full | 250 ms |
 | another process, tenant busy | the current slice |
 | another process, tenant idle | up to `idle_poll_max` |
 | anyone, with `dispatch_at(when)` | `when` |
@@ -1416,7 +1437,8 @@ default, that is about 3 reads a second in total.
   its rights, is logged with the fix, `ensure-tenant-roles --tenant <slug>`.
   Workers never set up a role themselves.
 - A tenant that fails to connect backs off from 1 s to 5 minutes. Each step
-  takes 5 s at most, so one broken tenant never holds up the others.
+  takes 5 s at most. A tenant that is slow or failing is checked on slots of
+  its own, so a hung database server never holds up the tenants on the others.
 - To remove a tenant: deactivate it, wait 10 s (30 s with the fingerprint poll
   off) plus `shutdown_grace`, then purge its storage. Workers never create a
   tenant's storage again.
@@ -1683,7 +1705,7 @@ workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_let
 | `NAME` | required | Routes a row to its handler. Unique per queue. |
 | `MAX_ATTEMPTS` | `5` | One run plus four retries, then dead-letter. |
 | `HISTORY` | `HistoryMode::All` | Which runs the [run history](#run-history-when-did-it-run-and-how-long) keeps: `All`, `FailuresOnly` or `Never`. |
-| `HISTORY_ERRORS` | `false` | `true` keeps a sealed job's error text in the history. |
+| `HISTORY_ERRORS` | `false` | `true` keeps a sealed job's error text in the history, `last_error` and the dead row. |
 | `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)). |
 
 **`Cli` hooks**

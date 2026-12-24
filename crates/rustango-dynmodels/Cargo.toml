@@ -1,0 +1,47 @@
+[package]
+name = "rustango-dynmodels"
+# Its own version: it releases apart from rustango, once per rustango minor.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Runtime models for rustango: query, write and serve tables your code does not know in advance."
+keywords = ["rustango", "orm", "dynamic", "reflection", "tables"]
+categories = ["database", "web-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+postgres = ["rustango/postgres"]
+mysql = ["rustango/mysql"]
+sqlite = ["rustango/sqlite"]
+# `viewset` and `DynRouter`, on one database.
+admin = ["rustango/admin", "dep:async-trait", "dep:axum"]
+# The same, and `DynRouter::tenant_router`.
+tenancy = ["rustango/tenancy", "dep:async-trait", "dep:axum"]
+
+[dependencies]
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["_dynmodels"] }
+async-trait = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["testkit"] }
+rust_decimal = { workspace = true }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tower = { workspace = true, features = ["util"] }
+uuid = { workspace = true }

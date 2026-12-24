@@ -103,6 +103,21 @@ impl GrantPlan {
         self
     }
 
+    /// The databases the app's setup made for the tenant: its login
+    /// migrates them as it does its own.
+    #[must_use]
+    pub(crate) fn with_app_databases(
+        mut self,
+        scopes: impl IntoIterator<Item = LoginScope>,
+    ) -> Self {
+        self.grants.extend(
+            scopes
+                .into_iter()
+                .map(|s| Grant::new(GrantTarget::Own(s), Rights::Migrate)),
+        );
+        self
+    }
+
     /// The tenant's own scope: its first grant.
     pub(crate) fn scope(&self) -> &LoginScope {
         &self.scope

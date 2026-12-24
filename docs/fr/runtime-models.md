@@ -1,5 +1,8 @@
 # Modèles à l'exécution
 
+> **Cette page est dépassée.** Le code est maintenant dans la crate `rustango-dynmodels`, et les exemples
+> ci-dessous ne compilent plus. Lisez la [page en anglais](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md).
+
 Certaines tables ne sont connues qu'à l'exécution : des entités propres à
 chaque tenant, des tables d'entrepôt, une base héritée.
 `rustango::dynmodel` (feature `dyn_models`, incluse dans `batteries`) leur

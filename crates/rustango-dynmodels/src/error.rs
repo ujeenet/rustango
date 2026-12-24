@@ -1,0 +1,205 @@
+//! Why a runtime model could not be built.
+
+/// Why a [`DynModel`](super::DynModel) could not be built or used.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DynModelError {
+    /// Not a plain identifier of at most 63 bytes, or a column with `__`.
+    #[error("invalid {what} name `{name}`")]
+    #[non_exhaustive]
+    InvalidName { what: &'static str, name: String },
+    /// No such table where the pool looks.
+    #[error("table `{table}` not found")]
+    #[non_exhaustive]
+    NotFound { table: String },
+    /// A `#[derive(Model)]` owns the table.
+    #[error("table `{table}` belongs to a registered model")]
+    #[non_exhaustive]
+    RegisteredTable { table: String },
+    /// A framework, temporary, SQLite or junction table.
+    #[error("table `{table}` is reserved")]
+    #[non_exhaustive]
+    ReservedTable { table: String },
+    /// The live type has no field type the ORM carries.
+    #[error("column `{column}` has type `{raw_type}`, which no field type carries")]
+    #[non_exhaustive]
+    UnsupportedType { column: String, raw_type: String },
+    /// The primary key is missing or has more than one column, so no call
+    /// can name one row.
+    #[error("table `{table}` has no single-column primary key")]
+    #[non_exhaustive]
+    NoSinglePrimaryKey { table: String },
+    /// A spec or an option disagrees with the live column.
+    #[error("column `{column}`: {why}")]
+    #[non_exhaustive]
+    SpecMismatch {
+        column: String,
+        why: SpecMismatchKind,
+    },
+    /// An option names a column the model does not have.
+    #[error("`{table}` has no column `{field}`")]
+    #[non_exhaustive]
+    UnknownField { table: String, field: String },
+    /// The process's runtime-schema budget is spent; known shapes still serve.
+    #[error("the runtime schema budget ({bytes} bytes) is spent")]
+    #[non_exhaustive]
+    InternLimit { bytes: usize },
+    /// Reading the live catalog failed.
+    #[error(transparent)]
+    Catalog(CatalogFailure),
+    /// JSON, binary and PG-only columns take no plain comparison, order or
+    /// group, and some totals take only some types.
+    #[error("field `{field}` has a type that cannot be filtered, ordered or totalled like this")]
+    #[non_exhaustive]
+    NotFilterable { field: String },
+    /// A schema-mode tenant's pool that does not name its schema.
+    #[error("tenant `{tenant}`'s pool does not name its schema")]
+    #[non_exhaustive]
+    UntaggedTenantPool { tenant: String },
+    /// The pool or executor is not the one the model was read from.
+    #[error("`{table}` was read from another pool")]
+    #[non_exhaustive]
+    WrongTarget { table: String },
+    /// A write named credential columns; they are never written.
+    #[error("`{table}`: credential fields {fields:?} are not written")]
+    #[non_exhaustive]
+    CredentialField { table: String, fields: Vec<String> },
+    /// A value is missing or does not fit its column.
+    #[error(transparent)]
+    Form(#[from] rustango::forms::FormError),
+    /// A shared alias schema is read-only: mark every column read-only.
+    #[error("schema `{logical}` is shared; a model in it must be read-only")]
+    #[non_exhaustive]
+    SharedSchemaWrite { logical: String },
+    /// The schema alias cannot be resolved here.
+    #[error(transparent)]
+    SchemaAlias(#[from] rustango::sql::SchemaAliasError),
+    /// A JSON key path a view would refuse.
+    #[error("JSON path `{path}`: {why}")]
+    #[non_exhaustive]
+    JsonPath { path: String, why: String },
+    /// A column a view cannot page by with a cursor.
+    #[error("cursor pages by `{field}`: {why}")]
+    #[non_exhaustive]
+    Cursor { field: String, why: String },
+    /// A view whose access nobody decided, or that this build cannot check.
+    #[error("{why}")]
+    #[non_exhaustive]
+    Undecided { why: String },
+    /// `search` narrows reads only.
+    #[error("a delete cannot use `search`; filter instead")]
+    SearchOnDelete,
+    /// Totals with a wrong alias, group, order key or `having`.
+    #[error("totals of `{table}`: {why}")]
+    #[non_exhaustive]
+    Totals { table: String, why: TotalsError },
+    /// Building the query failed.
+    #[error(transparent)]
+    Query(#[from] rustango::core::QueryError),
+    /// Running it failed.
+    #[error(transparent)]
+    Exec(#[from] rustango::sql::ExecError),
+}
+
+/// `atomic_retry` sees a conflict inside it.
+impl rustango::sql::RetryError for DynModelError {
+    fn exec_error(&self) -> Option<&rustango::sql::ExecError> {
+        match self {
+            Self::Exec(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl DynModelError {
+    /// A name no runtime model may serve, or no such table: over HTTP, one 404.
+    #[must_use]
+    pub fn is_unknown_table(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidName { .. }
+                | Self::NotFound { .. }
+                | Self::RegisteredTable { .. }
+                | Self::ReservedTable { .. }
+        )
+    }
+}
+
+/// How a spec or option disagrees with the live column.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SpecMismatchKind {
+    /// The table has no such column.
+    #[error("no such live column")]
+    Missing,
+    /// The spec names the column twice.
+    #[error("named twice")]
+    Duplicate,
+    /// The live type cannot hold the declared one.
+    #[error("the live type `{live}` cannot hold the declared type")]
+    #[non_exhaustive]
+    Type { live: String },
+    /// Declared nullability differs from the live column's.
+    #[error("declared nullability differs from the live column (nullable: {live})")]
+    #[non_exhaustive]
+    Nullable { live: bool },
+    /// The declared key is neither the live key nor a unique NOT NULL column.
+    #[error("not the live primary key or a unique NOT NULL column")]
+    PrimaryKey,
+    /// Longer than the live column takes.
+    #[error("longer than the live column ({live})")]
+    #[non_exhaustive]
+    MaxLength { live: u32 },
+    /// A spec row does not parse.
+    #[error("the spec does not parse: {0}")]
+    Spec(String),
+    /// A soft-delete column must be a nullable, writable timestamp.
+    #[error("a soft-delete column must be a nullable timestamp it can write")]
+    SoftDelete,
+    /// No lookup can match a key of this type on this backend.
+    #[error("a key of this type cannot be matched on this backend")]
+    KeyType,
+}
+
+/// Why totals were refused when they were built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TotalsError {
+    /// `values(&[])`.
+    #[error("`values` needs at least one column; use `aggregate` for one total row")]
+    NoGroupColumn,
+    /// No `annotate` call.
+    #[error("nothing to count or sum: call `annotate`")]
+    NoTotal,
+    /// Two result columns with one name.
+    #[error("the name `{name}` is used twice in the result")]
+    #[non_exhaustive]
+    DuplicateName { name: String },
+    /// `order_by` takes only what is in the result.
+    #[error("`order_by`: `{key}` is neither an alias nor a group column")]
+    #[non_exhaustive]
+    UnknownOrderKey { key: String },
+    /// `having` takes only an alias; use `filter` for a column.
+    #[error("`having`: no `annotate` made the alias `{alias}`")]
+    #[non_exhaustive]
+    UnknownAlias { alias: String },
+    /// `having` with an operator or a value the total does not take.
+    #[error("`having`: `{alias}` is a {total}, and {op:?} does not take this value")]
+    #[non_exhaustive]
+    Having {
+        alias: String,
+        op: rustango::core::Op,
+        total: rustango::core::FieldType,
+    },
+}
+
+/// A catalog read failure; the driver detail stays in its text.
+#[derive(Debug, thiserror::Error)]
+#[error("catalog read: {0}")]
+pub struct CatalogFailure(String);
+
+impl From<rustango::__dynmodels::CatalogError> for DynModelError {
+    fn from(e: rustango::__dynmodels::CatalogError) -> Self {
+        Self::Catalog(CatalogFailure(e.0))
+    }
+}

@@ -50,11 +50,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
         "joins every generated impl",
     ),
     (
-        "rustango/src/admin/helpers.rs",
-        "render_form_with_inlines_and_picker",
-        "builds one form context",
-    ),
-    (
         "rustango/src/admin/inlines.rs",
         "plan_target",
         "all checks of one inline target",
@@ -63,11 +58,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
         "rustango/src/admin/login_view.rs",
         "login_submit",
         "the login steps, in order",
-    ),
-    (
-        "rustango/src/admin/views.rs",
-        "action_submit",
-        "one arm per bulk action",
     ),
     (
         "rustango/src/admin/views.rs",
@@ -138,11 +128,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
         "rustango/src/tenancy/admin.rs",
         "handle_request",
         "the steps of one admin request, in order",
-    ),
-    (
-        "rustango/src/tenancy/manage/mod.rs",
-        "dispatch_with",
-        "one arm per command",
     ),
     (
         "rustango/src/tenancy/manage/mod.rs",

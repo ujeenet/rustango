@@ -3307,6 +3307,90 @@ async fn a_changed_step_is_warned_or_refused(b: B) {
     );
 }
 
+/// Make `hash` the last one recorded for `greet_v1`.
+async fn record_greet_hash(pool: &Pool, hash: &str) {
+    let detail = format!("greet_v1 {hash}");
+    Ledger::default_names()
+        .event(
+            pool,
+            STEP_HASH,
+            ("steps", "0002_step"),
+            None,
+            "test",
+            Some(&detail),
+        )
+        .await
+        .unwrap();
+}
+
+/// A step hash of 0.98 or older: the same code is not a change, applied or
+/// half done, and two servers starting at once record the new form once. A
+/// hash another compiler may have made warns once, then compares by the new form.
+async fn an_old_step_hash_is_renewed(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = st_project(pool, json!([rust_op("greet_v1", json!("rust"))])).await;
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let step = super::super::step::registered("steps", "greet_v1")[0];
+    let ledger = Ledger::default_names();
+    // The step would set it again if it ran twice.
+    crate::sql::raw_execute_pool("UPDATE st_user SET greeting = NULL", Vec::new(), pool)
+        .await
+        .unwrap();
+    record_greet_hash(pool, &step.old_code_hash()).await;
+    let options = opts();
+    let (one, two) = tokio::join!(migrate(pool, &dir, &options), migrate(pool, &dir, &options));
+    for rep in [one.unwrap(), two.unwrap()] {
+        assert!(rep.applied.is_empty() && rep.warnings.is_empty(), "{rep:?}");
+    }
+    assert_eq!(
+        count(pool, "SELECT COUNT(*) FROM st_user WHERE greeting IS NULL").await,
+        2,
+        "the applied step ran again"
+    );
+    let hashes = ledger.step_hashes(pool).await.unwrap();
+    assert_eq!(
+        hashes.get(&("steps".into(), "greet_v1".into())),
+        Some(&step.code_hash())
+    );
+    let kinds = ledger
+        .event_kinds(pool, ("steps", "0002_step"))
+        .await
+        .unwrap();
+    // The run, the old one written above, and one renewal.
+    assert_eq!(
+        kinds.iter().filter(|e| *e == STEP_HASH).count(),
+        3,
+        "{kinds:?}"
+    );
+
+    record_greet_hash(pool, &"a".repeat(64)).await;
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert!(
+        rep.warnings.iter().any(|w| w.contains("rustango 0.98")),
+        "{rep:?}"
+    );
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert!(rep.warnings.is_empty(), "{rep:?}");
+
+    // Half done: the same code resumes, an unclear hash is refused.
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = st_project(pool, json!([rust_op("greet_v1", json!("rust"))])).await;
+    let crashing = Options {
+        crash: Some(Crash::AfterData(0)),
+        ..Options::default()
+    };
+    migrate(pool, &dir, &crashing).await.expect_err("crashed");
+    record_greet_hash(pool, &"a".repeat(64)).await;
+    assert_eq!(code(migrate(pool, &dir, &opts()).await), Code::StepChanged);
+    record_greet_hash(pool, &step.old_code_hash()).await;
+    assert_eq!(
+        migrate(pool, &dir, &opts()).await.unwrap().applied,
+        ["0002_step"]
+    );
+}
+
 /// `migrate::v2::testing`: a database before the step, then up/down and
 /// the resume check.
 async fn the_testing_helper_runs_a_step(b: B) {
@@ -3889,6 +3973,45 @@ async fn a_string_key_advances_by_collation(b: B) {
     assert_eq!(
         count(pool, "SELECT COUNT(*) FROM cw_t WHERE seen = 1").await,
         4,
+        "{b:?}"
+    );
+}
+
+/// A uuid key walks every row, stored as the ORM stores it (SQLite: a blob).
+async fn a_uuid_key_walks_every_row(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let table = json!({"op": "create_table", "v": 1, "table": {"name": "uw_t", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "uuid", "primary_key": true, "nullable": false},
+                   {"column": "seen", "ty": "i64", "nullable": true}]}});
+    put(&dir, "0001_uw", &vs("0001_uw", &[], json!([table])));
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let insert = format!(
+        "INSERT INTO uw_t (id) VALUES ({})",
+        pool.dialect().placeholder(1)
+    );
+    for n in 1..=3_u128 {
+        let id = crate::core::SqlValue::Uuid(uuid::Uuid::from_u128(n << 64 | n));
+        raw_execute_pool(&insert, vec![id], pool).await.unwrap();
+    }
+    let walk = json!({"op": "data_sql", "v": 1, "id": "uuid_walk_v1",
+        "tables": {"read": ["uw_t"], "write": ["uw_t.seen"]},
+        "up": {"any": "UPDATE {{t:uw_t}} SET {{c:seen}} = 1 WHERE {{batch_range}}"},
+        "batch": {"table": "uw_t", "key": "id", "size": 1},
+        "down": {"noop": "test"}, "allow": [{"code": "MV2-E028", "reason": "test"}]});
+    put(
+        &dir,
+        "0002_walk",
+        &vs("0002_walk", &["0001_uw"], json!([walk])),
+    );
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(
+        count(pool, "SELECT COUNT(*) FROM uw_t WHERE seen = 1").await,
+        3,
         "{b:?}"
     );
 }
@@ -5867,6 +5990,66 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
     assert_eq!(columns(pool, "ar_t").await, ["id"]);
 }
 
+/// The restore looks each row up in the archive, so a rollback indexes the
+/// archive first: one an older version made has none, one with it is left.
+async fn a_restore_indexes_its_archive_first(b: B) {
+    for (key, has_index) in [("i64", false), ("i64", true), ("string", false)] {
+        let what = format!("{b:?} {key} {has_index}");
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        let mut id = json!({"column": "id", "ty": key, "primary_key": true, "nullable": false});
+        if key == "string" {
+            id["max_length"] = json!(200);
+        }
+        let code = json!({"column": "code", "ty": "string", "max_length": 10, "nullable": false});
+        let create = json!({"op": "create_table", "v": 1, "table": {"name": "ai_t",
+            "scope": "tenant", "fields": [id, code]}});
+        let drop = json!({"op": "drop_column", "v": 1, "table": "ai_t", "column": "code",
+            "restore": "archive", "was": code});
+        put(&dir, "0001_t", &v2("0001_t", &[], json!([create])));
+        migrate(pool, &dir, &opts()).await.unwrap();
+        let add = "INSERT INTO ai_t (id, code) VALUES ('1', 'a'), ('2', 'b')";
+        raw_execute_pool(add, Vec::new(), pool).await.unwrap();
+        put(
+            &dir,
+            "0002_drop",
+            &v2("0002_drop", &["0001_t"], json!([drop])),
+        );
+        migrate(pool, &dir, &opts()).await.unwrap();
+        let archive = super::super::format::archive_name(("project", "0002_drop"), "ai_t", "code");
+        let index = format!("{archive}_k");
+        let indexes = || async {
+            let live = super::super::catalog::read_table(pool, &archive).await;
+            let live = live.unwrap().expect("the archive");
+            let names: Vec<String> = live.indexes.into_iter().map(|i| i.name).collect();
+            names
+        };
+        assert!(indexes().await.is_empty(), "{what}: not made by the drop");
+        if has_index {
+            let sql = format!("CREATE INDEX {index} ON {archive} (k)");
+            raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
+        }
+
+        // Postgres and SQLite undo it all in one transaction.
+        if b == B::My {
+            let mut stop = opts();
+            stop.crash = Some(Crash::BeforeUnit(2));
+            downgrade(pool, &dir, 1, &stop).await.expect_err("stopped");
+            assert_eq!(indexes().await, [index.as_str()], "{what}");
+        }
+        let left = downgrade(pool, &dir, 1, &opts()).await;
+        left.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let rows = "SELECT code FROM ai_t ORDER BY id";
+        let rows: Vec<(String,)> = crate::sql::raw_query_pool(rows, Vec::new(), pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, [("a".to_owned(),), ("b".to_owned(),)], "{what}");
+        assert!(columns(pool, &archive).await.is_empty(), "{what}");
+    }
+}
+
 /// A batched data_sql's down walks back by batch from the top key its
 /// open-ended last batch reached: 25 rows by 10, every row undone (7.3).
 async fn a_batched_sql_down_undoes_every_batch(b: B) {
@@ -5940,6 +6123,205 @@ async fn resume_forward_goes_forward_again(b: B) {
             "{crash:?}"
         );
     }
+}
+
+/// Two added columns and a data step after (or before) them: PG and SQLite
+/// run the columns as one unit, MySQL as two.
+fn merged_columns(data_first: bool) -> Value {
+    let add = |c: &str| {
+        json!({"op": "add_column", "v": 1, "table": "rv_author",
+            "column": {"column": c, "ty": "i64", "nullable": true}})
+    };
+    let step = json!({"op": "data_sql", "v": 1, "id": "touch_v1",
+        "tables": {"write": ["rv_author.name"]},
+        "up": {"any": "UPDATE {{t:rv_author}} SET {{c:name}} = NULL WHERE 1 = 0"},
+        "down": {"any": "UPDATE {{t:rv_author}} SET {{c:name}} = NULL WHERE 1 = 0"}});
+    if data_first {
+        json!([step, add("a"), add("b")])
+    } else {
+        json!([add("a"), add("b"), step])
+    }
+}
+
+/// Rewrite the stored plan of `id` as releases before 0.99 wrote it.
+async fn age_plan(pool: &Pool, id: &str, change: impl Fn(&mut Vec<Value>)) {
+    let ledger = crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE);
+    let q: Vec<(String,)> = crate::sql::raw_query_pool(
+        &format!("SELECT unit_plan FROM {ledger} WHERE id = '{id}'"),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let mut units: Vec<Value> = serde_json::from_str(&q[0].0).unwrap();
+    for u in &mut units {
+        u.as_object_mut().unwrap().remove("last");
+    }
+    change(&mut units);
+    let sql = format!(
+        "UPDATE {ledger} SET unit_plan = {} WHERE id = '{id}'",
+        pool.dialect().placeholder(1)
+    );
+    let plan = serde_json::to_string(&units).unwrap();
+    raw_execute_pool(&sql, vec![crate::core::SqlValue::String(plan)], pool)
+        .await
+        .unwrap();
+}
+
+/// A run that stopped after a merged unit rolls back every op in it, also
+/// from a plan an older release stored.
+async fn a_merged_unit_rolls_back_whole(b: B) {
+    for old in [false, true] {
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        let (_root, dir) = author_only();
+        migrate(pool, &dir, &opts()).await.unwrap();
+        put(
+            &dir,
+            "0002_ab",
+            &v2("0002_ab", &["0001_author"], merged_columns(false)),
+        );
+        let before = columns(pool, "rv_author").await;
+        let crashing = Options {
+            crash: Some(Crash::BeforeUnit(if b == B::My { 2 } else { 1 })),
+            ..opts()
+        };
+        migrate(pool, &dir, &crashing).await.expect_err("stopped");
+        assert_eq!(columns(pool, "rv_author").await.len(), before.len() + 2);
+        if old {
+            age_plan(pool, "0002_ab", |_| {}).await;
+        }
+        downgrade(pool, &dir, 1, &opts()).await.unwrap();
+        assert_eq!(columns(pool, "rv_author").await, before, "old plan: {old}");
+        migrate(pool, &dir, &opts()).await.unwrap();
+        assert_eq!(columns(pool, "rv_author").await.len(), before.len() + 2);
+    }
+}
+
+/// An older plan that is not the one this release makes is not guessed at.
+async fn an_unreadable_old_plan_is_refused(b: B) {
+    if b == B::My {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    put(
+        &dir,
+        "0002_ab",
+        &v2("0002_ab", &["0001_author"], merged_columns(false)),
+    );
+    let crashing = Options {
+        crash: Some(Crash::BeforeUnit(1)),
+        ..opts()
+    };
+    migrate(pool, &dir, &crashing).await.expect_err("stopped");
+    let had = columns(pool, "rv_author").await;
+    age_plan(pool, "0002_ab", |units| {
+        units[0]["sql"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("SELECT 1"));
+    })
+    .await;
+    let e = downgrade(pool, &dir, 1, &opts())
+        .await
+        .expect_err("refused");
+    assert!(e.to_string().contains("dbmigrate apply"), "{e}");
+    assert_eq!(columns(pool, "rv_author").await, had);
+    // What the message says to do works.
+    migrate(pool, &dir, &opts()).await.unwrap();
+    downgrade(pool, &dir, 1, &opts()).await.unwrap();
+}
+
+/// `--resume-forward` runs a merged forward unit again when its rollback
+/// undid it, whichever op names the unit.
+async fn resume_forward_brings_a_merged_unit_back(b: B) {
+    for old in [false, true] {
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        let (_root, dir) = author_only();
+        put(
+            &dir,
+            "0002_ab",
+            &v2("0002_ab", &["0001_author"], merged_columns(true)),
+        );
+        migrate(pool, &dir, &opts()).await.unwrap();
+        let after = columns(pool, "rv_author").await;
+        let crashing = Options {
+            crash: Some(Crash::BeforeUnit(if b == B::My { 2 } else { 1 })),
+            ..opts()
+        };
+        downgrade(pool, &dir, 1, &crashing)
+            .await
+            .expect_err("stopped");
+        assert_eq!(columns(pool, "rv_author").await.len(), after.len() - 2);
+        if old {
+            age_plan(pool, "0002_ab", |_| {}).await;
+        }
+        let again = Options {
+            resume_forward: true,
+            ..opts()
+        };
+        migrate(pool, &dir, &again).await.unwrap();
+        assert_eq!(columns(pool, "rv_author").await, after, "old plan: {old}");
+    }
+}
+
+/// A rollback an older release planned short: going forward is refused, and
+/// finishing it says which ops stay.
+async fn a_short_old_rollback_says_what_stays(b: B) {
+    if b == B::My {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    put(
+        &dir,
+        "0002_ab",
+        &v2("0002_ab", &["0001_author"], merged_columns(false)),
+    );
+    let stop = |n| Options {
+        crash: Some(Crash::BeforeUnit(n)),
+        ..opts()
+    };
+    migrate(pool, &dir, &stop(1)).await.expect_err("stopped");
+    downgrade(pool, &dir, 1, &stop(0))
+        .await
+        .expect_err("stopped");
+    // As 0.98 planned it: only op 0 in effect, only column `a` dropped.
+    age_plan(pool, "0002_ab", |units| {
+        units[0]["op"] = json!(0);
+        units[0]["sql"].as_array_mut().unwrap().remove(0);
+    })
+    .await;
+    raw_execute_pool(
+        &format!(
+            "UPDATE {}_events SET reason = '1' WHERE kind = '{ROLLBACK_BEGAN}'",
+            crate::migrate::v2_ledger(crate::migrate::LEDGER_TABLE)
+        ),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let again = Options {
+        resume_forward: true,
+        ..opts()
+    };
+    let e = migrate(pool, &dir, &again).await.expect_err("refused");
+    assert!(e.to_string().contains("ops 0 to 1"), "{e}");
+    let rep = downgrade(pool, &dir, 1, &opts()).await.unwrap();
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.contains("left out ops 1 to 1")),
+        "{rep:?}"
+    );
+    assert_eq!(columns(pool, "rv_author").await, ["id", "name", "b"]);
 }
 
 /// A MySQL session from before a server restart is gone; one from another
@@ -6772,6 +7154,7 @@ per_backend!(
     a_panicking_step_is_resumable,
     a_missing_rust_step_runs_nothing,
     a_changed_step_is_warned_or_refused,
+    an_old_step_hash_is_renewed,
     the_testing_helper_runs_a_step,
     the_testing_helper_after_a_squash_and_in_parallel,
     example_d_unit_kills,
@@ -6780,6 +7163,7 @@ per_backend!(
     sparse_keys_take_two_batches,
     a_batch_must_advance,
     a_string_key_advances_by_collation,
+    a_uuid_key_walks_every_row,
     max_duration_stops_between_batches,
     a_shutdown_stops_between_batches,
     a_lost_unit_ack_counts_as_done,
@@ -6812,8 +7196,13 @@ per_backend!(
     a_blocked_add_column_gives_up_after_the_lock_timeout,
     apply_rollback_cycles_leave_nothing_stale,
     an_archived_drop_rolls_back_with_its_data,
+    a_restore_indexes_its_archive_first,
     a_batched_sql_down_undoes_every_batch,
     resume_forward_goes_forward_again,
+    a_merged_unit_rolls_back_whole,
+    an_unreadable_old_plan_is_refused,
+    resume_forward_brings_a_merged_unit_back,
+    a_short_old_rollback_says_what_stays,
     a_restart_or_accepted_failover_is_not_reaped,
     schema_scopes_on_one_pool_lock_apart,
     max_batches_per_run_binds_the_cli_only,

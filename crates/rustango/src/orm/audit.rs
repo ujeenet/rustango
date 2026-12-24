@@ -299,9 +299,9 @@ impl PendingEntry {
         })
     }
 
-    /// `changes` as the log stores them: each secret column of the audited
-    /// model ([`FieldSchema::is_credential`](crate::core::FieldSchema::is_credential))
-    /// masked, whichever path built the entry.
+    /// `changes` as the log stores them: each column of the audited model that
+    /// holds a secret, its own or the key of another table, masked, whichever
+    /// path built the entry.
     fn logged_changes(&self) -> Value {
         let mut changes = self.column_changes();
         let _ = LINK_CHANGES.try_with(|links| {
@@ -313,18 +313,18 @@ impl PendingEntry {
     }
 
     fn column_changes(&self) -> Value {
-        let Some(model) = crate::core::ModelEntry::for_table(self.entity_table) else {
-            return self.changes.clone();
-        };
         let mut changes = self.changes.clone();
         let Value::Object(map) = &mut changes else {
             return changes;
         };
+        // Every model on the table: the first may lack a project's extra column.
+        let models: Vec<_> = crate::core::ModelEntry::on_table(self.entity_table).collect();
         for (key, value) in map.iter_mut() {
-            let secret = model
-                .schema
-                .scalar_fields()
-                .any(|f| (f.name == key || f.column == key) && f.is_credential());
+            let secret = models.iter().any(|m| {
+                m.schema
+                    .scalar_fields()
+                    .any(|f| (f.name == key || f.column == key) && f.stores_credential())
+            });
             if secret {
                 *value = mask_change(value);
             }

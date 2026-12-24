@@ -266,11 +266,32 @@ impl McpSettings {
 #[serde(default)]
 #[non_exhaustive]
 pub struct DatabaseSettings {
-    /// Connection URL, used when no env var names one. Order:
-    /// `DATABASE_URL` (or the `DB_*` vars), `RUSTANGO__DATABASE__URL`,
-    /// then this key once `Cli::with_settings` has loaded it. The prod
-    /// tier refuses this key.
+    /// Connection URL, used when no env var names a database. Order: the
+    /// `DB_*` vars or `DATABASE_URL`, `RUSTANGO__DATABASE__*`, then this
+    /// section once `Cli::with_settings` has loaded it. The prod tier
+    /// refuses an address from a file. See [`crate::env::database_url_from_env`].
     pub url: Option<String>,
+    /// The database program: `"postgres"`, `"mysql"`, `"mariadb"` or
+    /// `"sqlite"`. This and the next seven keys name the database piece by
+    /// piece; with `host`, `user` and `name` set they win over `url`.
+    /// `None` takes `backend`, else PostgreSQL.
+    pub driver: Option<String>,
+    /// Server name, IP address, or a path starting with `/` for a Unix
+    /// socket. `None` means `localhost`.
+    pub host: Option<String>,
+    /// Server port. `None` means the driver's own.
+    pub port: Option<u16>,
+    /// The login. Required, except for SQLite.
+    pub user: Option<String>,
+    /// The login's password, as it is: no percent-encoding. Keep it out of
+    /// a committed file: use `password_file` or `RUSTANGO__DATABASE__PASSWORD`.
+    pub password: Option<String>,
+    /// A file that holds the password, instead of `password`.
+    pub password_file: Option<String>,
+    /// The database name; the file path for SQLite.
+    pub name: Option<String>,
+    /// Connection options, e.g. `"sslmode=require"`.
+    pub params: Option<String>,
     /// Which backend this deploy expects: `"postgres"`, `"mysql"` or
     /// `"sqlite"`. Optional. When unset,
     /// [`DatabaseSettings::resolved_backend`] reads it from the URL
@@ -347,8 +368,8 @@ impl DatabaseSettings {
 }
 
 impl DatabaseSettings {
-    /// Work out the backend: `self.backend` if set, else the scheme
-    /// of `self.url`. `None` when neither is given. The result is
+    /// Work out the backend: `self.backend` if set, else `self.driver`,
+    /// else the scheme of `self.url`. `None` when none is given. The result is
     /// always `"postgres"`, `"mysql"` or `"sqlite"`; aliases such as
     /// `"postgresql"` and `"mariadb"` collapse into those.
     ///
@@ -357,7 +378,7 @@ impl DatabaseSettings {
     /// settings are.
     #[must_use]
     pub fn resolved_backend(&self) -> Option<&'static str> {
-        if let Some(b) = self.backend.as_deref() {
+        if let Some(b) = self.backend.as_deref().or(self.driver.as_deref()) {
             return Some(canonicalize_backend(b));
         }
         let url = self.url.as_deref()?;
@@ -446,7 +467,53 @@ pub struct TenancySettings {
     /// `host[:port]`; never the apex or a tenant's host. Applied by
     /// `Cli::with_settings`; `RUSTANGO_SSO_CENTRAL_HOST` wins over it.
     pub sso_central_host: Option<String>,
+    /// Most tenants with their own database whose pools stay open at once.
+    /// Past it the most idle tenant's pool is closed, and opened again on
+    /// its next request. `None` means 64.
+    ///
+    /// This and the three caps below fill in
+    /// [`TenantPoolsConfig`](crate::tenancy::TenantPoolsConfig): a cap the
+    /// app changed in code wins over the setting. `0` fails to load.
+    pub max_cached_database_pools: Option<std::num::NonZeroUsize>,
+    /// Most connections of one such pool. On Postgres a tenant has two
+    /// pools, so budget twice this. `None` means 16.
+    pub database_pool_max_connections: Option<std::num::NonZeroU32>,
+    /// Most schema-mode tenants whose pools stay open at once. `None` means 16.
+    pub max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
+    /// Most connections of one schema-mode tenant's queries pool. `None` means 3.
+    pub scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    /// How new tenants are named and placed. Applied by `Cli::with_settings`;
+    /// see [`ProvisionSettings`].
+    pub provision: Option<ProvisionSettings>,
 }
+
+/// `[tenancy.provision]`: defaults for a new tenant, so an operator types
+/// only its name.
+///
+/// ```toml
+/// [tenancy.provision]
+/// # The database a saved server creates; `{random:N}` is N lowercase hex.
+/// database_name = "app_{random:12}_web"
+/// # The saved server a name-only tenant goes to when several are saved.
+/// default_server = "main"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ProvisionSettings {
+    /// The name of a database made on a saved server. Placeholders:
+    /// `{slug}`, `{slug_underscored}` and `{random:N}` (N lowercase hex
+    /// digits, 1 to 32). Unset: the slug.
+    pub database_name: Option<String>,
+    /// The saved server a tenant created by name only goes to. Unset: the
+    /// only active one, when exactly one is saved.
+    pub default_server: Option<String>,
+}
+
+with_setters!(ProvisionSettings {
+    with_database_name => database_name: Option<String>,
+    with_default_server => default_server: Option<String>,
+});
 
 /// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
 /// mode: schema) name is matched against `pattern`, and every logical
@@ -507,6 +574,11 @@ with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
     with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
     with_sso_central_host => sso_central_host: Option<String>,
+    with_max_cached_database_pools => max_cached_database_pools: Option<std::num::NonZeroUsize>,
+    with_database_pool_max_connections => database_pool_max_connections: Option<std::num::NonZeroU32>,
+    with_max_cached_scoped_pools => max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
+    with_scoped_pool_max_connections => scoped_pool_max_connections: Option<std::num::NonZeroU32>,
+    with_provision => provision: Option<ProvisionSettings>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no
@@ -927,7 +999,7 @@ with_setters!(BrandSettings {
 ///
 /// ```toml
 /// [errors]
-/// enabled = true             # default false
+/// enabled = true             # unset: pages only for page loads in a browser
 /// templates = "templates"    # template root holding errors/404.html etc.
 /// htmx_target = "#flash"     # HX-Retarget for htmx errors; "" sends none
 /// format = "problem"         # "rustango" (default) or "problem"
@@ -936,7 +1008,9 @@ with_setters!(BrandSettings {
 #[serde(default)]
 #[non_exhaustive]
 pub struct ErrorsSettings {
-    /// Turn the error pages on. Default `false`.
+    /// Unset: a page load in a browser gets an error page, every other
+    /// response stays as it is. `true`: htmx errors become fragments and an
+    /// unmarked HTML error body is replaced too. `false`: no pages.
     pub enabled: Option<bool>,
     /// Template root searched for `errors/*.html`. Default `"templates"`.
     pub templates: Option<String>,
@@ -1093,11 +1167,15 @@ pub struct AuditSettings {
     /// built-in list already covers `password`, `token`, `secret`,
     /// `api_key`, `access_token`, `refresh_token` and `signature`.
     pub redact_query_params: Vec<String>,
+    /// Path templates whose `{…}` segments are logged as `[redacted]`,
+    /// e.g. `/t/{token}`. Used by the access log and the request span.
+    pub redact_paths: Vec<String>,
 }
 
 with_setters!(AuditSettings {
     with_retention_days => retention_days: Option<u32>,
     with_redact_query_params => redact_query_params: Vec<String>,
+    with_redact_paths => redact_paths: Vec<String>,
 });
 
 /// Logging: level, format and an optional rolling file. Feeds
@@ -1234,6 +1312,14 @@ impl std::fmt::Debug for DatabaseSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DatabaseSettings")
             .field("url", &redacted_url(&self.url))
+            .field("driver", &self.driver)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &redacted(&self.password))
+            .field("password_file", &redacted(&self.password_file))
+            .field("name", &self.name)
+            .field("params", &redacted(&self.params))
             .field("backend", &self.backend)
             .field("pool_max_size", &self.pool_max_size)
             .field("pool_min_size", &self.pool_min_size)
@@ -1374,6 +1460,9 @@ mod tests {
     fn settings_debug_redacts_every_secret() {
         let mut s = Settings::default();
         s.database.url = Some("postgres://app:DBSECRET@db/app?password=QSECRET".into());
+        s.database.password = Some("PARTSECRET".into());
+        s.database.password_file = Some("FILESECRET".into());
+        s.database.params = Some("password=PARAMSECRET".into());
         s.cache.redis_url = Some("redis://:REDISSECRET@cache:6379/0".into());
         s.mail.smtp_password = Some("SMTPSECRET".into());
         s.migrate.database_url = Some("postgres://migrator:MIGSECRET@db/app".into());
@@ -1381,6 +1470,9 @@ mod tests {
         for secret in [
             "DBSECRET",
             "QSECRET",
+            "PARTSECRET",
+            "FILESECRET",
+            "PARAMSECRET",
             "REDISSECRET",
             "SMTPSECRET",
             "MIGSECRET",

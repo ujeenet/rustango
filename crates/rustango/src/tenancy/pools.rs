@@ -40,8 +40,8 @@ use std::sync::{Arc, PoisonError, Weak};
 
 #[cfg(feature = "postgres")]
 use super::logins::{
-    readiness, DropData, Fleet, GrantPlan, Grantor, LoginAdmin, LoginScope, Migrates, OwnLogin,
-    ProbeAt, Readiness, TenantAuth, TenantLogin,
+    readiness, Fleet, GrantPlan, Grantor, LoginAdmin, LoginScope, Migrates, OwnLogin, ProbeAt,
+    Readiness, TenantAuth, TenantLogin,
 };
 use crate::sql::sqlx::{self, Database};
 #[cfg(feature = "postgres")]
@@ -185,6 +185,26 @@ pub struct TenantPoolsConfig {
     /// `RUSTANGO_TENANT_ROLE_SECRET`. `false` shares the registry login,
     /// as before 0.66.0. Postgres only. Default: `true`.
     pub schema_tenant_roles: bool,
+
+    /// Tests only: a purge's wait for other servers, instead of the settle time.
+    #[cfg(feature = "testkit")]
+    pub(crate) purge_settle: Option<std::time::Duration>,
+}
+
+#[cfg(feature = "testkit")]
+impl TenantPoolsConfig {
+    /// Tests only: how long a purge waits for other servers to see the
+    /// tenant switched off. Wins over [`crate::testkit::skip_purge_settle`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_purge_settle(mut self, wait: std::time::Duration) -> Self {
+        self.purge_settle = Some(wait);
+        self
+    }
+
+    pub(crate) fn purge_settle(&self) -> Option<std::time::Duration> {
+        self.purge_settle
+    }
 }
 
 with_setters!(TenantPoolsConfig {
@@ -215,6 +235,61 @@ impl TenantPoolsConfig {
     }
 }
 
+#[cfg(all(feature = "config", feature = "manage"))]
+impl TenantPoolsConfig {
+    /// This config with the `[tenancy]` pool caps filled in. App code wins
+    /// over settings: a cap it changed from the default stays, and the
+    /// setting it hides is logged.
+    pub(crate) fn with_settings(mut self, s: &crate::config::TenancySettings) -> Self {
+        fn fill<T: PartialEq + Copy + std::fmt::Display>(
+            key: &str,
+            cap: &mut T,
+            default: T,
+            setting: Option<T>,
+        ) {
+            let Some(setting) = setting.filter(|v| v != cap) else {
+                return;
+            };
+            if *cap == default {
+                *cap = setting;
+            } else {
+                tracing::warn!(
+                    target: "rustango::tenancy::pools",
+                    kept = %cap,
+                    ignored = %setting,
+                    "[tenancy] {key} is ignored: the app already set it in code"
+                );
+            }
+        }
+        let d = Self::default();
+        fill(
+            "max_cached_database_pools",
+            &mut self.max_cached_database_pools,
+            d.max_cached_database_pools,
+            s.max_cached_database_pools.map(Into::into),
+        );
+        fill(
+            "database_pool_max_connections",
+            &mut self.database_pool_max_connections,
+            d.database_pool_max_connections,
+            s.database_pool_max_connections.map(Into::into),
+        );
+        fill(
+            "max_cached_scoped_pools",
+            &mut self.max_cached_scoped_pools,
+            d.max_cached_scoped_pools,
+            s.max_cached_scoped_pools.map(Into::into),
+        );
+        fill(
+            "scoped_pool_max_connections",
+            &mut self.scoped_pool_max_connections,
+            d.scoped_pool_max_connections,
+            s.scoped_pool_max_connections.map(Into::into),
+        );
+        self
+    }
+}
+
 impl Default for TenantPoolsConfig {
     fn default() -> Self {
         Self {
@@ -237,6 +312,8 @@ impl Default for TenantPoolsConfig {
             max_pool_builds_per_minute: 600,
             media_storage: None,
             schema_tenant_roles: true,
+            #[cfg(feature = "testkit")]
+            purge_settle: None,
         }
     }
 }
@@ -395,11 +472,14 @@ pub(super) enum PoolSource {
     },
 }
 
-/// Which derived login a pool logs in as, beside the name its URL or schema
-/// gives: the org's `login_generation` (a bump on any pod is a miss here)
-/// and the secrets it derives from. Two integers: compared per request.
+/// Whose pool it is and which derived login it logs in as, beside the name
+/// its URL or schema gives: the org row, its `login_generation` (a bump on
+/// any pod is a miss here) and the secrets it derives from. Compared per request.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct LoginFingerprint {
+    /// The org row: a tenant re-created under the slug elsewhere never
+    /// gets the old one's pool, which may still hold its dropped storage.
+    org: Option<i64>,
     generation: i32,
     secrets: u64,
 }
@@ -424,6 +504,7 @@ impl PoolSource {
 impl LoginFingerprint {
     fn of(org: &Org, secrets: &LoginSecrets) -> Self {
         Self {
+            org: org.id.get().copied(),
             generation: org.login_generation,
             secrets: secrets.id,
         }
@@ -448,6 +529,68 @@ impl LoginSecrets {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             deriver: cell,
+        }
+    }
+
+    /// The deriver, its secrets read here on first use.
+    fn deriver(&self) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
+        self.deriver
+            .get_or_init(super::logins::LoginDeriver::from_env)
+            .as_ref()
+            .map_err(|e| super::logins::LoginError::Secret(e.clone()))
+    }
+}
+
+/// How a fleet's tenant URLs resolve, without its pools: owned, so an app's
+/// setup hook can ask too.
+#[derive(Clone)]
+pub(crate) struct TenantUrls {
+    registry: crate::sql::Pool,
+    template: Option<String>,
+    secrets: TenantSecrets,
+    logins: Arc<LoginSecrets>,
+}
+
+impl TenantUrls {
+    pub(crate) fn registry(&self) -> &crate::sql::Pool {
+        &self.registry
+    }
+
+    /// See [`TenantPools::pool_login`].
+    pub(crate) async fn pool_login(
+        &self,
+        org: &Org,
+    ) -> Result<super::logins::PoolLogin, TenancyError> {
+        let reference = self.database_url_ref(org)?;
+        let url = self.secrets.resolve(&reference).await?;
+        let generation = super::logins::LoginGeneration::of(org)?;
+        let login = super::logins::PoolLogin::resolve(
+            &org.slug,
+            url,
+            org.database_url.is_none(),
+            generation,
+            &|| self.logins.deriver(),
+        )?;
+        // Derived logins only: a cold build of any other reads no record.
+        if login.is_derived() {
+            let record = super::db_server::TenantDatabase::of_org(&self.registry, org).await?;
+            let recorded = record.and_then(|r| r.login_name);
+            login.check_record(&org.slug, recorded.as_deref())?;
+        }
+        Ok(login)
+    }
+
+    /// `org`'s `database_url` reference, else the template's.
+    fn database_url_ref<'o>(
+        &self,
+        org: &'o Org,
+    ) -> Result<std::borrow::Cow<'o, str>, TenancyError> {
+        match (org.database_url.as_deref(), &self.template) {
+            (Some(url), _) => Ok(url.into()),
+            (None, Some(template)) => Ok(template.replace("{slug}", &org.slug).into()),
+            (None, None) => Err(TenancyError::MissingDatabaseUrl {
+                slug: org.slug.clone(),
+            }),
         }
     }
 }
@@ -805,6 +948,8 @@ pub struct TenantPools<DB: TenantDb> {
     maintenance_read: std::sync::Mutex<Option<std::time::Instant>>,
     /// Run on each tenant after its migrations.
     migrated_hooks: super::MigratedHooks,
+    /// The app's provisioning hooks and database-name rule.
+    provision_hooks: super::provision_hooks::ProvisionHooks,
 }
 
 /// A tenant in maintenance: the cache run id it was parked at, and when its
@@ -944,6 +1089,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             watching_maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_read: std::sync::Mutex::new(None),
             migrated_hooks: super::MigratedHooks::default(),
+            provision_hooks: super::provision_hooks::ProvisionHooks::default(),
         }
     }
 
@@ -1023,6 +1169,16 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self.registry
     }
 
+    /// How this fleet's tenant URLs resolve.
+    pub(crate) fn tenant_urls(&self) -> TenantUrls {
+        TenantUrls {
+            registry: self.registry.clone(),
+            template: self.url_template.clone(),
+            secrets: self.secrets.clone(),
+            logins: Arc::clone(&self.secrets_for_logins),
+        }
+    }
+
     /// How `database_url` references are opened and stored.
     pub(crate) fn secrets(&self) -> &TenantSecrets {
         &self.secrets
@@ -1047,11 +1203,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub(crate) fn login_deriver(
         &self,
     ) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
-        self.secrets_for_logins
-            .deriver
-            .get_or_init(super::logins::LoginDeriver::from_env)
-            .as_ref()
-            .map_err(|e| super::logins::LoginError::Secret(e.clone()))
+        self.secrets_for_logins.deriver()
     }
 
     /// Refuse to store a password URL that cannot be sealed.
@@ -1098,6 +1250,119 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self.migrated_hooks
     }
 
+    /// Run `hook` on each new tenant after its migrations and first admin,
+    /// before it goes live: the app's own setup, such as another service's
+    /// records, a queue, or a database of its own
+    /// ([`ProvisionContext::create_database`](super::ProvisionContext::create_database)).
+    /// Several hooks run in the order added.
+    ///
+    /// Each step it wraps in [`ProvisionContext::step`](super::ProvisionContext::step)
+    /// shows in the run's log as it happens. A hook that fails or panics
+    /// fails the run: what it registered with
+    /// [`ProvisionContext::on_rollback`](super::ProvisionContext::on_rollback)
+    /// is undone, then the run rolls back as for any failed step.
+    ///
+    /// Write it so that running it again changes nothing. It runs again
+    /// when a failed run is resumed and when an operator chooses "Rerun
+    /// setup"; [`ProvisionContext::is_rerun`](super::ProvisionContext::is_rerun)
+    /// says which. Keep it short: the run waits for it. Long work is
+    /// queued here and finished elsewhere.
+    #[must_use]
+    pub fn on_tenant_provisioned<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::ProvisionContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), super::provision_hooks::HookError>>
+            + Send
+            + 'static,
+    {
+        self.provision_hooks.push_provisioned(hook);
+        self
+    }
+
+    /// Run `hook` when a tenant is purged, after it stops serving and
+    /// before its storage is dropped: delete what
+    /// [`Self::on_tenant_provisioned`] made outside rustango. Databases made
+    /// with `create_database` are dropped by the purge itself. A failure
+    /// stops the purge with the tenant inactive; a retry runs it again.
+    #[must_use]
+    pub fn on_tenant_purged<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::TenantPurged) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), super::provision_hooks::HookError>>
+            + Send
+            + 'static,
+    {
+        self.provision_hooks.push_purged(hook);
+        self
+    }
+
+    /// Make a new tenant's first admin with `hook`, in the app's own user
+    /// table, instead of a `rustango_users` superuser. The hook returns the
+    /// set-password link to hand over, mailed or shown once as rustango's
+    /// own is; with no link the app hands over itself. A second call
+    /// replaces the first.
+    #[must_use]
+    pub fn on_first_admin<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::FirstAdminRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<super::AppAdmin, super::provision_hooks::HookError>>
+            + Send
+            + 'static,
+    {
+        self.provision_hooks.set_first_admin(hook);
+        self
+    }
+
+    /// Lines for a tenant's status panel on the operator console and in
+    /// the admin, such as the state of a service the setup started. Shown
+    /// as text. A second call replaces the first.
+    #[must_use]
+    pub fn tenant_status<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::StatusRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<
+                Output = Result<Vec<super::StatusLine>, super::provision_hooks::HookError>,
+            > + Send
+            + 'static,
+    {
+        self.provision_hooks.set_status(hook);
+        self
+    }
+
+    /// Name the database a saved server creates for a new tenant with
+    /// `name`, over `[tenancy.provision] database_name`. It is called again
+    /// when the name is taken, up to five times.
+    #[must_use]
+    pub fn tenant_database_name<F>(mut self, name: F) -> Self
+    where
+        F: Fn(&super::provision::ProvisionRequest) -> String + Send + Sync + 'static,
+    {
+        self.provision_hooks
+            .set_database_name(super::provision_hooks::NameRule::Code(Arc::new(name)));
+        self
+    }
+
+    /// [`Self::tenant_database_name`] from a template such as `app_{random:12}_web`.
+    #[must_use]
+    pub fn tenant_database_name_template(mut self, template: super::DatabaseNameTemplate) -> Self {
+        self.provision_hooks
+            .set_database_name(super::provision_hooks::NameRule::Template(template));
+        self
+    }
+
+    /// The provisioning hooks the caller collected.
+    pub(crate) fn with_provision_hooks(
+        mut self,
+        hooks: &super::provision_hooks::ProvisionHooks,
+    ) -> Self {
+        self.provision_hooks.extend(hooks);
+        self
+    }
+
+    pub(crate) fn provision_hooks(&self) -> &super::provision_hooks::ProvisionHooks {
+        &self.provision_hooks
+    }
+
     /// Same registry, config and secrets resolver; empty caches.
     pub(crate) fn fresh(&self) -> Self {
         self.on_registry(self.registry.clone())
@@ -1112,6 +1377,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         pools.secrets_for_logins = Arc::clone(&self.secrets_for_logins);
         pools.database_name = Arc::clone(&self.database_name);
         pools.migrated_hooks = self.migrated_hooks.clone();
+        pools.provision_hooks = self.provision_hooks.clone();
         pools
     }
 }
@@ -1283,7 +1549,8 @@ fn over_budget(config: &TenantPoolsConfig, registry: u32, server: i32) -> Option
         "schema-mode pools can open {need} connections (max_cached_scoped_pools {} x \
          (scoped_pool_max_connections {} + scoped_held_pool_max_connections {}) + registry \
          pool {registry}) but the server leaves {server} after reserved slots; lower \
-         TenantPoolsConfig's knobs, raise max_connections, or put a pooler in front; \
+         them under [tenancy] or on TenantPoolsConfig, raise max_connections, or put a \
+         pooler in front; \
          tenant job workers and sweeps add up to 2 connections per tenant they visit",
         config.max_cached_scoped_pools,
         config.scoped_pool_max_connections,
@@ -1854,23 +2121,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self,
         org: &Org,
     ) -> Result<super::logins::PoolLogin, TenancyError> {
-        let reference = self.database_url_ref(org)?;
-        let url = self.resolve_secret(&reference).await?;
-        let generation = super::logins::LoginGeneration::of(org)?;
-        let login = super::logins::PoolLogin::resolve(
-            &org.slug,
-            url,
-            org.database_url.is_none(),
-            generation,
-            &|| self.login_deriver(),
-        )?;
-        // Derived logins only: a cold build of any other reads no record.
-        if login.is_derived() {
-            let record = super::db_server::TenantDatabase::of_org(&self.registry, org).await?;
-            let recorded = record.and_then(|r| r.login_name);
-            login.check_record(&org.slug, recorded.as_deref())?;
-        }
-        Ok(login)
+        self.tenant_urls().pool_login(org).await
     }
 
     /// Open a pool on `login`; when the server refuses its password, on the
@@ -1887,20 +2138,6 @@ impl<DB: TenantDb> TenantPools<DB> {
             build_database_pool::<DB>(&org.slug, &url, config, min).await
         };
         Ok(login.connect(&org.slug, open).await?)
-    }
-
-    /// `org`'s `database_url` reference, else [`Self::url_template`]'s.
-    fn database_url_ref<'o>(
-        &self,
-        org: &'o Org,
-    ) -> Result<std::borrow::Cow<'o, str>, TenancyError> {
-        match (org.database_url.as_deref(), &self.url_template) {
-            (Some(url), _) => Ok(url.into()),
-            (None, Some(template)) => Ok(template.replace("{slug}", &org.slug).into()),
-            (None, None) => Err(TenancyError::MissingDatabaseUrl {
-                slug: org.slug.clone(),
-            }),
-        }
     }
 
     /// A `database_url` value (literal or secret reference) as a literal URL.
@@ -2908,7 +3145,8 @@ impl TenantPools<sqlx::Postgres> {
         Ok(Some((role.name().to_owned(), done?)))
     }
 
-    /// Drop `schema`'s role, if one exists; for a schema that is gone.
+    /// Drop `schema`'s role, if one exists; for a schema that is gone or
+    /// has no tenant any more. A role that must stay is turned off.
     pub(crate) async fn drop_tenant_role(&self, schema: &str) -> Result<(), TenancyError> {
         let scope = self.schema_scope(schema).await?;
         let Some(own) = OwnLogin::of(&TenantAuth::Schema(scope), |s| {
@@ -2917,7 +3155,7 @@ impl TenantPools<sqlx::Postgres> {
             return Ok(());
         };
         let admin = LoginAdmin::over(schema, &self.registry).await?;
-        let dropped = admin.drop(&own, DropData::Keep).await;
+        let dropped = admin.retire(&own).await;
         admin.close().await;
         Ok(dropped?)
     }
@@ -3892,6 +4130,42 @@ mod tests {
         }
     }
 
+    /// A tenant purged and re-created under its slug by another process gets
+    /// a new pool: the old one still holds the deleted file open.
+    // Unix only: Windows cannot delete an open file, so the case never arises there.
+    #[cfg(all(feature = "sqlite", unix))]
+    #[tokio::test]
+    async fn a_re_created_tenant_never_gets_the_old_tenants_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let template = format!("sqlite:{}/{{slug}}.db", dir.path().display());
+        let pools = TenantPools::new(registry).url_template(template);
+        let org = |id: i64| {
+            crate::testkit::org_with(|o| {
+                o.id = crate::sql::Auto::Set(id);
+                o.slug = "reused".into();
+                o.backend_kind = BackendKind::Sqlite;
+            })
+        };
+        let file = dir.path().join("reused.db");
+        std::fs::File::create(&file).unwrap();
+        let old = pools.scoped_pool(&org(1)).await.unwrap();
+        crate::sql::raw_execute_pool("CREATE TABLE secret (v TEXT)", Vec::new(), &old)
+            .await
+            .unwrap();
+        // `purge-tenant` and `create-tenant` in another process.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::File::create(&file).unwrap();
+        let new = pools.scoped_pool(&org(2)).await.unwrap();
+        let tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
+            .fetch_one(new.as_sqlite().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(tables, 0, "the new tenant reads the purged tenant's file");
+    }
+
     /// Counts lookups and parks each one briefly, so concurrent misses overlap.
     #[cfg(feature = "sqlite")]
     struct CountingSecrets(Arc<std::sync::atomic::AtomicUsize>);
@@ -4074,6 +4348,7 @@ mod tests {
             database_name: slug.into(),
             login_name: Some(login),
             created: true,
+            made_by_app: false,
             created_at: crate::sql::Auto::Unset,
         };
         let (beta, gamma) = (
@@ -4112,6 +4387,17 @@ mod tests {
         assert!(PoolSource::database(&old, &s) == PoolSource::database(&old.clone(), &s));
     }
 
+    /// Another org row under the same slug is a miss, in either mode.
+    #[test]
+    fn another_org_under_the_slug_is_a_cache_miss() {
+        let old = crate::testkit::org_with(|o| o.id = crate::sql::Auto::Set(1));
+        let mut new = old.clone();
+        new.id = crate::sql::Auto::Set(2);
+        let s = LoginSecrets::new(None);
+        assert!(PoolSource::database(&old, &s) != PoolSource::database(&new, &s));
+        assert!(PoolSource::schema(&old, "acme", &s) != PoolSource::schema(&new, "acme", &s));
+    }
+
     /// Pools built on other login secrets are a miss, read or not.
     #[test]
     fn other_login_secrets_are_a_cache_miss() {
@@ -4128,6 +4414,7 @@ mod tests {
         let source = PoolSource::Database {
             url: None,
             login: LoginFingerprint {
+                org: None,
                 generation: 0,
                 secrets: 0,
             },
@@ -4520,6 +4807,35 @@ mod tests {
             msg.contains("74 connections") && !msg.contains("= 0"),
             "{msg}"
         );
+    }
+
+    /// A setting fills in a cap left at its default; app code wins otherwise.
+    #[cfg(all(feature = "config", feature = "manage"))]
+    #[test]
+    fn settings_fill_the_caps_code_left_alone() {
+        use std::num::{NonZeroU32, NonZeroUsize};
+        let s = crate::config::TenancySettings::default()
+            .with_max_cached_database_pools(NonZeroUsize::new(200))
+            .with_database_pool_max_connections(NonZeroU32::new(4))
+            .with_max_cached_scoped_pools(NonZeroUsize::new(30))
+            .with_scoped_pool_max_connections(NonZeroU32::new(5));
+        let caps = |c: &TenantPoolsConfig| {
+            (
+                c.max_cached_database_pools,
+                c.database_pool_max_connections,
+                c.max_cached_scoped_pools,
+                c.scoped_pool_max_connections,
+            )
+        };
+        let c = TenantPoolsConfig::default().with_settings(&s);
+        assert_eq!(caps(&c), (200, 4, 30, 5));
+        let code = TenantPoolsConfig {
+            max_cached_database_pools: 9,
+            ..TenantPoolsConfig::default()
+        };
+        assert_eq!(caps(&code.with_settings(&s)), (9, 4, 30, 5));
+        let unset = TenantPoolsConfig::default().with_settings(&Default::default());
+        assert_eq!(caps(&unset), caps(&TenantPoolsConfig::default()));
     }
 
     #[test]

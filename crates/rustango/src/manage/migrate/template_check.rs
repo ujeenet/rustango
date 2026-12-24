@@ -6,9 +6,10 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::cli_args::ArgError;
 use crate::migrate::MigrateError;
 
-const USAGE: &str = "usage: check --templates [--dir <path>]...";
+const USAGE: &str = "check --templates [--dir <path>]...";
 
 /// `manage check --templates [--dir <path>]...`. No database needed.
 /// Without `--dir` it checks `templates/` and the `[errors] templates`
@@ -47,17 +48,13 @@ fn parse_dirs(args: &[String]) -> Result<Vec<PathBuf>, MigrateError> {
                 Some(d) if !d.starts_with("--") => dirs.push(PathBuf::from(d)),
                 _ => {
                     return Err(MigrateError::Validation(format!(
-                        "--dir needs a path ({USAGE})"
+                        "--dir needs a path (usage: {USAGE})"
                     )))
                 }
             },
             other => match other.strip_prefix("--dir=") {
                 Some(d) if !d.is_empty() => dirs.push(PathBuf::from(d)),
-                _ => {
-                    return Err(MigrateError::Validation(format!(
-                        "check: unknown argument `{other}` ({USAGE})"
-                    )))
-                }
+                _ => return Err(ArgError::unexpected("check", other, USAGE).into()),
             },
         }
     }

@@ -1,5 +1,8 @@
 # Modelos en tiempo de ejecución
 
+> **Esta página está desactualizada.** El código está ahora en el crate `rustango-dynmodels`, y los ejemplos
+> de abajo ya no compilan. Lee la [página en inglés](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md).
+
 Algunas tablas solo se conocen mientras la app se ejecuta: entidades
 propias de cada tenant, tablas de almacén, una base heredada.
 `rustango::dynmodel` (feature `dyn_models`, incluida en `batteries`) les da

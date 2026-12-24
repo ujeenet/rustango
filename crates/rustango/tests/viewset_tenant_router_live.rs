@@ -235,7 +235,8 @@ async fn a_throttled_request_never_connects_to_the_tenant() {
         return;
     };
     let first = app.clone().oneshot(req_get("/api/widgets", &dead)).await;
-    assert_eq!(first.unwrap().status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // The tenant's database is down: an outage, not a server fault.
+    assert_eq!(first.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
     let second = app.oneshot(req_get("/api/widgets", &dead)).await;
     assert_eq!(second.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
 }

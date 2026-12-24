@@ -57,17 +57,30 @@ row fits your machine — everything after this step is identical:
 | You want | Do this | Notes |
 |---|---|---|
 | **No database server at all** | Run with SQLite (below) | Nothing to install. Best for learning the framework. |
-| Postgres **without** Docker | Install Postgres natively, then point `DATABASE_URL` at `localhost` | See [Native Postgres](#native-postgres-no-docker). |
+| Postgres **without** Docker | Install Postgres natively, then set `DB_HOST=localhost` | See [Native Postgres](#native-postgres-no-docker). |
 | Postgres **with** Docker | `docker compose up -d` in the generated project | What the rest of this guide assumes. |
 | MySQL or MariaDB | Scaffold with `--backend mysql` | See [MySQL](#mysql). |
 
-Whichever you pick, the only thing that changes is `DATABASE_URL`. Here is the shape of each:
+Whichever you pick, only the database address in `.env` changes. Think of it as a postal address: one line for each part. For PostgreSQL:
 
 ```bash
-DATABASE_URL=postgres://user:password@localhost:5432/myblog_dev
-DATABASE_URL=mysql://user:password@localhost:3306/myblog_dev
-DATABASE_URL=sqlite://myblog_dev.db?mode=rwc
+DB_DRIVER=postgres        # or mysql
+DB_HOST=localhost         # the server
+DB_PORT=5432              # 3306 for MySQL; you can leave the port out
+DB_USER=user
+DB_PASSWORD=password
+DB_NAME=myblog_dev        # the database
 ```
+
+SQLite is only a file, so two lines are enough. The third makes the file if it is missing:
+
+```bash
+DB_DRIVER=sqlite
+DB_NAME=./myblog_dev.db
+DB_PARAMS=mode=rwc
+```
+
+You can also write the whole address in one line, `DATABASE_URL=postgres://user:password@localhost:5432/myblog_dev`. Use one style, not both: a complete `DB_*` set wins over `DATABASE_URL`. See [the exact rule](database-tuning.md#where-the-database-is).
 
 #### SQLite — zero setup
 
@@ -84,14 +97,16 @@ written for SQLite, the database is a file created by the first
 [Step 4](#step-4-start-the-database) entirely.
 
 If you already generated a Postgres project and want to switch it, every
-template keeps all three backends wired up — so it is one flag plus a URL:
+template keeps all three backends wired up — so it is one flag plus three lines in `.env`. Take out the other `DB_*` lines:
 
 ```bash
 cargo run --no-default-features --features sqlite
 ```
 
 ```bash
-DATABASE_URL=sqlite://myblog_dev.db?mode=rwc
+DB_DRIVER=sqlite
+DB_NAME=./myblog_dev.db
+DB_PARAMS=mode=rwc
 ```
 
 `mode=rwc` tells SQLite to create the file if it does not exist. Everything in
@@ -116,7 +131,7 @@ host to `localhost`:
 
 ```bash
 # .env  —  `postgres` is the docker-compose service name; use localhost natively
-DATABASE_URL=postgres://rustango:rustango@localhost:5432/myblog_dev
+DB_HOST=localhost
 ```
 
 > **On Windows?** Docker Desktop's Hyper-V / WSL2 backend is a common source of
@@ -148,12 +163,17 @@ GRANT ALL PRIVILEGES ON myblog_dev.* TO 'rustango'@'localhost';
 ```
 
 ```bash
-DATABASE_URL=mysql://rustango:rustango@localhost:3306/myblog_dev
+DB_DRIVER=mysql
+DB_HOST=localhost
+DB_PORT=3306
+DB_USER=rustango
+DB_PASSWORD=rustango
+DB_NAME=myblog_dev
 ```
 
 `utf8mb4` is worth setting deliberately: MySQL's older `utf8` is three bytes and
 cannot store an emoji, which surfaces much later as a write that fails on one
-row. MariaDB works through the same driver and the same URL scheme.
+row. MariaDB works through the same driver, also with `DB_DRIVER=mysql`.
 
 The collation matters too. Columns inherit the database default, and MySQL's own
 (`utf8mb4_0900_ai_ci`) ignores case and accents, so `.eq("/About")` matches
@@ -179,7 +199,7 @@ This adds the `cargo rustango ...` subcommand globally. Confirm it's there:
 cargo rustango --help
 ```
 
-The scaffolder's own version is the one your project pins, so installing the newest gives you the newest rustango. To generate a project on an older release, install that generator instead (`cargo install cargo-rustango --version 0.98.0`) — see [Scaffolding](scaffolding.md#the-generators-own-version-is-the-one-your-project-gets).
+The scaffolder's own version is the one your project pins, so installing the newest gives you the newest rustango. To generate a project on an older release, install that generator instead (`cargo install cargo-rustango --version 0.99.0`) — see [Scaffolding](scaffolding.md#the-generators-own-version-is-the-one-your-project-gets).
 
 ---
 
@@ -202,7 +222,7 @@ Here's what was generated:
 ```
 myblog/
 ├── Cargo.toml                  # rustango + axum + sqlx + tokio
-├── .env.example                # template for DATABASE_URL etc.
+├── .env.example                # template for the database address etc.
 ├── .gitignore
 ├── .dockerignore
 ├── docker-compose.yml          # Postgres in a container
@@ -255,7 +275,7 @@ cp .env.example .env
 The generated `.env` is Docker-friendly out of the box. Because we'll run `cargo` on the host (not inside the dev container), change the database host from `postgres` to `localhost`:
 
 ```bash
-DATABASE_URL=postgres://rustango:rustango@localhost:5432/myblog_dev
+DB_HOST=localhost
 ```
 
 The credentials, port, and database name (`myblog_dev`) already match the `docker-compose.yml` Postgres service, so you don't need to touch those.
@@ -277,12 +297,12 @@ A value that is not 32 bytes of base64 cannot be used. Off the prod tier the ser
 > **Using SQLite?** Skip this step — there is no server to start. A project
 > scaffolded with `--backend sqlite` is ready as it is: its `.env` points at a
 > database file and SQLite is the default feature. If you switched a Postgres
-> project to SQLite instead, set `DATABASE_URL=sqlite://myblog_dev.db?mode=rwc`
-> in `.env` and add `--no-default-features --features sqlite` to every
+> project to SQLite instead, set `DB_DRIVER=sqlite`,
+> `DB_NAME=./myblog_dev.db` and `DB_PARAMS=mode=rwc` in `.env`, and add `--no-default-features --features sqlite` to every
 > `cargo run` and `cargo test` below.
 >
 > **Using a native Postgres?** It is already running as a service; just confirm
-> `psql "$DATABASE_URL" -c "SELECT version();"` succeeds, then skip ahead.
+> `cargo run -- db:info` says it can connect, then skip ahead.
 
 The project ships with a `docker-compose.yml` that runs Postgres in a container, so you don't install a database by hand. We'll run the app itself with `cargo` on the host, so start just the `postgres` service in the background (the compose file also defines an optional `rust` dev-container that would otherwise bind port 8080):
 
@@ -294,7 +314,7 @@ Confirm it's running:
 
 ```bash
 docker compose ps
-psql "$DATABASE_URL" -c "SELECT version();"   # optional, needs psql installed
+cargo run -- db:info        # says if the app can connect
 ```
 
 ---
@@ -452,10 +472,10 @@ cargo run -- dbmigrate apply
 Confirm the table exists:
 
 ```bash
-psql "$DATABASE_URL" -c "\d posts"
+cargo run -- dbshell        # opens psql, mysql or sqlite3; needs that program
 ```
 
-On SQLite, open the database file instead: `sqlite3 myblog_dev.db ".schema posts"`.
+Then type `\d posts` (PostgreSQL), `DESCRIBE posts;` (MySQL) or `.schema posts` (SQLite).
 
 ---
 
@@ -472,8 +492,8 @@ use rustango::Auto;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
-    let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+    rustango::env::load_dotenv();
+    let pool = Pool::connect_from_env().await?;
 
     // CREATE
     let mut p = Post {
@@ -560,7 +580,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1243,7 +1263,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1306,7 +1326,7 @@ async fn test_pool() -> Pool {
 async fn app() -> axum::Router {
     // A test in `tests/` is a separate crate and never runs `main`, so
     // nothing has loaded `.env` for it. This line loads `JWT_SECRET` (Step 14b).
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
     axum::Router::new().nest("/api", urls::rest_api(test_pool().await))
 }
@@ -1354,7 +1374,7 @@ async fn a_signed_in_user_can_write_a_post() {
 
 Three things in that snippet are easy to get wrong:
 
-- **`dotenvy::dotenv()`** — omit it and signing in fails, because `JWT_SECRET` is missing.
+- **`rustango::env::load_dotenv()`** — omit it and signing in fails, because `JWT_SECRET` is missing.
 - **`sqlite::memory:` needs the SQLite backend.** Build the tests with the same feature flags as `cargo run`; on a project you switched to SQLite that is `--no-default-features --features sqlite`.
 - **`content`, not `body`** — the serializer accepts either here, since `source = "body"` keeps the model's name working on input, but `content` is the name your API actually publishes.
 
@@ -1392,10 +1412,10 @@ running rustango system check (deploy mode)...
   [info]    RUSTANGO_SESSION_SECRET decodes to a valid ≥32-byte key
   [info]    config tier resolved to `dev`
   [warning] RUSTANGO_ENV is unset — set to `prod` so config loaders pick the right tier
-  [warning] DATABASE_URL points at localhost / 127.0.0.1 — verify this is intended in production (…)
+  [warning] the database address (DB_HOST or DATABASE_URL) points at localhost / 127.0.0.1 — verify this is intended in production (…)
 ```
 
-(The exact model/migration counts and extra notes depend on your project and features.) Those two warnings are the expected dev-environment ones. With `RUSTANGO_ENV=prod` and a managed-database `DATABASE_URL` they clear, and the prod tier adds two checks of its own, which Step 18 settles. Fix any remaining warnings or errors before pushing to production.
+(The exact model/migration counts and extra notes depend on your project and features.) Those two warnings are the expected dev-environment ones. With `RUSTANGO_ENV=prod` and the address of a managed database they clear, and the prod tier adds two checks of its own, which Step 18 settles. Fix any remaining warnings or errors before pushing to production.
 
 ---
 
@@ -1430,7 +1450,11 @@ The server also needs its secrets. Make them **once** and keep them in a file. I
 ```bash
 sudo sh -c 'umask 077; cat > /etc/myblog.env' <<EOF
 RUSTANGO_ENV=prod
-DATABASE_URL=postgres://user:password@prod-host/myblog
+DB_DRIVER=postgres
+DB_HOST=prod-host
+DB_USER=user
+DB_PASSWORD=password
+DB_NAME=myblog
 RUSTANGO_SESSION_SECRET=$(openssl rand -base64 32)
 JWT_SECRET=$(openssl rand -base64 32)
 EOF
@@ -1439,7 +1463,7 @@ EOF
 | Name | What it does | Without it |
 |---|---|---|
 | `RUSTANGO_ENV` | Turns the production rules on | The server uses the development settings |
-| `DATABASE_URL` | Says where your database is | The server does not start |
+| `DB_DRIVER` … `DB_NAME` | Say where your database is | The server does not start |
 | `RUSTANGO_SESSION_SECRET` | Signs the admin's login cookie | The server does not start in production |
 | `JWT_SECRET` | Signs the API tokens from [Step 14b](#14b-the-signing-key) | `/api/login` answers 500 |
 
@@ -1514,7 +1538,11 @@ function New-Secret {
 cd C:\myblog
 @"
 RUSTANGO_ENV=prod
-DATABASE_URL=postgres://user:password@localhost/myblog
+DB_DRIVER=postgres
+DB_HOST=localhost
+DB_USER=user
+DB_PASSWORD=password
+DB_NAME=myblog
 RUSTANGO_SESSION_SECRET=$(New-Secret)
 JWT_SECRET=$(New-Secret)
 "@ | Set-Content -Encoding ascii .env

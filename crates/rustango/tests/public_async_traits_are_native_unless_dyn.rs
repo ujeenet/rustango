@@ -22,10 +22,6 @@ const DYN_TRAITS: &[(&str, &str)] = &[
         "shared as `BoxedSecrets` (`Arc<dyn Secrets>`)",
     ),
     (
-        "src/dynmodel/router.rs:DynResolve",
-        "`DynRouter` holds `Arc<dyn DynResolve>`",
-    ),
-    (
         "src/email/mod.rs:Mailer",
         "`Email::send` takes `&dyn Mailer`; apps hold `Arc<dyn Mailer>`",
     ),

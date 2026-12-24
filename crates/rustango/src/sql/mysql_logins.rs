@@ -235,14 +235,21 @@ impl LoginEmitter for MySql {
         format!("DROP USER IF EXISTS {}", self.account(login))
     }
 
+    fn disable_login_sql(&self, login: &Login) -> String {
+        format!("ALTER USER {} ACCOUNT LOCK", self.account(login))
+    }
+
     /// No role is active at login, whatever is granted later.
     fn login_options_sql(&self, caps: &ServerCaps, login: &Login) -> Vec<String> {
         let account = self.account(login);
-        vec![if caps.is_mariadb {
-            format!("SET DEFAULT ROLE NONE FOR {account}")
-        } else {
-            format!("ALTER USER {account} DEFAULT ROLE NONE")
-        }]
+        vec![
+            if caps.is_mariadb {
+                format!("SET DEFAULT ROLE NONE FOR {account}")
+            } else {
+                format!("ALTER USER {account} DEFAULT ROLE NONE")
+            },
+            format!("ALTER USER {account} ACCOUNT UNLOCK"),
+        ]
     }
 
     /// The server-wide rights decide it.
@@ -492,6 +499,14 @@ impl LoginEmitter for MySql {
                 ],
             ),
         })
+    }
+
+    fn held_grantors_sql(&self, _login: &Login) -> Option<CompiledStatement> {
+        None
+    }
+
+    fn as_role_sql(&self, _role: &str, _sql: &str) -> Option<String> {
+        None
     }
 
     /// Needs SELECT on `mysql.*`. MariaDB keeps roles in `roles_mapping`

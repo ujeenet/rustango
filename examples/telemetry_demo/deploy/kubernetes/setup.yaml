@@ -1,0 +1,32 @@
+# Makes the tables, the two tenants and their articles, then ends.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: setup }
+spec:
+  # The database may still be starting.
+  backoffLimit: 10
+  # Gone after a minute, so `kubectl apply` can make it again.
+  ttlSecondsAfterFinished: 60
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: setup
+          image: rustango-telemetry-demo
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          command: ["sh", "-ec", "telemetry_demo dbmigrate apply; telemetry_demo setup"]
+          envFrom:
+            - configMapRef: { name: app }
+            - secretRef: { name: telemetry-demo }
+          env:
+            - { name: OTEL_SDK_DISABLED, value: "true" }

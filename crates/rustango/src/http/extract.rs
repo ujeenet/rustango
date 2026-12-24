@@ -118,6 +118,15 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> 
     }
 }
 
+/// `bytes` read the way [`Json`] reads a body: through a `Value`, so a
+/// repeated key keeps its last value. A gate that reads a body ahead of
+/// a `Json` handler must use this, or the two can see different fields.
+#[cfg(all(feature = "media", feature = "admin"))]
+pub(crate) fn json_body_as<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    serde_json::from_value(value).ok()
+}
+
 /// The same body and `Content-Type` as `axum::Json`, written into one `Vec`
 /// rather than many small `BytesMut` writes; a serialize error is a tagged 500.
 impl<T: serde::Serialize> IntoResponse for Json<T> {

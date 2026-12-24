@@ -115,6 +115,7 @@ pub enum StepError {
     #[error("{0}")]
     Message(String),
 }
+crate::sql::retry_error!(StepError, [Exec, Hist]);
 
 impl From<crate::sql::SqlError> for StepError {
     fn from(e: crate::sql::SqlError) -> Self {
@@ -131,17 +132,65 @@ pub struct DataStep {
     pub type_name: &'static str,
     pub up: StepFn,
     pub down: Option<StepFn>,
-    /// The impl's source tokens: the code hash covers them.
+    /// The impl's tokens in the macro's fixed form: the code hash covers them.
     pub code: &'static str,
+    /// The impl as the compiler printed it, which 0.98 and older hashed.
+    pub printed: &'static str,
 }
 
 inventory::collect!(DataStep);
 
+/// Marks a hash over the fixed form; 0.98 and older stored bare hex.
+const FIXED_FORM: &str = "v2:";
+
+/// What a step's recorded hash says about the code registered now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodeMatch {
+    Same,
+    /// The same code, recorded as 0.98 and older hashed it.
+    SameOld,
+    /// An old hash that differs: other code, or another compiler or layout.
+    Unclear,
+    Changed,
+}
+
+impl CodeMatch {
+    /// What a "changed" message adds.
+    pub(crate) fn note(self) -> &'static str {
+        match self {
+            Self::Unclear => {
+                " (or only its layout or the Rust compiler did: its hash is from rustango 0.98 \
+                 or older)"
+            }
+            _ => "",
+        }
+    }
+}
+
 impl DataStep {
-    /// sha256 of the impl's tokens, hex: stored per step in the ledger.
+    /// The hash of the impl's tokens the ledger stores per step: the same
+    /// for every compiler, layout and comment.
     #[must_use]
     pub fn code_hash(&self) -> String {
-        super::checksum::hex(&Sha256::digest(self.code.as_bytes()))
+        format!("{FIXED_FORM}{}", hash(self.code))
+    }
+
+    /// The hash 0.98 and older recorded for this code.
+    pub(crate) fn old_code_hash(&self) -> String {
+        hash(self.printed)
+    }
+
+    pub(crate) fn matches(&self, recorded: &str) -> CodeMatch {
+        let old = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        if recorded == self.code_hash() {
+            CodeMatch::Same
+        } else if recorded == self.old_code_hash() {
+            CodeMatch::SameOld
+        } else if old(recorded) {
+            CodeMatch::Unclear
+        } else {
+            CodeMatch::Changed
+        }
     }
 }
 
@@ -781,6 +830,7 @@ pub enum HistError {
     #[error(transparent)]
     Exec(#[from] ExecError),
 }
+crate::sql::retry_error!(HistError, [Exec]);
 
 impl From<crate::sql::SqlError> for HistError {
     fn from(e: crate::sql::SqlError) -> Self {
@@ -1419,6 +1469,39 @@ mod tests {
     fn a_whole_batch_size_fits_a_limit() {
         let n = Batch::whole().size();
         assert!(i64::try_from(n).is_ok_and(|l| l > 1_000_000_000), "{n}");
+    }
+
+    #[crate::data_step(app = "goldens", id = "hash_v1")]
+    /// Neither this nor the layout below counts.
+    impl GoldenHashV1 {
+        #[rustfmt::skip]
+        async fn up(ctx: &mut StepCtx<'_>, batch: Batch,) -> Result<Progress , StepError> {
+            let _ = ctx; // a comment
+            Ok( batch.done() )
+        }
+    }
+
+    /// Frozen: a change here makes every applied step look changed. The
+    /// value is `shasum` over the fixed form, from the real compiler's tokens.
+    #[test]
+    fn golden_code_hash() {
+        let step = registered("goldens", "hash_v1")[0];
+        assert_eq!(
+            step.code_hash(),
+            "v2:b4ddb61b31dc0e4b528ecb677fba18432edead112f4c35dcd9a251f563d1433b"
+        );
+    }
+
+    /// Old hashes: this code's own is the same step, another is unclear.
+    #[test]
+    fn an_old_hash_of_the_same_code_matches() {
+        let step = registered("goldens", "hash_v1")[0];
+        assert_eq!(step.matches(&step.code_hash()), CodeMatch::Same);
+        assert_eq!(step.matches(&hash(step.printed)), CodeMatch::SameOld);
+        assert_eq!(step.matches(&hash("other")), CodeMatch::Unclear);
+        let changed = format!("{FIXED_FORM}{}", hash("other"));
+        assert_eq!(step.matches(&changed), CodeMatch::Changed);
+        assert_eq!(step.matches("0000"), CodeMatch::Changed);
     }
 
     #[test]

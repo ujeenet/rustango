@@ -560,6 +560,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         .then_some(ListBind::Array)
     }
 
+    /// How many plain binds a [`ListBind::Json`] list of `len` values takes
+    /// instead, padded so few texts exist; `used` is what the statement's
+    /// earlier lists took. `None` keeps the JSON form.
+    #[doc(hidden)]
+    fn short_in_list(&self, _len: usize, _used: usize) -> Option<usize> {
+        None
+    }
+
     /// Write ` IN (…)` / ` NOT IN (…)` over the JSON array bound at
     /// `placeholder` ([`ListBind::Json`]); `numeric` when it holds numbers,
     /// `lhs` the left side's type when known.
@@ -1105,6 +1113,21 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// One nullable number, binding `(table, column)`: the last id the own
+    /// schema's table gave out for that generated column. `None` where an id
+    /// written by hand moves the generator itself.
+    #[doc(hidden)]
+    fn last_generated_id_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Turns this session's foreign key checks off, for a drop of databases
+    /// whose tables point at each other. `None` where a drop needs no such step.
+    #[doc(hidden)]
+    fn ignore_foreign_keys_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Rows of one text column: every schema a connection reads by default,
     /// and every extension's schema. Names a tenant must not take.
     #[doc(hidden)]
@@ -1184,6 +1207,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     #[doc(hidden)]
     fn exact_text_eq(&self, col: &str, rhs: &str) -> String {
         format!("{col} = {rhs}")
+    }
+
+    /// Whether [`Self::exact_text_eq`] may not use an index on the column,
+    /// so a filter also needs a plain `col = rhs` beside it.
+    #[doc(hidden)]
+    fn exact_text_hides_index(&self) -> bool {
+        false
     }
 
     /// POSIX regex match, for the `__regex` and `__iregex` lookups.

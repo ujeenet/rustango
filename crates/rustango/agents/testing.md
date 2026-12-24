@@ -11,7 +11,7 @@ This helps you test an app without a running server: a client that calls your ro
 
 ```toml
 [dev-dependencies]
-rustango = { version = "0.98", features = ["testkit", "test-client", "test_utils", "sqlite"] }
+rustango = { version = "0.99", features = ["testkit", "test-client", "test_utils", "sqlite"] }
 ```
 
 ## Example

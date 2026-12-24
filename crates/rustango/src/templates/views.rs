@@ -666,7 +666,8 @@ impl Writes {
 
 /// Refuse a view nobody decided access for, then check its gate before
 /// every handler. `pool` is `None` on a tenant router: the request's
-/// tenant pool reads the codenames.
+/// tenant pool reads the codenames. A browser gets a refusal, and any other
+/// JSON error of the view, as an error page.
 fn guarded(
     router: Router<()>,
     surface: &str,
@@ -680,9 +681,6 @@ fn guarded(
         routes.push(("POST", &access.write));
     }
     crate::auth::access::require_decided(surface, schema.table, &routes, VIEW_ACCESS_FIX);
-    if access.read == Gate::Anonymous && (writes == Writes::No || access.write == Gate::Anonymous) {
-        return router;
-    }
     let deletes = (writes == Writes::Deletes).then_some(schema);
     let state = Arc::new(GateState {
         access,
@@ -726,6 +724,14 @@ fn cascade_denied(
 
 async fn gate_request(
     State(g): State<Arc<GateState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    crate::http::error_pages::with_page_words(gated_answer(&g, req, next).await)
+}
+
+async fn gated_answer(
+    g: &GateState,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -4089,6 +4095,7 @@ async fn resolve_fk_displays_pool(
     object_list: &mut [Value],
     parts: &Parts,
 ) {
+    mask_secret_fk_displays(schema, object_list);
     let lookups = collect_fk_target_lookups(schema, object_list);
     for fk in lookups {
         let map = match fetch_fk_display_map_pool(&fk, pool, parts).await {
@@ -4128,21 +4135,47 @@ struct FkLookup {
     distinct_values: Vec<SqlValue>,
 }
 
-fn collect_fk_target_lookups(schema: &'static ModelSchema, object_list: &[Value]) -> Vec<FkLookup> {
+/// Each FK of `schema` to a registered model: the field, the target and the
+/// target's column it stores.
+fn fk_targets(
+    schema: &'static ModelSchema,
+) -> impl Iterator<
+    Item = (
+        &'static crate::core::FieldSchema,
+        &'static ModelSchema,
+        &'static crate::core::FieldSchema,
+    ),
+> {
     use crate::core::Relation;
+    schema.scalar_fields().filter_map(|field| {
+        let (Relation::Fk { to, on } | Relation::O2O { to, on }) = field.relation?;
+        let target = lookup_target_schema(to)?;
+        Some((field, target, target.field_by_column(on)?))
+    })
+}
+
+/// A target that only a secret could name gets a fixed `<column>_display`:
+/// the page still renders, and never prints the key.
+fn mask_secret_fk_displays(schema: &'static ModelSchema, object_list: &mut [Value]) {
+    for (field, target, _) in fk_targets(schema) {
+        if crate::core::label_field(target).is_some() {
+            continue;
+        }
+        let display_key = format!("{}_display", field.name);
+        for row in object_list.iter_mut().filter_map(Value::as_object_mut) {
+            if row.get(field.name).is_some_and(|v| !v.is_null()) {
+                row.insert(display_key.clone(), crate::core::SECRET_SET.into());
+            }
+        }
+    }
+}
+
+fn collect_fk_target_lookups(schema: &'static ModelSchema, object_list: &[Value]) -> Vec<FkLookup> {
     let mut out = Vec::new();
-    for field in schema.scalar_fields() {
-        let Some(rel) = field.relation else { continue };
-        let (to, on) = match rel {
-            Relation::Fk { to, on } | Relation::O2O { to, on } => (to, on),
-        };
-        let Some(target) = lookup_target_schema(to) else {
-            continue;
-        };
-        let Some(display_field) = target.display_field() else {
-            continue;
-        };
-        let Some(target_field) = target.field_by_column(on) else {
+    for (field, target, target_field) in fk_targets(schema) {
+        // Never a secret in `<fk>_display`: `mask_secret_fk_displays` has
+        // set it when no other field is left.
+        let Some(display_field) = crate::core::label_field(target) else {
             continue;
         };
         // The target's PK column is what we filter on; `on` from
@@ -4166,7 +4199,7 @@ fn collect_fk_target_lookups(schema: &'static ModelSchema, object_list: &[Value]
         out.push(FkLookup {
             local_field: field.name,
             target_table: target.table,
-            target_pk_column: on,
+            target_pk_column: target_field.column,
             target_display_column: display_field.column,
             target_display_field_name: display_field.name,
             distinct_values: distinct,

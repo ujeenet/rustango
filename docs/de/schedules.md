@@ -81,7 +81,7 @@ Zeitpläne brauchen die Job-Queue in der Datenbank (`DatabaseJobQueue`). Die Que
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["sqlite", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["sqlite", "admin-staff"] }
 ```
 
 Wähle die Datenbank deiner App und die Seiten, die du willst:

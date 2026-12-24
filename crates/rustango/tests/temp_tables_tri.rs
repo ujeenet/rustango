@@ -473,7 +473,7 @@ async fn open_inside_atomic_is_refused(pool: &Pool) {
     let opened = atomic(pool, move |_tx| {
         Box::pin(async move {
             let conn = p.acquire().await?;
-            Ok(TempConn::open(conn).await.map(drop))
+            Ok::<_, ExecError>(TempConn::open(conn).await.map(drop))
         })
     })
     .await

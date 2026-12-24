@@ -153,6 +153,327 @@ untouched.
 
 ---
 
+## 0.99.0
+
+- **Reset passwords that were typed in an admin inline row.** This matters only if you registered an inline whose child is a user table with a password field, such as a custom user model. Such a row stored the password as typed, so that user could not sign in: set a new password on the user's own page, and replace the old one wherever else it is used. The audit log never held it.
+- **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
+- **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.
+- **A text array in a JSON body takes only strings.** `{"tags": ["a", null]}` and `{"tags": [5]}` are now a `400`; before, they stored `"null"` and `"5"`. Leave the `null` out, or send `"5"`. This is PostgreSQL only, and rows saved before keep their value.
+- **MySQL and MariaDB: queue names match exactly.** If the app dispatches on `.queue_name("Reports")` but its workers run `.queue_name("reports")`, the jobs now wait: before, the database ignored case and accents. Use the same spelling on both sides. Upper-case names are fine.
+- **A sealed job's error is withheld in its job and dead rows too.** `last_error` and `rustango_jobs_failed.error` now hold only its length and hash, as the history did, so the Jobs page no longer shows text that can quote the payload. `on_dead_letter` still gets the full text; set `HISTORY_ERRORS = true` on the job to keep it stored.
+- **A failed job insert is `JobError::Store`.** `enqueue`, `dispatch` and `cancel` on a database or tenant queue return `JobError::Store` when the database fails. If you matched `JobError::Queue` for that, match `Store` now. `Queue` now means only a job the queue refused, such as one without a handler, or an id it did not give out.
+- **Two ViewSet setups no longer mount.** A `cursor_pagination` on a column (or primary key) the list serializer guards with `requires_perm`: page on a column every caller sees. A `many(writable)` over a `through = "table"` model with a soft delete or global scopes: drop those from the link model, or serve it with its own ViewSet.
+- **Separate database variables win over `DATABASE_URL`.** This matters only if you set both. Read this before you migrate, because it decides which database is changed.
+
+  | You set | Before | After |
+  |---|---|---|
+  | only `DATABASE_URL`, or only `DB_*` | that one | that one |
+  | `DATABASE_URL`, and `DB_HOST` + `DB_USER` + `DB_NAME` | `DATABASE_URL` | `DB_*` |
+  | `DATABASE_URL`, and only some of the three | `DATABASE_URL` | `DATABASE_URL` |
+  | a MySQL or SQLite `DATABASE_URL`, and the three without `DB_DRIVER` | `DATABASE_URL` | `DATABASE_URL` |
+  | `DATABASE_URL`, `DB_DRIVER=sqlite` and `DB_NAME` | `DATABASE_URL` | the SQLite file |
+  | a `DATABASE_URL` with a password, and the three without `DB_PASSWORD` or `DB_PASSWORD_FILE` | `DATABASE_URL` | `DATABASE_URL` |
+  | a `DATABASE_URL` that requires TLS (`sslmode=require` or stricter, a certificate), and the three without TLS in `DB_PARAMS` | `DATABASE_URL` | `DATABASE_URL` |
+  | `DATABASE_URL` in the shell, and `DB_*` in `.env`, read by `load_dotenv()` | `DATABASE_URL` | `DATABASE_URL` |
+
+  Some hosting platforms set both for you. Look at your server's variables, then ask the new version before you migrate:
+
+  ```sh
+  myapp check --deploy   # warns when both are set, and names the one in use
+  myapp db:info          # shows the host and the database
+  ```
+
+  To keep the old address, remove the `DB_*` variables:
+
+  ```sh
+  # before: the app used "shop"
+  DATABASE_URL=postgres://app:pw@db1/shop
+  DB_HOST=db2
+  DB_USER=app
+  DB_NAME=other
+  # after: the same variables mean "other" on db2. For "shop", keep only this:
+  DATABASE_URL=postgres://app:pw@db1/shop
+  ```
+
+  A complete set with a mistake in it, such as a port that is no number or a password file that cannot be read, stops the start. It does not fall back to `DATABASE_URL`. The environment still wins over `[database]` in the settings files.
+- **Load `.env` with `rustango::env::load_dotenv()`.** Rustango then knows which values come from the file, so `DATABASE_URL=… myapp migrate` wins over `DB_*` in `.env`. With the old line it does not: a complete `DB_*` set in the file wins.
+
+  ```rust
+  // before
+  let _ = dotenvy::dotenv();
+  // after; the `dotenvy` line in Cargo.toml can go
+  rustango::env::load_dotenv();
+  ```
+- **SQLite with `DB_DRIVER=sqlite`: `DB_NAME` is the plain path.** A `?`, `%` or `#` in it is part of the file name. Move options out:
+
+  ```sh
+  # before
+  DB_NAME=app.db?mode=rwc
+  # after
+  DB_NAME=app.db
+  DB_PARAMS=mode=rwc
+  ```
+- **`DB_HOST` holds a host name only.** A value with a port or a login in it is an error. Use `DB_PORT` and `DB_USER`.
+- **Rust code that uses `rustango::env::DbDriver`:**
+
+  ```rust
+  // before
+  let port: u16 = DbDriver::Postgres.default_port();
+  // after: SQLite has no port
+  let port: Option<u16> = DbDriver::Postgres.default_port();
+  ```
+
+  A `match` on `DbDriver` meets the new `Sqlite` in its `_` arm.
+- **Browsers get HTML error pages by default.** Before, an app without `[errors] enabled = true` answered an unknown page with JSON or plain text, also in a browser. This needs the `template_views` feature.
+
+  | Who asks | Before | After |
+  |---|---|---|
+  | A browser that opens a page or sends a form | JSON, text or an empty body | a styled page, never stored in a cache |
+  | `fetch`, htmx, API clients, `HEAD`, images | as the app sent it | the same |
+  | A browser, and one of the generated views (`DetailView` and the others), the admin, the console or a `*_or_403` gate refused | JSON | a styled page with the same status |
+  | A browser, and your own handler returned JSON without a `Message`, such as a plain `ApiError` | that JSON | the same |
+  | A browser, and the app sent its own HTML error page | that page | the same |
+
+  The status stays the same. If `templates/errors/404.html` exists it is used. If you set `enabled = true`, nothing changes. To turn the pages off:
+
+  ```toml
+  [errors]
+  enabled = false
+  ```
+
+  ```rust
+  // the same in code, on server::Builder, AppBuilder and Cli
+  .error_pages(None)
+  ```
+
+  A test that sends `Accept: text/html` and reads a JSON error must ask with `Accept: application/json`, or turn the pages off.
+
+  `ErrorPagesLayer::from_settings` now returns a layer when `enabled` is not set. Give it to `.error_pages(..)` as it is:
+
+  ```rust
+  // before
+  if let Some(layer) = ErrorPagesLayer::from_settings(&s) { builder = builder.error_pages(layer); }
+  // after (the old code would leave the default on when the setting is `false`)
+  builder = builder.error_pages(ErrorPagesLayer::from_settings(&s));
+  ```
+- **Some API errors have another status or code.** Look for clients and tests that check the old one:
+
+  | What happened | Before | After |
+  |---|---|---|
+  | `RustangoError` from a database call: no row | 500 | 404 `not_found` |
+  | the same: a unique value is taken | 500 | 409 `conflict` |
+  | the same: deadlock, lock timeout, no free connection | 500 | 503 with `Retry-After` |
+  | A ViewSet write on PostgreSQL whose lock wait ran out, or a missed `NOWAIT` lock on PostgreSQL or MySQL | 400 | 503 with `Retry-After` |
+  | A ViewSet write that fails for the server's sake: a statement timeout, a full disk, a missing column | 400 | 500 `internal_error` |
+  | A query in a write hook: a unique value is taken | 500 | 409 `conflict` |
+  | `atomic_requests`: a unique value is taken, found only at `COMMIT` | 500 | 409 `conflict` |
+  | `atomic_requests`: a lock wait that ran out at `COMMIT` on PostgreSQL | 500 | 503 with `Retry-After` |
+  | The tenant's database, the registry or the secret store is down | 500 | 503 with `Retry-After` |
+  | A path on the main host that no console page has, while the registry is down | 404 | 503 with `Retry-After` |
+  | A `*_or_401` or `*_or_403` gate on a host of no tenant | 500 | 404 `not_found` |
+  | A write under `atomic_requests` whose tenant could not be looked up | 500 | 503 with `Retry-After` for an outage, 404 when a resolver says there is no such tenant, 500 for a wrong setup |
+  | The same for a signed request (`hmac_auth`) with a tenant's key, a request with an idempotency key, and the session layer | 503 | the same three |
+  | Media: a unique value is taken, such as a collection's `slug` | 500 | 409 `conflict` |
+  | Media: the body is too large to check the rights | 403 | 413 `payload_too_large` |
+  | The request timeout, code only | 504 `internal_error` | 504 `gateway_timeout` |
+  | MCP `/token`, `atomic_requests` that cannot commit, a broken body under `etag` | plain text or empty | the JSON error |
+  | The MCP endpoint, a 500 before the call | plain text | a JSON-RPC error |
+  | The list of sign-in providers is down | `{"error": "unavailable"}` | 503 `service_unavailable` |
+
+  - `RustangoError::Forms` now has `details` with the messages of each field.
+  - The text of an app's 5xx `ApiError` is no longer sent on a router without an error format either. It goes to the log. For a note your users should read, use `ApiError::unavailable("back at 10:00", 600)`.
+  - `ExecError::is_transient()` is `true` for `SQLITE_LOCKED` too, so `atomic_retry` runs such a block again.
+  - The text for an unknown tenant is always `unknown tenant`. Before, some routes said `tenant not found`.
+  - Media: a row that is not there is `MediaError::NotFound { what, id }`, not `MediaError::Other("... not found")`.
+  - `TenantRejection` has the new variant `Unavailable`. `Internal` now means a wrong setup only.
+- **Scripts that read the output of `about`:** the line `DATABASE_URL:` is now `database:`.
+- **`rustango-schedules` must be 0.2.** Version 0.1 works only with rustango 0.98. Change its version in `Cargo.toml` and keep your features; your code and your tables stay the same.
+- **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
+
+  1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:
+
+     ```toml
+     [dependencies]
+     rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy"] }
+     ```
+
+  2. Change the path from `rustango::dynmodel` to `rustango_dynmodels`. Look at grouped imports too, a plain search does not find them:
+
+     ```rust
+     // before
+     use rustango::{dynmodel::DynModel, sql::Pool};
+     // after
+     use rustango::sql::Pool;
+     use rustango_dynmodels::DynModel;
+     ```
+
+  3. `DynModel::pk()` returns an `Option` now: `None` for a table with a composite key or none, which used to be an error at `reflect`. If your table has one key column, add `.unwrap()` or handle `None`.
+  4. A table name with `__` is no longer refused. If you relied on that rule, check the name yourself.
+  5. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
+  6. A `ViewSet` over a runtime model checks its filter backends on writes too. A `POST`, `PUT` or `PATCH` that would leave a row outside a filter answered 201 or 204 before; now it answers 403 and saves nothing. Other `ViewSet`s do not change.
+
+  If you had the feature through `batteries`, no feature name is wrong, so the build stops at the import:
+
+  ```text
+  error[E0432]: unresolved import `rustango::dynmodel`
+    |
+  1 | use rustango::dynmodel::DynModel;
+    |               ^^^^^^^^ could not find `dynmodel` in `rustango`
+  ```
+
+  If you named `dyn_models` yourself, Cargo stops first:
+
+  ```text
+  package `app` depends on `rustango` with feature `dyn_models` but `rustango` does not have that feature.
+  help: there is a feature `_dynmodels` with a similar name
+  ```
+
+  Do not follow that help line: `_dynmodels` is internal and gives you no models. Remove the feature and add the crate.
+
+- **Cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`.** This is for apps that do not set `[security] secure_cookies`. Before, only `prod` had `Secure` cookies.
+
+  | `RUSTANGO_ENV` | Before | After |
+  |---|---|---|
+  | `prod` | `Secure` | `Secure` |
+  | unset, `staging`, any other name | plain | `Secure` |
+  | `dev`, `test` | plain | plain |
+
+  On a server with HTTPS you do nothing. If you work over plain HTTP and the login does not stick, set `RUSTANGO_ENV=dev`, or choose in code:
+
+  ```rust
+  // first in main, for local work only
+  rustango::auth::signed_cookie::set_secure_cookies(false);
+  ```
+
+  Where cookies become `Secure`, some get a `__Host-` name, so a login that is open during the change may have to be done again. Links from the operator console into a tenant use `https`, except on a loopback host. If your tenants are on plain HTTP, set `RUSTANGO_TENANT_SCHEME=http`.
+
+  **Check your servers for `RUSTANGO_ENV`.** An app that loads settings reads `config/dev_settings.toml` when the variable is not set. In a new project that file has `secure_cookies = false`, so the login cookies are plain. The setting still wins, but the server now warns at start. Set `RUSTANGO_ENV=prod` on a server and `RUSTANGO_ENV=dev` on your laptop.
+- **A ViewSet throttle counts per signed-in user**, no longer per IP. People behind one office address do not use up each other's limit, and one user cannot get a new limit from a new address. Requests with no login, or with a bad one, still count by IP. Without the `tenancy` feature only a `SessionLayer` login (feature `sessions`) is a known user, and all other requests count by IP as before. `KeyBy::User` in the rate limiter follows the same rule. To keep the old way:
+
+  ```rust
+  // before
+  .throttle_all(60, 60)
+  // after, still by IP
+  .throttle(ViewSetThrottle::all(60, 60).with_key(ThrottleKey::Ip))
+  ```
+
+  Do this, or limit the sign-up route, if anyone can create accounts in your app.
+- **ViewSet throttles use the shared cache** if the app has one. The limit is then for all servers together, not for each. If you made the number smaller because you run several servers, set it back. Each request with a limit makes one more cache call. This works in every build that has ViewSets; Redis also needs the `cache-redis` feature. Do you use a database cache and `atomic_requests`? Then give the cache its own pool, or each server counts alone and the log says so once.
+- **Each ViewSet mount has its own limit**, by its full path. If you nest one ViewSet router in two places, a caller now has one limit for each place.
+- **`ThrottleRule` is built with `new`:**
+
+  ```rust
+  // before
+  ThrottleRule { max: 10, window_secs: 60 }
+  // after
+  ThrottleRule::new(10, 60)
+  ```
+- **New `[tenancy]` pool settings.** Nothing changes until you set them. A number you changed in `TenantPoolsConfig` wins over the setting. `check --deploy` may show a new warning when you have more active tenants than cached pools.
+- **A transaction can end with your own error.** `atomic`, `atomic_with` and `atomic_retry` have a third type parameter, the error: any `E: From<ExecError>`. Most code compiles as it is. Two kinds of calls need one small change:
+
+  1. The compiler says "type annotations needed". This happens when the block ends in `Ok(..)` and its result goes into `?`, `.unwrap()` or `let _ =`, so nothing names the error. Name it in the last line of the block. The same goes for the `atomic!` macro:
+
+     ```rust
+     // before
+     atomic(&pool, move |_tx| Box::pin(async move {
+         post.save(&p).await?;
+         Ok(())
+     })).await?;
+     // after
+     atomic(&pool, move |_tx| Box::pin(async move {
+         post.save(&p).await?;
+         Ok::<_, ExecError>(())
+     })).await?;
+     ```
+
+  2. Types written out on the call get one more: `atomic::<_, ()>(..)` becomes `atomic::<_, (), ExecError>(..)`.
+
+  You no longer need a made-up database error to cancel a block:
+
+  ```rust
+  // before
+  let r = atomic(&pool, move |_tx| Box::pin(async move {
+      if left == 0 { return Err(ExecError::Driver(sqlx::Error::RowNotFound)); }
+      Ok(())
+  })).await;
+  // after: ShopError is From<ExecError>
+  let r = atomic(&pool, move |_tx| Box::pin(async move {
+      if left == 0 { return Err(ShopError::OutOfStock); }
+      Ok(())
+  })).await;
+  ```
+
+  To use your own error with `atomic_retry`, implement `RetryError` for it: return the `ExecError` inside, or `None` when there is none. The framework's errors that hold an `ExecError` have it; `Box<dyn Error>` does not, because it can hide a deadlock.
+- **Foreign keys in admin forms are a `<select>`**, no longer an input for the id. Browser tests that type an id must choose an option now. Posted forms do not change. To keep the old input for a field, name it in `raw_id_fields`. If a target has more than 100 rows, give it `search_fields`: its search input finds rows only by those columns.
+- **`with_fk_display(true)` never shows a secret.** If the target's `display` field is a secret, `<column>_display` holds the target's primary key now, or the word `set` if the key is a secret too.
+- **`sort` is now a word of the admin list.** If a model has a field named `sort`, the address `?sort=5` no longer filters by it. The filter links on the page already use the new form, `?sort__exact=5`; change only your own saved links. If you registered a list filter with the parameter name `sort`, give it another name.
+- **A negative `limit` or `offset` is refused** with `QueryError::NegativeSlice`, also through `paginate`, `for_page`, `take` and `chunk`. If you used `limit(-1)` on SQLite for "no limit", leave the call out:
+
+  ```rust
+  // before
+  Post::objects().limit(-1).fetch(&pool).await?;
+  // after
+  Post::objects().fetch(&pool).await?;
+  ```
+
+- **A union with a bad branch returns an error** from `compile()` and every terminal. `union`, `union_all`, `intersection` and `difference` used to panic.
+- **A misspelled column in an aggregate or in `having` is `ExecError::Query(QueryError::UnknownField)`**, no longer a driver error, and it comes before the query runs. Change code that matched the driver error.
+- **Data steps of engine v2 get a new hash.** Run `apply` once with 0.99.0 before you change the Rust compiler, or change or reformat a step. After that, comments, spaces, line breaks and trailing commas no longer count; braces that a formatter adds or removes still do, and so does a comma after a closure's last parameter. That run knows the old hashes and writes the new ones; no step runs again. It is safe when several servers start at once. An applied step whose old hash it cannot read any more gives one warning and gets the new hash. The same goes for an applied step you really changed before the upgrade: it warns once and then stays quiet, so read the warnings of that first run. A partial or failed one is refused with `MV2-E032`, as for changed code: check the step, then use `--accept-step-change`. A server still on 0.98 does not know the new hash: it warns that an applied step changed, and it refuses a partial or failed one with `MV2-E032`. So finish such steps before the upgrade, or run `apply` only with 0.99.0 from then on.
+- **A purge can end with "in use".** `purge-tenant`, the console and `decommission` waited for another session's lock for as long as it was held. Now they stop after about 15 seconds with `TenancyError::InUse`. The tenant is then switched off but nothing is dropped: end the other session and purge again. When something is gone already, the error is `TenancyError::PurgeStopped` instead: its text names what is gone and `report` holds the details. `TenantDbError::InUse` covers locks too, its text changed, and it becomes `TenancyError::InUse`.
+- **A purge has a new order.** The steps are now `deactivate`, `list_media`, the drop, `drop_login`, `purge_media`, `remove_org`, `delete_record`. Media files go after the drop, not before. Change code that reads the step names of a run. `decommission` now records its purge as a run too, so the registry needs its migrations applied first. If 0.99.0 stopped a purge, finish it with 0.99.0: 0.98 does not know the media list, so the files would stay in storage.
+- **`LoginError` has the new variants `GrantedByOthers` and `Kept`.** A login's drop returns `GrantedByOthers` when rights stay that your admin login may not take back. Each `KeptGrant` has the `database`, the `grantor` and the `sql` to paste. `Kept` means that a purge or a storage move left the login on the server, turned off when `off` is true. If `off` is false, the login still works: either turning it off failed, or it owns a database or data that another app may use. Run `off_sql` when nothing else logs in as it.
+- **With the `totp` feature, a tenant host now serves `/account/totp`, `/account/totp/disable` and `/login/totp`.** Before, an app with its own routes answered 404 there. If your app has a route at one of these addresses, it keeps the methods it names, such as `GET`, and the two-factor page does not work there. A route made with `any(..)` stops the server at start. Move one of the two: `account_totp_url` under `[routes]` moves the two-factor page, and the code step follows `login_url`.
+- **A too big integer `sum` fails on MySQL and MariaDB.** `sum` over an integer column returned 9223372036854775807 when the real total was larger. Now the query fails, as on PostgreSQL and SQLite. If your totals can get that big, store the column as a `Decimal`: its sum is exact.
+- **An SSO provider's session limit counts for JWT logins too.** If a provider has `session_ttl_secs = 3600`, the tokens from `/sso/redeem` end after one hour, also when the client refreshes them. The user then signs in again. Providers without a limit do not change. A login made before the update keeps its old length. During a rolling update, a refresh answered by a 0.98 server drops the limit, so update all servers. The token holds the end in a new claim, `sxp`: this name is now reserved, so rename a custom claim of your own that uses it.
+- **`/logout` ends the session before it looks at the body.** A request with `Content-Type: application/json` and an empty body got a `400` and stayed logged in; now it gets `204` and the session ends. A broken body still gets its `400`, but the session of the bearer token has ended by then. Nothing to change in your code.
+- **`sign_now` writes `X-Date` with nanoseconds**, such as `2026-12-22T10:15:30.123456789Z`. Servers on 0.98 accept it, so clients and servers can be updated in any order. If you sign requests in another language, and your server has a nonce store or a shared cache, use a date with milliseconds or better, and never the same one for two requests.
+- **A `sum` over a joined decimal or float column has another type.** It was a rounded `SqlValue::I64`; now it is a `Decimal` or an `F64` with its fraction. On SQLite, `annotate_sum`, `annotate_avg`, `annotate_max` and `annotate_min` over a related column read as the type of that column, as on the other databases. Change code that matched the old type. A known integer column, joined or not, still sums to an `i64`. Only a hand-built `AggregateQuery` over a column no model declares changes: its integer sum is a `Decimal` on PostgreSQL and MySQL.
+- **`reverse_has` exists helpers and `through(...)` accessors skip soft-deleted rows.** `Post::comments_exists_expr()` no longer matches a post whose only comments are trashed, and `country.posts_through()` no longer reaches posts through a trashed user. Global scopes of the inner model apply too, as in `where_has`. To count trashed rows, build the subquery yourself with `QuerySet::with_trashed()`.
+- **`delete()` and `update()` refuse a `distinct_on` queryset** with `QueryError::DistinctOnDml`. They used to write every matching row. Read the keys first, then write with `filter("id__in", keys)`. A `Prunable` that returns such a queryset fails too, also with `--pretend`.
+- **A filter after a set operation is an error.** `a.union(b).filter(..)` filtered only `a`. Now `compile()` and every call that runs the query return `QueryError::AfterSetOperation`; the same goes for `exclude`, joins, `distinct`, `select_related`, `with_trashed` and scope changes, and for `find`, `contains_pk` and `in_bulk`, which filter themselves, and for a set operation as the child queryset of a prefetch. Filter each queryset before you combine them: `a.filter(..).union(b.filter(..))`. And `a.none().union(b)` now returns the rows of `b`; it returned nothing.
+- **MySQL and MariaDB: an `update` that swaps values through JSON paths or subqueries is refused**, as a plain `a = b, b = a` swap already was. It used to store a wrong value. Write it in two updates.
+- **Finish a half-done migration before you upgrade, if you can.** On PostgreSQL and SQLite, 0.98 could undo too little after a run that stopped part way. 0.99 reads plans that 0.98 stored: it works out the missing part, or it refuses and names the command to run first. If 0.98 already planned the rollback, `dbmigrate down` finishes it and warns about the operations it left out; undo those by hand. To look for damage from an earlier `down`, run `dbmigrate check --drift`.
+- **`migrate-tenant-storage` refuses a tenant with sibling schemas.** This applies when you use `[tenancy.schema_aliases]`. The command cannot move those schemas, so it stops before it changes anything. Keep the tenant where it is, or create a new tenant in the other mode and copy the data of all its schemas into it. If you moved such a tenant with 0.98, its sibling data is still in the old database: copy it before you drop anything there.
+- **`dbmigrate down` runs one more statement for an archived column.** It adds an index to the archive table before it copies the values back. Archives made by 0.98 get it too. You do nothing, and no migration file or checksum changes.
+- **Wrong arguments exit with 65 in every command.** Some commands used to exit with 1. The message no longer starts with `tenancy validation:`. A script that looks for exit code 1 after a mistyped flag must look for 65. A Job with `podFailurePolicy` on `[65]` needs no change.
+
+  | You run | Before | After |
+  |---|---|---|
+  | a tenant command with an unknown flag, a missing argument or a bad value | 1 | 65 |
+  | `run-server`, `run-workers` or `dbshell` with an unknown flag | 1; `dbshell` ignored it | 65 |
+  | your own `ArgSpec` command, or `schedules`, with a wrong argument | 1 | 65 |
+  | `--all-tenants` with a wrong argument for your command | 1, once per tenant | 65, said once |
+  | `status`, `showmigrations`, `about`, `docs`, `version`, `db:info`, `createeventstable`, `init-tenancy`, `wizard` with any argument | ignored, the command ran | 65 |
+  | any built-in command with `--help` | 0, 1 or 65 | 0 |
+  | a refusal, such as a tenant that does not exist or a wrong `--confirm` | 1 | 1 |
+  | `cargo rustango new` with a wrong argument | 1 | 2 |
+
+- **`TenancyError::Usage` and `MigrateError::Usage` are new.** They hold the `ArgError` of a wrong argument. Code that matched `Validation` for one must match `Usage` now:
+
+  ```rust
+  // before
+  Err(TenancyError::Validation(why)) => eprintln!("{why}"),
+  // after
+  Err(TenancyError::Usage(e)) => eprintln!("{e}"),
+  Err(TenancyError::Validation(why)) => eprintln!("{why}"),
+  ```
+
+  A command of your own can return `ArgError::new("--days needs a number")` for the same exit code.
+- **`RunKind::ALL` has seven kinds.** `RunKind::Setup` is the run **Rerun setup** opens. Code that names the array type, such as `let all: [RunKind; 6] = RunKind::ALL;`, needs `7`; a loop over it needs nothing. A run row whose kind an older build does not know reads as a provision there.
+- **`create-tenant <slug>` on MySQL or SQLite with no `--database-url` or `--server`** now creates the database on the default saved server (the only active one, or `[tenancy.provision] default_server`). It used to refuse. A script that relied on the refusal must pass a flag.
+- **Admin buttons for custom views.** A `register_admin_view!` GET view with a label now shows a button on its table's list page (no path param) or a row's page (`{id}/path`). Pass `""` as the label to keep a view without a button.
+- **The registry admin's Organizations page has New tenant and Tenant actions** when tenant provisioning is on. To hide them from a user, do not grant `rustango_orgs.add`, `change` or `delete`.
+- **`DatabaseName` accepts `_`** (`app_0a1b2c3d4e5f_web`); it still needs a letter or digit at each end. Code that relied on `_` being refused must check itself.
+- **Typed naming errors.** `DatabaseNameTemplate::parse` returns `TemplateError` (was `String`). A name-only create returns `TenancyError::Naming(NamingError::…)` for no name, no free slug, no free database name or no default server; match it instead of `Validation`. `provision::default_server` returns `DefaultServer` instead of `Option<String>`: use `.name()`.
+- **`migrate` adds a column to `rustango_tenant_databases`.** `made_by_app` is on for a database an app's setup made, and off for every row you have now: those are the tenants' own databases. Run `migrate` (engine v1: `makemigrations`, then `migrate`) on the registry before you start the new version. It adds one column with a default and changes no row. Without the column, creating or purging a tenant on a saved server fails.
+- **Two saved servers and no default refuse a name-only create.** Set `[tenancy.provision] default_server`, keep one server active, or name a server. Only a registry with no saved server falls back to schema mode.
+
+- **A ViewSet `PUT` no longer renames its row.** With `lookup_field` or `upsert_on_put()`, a body that names another key than the URL is a `400`. Before, `PUT /pages/about` with `"slug": "team"` moved the page, and another primary key was ignored. Rename with `PATCH`, or leave the key out.
+- **Admin "Save and continue editing" redirects to `/<table>/<pk>/edit`**, not to the detail page. This matters only to a test or a script that reads the `Location`.
+- **Over-long role names and codenames fail with `GrantRefusal::TooLong`.** Before, a grant or a new role failed with `TenancyError::Exec`, and `revoke_role_perm` or `clear_user_perm` did nothing and returned `Ok`. Check with `max_codename_len()` and `max_role_name_len()` first.
+- **A tenant page whose database is down answers 503, not 500**: sign-in, admin, logout and `/api/auth`. An alert or a test that waits for the 500 must expect 503.
+- **Setting `active` on a tenant whose create did not finish is refused** in the registry admin and with a 409 by a ViewSet over `rustango_orgs`. Resume the create instead.
+
 ## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.

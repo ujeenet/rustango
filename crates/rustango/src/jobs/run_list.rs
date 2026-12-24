@@ -201,10 +201,10 @@ fn ended(outcome: RunOutcome) -> WhereExpr {
     )
 }
 
-/// Every outcome, spelled out so a time range can use `(outcome, finished_at)`.
-/// Not `Op::In`: MySQL gets that list as one JSON value and leaves the index.
+/// Every outcome, so a time range can use `(outcome, finished_at)`.
 fn any_outcome() -> WhereExpr {
-    WhereExpr::Or(RunOutcome::ALL.map(ended).to_vec())
+    let all = RunOutcome::ALL.map(|o| SqlValue::String(o.as_str().to_owned()));
+    is("outcome", Op::In, SqlValue::List(all.to_vec()))
 }
 
 /// A page of runs, newest first.

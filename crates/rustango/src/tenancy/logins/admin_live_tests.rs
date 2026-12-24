@@ -335,6 +335,16 @@ async fn lifecycle(var: &str, backend: &str) {
         // It owns `t`: kept unless the data goes too.
         let kept = a.drop(&own, DropData::Keep).await;
         assert!(matches!(kept, Err(LoginError::OwnsData { .. })), "{kept:?}");
+        // What it owns may serve another app, so it is not turned off.
+        let kept = a.retire(&own).await;
+        assert!(
+            matches!(&kept, Err(LoginError::Kept { off: false, source, .. })
+                if matches!(**source, LoginError::OwnsData { .. })),
+            "{kept:?}"
+        );
+        a.check(&r.login, &r.plan, ProbeAt::Url(&r.url))
+            .await
+            .expect("a login that owns data was turned off");
     }
     a.drop(&own, DropData::Purge).await.expect("drop");
     let gone: Vec<(i64,)> = raw_query_pool(
@@ -703,7 +713,82 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         raw_query_pool(&read("theirs"), Vec::new(), &tenant).await;
     assert!(refused.is_err(), "another login's table without its grant");
     tenant.close().await;
-    a.drop(&OwnLogin(login.login().clone()), DropData::Keep)
+    // A type under the registry's default privileges is taken back too; what
+    // `other` granted only it can, so the drop names those revokes.
+    let mood = format!("CREATE TYPE {}.mood AS ENUM ('ok')", q(&schema));
+    raw_execute_pool(&mood, Vec::new(), &registry)
+        .await
+        .unwrap();
+    let as_other = |stmts: Vec<String>| {
+        let (root, other) = (&root, q(&other));
+        async move {
+            let mut conn = root.acquire().await.unwrap();
+            for sql in std::iter::once(format!("SET ROLE {other}"))
+                .chain(stmts)
+                .chain(["RESET ROLE".to_owned()])
+            {
+                crate::sql::raw_execute_on(&sql, Vec::new(), &mut conn)
+                    .await
+                    .unwrap_or_else(|e| panic!("{sql}: {e}"));
+            }
+        }
+    };
+    let (s, t) = (q(&schema), q(login.name()));
+    as_other(vec![
+        format!("GRANT SELECT ON {s}.theirs TO {t}"),
+        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT SELECT ON TABLES TO {t}"),
+    ])
+    .await;
+    let own = OwnLogin(login.login().clone());
+    let Err(LoginError::Kept {
+        off: true, source, ..
+    }) = a.retire(&own).await
+    else {
+        panic!("a role other logins granted to was dropped");
+    };
+    let LoginError::GrantedByOthers { grants, .. } = *source else {
+        panic!("{source}");
+    };
+    // Kept, but its password opens nothing any more.
+    let refused = registry
+        .connect_as(login.name(), login.current().expose(), T)
+        .await;
+    assert!(refused.is_err(), "a kept role still logs in");
+    let o = q(&other);
+    let as_grantor = |sql: String| format!("SET ROLE {o}; {sql}; RESET ROLE;");
+    assert_eq!(
+        grants.iter().map(|g| g.sql.clone()).collect::<Vec<_>>(),
+        [
+            as_grantor(format!(
+                "ALTER DEFAULT PRIVILEGES FOR ROLE {o} IN SCHEMA {s} REVOKE SELECT ON TABLES FROM {t}"
+            )),
+            as_grantor(format!(r#"REVOKE SELECT ON TABLE {s}."theirs" FROM {t}"#)),
+        ]
+    );
+    assert!(grants.iter().all(|g| g.grantor == other), "{grants:?}");
+    // A tenant that takes the schema again gets its login back.
+    ensure().await.expect("ensure turns the login on again");
+    registry
+        .connect_as(login.name(), login.current().expose(), T)
+        .await
+        .expect("the login is on again")
+        .close()
+        .await;
+    // Pasted as they are, by a superuser in the database each one names.
+    let here: Vec<(String,)> = raw_query_pool("SELECT current_database()::text", Vec::new(), &root)
+        .await
+        .unwrap();
+    for g in &grants {
+        assert_eq!(g.database, here[0].0);
+        // One statement a time, on one session: the pool's `execute` prepares.
+        let mut conn = root.acquire().await.unwrap();
+        for sql in g.sql.split_terminator(';') {
+            crate::sql::raw_execute_on(sql.trim(), Vec::new(), &mut conn)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+    }
+    a.drop(&own, DropData::Keep)
         .await
         .expect("a kept drop needs no membership in the role");
     let gone: Vec<(i64,)> = raw_query_pool(

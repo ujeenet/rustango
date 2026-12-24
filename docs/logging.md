@@ -165,7 +165,6 @@ matches on. Framework events live under the `rustango::` root, so
 
 | Target | What it covers |
 |---|---|
-| `rustango::access` | Route access checks that failed on a database error |
 | `rustango::admin` | Admin routing and registration |
 | `rustango::admin::audit` | Audit-log writes |
 | `rustango::admin::sso` | Admin SSO |
@@ -173,10 +172,10 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::cache` | Cache backends |
 | `rustango::cache_page` | Page-cache middleware |
 | `rustango::cors` | CORS policy decisions |
-| `rustango::dyn_models` | Runtime models: a view whose own codenames the router's codename check still gates |
+| `rustango_dynmodels` | Runtime models: a view whose own codenames the router's codename check still gates |
 | `rustango::email::smtp` | SMTP transport |
 | `rustango::email_jobs` | Two queues on one jobs table given different mailers |
-| `rustango::error` | The cause behind a 5xx, which the response body withholds |
+| `rustango::error` | The cause behind a 5xx, which the response body withholds, such as an access check that failed on a database error |
 | `rustango::errors` | An error-page template that failed to render, or a template dir that did not load |
 | `rustango::http` | A failed renewal of an outgoing API's access token |
 | `rustango::http::errors` | A framework error rendered in the app's error format (`debug`) |
@@ -471,7 +470,7 @@ the whole list with `.redact(vec![...])`; the credential words (`password`, `pas
 `token`, `secret`, `api_key`, `encryption_key`, ...), `signature` and `code`
 stay masked either way, also inside a joined key (`secretary` contains
 `secret`), and a custom list cannot undo that. The request span's `url.query` is masked the same way.
-This covers **query strings only**; see
+This covers query strings, and the path parts you list (next section); see
 [security.md](security.md#keeping-secrets-out-of-your-logs) for the rest.
 
 ### Masking more query parameters from settings
@@ -484,6 +483,30 @@ redact_query_params = ["ref", "invite"]
 ```
 
 These names are added to the built-in list, never in place of it. Pass the loaded settings to the layer with `AccessLogLayer::default().with_audit_settings(&settings.audit)`. The request span's `url.query` uses the same list.
+
+### Hiding secrets in the path
+
+Some links carry a secret inside the path, not after the `?`. Think of an
+unsubscribe link like `/t/abc123secret`: anyone who reads the log can click it.
+List the path shape, written like the route, and each `{…}` part is logged as
+`[redacted]`:
+
+```toml
+[audit]
+redact_paths = ["/t/{token}", "/files/{id}/{signature}", "/dl/{*path}"]
+```
+
+Now `/t/abc123secret` is logged as `/t/[redacted]`. Plain parts like `t` must
+match exactly. `{*path}` hides everything after it. A path that matches no
+shape is logged as it is. In code, use
+`AccessLogLayer::default().redact_path("/t/{token}")`. The request span's
+`url.path` hides the same parts, also when the access log is off.
+
+The list is not taken from your routes: the log runs before the router picks
+one. So add a shape here when you add a route with a secret in its path.
+
+The error line of a handler that panics hides the same parts. Your own
+`tracing` calls do not use the list: don't log the path there.
 
 ## Which tenant was that?
 
@@ -530,8 +553,10 @@ The span carries `http.request.method`, `url.path`, `url.query`,
 `http.response.status_code`, `http.response.body.size`, `duration_ms`, and
 `tenant` / `org_id` once a tenant resolves. When the request arrives with a W3C
 `traceparent` header, `trace_id`, `parent_span_id` and `trace_flags` are
-recorded too, which is what a `tracing-opentelemetry` layer picks up to join
-the trace.
+recorded too, so you can search the logs for a trace. They are plain fields: an
+OpenTelemetry layer does not join the trace from them. To send traces to a
+collector and to join them, use the add-on crate
+[`rustango-telemetry`](telemetry.md).
 
 Status, body size and duration are recorded when the response comes back,
 after the request's events are already written. The `fmt` subscriber prints

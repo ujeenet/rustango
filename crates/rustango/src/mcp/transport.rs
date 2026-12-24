@@ -141,7 +141,7 @@ async fn sse_in(
     // stricter than the endpoint next to it.
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&extensions, &headers);
     let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+        return super::auth::rpc_fault("tenant has no id");
     };
     jwt.bind_registry(t.registry());
     let authed = super::auth::authenticate_bearer_until(&jwt, t.pool(), &tenant, token, &ip);

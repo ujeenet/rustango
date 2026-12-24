@@ -34,6 +34,7 @@
     ("rustango_tenancy_sso_registry_central", "0001_initial", include_str!("rustango_tenancy_sso_registry_central/0001_initial.json")),
     ("rustango_tenancy_sso_registry_pages", "0001_initial", include_str!("rustango_tenancy_sso_registry_pages/0001_initial.json")),
     ("rustango_tenancy_sso_signup_approval_registry", "0001_initial", include_str!("rustango_tenancy_sso_signup_approval_registry/0001_initial.json")),
+    ("rustango_tenancy_tenant_database_app", "0001_initial", include_str!("rustango_tenancy_tenant_database_app/0001_initial.json")),
     ("rustango_tenancy_used_jti_registry", "0001_initial", include_str!("rustango_tenancy_used_jti_registry/0001_initial.json")),
     ("rustango_tenancy_user_totp", "0001_initial", include_str!("rustango_tenancy_user_totp/0001_initial.json")),
 ]

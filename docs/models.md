@@ -135,7 +135,10 @@ pub struct Gadget {
 > zeros: `12.50` reads back as `12.5`, `100.00` as `100`. MySQL reads back the same
 > way: its column pads to 28 places, which rustango trims. PostgreSQL keeps the scale
 > written, so format with `round_dp` or `{:.2}` where the digits matter. Use
-> PostgreSQL or MySQL for wider values. Use `rust_decimal::Decimal` for money, never `f64`.
+> PostgreSQL or MySQL for wider values. A `sum` on SQLite has the same limit: whole
+> numbers add up exactly up to 9223372036854775807 (the largest `i64`) and past it
+> the query fails; once a value has a fraction, the total keeps about 15 digits.
+> Use `rust_decimal::Decimal` for money, never `f64`.
 >
 > A `Decimal` field needs `rust_decimal` in your own `Cargo.toml`
 > (`rust_decimal = "1"`): rustango does not re-export it.

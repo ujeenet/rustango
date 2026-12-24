@@ -23,6 +23,10 @@ Cómo encajan los dos modos de almacenamiento, los pools y el enrutado está en
 - [4. Crear un tenant](#4-crear-un-tenant)
 - [5. El login propio de un tenant](#5-el-login-propio-de-un-tenant)
 - [6. Purgar un tenant](#6-purgar-un-tenant)
+- [7. Crear un tenant desde su nombre](#7-crear-un-tenant-desde-su-nombre)
+- [8. Nombres de base: `[tenancy.provision]`](#8-nombres-de-base-tenancyprovision)
+- [9. Setup de la app tras crearlo](#9-setup-de-la-app-tras-crearlo)
+- [10. El admin del registro](#10-el-admin-del-registro)
 - [La clave secreta: copia de seguridad y rotación](#la-clave-secreta-copia-de-seguridad-y-rotación)
 - [Copia de seguridad y restauración](#copia-de-seguridad-y-restauración)
 - [Notas sobre PostgreSQL](#notas-sobre-postgresql)
@@ -308,8 +312,8 @@ primero. Una hermana compartida nunca se reclama ni se borra. `check` rechaza
 cuando otro tenant reclamó alguna, cuando una reclamación nombra un nombre
 compartido o el del registry, o cuando la regla da ahora otro nombre que el
 reclamado; en modo schema, cada esquema hermano pasa las mismas comprobaciones
-que el esquema del tenant (esquema de otro tenant, objetos fuera de él). Una base
-MySQL traída por el operador se deja en su sitio, pero sus hermanas se borran con
+que el esquema del tenant (esquema de otro tenant, objetos fuera de él). Las hermanas
+de una base MySQL traída por el operador se borran con
 el login propio del tenant. Las hermanas de una base MySQL registrada las borra
 el admin del servidor. MySQL las borra en una sola conexión con
 `FOREIGN_KEY_CHECKS = 0`: las FK entre la base del tenant y sus hermanas van en
@@ -321,6 +325,26 @@ purga fallida las conserva.
 `migrate-tenant-storage` desde una base registrada borra su registro con el
 traslado. La base antigua y su login siguen en el servidor; el comando nombra
 ambos, para borrarlos a mano cuando la nueva ubicación funcione.
+
+## 7. Crear un tenant desde su nombre
+
+Esta sección solo está descrita en inglés por ahora:
+[Create a tenant from its name](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#7-create-a-tenant-from-its-name).
+
+## 8. Nombres de base: `[tenancy.provision]`
+
+Esta sección solo está descrita en inglés por ahora:
+[Database names](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#8-database-names-tenancyprovision).
+
+## 9. Setup de la app tras crearlo
+
+Esta sección solo está descrita en inglés por ahora:
+[App setup after a create](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#9-app-setup-after-a-create).
+
+## 10. El admin del registro
+
+Esta sección solo está descrita en inglés por ahora:
+[The registry admin](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#10-the-registry-admin).
 
 ## La clave secreta: copia de seguridad y rotación
 

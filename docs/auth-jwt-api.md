@@ -100,7 +100,7 @@ server refuses to start. `Config` is `#[non_exhaustive]`: start from
 | `prefix` | `/api/auth` | URL prefix of the four endpoints |
 | `access_ttl_secs` | `900` | access token lifetime |
 | `refresh_ttl_secs` | 7 days | refresh token lifetime |
-| `refresh_absolute_ttl_secs` | 30 days | longest a login lasts across refreshes; must be > 0 |
+| `refresh_absolute_ttl_secs` | 30 days | longest a login lasts across refreshes; must be > 0. An SSO provider with a session limit can make it shorter |
 | `refresh_reuse_grace_secs` | `10` | retry window after a rotation; `0` treats every reuse as theft |
 | `refresh_per_minute` | `30` | refreshes per user per minute in this process; past it a 429; `0` turns it off |
 | `session_secret` | `None` | explicit signing key instead of `RUSTANGO_SESSION_SECRET` |
@@ -111,7 +111,7 @@ server refuses to start. `Config` is `#[non_exhaustive]`: start from
 
 `extra_claims` gets a `ClaimsContext` (`user_id`, `username`, `is_superuser`,
 `tenant_slug`). Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `kind`)
-fails the login with `500`; `tenant`, `org_id`, `pwf`, `sat` and `fam` are the
+fails the login with `500`; `tenant`, `org_id`, `pwf`, `sat`, `fam` and `sxp` are the
 router's own. With the `config` feature, `Config::with_jwt_settings(&settings.auth.jwt)`
 reads `access_ttl_secs`, `refresh_ttl_secs`, `issuer` and `audience` from
 `[auth.jwt]`. Those are the only keys in that section. A `JwtBackend` you build
@@ -176,7 +176,7 @@ returns `Result<UserId, ClaimsError>`, and `agent_id_in(scope)` gives the `Agent
 of an agent token. A token with no `iat` is refused everywhere. A pair from
 `refresh` keeps the login's `iat`, so logout-all and a password change end a
 refreshed chain too. Custom claims named `iat`, `tenant`, `org_id`, `kind`, `pwf`,
-`sat` or `fam` are refused; mint a tenant-bound token with
+`sat`, `fam` or `sxp` are refused; mint a tenant-bound token with
 `issue_pair_for_tenant` / `issue_access_for_tenant`. To mint a pair right after a
 logout-all, use `issue_pair_for_user` / `issue_pair_for_tenant_user`.
 
@@ -247,7 +247,9 @@ Authorization: Bearer <access>
 ```
 
 The body is optional, so clients written against the older endpoint keep
-working unchanged — they simply revoke less. Send it. Both halves are pinned to
+working unchanged — they simply revoke less. Send it. An empty body counts as
+no body, with any content type. A body that cannot be read gets a `400` (or
+`415` / `422`), but the bearer's session has ended by then. Both halves are pinned to
 the calling tenant, so one subdomain cannot revoke another's token.
 
 The blacklist lives in a pluggable `JtiStore`. The default is a `DbJtiStore`
@@ -350,7 +352,7 @@ expired token never costs a round trip.
 
 Embed `roles` / `scope` directly in the token so verification needs no DB
 lookup. The names the framework writes and trusts (`sub`, `exp`, `iat`, `jti`,
-`typ`, `iss`, `aud`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are rejected with
+`typ`, `iss`, `aud`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`, `sxp`) are rejected with
 `JwtIssueError::ReservedClaim`. Bind a token to a tenant with
 `issue_pair_for_tenant(user_id, &tenant, custom)` or `issue_access_for_tenant`:
 

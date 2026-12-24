@@ -50,7 +50,7 @@ fn unique(prefix: &str) -> String {
 }
 
 fn url() -> Option<String> {
-    std::env::var("DATABASE_URL").ok()
+    rustango::env::database_url_from_env().ok()
 }
 
 async fn pool() -> Option<rustango::sql::PgPool> {

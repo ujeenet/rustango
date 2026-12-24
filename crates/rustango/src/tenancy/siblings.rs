@@ -169,15 +169,15 @@ pub(crate) async fn drop_all(
     dropped: &mut Vec<String>,
 ) -> Result<(), TenancyError> {
     #[cfg(feature = "mysql")]
-    if let Some(my) = pool.as_mysql() {
-        return drop_mysql(my, siblings, dropped).await;
+    if pool.dialect().kind() == crate::sql::DialectKind::Mysql {
+        return drop_mysql(pool, siblings, dropped).await;
     }
     let d = pool.dialect();
     for s in siblings {
         let sql = s.drop_sql(d).ok_or_else(|| {
             TenancyError::Validation("SQLite has no sibling databases".to_owned())
         })?;
-        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
+        super::server_admin::drop_together(pool, &[(sql, format!("sibling schema `{s}`"))]).await?;
         dropped.push(s.as_str().to_owned());
         tracing::info!(target: "rustango::tenancy", sibling = %s, "dropped sibling");
     }
@@ -189,28 +189,24 @@ pub(crate) async fn drop_all(
 /// is closed afterwards, never returned to the pool with checks off.
 #[cfg(feature = "mysql")]
 async fn drop_mysql(
-    pool: &crate::sql::MySqlPool,
+    pool: &Pool,
     siblings: &[SiblingName],
     dropped: &mut Vec<String>,
 ) -> Result<(), TenancyError> {
-    use sqlx::Connection as _;
+    use crate::sql::raw_execute_on;
     let d = crate::sql::MySql;
-    let mut conn = pool.acquire().await?.detach();
-    let r = async {
-        crate::sql::audited::query("SET FOREIGN_KEY_CHECKS = 0")
-            .execute(&mut conn)
-            .await?;
-        for s in siblings {
-            let sql = s.drop_sql(&d).unwrap_or_default();
-            crate::sql::audited::query(sql).execute(&mut conn).await?;
-            dropped.push(s.as_str().to_owned());
-            tracing::info!(target: "rustango::tenancy", sibling = %s, "dropped sibling");
-        }
-        Ok::<(), sqlx::Error>(())
+    let mut conn = pool.acquire().await?;
+    super::server_admin::bound_lock_waits(&mut conn).await?;
+    super::server_admin::ignore_foreign_keys(&mut conn).await?;
+    for s in siblings {
+        let sql = s.drop_sql(&d).unwrap_or_default();
+        raw_execute_on(&sql, Vec::new(), &mut conn)
+            .await
+            .map_err(|e| TenancyError::of_drop(e, || format!("sibling database `{s}`")))?;
+        dropped.push(s.as_str().to_owned());
+        tracing::info!(target: "rustango::tenancy", sibling = %s, "dropped sibling");
     }
-    .await;
-    let _ = conn.close().await;
-    r.map_err(Into::into)
+    Ok(())
 }
 
 /// Whether `org`'s backend keeps siblings apart from its database: MySQL
@@ -326,6 +322,21 @@ pub(crate) fn per_tenant_siblings(own: &str) -> Vec<SiblingName> {
     out.sort();
     out.dedup();
     out
+}
+
+/// The sibling names `slug` holds, without its own name.
+///
+/// # Errors
+/// Driver failures reading the registry.
+#[cfg(feature = "postgres")]
+pub(crate) async fn siblings_of(registry: &Pool, slug: &str) -> Result<Vec<String>, TenancyError> {
+    let rows: Vec<TenantSibling> = TenantSibling::objects()
+        .where_(TenantSibling::org_slug.eq(slug.to_owned()))
+        .where_(TenantSibling::logical.is_not_null())
+        .order_by(&[("physical", false)])
+        .fetch(registry)
+        .await?;
+    Ok(rows.into_iter().map(|c| c.physical).collect())
 }
 
 /// The siblings claimed, at `registry`'s place, for the schema tenant whose

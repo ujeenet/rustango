@@ -1,5 +1,6 @@
 //! Compiles and runs the examples of the agent cards in `agents/`.
-//! `tests/docs_agent_cards.rs` checks that every card is listed here.
+//! `tests/docs_agent_cards.rs` checks that every card is listed here, or in the
+//! add-on crate it is about.
 
 macro_rules! cards {
     ($($name:ident = $file:literal),* $(,)?) => {
@@ -18,7 +19,6 @@ cards! {
     ApiKeys = "api-keys.md",
     Cache = "cache.md",
     Database = "database.md",
-    DynamicModels = "dynamic-models.md",
     Email = "email.md",
     Errors = "errors.md",
     Events = "events.md",
@@ -46,6 +46,7 @@ cards! {
     Sessions = "sessions.md",
     Sso = "sso.md",
     Storage = "storage.md",
+    Telemetry = "telemetry.md",
     Tenancy = "tenancy.md",
     Testing = "testing.md",
     Transactions = "transactions.md",

@@ -242,10 +242,16 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
   again, up to five times with a growing pause.
 - A step that returns an error stops `apply` with that error and leaves the migration `[!]` or `[~]` in `status`.
   Fix the code and `apply` again.
-- The ledger keeps a hash of the `impl` block's source for each step. Change the code of a step that is
-  applied and `apply` only warns. Change one that is partial or failed and `apply` refuses (`MV2-E032`): read the
-  change, then `apply --accept-step-change <step id> --reason "<why>"`. Helpers the step calls are not part of
-  the hash.
+- The ledger keeps a hash of the code of each step's `impl` block. It reads the code word by word, so comments,
+  doc comments, spaces, line breaks, trailing commas and another Rust compiler do not change it. Braces are code:
+  when a formatter puts them around a match arm or takes them away, the step counts as changed. The same goes
+  for a comma after a closure's last parameter. Change the code of a
+  step that is applied and `apply` only warns. Change one that is partial or failed and `apply` refuses
+  (`MV2-E032`): read the change, then `apply --accept-step-change <step id> --reason "<why>"`. Helpers the step
+  calls are not part of the hash.
+- A hash written before 0.99.0 still counts, and `apply` replaces it with the new form. The old form depended on
+  the layout and the compiler, so run `apply` once with 0.99.0 before you change either (see
+  [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md)).
 - `apply --plan` prints only the migration's name for a Rust step: no SQL, because the code decides. A batched
   move also gets a line with the table, key, batch size and a row estimate (marked `MV2-W011` above the
   long-move limit).
@@ -257,7 +263,7 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 ```rust
 #[tokio::test]
 async fn down_restores_what_up_changed() {
-    let Ok(url) = std::env::var("DATABASE_URL") else { return };
+    let Ok(url) = rustango::env::database_url_from_env() else { return };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("./migrations");
     let step = rustango::migrate::v2::testing::at_url(&url, &dir, "customers", "split_full_name_v1")
         .await
@@ -266,8 +272,8 @@ async fn down_restores_what_up_changed() {
 }
 ```
 
-`testing::at_url` makes a scratch database of the test's own on `DATABASE_URL`'s server (a temporary file for
-SQLite; the login needs `CREATE DATABASE`), builds the tables as they are just before the step, also after a
+`testing::at_url` makes a scratch database of the test's own on the server that `DB_HOST` and the
+other `DB_*` variables, or `DATABASE_URL`, name (a temporary file for SQLite; the login needs `CREATE DATABASE`), builds the tables as they are just before the step, also after a
 squash, and binds the registered step. The database goes when the test ends, so several tests share one URL, in
 parallel too. `testing::at(&pool, ...)` does the same on a pool you give it, which must be an empty database.
 

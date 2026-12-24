@@ -71,7 +71,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
     if !will_serve() {
         return rustango::manage::Cli::new().run().await;
@@ -93,9 +93,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // pool exists, so apply the pool tuning here, first.
     rustango::sql::configure_pools(settings.database.pool_tuning());
 
-    let url = std::env::var("DATABASE_URL").map_err(|_| {
-        "missing env var 'DATABASE_URL'. Set it in your shell, or copy '.env.example' to '.env'."
-    })?;
+    let url = rustango::env::database_url_from_env()
+        .map_err(|e| format!("{e}. Set it in your shell, or copy '.env.example' to '.env'."))?;
     let pool = Pool::connect(&url).await?;
 
     // The storefront page cache. `from_settings_async`, not

@@ -9,7 +9,7 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+//!     let pool = Pool::connect_from_env().await?;
 //!     migrate::apply_all(&pool).await?;
 //!
 //!     let app = admin::router(pool);
@@ -40,6 +40,7 @@
 //!   Basic auth middleware.
 
 pub mod access;
+mod account_guard;
 mod action;
 mod audit;
 mod auth;
@@ -50,6 +51,8 @@ mod date_hierarchy;
 pub mod derived_fields;
 mod docs;
 mod errors;
+mod fk_choices;
+mod form_refusal;
 mod forms;
 pub mod frame;
 mod helpers;

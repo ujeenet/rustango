@@ -324,6 +324,42 @@ impl std::error::Error for BindError {
     }
 }
 
+/// A router with its routes built: a bare `Router<()>` called as a service
+/// rebuilds each handler and its layers per request, so a layer's state
+/// (a concurrency limit) would not be shared. Call routers through this.
+#[cfg(feature = "_axum")]
+#[derive(Clone)]
+pub(crate) struct BuiltRouter(axum::Router);
+
+#[cfg(feature = "_axum")]
+impl BuiltRouter {
+    pub(crate) fn new(app: axum::Router) -> Self {
+        Self(app.with_state(()))
+    }
+}
+
+#[cfg(feature = "_axum")]
+impl<B> tower::Service<axum::http::Request<B>> for BuiltRouter
+where
+    B: http_body::Body<Data = axum::body::Bytes> + Send + 'static,
+    B::Error: Into<axum::BoxError>,
+{
+    type Response = axum::response::Response;
+    type Error = std::convert::Infallible;
+    type Future = axum::routing::future::RouteFuture<std::convert::Infallible>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        tower::Service::<axum::http::Request<B>>::poll_ready(&mut self.0, cx)
+    }
+
+    fn call(&mut self, req: axum::http::Request<B>) -> Self::Future {
+        tower::Service::call(&mut self.0, req)
+    }
+}
+
 /// Serve `app` until [`shutdown_signal`], then give open connections
 /// `drain` to finish. SSE and long-poll never finish on their own, so
 /// without a deadline SIGTERM waited for SIGKILL. This is the
@@ -449,8 +485,7 @@ async fn serve_with(
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt as _;
 
-    // Build the routes once: a bare `Router<()>` rebuilds each handler and its layers per request.
-    let app = app.with_state::<()>(());
+    let app = BuiltRouter::new(app);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     // Each connection holds a receiver; all dropped means all closed.
     let (open_tx, open_rx) = tokio::sync::watch::channel(());
@@ -569,6 +604,28 @@ impl ReleaseRegistry {
             }
         })
         .await;
+    }
+}
+
+/// A layer that counts how often it wraps a service, so a test can see
+/// a router rebuilding its routes per request.
+#[cfg(all(test, feature = "_axum"))]
+#[derive(Clone, Default)]
+pub(crate) struct CountBuilds(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(all(test, feature = "_axum"))]
+impl CountBuilds {
+    pub(crate) fn count(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(all(test, feature = "_axum"))]
+impl<S> tower::Layer<S> for CountBuilds {
+    type Service = S;
+    fn layer(&self, inner: S) -> S {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        inner
     }
 }
 
@@ -735,31 +792,17 @@ mod tests {
     /// The served router builds its routes once, not again per request.
     #[tokio::test]
     async fn route_layers_are_built_once_not_per_request() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        #[derive(Clone)]
-        struct Counting(std::sync::Arc<AtomicUsize>);
-        impl<S> tower::Layer<S> for Counting {
-            type Service = S;
-            fn layer(&self, inner: S) -> S {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                inner
-            }
-        }
-        let built = std::sync::Arc::new(AtomicUsize::new(0));
+        let built = CountBuilds::default();
         let app = axum::Router::new()
             .route("/", axum::routing::get(|| async { "ok" }))
-            .layer(Counting(std::sync::Arc::clone(&built)));
+            .layer(built.clone());
         let (addr, _stop) = serve_app(app, 10_000).await;
         assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
-        let once = built.load(Ordering::SeqCst);
+        let once = built.count();
         for _ in 0..3 {
             assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
         }
-        assert_eq!(
-            built.load(Ordering::SeqCst),
-            once,
-            "layers rebuilt per request"
-        );
+        assert_eq!(built.count(), once, "layers rebuilt per request");
     }
 
     /// Past `max_connections` a new connection waits until one closes; under it, none waits.

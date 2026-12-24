@@ -88,6 +88,16 @@ struct ShelfRow {
     pub name: String,
 }
 
+/// A list row that shows `cost` only to holders of its codename.
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Shelf)]
+struct ShelfPriced {
+    pub id: i64,
+    pub name: String,
+    #[serializer(requires_perm = "shelf.cost")]
+    pub cost: i64,
+}
+
 #[derive(Serializer, serde::Deserialize, Default)]
 #[serializer(model = Shelf)]
 struct ShelfFull {
@@ -327,6 +337,24 @@ async fn a_guarded_column_stays_guarded(pool: &Pool) {
     assert_eq!(v["cost"], 10, "{v}");
 }
 
+/// A column hidden from the caller is no sort key for them: no rank oracle.
+async fn a_guarded_column_sorts_only_for_its_holders(pool: &Pool) {
+    let app = ViewSet::for_model(Shelf::SCHEMA, &["id", "name", "cost"])
+        .read_only()
+        .serializer::<ShelfPriced>()
+        .router("/shelves", pool.clone());
+    let (status, v, _) = call("GET /shelves?ordering=-cost").send(&app).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(v["results"][0].get("cost").is_none(), "{v}");
+    assert_eq!(v["results"][0]["name"], "shelf1", "{v}");
+    let root = Call {
+        superuser: true,
+        ..call("GET /shelves?ordering=-cost")
+    };
+    let (_, v, _) = root.send(&app).await;
+    assert_eq!(v["results"][0]["name"], "shelf3", "{v}");
+}
+
 #[derive(Clone)]
 struct Region(&'static str);
 
@@ -477,6 +505,7 @@ tri_dialect_test! {
         each_action_uses_its_own_serializer,
         ordering_and_cursors_follow_the_list_serializer,
         a_guarded_column_stays_guarded,
+        a_guarded_column_sorts_only_for_its_holders,
         a_context_method_reads_the_request,
         an_enum_field_refuses_an_unknown_name,
         an_unpaged_list_sends_all_or_refuses,
@@ -562,6 +591,24 @@ fn an_action_without_a_serializer_does_not_mount() {
     assert!(msg.contains("retrieve_serializer"), "{msg}");
     let msg = refused(|| vs().retrieve_serializer::<RoomOut>().allow_anonymous());
     assert!(msg.contains("create_serializer"), "{msg}");
+}
+
+/// A cursor on a column some callers may not see would leak it in the
+/// token, or fail their pages: it does not mount.
+#[cfg(feature = "sqlite")]
+#[test]
+fn a_cursor_on_a_guarded_column_does_not_mount() {
+    let vs = || {
+        ViewSet::for_model(Shelf::SCHEMA, &["id", "name", "cost"])
+            .read_only()
+            .serializer::<ShelfPriced>()
+            .cursor_pagination("cost")
+    };
+    let msg = refused(vs);
+    assert!(
+        msg.contains("cursor_pagination(\"cost\")") && msg.contains("shelf.cost"),
+        "{msg}"
+    );
 }
 
 /// `cost` without its codename, shown or written, next to one with it.

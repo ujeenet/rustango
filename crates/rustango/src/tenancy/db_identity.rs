@@ -217,6 +217,37 @@ pub(crate) fn url_database(url: &str) -> Option<String> {
     }
 }
 
+/// Where a URL points, by its text and without its login: host, port and
+/// database, or the SQLite file. It outlives the database itself.
+#[cfg(feature = "media")]
+pub(crate) fn url_place(url: &str) -> Option<String> {
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    let server = |scheme: &str, host: &str, port: u16| {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        url_database(url).map(|db| format!("{scheme} {host}:{port}/{db}"))
+    };
+    match BackendKind::of_url(url)? {
+        #[cfg(feature = "postgres")]
+        BackendKind::Postgres => {
+            let o = url.parse::<sqlx::postgres::PgConnectOptions>().ok()?;
+            server("postgres", o.get_host(), o.get_port())
+        }
+        #[cfg(feature = "mysql")]
+        BackendKind::MySql => {
+            let o = url.parse::<sqlx::mysql::MySqlConnectOptions>().ok()?;
+            server("mysql", o.get_host(), o.get_port())
+        }
+        #[cfg(feature = "sqlite")]
+        BackendKind::Sqlite => {
+            let o = url.parse::<sqlx::sqlite::SqliteConnectOptions>().ok()?;
+            let path = super::provision::sqlite_file(o.get_filename());
+            Some(format!("sqlite {}", path.display()))
+        }
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
+
 #[cfg(all(test, windows, feature = "sqlite"))]
 mod tests {
     /// `REG.DB` and `reg.db` are one file on Windows: one identity.

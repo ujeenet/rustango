@@ -5,9 +5,11 @@
 use std::collections::HashMap;
 
 use crate::core::{inventory, FieldSchema, Join, ModelEntry, ModelSchema, Relation};
+pub(crate) use crate::core::{is_secret_field, label_field, SECRET_SET};
 #[allow(unused_imports)]
 use crate::sql::sqlx;
 
+use super::fk_choices::FkChoices;
 use super::render;
 #[allow(unused_imports)]
 use super::templates::render_template;
@@ -37,29 +39,16 @@ impl FkMap {
     }
 }
 
-/// Iterate the model inventory, deduplicating entries that share a SQL
-/// table name. When two models point at the same `table`, the one with
-/// **more fields** wins; ties resolve to the first inventory order.
-///
-/// This is what makes a project-side override like
-/// [`crate::tenancy::TenantUserModel`] visible to the admin even when
-/// the framework's own model is also registered for the same table —
-/// e.g. `AppUser` (9 fields) shadows the framework's `User` (7 fields)
-/// on `rustango_users`. The richer schema is also what we want for
-/// list/detail rendering since the user explicitly added columns by
-/// declaring it.
+/// One entry per table, in inventory order: the table's owner by
+/// [`ModelEntry::owner_rank`], so a [`crate::tenancy::TenantUserModel`]
+/// shadows the framework `User`, as the migration does.
 pub(crate) fn inventory_entries_dedup_by_table() -> Vec<&'static ModelEntry> {
     let mut by_table: indexmap::IndexMap<&'static str, &'static ModelEntry> =
         indexmap::IndexMap::new();
     for entry in inventory::iter::<ModelEntry> {
         let table = entry.schema.table;
-        match by_table.get(table) {
-            Some(existing) if existing.schema.fields.len() >= entry.schema.fields.len() => {
-                // Existing is at least as rich — keep it.
-            }
-            _ => {
-                by_table.insert(table, entry);
-            }
+        if let Some(owner) = served_entry(table) {
+            by_table.entry(table).or_insert(owner);
         }
     }
     by_table.into_values().collect()
@@ -442,18 +431,6 @@ pub(crate) fn admin_config_or_default(model: &'static ModelSchema) -> crate::cor
         .unwrap_or(crate::core::AdminConfig::DEFAULT)
 }
 
-/// `true` for a [credential](FieldSchema::is_credential) or a field with a
-/// `password` widget override. Its value is never echoed: forms render it empty,
-/// lists and detail show only whether it is set, and the audit log records only that it changed.
-#[must_use]
-pub(crate) fn is_secret_field(admin_cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
-    field.is_credential()
-        || admin_cfg
-            .formfield_overrides
-            .iter()
-            .any(|(f, w)| *f == field.name && *w == "password")
-}
-
 /// Columns `?q=` searches, for the list and autocomplete alike:
 /// `search_fields` when set, else the searchable fields. Never a secret (#2228).
 /// "Secret" is [`is_secret_field`].
@@ -510,11 +487,18 @@ pub(crate) fn render_secret_value(value: Option<&serde_json::Value>) -> String {
         .and_then(serde_json::Value::as_str)
         .is_some_and(|v| !v.is_empty());
     if set {
-        "<em>set</em>"
+        format!("<em>{SECRET_SET}</em>")
     } else {
-        "<em>not set</em>"
+        "<em>not set</em>".to_owned()
     }
-    .to_owned()
+}
+
+/// Whether `field` is an FK that stores a secret of its target, such as a
+/// session's token: the stored value is then no text to show.
+pub(crate) fn stores_secret_key(field: &FieldSchema) -> bool {
+    field
+        .fk_target()
+        .is_some_and(|(target, key)| is_secret_field(&admin_config_or_default(target), key))
 }
 
 /// Resolve the model's primary-key `FieldSchema`, mapping the
@@ -555,19 +539,9 @@ pub(crate) fn lookup_model(state: &AppState, table: &str) -> Option<&'static Mod
     served_entry(table).map(|e| e.schema)
 }
 
-/// The entry the admin renders for `table`: the richest one, as in
-/// [`inventory_entries_dedup_by_table`].
+/// The entry the admin renders for `table`: its owner.
 pub(crate) fn served_entry(table: &str) -> Option<&'static ModelEntry> {
-    inventory::iter::<ModelEntry>
-        .into_iter()
-        .filter(|e| e.schema.table == table)
-        .reduce(|best, e| {
-            if e.schema.fields.len() > best.schema.fields.len() {
-                e
-            } else {
-                best
-            }
-        })
+    ModelEntry::for_table(table)
 }
 
 /// An FK / O2O column whose cell shows the target's display name.
@@ -610,7 +584,7 @@ pub(crate) fn fk_display_targets(state: &AppState, model: &'static ModelSchema) 
                 to,
                 target,
                 on,
-                display_field: target.display_field()?,
+                display_field: label_field(target)?,
             })
         })
         .collect()
@@ -706,6 +680,16 @@ impl ListQuery {
         self
     }
 
+    /// This query at `page`, the first one unsaid.
+    #[must_use]
+    pub(crate) fn with_page(&self, page: i64) -> Self {
+        let mut out = self.clone();
+        if page > 1 {
+            out.push("page", page.to_string());
+        }
+        out
+    }
+
     pub(crate) fn pairs(&self) -> &[(String, String)] {
         &self.params
     }
@@ -733,6 +717,17 @@ impl ListQuery {
 // #806 — was a byte-identical copy of `crate::http::url_codec::url_encode`;
 // route through the canonical codec.
 use crate::http::url_codec::url_encode;
+
+/// `pk` as the `{pk}` segment of a row's URL. A key spelled like one of the
+/// admin's own pages (`/{table}/new`) gets its first letter escaped too: the
+/// router then reads it as a key.
+pub(crate) fn pk_segment(pk: &str) -> String {
+    let own_page = pk == super::urls::CREATE_SEGMENT || pk.starts_with("__");
+    match pk.chars().next().filter(|_| own_page) {
+        Some(first) => format!("%{:02X}{}", u32::from(first), url_encode(&pk[1..])),
+        None => url_encode(pk),
+    }
+}
 
 /// Walk a row set produced with `joins` set, and for each row build the
 /// `(target_table, source_value_string) → display_html` map entry. Tri-
@@ -789,9 +784,12 @@ pub(crate) fn render_cell_json(
                 r#"<a href="{prefix}/{to_esc}/{pk}">{display}</a>"#,
                 prefix = render::escape(admin_prefix),
                 to_esc = render::escape(to),
-                pk = url_encode(pk),
+                pk = pk_segment(pk),
             ),
             Some(FkName { display, pk: None }) => display.clone(),
+            None if stores_secret_key(field) => {
+                render_secret_value(Some(&serde_json::Value::String(raw_value)))
+            }
             None => render::escape(&raw_value),
         };
     }
@@ -828,18 +826,84 @@ fn form_span(f: &FieldSchema) -> u8 {
     }
 }
 
+/// The write a form makes: `pk_locked` is the edit form.
+pub(crate) fn form_write(pk_locked: bool) -> crate::auth::object_permissions::AdminWrite {
+    use crate::auth::object_permissions::AdminWrite;
+    if pk_locked {
+        AdminWrite::Change
+    } else {
+        AdminWrite::Add
+    }
+}
+
+/// A `range` or `color` input has no empty state, so an untouched empty one
+/// posts a value nobody chose.
+pub(crate) fn always_posts(cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
+    cfg.formfield_overrides
+        .iter()
+        .any(|(name, widget)| *name == field.name && matches!(*widget, "range" | "color"))
+}
+
+/// Whether `form` ticks the "No value" box of such a nullable `field`.
+/// `prefix` is what its key starts with, an inline row's.
+pub(crate) fn says_no_value(
+    cfg: &crate::core::AdminConfig,
+    field: &FieldSchema,
+    form: &HashMap<String, String>,
+    prefix: &str,
+) -> bool {
+    field.nullable
+        && always_posts(cfg, field)
+        && form.contains_key(&format!("{prefix}{}", render::empty_key(field)))
+}
+
+/// Whether `form` ticks the "Keep" box of such a `field`: its input could not
+/// show the stored value, which stays. "No value" wins over it.
+pub(crate) fn keeps_stored(
+    cfg: &crate::core::AdminConfig,
+    field: &FieldSchema,
+    form: &HashMap<String, String>,
+    prefix: &str,
+) -> bool {
+    always_posts(cfg, field)
+        && form.contains_key(&format!("{prefix}{}", render::keep_key(field)))
+        && !says_no_value(cfg, field, form, prefix)
+}
+
+/// The widget `formfield_overrides` names for `field`.
+pub(crate) fn widget_override(
+    cfg: &crate::core::AdminConfig,
+    field: &FieldSchema,
+) -> Option<&'static str> {
+    cfg.formfield_overrides
+        .iter()
+        .find(|(name, _)| *name == field.name)
+        .map(|(_, widget)| *widget)
+}
+
+/// Whether the form shows `f` without taking it: the server never reads it.
+pub(crate) fn input_locked(
+    f: &FieldSchema,
+    locked: &crate::auth::object_permissions::LockedFields,
+    pk_locked: bool,
+) -> bool {
+    f.auto || locked.contains(f.name) || (pk_locked && f.primary_key)
+}
+
 /// Render a create or edit form via `form.html`. `prefill` is keyed by
 /// field name; `pk_locked` is edit mode; `inline_panels` are the editable
-/// inlines (empty on create); `gfk_picker_cts` feed the ContentType picker.
+/// inlines (empty on create); `gfk_picker_cts` feed the ContentType picker
+/// and `fk_choices` the foreign key selects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_form_with_inlines_and_picker(
     state: &AppState,
     model: &'static ModelSchema,
     prefill: Option<&HashMap<String, String>>,
     pk_locked: bool,
-    error_msg: Option<&str>,
+    refusal: Option<&super::form_refusal::FormRefusal>,
     inline_panels: Vec<super::inlines::InlineFormPanel>,
     gfk_picker_cts: &[crate::orm::contenttypes::ContentType],
+    fk_choices: &FkChoices,
 ) -> String {
     // v0.31.1 (#5): respect `state.config.admin_prefix` instead of
     // hardcoding `/__admin`. Apps on the v0.29+ friendly default
@@ -851,7 +915,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
             .and_then(|m| m.get(pk_field.name).cloned())
             .unwrap_or_default();
         (
-            format!("{admin_prefix}/{}/{}", model.table, url_encode(&pk_value)),
+            format!("{admin_prefix}/{}/{}", model.table, pk_segment(&pk_value)),
             Some(pk_value),
         )
     } else {
@@ -867,14 +931,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         .admin
         .copied()
         .unwrap_or(crate::core::AdminConfig::DEFAULT);
-    let locked = state.locked_fields(
-        model,
-        if pk_locked {
-            crate::auth::object_permissions::AdminWrite::Change
-        } else {
-            crate::auth::object_permissions::AdminWrite::Add
-        },
-    );
+    let locked = state.locked_fields(model, form_write(pk_locked));
 
     // #244 — collect every `generic_fk(...)` `ct_column` so the row
     // closure can swap a raw integer input for a ContentType `<select>`
@@ -949,18 +1006,12 @@ pub(crate) fn render_form_with_inlines_and_picker(
         } else {
             ""
         };
-        // PK is locked on edit. Auto and readonly fields are always
-        // locked: the server never reads them from the form.
-        let lock_input = f.auto || is_readonly_field || (pk_locked && f.primary_key);
+        let lock_input = input_locked(f, &locked, pk_locked);
         // `formfield_overrides`: look up a per-field widget override
         // from the AdminConfig before dispatching to the FieldType
         // default. Unknown names fall back automatically —
         // `render_input_with_widget` logs the warning.
-        let widget_override = admin_cfg
-            .formfield_overrides
-            .iter()
-            .find(|(name, _)| *name == f.name)
-            .map(|(_, widget)| *widget);
+        let widget_override = widget_override(&admin_cfg, f);
         // #244 — swap raw integer input for a ContentType `<select>`
         // on fields named as a `generic_fk` ct_column.
         let mut input_html = if gfk_ct_columns.contains(f.column) {
@@ -971,8 +1022,14 @@ pub(crate) fn render_form_with_inlines_and_picker(
         } else if let Some(known) = codename_picker.as_ref().filter(|_| f.column == "codename") {
             render::render_codename_picker(&shown, value, lock_input, known)
         } else {
-            render::render_input_with_widget(&shown, value, lock_input, widget_override)
+            let fk = (!lock_input)
+                .then(|| fk_choices.widget(admin_prefix, model, f, 1))
+                .flatten();
+            render::render_fk_input(&shown, value, lock_input, widget_override, f.name, fk)
         };
+        if pk_locked && !lock_input {
+            input_html.push_str(&render::keep_box(f, value, widget_override));
+        }
         // `raw_id_fields`: when the field is an FK / O2O and is named
         // in `admin.raw_id_fields`, append a magnifying-glass lookup
         // link that points at the target model's admin list view. It
@@ -993,55 +1050,10 @@ pub(crate) fn render_form_with_inlines_and_picker(
                 );
             }
         }
-        // `autocomplete_fields`: append a `<datalist>` with
-        // `id="<field>_options"`, set the input's
-        // `list=` attribute, and emit a tiny inline JS block that
-        // populates the datalist via fetch to the target's
-        // `__autocomplete` endpoint on every input event.
-        if admin_cfg.autocomplete_fields.iter().any(|n| *n == f.name) {
-            if let Some(rel) = f.relation {
-                let target_table = match rel {
-                    crate::core::Relation::Fk { to, .. }
-                    | crate::core::Relation::O2O { to, .. } => to,
-                };
-                let escaped_target = render::escape(target_table);
-                let escaped_name = render::escape(f.name);
-                let datalist_id = format!("{escaped_name}_options");
-                // Inject `list="<id>"` onto the existing input HTML.
-                // The `name="…"` attribute is unique within the form
-                // so a single substitution is unambiguous.
-                let needle = format!(r#"name="{escaped_name}""#);
-                let replacement =
-                    format!(r#"name="{escaped_name}" list="{datalist_id}" autocomplete="off""#);
-                input_html = input_html.replacen(&needle, &replacement, 1);
-                use std::fmt::Write as _;
-                let _ = write!(
-                    input_html,
-                    concat!(
-                        r#" <datalist id="{datalist}"></datalist>"#,
-                        r#"<script{nonce}>(function(){{"#,
-                        r#"  var inp=document.querySelector('input[name="{name}"]');"#,
-                        r#"  if(!inp)return;"#,
-                        r#"  var dl=document.getElementById('{datalist}');"#,
-                        r#"  var url='{prefix}/{target}/__autocomplete?from={from}&q=';"#,
-                        r#"  function refresh(){{"#,
-                        r#"    fetch(url+encodeURIComponent(inp.value)).then(function(r){{return r.json();}}).then(function(j){{"#,
-                        // Text nodes, never innerHTML: `text` is row data (#2144).
-                        r#"      dl.replaceChildren.apply(dl,(j.results||[]).map(function(o){{var op=document.createElement('option');op.value=o.id;op.textContent=o.text||o.id;return op;}}));"#,
-                        r#"    }}).catch(function(){{}});"#,
-                        r#"  }}"#,
-                        r#"  inp.addEventListener('input',refresh);"#,
-                        r#"  inp.addEventListener('focus',refresh);"#,
-                        r#"}})();</script>"#,
-                    ),
-                    datalist = datalist_id,
-                    nonce = crate::middleware::csp_nonce::nonce_attr(),
-                    name = escaped_name,
-                    prefix = render::escape(admin_prefix),
-                    target = escaped_target,
-                    from = render::escape(&url_encode(&format!("{}.{}", model.table, f.name))),
-                );
-            }
+        if let Some(refusal) = refusal {
+            let typed_secret =
+                is_secret && prefill.is_some_and(|m| m.get(f.name).is_some_and(|v| !v.is_empty()));
+            input_html = refusal.mark(input_html, f.name, f.name, typed_secret);
         }
         serde_json::json!({
             "name": f.name,
@@ -1118,10 +1130,11 @@ pub(crate) fn render_form_with_inlines_and_picker(
         },
         "title": title,
         "action": action,
-        "edit_pk_path": edit_pk.as_deref().map(url_encode),
+        "edit_pk_path": edit_pk.as_deref().map(pk_segment),
         "edit_pk": edit_pk,
-        "error": error_msg,
+        "error": refusal.map(|r| r.message.as_str()),
         "can_delete": pk_locked && state.can_delete(model.table),
+        "can_add": state.can_add(model.table) && state.has_page(model.table, super::urls::CREATE_SEGMENT),
         "audit_tracked": model.audit_track.is_some(),
         "fieldsets": fieldsets_ctx,
         "inline_form_panels": inline_form_panels_ctx,

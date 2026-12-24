@@ -101,7 +101,7 @@ use tower::Service;
 
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, CacheError};
-use crate::middleware::body_limit::collect_capped;
+use crate::http::body::collect_capped;
 
 // ---------------------------------------------------------------- Wire format
 

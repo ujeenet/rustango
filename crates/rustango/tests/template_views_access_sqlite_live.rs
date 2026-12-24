@@ -355,6 +355,23 @@ mod gated {
         };
         let res = app.clone().oneshot(get()).await.unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        // The gate's refusal is a page for a browser too.
+        use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+        let mut req = get();
+        req.headers_mut()
+            .insert("accept", "text/html".parse().unwrap());
+        let dressed = app
+            .clone()
+            .error_pages(ErrorPagesLayer::new().navigation_only());
+        let res = dressed.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let page = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&page).contains("<!doctype html>"),
+            "{page:?}"
+        );
         let res = app.oneshot(as_user(get(), 5)).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
     }

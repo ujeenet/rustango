@@ -240,6 +240,18 @@ impl Dialect for MySql {
         .then_some(ListBind::Json)
     }
 
+    /// The optimizer reads a JSON list as a table: it cannot join it with a
+    /// range on the index's next column, nor read one value in index order.
+    /// 128 stays under `eq_range_index_dive_limit` (200) and, as the limit for
+    /// all lists of a statement, keeps their combinations few.
+    fn short_in_list(&self, len: usize, used: usize) -> Option<usize> {
+        const MOST: usize = 128;
+        [1, 4, 16, 64, MOST]
+            .into_iter()
+            .find(|n| *n >= len)
+            .filter(|n| used + n <= MOST)
+    }
+
     // Strings come back through `JSON_UNQUOTE`, which is coercible like a
     // literal: the column's own collation decides the match, as for `IN (?, ?)`.
     fn write_in_json(
@@ -530,8 +542,9 @@ impl Dialect for MySql {
     }
 
     fn cast_aggregate_to_int(&self, expr: &str) -> String {
-        // MySQL has no `BIGINT` cast target; it is `SIGNED`.
-        format!("CAST({expr} AS SIGNED)")
+        // `CAST(.. AS SIGNED)` turns a sum past BIGINT into the largest one;
+        // `DIV` fails, as PostgreSQL does. `ROUND` keeps the cast's rounding.
+        format!("(ROUND({expr}) DIV 1)")
     }
 
     fn cast_aggregate_to_float(&self, expr: &str) -> String {
@@ -698,6 +711,10 @@ impl Dialect for MySql {
     fn index_names_sql(&self) -> &'static str {
         "SELECT DISTINCT CAST(INDEX_NAME AS CHAR) FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+    }
+
+    fn ignore_foreign_keys_sql(&self) -> Option<&'static str> {
+        Some("SET FOREIGN_KEY_CHECKS = 0")
     }
 
     fn default_schemas_sql(&self) -> Option<&'static str> {
@@ -1108,6 +1125,11 @@ impl Dialect for MySql {
     /// The default collation folds case and accents: compare the bytes.
     fn exact_text_eq(&self, col: &str, rhs: &str) -> String {
         format!("{col} = CAST({rhs} AS BINARY)")
+    }
+
+    /// Bytes are not in the order of the column's collation.
+    fn exact_text_hides_index(&self) -> bool {
+        true
     }
 
     /// The case flag rides in the pattern: REGEXP alone follows the column
@@ -2198,6 +2220,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert_eq!(
@@ -2233,6 +2257,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("LOWER(`name`) NOT LIKE LOWER(?)"));
@@ -2264,6 +2290,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("NOT (`email` <=> ?)"));
@@ -2295,6 +2323,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         // No outer NOT; bare null-safe equality.
@@ -2328,6 +2358,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("JSON_CONTAINS(`meta`, ?)"));
@@ -2360,6 +2392,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         // Argument order is swapped vs JSON_CONTAINS — value first.
@@ -2392,6 +2426,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2428,6 +2464,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2465,6 +2503,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2564,6 +2604,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert_eq!(

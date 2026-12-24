@@ -51,8 +51,9 @@ pub use loader::{ConfigError, TomlSyntaxError};
 pub use sections::{
     AdminSettings, AuditSettings, AuthSettings, BrandSettings, CacheSettings, DatabaseSettings,
     DiskSettings, ErrorsSettings, I18nSettings, JobsSettings, JwtSettings, LoggingSettings,
-    MailSettings, McpSettings, MigrateSettings, RouteLimits, RoutesSettings, SchemaAliasSettings,
-    SecuritySettings, ServerSettings, Settings, StorageSettings, TenancySettings, ThemeSettings,
+    MailSettings, McpSettings, MigrateSettings, ProvisionSettings, RouteLimits, RoutesSettings,
+    SchemaAliasSettings, SecuritySettings, ServerSettings, Settings, StorageSettings,
+    TenancySettings, ThemeSettings,
 };
 
 impl Settings {

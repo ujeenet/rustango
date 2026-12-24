@@ -47,7 +47,7 @@ pub(crate) enum ReadOnly {
 }
 
 /// A live column as the ORM sees it.
-#[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+#[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Mapped {
     pub ty: FieldType,
@@ -88,7 +88,7 @@ pub(crate) fn field_type_of(
     }
 }
 
-#[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+#[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
 /// Whether a column of this live type can hold `ty`: its mapped type, or
 /// a storage that `ty` is written to on this dialect.
 pub(crate) fn compatible(

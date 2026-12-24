@@ -1,0 +1,82 @@
+[package]
+name = "rustango-telemetry"
+# Its own version: it releases apart from rustango.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Traces, metrics and logs of a rustango app, sent to an OpenTelemetry collector."
+keywords = ["rustango", "opentelemetry", "tracing", "metrics", "otlp"]
+categories = ["development-tools::profiling", "web-programming"]
+
+[package.metadata.docs.rs]
+features = ["sqlite", "tenancy", "jobs", "cache", "storage", "email", "login"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+postgres = ["rustango/postgres"]
+mysql = ["rustango/mysql"]
+sqlite = ["rustango/sqlite"]
+# Only for the tests and the example: the crate itself needs no feature for tenants.
+tenancy = ["rustango/tenancy"]
+# Spans for one part of rustango each: `traced_queue`, `traced_cache` and so on.
+jobs = ["rustango/jobs", "dep:chrono", "dep:serde", "dep:serde_json"]
+cache = ["rustango/cache", "dep:bytes"]
+storage = ["rustango/storage"]
+email = ["rustango/email"]
+login = ["rustango/signals"]
+
+[dependencies]
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["config", "http-client", "manage"] }
+axum = { workspace = true, features = ["matched-path"] }
+bytes = { version = "1", optional = true }
+chrono = { workspace = true, optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+ipnet = "2"
+opentelemetry = "0.33.1"
+opentelemetry-appender-tracing = "0.33.1"
+opentelemetry-http = { version = "0.33.1", features = ["reqwest", "reqwest-blocking"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["gzip-http", "http-proto", "internal-logs", "logs", "metrics", "trace"] }
+opentelemetry-resource-detectors = "0.13.1"
+opentelemetry_sdk = "0.33.1"
+reqwest = { workspace = true, features = ["blocking"] }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-opentelemetry = { version = "0.34", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json"] }
+
+[dev-dependencies]
+flate2 = "1"
+log = "0.4"
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
+prost = "0.14"
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["jobs-postgres", "testkit"] }
+serde_json = { workspace = true }
+stats_alloc = "0.1"
+tempfile = "3"
+tower = { workspace = true, features = ["util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+# `docs/telemetry.md` quotes it. Add a database feature to run it.
+[[example]]
+name = "app"
+required-features = ["sqlite"]
+
+# One trace with every wrapper in it.
+[[example]]
+name = "wrappers"
+required-features = ["sqlite", "jobs", "cache", "storage", "email", "login"]
+
+[[bench]]
+name = "query_spans"
+harness = false
+required-features = ["sqlite"]

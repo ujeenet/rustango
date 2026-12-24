@@ -46,7 +46,7 @@ const FRAMEWORK_COLUMNS: &[(&str, &str)] = &[
     // the hand-written DDL, so the registry does not list them.
     ("rustango_translations", "created_at"),
     ("rustango_translations", "updated_at"),
-    // `rustango_jobs` has hand-written DDL and no model at all.
+    // The job tables' models are not registered.
     ("rustango_jobs", "run_at"),
     ("rustango_jobs", "locked_at"),
     ("rustango_jobs", "created_at"),

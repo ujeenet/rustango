@@ -21,6 +21,8 @@ use crate::sql::sqlx;
 #[cfg(feature = "postgres")]
 use crate::sql::PgPool;
 
+use crate::core::framework_table;
+
 use super::diff::At;
 use super::file::{self, Migration, Operation};
 use super::invert::{invert_migration, Allow};
@@ -32,13 +34,13 @@ use super::{ddl, MigrateError};
 /// Default bookkeeping-table name — stores one row per applied
 /// migration. Double-underscored to avoid colliding with user
 /// tables. Override per-app via `Builder::ledger`.
-pub const LEDGER_TABLE: &str = "__rustango_migrations__";
+pub const LEDGER_TABLE: &str = framework_table("__rustango_migrations__");
 
 /// Ledger for the framework's own ("system app") migrations — the
 /// generated `system/migrations/` chain that stands up the `rustango_*`
 /// tables. Kept separate from [`LEDGER_TABLE`] so the framework's chain and
 /// the project's never collide or renumber each other.
-pub const SYSTEM_LEDGER_TABLE: &str = "__rustango_system_migrations__";
+pub const SYSTEM_LEDGER_TABLE: &str = framework_table("__rustango_system_migrations__");
 
 /// A ledger table a migrations engine owns, under its default name.
 #[cfg_attr(
@@ -71,43 +73,43 @@ pub(crate) const LEDGER_TABLES: &[LedgerTable] = &[
     },
     // `Unfinished::table` of the two above.
     LedgerTable {
-        name: "__rustango_migrations_unfinished",
+        name: framework_table("__rustango_migrations_unfinished"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_system_migrations_unfinished",
+        name: framework_table("__rustango_system_migrations_unfinished"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_migrations_v2",
+        name: framework_table("__rustango_migrations_v2"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_migrations_v2_progress",
+        name: framework_table("__rustango_migrations_v2_progress"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_migrations_v2_undo",
+        name: framework_table("__rustango_migrations_v2_undo"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_migrations_v2_events",
+        name: framework_table("__rustango_migrations_v2_events"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_system_v2",
+        name: framework_table("__rustango_system_v2"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_system_v2_progress",
+        name: framework_table("__rustango_system_v2_progress"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_system_v2_undo",
+        name: framework_table("__rustango_system_v2_undo"),
         legacy_datetime: None,
     },
     LedgerTable {
-        name: "__rustango_system_v2_events",
+        name: framework_table("__rustango_system_v2_events"),
         legacy_datetime: None,
     },
 ];

@@ -1,0 +1,544 @@
+//! Build a [`DynModel`]: names first, then the live catalog, then one
+//! interned schema per distinct shape.
+
+use super::ident::guard_table;
+use super::query::not_filterable;
+use super::spec::{DynModelSpec, ReflectOptions};
+use super::DynQuerySet;
+use super::{DynIdent, DynModelError, SpecMismatchKind};
+use rustango::__dynmodels::{
+    self as seam, Interner, Leak, LiveColumn, LiveTable, MappedType, Pinned, TablePlace, TenantPin,
+};
+use rustango::core::{FieldSchema, FieldType, ModelSchema, ModelScope};
+use rustango::sql::{DialectKind, Pool, SqlExecutor};
+
+/// Every runtime schema in the process; identical shapes share one.
+static DYN: Interner = Interner::new("dynmodels", 16 << 20);
+
+/// A model for a table known only at runtime, bound to the pool it was read from.
+///
+/// A table with a composite key or none is query-only: [`Self::objects`] works,
+/// and a call that names one row by its key is `NoSinglePrimaryKey`.
+#[derive(Clone)]
+pub struct DynModel {
+    pub(super) schema: &'static ModelSchema,
+    pub(super) pk: Option<&'static FieldSchema>,
+    pub(super) pin: TenantPin,
+}
+
+impl std::fmt::Debug for DynModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynModel")
+            .field("table", &self.schema.table)
+            .field("pk", &self.pk.map(|f| f.column))
+            .finish_non_exhaustive()
+    }
+}
+
+impl DynModel {
+    /// Reflect `table`'s live columns.
+    ///
+    /// # Errors
+    /// A refused or missing table, an unsupported column type, or a catalog
+    /// failure.
+    pub async fn reflect(table: &DynIdent, pool: &Pool) -> Result<Self, DynModelError> {
+        Self::reflect_with(table, ReflectOptions::default(), pool).await
+    }
+
+    /// [`Self::reflect`] with options.
+    ///
+    /// # Errors
+    /// As [`Self::reflect`], and options naming unknown columns.
+    pub async fn reflect_with(
+        table: &DynIdent,
+        opts: ReflectOptions,
+        pool: &Pool,
+    ) -> Result<Self, DynModelError> {
+        guard_table(table)?;
+        let place = TablePlace::of(table.as_str(), opts.in_schema.as_deref(), pool)?;
+        let live = read(&place, table).await?;
+        let shape = reflect_shape(place.kind(), &live, &opts)?;
+        Self::interned(&shape, &place)
+    }
+
+    /// The spec's columns, each checked against the live table.
+    ///
+    /// # Errors
+    /// As [`Self::reflect_with`], and [`DynModelError::SpecMismatch`].
+    pub async fn from_spec(
+        spec: &DynModelSpec,
+        opts: ReflectOptions,
+        pool: &Pool,
+    ) -> Result<Self, DynModelError> {
+        guard_table(&spec.table)?;
+        precheck(spec, &opts)?;
+        let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
+        let live = read(&place, &spec.table).await?;
+        let shape = spec_shape(place.kind(), &live, spec, &opts)?;
+        Self::interned(&shape, &place)
+    }
+
+    fn interned(shape: &Shape, place: &TablePlace) -> Result<Self, DynModelError> {
+        // A shared schema serves reads only.
+        if let Some(logical) = place.shared() {
+            if shape.columns.iter().any(|c| c.editable) {
+                return Err(DynModelError::SharedSchemaWrite {
+                    logical: logical.to_owned(),
+                });
+            }
+        }
+        let key = serde_json::to_vec(shape).expect("a shape always serialises");
+        let (schema, pin) = place
+            .model(&DYN, &key, |id, leak| shape.build(id, leak))
+            .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
+        let pk = schema.primary_key();
+        Ok(Self { schema, pk, pin })
+    }
+
+    #[must_use]
+    pub fn schema(&self) -> &'static ModelSchema {
+        self.schema
+    }
+
+    #[must_use]
+    pub fn table(&self) -> &'static str {
+        self.schema.table
+    }
+
+    /// The primary key; `None` for a table with a composite key or none.
+    #[must_use]
+    pub fn pk(&self) -> Option<&'static FieldSchema> {
+        self.pk
+    }
+
+    /// The key a call on one row needs.
+    pub(crate) fn key(&self) -> Result<&'static FieldSchema, DynModelError> {
+        self.pk.ok_or_else(|| DynModelError::NoSinglePrimaryKey {
+            table: self.table().to_owned(),
+        })
+    }
+
+    pub fn columns(&self) -> impl Iterator<Item = &'static FieldSchema> {
+        self.schema.fields.iter()
+    }
+
+    /// A query over the table.
+    #[must_use]
+    pub fn objects(&self) -> DynQuerySet {
+        DynQuerySet::new(self.clone())
+    }
+
+    /// The columns a read returns.
+    pub(crate) fn read_fields(
+        &self,
+        secrets: bool,
+    ) -> impl Iterator<Item = &'static FieldSchema> + '_ {
+        self.columns()
+            .filter(move |f| secrets || !f.is_credential())
+    }
+
+    /// `exec`, when it runs on the pool this model was read from.
+    pub(crate) fn on<'c, E: SqlExecutor<'c>>(&self, exec: E) -> Result<Pinned<E>, DynModelError> {
+        self.pin.on(exec).ok_or_else(|| DynModelError::WrongTarget {
+            table: self.table().to_owned(),
+        })
+    }
+
+    pub(crate) fn field_named(&self, name: &str) -> Result<&'static FieldSchema, DynModelError> {
+        Ok(self.field_of(name)?)
+    }
+
+    fn field_of(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
+        self.schema.field(name).ok_or_else(|| Refused::Unknown {
+            table: self.table().to_owned(),
+            field: name.to_owned(),
+        })
+    }
+
+    /// A plain comparison or order on `name` is possible.
+    pub(crate) fn check_plain(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
+        let f = self.field_of(name)?;
+        if not_filterable(self.pin.kind(), f.ty) {
+            return Err(Refused::NotFilterable {
+                field: name.to_owned(),
+            });
+        }
+        Ok(f)
+    }
+
+    /// A `filter` key's field: a JSON column takes key paths and `isnull`
+    /// only. `None` for a name the queryset reports itself.
+    pub(crate) fn check_lookup(&self, key: &str) -> Result<Option<&'static FieldSchema>, Refused> {
+        let mut segs = key.split("__");
+        let head = segs.next().unwrap_or_default();
+        let Ok(f) = self.field_of(head) else {
+            return Ok(None);
+        };
+        let next = segs.next();
+        let key_path = f.ty == FieldType::Json && next.is_some_and(|s| !seam::is_lookup(s));
+        if !not_filterable(self.pin.kind(), f.ty) || key_path || next == Some("isnull") {
+            return Ok(Some(f));
+        }
+        Err(Refused::NotFilterable {
+            field: head.to_owned(),
+        })
+    }
+
+    /// The column of a text field `search` may scan.
+    pub(crate) fn text_column(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
+        let f = self.field_of(name)?;
+        if f.ty != FieldType::String {
+            return Err(Refused::NotFilterable {
+                field: name.to_owned(),
+            });
+        }
+        Ok(f)
+    }
+
+    /// The credential column `expr` names, if any; a leaf it cannot read
+    /// counts as one when the table has credentials.
+    pub(crate) fn credential_in(&self, expr: &rustango::core::WhereExpr) -> Option<String> {
+        use rustango::core::WhereExpr as W;
+        if !self.columns().any(FieldSchema::is_credential) {
+            return None;
+        }
+        let secret = |col: &str| {
+            self.columns()
+                .find(|f| f.column == col && f.is_credential())
+                .map(|f| f.name.to_owned())
+        };
+        match expr {
+            W::Predicate(p) => secret(p.column),
+            W::And(xs) | W::Or(xs) | W::Xor(xs) => xs.iter().find_map(|x| self.credential_in(x)),
+            W::Not(x) => self.credential_in(x),
+            _ => Some("where_raw".to_owned()),
+        }
+    }
+}
+
+/// A name a queryset builder refused, kept until `compile`.
+#[derive(Debug, Clone)]
+pub(crate) enum Refused {
+    Unknown { table: String, field: String },
+    NotFilterable { field: String },
+    Credential { table: String, field: String },
+}
+
+impl From<Refused> for DynModelError {
+    fn from(r: Refused) -> Self {
+        match r {
+            Refused::Unknown { table, field } => Self::UnknownField { table, field },
+            Refused::NotFilterable { field } => Self::NotFilterable { field },
+            Refused::Credential { table, field } => Self::CredentialField {
+                table,
+                fields: vec![field],
+            },
+        }
+    }
+}
+
+async fn read(place: &TablePlace, table: &DynIdent) -> Result<LiveTable, DynModelError> {
+    place.read().await?.ok_or_else(|| DynModelError::NotFound {
+        table: table.to_string(),
+    })
+}
+
+/// What the interned schema is built from: hashing it whole keys every flag.
+#[derive(serde::Serialize)]
+struct Shape {
+    table: String,
+    soft_delete: Option<String>,
+    columns: Vec<Col>,
+}
+
+#[derive(serde::Serialize)]
+struct Col {
+    column: String,
+    /// `FieldType`'s `Debug` text.
+    ty: String,
+    #[serde(skip)]
+    field_type: FieldType,
+    nullable: bool,
+    primary_key: bool,
+    max_length: Option<u32>,
+    decimal: Option<(u32, u32)>,
+    choices: Vec<String>,
+    default: Option<String>,
+    auto: bool,
+    unique: bool,
+    generated: Option<String>,
+    editable: bool,
+    case_insensitive: bool,
+    secret: Option<bool>,
+}
+
+impl Col {
+    fn new(c: &LiveColumn, m: MappedType, opts: &ReflectOptions) -> Self {
+        let editable = !m.read_only && c.generated.is_none() && !opts.read_only.contains(&c.name);
+        Self {
+            column: c.name.clone(),
+            ty: format!("{:?}", m.ty),
+            field_type: m.ty,
+            nullable: c.nullable,
+            primary_key: c.pk > 0,
+            max_length: m.max_length.filter(|_| m.ty == FieldType::String),
+            decimal: m.decimal.map(|d| (d.max_digits(), d.decimal_places())),
+            choices: if m.ty == FieldType::String {
+                m.choices
+            } else {
+                Vec::new()
+            },
+            default: c.default.clone(),
+            auto: c.auto,
+            unique: c.unique,
+            generated: c.generated.clone(),
+            editable,
+            case_insensitive: m.case_insensitive,
+            secret: opts.secret.get(&c.name).copied(),
+        }
+    }
+
+    fn field(&self, leak: &mut Leak<'_>) -> FieldSchema {
+        let column = leak.str(&self.column);
+        let mut f = FieldSchema::new(column, column, self.field_type);
+        f.nullable = self.nullable;
+        f.primary_key = self.primary_key;
+        f.max_length = self.max_length;
+        f.default = self.default.as_deref().map(|d| leak.str(d));
+        f.auto = self.auto;
+        f.unique = self.unique;
+        f.generated_as = self.generated.as_deref().map(|g| leak.str(g));
+        f.choices = (!self.choices.is_empty()).then(|| {
+            let pairs: Vec<(&'static str, &'static str)> = self
+                .choices
+                .iter()
+                .map(|c| {
+                    let v = leak.str(c);
+                    (v, v)
+                })
+                .collect();
+            leak.slice(pairs)
+        });
+        f.editable = self.editable;
+        f.case_insensitive = self.case_insensitive;
+        f.secret = self.secret;
+        f.decimal = self
+            .decimal
+            .map(|(p, s)| rustango::core::DecimalSpec::new(p, s));
+        f
+    }
+}
+
+impl Shape {
+    /// `id` tells this shape from another one of the same table.
+    fn build(&self, id: &str, leak: &mut Leak<'_>) -> ModelSchema {
+        let fields: Vec<FieldSchema> = self.columns.iter().map(|c| c.field(leak)).collect();
+        let name = leak.str(&format!("__dyn:{}@{id}", self.table));
+        // The table's own name and schema are set by `TablePlace::model`.
+        let mut schema = ModelSchema::new(name, name);
+        schema.fields = leak.slice(fields);
+        schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
+        schema.scope = ModelScope::Tenant;
+        schema.managed = false;
+        schema
+    }
+
+    /// One key column a lookup can match when `keyed`, and a writable
+    /// soft-delete column.
+    fn finish(self, kind: DialectKind, table: &str, keyed: bool) -> Result<Self, DynModelError> {
+        let key = self.columns.iter().find(|c| c.primary_key);
+        if keyed && key.is_none() {
+            return Err(DynModelError::NoSinglePrimaryKey {
+                table: table.to_owned(),
+            });
+        }
+        // A key no `WHERE` can match would let a write commit, then fail to read back.
+        if let Some(key) = key.filter(|k| not_filterable(kind, k.field_type)) {
+            return Err(DynModelError::SpecMismatch {
+                column: key.column.clone(),
+                why: SpecMismatchKind::KeyType,
+            });
+        }
+        if let Some(sd) = &self.soft_delete {
+            let c = self
+                .columns
+                .iter()
+                .find(|c| &c.column == sd)
+                .ok_or_else(|| DynModelError::UnknownField {
+                    table: table.to_owned(),
+                    field: sd.clone(),
+                })?;
+            if !(c.nullable && c.field_type == FieldType::DateTime && c.editable) {
+                return Err(DynModelError::SpecMismatch {
+                    column: sd.clone(),
+                    why: SpecMismatchKind::SoftDelete,
+                });
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// `opts` may name only columns in `known`.
+fn check_named<'a>(
+    table: &str,
+    opts: &ReflectOptions,
+    known: impl Fn(&str) -> bool,
+) -> Result<(), DynModelError> {
+    match opts.named().find(|n| !known(n)) {
+        Some(n) => Err(DynModelError::UnknownField {
+            table: table.to_owned(),
+            field: n.to_owned(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// `c` read as `ty` when code says so, else as the type map reads it.
+fn mapped_as(c: &LiveColumn, ty: Option<FieldType>) -> Result<MappedType, DynModelError> {
+    let unsupported = || DynModelError::UnsupportedType {
+        column: c.name.clone(),
+        raw_type: c.raw_type.clone(),
+    };
+    let Some(ty) = ty else {
+        return c.mapped.clone().ok_or_else(unsupported);
+    };
+    if !c.holds(ty) {
+        return Err(DynModelError::SpecMismatch {
+            column: c.name.clone(),
+            why: SpecMismatchKind::Type {
+                live: c.raw_type.clone(),
+            },
+        });
+    }
+    let mut m = c.mapped.clone().ok_or_else(unsupported)?;
+    if m.ty != ty {
+        m.ty = ty;
+        m.decimal = None;
+    }
+    Ok(m)
+}
+
+fn reflect_shape(
+    kind: DialectKind,
+    live: &LiveTable,
+    opts: &ReflectOptions,
+) -> Result<Shape, DynModelError> {
+    check_named(&live.name, opts, |n| {
+        live.columns.iter().any(|c| c.name == n)
+    })?;
+    // Part of a composite key finds no single row: such a table is query-only.
+    let keyed = live.columns.iter().filter(|c| c.pk > 0).count() == 1;
+    let mut columns = Vec::with_capacity(live.columns.len());
+    for c in live.columns.iter().filter(|c| !opts.skip.contains(&c.name)) {
+        DynIdent::column(c.name.as_str())?;
+        let m = mapped_as(c, opts.ty.get(&c.name).copied())?;
+        let mut col = Col::new(c, m, opts);
+        col.primary_key &= keyed;
+        columns.push(col);
+    }
+    Shape {
+        table: live.name.clone(),
+        soft_delete: opts.soft_delete.clone(),
+        columns,
+    }
+    .finish(kind, &live.name, keyed)
+}
+
+/// Spec checks that need no SQL: one key, no repeats, options name spec columns.
+fn precheck(spec: &DynModelSpec, opts: &ReflectOptions) -> Result<(), DynModelError> {
+    let table = spec.table.as_str();
+    let mut seen = std::collections::BTreeSet::new();
+    for c in &spec.columns {
+        c.name.as_column()?;
+        if !seen.insert(c.name.as_str()) {
+            return Err(DynModelError::SpecMismatch {
+                column: c.name.to_string(),
+                why: SpecMismatchKind::Duplicate,
+            });
+        }
+    }
+    if spec.columns.iter().filter(|c| c.primary_key).count() != 1 {
+        return Err(DynModelError::NoSinglePrimaryKey {
+            table: table.to_owned(),
+        });
+    }
+    check_named(table, opts, |n| seen.contains(n))
+}
+
+fn spec_shape(
+    kind: DialectKind,
+    live: &LiveTable,
+    spec: &DynModelSpec,
+    opts: &ReflectOptions,
+) -> Result<Shape, DynModelError> {
+    let live_pks = live.columns.iter().filter(|c| c.pk > 0).count();
+    let mut columns = Vec::with_capacity(spec.columns.len());
+    for sc in spec
+        .columns
+        .iter()
+        .filter(|c| !opts.skip.contains(c.name.as_str()))
+    {
+        let mismatch = |why| DynModelError::SpecMismatch {
+            column: sc.name.to_string(),
+            why,
+        };
+        let c = live
+            .columns
+            .iter()
+            .find(|c| c.name == sc.name.as_str())
+            .ok_or_else(|| mismatch(SpecMismatchKind::Missing))?;
+        let ty = opts.ty.get(&c.name).copied().unwrap_or(sc.ty.field_type());
+        let m = mapped_as(c, Some(ty))?;
+        if c.nullable != sc.nullable {
+            return Err(mismatch(SpecMismatchKind::Nullable { live: c.nullable }));
+        }
+        let mut col = Col::new(c, m, opts);
+        if sc.primary_key {
+            let live_key = c.pk == 1 && live_pks == 1;
+            if !(live_key || (col.unique && !c.nullable)) {
+                return Err(mismatch(SpecMismatchKind::PrimaryKey));
+            }
+            col.primary_key = true;
+            col.unique = false;
+        } else {
+            col.primary_key = false;
+            // Only the spec's key is generated server-side for inserts.
+            col.auto = false;
+        }
+        if let Some(n) = sc.max_length {
+            match col.max_length {
+                Some(live) if n > live => {
+                    return Err(mismatch(SpecMismatchKind::MaxLength { live }))
+                }
+                _ => col.max_length = Some(n).filter(|_| ty == FieldType::String),
+            }
+        }
+        // Add-only: data may hide a column, only code may un-hide one.
+        if sc.secret {
+            col.secret = Some(true);
+        }
+        columns.push(col);
+    }
+    Shape {
+        table: live.name.clone(),
+        soft_delete: opts.soft_delete.clone(),
+        columns,
+    }
+    .finish(kind, &live.name, true)
+}
+
+/// A model over a derived schema, for parity tests.
+#[cfg(all(test, feature = "sqlite"))]
+pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
+    DynModel {
+        schema,
+        pk: schema.primary_key(),
+        pin: TenantPin::of(pool),
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+pub(super) fn interner() -> &'static Interner {
+    &DYN
+}

@@ -78,6 +78,26 @@ rustango::register_mcp_tool!(
     },
 );
 
+// A tool that says who its writes are audited under.
+rustango::register_mcp_tool!(
+    "audited_as",
+    "Returns the audit source",
+    AddInput,
+    |_ctx: McpContext, _input: AddInput| async move {
+        let source = rustango::orm::audit::current_source();
+        Ok::<_, McpError>(json!({ "source": source.as_token() }))
+    },
+);
+
+/// What a tool writes is audited under the agent, not as `system`.
+#[tokio::test]
+async fn a_tools_writes_are_audited_under_the_agent() {
+    let ctx = ctx_with_tools(&["audited_as"]).await;
+    let params = json!({ "name": "audited_as", "arguments": { "a": 1, "b": 2 } });
+    let out = call_tool(ctx, params).await.unwrap();
+    assert_eq!(out["structuredContent"]["source"], "mcp:agent:1");
+}
+
 /// An aborted call still leaves its audit row (#1963).
 #[tokio::test]
 async fn aborted_call_is_still_audited() {

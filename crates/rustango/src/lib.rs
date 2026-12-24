@@ -17,10 +17,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustango = "0.98"                                        # Postgres (the default backend)
+//! rustango = "0.99"                                        # Postgres (the default backend)
 //! # or pick another backend — see [`sql`] for choosing one:
-//! rustango = { version = "0.98", default-features = false, features = ["sqlite", "batteries"] }
-//! rustango = { version = "0.98", default-features = false, features = ["mysql",  "batteries"] }
+//! rustango = { version = "0.99", default-features = false, features = ["sqlite", "batteries"] }
+//! rustango = { version = "0.99", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
 //!
 //! The default features are Postgres plus `manage`, `admin`, `config`,
@@ -50,7 +50,7 @@
 //! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //! // One connection type for every backend — the driver is chosen from the
 //! // URL scheme (postgres://…, mysql://…, sqlite://…).
-//! let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+//! let pool = Pool::connect_from_env().await?;
 //!
 //! // Chained queries, compiled to your dialect.
 //! let recent: Vec<Post> = Post::objects()
@@ -72,7 +72,6 @@
 //! | `admin` | Auto-generated admin UI + session auth; `#[derive(ViewSet)]` REST endpoints (also under `tenancy`). |
 //! | `tenancy` | Multi-tenant resolver, per-tenant pools, operator console. |
 //! | `serializer` | `#[derive(Serializer)]` JSON serializers. |
-//! | `dyn_models` | [`dynmodel`]: dynamic (runtime) models for tables not known at compile time. |
 //! | `jwt` / `oauth2` | Token auth; social / OIDC login. |
 //! | `jobs` / `jobs-postgres` | Background jobs (in-memory / durable). |
 //! | `cache` / `cache-redis` | Cache layer; Redis backend. |
@@ -88,7 +87,7 @@
 //!
 //! # Where to look
 //!
-//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`], [`dynmodel`]
+//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`]
 //! - Web — [`http`], [`middleware`], [`api`], [`templates`], [`forms`]
 //! - Auth and tenants — [`auth`], [`tenancy`], [`admin`]
 //! - Background work — [`jobs`], [`scheduler`], [`email`], [`notifications`], [`cache`]
@@ -283,8 +282,10 @@ pub mod i18n;
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 
-#[cfg(feature = "dyn_models")]
-pub mod dynmodel;
+/// For the `rustango-dynmodels` crate only. Not public API.
+#[cfg(feature = "_dynmodels")]
+#[doc(hidden)]
+pub mod __dynmodels;
 
 pub mod text;
 

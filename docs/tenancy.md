@@ -23,7 +23,7 @@ and [tenant databases on a saved server](tenant-databases.md).
 
 ## Registry and tenant
 
-The **registry** is the one database the app knows at boot (`DATABASE_URL`).
+The **registry** is the one database the app knows at boot (`DB_*` or `DATABASE_URL`).
 It holds what is shared by the whole deployment:
 
 - `rustango_orgs`: one row per tenant, with its slug, storage mode,
@@ -262,6 +262,13 @@ are two ways to get one:
 
 A tenant uses the registry's backend.
 
+The `env://` reference can also name a group of variables. Store
+`env://ACME_DB_*` and the tenant is found by `ACME_DB_HOST`, `ACME_DB_USER`,
+`ACME_DB_PASSWORD` (or `ACME_DB_PASSWORD_FILE`), `ACME_DB_NAME` and so on, with
+[the same rule](database-tuning.md#where-the-database-is) as the app's own
+address. `ACME_DATABASE_URL` works there too. For a database server
+`ACME_DB_HOST` is required: Rustango does not guess `localhost` for a tenant.
+
 ### Which one to choose
 
 | | Schema mode | Database mode |
@@ -303,8 +310,16 @@ queries pool and 1 in the held pool, 16 tenants cached;
 no idle connections kept warm, idle timeout 10 minutes, max lifetime
 30 minutes, acquire timeout 30 seconds.
 
-Connections multiply by tenant and by process. Size them with
-`Builder::tenant_pools`:
+Connections multiply by tenant and by process. Size them in the settings
+([all keys](manage.md#tenant-pool-tuning)):
+
+```toml
+[tenancy]
+max_cached_database_pools     = 200
+database_pool_max_connections = 4
+```
+
+or in code, with `Cli::with_tenant_pools` or `Builder::tenant_pools`; code wins:
 
 ```rust
 use rustango::tenancy::{TenantDb, TenantPoolsConfig};

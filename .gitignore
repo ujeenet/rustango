@@ -70,6 +70,7 @@ GEMINI.md
 crates/rustango/var/
 crates/rustango-schedules/var/
 crates/rustango-schedules/schedules-demo.db*
+crates/rustango-telemetry/telemetry-demo.db*
 
 
 # Persisted session secrets (#69) — dev fallback when RUSTANGO_SESSION_SECRET unset

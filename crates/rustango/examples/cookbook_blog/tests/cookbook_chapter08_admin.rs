@@ -18,7 +18,7 @@ use tower::ServiceExt;
 
 use cookbook_blog::apps::blog::models::Author; // pulls Author into inventory
 
-fn url() -> Option<String> { std::env::var("DATABASE_URL").ok() }
+fn url() -> Option<String> { rustango::env::database_url_from_env().ok() }
 
 async fn pool() -> Option<rustango::sql::PgPool> {
     let url = url()?;

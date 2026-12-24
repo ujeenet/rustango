@@ -207,6 +207,42 @@ mod b_93cae6e9 {
     }
 }
 
+// let mine = Post::objects().where_(Post::author_id.eq(42));
+mod b_5fd16e31 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            let mine = Post::objects().where_(Post::author_id.eq(42));
+            let shared = Post::objects().where_(Post::published.eq(true));
+            // Wrong: an error.
+            let drafts = mine.clone().union(shared.clone()).where_(Post::status.eq("draft"));
+            // Right.
+            let drafts = mine
+                .where_(Post::status.eq("draft"))
+                .union(shared.where_(Post::status.eq("draft")));
+        };
+        Ok(())
+    }
+}
+
+// // The newest draft of each author.
+mod b_41dfbbfb {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            // The newest draft of each author.
+            let newest = Post::objects()
+                .where_(Post::status.eq("draft"))
+                .distinct_on(&["author_id"])
+                .order_by(&[("author_id", false), ("created_at", true)])
+                .values_list_flat("id")
+                .fetch::<i64>(&pool).await?;
+            Post::destroy(newest, &pool).await?;
+        };
+        Ok(())
+    }
+}
+
 // // 1. Whole-chunk loop — process N rows at a time.
 mod b_1c685ce0 {
     use crate::prelude::*;

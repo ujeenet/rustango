@@ -126,8 +126,8 @@ impl Interner {
         Ok(schema)
     }
 
-    /// Test hook: set the cap, returning the old one.
-    #[cfg(test)]
+    /// Set the cap for a test, returning the old one.
+    #[cfg(any(test, all(feature = "_dynmodels", feature = "testkit")))]
     pub(crate) fn set_cap(&self, cap: usize) -> usize {
         self.cap.swap(cap, Ordering::Relaxed)
     }

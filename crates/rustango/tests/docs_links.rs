@@ -51,7 +51,7 @@ fn published_pages(root: &Path) -> HashSet<String> {
 
 /// Published pages that have no translation yet. New docs are written in
 /// English first; delete the entry when the three translations land.
-const ENGLISH_ONLY: &[&str] = &["ai-agents.md", "architecture.md"];
+const ENGLISH_ONLY: &[&str] = &["ai-agents.md", "architecture.md", "telemetry.md"];
 
 /// Markdown link/image targets: the `(...)` of `[..](..)` and `![..](..)`.
 fn link_targets(text: &str) -> Vec<String> {

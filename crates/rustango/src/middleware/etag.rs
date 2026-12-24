@@ -134,8 +134,9 @@ async fn handle(cfg: Arc<EtagLayer>, req: Request<Body>, next: Next) -> Response
     }
     let Ok(bytes) = to_bytes(body, limit).await else {
         // The stream failed mid-body; there is nothing honest to send.
-        tracing::error!(target: "rustango::error", "etag: response body failed");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        let status = StatusCode::INTERNAL_SERVER_ERROR;
+        return crate::http::api_errors::ApiError::logged(status, "etag", "response body failed")
+            .into_response();
     };
 
     if bytes.is_empty() {

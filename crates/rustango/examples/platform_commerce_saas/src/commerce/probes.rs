@@ -307,7 +307,7 @@ pub async fn dml_atomic(pool: &Pool) -> ProbeResult {
             rustango::sql::on_commit(move || {
                 f.fetch_add(1, Ordering::SeqCst);
             });
-            Ok(())
+            Ok::<_, rustango::sql::ExecError>(())
         })
         .await?;
         Ok(seen.load(Ordering::SeqCst))

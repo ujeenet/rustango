@@ -171,8 +171,8 @@ async fn handle(cfg: Arc<IpFilterLayer>, req: Request<Body>, next: Next) -> Resp
     if cfg.allow(ip) {
         next.run(req).await
     } else {
-        axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::forbidden(
-            "forbidden",
+        crate::http::error_pages::with_page_words(axum::response::IntoResponse::into_response(
+            crate::http::api_errors::ApiError::forbidden("forbidden"),
         ))
     }
 }

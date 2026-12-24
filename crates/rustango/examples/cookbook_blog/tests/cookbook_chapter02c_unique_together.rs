@@ -9,7 +9,7 @@ use cookbook_blog::apps::blog::models::Membership;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto};
 
-fn url() -> Option<String> { std::env::var("DATABASE_URL").ok() }
+fn url() -> Option<String> { rustango::env::database_url_from_env().ok() }
 
 async fn pool() -> Option<rustango::sql::PgPool> {
     Some(rustango::sql::PgPool::connect(&url()?).await.expect("connect"))

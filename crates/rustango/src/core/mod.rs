@@ -21,6 +21,8 @@ mod identity;
 pub(crate) mod intern;
 pub mod joins;
 mod query;
+#[cfg(feature = "jobs-postgres")]
+mod queue;
 mod schema;
 pub mod subquery;
 #[cfg(any(feature = "admin", feature = "template_views"))]
@@ -44,7 +46,7 @@ pub(crate) use expr::is_safe_json_key;
 pub use expr::{BinOp, CaseBranch, Expr, JsonAs, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};
 pub use identity::{AgentId, UserId};
-pub(crate) use query::check_value_type;
+pub(crate) use query::{aggregate_field, check_value_type};
 pub use query::{
     escape_like, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery, BulkUpdateQuery,
     ColumnFilter, CompoundBranch, ConflictClause, CountQuery, CtFilter, DeleteQuery, DerivedSource,
@@ -52,7 +54,13 @@ pub use query::{
     OrderClause, OrderItem, RelAggKind, RelCorrelation, SearchClause, SelectQuery, SetOp,
     SubqueryJoin, UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CLAUSE,
 };
-pub(crate) use schema::is_temp_table_name;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use queue::{ClaimQuery, RowChange};
+#[cfg(feature = "_dynmodels")]
+pub(crate) use schema::is_framework_table;
+#[cfg(feature = "admin")]
+pub(crate) use schema::is_secret_field;
+pub(crate) use schema::{framework_table, is_temp_table_name};
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,
     DecimalSpec, ExclusionConstraint, FieldCast, FieldSchema, Fieldset, GenericRelation,
@@ -60,6 +68,8 @@ pub use schema::{
     Model, ModelEntry, ModelSchema, ModelScope, OnDeleteAction, PrepopulatedField, Relation,
     ReverseRelation, TableAccess, WriteKind,
 };
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) use schema::{label_field, SECRET_SET};
 #[doc(hidden)]
 pub use schema::{
     m2m_through, str_eq, AdminConfigParts, FieldSchemaParts, GenericM2MEntry, ModelSchemaParts,

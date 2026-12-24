@@ -108,7 +108,7 @@ const PURGE_PENDING_BATCH: i64 = 10_000;
 
 /// Longest upload URL `purge_pending` waits out. A caller TTL above it
 /// is kept but warned about: its pending row may go before the URL does.
-const UPLOAD_URL_MAX_TTL: Duration = Duration::from_secs(3600);
+pub(crate) const UPLOAD_URL_MAX_TTL: Duration = Duration::from_secs(3600);
 
 /// Slack on top of [`UPLOAD_URL_MAX_TTL`] for a slow PUT and clock skew.
 const UPLOAD_PURGE_MARGIN: Duration = Duration::from_secs(15 * 60);
@@ -263,10 +263,20 @@ pub enum MediaError {
     Storage(#[from] StorageError),
     #[error("{}", crate::sql::driver_message(.0))]
     Db(sqlx::Error),
+    /// No live row with this id: the router answers 404.
+    #[error("{what} {id} not found")]
+    #[non_exhaustive]
+    NotFound { what: &'static str, id: i64 },
     #[error("{0}")]
     Other(String),
 }
 crate::sql::from_driver!(MediaError, Db);
+
+impl MediaError {
+    pub(crate) fn not_found(what: &'static str, id: i64) -> Self {
+        Self::NotFound { what, id }
+    }
+}
 
 impl From<crate::sql::UnsavedRow> for MediaError {
     fn from(e: crate::sql::UnsavedRow) -> Self {
@@ -610,7 +620,7 @@ impl MediaManager {
     /// row either way; a row that is not `Pending` is returned untouched.
     ///
     /// # Errors
-    /// `Db` if the row is missing or the update fails. `Storage` for
+    /// `NotFound` if the row is missing, `Db` if the update fails. `Storage` for
     /// transport failures, or a backend that cannot report
     /// [`crate::storage::ObjectMeta`]. Without `s3:ListBucket`, S3 answers
     /// a HEAD on a missing key with 403, so this fails closed (router: 502).
@@ -618,7 +628,7 @@ impl MediaManager {
         let media = self
             .get(media_id)
             .await?
-            .ok_or_else(|| MediaError::Other(format!("media {media_id} not found")))?;
+            .ok_or_else(|| MediaError::not_found("media", media_id))?;
         // Only a Pending row is finalized: a Ready or Failed one keeps its
         // object and its status, whoever calls this.
         if media.status_enum() != Some(MediaStatus::Pending) {
@@ -648,10 +658,10 @@ impl MediaManager {
             return self
                 .get(media_id)
                 .await?
-                .ok_or_else(|| MediaError::Other(format!("media {media_id} not found")));
+                .ok_or_else(|| MediaError::not_found("media", media_id));
         }
         if mismatched {
-            if let Ok(key) = generated_key(&media) {
+            if let Ok(key) = generated_key(&media.storage_key) {
                 let _ = storage.delete(key).await;
             }
         }
@@ -793,7 +803,7 @@ impl MediaManager {
         // stale row. Leaving the row soft-deleted lets the next sweep
         // retry it.
         let storage = self.resolve_disk(&m.disk)?;
-        storage.delete(generated_key(m)?).await?;
+        storage.delete(generated_key(&m.storage_key)?).await?;
         // Links first. `rustango_media_tag_links.media_id` has no
         // foreign key, so deleting the media row alone would leave
         // them behind, and `popular_tags` counts links.
@@ -1012,7 +1022,7 @@ impl MediaManager {
             return Err(no_id());
         };
         let storage = self.resolve_disk(&m.disk)?;
-        let key = generated_key(m)?;
+        let key = generated_key(&m.storage_key)?;
         let claimed = Media::objects()
             .where_(Media::id.eq(id))
             .where_(Media::status.eq(m.status.clone()))
@@ -1076,7 +1086,7 @@ impl MediaManager {
         if let Some(p) = parent {
             if !lock_live_collection_tx(&mut tx, p).await? {
                 tx.rollback().await.map_err(media_err_from_exec)?;
-                // Not "not found": the router would answer 404 for a bad body.
+                // Not `NotFound`: the body is bad, not the URL.
                 return Err(MediaError::Other(format!(
                     "parent collection {p} is missing or deleted"
                 )));
@@ -1186,7 +1196,7 @@ impl MediaManager {
             let c = self
                 .get_collection(cid)
                 .await?
-                .ok_or_else(|| MediaError::Other(format!("collection {cid} not found")))?;
+                .ok_or_else(|| MediaError::not_found("collection", cid))?;
             cur = c.parent_id;
             parts.push(c.slug);
         }
@@ -1987,7 +1997,7 @@ async fn lock_live_collection_tx(
     Ok(!live.is_empty())
 }
 
-/// Not "not found": the router would answer 404 for a bad body.
+/// Not `NotFound`: the body is bad, not the URL.
 fn dead_collection(id: i64) -> MediaError {
     MediaError::Other(format!("collection {id} is missing or deleted"))
 }
@@ -2107,8 +2117,7 @@ fn upload_matches(meta: &crate::storage::ObjectMeta, media: &Media) -> bool {
 ///
 /// # Errors
 /// `Other` for any other key; the caller keeps the row.
-pub(crate) fn generated_key(m: &Media) -> Result<&str, MediaError> {
-    let key = m.storage_key.as_str();
+pub(crate) fn generated_key(key: &str) -> Result<&str, MediaError> {
     let name = key.rsplit('/').next().unwrap_or(key);
     let generated = name.len() >= 37
         && name.as_bytes()[36] == b'-'
@@ -2192,13 +2201,16 @@ mod tests {
             ..bare_media()
         };
         for k in [build_key("avatars/", "a.png"), build_key("", "")] {
-            assert!(generated_key(&row(k.clone())).is_ok(), "{k}");
+            assert!(generated_key(&row(k.clone()).storage_key).is_ok(), "{k}");
         }
         for k in [
             "victim/secret.png",
             "a/../b/0190a1b2-0000-4000-8000-000000000000-x",
         ] {
-            assert!(generated_key(&row(k.to_owned())).is_err(), "{k}");
+            assert!(
+                generated_key(&row(k.to_owned()).storage_key).is_err(),
+                "{k}"
+            );
         }
     }
 

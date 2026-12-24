@@ -231,7 +231,7 @@ pub fn decode(
     Ok(payload)
 }
 
-/// `"; Secure"` on the prod tier (HTTPS), empty in dev so local-HTTP SSO
+/// `"; Secure"`, empty on a named development tier so local-HTTP SSO
 /// works — the framework's session-cookie posture (audit H2), same as
 /// the tenant login cookie (`crate::tenancy::sso`).
 fn secure_suffix() -> &'static str {
@@ -244,7 +244,7 @@ fn secure_suffix() -> &'static str {
 
 /// Build a `Set-Cookie` value minting a fresh member session for `user`
 /// on `slug`, valid for `ttl` seconds. `HttpOnly; SameSite=Lax; Path=/`
-/// with `; Secure` added on the prod tier. Changing the user's password
+/// with `; Secure` as [`secure_cookies`] says. Changing the user's password
 /// ends the session.
 ///
 /// # Errors
@@ -819,11 +819,7 @@ async fn sso_providers_in(
     .await;
     let mut resp = match listed {
         Ok(buttons) => axum::Json(buttons).into_response(),
-        Err(e) => {
-            tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "SSO provider list failed");
-            let body = axum::Json(serde_json::json!({ "error": "unavailable" }));
-            (StatusCode::SERVICE_UNAVAILABLE, body).into_response()
-        }
+        Err(e) => crate::http::api_errors::ApiError::outage("SSO provider list", e).into_response(),
     };
     let h = resp.headers_mut();
     h.insert(

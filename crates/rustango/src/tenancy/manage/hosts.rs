@@ -43,7 +43,7 @@ fn positional_or_ask(
         Some(v) => Ok(v.clone()),
         None => manage_interactive::ask(prompt)
             .map_err(TenancyError::Io)?
-            .ok_or_else(|| TenancyError::Validation(missing.to_owned())),
+            .ok_or_else(|| super::args::usage_error(missing.to_owned())),
     }
 }
 
@@ -58,7 +58,7 @@ pub(super) fn set_direction(
     pair: (&str, &str),
 ) -> Result<(), TenancyError> {
     match slot {
-        Some(prev) if *prev != value => Err(TenancyError::Validation(format!(
+        Some(prev) if *prev != value => Err(super::args::usage_error(format!(
             "{} and {} contradict each other — pass one",
             pair.0, pair.1
         ))),
@@ -73,7 +73,7 @@ pub(super) fn set_direction(
 /// read as `false`, which is how `--enabled TRUE` used to park a host.
 fn parse_bool(raw: &str) -> Result<bool, TenancyError> {
     crate::env::parse_flag(raw).ok_or_else(|| {
-        TenancyError::Validation(format!(
+        super::args::usage_error(format!(
             "`{}` is not a yes/no value — use --on or --off",
             raw.trim().to_ascii_lowercase()
         ))
@@ -215,7 +215,7 @@ pub(super) async fn set_host_enabled<W: Write + Send, DB: TenantDb>(
     // No default: "which way?" has no safe guess, and silently picking one
     // would park a live host or serve a parked one.
     let enabled = enabled.ok_or_else(|| {
-        TenancyError::Validation("set-host-enabled requires --on or --off".into())
+        super::args::usage_error("set-host-enabled requires --on or --off".into())
     })?;
 
     org_host::set_host_enabled(&pools.registry_pool(), &slug, &host, enabled)

@@ -12,7 +12,7 @@ use super::MigrateError;
 /// |---|---|---|
 /// | [`Self::Done`] | 0 | everything applied |
 /// | [`Self::Failed`] | 1 | any other error |
-/// | [`Self::Refused`] | 65 | a refusal or invalid input; rerunning changes nothing |
+/// | [`Self::Refused`] | 65 | a refusal, wrong arguments or invalid input; rerunning changes nothing |
 /// | [`Self::Lock`] | 69 | the migrate lock was lost, or waiting for it timed out |
 /// | [`Self::Resumable`] | 75 | a planned stop with work pending; the next run resumes |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,7 @@ impl MigrateExit {
             | MigrateError::HungLockHolder { .. }
             | MigrateError::TableLocked { .. } => Self::Lock,
             MigrateError::Validation(_)
+            | MigrateError::Usage(_)
             | MigrateError::Json(_)
             | MigrateError::V2 { .. }
             | MigrateError::EngineV2 { .. }
@@ -97,6 +98,7 @@ mod tests {
                 69,
             ),
             (MigrateError::Validation("x".into()), 65),
+            (crate::cli_args::ArgError::new("x").into(), 65),
             (
                 MigrateError::MigrationsDirMissing {
                     dir: "m".into(),

@@ -55,6 +55,10 @@ pub mod __sealed {
 }
 
 pub mod admin;
+/// Tenant pages in the registry admin: new tenant, rerun setup, purge.
+mod admin_tenants;
+/// The databases an app's setup made, as a purge checks and drops them.
+mod app_databases;
 /// Who may enter the tenant console, and where its sessions are minted.
 pub(crate) mod console_access;
 /// The tenant console's two-factor steps: the code after sign-in, and enrolment.
@@ -84,6 +88,7 @@ pub mod decommission;
 mod error;
 /// A new tenant's first admin and their set-password link.
 pub mod first_admin;
+mod form_once;
 pub mod impersonation_handoff;
 pub mod jwt_lifecycle;
 pub mod login;
@@ -134,6 +139,9 @@ pub mod preflight;
 /// Standing up a tenant — the steps the `create-tenant` verb runs,
 /// callable from anything that is not a terminal.
 pub mod provision;
+/// What an app adds to provisioning: a slug from a name, the database-name
+/// template, and hooks that run inside the run.
+pub mod provision_hooks;
 /// Durable record of provisioning runs and their events, so a run
 /// survives a reconnect and is readable from a second pod.
 pub mod provision_store;
@@ -144,6 +152,8 @@ pub mod provision_store;
 /// to compile signature machinery for it.
 #[cfg(feature = "webhook")]
 pub mod provision_webhook;
+#[cfg(feature = "media")]
+mod purge_media;
 pub(crate) mod resolver;
 mod resolver_cache;
 #[cfg(any(feature = "mcp", feature = "sso"))]
@@ -198,7 +208,7 @@ pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
 pub use db_server::{
     DbServer, DbServerError, DbServerSpec, PasswordChange, TenantDatabase, TlsMode,
 };
-pub use error::TenancyError;
+pub use error::{NamingError, TenancyError};
 pub use first_admin::{CreatedAdmin, FirstAdmin, FirstAdminHandover, Handover, SetPasswordLink};
 pub use login::{configure_login_field, find_login_user, login_field, login_key};
 #[cfg(feature = "sso")]
@@ -240,6 +250,10 @@ pub use pools::{
     PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
 };
 pub use pools_handle::TenantPoolsHandle;
+pub use provision_hooks::{
+    slug_from_name, AppAdmin, DatabaseNameTemplate, FirstAdminRequest, ProvisionContext,
+    StatusLine, StatusRequest, TemplateError, TemplateFault, TenantPurged,
+};
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;
 pub(crate) use resolver::{host_is_apex, ApexPathPrefixResolver};

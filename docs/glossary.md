@@ -370,6 +370,20 @@ can return right away. See [Background jobs](jobs.md).
 **Run history** — the table that remembers each run: when it started, when it
 ended and how it went. See [Run history](jobs.md#run-history-when-did-it-run-and-how-long).
 
+**Telemetry** — data an app sends out about itself, so you can see from outside
+what it does. See [Telemetry](telemetry.md).
+
+**Span** — one piece of work with a name, a start and an end, such as "answer
+`GET /posts/{id}`, 24 ms".
+
+**Trace** — all spans of one request, as a tree, also across several services.
+
+**Metric** — a number that is counted all the time, such as how many requests
+came in and how long they took.
+
+**Collector** — the program that receives telemetry and stores it or passes it
+on.
+
 **Schedule** — a stored rule that starts a job at set times, such as every night
 at 3. See [Schedules](schedules.md).
 
