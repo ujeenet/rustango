@@ -385,6 +385,34 @@ async fn put_keeps_a_decimals_digits(pool: &Pool) {
     }
 }
 
+/// A PUT whose body names another key than its URL is a 400 and renames
+/// nothing; a PATCH may still change a lookup field.
+async fn a_put_never_renames_its_row(pool: &Pool) {
+    let plain = pages().router("/pages", pool.clone());
+    let upsert = pages().upsert_on_put().router("/pages", pool.clone());
+    for app in [&plain, &upsert] {
+        let body = json!({"slug": "other", "title": "T"});
+        let (status, v, _) = send(app, "PUT /pages/hello", &[], body).await;
+        assert_eq!(status, 400, "{v}");
+        assert!(v.to_string().contains("`slug` must match the URL"), "{v}");
+        let body = json!({"slug": "hello", "title": "Same"});
+        let (status, v, _) = send(app, "PUT /pages/hello", &[], body).await;
+        assert_eq!((status, &v["title"]), (200, &json!("Same")), "{v}");
+    }
+    let body = json!({"slug": "renamed"});
+    let (status, v, _) = send(&plain, "PATCH /pages/hello", &[], body).await;
+    assert_eq!((status, &v["slug"]), (200, &json!("renamed")), "{v}");
+
+    let codes = ViewSet::for_model(Code::SCHEMA, &["code", "label"])
+        .allow_anonymous()
+        .upsert_on_put()
+        .router("/codes", pool.clone());
+    send(&codes, "PUT /codes/a", &[], json!({"label": "l"})).await;
+    let body = json!({"code": "b", "label": "l"});
+    let (status, v, _) = send(&codes, "PUT /codes/a", &[], body).await;
+    assert_eq!(status, 400, "a primary key too: {v}");
+}
+
 /// `strict_bodies` refuses no key the server itself read from the URL.
 async fn a_strict_put_creates_and_replaces(pool: &Pool) {
     let app = ViewSet::for_model(Code::SCHEMA, &["code", "label"])
@@ -683,6 +711,7 @@ tri_dialect_test! {
     scenarios: [
         a_lookup_field_finds_rows_by_exact_value,
         put_creates_a_missing_row,
+        a_put_never_renames_its_row,
         put_keeps_a_decimals_digits,
         a_strict_put_creates_and_replaces,
         a_renamed_key_comes_from_the_url,
