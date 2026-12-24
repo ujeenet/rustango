@@ -569,12 +569,10 @@ async fn confirm_submit(
     )
     .await
     {
-        warn!(target: LOG, slug = %p.org.slug, error = %e, "ending sessions after TOTP enrolment");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "could not end other sessions",
-        )
-            .into_response();
+        return crate::http::api_errors::ApiError::page_fault(
+            "ending sessions after TOTP enrolment",
+            &e,
+        );
     }
     let mut resp = back(p, flash::Flash::Ok("Two-factor sign-in is now on."));
     // This session lives on, re-issued past the cut-off; it keeps its expiry.

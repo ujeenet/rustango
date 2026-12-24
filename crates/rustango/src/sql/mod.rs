@@ -151,7 +151,8 @@ pub(crate) use error::watch_stale;
 #[cfg(feature = "admin")]
 pub(crate) use error::ViolatedKey;
 pub(crate) use error::{
-    driver_message, from_driver, is_permission_denied, is_transient_driver, retry_error,
+    driver_message, from_driver, is_outage_driver, is_permission_denied, is_transient_driver,
+    retry_error,
 };
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
@@ -339,6 +340,8 @@ pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) use pool::{within, STEP_TIMEOUT};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

@@ -269,12 +269,17 @@ fn status(code: StatusCode, body: &'static str) -> Response<Body> {
     r
 }
 
+/// A store that does not answer is a `503`, like every other session lookup.
 fn store_failed(e: &SessionError) -> Response<Body> {
-    tracing::error!(target: "rustango::sessions", error = %e, "session store failed");
-    status(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "session store unavailable",
-    )
+    use crate::http::api_errors::ApiError;
+    use axum::response::IntoResponse as _;
+    match e {
+        SessionError::Cache(crate::cache::CacheError::Connection(_)) => {
+            ApiError::outage("session store", e)
+        }
+        _ => ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "session store", e),
+    }
+    .into_response()
 }
 
 /// What the handler did to the session.

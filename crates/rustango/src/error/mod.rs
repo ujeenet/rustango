@@ -554,6 +554,10 @@ mod into_response {
             RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Exec(e)) => {
                 database_fault(&e)
             }
+            #[cfg(feature = "tenancy")]
+            RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Revocations(e)) => {
+                ApiError::outage("RustangoError", e)
+            }
             #[cfg(feature = "jobs")]
             RustangoError::Job(crate::jobs::JobError::Store(e)) => database_fault(&e),
             #[cfg(feature = "auth_flows")]
@@ -586,7 +590,7 @@ mod into_response {
             RustangoError::IpFilter(_) => ApiError::bad_request(msg),
 
             // Server-side: 500. Hashing, JWT issue and env errors are the server's.
-            other => server_fault(&other),
+            other => ApiError::fault("RustangoError", &other),
         }
     }
 
