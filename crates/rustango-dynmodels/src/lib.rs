@@ -20,6 +20,7 @@ mod formula;
 mod ident;
 mod join;
 mod model;
+mod named;
 mod patch;
 mod plan;
 mod query;
@@ -48,6 +49,7 @@ pub use expr::{DynCondition, DynExpr, DynMathOp, DynOp, DynValue, DynWhen};
 pub use formula::{DynFunction, DynResult};
 pub use ident::DynIdent;
 pub use model::DynModel;
+pub use named::{DynArg, DynFormula, DynFormulas};
 pub use patch::DynPatch;
 pub use plan::{plan, DynPlan, DynStep};
 pub use query::DynQuerySet;
@@ -59,15 +61,15 @@ pub use row::DynRow;
 pub use saved::{DynJoin, DynOrder, DynOutput, DynQuerySpec, DynShown, DynSource};
 pub use spec::{
     DynCheck, DynColumn, DynDecimal, DynDefault, DynIndex, DynIndexColumn, DynIndexMethod,
-    DynModelSpec, DynOnDelete, DynRef, DynType, ReflectOptions,
+    DynModelSpec, DynOldRows, DynOnDelete, DynRef, DynType, ReflectOptions,
 };
 #[cfg(feature = "jobs")]
 pub use tables::RefreshSummary;
 #[cfg(feature = "tables")]
 pub use tables::{
     refresh_summary, sync_migrations, CsvColumn, CsvExport, CsvImport, CsvPreview, CsvProblem,
-    CsvReport, CsvRow, DataLoss, DynChange, DynImport, DynPreview, DynReader, DynRefresh, DynState,
-    DynTable, TableEditor, TableRules, MIGRATIONS,
+    CsvReport, CsvRow, DataLoss, DynChange, DynImport, DynPreview, DynReader, DynRefresh,
+    DynSavedFormula, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
 };
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;

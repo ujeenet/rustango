@@ -720,6 +720,7 @@ fn spec_shape(
         if ty == FieldType::String && !sc.choices.is_empty() {
             col.choices.clone_from(&sc.choices);
         }
+        col.editable &= spec.touched.as_ref() != Some(&sc.name);
         // Add-only: data may hide a column, only code may un-hide one.
         if sc.secret {
             col.secret = Some(true);

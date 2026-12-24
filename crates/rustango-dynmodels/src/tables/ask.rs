@@ -395,7 +395,7 @@ pub(super) fn answer_spec<'s>(
     find: impl Fn(&DynIdent) -> Option<&'s DynModelSpec>,
     kind: DialectKind,
 ) -> Result<DynModelSpec, String> {
-    let q = source.query();
+    let q = source.query().ok_or("old rows have no query")?;
     if q.tables().any(|t| t == table) {
         return Err("it cannot read itself".to_owned());
     }

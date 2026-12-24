@@ -1332,16 +1332,33 @@ async fn refuse_binlog_routines<'a>(
                 .map(move |(op, kind)| format!("{} (`{op}`, a {kind})", f.at))
         })
         .collect();
-    if found.is_empty() {
+    if found.is_empty() || !binlog_refuses_routines(pool).await {
         return Ok(());
     }
+    Err(refused(
+        Code::BinlogRoutine,
+        "plan",
+        format!("{BINLOG_REFUSES} Pending: {}", found.join(", ")),
+    ))
+}
+
+/// What to do when [`binlog_refuses_routines`].
+pub(crate) const BINLOG_REFUSES: &str =
+    "MySQL refuses CREATE TRIGGER and CREATE FUNCTION from a login without SUPER while the \
+     binary log is on and log_bin_trust_function_creators is off (error 1419); nothing ran. Run \
+     `SET PERSIST log_bin_trust_function_creators = ON` (on RDS or Azure, set it in the managed \
+     parameter group), or run as a login with SUPER.";
+
+/// Whether `pool`'s login makes no trigger or function because of the server's
+/// binary log. `false` when the server does not tell.
+pub(crate) async fn binlog_refuses_routines(pool: &Pool) -> bool {
     let d = pool.dialect();
     let Some(sql) = d.binlog_routine_trust_sql() else {
-        return Ok(());
+        return false;
     };
     let vars: Option<Vec<(i64, i64)>> = raw_query_pool(sql, Vec::new(), pool).await.ok();
     let Some((1, 0)) = vars.and_then(|v| v.into_iter().next()) else {
-        return Ok(());
+        return false;
     };
     let grants = match d.login_grants_sql() {
         Some(sql) => raw_query_pool::<(String,)>(sql, Vec::new(), pool)
@@ -1349,24 +1366,8 @@ async fn refuse_binlog_routines<'a>(
             .ok(),
         None => None,
     };
-    let Some(lines) = grants.map(|g| g.into_iter().map(|(l,)| l).collect::<Vec<_>>()) else {
-        return Ok(());
-    };
-    if crate::sql::server::mysql_holds_super(&lines) {
-        return Ok(());
-    }
-    Err(refused(
-        Code::BinlogRoutine,
-        "plan",
-        format!(
-            "MySQL refuses CREATE TRIGGER and CREATE FUNCTION from a login without SUPER while \
-             the binary log is on and log_bin_trust_function_creators is off (error 1419); \
-             nothing ran. Run `SET PERSIST log_bin_trust_function_creators = ON` (on RDS or \
-             Azure, set it in the managed parameter group), or run as a login with SUPER. \
-             Pending: {}",
-            found.join(", ")
-        ),
-    ))
+    let lines = grants.map(|g| g.into_iter().map(|(l,)| l).collect::<Vec<_>>());
+    lines.is_some_and(|l| !crate::sql::server::mysql_holds_super(&l))
 }
 
 /// Each pending adopt checkpoint whose v1 base this database has not

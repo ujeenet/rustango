@@ -7,7 +7,8 @@ use rust_decimal::Decimal;
 
 use super::expr::{DynCondition, DynExpr, DynMathOp, DynOp, DynValue, DynWhen};
 use super::formula::{DynFunction, MAX_DEPTH};
-use super::{DynIdent, DynModelError};
+use super::named::is_function;
+use super::{DynFormulas, DynIdent, DynModelError};
 
 /// The longest text read.
 const MAX_LENGTH: usize = 4000;
@@ -118,15 +119,18 @@ enum Piece {
     Test(DynCondition),
 }
 
-struct Parser {
+struct Parser<'f> {
+    /// The formulas with a name it may call.
+    own: &'f DynFormulas,
     tokens: Vec<(usize, Token)>,
     next: usize,
     depth: usize,
 }
 
-impl Parser {
-    fn of(text: &str) -> Parsed<Self> {
+impl<'f> Parser<'f> {
+    fn of(text: &str, own: &'f DynFormulas) -> Parsed<Self> {
         Ok(Self {
+            own,
             tokens: tokens(text)?,
             next: 0,
             depth: 0,
@@ -401,9 +405,12 @@ impl Parser {
                 return Ok(Piece::Value(DynExpr::Value(value)));
             }
         }
-        let Some(function) = DynFunction::ALL.iter().find(|f| f.name() == name) else {
+        let function = DynFunction::ALL.iter().find(|f| f.name() == name);
+        let own = self.own;
+        let formula = own.get(name).filter(|_| function.is_none());
+        if function.is_none() && formula.is_none() {
             return fail(at, format!("there is no function `{name}`"));
-        };
+        }
         let mut args = Vec::new();
         loop {
             let at = self.at();
@@ -411,9 +418,14 @@ impl Parser {
             args.push(self.value(at, arg)?);
             if self.sign(&[","]).is_none() {
                 self.want(")")?;
-                return Ok(Piece::Value(DynExpr::call(*function, args)));
+                break;
             }
         }
+        Ok(Piece::Value(match (function, formula) {
+            (Some(function), _) => DynExpr::call(*function, args),
+            (None, Some(formula)) => formula.of(args),
+            (None, None) => unreachable!("one of them"),
+        }))
     }
 
     /// `if(condition, value, …, otherwise)`; the last one may be missing.
@@ -474,19 +486,36 @@ fn number(at: usize, text: &str) -> Parsed<Piece> {
     }
 }
 
+pub(crate) fn parse_expr(text: &str, own: &DynFormulas) -> Parsed<DynExpr> {
+    let mut p = Parser::of(text, own)?;
+    let piece = p.any()?;
+    p.end()?;
+    p.value(1, piece)
+}
+
+pub(crate) fn parse_condition(text: &str, own: &DynFormulas) -> Parsed<DynCondition> {
+    let mut p = Parser::of(text, own)?;
+    let piece = p.any()?;
+    p.end()?;
+    p.test(1, piece)
+}
+
+/// `name` already means something in a formula.
+pub(crate) fn is_word(name: &str) -> bool {
+    WORDS.contains(&name) || is_function(name)
+}
+
 impl DynExpr {
     /// A formula from text: `round(price * qty, 2)`.
     ///
     /// Columns by name, in a query also `customer.city`; `'text'`; `+ - * / %`; the functions of
-    /// [`DynFunction`]; `if(paid = true, total, 0)`.
+    /// [`DynFunction`]; `if(paid = true, total, 0)`. [`DynFormulas::parse`] knows formulas of
+    /// one's own too.
     ///
     /// # Errors
     /// [`DynModelError::Formula`], with the place of the first wrong letter.
     pub fn parse(text: &str) -> Result<Self, DynModelError> {
-        let mut p = Parser::of(text)?;
-        let piece = p.any()?;
-        p.end()?;
-        p.value(1, piece)
+        parse_expr(text, &DynFormulas::default())
     }
 }
 
@@ -496,10 +525,7 @@ impl DynCondition {
     /// # Errors
     /// As [`DynExpr::parse`].
     pub fn parse(text: &str) -> Result<Self, DynModelError> {
-        let mut p = Parser::of(text)?;
-        let piece = p.any()?;
-        p.end()?;
-        p.test(1, piece)
+        parse_condition(text, &DynFormulas::default())
     }
 }
 
@@ -592,6 +618,11 @@ impl Display for DynExpr {
             }
             Self::Call { function, args } => {
                 write!(f, "{}(", function.name())?;
+                let args: Vec<&dyn Display> = args.iter().map(|a| a as _).collect();
+                listed(f, &args)
+            }
+            Self::Named { formula, args } => {
+                write!(f, "{}(", formula.name)?;
                 let args: Vec<&dyn Display> = args.iter().map(|a| a as _).collect();
                 listed(f, &args)
             }

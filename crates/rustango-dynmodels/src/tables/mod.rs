@@ -13,17 +13,23 @@ mod data_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod edge_tests;
 mod export;
+mod functions;
 mod import;
+#[cfg(all(test, feature = "sqlite"))]
+mod function_tests;
 #[cfg(all(test, feature = "sqlite", feature = "tenancy"))]
 mod live_tests;
 mod lower;
 mod models;
+mod old_rows;
 mod reader;
 mod refresh;
 mod rights;
 mod sheet;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod trigger_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod view_tests;
 
@@ -42,7 +48,7 @@ use change::Ask;
 pub use command::{sync_migrations, MIGRATIONS};
 pub use export::CsvExport;
 pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
-pub use models::{DynChange, DynImport, DynRefresh, DynState, DynTable};
+pub use models::{DynChange, DynImport, DynRefresh, DynSavedFormula, DynState, DynTable};
 pub use reader::DynReader;
 pub use refresh::refresh_summary;
 #[cfg(feature = "jobs")]
@@ -637,6 +643,10 @@ impl TableEditor {
         let live = place.read().await?;
         let live = live.ok_or_else(|| drifted("the table is not there".to_owned()))?;
         if let Some(why) = lower::difference(&live, &spec, self.target.kind()) {
+            return Err(drifted(why));
+        }
+        let triggers = place.triggers().await?;
+        if let Some(why) = old_rows::wrong_triggers(&self.target, &triggers, &spec) {
             return Err(drifted(why));
         }
         match change::changed_formulas(&row, &live, self.pool())

@@ -36,8 +36,9 @@ pub(crate) use admin::admin_tables;
 #[cfg(feature = "admin")]
 pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables};
 pub use ddl::{
-    answer_cell, apply_change, column_slot, query_slot, server_version, table_slot, ChangeError,
-    Changer, DdlTarget, Found, StoredQuery, TableChange, ViewChange,
+    answer_cell, apply_change, column_slot, own_function, query_slot, server_version, table_slot,
+    trigger_names, ChangeError, Changer, DdlTarget, Found, FunctionChange, KeepOld, RowTriggers,
+    StoredQuery, TableChange, TriggerChange, ViewChange,
 };
 pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};
 #[cfg(feature = "tenancy")]
@@ -309,6 +310,15 @@ impl TablePlace {
             Ok(live) => Ok(live.map(|t| LiveTable::of(self.pin.kind, t))),
             Err(e) => Err(CatalogError(e.0)),
         }
+    }
+
+    /// The names of the triggers on it, of any origin.
+    ///
+    /// # Errors
+    /// The catalog read failed.
+    pub async fn triggers(&self) -> Result<Vec<String>, CatalogError> {
+        let names = catalog::all_triggers_on(&self.pool, &self.at).await;
+        names.map_err(|e| CatalogError(e.0))
     }
 
     /// The alias, when its schema is shared by every tenant and so read-only.

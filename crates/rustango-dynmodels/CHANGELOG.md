@@ -41,6 +41,11 @@ The first version as a crate of its own. It needs rustango 0.99.
 - Views and summary tables: `TableEditor::create_view` and `create_summary` make them from a `DynQuerySpec`, a question as
   data with joins, formulas, totals, filters, order and limit. `preview` shows its first rows and `change_query` changes it.
   They follow a renamed table or column, and what they read is not dropped (`StillUsed`).
+- Formulas with a name: `TableEditor::create_function`, `change_function` and `drop_function` keep a `DynFormula` such as
+  `margin(price, cost)`, and `functions().await?.parse(..)` reads texts that call it. On PostgreSQL it is a function too.
+  The new table `dyn_function` holds them.
+- `TableEditor::set_touched` lets the database note the time of each write, and `keep_old_rows` lets it copy each row to a
+  table of its own before an update or a delete, whoever writes. `forget_old_rows` deletes the ones that are too old.
 - `DynReader`: `preview`, `create_view`, `create_summary` and `change_query` ask what the caller may read. A person sees
   only the tables and columns that `DynSpecs::served` shows them, else `DynModelError::Forbidden`.
 - `DynModelSpec::soft_delete` marks deleted rows. Reads, joins, previews, views and refreshes leave them out, unless the

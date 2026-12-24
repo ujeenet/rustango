@@ -4,12 +4,16 @@ use chrono::{DateTime, Utc};
 use rustango::{Auto, Model, TextEnum};
 use serde_json::Value;
 
-use crate::{DynModelError, DynModelSpec, DynSource};
+use crate::{DynFormula, DynModelError, DynModelSpec, DynSource};
 
 /// The one format this version writes and reads.
 pub(crate) const FORMAT: i32 = 1;
-/// The kinds of objects this version knows: a table, a view, a summary table.
-pub(crate) const KINDS: [&str; 3] = ["table", "view", "summary"];
+/// The kinds of objects this version knows: a table, a view, a summary
+/// table and a table of old rows.
+pub(crate) const KINDS: [&str; 4] = ["table", "view", "summary", "old_rows"];
+
+/// The kind of a stored formula, also in the history.
+pub(crate) const FORMULA: &str = "formula";
 
 /// The kind of what `spec` describes.
 pub(crate) fn kind_of(spec: &DynModelSpec) -> &'static str {
@@ -17,6 +21,7 @@ pub(crate) fn kind_of(spec: &DynModelSpec) -> &'static str {
         None => KINDS[0],
         Some(DynSource::View(_)) => KINDS[1],
         Some(DynSource::Summary(_)) => KINDS[2],
+        Some(DynSource::OldRows(_)) => KINDS[3],
     }
 }
 
@@ -51,7 +56,7 @@ pub struct DynTable {
     pub id: Auto<i64>,
     #[rustango(max_length = 63, unique)]
     pub name: String,
-    /// `table`, `view` or `summary`; a text, so a newer version's kind still reads.
+    /// `table`, `view`, `summary` or `old_rows`; a text, so a newer version's kind still reads.
     #[rustango(max_length = 16)]
     pub kind: String,
     /// The format of [`Self::spec`], read before it.
@@ -138,6 +143,48 @@ impl crate::DynSpecSource for DynTable {
     }
 }
 
+/// One stored [`DynFormula`].
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "dyn_function", app = "dyn", access = "never")]
+#[non_exhaustive]
+pub struct DynSavedFormula {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 63, unique)]
+    pub name: String,
+    /// `formula`; a text, so a newer version's kind still reads.
+    #[rustango(max_length = 16)]
+    pub kind: String,
+    /// The format of [`Self::spec`], read before it.
+    pub format: i32,
+    #[rustango(max_length = 200)]
+    pub label: String,
+    /// Counts every change of it.
+    pub version: i64,
+    /// A [`DynFormula`].
+    pub spec: Value,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(auto_now)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
+impl DynSavedFormula {
+    /// Its definition.
+    ///
+    /// # Errors
+    /// [`DynModelError::UnknownFormat`] for a row a newer version wrote.
+    pub fn formula(&self) -> Result<DynFormula, DynModelError> {
+        let unknown = || DynModelError::UnknownFormat {
+            table: self.name.clone(),
+        };
+        if self.kind != FORMULA || self.format != FORMAT {
+            return Err(unknown());
+        }
+        serde_json::from_value(self.spec.clone()).map_err(|_| unknown())
+    }
+}
+
 /// One finished change of one object.
 #[derive(Model, Debug, Clone)]
 #[rustango(
@@ -217,5 +264,6 @@ pub struct DynRefresh {
 // Their rows stay when `flush` empties the app: the live tables do too.
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_table"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_change"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_function"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_import"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_refresh"));

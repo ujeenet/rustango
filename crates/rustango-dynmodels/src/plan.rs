@@ -37,6 +37,9 @@ pub enum DynStep {
     ChangeSoftDelete,
     /// The query of a view or a summary table.
     ChangeQuery,
+    /// What the database does by itself at each write: the time of the last
+    /// change, and the old rows.
+    ChangeTriggers,
 }
 
 #[cfg(feature = "console")]
@@ -48,6 +51,7 @@ impl DynStep {
             | Self::DropTable
             | Self::RenameTable { .. }
             | Self::ChangeSoftDelete
+            | Self::ChangeTriggers
             | Self::ChangeQuery => Vec::new(),
             Self::RenameColumn { from, to } => vec![from, to],
             Self::AddColumn(n)
@@ -87,6 +91,7 @@ impl std::fmt::Display for DynStep {
             Self::DropCheck(c) => write!(f, "drop check `{c}`"),
             Self::ChangeSoftDelete => f.write_str("change which column marks deleted rows"),
             Self::ChangeQuery => f.write_str("change the query"),
+            Self::ChangeTriggers => f.write_str("change what happens at each write"),
         }
     }
 }
@@ -115,7 +120,7 @@ impl DynPlan {
 }
 
 /// `Some(loses)` for a new type a column can take.
-fn retype(old: &DynColumn, new: &DynColumn) -> Option<bool> {
+pub(crate) fn retype(old: &DynColumn, new: &DynColumn) -> Option<bool> {
     use DynType as T;
     let int = |t: T| match t {
         T::I16 => Some(1),
@@ -182,6 +187,9 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
     let mut p = DynPlan::default();
     if old.soft_delete != new.soft_delete {
         p.push(DynStep::ChangeSoftDelete, false);
+    }
+    if (&old.touched, &old.old_rows) != (&new.touched, &new.old_rows) {
+        p.push(DynStep::ChangeTriggers, false);
     }
     // No server changes a formula, or a column that one reads: the calculated
     // column goes first and comes back last, with all that uses it.

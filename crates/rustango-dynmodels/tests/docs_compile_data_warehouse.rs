@@ -51,6 +51,10 @@ use b_c8133779 as question;
 use b_e9c30712 as saved;
 use b_ff418843 as kept;
 
+use b_4210e3a8 as margin;
+use b_1208604f as noted;
+use b_66925515 as versions;
+
 use b_b5c501e6 as pages;
 
 use rustango_dynmodels::{DynModelError, DynState, ReflectOptions};
@@ -176,10 +180,27 @@ async fn the_story_runs() {
         .unwrap();
     let line = lines.objects().first(&pool).await.unwrap().unwrap();
     assert_eq!(line.get("size"), Some(&json!("small")));
+    margin::name_the_margin(&tables).await.unwrap();
+    noted::note_the_time(&tables).await.unwrap();
+    versions::keep_old_lines(&tables).await.unwrap();
+    let lines = tables
+        .model("ud_lines", ReflectOptions::default())
+        .await
+        .unwrap();
+    let price = json!({"price": "3.20"});
+    let price = price.as_object().unwrap();
+    lines.update(1_i64, price, &pool).await.unwrap();
+    let line = lines.objects().first(&pool).await.unwrap().unwrap();
+    assert_eq!(line.get("gain").unwrap(), &json!("8.00"));
+    assert!(line.get("changed_at").unwrap().is_string());
+    let past = versions::versions(&tables, 1).await.unwrap();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].get("price"), Some(&json!("2.50")));
+    assert_eq!(past[0].get("old_what"), Some(&json!("update")));
 
     half_done::finish_all(&tables).await.unwrap();
     let all = tables.list().await.unwrap();
-    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 7);
+    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 8);
     api::warehouse_api().unwrap();
 
     pages::turn_the_pages_on().unwrap();

@@ -1367,6 +1367,56 @@ pub(crate) async fn triggers_on(pool: &Pool, at: &TableRef) -> Result<Vec<String
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// Every trigger on `at`, by name.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn all_triggers_on(
+    pool: &Pool,
+    at: &TableRef,
+) -> Result<Vec<String>, CatalogError> {
+    let (sql, binds) = match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            let (oid, binds) = pg::oid(at);
+            let sql = format!(
+                "SELECT tgname::text FROM pg_trigger \
+                 WHERE tgrelid = {oid} AND NOT tgisinternal AND tgenabled <> 'D' ORDER BY 1"
+            );
+            (sql, binds)
+        }
+        DialectKind::Mysql => return triggers_on(pool, at).await,
+        DialectKind::Sqlite => (
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' \
+             AND lower(tbl_name) = lower(?) ORDER BY 1"
+                .to_owned(),
+            vec![SqlValue::from(at.table.clone())],
+        ),
+    };
+    let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Whether PostgreSQL's function `name` in the current schema is one rustango
+/// wrote; `None` when there is none.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn own_function(pool: &Pool, name: &str) -> Result<Option<bool>, CatalogError> {
+    if pool.dialect().kind() != DialectKind::Postgres {
+        return Ok(None);
+    }
+    let sql = "SELECT COALESCE(obj_description(oid, 'pg_proc') = $2, false) FROM pg_proc \
+               WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace";
+    let binds = vec![
+        SqlValue::from(name.to_owned()),
+        SqlValue::from(crate::sql::routines::OWN_FUNCTION.to_owned()),
+    ];
+    let rows: Vec<(bool,)> = raw_query_pool(sql, binds, pool).await?;
+    Ok((!rows.is_empty()).then(|| rows.iter().all(|r| r.0)))
+}
+
 /// Whether the name at `at` is a view.
 ///
 /// # Errors

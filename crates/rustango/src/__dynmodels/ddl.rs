@@ -6,6 +6,8 @@
 //!   takes no binds, so the ORM's own writers put the values in the text.
 //!   [`DdlTarget::query`] does it for a view, and [`ViewChange`] makes it.
 //!   [`column_slot`] keeps the names of a spec out of the static memory.
+//!   [`FunctionChange`] and [`TriggerChange`] name rustango's own functions and
+//!   triggers; their code is written in `sql::routines`.
 //! - [`apply_change`]: the migrate lock, its wait limit and the tenant's schema.
 //! - [`Found`]: the live table and what uses it, from the engine's catalog reader.
 //! - `change_table` in the runner: the steps run as a migration's do.
@@ -21,12 +23,15 @@ use crate::core::tenant::{Org, StorageMode};
 use crate::core::{AggregateQuery, Expr, FieldSchema, FieldType, ModelSchema, SqlValue, WhereExpr};
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
+use crate::migrate::v2::run::{binlog_refuses_routines, BINLOG_REFUSES};
 use crate::migrate::{LockScope, MigrateError, SchemaChange, SchemaSnapshot};
-use crate::sql::{DialectKind, Pool};
+use crate::sql::{routines, DialectKind, Pool};
 #[cfg(feature = "tenancy")]
 use crate::sql::{PoolRole, TenantPlace};
 #[cfg(feature = "tenancy")]
 use crate::tenancy::pools_handle::ErasedPools;
+
+pub use routines::{KeepOld, RowTriggers};
 
 /// How long a change waits for a migration or another change to end.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -41,11 +46,39 @@ pub struct DdlTarget {
 
 /// `changes` move one table from `before` to `after`; `views` are made again
 /// around them, or are the whole change.
+#[derive(Default)]
 pub struct TableChange {
     pub before: SchemaSnapshot,
     pub after: SchemaSnapshot,
     pub changes: Vec<SchemaChange>,
     pub views: Vec<ViewChange>,
+    pub triggers: Vec<TriggerChange>,
+    /// PostgreSQL only; the others have none.
+    pub functions: Vec<FunctionChange>,
+}
+
+/// The triggers of one table. Either is safe to run twice.
+pub enum TriggerChange {
+    /// Make them, or make them again.
+    Make(RowTriggers),
+    Drop {
+        table: String,
+    },
+}
+
+/// One PostgreSQL function that a formula is. Either is safe to run twice.
+pub enum FunctionChange {
+    /// Make it, or make it again.
+    Make {
+        name: String,
+        args: Vec<(String, FieldType)>,
+        gives: FieldType,
+        /// Over [`column_slot`]s of `args`.
+        body: Expr,
+    },
+    Drop {
+        name: String,
+    },
 }
 
 /// One view of a change. Either is safe to run twice.
@@ -74,6 +107,8 @@ pub struct Found {
     pub views: Vec<String>,
     /// Tables with a foreign key to it.
     pub tables: Vec<String>,
+    /// The triggers on it, of any origin.
+    pub triggers: Vec<String>,
 }
 
 /// Why a change did not run, or not to its end.
@@ -81,6 +116,8 @@ pub struct Found {
 pub enum ChangeError {
     /// Another run holds the migrate lock, or a lock on the table.
     Busy,
+    /// It cannot run here: no statement of it did.
+    NotBegun(String),
     /// It failed. What ran before on MySQL stays.
     Failed(String),
 }
@@ -397,16 +434,20 @@ async fn locked<C: Changer>(
         after,
         changes,
         views,
+        triggers,
+        functions,
     } = change;
-    let (first, last) = view_steps(pool, &views).await?;
-    let ran = match changes.is_empty() && first.is_empty() && last.is_empty() {
-        true => Ok(()),
-        false => {
-            crate::migrate::change_table(pool, names[0], first, changes, last, &before, after).await
+    let ran = match steps_around(pool, &views, &triggers, &functions).await {
+        Err(why) => Err(ChangeError::NotBegun(why)),
+        Ok((first, last)) if changes.is_empty() && first.is_empty() && last.is_empty() => Ok(()),
+        Ok((first, last)) => {
+            crate::migrate::change_table(pool, names[0], first, changes, last, &before, after)
+                .await
+                .map_err(failed)
         }
     };
     let live = read(pool, schema, names).await?;
-    Ok(by.done(live, ran.err().map(failed)).await)
+    Ok(by.done(live, ran.err()).await)
 }
 
 /// What to run before and after the table's own changes. PostgreSQL changes no
@@ -415,7 +456,7 @@ async fn locked<C: Changer>(
 async fn view_steps(
     pool: &Pool,
     views: &[ViewChange],
-) -> Result<(Vec<String>, Vec<String>), ChangeError> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let d = pool.dialect();
     let postgres = d.kind() == DialectKind::Postgres;
     let mut invoker = false;
@@ -423,7 +464,7 @@ async fn view_steps(
         let sql = "SELECT current_setting('server_version_num')";
         let version: Vec<(String,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool)
             .await
-            .map_err(|e| ChangeError::Failed(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
         let version = version.first().and_then(|v| v.0.parse::<u32>().ok());
         invoker = version.is_some_and(|v| v >= 150_000);
     }
@@ -470,19 +511,87 @@ async fn read(
                 is_view: true,
                 views: Vec::new(),
                 tables: Vec::new(),
+                triggers: Vec::new(),
             }));
             continue;
         }
         let used = catalog::used_by(pool, &at).await.map_err(error)?;
+        let triggers = catalog::all_triggers_on(pool, &at).await.map_err(error)?;
         let live = read_table(pool, at).await.map_err(error)?;
         out.push(live.map(|t| Found {
             table: LiveTable::of(pool.dialect().kind(), t),
             is_view: false,
             views: used.views,
             tables: used.tables,
+            triggers,
         }));
     }
     Ok(out)
+}
+
+/// Every trigger, and what makes the triggers and functions again. As with a
+/// view, all of it is one transaction on PostgreSQL and SQLite. MySQL has no
+/// trigger while the change runs.
+async fn steps_around(
+    pool: &Pool,
+    views: &[ViewChange],
+    triggers: &[TriggerChange],
+    functions: &[FunctionChange],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let d = pool.dialect();
+    let (mut first, views) = view_steps(pool, views).await?;
+    let mut last = Vec::new();
+    let makes = |t: &TriggerChange| matches!(t, TriggerChange::Make(_));
+    if triggers.iter().any(makes) && binlog_refuses_routines(pool).await {
+        return Err(BINLOG_REFUSES.to_owned());
+    }
+    for t in triggers {
+        let table = match t {
+            TriggerChange::Make(t) => {
+                last.extend(routines::create_triggers(d, t)?);
+                &t.table
+            }
+            TriggerChange::Drop { table } => table,
+        };
+        first.extend(routines::drop_triggers(d, table));
+    }
+    let postgres = d.kind() == DialectKind::Postgres;
+    for f in functions.iter().filter(|_| postgres) {
+        let name = match f {
+            FunctionChange::Make {
+                name,
+                args,
+                gives,
+                body,
+            } => {
+                let columns: Vec<&str> = args.iter().map(|a| a.0.as_str()).collect();
+                let body = crate::sql::inline_expr(d, body, slots(0), &columns);
+                let made = body.and_then(|b| routines::create_function(d, name, args, *gives, &b));
+                last.extend(made?);
+                name
+            }
+            FunctionChange::Drop { name } => name,
+        };
+        first.push(routines::drop_function(d, name));
+    }
+    last.extend(views);
+    Ok((first, last))
+}
+
+/// Whether PostgreSQL's function `name` is one rustango wrote; `None` when there
+/// is none, as on every other database.
+///
+/// # Errors
+/// The query failed.
+pub async fn own_function(target: &DdlTarget, name: &str) -> Result<Option<bool>, String> {
+    let found = catalog::own_function(&target.rows, name).await;
+    found.map_err(|e| e.0)
+}
+
+/// The triggers `t` makes on `target`, by name.
+#[must_use]
+pub fn trigger_names(target: &DdlTarget, t: &RowTriggers) -> Vec<String> {
+    routines::trigger_names(target.rows.dialect(), t)
 }
 
 /// The version of the database server.

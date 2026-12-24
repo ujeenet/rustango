@@ -25,6 +25,7 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Many to many](#many-to-many)
 - [Indexes and rules](#indexes-and-rules)
 - [Calculate](#calculate)
+- [Let the database write by itself](#let-the-database-write-by-itself)
 - [Join two tables](#join-two-tables)
 - [Save a question as a view](#save-a-question-as-a-view)
 - [Keep the answer in a summary table](#keep-the-answer-in-a-summary-table)
@@ -70,8 +71,8 @@ rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tabl
 ```
 
 **2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, `dyn_import` how
-far an import is, and `dyn_refresh` how old a summary table is. The first command copies the crate's migrations into
-your project. The second one runs them, also for each tenant:
+far an import is, `dyn_refresh` how old a summary table is, and `dyn_function` the formulas with a name. The first
+command copies the crate's migrations into your project. The second one runs them, also for each tenant:
 
 ```bash
 cargo run -- dynmodels sync
@@ -519,6 +520,137 @@ text. `name + 1` says "it calculates with text: join texts with `concat(a, b)`".
 - A decimal keeps at most 28 digits, 12 of them after the point. A result that does not fit refuses the row.
 - You may filter, sort and total by a calculated column, and give it an index. For "no two rows alike" use a unique
   index, as `unique()` is for plain columns.
+
+### Give a formula a name
+
+<!-- screenshot: the page of named formulas, light and dark -->
+
+Three reports calculate the margin, and each one a little differently. Soon nobody trusts any of them. Write the formula
+**once** and give it a name, like a recipe card in a kitchen. Then every column, rule, view and summary table calls it:
+
+```rust
+use rustango_dynmodels::{DynArg, DynExpr, DynFormula, DynIdent};
+use rustango_dynmodels::{DynModelError, TableEditor};
+
+pub async fn name_the_margin(tables: &TableEditor) -> Result<(), DynModelError> {
+    let args = vec![
+        DynArg::decimal(DynIdent::new("price")?, 10, 2),
+        DynArg::decimal(DynIdent::new("cost")?, 10, 2),
+    ];
+    let margin = DynFormula::new(DynIdent::new("margin")?, args, DynExpr::parse("price - cost")?)?;
+    tables.create_function(&margin, "Margin of one piece").await?;
+
+    // `functions` knows the names, so parse with it.
+    let formula = tables.functions().await?.parse("margin(price, 1.20) * qty")?;
+    let (lines, gain) = (DynIdent::new("ud_lines")?, DynIdent::column("gain")?);
+    tables.set_formula(&lines, &gain, formula).await?;
+    Ok(())
+}
+```
+
+- An **argument** has a name and a type. `margin(1, 2)` puts 1 where the formula says `price`, and 2 where it says `cost`.
+- A formula can call another one. `parse_condition` reads a rule or a filter that calls them.
+- `change_function` changes the formula **everywhere**: calculated columns are filled in again, views and rules are made
+  again. It first looks if everything can follow, and changes nothing if not. Large tables take their time. If it stops
+  half way, call it again with the same formula and it goes on. A summary table shows the new numbers after its next
+  `refresh`.
+- `drop_function` gives `StillUsed` while something calls it. `function_history` tells who changed what.
+- On PostgreSQL there is also a real function with your prefix, `ud_margin(price, cost)`, for your other tools. The other
+  databases cannot call a function in a calculated column, so rustango writes the formula itself into each place there.
+- A decimal argument rounds what it gets to its places. A formula has at most 10 arguments and uses each of them, and one
+  tenant has at most 200 formulas.
+
+## Let the database write by itself
+
+Two small jobs are easy to forget in code: "note when this row was last changed" and "keep what was there before". The
+database can do both at **every** write, no matter who writes: your app, an import, or a person with an SQL program. The
+word for such a thing is a **trigger**: a doorbell that rings by itself when somebody opens the door. rustango has two of
+them ready. You write no SQL.
+
+<!-- screenshot: the two switches on the page of a table, light and dark -->
+
+### The time of the last change
+
+Name a date-and-time column, and the database puts the time in at each insert and update. Here a new column `changed_at`
+is added first:
+
+```rust
+use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynType, TableEditor};
+
+pub async fn note_the_time(tables: &TableEditor) -> Result<(), DynModelError> {
+    let (lines, column) = (DynIdent::new("ud_lines")?, DynIdent::column("changed_at")?);
+    let changed_at = DynColumn::new(column.clone(), DynType::DateTime).nullable();
+    tables.add_column(&lines, changed_at).await?;
+    tables.set_touched(&lines, Some(&column)).await?;
+    Ok(())
+}
+```
+
+- The column can be empty, or starts as now. Rows from before stay empty until their next change.
+- Nobody writes to it any more, also not a form or REST. The answer to an insert on SQLite does not hold the time yet:
+  read the row again.
+- `set_touched(&lines, None)` ends it. For a new table write `.touched(column)` on the spec.
+
+### Keep old versions of a row
+
+"What did this cost in March?" The table only knows today's price. So let the database copy each row to a second table
+just before it changes or goes, like a drawer for old price tags:
+
+```rust
+use rustango_dynmodels::{DynIdent, DynModelError, DynRow, ReflectOptions, TableEditor};
+
+pub async fn keep_old_lines(tables: &TableEditor) -> Result<(), DynModelError> {
+    // From now on old rows go to `ud_lines_old`.
+    tables.keep_old_rows(&DynIdent::new("ud_lines")?).await?;
+    Ok(())
+}
+
+/// How the line `id` looked at each time before, the newest first.
+pub async fn versions(tables: &TableEditor, id: i64) -> Result<Vec<DynRow>, DynModelError> {
+    let old = tables.model("ud_lines_old", ReflectOptions::default()).await?;
+    let rows = old.objects().filter("id", id).order_by_desc("old_id").limit(20);
+    rows.fetch(tables.pool()).await
+}
+```
+
+`ud_lines_old` has all columns of `ud_lines` and three of its own:
+
+| Column | What it holds |
+|---|---|
+| `old_id` | A number that counts up. |
+| `old_at` | When the row stopped being like this. |
+| `old_what` | `update` or `delete`. |
+
+**How it was at some moment?** The first old row with `old_at` after that moment. No such row? Then it is the row in the
+table itself, if it was there already.
+
+- One update of a thousand rows keeps a thousand old rows, and nobody empties the drawer for you. Call
+  `forget_old_rows(&old, before)` with the name `ud_lines_old` and a time, for example in a nightly job: older rows go.
+- Else it is only to read, and it has **its own rights**: `ud_lines_old.view`. Think before you give them. An old row still
+  has the address that a customer asked you to change. A filter that hides some rows of `ud_lines` from a person does not
+  know `ud_lines_old`. Secret columns are secret there too. But an option of
+  your app that hides a column by its name does not know the first name of a renamed one: mark such a column
+  [`secret()`](runtime-models.md) in the spec instead.
+- Change the table as you like. A new column is added there first. A dropped column stays there with its old values. A
+  renamed column keeps its first name there. If a new column needs a name that is taken, it gets `name_2`; the spec of
+  `ud_lines` says where each one goes, in `old_rows`.
+- `stop_keeping` ends it, and the old rows stay. They also stay when you drop `ud_lines`. Then, and only then, you can
+  drop `ud_lines_old`.
+- A row with a [soft delete](#deleted-rows) is an `update`, because the row is still there.
+
+**Good to know about both:**
+
+- The name of the table has at most 50 letters.
+- `check` finds a trigger that somebody dropped or switched off. The next change of the table makes it again, and so does
+  a second `keep_old_rows`.
+- PostgreSQL and SQLite change a table and its triggers in one step. **MySQL and MariaDB** take the triggers away while
+  the table changes. What others write in these moments is not kept. If a change stops there, call
+  [`resume` or `undo`](#a-half-done-change).
+- MySQL and MariaDB run no trigger when a delete in **another** table deletes or empties this row. So `keep_old_rows`
+  refuses a table with a `Cascade` or `SetNull` relation there. Use `Restrict`.
+- MySQL may forbid triggers to a login without the right `SUPER` while its binary log is on. You get `Ddl` with the two
+  ways out, before anything changed.
+- On SQLite a program that writes only the time column itself is not corrected.
 
 ## Join two tables
 
@@ -1264,7 +1396,7 @@ can show it.
 | `WouldLoseData` | The change drops or shortens data. `steps` says where. | Ask the user. Then call again with `DataLoss::Allow`. |
 | `StillUsed` | A table, a view, an index, a check or a formula uses it. `by` says which. | Change or drop those first. |
 | `Stale` | Somebody changed the table after you read it. | Read it again, and look if your change still makes sense. |
-| `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. A formula comes back with `set_formula`. |
+| `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. A formula comes back with `set_formula`, a trigger with `keep_old_rows` or any other change. |
 | `HalfDone` | A change stopped in the middle. | `resume` or `undo`, see below. |
 | `Ddl` | The database refused the change, for example a new `unique` column with equal rows. The text has its reason. | Correct the rows or the spec. |
 | `NoTarget` | This login may not change tables. | See [Several tenants](#several-tenants). |
@@ -1351,14 +1483,15 @@ What each database cannot do:
 - `check` reads a view, it does not compare its question. A view that somebody made anew by hand comes back with
   `change_query`.
 - A view of PostgreSQL 14 or older reads its tables with the rights of the login that made it.
-- A trigger you wrote by hand is not looked at. If it names a column you drop, it breaks.
+- A trigger you wrote by hand is not looked at. The two of rustango are [here](#let-the-database-write-by-itself). If it names a column you drop, it breaks.
 - `choices` are checked by forms, REST and the runtime model. A program that writes to the database by itself can store
   another text. Use a check to stop that too.
 
 ## Backups and `manage` commands
 
 - Back up the database as you always do. The tables, the specs and the history are all in it.
-- `manage dumpdata` and `loaddata` leave the four tables of the crate (`dyn_table`, `dyn_change`, `dyn_import`, `dyn_refresh`) out. A spec without its table would promise
+- `manage dumpdata` and `loaddata` leave the five tables of the crate (`dyn_table`, `dyn_change`, `dyn_import`, `dyn_refresh`,
+  `dyn_function`) out. A spec without its table would promise
   something that is not there.
 - `manage flush` does not empty them, for the same reason.
 - `makemigrations` and `dbmigrate make` do not see the tables your users made. They will never write a migration that

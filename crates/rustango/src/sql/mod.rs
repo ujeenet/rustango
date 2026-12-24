@@ -119,7 +119,7 @@ pub use writers::DeletePlan;
 #[cfg(feature = "_dynmodels")]
 pub(crate) use writers::{
     compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
-    inline_query, COLUMN_SLOT,
+    inline_query, routines, COLUMN_SLOT,
 };
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 

@@ -1,0 +1,84 @@
+{
+  "app": "dyn",
+  "engine": 2,
+  "format": 1,
+  "id": "0004_create_table_dyn_function",
+  "operations": [
+    {
+      "indexes": [
+        {
+          "columns": [
+            "name"
+          ],
+          "constraint": true,
+          "name": "dyn_function_name_key",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "created_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "format",
+            "nullable": false,
+            "ty": "i32"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "kind",
+            "max_length": 16,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "label",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "name",
+            "max_length": 63,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "spec",
+            "nullable": false,
+            "ty": "json"
+          },
+          {
+            "column": "updated_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "version",
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "dyn_function",
+        "scope": "tenant"
+      },
+      "v": 1
+    }
+  ],
+  "parents": [
+    "0003_changes"
+  ],
+  "target": "tenant"
+}

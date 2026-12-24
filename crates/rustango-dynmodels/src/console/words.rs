@@ -97,6 +97,10 @@ fn side(e: &DynExpr) -> String {
             let args: Vec<String> = args.iter().map(side).collect();
             format!("{}({})", function.name(), args.join(", "))
         }
+        DynExpr::Named { formula, args } => {
+            let args: Vec<String> = args.iter().map(side).collect();
+            format!("{}({})", formula.name, args.join(", "))
+        }
         DynExpr::Case { when, otherwise } => {
             let one =
                 |w: &DynWhen| format!("if {} then {}", condition_text(&w.condition), side(&w.then));
@@ -152,6 +156,7 @@ pub(super) fn step_text(step: &DynStep) -> String {
         S::DropCheck(c) => format!("Dropped the rule {c}"),
         S::ChangeSoftDelete => "Changed how rows are deleted".to_owned(),
         S::ChangeQuery => "Changed the query".to_owned(),
+        S::ChangeTriggers => "Changed what the database writes by itself".to_owned(),
     }
 }
 

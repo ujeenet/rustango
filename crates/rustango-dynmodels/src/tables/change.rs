@@ -15,8 +15,9 @@ use serde_json::Value;
 use super::ask::{answer_spec, view_query};
 use super::lower::{differs, leftover, Lower};
 use super::models::{kind_of, DynChange, DynRefresh, DynState, DynTable, KINDS};
+use super::old_rows::{fit, trigger_changes, wrong_triggers};
 use super::rights::Held;
-use super::{unknown, DataLoss, DynReader, TableEditor};
+use super::{functions, unknown, DataLoss, DynReader, TableEditor, TableRules};
 use crate::check::invalid;
 use crate::spec::DynModelSpec;
 use crate::{
@@ -49,6 +50,16 @@ pub(super) enum Ask {
         query: DynQuerySpec,
         reader: DynReader,
     },
+    /// The table of old rows, which no caller writes.
+    MakeOwn {
+        spec: Box<DynModelSpec>,
+        label: String,
+    },
+    /// A change of our own, whose spec no caller wrote.
+    Own {
+        old: Box<DynModelSpec>,
+        new: Box<DynModelSpec>,
+    },
     RenameColumn {
         from: DynIdent,
         to: DynIdent,
@@ -63,7 +74,7 @@ pub(super) enum Ask {
 
 /// A change that began, as its row keeps it: enough to finish it.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct Pending {
+pub(super) struct Pending {
     who: String,
     old: Option<DynModelSpec>,
     new: Option<DynModelSpec>,
@@ -74,6 +85,11 @@ struct Pending {
 }
 
 impl Pending {
+    /// The object before and after.
+    pub(super) fn specs(self) -> (Option<DynModelSpec>, Option<DynModelSpec>) {
+        (self.old, self.new)
+    }
+
     /// The table's name before and after.
     fn names(&self) -> (Option<&DynIdent>, Option<&DynIdent>) {
         (
@@ -114,10 +130,14 @@ impl Pending {
                     }),
                     _ => None,
                 });
-                match renamed {
+                let mut steps = match renamed {
                     Some(step) => vec![step],
                     None => reverse_plan(new, old)?,
+                };
+                if steps.is_empty() && self.steps.contains(&DynStep::ChangeTriggers) {
+                    steps.push(DynStep::ChangeTriggers);
                 }
+                steps
             }
         };
         Ok(Self {
@@ -164,16 +184,35 @@ struct Reader {
     spec: DynModelSpec,
 }
 
+/// No view or trigger sees such a step.
+fn is_unseen(s: &DynStep) -> bool {
+    matches!(
+        s,
+        DynStep::AddIndex(_)
+            | DynStep::DropIndex(_)
+            | DynStep::ChangeRules(_)
+            | DynStep::ChangeQuery
+            | DynStep::ChangeTriggers
+    )
+}
+
 /// The specs of the ready objects, by name.
 type Specs = BTreeMap<String, DynModelSpec>;
 
 pub(super) async fn run(
     editor: &TableEditor,
     table: &DynIdent,
-    ask: Ask,
+    mut ask: Ask,
     loss: DataLoss,
 ) -> Result<DynTable, DynModelError> {
     editor.rules.check_name(table)?;
+    if let Ask::Apply { old, new, .. } = &mut ask {
+        if old.old_rows.is_some() && old.old_rows == new.old_rows {
+            new.validate(editor.target.kind())?;
+            // Its places are chosen here, so a second look finds the same.
+            editor.widen(old, new).await?;
+        }
+    }
     let mut names = vec![table.to_string()];
     match &ask {
         Ask::RenameTable { to } => {
@@ -227,7 +266,10 @@ impl Changer for Run<'_> {
             }
         }
         let gone = row.as_ref().is_none_or(|r| r.state == DynState::Dropped);
-        let creates = matches!(ask, Ask::Create { .. } | Ask::CreateFrom { .. });
+        let creates = matches!(
+            ask,
+            Ask::Create { .. } | Ask::CreateFrom { .. } | Ask::MakeOwn { .. }
+        );
         if gone && !creates {
             return Err(DynModelError::NotFound {
                 table: self.table.to_string(),
@@ -237,7 +279,9 @@ impl Changer for Run<'_> {
             return Err(self.half_done(super::FINISH));
         }
         let label = match &ask {
-            Ask::Create { label, .. } | Ask::CreateFrom { label, .. } => Some(label.clone()),
+            Ask::Create { label, .. }
+            | Ask::CreateFrom { label, .. }
+            | Ask::MakeOwn { label, .. } => Some(label.clone()),
             _ => None,
         };
         let repair = match &ask {
@@ -245,6 +289,9 @@ impl Changer for Run<'_> {
             _ => None,
         };
         let mut pending = self.begin(ask, row.as_ref(), &rows)?;
+        if let Some(new) = pending.new.as_ref().filter(|_| !resuming) {
+            self.known_formulas(pending.old.as_ref(), new).await?;
+        }
         let find = |name: Option<&DynIdent>| {
             let named = |f: &&Found| name.is_some_and(|n| f.table.name == n.as_str());
             live.iter().flatten().find(named)
@@ -295,6 +342,14 @@ impl Changer for Run<'_> {
             false => lower.change(old, new, &pending.steps, now)?,
         };
         change.views = views;
+        let unseen = |s: &DynStep| *s != DynStep::ChangeTriggers && is_unseen(s);
+        // One that is missing is made again by any change.
+        let missing = |f: &Found| {
+            new.is_some_and(|n| wrong_triggers(&self.editor.target, &f.triggers, n).is_some())
+        };
+        if !pending.steps.iter().all(unseen) || at_old.is_some_and(missing) {
+            change.triggers = trigger_changes(old, new);
+        }
 
         // Stored and committed before the first DDL: a crash finds it here.
         self.was.clone_from(&row);
@@ -329,12 +384,24 @@ impl Changer for Run<'_> {
         let kind = self.editor.target.kind();
         let (at_old, at_new) = (find(pending.old.as_ref()), find(pending.new.as_ref()));
         let ended = is_now(&pending, kind, at_old, at_new);
+        let resumed = self.was.as_ref().is_some_and(|r| r.pending.is_some());
+        if let (Some(e @ ChangeError::NotBegun(_)), false) = (&failed, resumed) {
+            self.release(row, &pending).await?;
+            return Err(self.ddl_error(ChangeError::NotBegun(said(e))));
+        }
         // Its views come last, each in a step of its own.
         if let (None, Some(e), false) = (&ended, &failed, self.readers.is_empty()) {
             if kind != DialectKind::Postgres {
                 return Err(self.half_done(format!("its views are not made again: {}", said(e))));
             }
         }
+        let ended = ended.or_else(|| {
+            let (new, live) = (pending.new.as_ref()?, at_new?);
+            wrong_triggers(&self.editor.target, &live.triggers, new)
+        });
+        // Their names do not tell which ones they are.
+        let triggers = failed.is_some() && pending.steps.contains(&DynStep::ChangeTriggers);
+        let ended = ended.or_else(|| triggers.then(|| "its triggers are the old ones".into()));
         let is_view = pending.new.as_ref().is_some_and(DynModelSpec::is_view);
         let old_query = || (is_view && failed.is_some()).then(|| "its query is the old one".into());
         let ended = ended.or_else(old_query).or_else(|| {
@@ -351,13 +418,20 @@ impl Changer for Run<'_> {
             return self.record(row, pending, live).await;
         };
         // A change that began before may have put a new formula there.
-        let resumed = self.was.as_ref().is_some_and(|r| r.pending.is_some());
         let unknown_formula = resumed && !self.formulas.is_empty();
         // No catalog tells which query a view has.
         let query = |s: &Option<DynModelSpec>| s.as_ref().and_then(|s| s.source.clone());
         let unknown_query = resumed && query(&pending.old) != query(&pending.new);
+        // MySQL dropped them before what failed, and may have made new ones.
+        let old_triggers = at_old.is_some_and(|f| {
+            let old = pending.old.as_ref().expect("found by it");
+            wrong_triggers(&self.editor.target, &f.triggers, old).is_none()
+        });
+        let unknown_triggers = triggers && (resumed || kind == DialectKind::Mysql);
         let unchanged = !unknown_formula
             && !unknown_query
+            && !unknown_triggers
+            && (old_triggers || at_old.is_none())
             && match (&pending.old, at_old) {
                 (None, None) => at_new.is_none(),
                 (Some(old), Some(f)) => {
@@ -389,6 +463,7 @@ impl Changer for Run<'_> {
 fn said(e: &ChangeError) -> String {
     match e {
         ChangeError::Failed(e) => e.clone(),
+        ChangeError::NotBegun(e) => e.clone(),
         ChangeError::Busy => "the table was busy".to_owned(),
     }
 }
@@ -450,7 +525,7 @@ impl Run<'_> {
         let table = self.table.to_string();
         match e {
             ChangeError::Busy => DynModelError::Busy { table },
-            ChangeError::Failed(why) => DynModelError::Ddl { table, why },
+            ChangeError::Failed(why) | ChangeError::NotBegun(why) => DynModelError::Ddl { table, why },
         }
     }
 
@@ -481,13 +556,33 @@ impl Run<'_> {
             }
             Ok(())
         };
+        let free = || {
+            reused(self.table)?;
+            match row.is_some_and(|r| r.state != DynState::Dropped) {
+                true => Err(DynModelError::Exists {
+                    table: self.table.to_string(),
+                }),
+                false => Ok(()),
+            }
+        };
+        let same = |old: &DynModelSpec| {
+            let stored = stored()?;
+            match stored == *old {
+                true => Ok(stored),
+                false => Err(DynModelError::Stale {
+                    table: self.table.to_string(),
+                }),
+            }
+        };
         let out = match ask {
+            Ask::MakeOwn { spec, .. } => {
+                free()?;
+                start(None, Some(*spec), vec![DynStep::CreateTable])
+            }
             Ask::Create { spec, .. } => {
-                reused(self.table)?;
-                if row.is_some_and(|r| r.state != DynState::Dropped) {
-                    return Err(DynModelError::Exists {
-                        table: self.table.to_string(),
-                    });
+                free()?;
+                if spec.old_rows.is_some() {
+                    return Err(invalid(self.table, "make it, then use `keep_old_rows`"));
                 }
                 if spec.source.is_some() {
                     let why = "use `create_view` or `create_summary` for a query";
@@ -496,14 +591,11 @@ impl Run<'_> {
                 start(None, Some(*spec), vec![DynStep::CreateTable])
             }
             Ask::CreateFrom { source, reader, .. } => {
-                reused(self.table)?;
-                if row.is_some_and(|r| r.state != DynState::Dropped) {
-                    return Err(DynModelError::Exists {
-                        table: self.table.to_string(),
-                    });
-                }
+                free()?;
                 let specs = specs_in(rows);
-                reader.check(source.query(), |t| specs.get(t.as_str()))?;
+                if let Some(q) = source.query() {
+                    reader.check(q, |t| specs.get(t.as_str()))?;
+                }
                 let spec = self.answer_spec(self.table, &source, &specs)?;
                 start(None, Some(spec), vec![DynStep::CreateTable])
             }
@@ -514,7 +606,7 @@ impl Run<'_> {
                 let source = match &old.source {
                     Some(DynSource::View(_)) => DynSource::View(query),
                     Some(DynSource::Summary(_)) => DynSource::Summary(query),
-                    None => return Err(invalid(self.table, "a plain table has no query")),
+                    _ => return Err(invalid(self.table, "it has no query")),
                 };
                 let mut new = self.answer_spec(self.table, &source, &specs)?;
                 new.indexes.clone_from(&old.indexes);
@@ -530,19 +622,24 @@ impl Run<'_> {
                 start(Some(old), Some(new), steps)
             }
             Ask::Apply { old, new, .. } => {
-                let stored = stored()?;
-                if stored != *old {
-                    return Err(DynModelError::Stale {
-                        table: self.table.to_string(),
-                    });
-                }
+                let stored = same(&old)?;
                 if stored.source.is_some()
                     && (stored.columns != new.columns || !new.checks.is_empty())
                 {
                     return Err(invalid(self.table, "change its query, not its columns"));
                 }
+                self.keeps_old_rows(&stored, &new, rows)?;
                 let DynPlan { steps, losing } = plan(&stored, &new)?;
                 self.may_lose(&losing)?;
+                start(Some(stored), Some(*new), steps)
+            }
+            Ask::Own { old, new } => {
+                let stored = same(&old)?;
+                let mut steps = plan(&stored, &new)?.steps;
+                // Asked again, it makes a missing trigger again.
+                if steps.is_empty() {
+                    steps.push(DynStep::ChangeTriggers);
+                }
                 start(Some(stored), Some(*new), steps)
             }
             Ask::RenameColumn { from, to } => {
@@ -683,18 +780,36 @@ impl Run<'_> {
         let Some(new) = &pending.new else {
             return Ok(());
         };
-        let day_ago = chrono::Utc::now() - chrono::Duration::days(1);
-        let changes = DynChange::objects()
-            .where_(DynChange::at.gt(day_ago))
-            .count(self.pool())
-            .await?;
-        if u64::try_from(changes).unwrap_or(0) >= rules.max_changes {
-            return Err(DynModelError::Limit {
-                what: "changes per day",
-                limit: rules.max_changes,
-            });
-        }
+        may_change(rules, self.pool()).await?;
         crate::model::room_for(new.columns.len(), self.pool())
+    }
+
+    /// The table of old rows has room for `new` already.
+    fn keeps_old_rows(
+        &self,
+        stored: &DynModelSpec,
+        new: &DynModelSpec,
+        rows: &[DynTable],
+    ) -> Result<(), DynModelError> {
+        let table = |s: &DynModelSpec| s.old_rows.as_ref().map(|k| k.table.clone());
+        if table(stored) != table(new) {
+            return Err(invalid(
+                self.table,
+                "use `keep_old_rows` or `stop_keeping` for its old rows",
+            ));
+        }
+        let Some(keep) = table(new) else {
+            return Ok(());
+        };
+        let there = rows.iter().find(|r| r.name == keep.as_str());
+        let there = there.map(DynTable::table_spec).transpose()?;
+        let (places, wide) = fit(new, Some(stored), there.as_ref())?;
+        if Some(&wide) == there.as_ref() && Some(&places) == new.old_rows.as_ref() {
+            return Ok(());
+        }
+        Err(DynModelError::Stale {
+            table: self.table.to_string(),
+        })
     }
 
     /// The live table is what the row says, so the change starts from there.
@@ -719,6 +834,24 @@ impl Run<'_> {
             None => Ok(()),
             Some(why) => Err(self.drifted(why)),
         }
+    }
+
+    /// The formulas with a name that `new` begins to use are the stored ones.
+    async fn known_formulas(
+        &self,
+        old: Option<&DynModelSpec>,
+        new: &DynModelSpec,
+    ) -> Result<(), DynModelError> {
+        fn used(s: &DynModelSpec) -> Vec<&crate::DynFormula> {
+            functions::used(|see| s.each(see))
+        }
+        let before = old.map(used).unwrap_or_default();
+        let mut new = used(new);
+        new.retain(|f| !before.contains(f));
+        if new.is_empty() {
+            return Ok(());
+        }
+        functions::check_stored(self.table, new, &self.editor.functions().await?)
     }
 
     fn drifted(&self, why: String) -> DynModelError {
@@ -750,7 +883,8 @@ impl Run<'_> {
         let target = &self.editor.target;
         let spec = answer_spec(table, source, find, target.kind());
         // Its SQL is not too long; a view's is written again under its names.
-        let short = |s| view_query(target, source.query(), find).map(|_| s);
+        let query = source.query().ok_or("it has no query");
+        let short = |s| view_query(target, query?, find).map(|_| s);
         spec.and_then(short).map_err(|why| invalid(table, why))
     }
 
@@ -773,7 +907,7 @@ impl Run<'_> {
                     table: r.name.clone(),
                 });
             }
-            let q = source.query_mut();
+            let q = source.query_mut().expect("it reads by a query");
             if let Some(old) = old {
                 q.rename_table(old, &new.table);
             }
@@ -823,7 +957,8 @@ impl Run<'_> {
         let find = |t: &DynIdent| specs.get(t.as_str());
         let make = |spec: &DynModelSpec| {
             let source = spec.source.as_ref().expect("a view");
-            let query = view_query(&self.editor.target, source.query(), find);
+            let query = source.query().expect("a view has one");
+            let query = view_query(&self.editor.target, query, find);
             let query = query.map_err(|why| invalid(&spec.table, why))?;
             Ok::<_, DynModelError>(ViewChange::Make {
                 name: spec.table.to_string(),
@@ -840,17 +975,7 @@ impl Run<'_> {
                 out.push(ViewChange::Drop { name });
             }
         }
-        // No view sees an index or a rule for forms.
-        let unseen = |s: &DynStep| {
-            matches!(
-                s,
-                DynStep::AddIndex(_)
-                    | DynStep::DropIndex(_)
-                    | DynStep::ChangeRules(_)
-                    | DynStep::ChangeQuery
-            )
-        };
-        if !p.steps.iter().all(unseen) {
+        if !p.steps.iter().all(is_unseen) {
             for r in self.readers.iter().filter(|r| r.spec.is_view()) {
                 out.push(make(&r.spec)?);
             }
@@ -941,8 +1066,15 @@ impl Run<'_> {
             .steps
             .iter()
             .any(|s| matches!(s, DynStep::RenameTable { .. }));
+        if drops || renames {
+            let keeps = |s: DynModelSpec| s.old_rows.is_some_and(|k| k.table == *self.table);
+            let there = rows.iter().filter(|r| r.state != DynState::Dropped);
+            let there = there.filter(|r| r.table_spec().is_ok_and(keeps));
+            by.extend(there.map(|r| format!("the old rows of {}", r.name)));
+        }
         for r in pointing_to(rows, self.table) {
-            if drops {
+            // Its old rows stay when it goes.
+            if drops && r.kind != KINDS[3] {
                 by.insert(format!("table {}", r.name));
             } else if renames && r.pending.is_some() {
                 return Err(DynModelError::Busy {
@@ -1082,6 +1214,22 @@ impl Run<'_> {
     }
 }
 
+/// The tenant has changes left for today.
+pub(super) async fn may_change(rules: &TableRules, pool: &Pool) -> Result<(), DynModelError> {
+    let day_ago = chrono::Utc::now() - chrono::Duration::days(1);
+    let changes = DynChange::objects()
+        .where_(DynChange::at.gt(day_ago))
+        .count(pool)
+        .await?;
+    if u64::try_from(changes).unwrap_or(0) < rules.max_changes {
+        return Ok(());
+    }
+    Err(DynModelError::Limit {
+        what: "changes per day",
+        limit: rules.max_changes,
+    })
+}
+
 /// Lock the row of `name` until the block ends, or fail at once when a refresh
 /// holds it.
 async fn lock_now(name: &str, pool: &Pool) -> Result<(), DynModelError> {
@@ -1219,20 +1367,23 @@ fn reading<'r>(
     ready.filter_map(move |r| {
         let spec = r.table_spec().ok()?;
         let source = spec.source.clone()?;
-        let reads = source.query().tables().any(|t| tables.contains(&Some(t)));
+        let reads = source.query()?.tables().any(|t| tables.contains(&Some(t)));
         reads.then_some((r, spec, source))
     })
 }
 
 /// `view ud_best` or `summary table ud_totals`, for an error.
-fn named(row: &DynTable) -> String {
-    match row.kind == KINDS[1] {
-        true => format!("view {}", row.name),
-        false => format!("summary table {}", row.name),
-    }
+pub(super) fn named(row: &DynTable) -> String {
+    let what = match row.kind.as_str() {
+        "view" => "view",
+        "summary" => "summary table",
+        _ => "table",
+    };
+    format!("{what} {}", row.name)
 }
 
-/// The other tables with a relation to `table`, by their stored specs.
+/// The other tables with a relation to `table`, by their stored specs, and that
+/// of its old rows.
 fn pointing_to<'r>(
     rows: &'r [DynTable],
     table: &'r DynIdent,
@@ -1244,6 +1395,7 @@ fn pointing_to<'r>(
                 let to =
                     |c: &crate::DynColumn| c.references.as_ref().is_some_and(|r| r.table == *table);
                 s.columns.iter().any(to)
+                    || matches!(&s.source, Some(DynSource::OldRows(of)) if of == table)
             })
     })
 }
@@ -1256,6 +1408,11 @@ fn point_to(spec: &mut DynModelSpec, from: &DynIdent, to: &DynIdent) {
     {
         if r.table == *from {
             r.table = to.clone();
+        }
+    }
+    if let Some(DynSource::OldRows(of)) = &mut spec.source {
+        if of == from {
+            of.clone_from(to);
         }
     }
 }
@@ -1286,6 +1443,10 @@ fn renamed_column(spec: &DynModelSpec, from: &DynIdent, to: &DynIdent) -> DynMod
         }
     }
     out.soft_delete.iter_mut().for_each(swap);
+    out.touched.iter_mut().for_each(swap);
+    if let Some(keep) = &mut out.old_rows {
+        keep.rename_column(from, to);
+    }
     for c in &mut out.checks {
         c.condition.rename_column(from, to);
     }
