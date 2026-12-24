@@ -33,6 +33,8 @@ mod tests;
 mod trigger_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod view_tests;
+#[cfg(all(test, feature = "sqlite", feature = "tenancy"))]
+mod write_tests;
 
 use rustango::__dynmodels::{within, Asks, DdlTarget, TablePlace};
 use rustango::core::Column as _;

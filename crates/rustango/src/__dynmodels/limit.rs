@@ -120,7 +120,7 @@ where
 /// than the statement was made for.
 #[must_use]
 pub fn is_stale_table(e: &ExecError) -> bool {
-    e.is_stale_schema() && !e.is_row_decode()
+    e.is_other_type() || (e.is_stale_schema() && !e.is_row_decode())
 }
 
 /// Another transaction has the lock this statement wanted.

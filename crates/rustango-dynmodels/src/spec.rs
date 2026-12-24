@@ -513,6 +513,10 @@ pub struct DynColumn {
     /// The only texts a form or REST write may give a `String`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// Checks a text must pass, by the names a model's `validators` takes:
+    /// `email`, `url`, `slug` and so on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validators: Vec<String>,
     /// The database calculates it from the other columns of the row; nobody
     /// writes it. Made by [`DynModelSpec::calculated`], which sets the type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -541,6 +545,7 @@ impl DynColumn {
             decimal: None,
             references: None,
             choices: Vec::new(),
+            validators: Vec::new(),
             generated: None,
         }
     }
@@ -616,6 +621,15 @@ impl DynColumn {
     #[must_use]
     pub fn choices(mut self, choices: Vec<String>) -> Self {
         self.choices = choices;
+        self
+    }
+
+    /// Take only a text that this check of the framework passes: `email`,
+    /// `url`, `slug`, `phone_e164`, `hex_color`, `iso_date` and so on. It checks
+    /// what is written from now on, not the rows that are there.
+    #[must_use]
+    pub fn validator(mut self, name: impl Into<String>) -> Self {
+        self.validators.push(name.into());
         self
     }
 

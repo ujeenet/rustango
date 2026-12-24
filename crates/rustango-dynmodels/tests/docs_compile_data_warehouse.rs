@@ -56,6 +56,9 @@ use b_4210e3a8 as margin;
 use b_1208604f as noted;
 use b_66925515 as versions;
 
+use b_5135d4db as some;
+use b_a7185009 as found;
+
 use rustango_dynmodels::{DynModelError, DynState, ReflectOptions};
 use serde_json::json;
 
@@ -241,6 +244,34 @@ async fn the_shop_never_sells_what_it_does_not_have() {
         (Some(&json!(0)), Some(&json!(3)))
     );
     assert_eq!(sales.objects().count(&pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_customer_is_never_there_twice() {
+    use rustango_dynmodels::{DynColumn, DynIdent, DynModelSpec, DynType};
+    let (pool, _folder) = common::new_database().await.unwrap();
+    let tables = setup::editor(&pool, "anna").unwrap();
+    let id = |n: &str| DynIdent::new(n.to_owned()).unwrap();
+    let text = |n: &str| DynColumn::new(id(n), DynType::String).max_length(100);
+    let columns = vec![DynColumn::id(id("id")), text("name"), text("email").unique()];
+    let spec = DynModelSpec::new(id("ud_people"), columns);
+    tables.create(&spec, "").await.unwrap();
+    let people = tables.model("ud_people", ReflectOptions::default()).await;
+    let people = people.unwrap();
+
+    for new in [true, false] {
+        let (ada, made) = found::customer(&people, "ada@example.com", &pool)
+            .await
+            .unwrap();
+        assert_eq!((ada.get("id"), made), (Some(&json!(1)), new));
+    }
+    let ada = found::renamed(&people, "ada@example.com", "Ada L.", &pool).await;
+    assert_eq!(ada.unwrap().get("name"), Some(&json!("Ada L.")));
+    assert_eq!(some::add_the_new(&people, &pool).await.unwrap(), 1);
+    assert_eq!(some::add_the_new(&people, &pool).await.unwrap(), 0);
+    assert_eq!(some::new_names(&people, &pool).await.unwrap(), 2);
+    let ada = people.get(1_i64, &pool).await.unwrap().unwrap();
+    assert_eq!(ada.get("name"), Some(&json!("Ada King")));
 }
 
 #[test]

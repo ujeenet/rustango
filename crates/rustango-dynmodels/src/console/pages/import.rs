@@ -268,7 +268,7 @@ impl Rows {
         let all = all.filter(|by| by.iter().all(open));
         let usable = |by: &&Vec<String>| {
             let by: Vec<&str> = by.iter().map(String::as_str).collect();
-            self.model.unique_key(&by).is_ok()
+            self.model.upsert_key(&by).is_ok()
         };
         Ok(all.filter(usable).map(|by| by.join(",")).collect())
     }

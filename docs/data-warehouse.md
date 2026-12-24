@@ -469,6 +469,10 @@ pub async fn make_orders(tables: &TableEditor) -> Result<DynTable, DynModelError
 
 The database guards the relation. An order for a customer who does not exist is refused.
 
+**Only an e-mail address?** `.validator("email")` lets nothing else in. It is the check that your own
+[models](models.md) use, so it has the same names: `email`, `url`, `slug`, `phone_e164`, `hex_color`, `iso_date` and
+more. A wrong name is refused, and the error lists all of them.
+
 **One to one?** Add `.unique()` to the column. Then each customer has at most one row there, such as one address card.
 
 A relation points only to another table made this way, not to one of your models.
@@ -1124,7 +1128,78 @@ pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> 
   deleted and unchanged: bring it back first if you want it.
 - One change for many rows: `objects().filter("status", "open").update(&patch, pool)`. It gives back how many rows
   matched. The new value can be a formula too, see [below](#take-three-from-stock).
-- A wrong row gives `Row` with its number, and nothing is written.
+- A wrong row gives `Row` with its number, and nothing is written. That is true for each reason: a text outside the
+  `choices`, a text that is too long, a number with too many digits, a broken rule, a value that another row has. Row 1 is
+  the first one.
+
+Sometimes the list has old and new things in it, and the old ones must stay as they are. `insert_missing` puts in only the
+new ones. And when every row gets its own new value, `update_many` finds each row by its `id`:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynModel, DynModelError};
+use serde_json::{json, Map, Value};
+
+/// `rows` in the form that the calls take.
+fn maps(rows: Vec<Value>) -> Vec<Map<String, Value>> {
+    rows.into_iter().filter_map(|row| row.as_object().cloned()).collect()
+}
+
+/// How many were new.
+pub async fn add_the_new(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+    let rows = vec![
+        json!({"name": "Ada", "email": "ada@example.com"}),
+        json!({"name": "Grace", "email": "grace@example.com"}),
+    ];
+    customers.insert_missing(&maps(rows), &["email"], pool).await
+}
+
+/// How many of them were found.
+pub async fn new_names(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+    let rows = vec![json!({"id": 1, "name": "Ada King"}), json!({"id": 2, "name": "Alan T."})];
+    customers.update_many(&maps(rows), pool).await
+}
+```
+
+- `insert_missing` does not touch a row that is there, not even its time of the last change. Two servers may run it with
+  the same list at the same time: each row goes in once.
+- `update_many` changes only the columns you name. A row that is not there is not counted, and a soft-deleted one is an
+  error.
+- Every one of these calls has a form with `_on` at the end: `insert_many_on(&rows, &mut tx)`. It works in a
+  [transaction](transactions.md) that you opened. A wrong row takes back the rows of its own call, and your transaction
+  goes on.
+
+### Find it, or make it
+
+"Give me the tag *red*. If there is none, make one." Easy: look, and insert when nothing is there. But two people can look
+at the same moment, and then both insert. `get_or_create` is safe there: one of them makes the row, both get it.
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynModel, DynModelError, DynRow};
+use serde_json::json;
+
+/// The customer, and `true` when it is a new one.
+pub async fn customer(customers: &DynModel, email: &str, pool: &Pool) -> Result<(DynRow, bool), DynModelError> {
+    let by = json!({"email": email});
+    let defaults = json!({"name": "New customer"});
+    let (by, defaults) = (by.as_object().unwrap(), defaults.as_object().unwrap());
+    customers.get_or_create(by, defaults, pool).await
+}
+
+/// The same, but a customer who is there gets the new name.
+pub async fn renamed(customers: &DynModel, email: &str, name: &str, pool: &Pool) -> Result<DynRow, DynModelError> {
+    let (by, values) = (json!({"email": email}), json!({"name": name}));
+    let (by, values) = (by.as_object().unwrap(), values.as_object().unwrap());
+    let (row, _new) = customers.update_or_create(by, values, pool).await?;
+    Ok(row)
+}
+```
+
+- `by` names the key, or all columns of one unique index. Without one you get `NotUnique`: nothing would stop a second row.
+- `defaults` are used only for a new row. Together with `by` they need every column that an insert needs.
+- Is the row there but soft-deleted? Then you get `Deleted`, not a second one.
+- `get_or_create_on` and `update_or_create_on` work in your open transaction.
 
 ### Take three from stock
 
@@ -1160,7 +1235,7 @@ database lets one buyer in after the other, like a shop with one till.
   `ceil`, for a text that can be too long `substr`. Else you get `InvalidSpec` and nothing is written. A number that is
   too large for its column is an error of the database, and nothing is written either.
 - `where_` works in every query, also before `fetch` and `count`. It reads the columns of this table.
-- Secret columns are not read and not set. A column with `choices` takes only a plain value.
+- Secret columns are not read and not set. A column with `choices` or a validator takes only a plain value.
 
 Do you also write an order? Then the two must succeed or fail together. Inside [`atomic`](transactions.md) every call on
 the same pool belongs to one transaction, runtime tables and your own models alike. With a transaction you opened
@@ -1485,7 +1560,20 @@ pub async fn all_goods(specs: &DynSpecs, pool: &Pool) -> Result<Vec<DynRow>, Dyn
 }
 ```
 
-With `?` in a handler such an error becomes the 503 by itself.
+With `?` in a handler such an error becomes the 503 by itself. `table_changed()` is also `true` when a column got another
+type meanwhile.
+
+The other errors become the right answer too, the same one that `DynRouter` gives:
+
+| What was wrong | Answer |
+|---|---|
+| A value outside the `choices`, too long, with too many digits, or refused by a validator | 422, with the field in `details` |
+| A broken rule that is about one column | 422, with the field in `details` |
+| A broken rule about two or more columns, or a link to a row that is not there | 400 |
+| A value that must be unique and is taken, a soft-deleted key, or a delete of a row that others point to | 409 |
+| The database is away, or two writes were in each other's way | 503 with `Retry-After` |
+
+The words of the database are only in the log. For many rows the text starts with the number: `row 2: invalid input`.
 
 ## What went wrong
 
@@ -1516,8 +1604,11 @@ can show it.
 | `Csv` | The file cannot be read, or a header has no column. `line` tells where. | Look at that line. Name a column, or `skip` it. |
 | `NotImported` | Some rows of the file are wrong, so nothing was saved. | Show the `problems` of the report, or use `keep_good_rows`. |
 | `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
-| `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
+| `NotUnique` | `upsert_many`, `insert_missing`, `get_or_create` or `update_or_create` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
 | `Deleted` | The key is the one of a soft-deleted row. | Bring that row back first, or use another key. |
+| `BrokenRule` | The values break a rule of the table. `columns` says which ones it is about. | Show the text: it has the rule in words. |
+| `StillReferenced` | A delete of a row that rows of other tables point to. | Delete or change those rows first. |
+| `MissingRule` | A spec of your own has a check that the real table does not have. Only the database can keep a check, so nothing would. | Add the check to the table, or take it out of the spec. |
 | `ReadOnly` | A write to a view or a summary table. | Write to the tables it reads. |
 | `TooSlow` | A preview took more than 10 seconds, or a refresh too many minutes. | Ask for fewer rows with `only`, or add an index. |
 | `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
@@ -1596,7 +1687,8 @@ What each database cannot do:
 - A view of PostgreSQL 14 or older reads its tables with the rights of the login that made it.
 - A trigger you wrote by hand is not looked at. The two of rustango are [here](#let-the-database-write-by-itself). If it names a column you drop, it breaks.
 - `choices` are checked by forms, REST and the runtime model. A program that writes to the database by itself can store
-  another text. Use a check to stop that too.
+  another text. Use a check to stop that too. The same is true for validators. A new one checks what is written from then
+  on, not the rows that are there.
 
 ## Backups and `manage` commands
 

@@ -697,6 +697,35 @@ async fn a_broken_rule_is_named<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
 }
 
+/// A validator that code gave a column is asked by the form of a row, and
+/// stays when a person changes the column.
+async fn a_form_asks_the_validators<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let site = Site::open(tt, Side::A);
+    let at = make(&site, "label=People&c0_name=Mail&c0_kind=text&c0_size=40").await;
+    let old = t.tables.get("ud_people").await.unwrap();
+    let old = old.table_spec().unwrap();
+    let mut new = old.clone();
+    new.columns[1].validators = vec!["email".to_owned()];
+    t.tables.apply(&old, &new, DataLoss::Refuse).await.unwrap();
+    let line = "kind=text&size=60";
+    change(&site, &at, "column/mail", line).await.saved();
+    let mail = column_of(&t, "ud_people", "mail").await.unwrap();
+    assert_eq!((mail.max_length, mail.validators.len()), (Some(60), 1));
+
+    site.post("/ud_people", "mail=a%40b.co").await.saved();
+    for uri in ["/ud_people", "/ud_people/1"] {
+        let page = site.post(uri, "mail=nobody").await;
+        assert_ne!(page.status, 303, "{}", page.body);
+        let body = &page.body;
+        assert!(body.contains("Your changes were not saved."), "{body}");
+        assert!(body.contains("value=\"nobody\""), "{body}");
+    }
+    let model = fixture::live(&t.pool, "ud_people").await;
+    let count = model.objects().filter("mail", "a@b.co").count(&t.pool);
+    assert_eq!(count.await.unwrap(), 1);
+}
+
 /// The card "History" also tells who was let in and by whom, once, and not
 /// what is told of another table with the name.
 async fn the_history_tells_who_may_see_a_table<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -929,6 +958,7 @@ rustango::two_tenants_test! {
         a_secret_column_is_on_no_page,
         a_new_table_may_have_an_old_name_and_its_parts,
         a_broken_rule_is_named,
+        a_form_asks_the_validators,
         the_history_tells_who_may_see_a_table,
     ],
 }

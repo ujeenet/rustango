@@ -482,6 +482,58 @@ mod b_44b73bcf {
 }
 
 // use rustango::sql::Pool;
+mod b_5135d4db {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{DynModel, DynModelError};
+    use serde_json::{json, Map, Value};
+
+    /// `rows` in the form that the calls take.
+    fn maps(rows: Vec<Value>) -> Vec<Map<String, Value>> {
+        rows.into_iter().filter_map(|row| row.as_object().cloned()).collect()
+    }
+
+    /// How many were new.
+    pub async fn add_the_new(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+        let rows = vec![
+            json!({"name": "Ada", "email": "ada@example.com"}),
+            json!({"name": "Grace", "email": "grace@example.com"}),
+        ];
+        customers.insert_missing(&maps(rows), &["email"], pool).await
+    }
+
+    /// How many of them were found.
+    pub async fn new_names(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+        let rows = vec![json!({"id": 1, "name": "Ada King"}), json!({"id": 2, "name": "Alan T."})];
+        customers.update_many(&maps(rows), pool).await
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_a7185009 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{DynModel, DynModelError, DynRow};
+    use serde_json::json;
+
+    /// The customer, and `true` when it is a new one.
+    pub async fn customer(customers: &DynModel, email: &str, pool: &Pool) -> Result<(DynRow, bool), DynModelError> {
+        let by = json!({"email": email});
+        let defaults = json!({"name": "New customer"});
+        let (by, defaults) = (by.as_object().unwrap(), defaults.as_object().unwrap());
+        customers.get_or_create(by, defaults, pool).await
+    }
+
+    /// The same, but a customer who is there gets the new name.
+    pub async fn renamed(customers: &DynModel, email: &str, name: &str, pool: &Pool) -> Result<DynRow, DynModelError> {
+        let (by, values) = (json!({"email": email}), json!({"name": name}));
+        let (by, values) = (by.as_object().unwrap(), values.as_object().unwrap());
+        let (row, _new) = customers.update_or_create(by, values, pool).await?;
+        Ok(row)
+    }
+}
+
+// use rustango::sql::Pool;
 mod b_26d37b47 {
     use crate::prelude::*;
     use rustango::sql::Pool;

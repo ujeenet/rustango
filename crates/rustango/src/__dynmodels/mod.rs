@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::core::{
-    intern, is_framework_table, is_temp_table_name, AggregateQuery, BulkInsertQuery, CountQuery,
+    intern, is_framework_table, is_temp_table_name, AggregateQuery, BulkInsertQuery, BulkUpdateQuery, CountQuery,
     DecimalSpec, DeleteQuery, FieldSchema, FieldType, GenericM2MEntry, InsertQuery, Model,
     ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery,
 };
@@ -23,7 +23,7 @@ use crate::migrate::v2::typemap;
 use crate::query::QuerySet;
 use crate::sql::executor::row_to_json::Cell as RowCell;
 use crate::sql::schema_alias::{self, in_tenant_schema};
-use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError, SqlExecutor};
+use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, PoolTx, SchemaAliasError, SqlExecutor};
 
 #[cfg(feature = "admin")]
 mod admin;
@@ -49,8 +49,9 @@ pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use web::{
-    check_cursor_field, check_json_path, mount, not_found, viewset, CallerNeed, RequestPin,
-    RequestRefused, Throttle, WebAnswer,
+    broken_rule_answer, check_cursor_field, check_json_path, database_answer, mount, not_found,
+    refused_value_answer, still_referenced_answer, viewset, with_prefix, CallerNeed, RequestPin, RequestRefused, Throttle,
+    WebAnswer,
 };
 
 #[cfg(test)]
@@ -235,6 +236,14 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         in_tenant_schema(self.schema, run).await.map(drop)
     }
 
+    /// Set values of their own in many rows, found by the key.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn update_many(self, query: &BulkUpdateQuery) -> Result<u64, ExecError> {
+        in_tenant_schema(self.schema, crate::sql::bulk_update_on(query, self.exec)).await
+    }
+
     /// # Errors
     /// [`ExecError`].
     pub async fn update(self, query: &UpdateQuery) -> Result<u64, ExecError> {
@@ -246,6 +255,31 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
     pub async fn delete(self, query: &DeleteQuery) -> Result<u64, ExecError> {
         let run = crate::sql::executor::delete_on(query, self.exec);
         in_tenant_schema(self.schema, run).await
+    }
+}
+
+/// A step of an open transaction that can fail alone.
+pub struct Savepoint(crate::sql::executor::Savepoint);
+
+impl Savepoint {
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn open(tx: &mut PoolTx<'_>) -> Result<Self, ExecError> {
+        crate::sql::executor::Savepoint::open(tx).await.map(Self)
+    }
+
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn keep(self, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
+        self.0.keep(tx).await
+    }
+
+    /// Take the step back; the transaction goes on.
+    ///
+    /// # Errors
+    /// [`ExecError`]: the whole transaction is over.
+    pub async fn undo(self, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
+        self.0.undo(tx).await
     }
 }
 
@@ -495,8 +529,8 @@ pub struct RuleText {
 }
 
 impl RuleText {
-    #[cfg(feature = "_axum")]
-    pub(crate) fn message(&self) -> String {
+    #[must_use]
+    pub fn message(&self) -> String {
         format!("This breaks the rule {}.", self.says)
     }
 }
@@ -504,10 +538,21 @@ impl RuleText {
 /// Why the database refused the values of a row of a table with `rules`, for
 /// people; `None` for any other error. Another row may still go in.
 /// Here because the codes of the drivers are read in the core only.
-#[cfg(feature = "_axum")]
 #[must_use]
 pub fn refused_values(e: &ExecError, rules: &[RuleText]) -> Option<String> {
     e.refused_values(rules)
+}
+
+/// The one of `rules` that refused the write.
+#[must_use]
+pub fn broken_rule<'r>(e: &ExecError, rules: &'r [RuleText]) -> Option<&'r RuleText> {
+    e.broken_rule(rules)
+}
+
+/// A delete the database refused because other rows point to the row.
+#[must_use]
+pub fn is_still_referenced(e: &ExecError) -> bool {
+    e.is_still_referenced()
 }
 
 /// Why `text` cannot be a value of `field`, in words that follow its name;
@@ -706,6 +751,18 @@ pub fn queryset<T: Model>(schema: &'static ModelSchema) -> QuerySet<T> {
 #[must_use]
 pub fn ordered_or_by_pk<T: Model>(qs: QuerySet<T>) -> QuerySet<T> {
     qs.ordered_or_by_pk()
+}
+
+/// The check of texts that a model's `validators` calls `name`, and why it
+/// refuses `text`.
+///
+/// # Errors
+/// The names there are, when this is none of them.
+pub fn named_validator(
+    name: &str,
+    text: Option<&str>,
+) -> Result<(&'static str, Option<String>), String> {
+    crate::core::named_validator(name, text)
 }
 
 /// `seg` is a lookup such as `gte`, not a key path.

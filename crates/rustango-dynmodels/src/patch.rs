@@ -85,7 +85,7 @@ impl DynModel {
             rustango::core::validate_value(self.table(), f, v)?;
             return Ok(value);
         }
-        if f.choices.is_some() || f.min.is_some() || f.max.is_some() {
+        if f.choices.is_some() || !f.validators.is_empty() || f.min.is_some() || f.max.is_some() {
             return Err(bad(
                 "it takes only some values, so set a plain one".to_owned()
             ));

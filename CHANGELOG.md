@@ -90,6 +90,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `.group_by_expr("month", expr)` groups by an expression and returns its value.
 - `decimal_div(a, b)`: a decimal division with 10 places, the same on every database, and `NULL` for a zero divisor.
 - `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks, calculated columns and a history. Queries follow relations, and many rows are written in one call. CSV files are imported and exported. Saved questions are views, and summary tables keep an answer that a job refreshes. A formula can have a name, and the database can keep old versions of a row. New guide: `docs/data-warehouse.md`.
+- Runtime tables: `get_or_create`, `update_or_create`, `insert_missing`, `update_many` and `defer`, the many-row calls in your own transaction (`_on`), and the named validators of a model (`email`, `url`, ...) on a runtime column.
 - `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.

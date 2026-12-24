@@ -106,6 +106,75 @@ fn finite(field: &crate::core::FieldSchema, n: f64) -> Result<serde_json::Value,
         .ok_or_else(|| bad_cell(field, format!("{n} has no JSON form")))
 }
 
+/// Why a cell did not decode: its column has another type than the field, so
+/// the model is out of date and the row is fine.
+#[derive(Debug)]
+pub(crate) struct OtherType(sqlx::error::BoxDynError);
+
+impl std::fmt::Display for OtherType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for OtherType {}
+
+/// `e` as an [`OtherType`] when `other`, or when the cell holds a whole number
+/// that is only too large for the field: no write lets one into its column.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+fn blame<'r, R>(
+    e: sqlx::Error,
+    row: &'r R,
+    cell: Cell<'_>,
+    other: impl FnOnce(&sqlx::Error) -> bool,
+) -> sqlx::Error
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    use crate::core::FieldType;
+    let small = matches!(cell.field.ty, FieldType::I16 | FieldType::I32);
+    if !other(&e) && !(small && row.try_get::<i64, _>(cell.label).is_ok()) {
+        return e;
+    }
+    match e {
+        sqlx::Error::ColumnDecode { index, source } => sqlx::Error::ColumnDecode {
+            index,
+            source: Box::new(OtherType(source)),
+        },
+        e => e,
+    }
+}
+
+/// The driver saw a value of another type than the one asked for.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn is_mismatch(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::ColumnDecode { source, .. }
+        if source.to_string().starts_with("mismatched types"))
+}
+
+/// SQLite takes a value of any type into any column, so there only the
+/// column's declared type tells whether it still holds `ty`.
+#[cfg(feature = "sqlite")]
+fn sqlite_declares_other(row: &sqlx::sqlite::SqliteRow, cell: Cell<'_>) -> bool {
+    use crate::core::FieldType as F;
+    use sqlx::{Column as _, Row as _, TypeInfo as _};
+    let Ok(column) = row.try_column(cell.label) else {
+        return false;
+    };
+    // `NULL` is a declared type the driver does not know, such as a decimal.
+    let live = column.type_info().name();
+    match cell.field.ty {
+        F::I16 | F::I32 | F::I64 => !matches!(live, "INTEGER" | "NULL"),
+        F::F32 | F::F64 => !matches!(live, "REAL" | "NULL"),
+        F::Bool => !matches!(live, "BOOLEAN" | "INTEGER" | "NULL"),
+        F::String => live != "TEXT",
+        F::Binary => !matches!(live, "BLOB" | "NULL"),
+        _ => matches!(live, "INTEGER" | "REAL" | "BOOLEAN" | "BLOB"),
+    }
+}
+
 fn bad_cell(field: &crate::core::FieldSchema, why: String) -> sqlx::Error {
     sqlx::Error::ColumnDecode {
         index: format!("{:?}", field.column),
@@ -171,7 +240,8 @@ where
     use crate::core::FieldType;
     use serde_json::{json, Value};
     let mut map = serde_json::Map::new();
-    for Cell { field, label, key } in cells {
+    for cell in cells {
+        let Cell { field, label, key } = cell;
         if cell_is_null(row, label) {
             map.insert(key.to_owned(), Value::Null);
             continue;
@@ -221,6 +291,7 @@ where
             | FieldType::Vector(_)
             | FieldType::Geometry(_) => pg_only(row, field, label),
         };
+        let value = value.map_err(|e| blame(e, row, cell, is_mismatch));
         map.insert(key.to_owned(), decode.on_bad.settle(value)?);
     }
     Ok(Value::Object(map))
@@ -405,7 +476,8 @@ fn row_to_json_sqlite_with<'a>(
         cell.or_else(|_| row.try_get::<String, _>(col).map(|s| json!(s)))
     };
     let mut map = serde_json::Map::new();
-    for Cell { field, label, key } in cells {
+    for cell in cells {
+        let Cell { field, label, key } = cell;
         if cell_is_null(row, label) {
             map.insert(key.to_owned(), Value::Null);
             continue;
@@ -472,6 +544,8 @@ fn row_to_json_sqlite_with<'a>(
             | FieldType::Vector(_)
             | FieldType::Geometry(_) => Ok(Value::Null),
         };
+        let value =
+            value.map_err(|e| blame(e, row, cell, |_| sqlite_declares_other(row, cell)));
         map.insert(key.to_owned(), decode.on_bad.settle(value)?);
     }
     Ok(Value::Object(map))

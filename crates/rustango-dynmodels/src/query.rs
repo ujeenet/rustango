@@ -35,8 +35,16 @@ pub struct DynQuerySet {
     /// The table and the credential column a filter, search or order named.
     touched: Option<(&'static str, String)>,
     pub(super) joins: Vec<Joined>,
-    /// What a row holds; every plain column of the model by default.
-    columns: Option<Vec<String>>,
+    columns: Columns,
+    lock: bool,
+}
+
+/// What a row holds.
+#[derive(Clone, Default)]
+struct Columns {
+    /// Every plain column of the model by default.
+    only: Option<Vec<String>>,
+    but: Vec<String>,
 }
 
 impl std::fmt::Debug for DynQuerySet {
@@ -57,8 +65,22 @@ impl DynQuerySet {
             error: None,
             touched: None,
             joins: Vec::new(),
-            columns: None,
+            columns: Columns::default(),
+            lock: false,
         }
+    }
+
+    /// Also the rows marked as deleted.
+    pub(crate) fn every_row(mut self) -> Self {
+        self.qs = self.qs.with_trashed();
+        self
+    }
+
+    /// Keep the rows as they are until the transaction ends, and read what
+    /// others wrote since it began.
+    pub(crate) fn locked(mut self) -> Self {
+        self.lock = true;
+        self
     }
 
     /// Keep the first refusal; remember a credential field it names.
@@ -113,7 +135,15 @@ impl DynQuerySet {
     /// Read only these columns, also of joined tables: `customer.city`.
     #[must_use]
     pub fn columns(mut self, names: &[&str]) -> Self {
-        self.columns = Some(names.iter().map(|&n| n.to_owned()).collect());
+        self.columns.only = Some(names.iter().map(|&n| n.to_owned()).collect());
+        self
+    }
+
+    /// Read every column but these, such as a long text a list does not show.
+    #[must_use]
+    pub fn defer(mut self, names: &[&str]) -> Self {
+        let names = names.iter().map(|&n| n.to_owned());
+        self.columns.but.extend(names);
         self
     }
 
@@ -330,24 +360,32 @@ impl DynQuerySet {
 
     /// For totals, which choose columns of their own.
     pub(super) fn columns_of_totals(mut self) -> Self {
-        self.columns = None;
+        self.columns = Columns::default();
         self
     }
 
     /// What a row holds.
     fn picked(&self) -> Result<Vec<Picked>, DynModelError> {
-        let Some(names) = &self.columns else {
-            return Ok(self
-                .model
-                .read_fields(self.secrets)
-                .map(Picked::own)
-                .collect());
+        let mut out = match &self.columns.only {
+            Some(names) => self.picked_only(names)?,
+            None => {
+                let own = self.model.read_fields(self.secrets);
+                own.map(Picked::own).collect()
+            }
         };
-        if names.is_empty() {
-            let why = "`columns` needs at least one".to_owned();
+        for name in &self.columns.but {
+            join::place(&self.model, &self.joins, name)?;
+        }
+        out.retain(|p| !self.columns.but.contains(&p.name));
+        if out.is_empty() {
+            let why = "a row needs at least one column".to_owned();
             let table = self.model.table().to_owned();
             return Err(DynModelError::Join { table, why });
         }
+        Ok(out)
+    }
+
+    fn picked_only(&self, names: &[String]) -> Result<Vec<Picked>, DynModelError> {
         let mut out: Vec<Picked> = Vec::new();
         for name in names {
             let place = join::place(&self.model, &self.joins, name)?;
@@ -401,7 +439,8 @@ impl DynQuerySet {
     /// Read `field` too.
     #[cfg(feature = "tables")]
     pub(crate) fn also(mut self, field: &FieldSchema) -> Self {
-        if let Some(names) = &mut self.columns {
+        self.columns.but.retain(|n| n != field.name);
+        if let Some(names) = &mut self.columns.only {
             if !names.iter().any(|n| n == field.name) {
                 names.push(field.name.to_owned());
             }
@@ -414,6 +453,7 @@ impl DynQuerySet {
         let fields = self.picked()?;
         let mut select = self.qs.compile()?;
         select.search = self.search.map(|(cols, q)| SearchClause::new(cols, q));
+        select.lock_mode = self.lock.then(super::bulk::locked);
         let own = fields.iter().filter(|p| p.of.is_none());
         select.projection = Some(own.map(|p| p.field.column).collect());
         for join in &mut select.joins {
@@ -510,7 +550,8 @@ impl DynQuerySet {
     /// model's rows are deleted for real: set the column to retire one.
     ///
     /// # Errors
-    /// As [`Self::count`].
+    /// As [`Self::count`]; [`DynModelError::StillReferenced`] when other rows
+    /// point to one of them.
     pub async fn delete(self, pool: &Pool) -> Result<u64, DynModelError> {
         self.delete_on(pool).await
     }
@@ -519,8 +560,9 @@ impl DynQuerySet {
     /// As [`Self::count`].
     pub async fn delete_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<u64, DynModelError> {
         let run = self.model.on(exec)?;
+        let model = self.model.clone();
         let delete = self.compile_write()?;
-        Ok(run.delete(&delete).await?)
+        run.delete(&delete).await.map_err(|e| model.not_deleted(e))
     }
 
     /// The rows a write touches, as a delete of them.
@@ -567,7 +609,7 @@ impl DynQuerySet {
         if query.set.is_empty() {
             return Ok(0);
         }
-        Ok(run.update(&query).await?)
+        run.update(&query).await.map_err(|e| model.refused(e))
     }
 
     /// The `UPDATE` that sets `patch` in the matching rows.

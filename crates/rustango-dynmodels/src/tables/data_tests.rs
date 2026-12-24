@@ -333,7 +333,8 @@ async fn many_rows_are_written_at_once() {
         // The second statement fails, and the first goes back too.
         let mut twice = vec![good(9001), good(3)];
         twice[1].insert("stock".to_owned(), json!(1));
-        refused!(goods.insert_many(&twice, pool).await, Exec, at);
+        let said = refused!(goods.insert_many(&twice, pool).await, Row, at);
+        assert!(said.starts_with("row 2: "), "{at}: {said}");
         let mut wrong = vec![good(9001), good(9002)];
         wrong[1].insert("price".to_owned(), json!("much"));
         let said = refused!(goods.insert_many(&wrong, pool).await, Row, at);

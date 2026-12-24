@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use rustango::__dynmodels::named_validator;
 use rustango::sql::DialectKind;
 
 use super::expr::{DynExpr, DynValue};
@@ -62,6 +63,45 @@ impl DynColumn {
         self.secret || rustango::__dynmodels::is_credential_name(self.name.as_str())
     }
 
+    /// Its validators are known ones, and its own texts pass them.
+    pub(crate) fn check_validators(&self) -> Result<(), String> {
+        if self.validators.is_empty() {
+            return Ok(());
+        }
+        if self.ty != DynType::String || self.generated.is_some() {
+            return Err(format!(
+                "column `{}` has validators, which only a written text has",
+                self.name
+            ));
+        }
+        let default = match &self.default {
+            Some(DynDefault::Value(DynValue::Text(s))) => Some(s.as_str()),
+            _ => None,
+        };
+        let texts = self.choices.iter().map(String::as_str).chain(default);
+        for name in &self.validators {
+            for text in std::iter::once(None).chain(texts.clone().map(Some)) {
+                match named_validator(name, text) {
+                    Err(all) => {
+                        return Err(format!(
+                            "column `{}`: no validator is called `{name}`, only {all}",
+                            self.name
+                        ))
+                    }
+                    Ok((_, Some(why))) => {
+                        return Err(format!(
+                            "column `{}`: its own `{}` is refused: {why}",
+                            self.name,
+                            text.unwrap_or_default()
+                        ))
+                    }
+                    Ok((_, None)) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check(&self, kind: DialectKind) -> Result<(), String> {
         lowercase(&self.name)?;
         self.name.as_column().map_err(|e| e.to_string())?;
@@ -106,6 +146,7 @@ impl DynColumn {
         if let Some(d) = &self.default {
             self.check_default(d)?;
         }
+        self.check_validators()?;
         if let Some(r) = &self.references {
             lowercase(&r.table)?;
             if self.primary_key || self.default.is_some() || self.is_hidden() {

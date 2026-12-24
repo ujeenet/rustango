@@ -135,9 +135,40 @@ impl Joined {
                 op: f.op,
                 rhs: Expr::Literal(f.value),
             },
+            // A part of a date, or a key of a JSON value.
+            WhereExpr::ExprCompare { lhs, op, rhs } => WhereExpr::ExprCompare {
+                lhs: self.lift_expr(lhs)?,
+                op,
+                rhs: self.lift_expr(rhs)?,
+            },
             WhereExpr::And(xs) => WhereExpr::And(all(xs)?),
             WhereExpr::Or(xs) => WhereExpr::Or(all(xs)?),
             WhereExpr::Not(x) => WhereExpr::Not(Box::new(self.lift(*x)?)),
+            _ => return None,
+        })
+    }
+
+    fn lift_expr(&self, expr: Expr) -> Option<Expr> {
+        let boxed = |e: Expr| self.lift_expr(e).map(Box::new);
+        Some(match expr {
+            Expr::Literal(_) => expr,
+            Expr::Column(c) => aliased(self.alias, c),
+            Expr::Function { kind, args } => Expr::Function {
+                kind,
+                args: args
+                    .into_iter()
+                    .map(|a| self.lift_expr(a))
+                    .collect::<Option<_>>()?,
+            },
+            Expr::Cast { expr, ty } => Expr::Cast {
+                expr: boxed(*expr)?,
+                ty,
+            },
+            Expr::JsonPath { source, path, as_ } => Expr::JsonPath {
+                source: boxed(*source)?,
+                path,
+                as_,
+            },
             _ => return None,
         })
     }

@@ -7,11 +7,11 @@ use std::pin::Pin;
 use serde_json::{Map, Value};
 
 use super::{DynModel, DynModelError, DynRow};
-use rustango::__dynmodels::JsonBody;
+use rustango::__dynmodels::{self as seam, JsonBody};
 use rustango::core::{
     Assignment, DeleteQuery, FieldSchema, InsertQuery, SqlValue, UpdateQuery, WhereExpr,
 };
-use rustango::sql::{Pool, ReusableExecutor};
+use rustango::sql::{ExecError, Pool, ReusableExecutor};
 
 /// A write. Boxed as `Send` here, for any executor: a caller's own future then
 /// needs no proof about the executor, and it can be spawned.
@@ -63,6 +63,26 @@ impl DynModel {
                 field: name.to_owned(),
             }),
         }
+    }
+
+    /// `e` of a write: a broken rule in words, or the error itself.
+    pub(crate) fn refused(&self, e: ExecError) -> DynModelError {
+        match seam::broken_rule(&e, &self.links.rules) {
+            Some(rule) => DynModelError::BrokenRule {
+                columns: rule.columns.clone(),
+                why: rule.message(),
+            },
+            None => e.into(),
+        }
+    }
+
+    /// `e` of a delete.
+    pub(crate) fn not_deleted(&self, e: ExecError) -> DynModelError {
+        if seam::is_still_referenced(&e) {
+            let table = self.table().to_owned();
+            return DynModelError::StillReferenced { table };
+        }
+        e.into()
     }
 
     fn set(&self, members: &JsonBody) -> Result<Vec<Assignment>, DynModelError> {
@@ -140,6 +160,8 @@ impl DynModel {
     /// [`DynModelError::UnknownField`] for a key that is no writable column,
     /// [`DynModelError::CredentialField`] for a credential,
     /// [`DynModelError::Form`] for a missing or mistyped value,
+    /// [`DynModelError::Query`] or [`DynModelError::Exec`] for one the column
+    /// does not take, [`DynModelError::BrokenRule`],
     /// [`DynModelError::NoSinglePrimaryKey`] for a table without one, else as
     /// [`super::DynQuerySet::fetch`].
     pub async fn insert(
@@ -180,7 +202,8 @@ impl DynModel {
                 .into_iter()
                 .unzip();
             let q = InsertQuery::new(self.schema, columns, values);
-            let pk = self.on(exec.again())?.insert(q, key).await?;
+            let pk = self.on(exec.again())?.insert(q, key).await;
+            let pk = pk.map_err(|e| self.refused(e))?;
             self.objects()
                 .filter(key.name, pk)
                 .first_on(exec.again())
@@ -227,7 +250,8 @@ impl DynModel {
             let read_pk = members.read(key)?.unwrap_or(pk);
             if !set.is_empty() {
                 let q = UpdateQuery::new(self.schema, set, where_clause);
-                self.on(exec.again())?.update(&q).await?;
+                let done = self.on(exec.again())?.update(&q).await;
+                done.map_err(|e| self.refused(e))?;
             }
             Ok(self
                 .objects()
@@ -269,11 +293,13 @@ impl DynModel {
                 Some(col) => {
                     let stamp = Assignment::new(col, SqlValue::DateTime(chrono::Utc::now()));
                     let q = UpdateQuery::new(self.schema, vec![stamp], where_clause);
-                    self.on(exec.again())?.update(&q).await?
+                    let done = self.on(exec.again())?.update(&q).await;
+                    done.map_err(|e| self.refused(e))?
                 }
                 None => {
                     let q = DeleteQuery::new(self.schema, where_clause);
-                    self.on(exec.again())?.delete(&q).await?
+                    let done = self.on(exec.again())?.delete(&q).await;
+                    done.map_err(|e| self.not_deleted(e))?
                 }
             };
             Ok(n > 0)

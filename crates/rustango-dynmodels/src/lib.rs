@@ -22,6 +22,7 @@ mod join;
 mod model;
 mod named;
 mod names;
+mod or_create;
 mod patch;
 mod plan;
 mod query;

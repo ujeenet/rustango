@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::http::request::Parts;
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt as _;
@@ -11,8 +12,41 @@ use tower::ServiceExt as _;
 use super::{DdlTarget, RuleText, TenantPin};
 use crate::api::viewset::{PinnedRequest, RuntimePin, StaleSchema, ThrottleStore, ViewSet};
 use crate::auth::access::{check_codenames, Caller, Need, Outcome, RequestPerms};
-use crate::core::{JsonAs, ModelSchema};
-use crate::sql::Pool;
+use crate::core::{JsonAs, ModelSchema, QueryError};
+use crate::http::api_errors::ApiError;
+use crate::sql::{ExecError, Pool};
+
+/// The answer to a failed statement, as a REST view gives it: a lost conflict or
+/// an outage is a `503`, a double value a `409`, a refused one a `400`.
+#[must_use]
+pub fn database_answer(context: &str, e: &ExecError) -> ApiError {
+    ApiError::database(context, e, StatusCode::BAD_REQUEST)
+}
+
+/// The answer to a delete of a row that others point to.
+#[must_use]
+pub fn still_referenced_answer() -> ApiError {
+    ApiError::conflict(crate::sql::STILL_REFERENCED)
+}
+
+/// The answer to a value a field refuses; `None` when `e` is another error.
+#[must_use]
+pub fn refused_value_answer(e: &QueryError) -> Option<ApiError> {
+    let (field, message) = e.value_rejection()?;
+    Some(ApiError::field(field, message))
+}
+
+/// The answer to a broken rule over `columns`.
+#[must_use]
+pub fn broken_rule_answer(columns: &[String], message: String) -> ApiError {
+    ApiError::broken_rule(columns, message, StatusCode::BAD_REQUEST)
+}
+
+/// `e` with `prefix` before its message, such as the number of a row.
+#[must_use]
+pub fn with_prefix(e: ApiError, prefix: &str) -> ApiError {
+    e.map_message(|m| format!("{prefix}{m}"))
+}
 
 /// One request's pool and its tenant, found together.
 pub struct RequestPin(PinnedRequest);

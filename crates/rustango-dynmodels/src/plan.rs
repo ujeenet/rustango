@@ -27,7 +27,7 @@ pub enum DynStep {
     ChangeDefault(DynIdent),
     ChangeUnique(DynIdent),
     ChangeOnDelete(DynIdent),
-    /// Its secret mark or choices, which no database holds.
+    /// Its secret mark, choices or validators, which no database holds.
     ChangeRules(DynIdent),
     AddIndex(DynIdent),
     DropIndex(DynIdent),
@@ -287,7 +287,7 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
         if was.references != c.references {
             steps.push(DynStep::ChangeOnDelete(c.name.clone()));
         }
-        if was.choices != c.choices || was.secret != c.secret {
+        if was.choices != c.choices || was.validators != c.validators || was.secret != c.secret {
             steps.push(DynStep::ChangeRules(c.name.clone()));
         }
     }

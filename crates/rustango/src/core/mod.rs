@@ -82,6 +82,8 @@ pub use text_enum::{TextEnum, UnknownVariant};
 #[doc(hidden)]
 pub use validate::names as __validator_names;
 pub use validate::validate_value;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use validate::named_validator;
 pub use value::SqlValue;
 #[doc(hidden)]
 pub use value::__json_value;

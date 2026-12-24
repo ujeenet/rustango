@@ -3756,6 +3756,8 @@ where
 }
 
 mod get_or_create;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use get_or_create::Savepoint;
 pub use get_or_create::{
     get_or_create, get_or_create_as, get_or_create_tx, update_or_create, update_or_create_tx,
 };

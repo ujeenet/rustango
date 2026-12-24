@@ -74,7 +74,7 @@ async fn ten_links_cost_a_few_queries() {
         let id = || DynColumn::id(DynIdent::column("id").unwrap());
         for t in ["ud_many".to_owned(), "ud_none".to_owned()]
             .into_iter()
-            .chain((0..10).map(|n| format!("ud_to{n}")))
+            .chain((0..10).rev().map(|n| format!("ud_to{n}")))
         {
             drop_table(&pool, &t).await;
         }
