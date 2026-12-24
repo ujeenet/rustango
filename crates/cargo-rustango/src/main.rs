@@ -1983,6 +1983,51 @@ mod tests {
         assert!(validate_alias("rgo", DepName::Rustango).is_ok());
     }
 
+    /// A `#123` means nothing in the user's project. A colour such as
+    /// `#2c6fb0` or `#333` in CSS is no reference.
+    #[test]
+    fn generated_files_name_no_issue_of_ours() {
+        fn issue_refs(body: &str) -> Vec<&str> {
+            body.lines()
+                .filter(|l| {
+                    l.split('#').skip(1).any(|rest| {
+                        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                        let after = rest[digits..].chars().next();
+                        (3..=5).contains(&digits)
+                            && !after.is_some_and(|c| c.is_alphanumeric() || c == ';')
+                    })
+                })
+                .collect()
+        }
+        assert_eq!(issue_refs("ok (#1309).\n#2c6fb0 #333; # 123\n#77").len(), 1);
+
+        let work = std::env::temp_dir().join(format!("rustango-refs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        for (label, template, _) in wizard::TEMPLATES {
+            for (backend_label, backend, _) in wizard::BACKENDS {
+                let root = work.join(format!("{label}-{backend_label}"));
+                fs::create_dir_all(&root).unwrap();
+                let args = ["app".to_owned()];
+                let mut args = parse_new_args(&args, false).unwrap();
+                (args.template, args.backend) = (*template, *backend);
+                write_project(&root, &args).unwrap();
+                let mut dirs = vec![root];
+                while let Some(dir) = dirs.pop() {
+                    for entry in fs::read_dir(dir).unwrap() {
+                        let path = entry.unwrap().path();
+                        if path.is_dir() {
+                            dirs.push(path);
+                        } else if let Ok(body) = fs::read_to_string(&path) {
+                            let refs = issue_refs(&body);
+                            assert!(refs.is_empty(), "{}: {refs:?}", path.display());
+                        }
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&work);
+    }
+
     /// `--rustango-path` is data, not TOML: backslashes and quotes must
     /// survive into a manifest cargo can read.
     #[test]
