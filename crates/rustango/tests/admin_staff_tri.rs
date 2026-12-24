@@ -290,6 +290,7 @@ async fn staff(pool: &Pool, prefix: &str, codenames: &[&str]) -> AdminUser {
 
 struct Reply {
     status: StatusCode,
+    location: String,
     body: String,
     session: Option<String>,
 }
@@ -311,6 +312,11 @@ async fn send(app: &Router, method: &str, uri: &str, form: &str, cookie: &str) -
         .await
         .unwrap();
     let status = res.status();
+    let location = res
+        .headers()
+        .get(header::LOCATION)
+        .map(|v| v.to_str().unwrap().to_owned())
+        .unwrap_or_default();
     let session = res
         .headers()
         .get_all(header::SET_COOKIE)
@@ -324,6 +330,7 @@ async fn send(app: &Router, method: &str, uri: &str, form: &str, cookie: &str) -
         .replace("&#x60;", "`");
     Reply {
         status,
+        location,
         body,
         session,
     }
@@ -346,6 +353,13 @@ async fn login(app: &Router, u: &AdminUser) -> String {
 
 async fn get(app: &Router, uri: &str, cookie: &str) -> Reply {
     send(app, "GET", uri, "", cookie).await
+}
+
+/// Where a saved `form` sends the user.
+async fn redirect(app: &Router, uri: &str, form: &str, cookie: &str) -> String {
+    let r = send(app, "POST", uri, form, cookie).await;
+    assert!(r.status.is_redirection(), "{uri}: {} {}", r.status, r.body);
+    r.location
 }
 
 async fn note(pool: &Pool, body: &str) -> i64 {
@@ -1177,9 +1191,68 @@ async fn own_pages_close_the_generic_ones(pool: &Pool) {
     assert!(viewset.is_err(), "a ViewSet served it");
 }
 
+/// The edit form shows only what the save takes: no blank inline row without
+/// `add`, no Delete box without `delete`, no way to a page that is refused.
+async fn a_form_offers_only_what_its_user_may_do(pool: &Pool) {
+    let mut shelf = Shelf {
+        id: Auto::default(),
+        name: "s".into(),
+    };
+    shelf.insert(pool).await.expect("shelf");
+    let id = *shelf.id.get().expect("pk");
+    let mut book = Book {
+        id: Auto::default(),
+        shelf_id: id,
+        title: "t".into(),
+    };
+    book.insert(pool).await.expect("book");
+    let app = staff_app(pool);
+    let edit = [
+        "ast_shelf.view",
+        "ast_shelf.change",
+        "ast_book.view",
+        "ast_book.change",
+    ];
+    let low = login(&app, &staff(pool, "low", &edit).await).await;
+    let all: Vec<&str> = edit
+        .into_iter()
+        .chain(["ast_shelf.add", "ast_book.add", "ast_book.delete"])
+        .collect();
+    let high = login(&app, &staff(pool, "high", &all).await).await;
+    for (who, offered) in [(&low, false), (&high, true)] {
+        let r = get(&app, &format!("/ast_shelf/{id}/edit"), who).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        // The stored row stays editable.
+        for name in ["ast_book-0-id", "ast_book-0-title"] {
+            assert!(r.body.contains(&format!(r#"name="{name}""#)), "{name}");
+        }
+        for name in ["ast_book-1-title", "ast_book-0-DELETE", "_addanother"] {
+            let there = r.body.contains(&format!(r#"name="{name}""#));
+            assert_eq!(there, offered, "{name}: {}", r.body);
+        }
+    }
+    // Posted all the same, "add another" ends on a page this user may open.
+    let uri = format!("/ast_shelf/{id}");
+    let to = redirect(&app, &uri, "_csrf=t&name=s2&_addanother=1", &low).await;
+    assert_eq!(to, "/ast_shelf?_notice=saved");
+    let to = redirect(&app, &uri, "_csrf=t&name=s3&_addanother=1", &high).await;
+    assert_eq!(to, "/ast_shelf/new?_notice=saved");
+    // A creator who may not change goes to the detail page, not the form.
+    let add = login(
+        &app,
+        &staff(pool, "add", &["ast_shelf.view", "ast_shelf.add"]).await,
+    )
+    .await;
+    let to = redirect(&app, "/ast_shelf", "_csrf=t&name=n&_continue=1", &add).await;
+    assert!(!to.contains("/edit"), "{to}");
+    let to = redirect(&app, "/ast_shelf", "_csrf=t&name=n&_continue=1", &high).await;
+    assert!(to.ends_with("/edit?_notice=created"), "{to}");
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        a_form_offers_only_what_its_user_may_do,
         strict_default_refuses_staff,
         access_admin_needs_the_codename,
         nothing_shared_shows_the_empty_state,

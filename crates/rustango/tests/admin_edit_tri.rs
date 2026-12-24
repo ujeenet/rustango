@@ -276,9 +276,65 @@ pub struct Note {
     pub score: Option<f64>,
 }
 
+/// Text an input cannot show whole, in a form and in an inline row.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "aed_paint",
+    admin(formfield_overrides = "shade:color, level:range, mail:email")
+)]
+#[allow(dead_code)]
+pub struct Paint {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+    #[rustango(max_length = 60)]
+    pub mail: String,
+    #[rustango(max_length = 20)]
+    pub shade: Option<String>,
+    pub level: i32,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aed_coat", admin(formfield_overrides = "shade:color"))]
+#[allow(dead_code)]
+pub struct Coat {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "aed_paint", on = "id")]
+    pub paint_id: i64,
+    #[rustango(max_length = 40)]
+    pub label: String,
+    #[rustango(max_length = 20)]
+    pub shade: String,
+}
+
+rustango::register_admin_inline!(
+    parent = "aed_paint",
+    child = "aed_coat",
+    fk = "paint_id",
+    fields = &["label", "shade"],
+);
+
+/// A typed password beside a field the server refuses.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aed_vault", admin(formfield_overrides = "pin:password"))]
+#[allow(dead_code)]
+pub struct Vault {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub size: i32,
+    #[rustango(max_length = 32)]
+    pub pin: String,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     fresh_table::<Note>(pool).await;
+    fresh_table::<Vault>(pool).await;
+    drop_table(pool, "aed_coat").await;
+    fresh_table::<Paint>(pool).await;
+    fresh_table::<Coat>(pool).await;
     drop_table(pool, "aed_slugref").await;
     fresh_table::<Slugged>(pool).await;
     fresh_table::<SlugRef>(pool).await;
@@ -711,6 +767,165 @@ async fn untouched_empty_string_is_kept(pool: &Pool) {
         );
         row.delete(pool).await.expect("delete");
     }
+}
+
+/// What a browser posts back for every control of an untouched form: a
+/// one-line input drops line breaks, an email its outer spaces, a colour
+/// or a slider what it cannot show. Unticked boxes are left out.
+fn browser_form(html: &str, names: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for name in names {
+        let Some(tag) = control(html, name) else {
+            continue;
+        };
+        if tag.contains(r#"type="checkbox""#) {
+            if tag.contains(" checked") {
+                out.push(((*name).to_owned(), "1".to_owned()));
+            }
+            continue;
+        }
+        let mut v = shown(html, name);
+        if tag.starts_with("<input") {
+            v = v.replace(['\r', '\n'], "");
+        }
+        if tag.contains(r#"type="email""#) {
+            v = v.trim().to_owned();
+        }
+        if tag.contains(r#"type="color""#) {
+            let plain = v.len() == 7 && v.starts_with('#');
+            v = if plain {
+                v.to_lowercase()
+            } else {
+                "#000000".to_owned()
+            };
+        }
+        if tag.contains(r#"type="range""#) {
+            v = v.parse::<i64>().unwrap().clamp(0, 100).to_string();
+        }
+        out.push(((*name).to_owned(), v));
+    }
+    out
+}
+
+const PAINT: &[&str] = &[
+    "name",
+    "mail",
+    "shade",
+    "keep-shade",
+    "level",
+    "keep-level",
+    "aed_coat-TOTAL_FORMS",
+    "aed_coat-INITIAL_FORMS",
+    "aed_coat-0-id",
+    "aed_coat-0-label",
+    "aed_coat-0-shade",
+    "aed_coat-0-keep-shade",
+];
+
+/// A paint with one coat, all in values an input would change.
+async fn seed_paint(pool: &Pool, shade: &str, level: i32) -> i64 {
+    let mut p = Paint {
+        id: Auto::default(),
+        name: "one\ntwo".into(),
+        mail: " a@b.example ".into(),
+        shade: Some(shade.into()),
+        level,
+    };
+    p.insert(pool).await.expect("paint");
+    let id = *p.id.get().expect("pk");
+    let mut c = Coat {
+        id: Auto::default(),
+        paint_id: id,
+        label: "up\r\ndown".into(),
+        shade: shade.into(),
+    };
+    c.insert(pool).await.expect("coat");
+    id
+}
+
+async fn paint(pool: &Pool, id: i64) -> (Paint, Coat) {
+    let p = Paint::objects()
+        .filter("id", id)
+        .fetch(pool)
+        .await
+        .expect("paint")
+        .remove(0);
+    let c = Coat::objects()
+        .filter("paint_id", id)
+        .fetch(pool)
+        .await
+        .expect("coat")
+        .remove(0);
+    (p, c)
+}
+
+/// An untouched save keeps text with line breaks or outer spaces, and a
+/// colour or a number its input cannot show; in an inline row too.
+async fn untouched_values_an_input_would_change_are_kept(pool: &Pool) {
+    for (shade, level) in [("red", 500), ("#F00", -7), ("#AABBCC", 40)] {
+        let id = seed_paint(pool, shade, level).await;
+        let (status, html) = send(pool, "GET", &format!("/aed_paint/{id}/edit"), "").await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        let form = browser_form(&html, PAINT);
+        let form: Vec<(&str, String)> = form.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let (status, body) = send(pool, "POST", &format!("/aed_paint/{id}"), &encode(&form)).await;
+        assert!(status.is_redirection(), "{shade}: {status}: {body}");
+        let (p, c) = paint(pool, id).await;
+        assert_eq!(
+            (p.name.as_str(), p.mail.as_str()),
+            ("one\ntwo", " a@b.example ")
+        );
+        assert_eq!((p.shade.as_deref(), p.level), (Some(shade), level));
+        assert_eq!((c.label.as_str(), c.shade.as_str()), ("up\r\ndown", shade));
+    }
+}
+
+/// Unticking "Keep" saves the picked colour and number.
+async fn a_new_colour_replaces_a_kept_one(pool: &Pool) {
+    let id = seed_paint(pool, "red", 500).await;
+    let (_, html) = send(pool, "GET", &format!("/aed_paint/{id}/edit"), "").await;
+    assert!(html.contains("Keep <code>red</code>"), "{html}");
+    assert!(html.contains("Keep <code>500</code>"), "{html}");
+    let picked = |k: &str| match k {
+        k if k.ends_with("shade") => Some("#112233"),
+        "level" => Some("30"),
+        _ => None,
+    };
+    let form = browser_form(&html, PAINT);
+    let form: Vec<(&str, String)> = form
+        .iter()
+        .filter(|(k, _)| !k.contains("keep-"))
+        .map(|(k, v)| {
+            (
+                k.as_str(),
+                picked(k).map_or_else(|| v.clone(), str::to_owned),
+            )
+        })
+        .collect();
+    let (status, body) = send(pool, "POST", &format!("/aed_paint/{id}"), &encode(&form)).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let (p, c) = paint(pool, id).await;
+    assert_eq!((p.shade.as_deref(), p.level), (Some("#112233"), 30));
+    assert_eq!(c.shade, "#112233");
+}
+
+/// The refused form never sends a password back, and says so at its input.
+async fn a_refused_form_asks_for_the_typed_password_again(pool: &Pool) {
+    let mut v = Vault {
+        id: Auto::default(),
+        size: 1,
+        pin: "old".into(),
+    };
+    v.insert(pool).await.expect("vault");
+    let id = *v.id.get().expect("pk");
+    let again = r#"id="pin-error">The new value was not saved. Type it again.</p>"#;
+    let (status, body) = send(pool, "POST", &format!("/aed_vault/{id}"), "size=x&pin=n3w").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("n3w"), "{body}");
+    assert!(body.contains(again), "{body}");
+    // Left empty, it means "keep": nothing to say.
+    let (_, body) = send(pool, "POST", &format!("/aed_vault/{id}"), "size=x&pin=").await;
+    assert!(!body.contains(again), "{body}");
 }
 
 /// NaN and infinity re-show the form; the row keeps its value.
@@ -1407,6 +1622,9 @@ tri_dialect_test! {
         inline_rows_read_renamed_columns,
         untouched_nullable_json_object_is_kept,
         untouched_empty_string_is_kept,
+        untouched_values_an_input_would_change_are_kept,
+        a_new_colour_replaces_a_kept_one,
+        a_refused_form_asks_for_the_typed_password_again,
         non_finite_float_is_refused,
         text_enum_off_list_value_is_a_form_error,
         untouched_unknown_choice_is_kept,

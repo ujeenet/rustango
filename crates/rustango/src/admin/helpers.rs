@@ -836,6 +836,30 @@ pub(crate) fn says_no_value(
         && form.contains_key(&format!("{prefix}{}", render::empty_key(field)))
 }
 
+/// Whether `form` ticks the "Keep" box of such a `field`: its input could not
+/// show the stored value, which stays. "No value" wins over it.
+pub(crate) fn keeps_stored(
+    cfg: &crate::core::AdminConfig,
+    field: &FieldSchema,
+    form: &HashMap<String, String>,
+    prefix: &str,
+) -> bool {
+    always_posts(cfg, field)
+        && form.contains_key(&format!("{prefix}{}", render::keep_key(field)))
+        && !says_no_value(cfg, field, form, prefix)
+}
+
+/// The widget `formfield_overrides` names for `field`.
+pub(crate) fn widget_override(
+    cfg: &crate::core::AdminConfig,
+    field: &FieldSchema,
+) -> Option<&'static str> {
+    cfg.formfield_overrides
+        .iter()
+        .find(|(name, _)| *name == field.name)
+        .map(|(_, widget)| *widget)
+}
+
 /// Whether the form shows `f` without taking it: the server never reads it.
 pub(crate) fn input_locked(
     f: &FieldSchema,
@@ -966,11 +990,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         // from the AdminConfig before dispatching to the FieldType
         // default. Unknown names fall back automatically —
         // `render_input_with_widget` logs the warning.
-        let widget_override = admin_cfg
-            .formfield_overrides
-            .iter()
-            .find(|(name, _)| *name == f.name)
-            .map(|(_, widget)| *widget);
+        let widget_override = widget_override(&admin_cfg, f);
         // #244 — swap raw integer input for a ContentType `<select>`
         // on fields named as a `generic_fk` ct_column.
         let mut input_html = if gfk_ct_columns.contains(f.column) {
@@ -986,6 +1006,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
                 .flatten();
             render::render_fk_input(&shown, value, lock_input, widget_override, f.name, fk)
         };
+        if pk_locked && !lock_input {
+            input_html.push_str(&render::keep_box(f, value, widget_override));
+        }
         // `raw_id_fields`: when the field is an FK / O2O and is named
         // in `admin.raw_id_fields`, append a magnifying-glass lookup
         // link that points at the target model's admin list view. It
@@ -1007,7 +1030,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
             }
         }
         if let Some(refusal) = refusal {
-            input_html = refusal.mark(input_html, f.name, f.name);
+            let typed_secret =
+                is_secret && prefill.is_some_and(|m| m.get(f.name).is_some_and(|v| !v.is_empty()));
+            input_html = refusal.mark(input_html, f.name, f.name, typed_secret);
         }
         serde_json::json!({
             "name": f.name,
@@ -1088,6 +1113,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         "edit_pk": edit_pk,
         "error": refusal.map(|r| r.message.as_str()),
         "can_delete": pk_locked && state.can_delete(model.table),
+        "can_add": state.can_add(model.table) && state.has_page(model.table, super::urls::CREATE_SEGMENT),
         "audit_tracked": model.audit_track.is_some(),
         "fieldsets": fieldsets_ctx,
         "inline_form_panels": inline_form_panels_ctx,

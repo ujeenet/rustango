@@ -20,8 +20,8 @@ use super::form_refusal::FormRefusal;
 use super::forms;
 use super::helpers::{
     admin_config_or_default, build_fk_joins, chrome_context, fk_display_targets,
-    fk_map_from_joined_rows_json, is_secret_field, label_field, lookup_model, parse_pk,
-    primary_key_or_internal, render_cell_json, render_secret_cell, resolve_model,
+    fk_map_from_joined_rows_json, is_secret_field, keeps_stored, label_field, lookup_model,
+    parse_pk, primary_key_or_internal, render_cell_json, render_secret_cell, resolve_model,
     resolve_model_and_pk, search_columns, url_filterable, FormLayout, ListQuery,
 };
 use super::notice::Notice;
@@ -2176,6 +2176,7 @@ fn post_save_redirect(
     table: &str,
     pk_value: &str,
     form: &HashMap<String, String>,
+    (can_edit, can_add): (bool, bool),
 ) -> String {
     if form.contains_key("_continue") {
         // Encoded: a raw CR/LF in a string PK panics `Redirect::to`.
@@ -2185,7 +2186,6 @@ fn post_save_redirect(
     } else if form.contains_key("_addanother") && can_add {
         // `/new`, not `/add` — that is the route `urls.rs` mounts.
         format!("{admin_prefix}/{table}/{CREATE_SEGMENT}")
-    (can_edit, can_add): (bool, bool),
     } else {
         format!("{admin_prefix}/{table}")
     }
@@ -2936,36 +2936,50 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
     let refusal = e.refusal();
     let id = super::errors::log_with_id("admin write refused", e, refusal.is_some());
     let msg = match refusal {
-        Some(Refusal::Unique) => {
-            let unique: Vec<&str> = model
-                .scalar_fields()
-                .filter(|f| f.unique && !f.primary_key)
-                .map(|f| f.name)
+        Some(Refusal::Unique) => FormRefusal::taken(model, &clashing_columns(model, e)),
+        Some(Refusal::NotNull) => match e.not_null_column().and_then(|c| model.field_by_column(&c))
+        {
+            Some(f) => FormRefusal::about(f, " is required."),
+            None => Refusal::NotNull.message().to_owned().into(),
+        },
+        Some(r) => r.message().to_owned().into(),
+        None => "The change could not be saved.".to_owned().into(),
+    };
+    msg.with_error_id(&id)
+}
+
+/// The columns of the unique key `e` names; empty when it is not one of `model`'s.
+fn clashing_columns(
+    model: &'static crate::core::ModelSchema,
+    e: &crate::sql::ExecError,
+) -> Vec<&'static str> {
+    use crate::sql::ViolatedKey;
+    let pk = || model.primary_key().map(|f| f.column);
+    match e.violated_key() {
+        Some(ViolatedKey::Columns(names)) => {
+            let known: Option<Vec<_>> = names
+                .iter()
+                .map(|c| model.field_by_column(c).map(|f| f.column))
                 .collect();
-            // A typed PK or a composite unique may be what clashed instead.
-            let other_keys = model.primary_key().is_none_or(|pk| !pk.auto)
-                || model.indexes.iter().any(|i| i.unique);
-            if unique.is_empty() || other_keys {
-                format!("A {} with these values already exists.", model.name)
-            } else {
-                format!(
-                    "A {} with this {} already exists.",
-                    model.name,
-                    unique.join(" or ")
-                )
+            known.unwrap_or_default()
+        }
+        Some(ViolatedKey::Primary) => pk().into_iter().collect(),
+        Some(ViolatedKey::Named(name)) => {
+            if let Some(index) = model.indexes.iter().find(|i| i.unique && i.name == name) {
+                return index.columns.to_vec();
+            }
+            let of_field = model.fields.iter().find(|f| {
+                f.unique
+                    && crate::migrate::ddl::unique_constraint_name(model.table, f.column) == name
+            });
+            match of_field {
+                Some(f) => vec![f.column],
+                None if name == format!("{}_pkey", model.table) => pk().into_iter().collect(),
+                None => Vec::new(),
             }
         }
-        Some(Refusal::NotNull) => match e
-            .not_null_column()
-            .filter(|c| model.scalar_fields().any(|f| f.column == c))
-        {
-            Some(c) => format!("A required value is missing: {c}."),
-            None => Refusal::NotNull.message().to_owned(),
-        },
-        Some(r) => r.message().to_owned(),
-        None => "The change could not be saved.".to_owned(),
-    };
-    format!("{msg} (error id {id})").into()
+        None => Vec::new(),
+    }
 }
 
 /// Fill read-only, NOT NULL timestamps with no default: the form never
@@ -3093,7 +3107,8 @@ pub(super) fn lf(s: &str) -> String {
 }
 
 /// What the browser posted, as the user meant it; run before `form` is parsed.
-/// A ticked "No value" box empties its input, a colour or a slider.
+/// A ticked "No value" box empties its input, a colour or a slider; a ticked
+/// "Keep" box, or the stored colour in lower case, means the stored value.
 ///
 /// A browser submits CRLF line breaks, and drops the first one of a textarea.
 /// Text that differs from the stored one only so becomes the stored text;
@@ -3107,6 +3122,17 @@ pub(super) fn settle_posted(
     for f in model.scalar_fields() {
         if super::helpers::says_no_value(&cfg, f, form, "") {
             form.insert(f.name.to_owned(), String::new());
+            continue;
+        }
+        let Some(row) = before.filter(|_| super::helpers::always_posts(&cfg, f)) else {
+            continue;
+        };
+        let stored = render::render_value_for_input_json(row, f);
+        let same = form
+            .get(f.name)
+            .is_some_and(|sent| *sent == stored.to_ascii_lowercase());
+        if same || keeps_stored(&cfg, f, form, "") {
+            form.insert(f.name.to_owned(), stored);
         }
     }
     for f in model
@@ -3376,6 +3402,13 @@ pub(crate) async fn update_submit(
             .filter(|f| form.get(f.name).is_none_or(String::is_empty))
             .map(|f| f.name),
     );
+    // Not written, so a stored value the field no longer allows stays too.
+    skip.extend(
+        model
+            .scalar_fields()
+            .filter(|f| keeps_stored(&admin_cfg, f, &form, ""))
+            .map(|f| f.name),
+    );
     let mut collected = match forms::collect_values(model, &form, &skip) {
         Ok(v) => v,
         Err(e) => {
@@ -3619,7 +3652,14 @@ pub(crate) async fn update_submit(
             use super::inlines::InlineApplyError as E;
             rollback_quietly(tx, model.table).await;
             let why = match e {
-                E::Write { child, error } => write_error(child, &error),
+                E::Write { child, error, at } => {
+                    let why = write_error(child, &error);
+                    match at {
+                        Some(at) => why.in_row(child.name, &at),
+                        // Its field is the child's: never marked on the parent's input.
+                        None => why.message.into(),
+                    }
+                }
                 E::MaxNum { child } => format!("{} allows no more rows here.", child.name).into(),
                 #[cfg(feature = "tenancy")]
                 E::Claim { child, error } => claim_refusal(child, error),
@@ -3637,9 +3677,7 @@ pub(crate) async fn update_submit(
                     })
                 }
             };
-            // Its field is the child's: never marked on the parent's input.
-            let why = format!("Nothing was saved: {}", why.message);
-            return Ok(refused(why.into()).await);
+            return Ok(refused(why.nothing_saved()).await);
         }
     };
     if let Err(e) = tx.commit().await {

@@ -612,6 +612,36 @@ fn not_null_column_in(msg: &str) -> Option<&str> {
         .filter(|c| !c.is_empty())
 }
 
+/// The unique key a refused write clashed with, as the database names it.
+#[cfg(feature = "admin")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ViolatedKey {
+    /// SQLite names the columns.
+    Columns(Vec<String>),
+    /// PostgreSQL and MySQL name the constraint or index.
+    Named(String),
+    Primary,
+}
+
+/// The key in a SQLite (`UNIQUE constraint failed: t.a, t.b`, or `index 'x'`)
+/// or MySQL (`Duplicate entry 'v' for key 't.x'`, no `t.` on MariaDB) message.
+#[cfg(feature = "admin")]
+fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
+    let bare = |s: &str| s.rsplit('.').next().unwrap_or(s).to_owned();
+    if let Some(rest) = msg.strip_prefix("UNIQUE constraint failed: ") {
+        return Some(match rest.strip_prefix("index '") {
+            Some(name) => ViolatedKey::Named(name.trim_end_matches('\'').to_owned()),
+            None => ViolatedKey::Columns(rest.split(", ").map(bare).collect()),
+        });
+    }
+    // The last one: the entry itself may hold the same words.
+    let (_, key) = msg.rsplit_once(" for key '")?;
+    match bare(key.trim_end_matches('\'')).as_str() {
+        "PRIMARY" => Some(ViolatedKey::Primary),
+        name => Some(ViolatedKey::Named(name.to_owned())),
+    }
+}
+
 impl ExecError {
     /// For derive-generated code; not public API.
     #[doc(hidden)]
@@ -685,6 +715,22 @@ impl ExecError {
             return pg.column().map(str::to_owned);
         }
         not_null_column_in(db.message()).map(str::to_owned)
+    }
+
+    /// The unique key a UNIQUE refusal names: PG reports it, SQLite and
+    /// MySQL only in the message.
+    #[cfg(feature = "admin")]
+    pub(crate) fn violated_key(&self) -> Option<ViolatedKey> {
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return None;
+        };
+        if db.kind() != sqlx::error::ErrorKind::UniqueViolation {
+            return None;
+        }
+        match db.constraint() {
+            Some(name) => Some(ViolatedKey::Named(name.to_owned())),
+            None => violated_key_in(db.message()),
+        }
     }
 
     /// A UNIQUE or primary-key violation, on any backend: answer 409
