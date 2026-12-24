@@ -397,6 +397,50 @@ async fn the_password_sign_in_asks_for_the_code(pool: &Pool) {
     }
 }
 
+/// A weak hash is upgraded once the code passes, never by the password alone:
+/// the new hash ends the user's other sessions.
+async fn a_code_sign_in_upgrades_a_weak_hash(pool: &Pool) {
+    use rustango::auth::passwords::needs_rehash;
+    use rustango::sql::FetcherPool as _;
+    // argon2id m=8,t=1,p=1 of "pw-weak-hash".
+    const WEAK: &str = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHRzYWx0c2FsdA$Tk2Yd9kayx5c9Zj6ox/S6WGhYHdSHI6LCO1srlux3Ns";
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let (secret, _) = site.enrol(&user).await;
+        let id = *user.id.get().unwrap();
+        let mut weak = User::objects()
+            .filter("id", id)
+            .fetch(&site.db)
+            .await
+            .unwrap()
+            .remove(0);
+        weak.password_hash = WEAK.into();
+        weak.save(&site.db).await.unwrap();
+        let stored = || async {
+            let rows = User::objects().filter("id", id).fetch(&site.db).await;
+            rows.unwrap().remove(0).password_hash
+        };
+        let form = format!(
+            "username={}&password=pw-weak-hash&_csrf=t&next=%2F__admin%2F",
+            user.username
+        );
+        let first = site.send(&site.host, "POST", "/__login", form, "").await;
+        let pending = first.pending.expect("a pending cookie");
+        assert_eq!(stored().await, WEAK, "the password alone wrote the hash");
+        let ok = site.code(&site.host, &pending, &code(&secret, 1)).await;
+        let session = ok.session.expect("the code signs in");
+        assert!(
+            !needs_rehash(&stored().await),
+            "the weak hash is still stored"
+        );
+        let page = site
+            .send(&site.host, "GET", "/__admin/", String::new(), &session)
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "the session fits the new hash");
+    }
+}
+
 /// The same in a server whose app has its own router: turn it on and off,
 /// then sign in with a code. The app still answers every other address.
 async fn the_pages_answer_in_front_of_an_app_router(pool: &Pool) {
@@ -691,6 +735,7 @@ tri_dialect_test! {
     scenarios: [
         authenticate_user_owes_the_code,
         the_password_sign_in_asks_for_the_code,
+        a_code_sign_in_upgrades_a_weak_hash,
         the_pages_answer_in_front_of_an_app_router,
         a_pending_cookie_stays_on_its_tenant,
         the_code_step_rechecks_what_a_mint_checks,

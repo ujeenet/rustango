@@ -730,7 +730,7 @@ pub async fn select_one_row_as_json(
 }
 
 /// The first row of `query` as JSON, asking the database for one row only.
-async fn one_row_as_json_on<'c, E: SqlExecutor<'c>>(
+pub(crate) async fn one_row_as_json_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
     fields: &[&'static crate::core::FieldSchema],

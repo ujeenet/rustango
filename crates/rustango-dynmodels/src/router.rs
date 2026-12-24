@@ -412,7 +412,8 @@ impl Cache {
 #[non_exhaustive]
 pub enum DynAccess {
     /// The codename [`DynView::new`] sets for the request's action:
-    /// `{table}.view`, `add`, `change` or `delete`.
+    /// `{table}.view`, `add`, `change` or `delete`. A signed-in caller without
+    /// it gets a 403, or a 404 when they may not view the table either.
     #[default]
     Codenames,
     /// Any signed-in caller; for views with other codenames.
@@ -427,10 +428,7 @@ impl DynAccess {
         match self {
             Self::Public => None,
             Self::SignedIn => pin.refusal(parts, CallerNeed::SignedIn).await,
-            Self::Codenames => {
-                let name = format!("{table}.{}", action(&parts.method));
-                pin.refusal(parts, CallerNeed::Codename(&name)).await
-            }
+            Self::Codenames => pin.refusal_on(parts, table, action(&parts.method)).await,
         }
     }
 }
@@ -602,6 +600,13 @@ impl DynRouter {
                 return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e).into_response();
             }
         };
+        // Its own check would say 403 to who may not even view it.
+        if self.access != DynAccess::Codenames && view.has_default_perms() {
+            let codenames = DynAccess::Codenames;
+            if let Some(refused) = codenames.refuse(&mut parts, &pin, &key.2).await {
+                return refused;
+            }
+        }
         if self.access == DynAccess::Codenames && writes(&parts.method) {
             pin.close_links(closed_links(&view.model, &pin, &mut parts).await);
         }

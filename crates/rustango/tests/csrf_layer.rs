@@ -141,3 +141,34 @@ async fn unsafe_method_with_cookie_only_no_header_is_403() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+/// A form over the limit is refused in words for a visitor, not in the
+/// server's own.
+#[tokio::test]
+async fn a_too_large_form_is_refused_in_plain_words() {
+    let multipart = "--b\r\ncontent-disposition: form-data; name=\"x\"\r\n\r\nlong\r\n--b--\r\n";
+    for (content_type, form) in [
+        ("application/x-www-form-urlencoded", "_csrf=tok&text=long"),
+        ("multipart/form-data; boundary=b", multipart),
+    ] {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/unsafe")
+                    .header(header::COOKIE, "rustango_csrf=tok")
+                    .header(header::CONTENT_TYPE, content_type)
+                    .body(Body::new(http_body_util::Limited::new(Body::from(form), 8)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            "This is too large to send. Send less at once.",
+            "{content_type}"
+        );
+    }
+}

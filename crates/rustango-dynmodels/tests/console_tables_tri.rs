@@ -11,7 +11,8 @@ use rustango::auth::permissions::{
     create_role, set_user_perm, Grantor, RoleId, RolePermission, UserRole,
 };
 use rustango::auth::UserId;
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::orm::audit::{self, AuditFilter};
+use rustango::sql::{raw_execute_pool, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
@@ -353,6 +354,40 @@ async fn a_choice_may_hold_a_comma<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "{}",
         bad.body
     );
+}
+
+/// The entry is saved with the end of the change: without it the change is
+/// unfinished, and finishing it writes the entry.
+async fn a_change_ends_with_its_audit_entry<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let at = make(&maker, CITIES).await;
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+    // A schema tenant without the table refuses the change before it starts.
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE rustango_audit_log RENAME COLUMN {from} TO {to}");
+        raw_execute_pool(&sql, Vec::new(), &ddl).await.unwrap();
+    };
+    rename("changes", "gone").await;
+    let refused = change(&maker, &at, "new-column", "name=State&kind=text&size=20").await;
+    assert_ne!(refused.status, 303, "{}", refused.body);
+    let row = t.tables.get("ud_cities").await.unwrap();
+    assert_eq!(row.state, DynState::Pending, "{}", refused.body);
+    rename("gone", "changes").await;
+    maker.post(&format!("{at}/finish"), "").await.saved();
+    assert!(column_of(&t, "ud_cities", "state").await.is_some());
+    let name = "label=Big+cities&name=cities";
+    change(&maker, &at, "rename", name).await.saved();
+    let of = AuditFilter::default().with_entity_table(Some("dyn_table".to_owned()));
+    let log = audit::list(&t.pool, &of, 100, 0).await.unwrap();
+    let mut said: Vec<_> = log.iter().map(|e| e.changes["change"].clone()).collect();
+    said.reverse();
+    let want = [
+        "Made the table",
+        "Added the column state",
+        "Called it Big cities",
+    ];
+    assert_eq!(said, want);
 }
 
 async fn a_table_is_renamed_and_dropped<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -985,6 +1020,7 @@ rustango::two_tenants_test! {
         a_long_list_says_it_is_cut,
         columns_are_added_changed_and_dropped,
         a_choice_may_hold_a_comma,
+        a_change_ends_with_its_audit_entry,
         a_table_is_renamed_and_dropped,
         an_unfinished_change_is_finished_or_taken_back,
         a_losing_change_is_not_finished_by_anyone,

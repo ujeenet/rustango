@@ -332,3 +332,15 @@ mod b_e3a641c5 {
         Console::new("ud_")?.install()
     }
 }
+
+// use rustango_dynmodels::{DynIdent, DynModel, DynModelError, ReflectOptions};
+mod b_727f3954 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynIdent, DynModel, DynModelError, ReflectOptions};
+
+    pub async fn parts(pool: &rustango::sql::Pool) -> Result<DynModel, DynModelError> {
+        // Log the price and the stock. `audit_all()` logs every column.
+        let options = ReflectOptions::default().audit(&["price", "stock"]);
+        DynModel::reflect_with(&DynIdent::new("parts")?, options, pool).await
+    }
+}

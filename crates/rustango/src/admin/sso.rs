@@ -210,11 +210,19 @@ async fn sso_callback(
         Err(_) => return login_error(&state, "expired"),
     };
     let scope = sso_scope(&state);
-    let attempt =
-        match crate::auth::sso::policy::throttle_begin(&scope, &extensions, &headers).await {
-            Ok(a) => a,
-            Err(refused) => return refused,
-        };
+    let path = format!("/login/sso/{slug}");
+    let door = login_door(&state, meta_from_parts(&extensions, &headers, Some(&path)));
+    let attempt = match crate::auth::sso::policy::throttle_begin(
+        &scope,
+        &door,
+        &extensions,
+        &headers,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(refused) => return refused,
+    };
     // Claimed only past the throttle, so a throttled callback can be retried.
     if !crate::auth::sso::claim_flow(&flow) {
         return login_error(&state, "expired");
@@ -245,6 +253,7 @@ async fn sso_callback(
         Err(e) => {
             tracing::warn!(target: "rustango::admin::sso", "handshake: {e}");
             attempt.failed().await;
+            door.handshake_failed(&e).await;
             return login_error(&state, "handshake");
         }
     };
@@ -253,7 +262,6 @@ async fn sso_callback(
     // so a verified email never creates a link here.
     let key = cfg.key(LinkSource::Admin);
     let accounts = AdminAccounts(&state.pool);
-    let path = format!("/login/sso/{slug}");
     let meta = || meta_from_parts(&extensions, &headers, Some(&path));
     let policy = crate::auth::sso::policy::EffectivePolicy::new(cfg.policy.clone(), false)
         .with_lifecycle(cfg.lifecycle.clone());
@@ -403,17 +411,22 @@ async fn mint_session(
     resp
 }
 
-/// `user_login_failed` for a signed-in account the access rule refused.
-async fn signal_refused_user(username: &str, request: AuthRequestMeta, state: &AppState) {
-    use crate::orm::signals::auth::{send_user_login_failed, AuthFailureReason};
-    send_user_login_failed(crate::orm::signals::auth::UserLoginFailedContext {
+/// The door of every SSO sign-in to the bare admin.
+fn login_door(
+    state: &AppState,
+    request: AuthRequestMeta,
+) -> crate::auth::login_throttle::LoginDoor {
+    crate::auth::login_throttle::LoginDoor {
         source: SIGNAL_SOURCE,
-        attempted_username: Some(username.to_owned()),
-        reason: AuthFailureReason::NoAccess,
         request,
         tenant: state.config.tenant.clone(),
-    })
-    .await;
+    }
+}
+
+/// `user_login_failed` for a signed-in account the access rule refused.
+async fn signal_refused_user(username: &str, request: AuthRequestMeta, state: &AppState) {
+    let reason = crate::orm::signals::auth::AuthFailureReason::NoAccess;
+    login_door(state, request).failed(username, reason).await;
 }
 
 /// The bare admin's flow cookie: at `/`, so `__Host-` over HTTPS.
@@ -539,12 +552,11 @@ mod second_factor {
             return login_error(&state, "expired");
         }
         // Same lock and limits as the password login's code check.
-        let attempt = match crate::auth::login_throttle::shared()
-            .begin(&LoginScope::Admin, &ip, &user.username)
-            .await
-        {
+        let meta = meta_from_parts(&extensions, &headers, Some("/login/sso-totp"));
+        let door = super::login_door(&state, meta);
+        let attempt = match door.begin(&LoginScope::Admin, &ip, &user.username).await {
             Ok(a) => a,
-            Err(refused) => return refused.into_response(),
+            Err(refused) => return refused,
         };
         let device = match super::super::totp_store::confirmed_secret_checked(
             &state.pool,
@@ -582,19 +594,8 @@ mod second_factor {
             } else {
                 attempt.failed().await;
             }
-            use crate::orm::signals::auth::{send_user_login_failed, AuthFailureReason};
-            send_user_login_failed(crate::orm::signals::auth::UserLoginFailedContext {
-                source: SIGNAL_SOURCE,
-                attempted_username: Some(user.username.clone()),
-                reason: AuthFailureReason::InvalidCredentials,
-                request: crate::orm::signals::auth::meta_from_parts(
-                    &extensions,
-                    &headers,
-                    Some("/login/sso-totp"),
-                ),
-                tenant: state.config.tenant.clone(),
-            })
-            .await;
+            let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
+            door.failed(&user.username, reason).await;
             return crate::admin::login_view::sso_totp_response(
                 &state,
                 &extensions,
@@ -604,7 +605,7 @@ mod second_factor {
             .await;
         }
         attempt.succeeded().await;
-        let meta = meta_from_parts(&extensions, &headers, Some("/login/sso-totp"));
+        let meta = door.request;
         let ttl = pending.session_ttl.map_or(session::DEFAULT_TTL_SECS, |t| {
             t.min(session::DEFAULT_TTL_SECS)
         });

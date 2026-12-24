@@ -11,24 +11,117 @@ use crate::core::{
 };
 use crate::sql::{ExecError, PoolTx};
 
-use super::{emit_many_tx, pk_in, AuditOp, PendingEntry, BULK_AUDIT_CHUNK};
+use super::{emit_many_tx, pk_in, AuditOp, CascadeReader, PendingEntry, BULK_AUDIT_CHUNK};
 
 /// `child.fk_column` references `parent.on` with `ON DELETE CASCADE`, or
 /// with `SET NULL` / `SET DEFAULT` to an audited child (`sets`).
-struct Edge {
-    child: &'static ModelEntry,
-    fk_column: &'static str,
-    on: &'static str,
-    sets: bool,
+#[derive(Clone, Copy)]
+pub(crate) struct Edge {
+    pub(crate) child: Child,
+    pub(crate) fk_column: &'static str,
+    pub(crate) on: &'static str,
+    pub(crate) sets: bool,
+}
+
+/// The table on the far side of an [`Edge`].
+#[derive(Clone, Copy)]
+pub(crate) enum Child {
+    Model(&'static ModelEntry),
+    #[cfg(feature = "_dynmodels")]
+    Runtime(&'static ModelSchema),
+}
+
+impl Child {
+    pub(crate) fn schema(self) -> &'static ModelSchema {
+        match self {
+            Self::Model(entry) => entry.schema,
+            #[cfg(feature = "_dynmodels")]
+            Self::Runtime(schema) => schema,
+        }
+    }
+
+    /// Reads its rows with their entries.
+    fn reader(self) -> Result<CascadeReader, ExecError> {
+        match self {
+            Self::Model(entry) => entry.audited_cascade().map(CascadeReader::Derived).ok_or(
+                ExecError::AuditUnsupported {
+                    table: entry.schema.table,
+                    reason: "its registry entry has no cascade recorder",
+                },
+            ),
+            #[cfg(feature = "_dynmodels")]
+            Self::Runtime(schema) => Ok(CascadeReader::Runtime(schema)),
+        }
+    }
+}
+
+type Graph = HashMap<&'static str, Vec<Edge>>;
+
+/// The links the registry does not know: those of runtime tables, read from
+/// the database for one delete.
+#[cfg(feature = "_dynmodels")]
+pub(crate) struct RuntimeLinks {
+    #[cfg(feature = "admin")]
+    every: Graph,
+    audited: Graph,
+}
+
+#[cfg(feature = "_dynmodels")]
+impl RuntimeLinks {
+    /// `links`: `(parent table, edge)`.
+    pub(crate) fn new(links: Vec<(&'static str, Edge)>) -> Self {
+        let mut graph = Graph::new();
+        for (parent, edge) in links {
+            graph.entry(parent).or_default().push(edge);
+        }
+        Self {
+            #[cfg(feature = "admin")]
+            every: graph.clone(),
+            audited: to_audited(graph),
+        }
+    }
+}
+
+#[cfg(feature = "_dynmodels")]
+tokio::task_local! {
+    /// What a delete in this scope follows besides the registry's links.
+    pub(crate) static RUNTIME_LINKS: std::sync::Arc<RuntimeLinks>;
+}
+
+/// The edges out of `table`: the registry's, then those only the scope's
+/// [`RuntimeLinks`] know.
+fn with_runtime(
+    known: &'static [Edge],
+    #[cfg(feature = "_dynmodels")] table: &str,
+    #[cfg(feature = "_dynmodels")] graph: impl Fn(&RuntimeLinks) -> &Graph,
+) -> Vec<Edge> {
+    #[allow(unused_mut)]
+    let mut out = known.to_vec();
+    #[cfg(feature = "_dynmodels")]
+    let _ = RUNTIME_LINKS.try_with(|links| {
+        let is = |a: &Edge, b: &Edge| {
+            a.fk_column == b.fk_column && a.child.schema().table == b.child.schema().table
+        };
+        for edge in graph(links).get(table).into_iter().flatten() {
+            if !out.iter().any(|e| is(e, edge)) {
+                out.push(*edge);
+            }
+        }
+    });
+    out
 }
 
 /// The cascade edges out of `table` that lead to an audited model.
-fn edges(table: &str) -> &'static [Edge] {
-    static GRAPH: OnceLock<HashMap<&'static str, Vec<Edge>>> = OnceLock::new();
-    GRAPH
-        .get_or_init(build_graph)
-        .get(table)
-        .map_or(&[], Vec::as_slice)
+fn edges(table: &str) -> Vec<Edge> {
+    static GRAPH: OnceLock<Graph> = OnceLock::new();
+    let graph = GRAPH.get_or_init(build_graph);
+    with_runtime(
+        graph.get(table).map_or(&[], Vec::as_slice),
+        #[cfg(feature = "_dynmodels")]
+        table,
+        #[cfg(feature = "_dynmodels")]
+        |links| &links.audited,
+    )
 }
 
 /// One registry entry per table, by [`ModelEntry::owner_rank`].
@@ -60,34 +153,41 @@ fn on_delete_refs(
     })
 }
 
-fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
-    let entries = canonical_entries();
-    let mut graph: HashMap<&'static str, Vec<Edge>> = HashMap::new();
-    for (entry, fk_column, action, to, on) in on_delete_refs(entries.clone()) {
+/// Every registry link a delete follows, by parent table.
+fn every_edge() -> Graph {
+    let mut graph = Graph::new();
+    for (entry, fk_column, action, to, on) in on_delete_refs(canonical_entries()) {
         let sets = match action {
             OnDeleteAction::Cascade => false,
-            OnDeleteAction::SetNull | OnDeleteAction::SetDefault
-                if entry.schema.audit_track.is_some() =>
-            {
-                true
-            }
-            OnDeleteAction::SetNull
-            | OnDeleteAction::SetDefault
-            | OnDeleteAction::Restrict
-            | OnDeleteAction::NoAction => continue,
+            OnDeleteAction::SetNull | OnDeleteAction::SetDefault => true,
+            OnDeleteAction::Restrict | OnDeleteAction::NoAction => continue,
         };
         graph.entry(to).or_default().push(Edge {
-            child: entry,
+            child: Child::Model(entry),
             fk_column,
             on,
             sets,
         });
     }
+    graph
+}
+
+fn build_graph() -> Graph {
+    to_audited(every_edge())
+}
+
+/// `graph` without the edges that lead to no audited table.
+fn to_audited(mut graph: Graph) -> Graph {
+    let audited = |e: &Edge| e.child.schema().audit_track.is_some();
+    for es in graph.values_mut() {
+        es.retain(|e| !e.sets || audited(e));
+    }
     // Tables whose cascade reaches an audited model, to a fixed point.
-    let mut reaches: HashSet<&str> = entries
-        .iter()
-        .filter(|e| e.schema.audit_track.is_some())
-        .map(|e| e.schema.table)
+    let mut reaches: HashSet<&str> = graph
+        .values()
+        .flatten()
+        .filter(|e| audited(e))
+        .map(|e| e.child.schema().table)
         .collect();
     reaches.extend(
         graph
@@ -102,7 +202,7 @@ fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
                 !reaches.contains(*t)
                     && es
                         .iter()
-                        .any(|e| !e.sets && reaches.contains(e.child.schema.table))
+                        .any(|e| !e.sets && reaches.contains(e.child.schema().table))
             })
             .map(|(t, _)| *t)
             .collect();
@@ -112,7 +212,7 @@ fn build_graph() -> HashMap<&'static str, Vec<Edge>> {
         reaches.extend(grown);
     }
     for es in graph.values_mut() {
-        es.retain(|e| e.sets || reaches.contains(e.child.schema.table));
+        es.retain(|e| e.sets || reaches.contains(e.child.schema().table));
     }
     graph.retain(|_, es| !es.is_empty());
     graph
@@ -150,28 +250,16 @@ impl Cascaded {
 /// Every `ON DELETE CASCADE`, `SET NULL` and `SET DEFAULT` edge out of
 /// `table`, audited or not.
 #[cfg(feature = "admin")]
-fn cascade_edges(table: &str) -> &'static [Edge] {
-    static GRAPH: OnceLock<HashMap<&'static str, Vec<Edge>>> = OnceLock::new();
-    GRAPH
-        .get_or_init(|| {
-            let mut graph: HashMap<&'static str, Vec<Edge>> = HashMap::new();
-            for (child, fk_column, action, to, on) in on_delete_refs(canonical_entries()) {
-                let sets = match action {
-                    OnDeleteAction::Cascade => false,
-                    OnDeleteAction::SetNull | OnDeleteAction::SetDefault => true,
-                    OnDeleteAction::Restrict | OnDeleteAction::NoAction => continue,
-                };
-                graph.entry(to).or_default().push(Edge {
-                    child,
-                    fk_column,
-                    on,
-                    sets,
-                });
-            }
-            graph
-        })
-        .get(table)
-        .map_or(&[], Vec::as_slice)
+fn cascade_edges(table: &str) -> Vec<Edge> {
+    static GRAPH: OnceLock<Graph> = OnceLock::new();
+    let graph = GRAPH.get_or_init(every_edge);
+    with_runtime(
+        graph.get(table).map_or(&[], Vec::as_slice),
+        #[cfg(feature = "_dynmodels")]
+        table,
+        #[cfg(feature = "_dynmodels")]
+        |links| &links.every,
+    )
 }
 
 /// The tables a hard delete of `table` rows may delete from or set an FK
@@ -182,7 +270,7 @@ pub(crate) fn cascade_tables(table: &str) -> Vec<(&'static str, Cascaded)> {
     let mut frontier = vec![table];
     while let Some(parent) = frontier.pop() {
         for edge in cascade_edges(parent) {
-            let reach = (edge.child.schema.table, Cascaded::of(edge));
+            let reach = (edge.child.schema().table, Cascaded::of(&edge));
             // The caller holds `table.delete` already.
             if reach == (table, Cascaded::Deleted) || out.contains(&reach) {
                 continue;
@@ -211,7 +299,7 @@ pub(crate) async fn cascaded_rows(
     let mut frontier = vec![(model, rows)];
     while let Some((parent, rows)) = frontier.pop() {
         for edge in cascade_edges(parent.table) {
-            let child = edge.child.schema;
+            let child = edge.child.schema();
             let keys: Vec<SqlValue> = column_values(tx, parent, rows.clone(), edge.on)
                 .await?
                 .into_iter()
@@ -224,7 +312,7 @@ pub(crate) async fn cascaded_rows(
                     Op::In,
                     SqlValue::List(chunk.to_vec()),
                 ));
-                out.push((child, reached.clone(), Cascaded::of(edge)));
+                out.push((child, reached.clone(), Cascaded::of(&edge)));
                 if !edge.sets {
                     frontier.push((child, reached));
                 }
@@ -380,7 +468,7 @@ struct Pending {
 
 /// Audited `child` rows `pks` whose `fk_column` holds one of `keys`.
 struct SetRows {
-    child: &'static ModelEntry,
+    child: Child,
     fk_column: &'static str,
     keys: Vec<SqlValue>,
     pks: Vec<SqlValue>,
@@ -439,10 +527,22 @@ async fn snapshot(
     while let Some((model, rows)) = frontier.pop() {
         for edge in edges(model.table) {
             let keys = column_values(tx, model, rows.clone(), edge.on).await?;
-            let child = edge.child.schema;
-            let pk = child
-                .primary_key()
-                .ok_or(ExecError::MissingPrimaryKey { table: child.table })?;
+            let child = edge.child.schema();
+            let Some(pk) = child.primary_key() else {
+                if child.audit_track.is_some() {
+                    return Err(ExecError::MissingPrimaryKey { table: child.table });
+                }
+                // Nothing to log here, and its link says which rows go on.
+                let link = |k: &SqlValue| (child.table, format!("{} {k:?}", edge.fk_column));
+                let new = keys.into_iter().filter(|k| seen.insert(link(k)));
+                let new: Vec<SqlValue> = new.collect();
+                for part in new.chunks(BULK_AUDIT_CHUNK) {
+                    let keys = SqlValue::List(part.to_vec());
+                    let linked = Filter::new(edge.fk_column, Op::In, keys);
+                    frontier.push((child, WhereExpr::Predicate(linked)));
+                }
+                continue;
+            };
             for chunk in keys.chunks(BULK_AUDIT_CHUNK) {
                 let child_rows = WhereExpr::Predicate(Filter::new(
                     edge.fk_column,
@@ -462,14 +562,7 @@ async fn snapshot(
                     continue;
                 }
                 let found: Vec<(SqlValue, Option<PendingEntry>)> = if child.audit_track.is_some() {
-                    let read = edge
-                        .child
-                        .audited_cascade()
-                        .ok_or(ExecError::AuditUnsupported {
-                            table: child.table,
-                            reason: "its registry entry has no cascade recorder",
-                        })?;
-                    let rows = read(tx, child_rows).await?;
+                    let rows = edge.child.reader()?.read(tx, child_rows).await?;
                     rows.into_iter().map(|(k, e)| (k, Some(e))).collect()
                 } else {
                     let pks = column_values(tx, child, child_rows, pk.column).await?;
@@ -505,14 +598,8 @@ async fn emit_set(
     seen: &mut HashSet<(&'static str, String)>,
 ) -> Result<(), ExecError> {
     for rows in set {
-        let child = rows.child.schema;
-        let read = rows
-            .child
-            .audited_cascade()
-            .ok_or(ExecError::AuditUnsupported {
-                table: child.table,
-                reason: "its registry entry has no cascade recorder",
-            })?;
+        let child = rows.child.schema();
+        let reader = rows.child.reader()?;
         let pk = child
             .primary_key()
             .ok_or(ExecError::MissingPrimaryKey { table: child.table })?;
@@ -532,7 +619,7 @@ async fn emit_set(
                 .iter()
                 .map(|k| format!("{k:?}"))
                 .collect();
-            for (key, mut entry) in read(tx, pk_in(child, part.to_vec())?).await? {
+            for (key, mut entry) in reader.read(tx, pk_in(child, part.to_vec())?).await? {
                 let key = format!("{key:?}");
                 if !left.contains(&key) && seen.insert((child.table, format!("set {key}"))) {
                     entry.operation = AuditOp::Update;
@@ -578,7 +665,16 @@ async fn column_values(
     rows: WhereExpr,
     column: &'static str,
 ) -> Result<Vec<SqlValue>, ExecError> {
-    let mut select = SelectQuery::new(model).where_clause(rows);
+    let select = SelectQuery::new(model).where_clause(rows);
+    locked_values(tx, select, column).await
+}
+
+/// `column` of `select`'s rows, locked on PG / MySQL.
+pub(super) async fn locked_values(
+    tx: &mut PoolTx<'_>,
+    mut select: SelectQuery,
+    column: &'static str,
+) -> Result<Vec<SqlValue>, ExecError> {
     select.projection = Some(vec![column]);
     select.lock_mode = Some(crate::core::LockMode {
         silent_on_sqlite: true,

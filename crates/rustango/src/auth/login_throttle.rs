@@ -49,6 +49,9 @@ use crate::auth::account_lockout::{Reservation, ReservedSlot};
 use crate::cache::{BoxedCache, OnStoreError};
 use crate::middleware::rate_limit::RateLimitLayer;
 use crate::middleware::rate_limit_cache::CacheRateLimitLayer;
+use crate::orm::signals::auth::{
+    send_user_login_failed, AuthFailureReason, AuthRequestMeta, UserLoginFailedContext,
+};
 
 /// Default failed attempts per IP per [`DEFAULT_IP_WINDOW_SECS`].
 pub const DEFAULT_IP_LIMIT: u32 = 20;
@@ -228,6 +231,78 @@ impl LoginRefused {
 impl axum::response::IntoResponse for LoginRefused {
     fn into_response(self) -> Response {
         LoginRefused::into_response(self)
+    }
+}
+
+/// One sign-in page, and how it reports a sign-in it refuses. Pages ask for an
+/// attempt here, so a refusal by a limit or lock is always reported.
+pub(crate) struct LoginDoor {
+    /// `user_login_failed`'s `source`.
+    pub(crate) source: &'static str,
+    pub(crate) request: AuthRequestMeta,
+    pub(crate) tenant: Option<String>,
+}
+
+impl LoginDoor {
+    /// [`LoginThrottle::begin`] on the shared throttle.
+    ///
+    /// # Errors
+    /// The `429` / `503` to send.
+    pub(crate) async fn begin(
+        &self,
+        scope: &LoginScope,
+        ip: &ClientIp,
+        username: &str,
+    ) -> Result<LoginAttempt, Response> {
+        match shared().begin(scope, ip, username).await {
+            Ok(attempt) => Ok(attempt),
+            Err(e) => Err(self.refuse(e, username).await),
+        }
+    }
+
+    /// [`LoginAttempt::resolve`]; `username` is the one typed.
+    ///
+    /// # Errors
+    /// As [`Self::begin`].
+    pub(crate) async fn resolve(
+        &self,
+        attempt: &mut LoginAttempt,
+        username: &str,
+        stored_username: &str,
+    ) -> Result<(), Response> {
+        match attempt.resolve(stored_username).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.refuse(e, username).await),
+        }
+    }
+
+    /// A busy server refused nobody, so only a limit or lock is reported.
+    async fn refuse(&self, e: LoginRefused, username: &str) -> Response {
+        if matches!(e, LoginRefused::Throttled { .. }) {
+            self.failed(username, AuthFailureReason::Locked).await;
+        }
+        e.into_response()
+    }
+
+    /// Send `user_login_failed`; an empty `username` is an unknown one.
+    pub(crate) async fn failed(&self, username: &str, reason: AuthFailureReason) {
+        send_user_login_failed(UserLoginFailedContext {
+            source: self.source,
+            attempted_username: Some(username.to_owned()).filter(|u| !u.is_empty()),
+            reason,
+            request: self.request.clone(),
+            tenant: self.tenant.clone(),
+        })
+        .await;
+    }
+
+    /// The handshake with an identity provider failed. One that is away or set
+    /// up wrong refused nobody.
+    #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+    pub(crate) async fn handshake_failed(&self, e: &crate::auth::oauth2::OAuthError) {
+        if e.is_refusal() {
+            self.failed("", AuthFailureReason::Other).await;
+        }
     }
 }
 

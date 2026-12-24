@@ -509,8 +509,17 @@ A **codename** is the name of a right, such as `orders.view`. By default a
 without one, a user who is signed in to the admin gets 401 too. Put
 `.require_auth(backends)` on it ([how](auth-backends.md#gating-routes-require_auth)).
 
-A caller without a session gets 401. A signed-in caller without the codename gets
-403. `migrate` makes the codenames of your normal models, not of runtime tables,
+| Who calls | Answer |
+|---|---|
+| Nobody is signed in | 401 |
+| Signed in, may not view the table and lacks this right | 404, as if there were no such table |
+| Signed in, may view the table and lacks this right | 403 |
+
+**Links ask too.** Deleting a customer may delete the orders behind it, or empty their
+link. So `DELETE` also needs `orders.delete`, or `orders.change` when the link is only
+emptied, over any number of links. Without it the answer is 403, and nothing is deleted.
+
+`migrate` makes the codenames of your normal models, not of runtime tables,
 so grant these yourself:
 
 ```bash
@@ -621,8 +630,17 @@ shows each click with pictures.
 - **Your own limits**: `Console::with_rules(TableRules::new("ud_")?.max_tables(50))`.
 - **The name on the page** is the one a person typed. Without one, `ud_spare_parts`
   becomes "Spare parts".
-- **Every change is in the [audit log](admin.md#audit-trail)**, saved in the same
+- **Every change of a row is in the [audit log](admin.md#audit-trail)**, saved in the same
   transaction: if the entry cannot be written, the change is undone.
+- **A CSV import** writes one entry for the whole file, together with its last rows. Do you
+  want one entry for each row? Turn on [the audit of the tables](#who-changed-what):
+  `Console::options(ReflectOptions::default().audit_all())`.
+- **A change of the table itself**, such as a new column, is made first. Its entry follows, in
+  the transaction that ends the change. If the entry cannot be written, the column is there,
+  but the table says "Not finished", and **Try again** on its page writes the entry.
+- **Deleting asks for the links too.** When rows of another table go along or lose their link,
+  the person needs the right to delete or change those. The page of "Delete selected" says
+  how many rows of which table that are.
 - **Secret columns** are on no page, and a form that names one by hand does not
   write it. That is each column with `secret: true`, and each with a name such as
   `password` or `api_key`. If such a column is required, a new row needs your own code.
@@ -634,6 +652,36 @@ shows each click with pictures.
   holds on all these pages. [More about it](data-warehouse.md#a-login-for-the-pages).
 - `DynSpecs::view` shapes the REST views only, not these pages. An admin with
   `show_only` serves only the tables it names.
+
+## Who changed what
+
+The admin writes each change of a row to the [audit log](admin.md#audit-trail): who, when, and which
+values. Your code and REST do not, until you ask for it. It is one word in the options:
+
+```rust
+use rustango_dynmodels::{DynIdent, DynModel, DynModelError, ReflectOptions};
+
+pub async fn parts(pool: &rustango::sql::Pool) -> Result<DynModel, DynModelError> {
+    // Log the price and the stock. `audit_all()` logs every column.
+    let options = ReflectOptions::default().audit(&["price", "stock"]);
+    DynModel::reflect_with(&DynIdent::new("parts")?, options, pool).await
+}
+```
+
+Now `insert`, `insert_many`, `upsert_many`, `update`, `update_many` and `delete` write one entry for each
+row, and so does REST. The entry and the row are saved together: both or none.
+
+- **Where to say it**: `reflect_with`, `from_spec`, `TableEditor::model`, and `options(..)` of
+  `DynTables`, `DynSpecs` and `Console`.
+- **Secrets stay secret.** Of a secret column the entry says `[set]` or `[changed]`.
+- **Rows behind a link** get an entry too when they are deleted or lose their link, if their
+  own table is audited. `DynTables`, `DynSpecs` and `Console` know that from their options. In
+  plain code, load the model of the other table with its options once, at start-up.
+- **The table needs a key of one column.** Without one the model is refused with
+  `NoSinglePrimaryKey`.
+- **It costs time.** An update first reads the old values, and each row writes one row more.
+  A delete first asks the database which tables link to this one. To delete many rows, use one
+  `objects().filter(..).delete(..)`, not a loop.
 
 ## Tenancy
 
@@ -650,7 +698,7 @@ shows each click with pictures.
   this for you.
 
 **Limits.** A runtime model has no migrations, no signals and no OpenAPI entry.
-Only changes made in the admin are in the audit log, not those from REST or your code. It does not take
+It does not take
 a database view that you made by hand (use [the editor](data-warehouse.md#save-a-question-as-a-view)),
 relation spans (`author__name`), `select_related` or `prefetch_related`: use
 `join`, whose columns are `author.name`. Over REST a foreign key is served as its
@@ -676,6 +724,8 @@ tenant data):
 | `read_only(&[..])` | Never write these columns. |
 | `soft_delete(col)` | Rows with this nullable timestamp set count as deleted. |
 | `ty(col, FieldType)` | Read `col` as this type, when its live type can hold it. |
+| `audit(&[..])` | Write each change of these columns to the [audit log](#who-changed-what). |
+| `audit_all()` | The same for every column. |
 | `in_schema(logical)` | Read the table in a logical schema (schema aliases). |
 
 **Spec types** (`DynType`, written in snake case in JSON): `i16`, `i32`,

@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 
-use super::super::words::step_text;
+use super::super::words::{step_text, what_is};
 use super::*;
 use crate::tables::since::changes_of;
 use crate::{DynChange, DynColumn};
@@ -105,7 +105,7 @@ fn entry(hidden: &Hidden<'_>, c: &DynChange) -> Entry {
     };
     let say = |s: &DynStep| match s.names().into_iter().any(secret) {
         true => "Changed something about a hidden column".to_owned(),
-        false => step_text(s, table::what_is(&c.kind)),
+        false => step_text(s, what_is(&c.kind)),
     };
     let said: Vec<String> = steps_of(&c.steps).iter().map(say).collect();
     Entry {

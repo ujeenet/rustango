@@ -4,6 +4,8 @@
 #[cfg(all(test, feature = "sqlite"))]
 mod answer_tests;
 pub(crate) mod ask;
+#[cfg(all(test, feature = "sqlite", any(feature = "admin", feature = "tenancy")))]
+mod audit_tests;
 mod change;
 mod command;
 #[cfg(all(test, feature = "sqlite"))]
@@ -53,6 +55,8 @@ use change::Ask;
 
 pub use command::{sync_migrations, MIGRATIONS};
 pub use export::CsvExport;
+#[cfg(feature = "console")]
+pub(crate) use import::LogImport;
 pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
 pub use models::{
     DynChange, DynImport, DynRefresh, DynSavedFormula, DynState, DynTable, DynUpload,
@@ -166,7 +170,19 @@ pub struct TableEditor {
     who: String,
     /// The version of the table that the caller showed to a person.
     seen: Option<i64>,
+    log: Option<LogChange>,
 }
+
+/// Writes one finished change to a log, in the transaction that ends it: the
+/// object, the change, and what ran.
+pub(crate) type LogChange = for<'a> fn(
+    &'a DynTable,
+    &'a DynChange,
+    &'a [crate::DynStep],
+    &'a Pool,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), DynModelError>> + Send + 'a>,
+>;
 
 impl TableEditor {
     pub(crate) fn build(rules: &TableRules, target: DdlTarget) -> Self {
@@ -175,6 +191,7 @@ impl TableEditor {
             target,
             who: "code".to_owned(),
             seen: None,
+            log: None,
         }
     }
 
@@ -220,6 +237,14 @@ impl TableEditor {
             rustango::http::api_errors::ApiError::from(no_target(why)).into_response()
         })?;
         Ok(Self::build(rules, target))
+    }
+
+    /// Write each change, when it ends, with `log` too.
+    #[must_use]
+    #[cfg(feature = "console")]
+    pub(crate) fn logged(mut self, log: LogChange) -> Self {
+        self.log = Some(log);
+        self
     }
 
     /// Who changes the tables, for the history: a user name, or a job's name.

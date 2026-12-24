@@ -155,10 +155,15 @@ impl AuditReader<'_> {
             .collect(),
             "entity_table" => match &self.tables {
                 Some(t) => t.clone(),
-                None => super::helpers::inventory_entries_dedup_by_table()
-                    .into_iter()
-                    .map(|e| e.schema.table)
-                    .chain(runtime.iter().map(String::as_str))
+                // The list is cut after a few: people's own tables come first.
+                None => runtime
+                    .iter()
+                    .map(String::as_str)
+                    .chain(
+                        super::helpers::inventory_entries_dedup_by_table()
+                            .into_iter()
+                            .map(|e| e.schema.table),
+                    )
                     .filter(|t| state.is_visible(t))
                     .map(str::to_owned)
                     .collect(),

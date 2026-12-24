@@ -20,7 +20,7 @@ use axum::http::Request;
 use axum::response::Response;
 use rustango::__dynmodels::{
     install_admin_tables, AdminButton, AdminFound, AdminTable, AdminTableError, AdminTableName,
-    AdminTables,
+    AdminTables, RowLinks,
 };
 use rustango::admin::AdminViewCtx;
 use rustango::core::ModelSchema;
@@ -121,7 +121,10 @@ impl Console {
     /// `read_only` and `soft_delete` hold on all pages, in an import and in a
     /// file, and what a view or a summary table made before shows of a hidden
     /// column is hidden too. A table without such a column is served as it is. Give
-    /// [`DynSpecs::options`] the same, so REST does as the pages do.
+    /// [`DynSpecs::options`] the same, so REST does as the pages do. With
+    /// [`ReflectOptions::audit_all`] an import writes one audit entry for each
+    /// row; without, one for the file. All other writes in the admin always
+    /// have their entry.
     #[must_use]
     pub fn options(mut self, opts: ReflectOptions) -> Self {
         self.specs = self.specs.lenient(opts);
@@ -190,7 +193,7 @@ impl AdminTables for Console {
         pool: &'a Pool,
     ) -> AdminFound<'a, Option<AdminTable>> {
         Box::pin(async move {
-            let found = self.specs.for_admin(table, linked, pool).await;
+            let found = self.specs.for_admin(table, linked, (true, pool)).await;
             let found = found.map_err(|e| match e {
                 DynModelError::Busy { .. } | DynModelError::HalfDone { .. } => {
                     AdminTableError::Changing
@@ -214,6 +217,18 @@ impl AdminTables for Console {
                 linked: t.linked,
                 read_only: t.model.is_read_only(),
             }))
+        })
+    }
+
+    fn links<'a>(
+        &'a self,
+        table: &'static ModelSchema,
+        pool: &'a Pool,
+    ) -> AdminFound<'a, RowLinks> {
+        Box::pin(async move {
+            let links = self.specs.admin_links(table, pool).await;
+            let why = |e| AdminTableError::Logged(format!("links to `{}`: {e}", table.table));
+            links.map_err(why)
         })
     }
 

@@ -40,6 +40,15 @@ The first version as a crate of its own. It needs rustango 0.99.
   A view goes out in one go, up to 100,000 rows. A summary table that is refreshed meanwhile ends the file with an error.
 - An import offers the column that marks a deleted row only to people who may delete rows.
 - Two people who save the same table at once: the second is told to look again, and overwrites nothing.
+- `ReflectOptions::audit(&[..])` and `audit_all()` write each change of a row by code or REST to the audit log, in the
+  transaction of the write. Rows that go or change through a link get entries too. Off by default; the admin always logs.
+  `DynTables::options` and `Console::options` set it for all their tables.
+- Deleting a row asks for the rights on the rows behind its links: `delete` where they go along, `change` where their link
+  is emptied, in the admin and over REST. "Delete selected" lists those rows.
+- REST answers 404 for a table a signed-in caller may not view, as the admin does. Whoever may view it and lacks the right
+  gets 403, and nobody signed in gets 401.
+- An import in the admin writes one audit entry for the file with its last rows, or one per row when the table is audited.
+  The entry of a changed table is written with the end of that change, so a failed one can be finished.
 - A wrong row of a `CsvReport` says why in plain words, not in those of the database.
 - The history on a table's page also shows who was let in and who was not any more, read from the audit log, to people who
   may change the table or read that log. The choice who may see a table is shown only to those who may change it.

@@ -285,6 +285,147 @@ async fn arithmetic_without_one_answer_is_refused(pool: &Pool) {
     close(&rows[0]["t"], 12.87);
 }
 
+/// `%` cuts both sides to whole numbers on SQLite, and PostgreSQL has none
+/// for a float.
+async fn a_remainder_takes_whole_numbers(pool: &Pool) {
+    let total = |e: Expr| Sale::objects().aggregate().annotate("t", sum(e).into());
+    let bad = [
+        F("price") % 5_i32,
+        F("weight") % 1_i32,
+        F("qty") % F("price"),
+        funcs::abs(F("price") % 1_i32),
+    ];
+    for e in bad {
+        let e = total(e).fetch(pool).await.unwrap_err();
+        assert!(refused(e).contains("whole numbers"));
+    }
+    let key = Sale::objects().aggregate();
+    let key = key.group_by_expr("k", F("price") % 5_i32);
+    assert!(refused(key.fetch(pool).await.unwrap_err()).contains("round"));
+    // What the error says to write: 50 + 99 + 25 cents.
+    let cents = funcs::cast(funcs::round(F("price") * 100_i32), FieldType::I64);
+    let r = one(pool, total(cents % 100_i32)).await;
+    assert_eq!(r["t"], SqlValue::I64(174));
+}
+
+/// `floor` and `ceil` keep the kind of number they get, on every database.
+async fn floor_and_ceil_have_one_type(pool: &Pool) {
+    use funcs::{ceil, floor};
+    let q = Sale::objects()
+        .aggregate()
+        .group_by_expr("euros", floor(F("price")))
+        .group_by_expr("load", ceil(F("weight")))
+        .group_by_expr("whole", floor(F("qty")))
+        .order_by(&[("euros", false)]);
+    let rows = q.fetch(pool).await.expect("keys");
+    let euros: Vec<_> = rows.iter().map(|r| text(&r["euros"])).collect();
+    assert_eq!(euros, ["0", "1", "2", "4", "7", "10"]);
+    assert_eq!(rows[0]["load"], SqlValue::F64(1.0));
+    assert_eq!(rows[0]["whole"], SqlValue::I64(0));
+    let q = Sale::objects().aggregate();
+    let q = q
+        .annotate("down", sum(floor(F("price"))).into())
+        .annotate("up", sum(ceil(F("price"))).into())
+        .annotate("top", max(floor(F("price"))).into())
+        .annotate("low", min(floor(F("weight"))).into())
+        .annotate("load", sum(ceil(F("weight"))).into())
+        .annotate("pieces", sum(floor(F("qty"))).into())
+        .annotate("most", max(ceil(F("qty")) + 1_i32).into())
+        .annotate("half", sum(floor(F("qty")) / 2_i32).into());
+    let r = one(pool, q).await;
+    for (name, want) in [("down", "24"), ("up", "27"), ("top", "10")] {
+        assert_eq!(text(&r[name]), want, "{name}");
+    }
+    assert_eq!(r["low"], SqlValue::F64(0.0));
+    assert_eq!(r["load"], SqlValue::F64(6.0));
+    assert_eq!(r["pieces"], SqlValue::I64(17));
+    assert_eq!(r["most"], SqlValue::I64(8));
+    assert_eq!(r["half"], SqlValue::I64(7));
+}
+
+/// MySQL's bit operators give an unsigned number: a negative one was huge.
+async fn bits_are_whole_numbers(pool: &Pool) {
+    let int = |n| SqlValue::I64(n);
+    let q = Sale::objects().aggregate();
+    let q = q.group_by_expr("odd", F("qty") & 1_i32);
+    let q = q.annotate("n", count_all().into());
+    let rows = q.order_by(&[("odd", false)]).fetch(pool).await;
+    let rows = rows.expect("key");
+    let got: Vec<_> = rows
+        .iter()
+        .map(|r| (r["odd"].clone(), r["n"].clone()))
+        .collect();
+    assert_eq!(got, [(int(0), int(3)), (int(1), int(3))]);
+    let below = || (F("qty") - 4_i32) & -2_i32;
+    let mut q = Sale::objects()
+        .aggregate()
+        .annotate("and", sum(F("qty") & 6_i32).into())
+        .annotate("or", max(F("qty") | 8_i32).into())
+        .annotate("left", sum(F("qty") << 1_i32).into())
+        .annotate("wide", max(F("qty") << 40_i64).into())
+        .annotate("right", sum(F("qty") >> 1_i32).into())
+        .annotate("least", min(below()).into())
+        .annotate("below", sum(below()).into());
+    let mut want = vec![
+        ("and", 14),
+        ("or", 15),
+        ("left", 34),
+        ("wide", 7 << 40),
+        ("right", 7),
+        ("least", -4),
+        ("below", -10),
+    ];
+    // SQLite has no XOR.
+    if pool.dialect().kind() != DialectKind::Sqlite {
+        q = q.annotate("xor", max(F("qty") ^ 8_i32).into());
+        want.push(("xor", 15));
+    }
+    let r = one(pool, q).await;
+    for (name, want) in want {
+        assert_eq!(r[name], int(want), "{name}");
+    }
+}
+
+async fn a_decimal_constant_goes_into_a_formula(pool: &Pool) {
+    use rustango::sql::CounterPool as _;
+    let big = case().when(Sale::qty.gt(2), F("price")).default(dec("0"));
+    let q = Sale::objects()
+        .aggregate()
+        .annotate(
+            "taxed",
+            sum(Sale::price.f() * Sale::qty * dec("1.2")).into(),
+        )
+        .annotate("untyped", sum(F("price") * dec("1.2")).into())
+        .annotate("big", sum(big).into())
+        .annotate(
+            "top",
+            max(funcs::greatest([F("price").into(), dec("5").into()])).into(),
+        )
+        .annotate(
+            "low",
+            min(funcs::greatest([F("price").into(), dec("5").into()])).into(),
+        )
+        .annotate("part", sum(decimal_div(F("price"), dec("4"))).into());
+    let r = one(pool, q).await;
+    for (name, want) in [
+        ("taxed", "111.6"),
+        ("untyped", "30.888"),
+        ("big", "18.25"),
+        ("top", "10"),
+        ("low", "5"),
+        ("part", "6.435"),
+    ] {
+        assert_eq!(dec(&text(&r[name])), dec(want), "{name}");
+    }
+    let dear = WhereExpr::ExprCompare {
+        lhs: F("price") + dec("0.5"),
+        op: Op::Gte,
+        rhs: dec("7.5").into(),
+    };
+    let n = Sale::objects().where_raw(dear).count(pool).await;
+    assert_eq!(n.expect("filter"), 2);
+}
+
 // ---------- joined columns ----------
 
 async fn a_joined_column_works_in_totals_and_keys(pool: &Pool) {
@@ -674,6 +815,10 @@ tri_dialect_test! {
         an_empty_table_gives_null_or_the_default,
         an_integer_overflow_is_never_a_wrong_number,
         arithmetic_without_one_answer_is_refused,
+        a_remainder_takes_whole_numbers,
+        floor_and_ceil_have_one_type,
+        bits_are_whole_numbers,
+        a_decimal_constant_goes_into_a_formula,
         a_joined_column_works_in_totals_and_keys,
         a_bucket_is_the_same_date_everywhere,
         sales_per_month_of_a_plain_date,

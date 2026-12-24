@@ -15,6 +15,7 @@ use rustango::auth::permissions::{set_user_perm, Grantor};
 use rustango::auth::User;
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, TenantJobs};
+use rustango::orm::audit::{self, AuditFilter};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::storage::Storage as _;
 use rustango::tenancy::TenantDb;
@@ -184,6 +185,17 @@ async fn a_file_is_imported<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let now = pairs(&[("os", "Oslo"), ("ro", "Roma")]);
     assert_eq!(cities(&pool).await, now);
     running.shutdown().await;
+
+    // One entry for each file that saved rows, and none for the refused one.
+    let of = AuditFilter::default().with_entity_table(Some("dyn_table".to_owned()));
+    let log = audit::list(&pool, &of, 100, 0).await.unwrap();
+    let mut said: Vec<_> = log.iter().map(|e| e.changes["change"].clone()).collect();
+    said.reverse();
+    let files = [
+        "Imported 1 rows from cities.csv",
+        "Imported 2 rows from cities.csv",
+    ];
+    assert_eq!(said, files);
 
     let b = tt.pool(Side::B).await.unwrap();
     assert_eq!(DynUpload::objects().fetch(&b).await.unwrap().len(), 0);

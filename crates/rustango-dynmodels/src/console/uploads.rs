@@ -8,7 +8,7 @@ use std::time::Duration;
 use rustango::__dynmodels::app_judges_rows;
 use rustango::core::{Column as _, Relation};
 use rustango::jobs::{Dispatch, Job, JobCtx, JobError, JobRegistry};
-use rustango::orm::audit::AuditOp;
+use rustango::orm::audit::{self, AuditOp};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::storage::StorageError;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use super::words::explain;
 use super::{rights, Console};
 use crate::tables::refresh::wanting;
 use crate::tables::since::Since;
+use crate::tables::LogImport;
 use crate::{
     CsvImport, CsvReport, DynImport, DynModel, DynModelError, DynState, DynTable, DynUpload,
     DynUploadState, RefreshSummary,
@@ -269,7 +270,7 @@ impl Console {
             Ok((table, report)) => {
                 // Before the import is over: a run after a crash asks for it again.
                 if report.saved > 0 {
-                    for summary in wanting(&table.name, pool).await.map_err(away)? {
+                    for summary in wanting(&table, pool).await.map_err(away)? {
                         let job = RefreshSummary::new(summary);
                         ctx.enqueue(&job, Dispatch::now()).await?;
                     }
@@ -286,13 +287,9 @@ impl Console {
                         }
                     }
                 }
-                if turn(&row, DynUploadState::Running, pool)
+                turn(&row, DynUploadState::Running, pool)
                     .await
-                    .map_err(away)?
-                {
-                    let said = format!("Imported {} rows from {}", report.saved, row.name);
-                    rights::record(&table, AuditOp::Update, &said, pool).await;
-                }
+                    .map_err(away)?;
                 Ok(())
             }
             Err(Stop::Later(e)) if ctx.attempt() < ImportRows::MAX_ATTEMPTS => {
@@ -302,6 +299,7 @@ impl Console {
                 row.state = DynUploadState::Failed;
                 let report = choices.so_far(&row, pool).await.map_err(away)?;
                 row.report = json!(report);
+                self.note_part(&row, report.saved, pool).await;
                 let end = match stop {
                     Stop::Rows(report) => {
                         row.why = format!(
@@ -329,12 +327,29 @@ impl Console {
         }
     }
 
+    /// The entry of a file that stopped after `saved` rows.
+    async fn note_part(&self, row: &DynUpload, saved: u64, pool: &Pool) {
+        let Ok((table, model)) = self.target(row, pool).await else {
+            return;
+        };
+        if saved == 0 || model.schema().audit_track.is_some() {
+            return;
+        }
+        let said = format!("Imported {saved} rows from {}, then it stopped", row.name);
+        let entry = rights::entry(&table, AuditOp::Update, &said);
+        // The rows are saved already, so a lost entry can only be logged.
+        if let Err(e) = audit::emit_one(pool, &entry).await {
+            let table = &table.name;
+            tracing::error!(target: "rustango::dynmodels", table, error = %e, "audit entry");
+        }
+    }
+
     async fn save_rows(
         &self,
         row: &DynUpload,
         choices: &Choices,
         pool: &Pool,
-    ) -> Result<(DynTable, CsvReport), Stop> {
+    ) -> Result<(String, CsvReport), Stop> {
         let (table, model) = self.target(row, pool).await?;
         let choices = &choices.renamed(&table, pool).await?;
         may_still(row, choices, &table, &model, pool).await?;
@@ -342,7 +357,20 @@ impl Console {
         let read = Arc::new(AtomicU64::new(0));
         let file = Counted(Cursor::new(file), Arc::clone(&read));
         let how = choices.import(row);
-        let run = how.run(&model, file, pool);
+        // With the audit on, each row has an entry of its own.
+        let name = table.name.clone();
+        let log = match model.schema().audit_track {
+            Some(_) => None,
+            None => {
+                let from = row.name.clone();
+                let log: LogImport = Box::new(move |report| {
+                    let said = format!("Imported {} rows from {from}", report.saved);
+                    rights::entry(&table, AuditOp::Update, &said)
+                });
+                Some(log)
+            }
+        };
+        let run = how.run_logged(&model, file, log, pool);
         // On a connection of its own: the rows may be in one long transaction.
         let news = async {
             loop {
@@ -359,7 +387,7 @@ impl Console {
             }
         };
         tokio::select! {
-            report = run => Ok((table, report?)),
+            report = run => Ok((name, report?)),
             () = news => unreachable!("it has no end"),
         }
     }
@@ -375,7 +403,10 @@ impl Console {
             Stop::Never(why.to_owned())
         };
         let table = table.into_iter().next().ok_or_else(gone)?;
-        let found = self.specs.for_admin(&table.name, &|_| false, pool).await?;
+        let found = self
+            .specs
+            .for_admin(&table.name, &|_| false, (false, pool))
+            .await?;
         Ok((table, found.ok_or_else(gone)?.model))
     }
 

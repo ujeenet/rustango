@@ -946,13 +946,18 @@ pub(super) async fn tenant_sso_callback(
         Err(_) => return login_error(routes, "expired"),
     };
     let scope = crate::auth::sso::policy::org_throttle_scope(org);
-    let attempt =
-        match crate::auth::sso::policy::throttle_begin(&scope, &parts.extensions, &parts.headers)
-            .await
-        {
-            Ok(a) => a,
-            Err(refused) => return refused,
-        };
+    let door = login_door(org, SIGNAL_SOURCE, parts);
+    let attempt = match crate::auth::sso::policy::throttle_begin(
+        &scope,
+        &door,
+        &parts.extensions,
+        &parts.headers,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(refused) => return refused,
+    };
     // Claimed only past the throttle, so a throttled callback can be retried.
     if !crate::auth::sso::claim_flow(&flow) {
         return login_error(routes, "expired");
@@ -990,6 +995,7 @@ pub(super) async fn tenant_sso_callback(
         Err(e) => {
             tracing::warn!(target: "rustango::tenancy::sso", "handshake: {e}");
             attempt.failed().await;
+            door.handshake_failed(&e).await;
             return login_error(routes, "handshake");
         }
     };
@@ -1210,13 +1216,18 @@ async fn handoff_session(
         return login_error(routes, REFUSED);
     };
     let scope = crate::auth::sso::policy::org_throttle_scope(org);
-    let attempt =
-        match crate::auth::sso::policy::throttle_begin(&scope, &parts.extensions, &parts.headers)
-            .await
-        {
-            Ok(a) => a,
-            Err(refused) => return refused,
-        };
+    let door = login_door(org, SIGNAL_SOURCE, parts);
+    let attempt = match crate::auth::sso::policy::throttle_begin(
+        &scope,
+        &door,
+        &parts.extensions,
+        &parts.headers,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(refused) => return refused,
+    };
     let landing = tenant_landing(
         handed.next.as_deref(),
         tenant_pool,
@@ -1246,6 +1257,23 @@ async fn handoff_session(
         attempt,
     )
     .await
+}
+
+/// The door of an SSO sign-in to `org`.
+pub(super) fn login_door(
+    org: &crate::core::tenant::Org,
+    source: &'static str,
+    parts: &axum::http::request::Parts,
+) -> crate::auth::login_throttle::LoginDoor {
+    crate::auth::login_throttle::LoginDoor {
+        source,
+        request: crate::orm::signals::auth::meta_from_parts(
+            &parts.extensions,
+            &parts.headers,
+            Some(parts.uri.path()),
+        ),
+        tenant: Some(org.slug.clone()),
+    }
 }
 
 #[cfg(feature = "admin-sso")]
@@ -1321,6 +1349,7 @@ async fn finish_admin_sso(
             rule: f.rule,
             ttl_secs: f.ttl,
             user: f.user,
+            upgrade: None,
             landing: f.landing,
             via: super::console_access::Via::Sso {
                 provider: f.provider.to_owned(),

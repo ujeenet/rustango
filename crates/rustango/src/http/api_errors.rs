@@ -518,7 +518,7 @@ impl ApiError {
 
     /// An extractor's rejection: its plain-text body as before, tagged.
     /// The tag's message is capped, since it can quote the request.
-    #[cfg(any(feature = "admin", feature = "template_views"))]
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "csrf"))]
     pub(crate) fn rejection(status: StatusCode, text: &str) -> Response {
         let cap = crate::http::error_pages::MAX_MESSAGE_BYTES;
         let short = match text.char_indices().find(|(i, _)| *i >= cap) {
@@ -529,6 +529,17 @@ impl ApiError {
             (status, text.to_owned()).into_response(),
             Self::from_status(status, short.trim()),
         )
+    }
+
+    /// A request body that did not arrive; one over the limit is said in words
+    /// a visitor reads.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "csrf"))]
+    pub(crate) fn refused_body(status: StatusCode, text: &str) -> Response {
+        let text = match status {
+            StatusCode::PAYLOAD_TOO_LARGE => "This is too large to send. Send less at once.",
+            _ => text,
+        };
+        Self::rejection(status, text)
     }
 
     /// Render the error as JSON, without building a response.

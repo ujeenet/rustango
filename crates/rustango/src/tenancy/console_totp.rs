@@ -18,7 +18,7 @@ use super::operator_console::flash;
 use super::routes::{RouteConfig, TenantPage};
 use super::session::SessionSecret;
 use super::user_totp::{self, Owner};
-use crate::auth::login_throttle::{CodeStep, LoginAttempt, LoginScope};
+use crate::auth::login_throttle::{CodeStep, LoginAttempt, LoginDoor, LoginScope};
 use crate::auth::signed_cookie::PendingSecondFactor;
 use crate::auth::totp::TotpSecret;
 use crate::core::tenant::{Org, TenantSlug};
@@ -103,6 +103,11 @@ pub(super) async fn prompt(
         return Ok(None);
     }
     let mut factor = PendingSecondFactor::new(s.secret, uid, &s.user.password_hash);
+    let new = s
+        .upgrade
+        .as_ref()
+        .map(crate::auth::passwords::Upgrade::hash);
+    factor.carry_upgrade(s.secret, &tag(s.tenant), new);
     factor.session_ttl = Some(s.ttl_secs);
     factor.next = Some(s.landing.clone());
     let pending = Pending {
@@ -240,9 +245,7 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
 }
 
 async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
+    use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
     let Some(form) = read_form(body).await else {
         return (StatusCode::BAD_REQUEST, "malformed form").into_response();
     };
@@ -261,7 +264,15 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
     let uid = pending.factor.uid;
     let owner = Owner::new(&p.tenant, uid);
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
-    let attempt = match begin(&p.tenant, &ip, &user).await {
+    let url = code_url(p.routes);
+    let door = LoginDoor {
+        source: pending.via.signal_source(),
+        request: meta_from_parts(&parts.extensions, &parts.headers, Some(url.as_str())),
+        tenant: Some(p.org.slug.clone()),
+    };
+    let scope = LoginScope::Tenant(p.tenant.clone());
+    let login = super::login_key(super::login_field(), &user);
+    let attempt = match door.begin(&scope, &ip, login).await {
         Ok(a) => a,
         Err(resp) => return resp,
     };
@@ -286,21 +297,13 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
         Ok(checked) => checked,
         Err(e) => return ApiError::page_outage("redeeming a sign-in code", &e),
     };
-    let url = code_url(p.routes);
-    let meta = meta_from_parts(&parts.extensions, &parts.headers, Some(url.as_str()));
     if !accepted {
         attempt
             .settle_code(Some(false), code, CodeStep::SignIn)
             .await;
         if !code.is_empty() {
-            send_user_login_failed(UserLoginFailedContext {
-                source: pending.via.signal_source(),
-                attempted_username: Some(user.username.clone()),
-                reason: AuthFailureReason::InvalidCredentials,
-                request: meta,
-                tenant: Some(p.org.slug.clone()),
-            })
-            .await;
+            door.failed(&user.username, AuthFailureReason::InvalidCredentials)
+                .await;
         }
         let message = if code.is_empty() {
             "Enter the 6-digit code from your authenticator app."
@@ -324,13 +327,17 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
             cookie_path: p.cookie_path,
             rule: p.rule,
             user: &user,
+            upgrade: pending
+                .factor
+                .carried_upgrade(p.secret, &tag(&p.tenant))
+                .map(crate::auth::passwords::Upgrade::carried),
             ttl_secs: pending
                 .factor
                 .session_ttl
                 .unwrap_or_else(|| super::admin::route_ttl(p.routes)),
             landing,
             via: pending.via.clone(),
-            request: meta.clone(),
+            request: door.request.clone(),
         },
         attempt,
     )
@@ -364,14 +371,8 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
                 .await
             }
             _ => {
-                send_user_login_failed(UserLoginFailedContext {
-                    source: pending.via.signal_source(),
-                    attempted_username: Some(user.username.clone()),
-                    reason: AuthFailureReason::NoAccess,
-                    request: meta,
-                    tenant: Some(p.org.slug.clone()),
-                })
-                .await;
+                door.failed(&user.username, AuthFailureReason::NoAccess)
+                    .await;
                 let text = super::console_access::refusal_text(p.pool).await;
                 flash::signed_redirect(p.secret, &p.routes.login_url, flash::Flash::Error(&text))
             }
@@ -386,6 +387,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
 
 /// The tenant login's lock and limits, keyed by the stored login, so the
 /// form, the JWT login and the account page count one account's codes together.
+/// For the account page, which signs nobody in.
 async fn begin(
     tenant: &TenantSlug,
     ip: &crate::auth::login_throttle::ClientIp,

@@ -1,9 +1,11 @@
 //! A new table, one table's page, and what happens to a whole table.
 
 use super::super::form::{table_label, table_name, Asked, Form, KINDS};
-use super::super::words::{condition_text, default_text, kind_of, on_delete_text};
+use super::super::words::{condition_text, default_text, kind_of, on_delete_text, what_is};
 use super::*;
 use crate::{DataLoss, DynColumn, DynQuerySpec, ReflectOptions};
+use rustango::orm::audit;
+use rustango::sql::atomic;
 
 /// The columns a table's page lists and the list counts, the key too.
 pub(super) fn shown_columns(spec: &DynModelSpec) -> impl Iterator<Item = &DynColumn> {
@@ -231,9 +233,20 @@ async fn try_rename(page: &Page, t: &Table, label: &str, name: &str) -> Result<D
         let moved = tables.rename_table(&t.spec.table, &to).await;
         row = moved.map_err(|e| page.explain(&e))?;
     }
-    let set = page.tables.set_label(&to, label).await;
-    set.map_err(|e| page.explain(&e))?;
+    if label == row.label {
+        return Ok(row);
+    }
     label.clone_into(&mut row.label);
+    let said = format!("Called it {label}");
+    let entry = rights::entry(&row, AuditOp::Update, &said);
+    let (tables, name) = (page.tables.clone(), label.to_owned());
+    let set = atomic(page.pool(), move |_tx| {
+        Box::pin(async move {
+            tables.set_label(&to, &name).await?;
+            Ok::<_, DynModelError>(audit::emit_one(tables.pool(), &entry).await?)
+        })
+    });
+    set.await.map_err(|e| page.explain(&e))?;
     Ok(row)
 }
 
@@ -261,16 +274,6 @@ async fn what_goes(page: &Page, t: &DynTable) -> Result<Value, Response> {
     };
     let what = what_is(&t.kind);
     Ok(json!({ "rows": rows, "used_by": used_by, "hidden": hidden, "what": what }))
-}
-
-/// What a person calls a thing of this `kind`.
-pub(super) fn what_is(kind: &str) -> &'static str {
-    match kind {
-        "view" => "view",
-        "summary" => "summary table",
-        "old_rows" => "table of old rows",
-        _ => "table",
-    }
 }
 
 /// Whether a drop of `t` takes rows that nobody can make again.

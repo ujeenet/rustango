@@ -1442,6 +1442,19 @@ struct LoginSubmit {
     next: Option<String>,
 }
 
+/// The operator sign-in's door. Operators live in the registry, outside any tenant.
+fn login_door(
+    extensions: &axum::http::Extensions,
+    headers: &axum::http::HeaderMap,
+    path: &str,
+) -> crate::auth::login_throttle::LoginDoor {
+    crate::auth::login_throttle::LoginDoor {
+        source: "operator",
+        request: crate::orm::signals::auth::meta_from_parts(extensions, headers, Some(path)),
+        tenant: None,
+    }
+}
+
 async fn login_submit(
     State(state): State<ConsoleState>,
     ip: crate::auth::login_throttle::ClientIp,
@@ -1450,19 +1463,15 @@ async fn login_submit(
     crate::http::Form(form): crate::http::Form<LoginSubmit>,
 ) -> Response<Body> {
     use crate::auth::login_throttle::{LoginRefused, LoginScope};
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
-    let meta = meta_from_parts(&extensions, &headers, Some("/login"));
+    use crate::orm::signals::auth::AuthFailureReason;
+    let door = login_door(&extensions, &headers, "/login");
     let next = sanitize_next(form.next.as_deref());
 
     // Rate limits and the account lock, before the lookup.
-    let mut attempt = match crate::auth::login_throttle::shared()
-        .begin(&LoginScope::Operator, &ip, &form.username)
-        .await
-    {
+    let scope = LoginScope::Operator;
+    let mut attempt = match door.begin(&scope, &ip, &form.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
     let found = match auth::find_operator(&state.registry, &form.username).await {
         Ok(op) => op,
@@ -1471,8 +1480,9 @@ async fn login_submit(
         }
     };
     if let Some(op) = &found {
-        if let Err(refused) = attempt.resolve(&op.username).await {
-            return refused.into_response();
+        let stored = &op.username;
+        if let Err(refused) = door.resolve(&mut attempt, &form.username, stored).await {
+            return refused;
         }
     }
 
@@ -1480,15 +1490,8 @@ async fn login_submit(
         Ok(Some(op)) => op,
         Ok(None) => {
             attempt.failed().await;
-            send_user_login_failed(UserLoginFailedContext {
-                source: "operator",
-                attempted_username: Some(form.username.clone()),
-                reason: AuthFailureReason::InvalidCredentials,
-                request: meta,
-                // Operators live in the registry, outside any tenant.
-                tenant: None,
-            })
-            .await;
+            door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+                .await;
             let to = format!("/login?next={}", urlencoding_lite(&next));
             let resp = flash::redirect(&to, flash::Flash::Error("Invalid credentials"));
             return flash::keep_username(resp, &form.username, "/");
@@ -1519,7 +1522,7 @@ async fn login_submit(
     }
     let principal = verified.complete(&state.registry).await;
     attempt.succeeded().await;
-    start_session(&state, &principal, &next, meta).await
+    start_session(&state, &principal, &next, door.request).await
 }
 
 /// Sign `op` in: the session cookie, a redirect to `next` and the signal.
@@ -2013,7 +2016,15 @@ async fn org_edit_form(
                 Some(database_url_hint(&prefill)),
             )
         } else {
-            (render::render_input(field, &prefill, false), None::<String>)
+            let mark = crate::admin::shown::hidden_input(
+                crate::core::tenant::Org::SCHEMA,
+                field,
+                &prefill,
+                "",
+                None,
+            );
+            let input = render::render_input(field, &prefill, false);
+            (input + &mark, None::<String>)
         };
         editable_rows.push(serde_json::json!({
             "name": field.name,
@@ -2151,6 +2162,11 @@ async fn org_edit_submit(
     if !database_url_supplied {
         skip.push(DATABASE_URL_FIELD);
     }
+    // Left as shown: another operator's edit meanwhile stays.
+    let org = crate::core::tenant::Org::SCHEMA;
+    let untouched =
+        |f: &&'static crate::core::FieldSchema| crate::admin::shown::untouched(org, f, &form);
+    skip.extend(org.scalar_fields().filter(untouched).map(|f| f.name));
     // An unticked checkbox is absent from the form; `collect_values`
     // reads it as `false` for a NOT NULL bool (`active`), NULL if nullable.
 
@@ -2160,6 +2176,9 @@ async fn org_edit_submit(
             Err(e) => return redirect_with_error(&slug, &e.to_string()),
         };
     if collected.is_empty() {
+        if crate::admin::shown::marked(org, &form) {
+            return redirect_with_notice(&slug, "nothing to change");
+        }
         return redirect_with_error(&slug, "no editable fields supplied");
     }
 
@@ -2214,9 +2233,13 @@ async fn org_edit_submit(
     } else {
         format!("updated `{slug}`")
     };
+    redirect_with_notice(&slug, &notice)
+}
+
+fn redirect_with_notice(slug: &str, msg: &str) -> Response<Body> {
     flash::redirect(
-        &format!("/orgs/{}/edit", urlencoding_lite(&slug)),
-        flash::Flash::Notice(&notice),
+        &format!("/orgs/{}/edit", urlencoding_lite(slug)),
+        flash::Flash::Notice(msg),
     )
 }
 

@@ -3,6 +3,8 @@
 
 #![cfg(all(feature = "console", feature = "tenancy"))]
 
+#[path = "../../rustango/tests/support/browser_form.rs"]
+mod browser;
 #[path = "console_tri/fixture.rs"]
 mod fixture;
 
@@ -17,7 +19,9 @@ use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::matrix::drop_table;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango_dynmodels::{DataLoss, DynIdent, DynType, TableEditor};
+use rustango_dynmodels::{
+    DataLoss, DynColumn, DynIdent, DynModelSpec, DynOnDelete, DynType, TableEditor,
+};
 use serde_json::{json, Value};
 
 const PARTS: &str = "ud_parts";
@@ -217,6 +221,53 @@ async fn rows_are_made_changed_and_deleted_with_an_audit_entry<DB: TenantDb>(tt:
     assert_eq!(log, want.map(|(op, id)| (op.to_owned(), id.clone())));
     let log = a.ok("/audit?entity_table=ud_parts").await;
     assert!(log.contains("ud_parts"), "{log}");
+}
+
+/// A save of one field keeps what another user stored in the others: a
+/// runtime table's row, and a tenant user.
+async fn an_edit_writes_only_what_changed<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::auth::User;
+    stock(tt).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let a = Site::open(tt, Side::A);
+    a.post("/ud_parts", "sku=bolt&qty=10&note=").await.saved();
+    let id = rows(&pool, PARTS).await[0]["id"].to_string();
+    let uri = format!("/ud_parts/{id}");
+    let mine = browser::browser_form(&a.ok(&format!("{uri}/edit")).await);
+    a.post(&uri, "sku=bolt&qty=7&note=sold").await.saved();
+    a.post(&uri, &mine.set("sku", "nut").body()).await.saved();
+    let row = &rows(&pool, PARTS).await[0];
+    assert_eq!(
+        (&row["sku"], &row["qty"], &row["note"]),
+        (&json!("nut"), &json!(7), &json!("sold")),
+        "the other edit was undone"
+    );
+    let log = audited(&pool, PARTS).await.len();
+    let same = browser::browser_form(&a.ok(&format!("{uri}/edit")).await);
+    a.post(&uri, &same.body()).await.saved();
+    assert_eq!(audited(&pool, PARTS).await.len(), log);
+
+    let boss = person(
+        tt,
+        "boss",
+        &["rustango_users.view", "rustango_users.change"],
+    )
+    .await;
+    let staff = tt.seed_users(Side::A, &["staff"], "some-password-1").await;
+    let mut staff = staff.unwrap().remove(0);
+    let id = staff.user_id().unwrap();
+    let uri = format!("/rustango_users/{id}");
+    let mine = browser::browser_form(&boss.ok(&format!("{uri}/edit")).await);
+    assert!(!mine.has("shown-password_hash"));
+    staff.active = false;
+    staff.save(&pool).await.unwrap();
+    let mine = mine.set("username", "renamed");
+    boss.post(&uri, &mine.body()).await.saved();
+    let now = User::objects().filter("id", id).fetch(&pool).await;
+    let now = now.unwrap().remove(0);
+    assert_eq!(now.username, "renamed");
+    assert!(!now.active, "the edit switched the account on again");
+    assert_eq!(now.password_hash, staff.password_hash);
 }
 
 /// No audit entry, no change: both are one transaction.
@@ -592,11 +643,23 @@ async fn the_side_menu_has_the_tables_one_may_open<DB: TenantDb>(tt: &TwoTenants
         let back = crumbs.contains("/dyn_table\">Warehouse</a>");
         assert_eq!(back, marked == "ud_parts", "{uri}: {crumbs}");
     }
+    // The home page has them as tiles, with "Add" for who may add.
+    let home = a.ok("/").await;
+    let tile = |page: &str| {
+        let tiles = page.split("<div class=\"model-tile\">").skip(1);
+        let mut tiles = tiles.filter_map(|t| t.split("</div>").next());
+        tiles.find(|t| t.contains("Spare parts")).map(str::to_owned)
+    };
+    let own = tile(&home).unwrap_or_else(|| panic!("no tile: {home}"));
+    assert!(own.contains("/ud_parts/new\""), "{own}");
+    assert!(!home.contains("ud_only_b"));
     // Without the page "Warehouse": the one table, and no way to the others.
     let reader = person(tt, "reader", &["ud_parts.view"]).await;
     let page = reader.ok("/ud_parts").await;
     let nav = menu(&page);
     assert!(nav.iter().any(|l| l.contains("/ud_parts\"")), "{nav:?}");
+    let own = tile(&reader.ok("/").await).expect("a tile");
+    assert!(!own.contains("/new"), "{own}");
     assert!(!page.contains("dyn_table") && !page.contains("ud_more"));
     drop(pool);
 }
@@ -884,6 +947,129 @@ fn without_nonce(page: &str) -> String {
 
 /// A link offers the ready tables; the row's form picks from the other's rows
 /// and the list shows their names, for who may view that table.
+/// Rows of other tables that go, or lose their link, with a deleted one: the
+/// page that asks first tells of them, the delete needs the rights there, and
+/// each has its audit entry.
+async fn a_delete_asks_for_the_rights_behind_its_links<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    stock(tt).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let tables = editor(tt, Side::A).await;
+    let link = |column: &str, to: &str, on_delete| {
+        let column = DynColumn::new(DynIdent::column(column).unwrap(), DynType::I64);
+        let to = DynIdent::new(to.to_owned()).unwrap();
+        column.nullable().references(to, on_delete)
+    };
+    for (name, label, column) in [
+        (
+            "ud_orders",
+            "Orders",
+            link("part_id", PARTS, DynOnDelete::Cascade),
+        ),
+        (
+            "ud_lines",
+            "Lines",
+            link("order_id", "ud_orders", DynOnDelete::Cascade),
+        ),
+        (
+            "ud_notes",
+            "",
+            link("order_id", "ud_orders", DynOnDelete::SetNull),
+        ),
+    ] {
+        let id = DynColumn::id(DynIdent::column("id").unwrap());
+        let spec = DynModelSpec::new(DynIdent::new(name).unwrap(), vec![id, column]);
+        tables.create(&spec, label).await.unwrap();
+    }
+    for sku in ["one", "two", "alone"] {
+        add(&pool, PARTS, json!({"sku": sku, "qty": 1})).await;
+    }
+    let ids: Vec<_> = rows(&pool, PARTS)
+        .await
+        .iter()
+        .map(|r| r["id"].clone())
+        .collect();
+    for part in &ids[..2] {
+        add(&pool, "ud_orders", json!({"part_id": part})).await;
+    }
+    for order in rows(&pool, "ud_orders").await {
+        add(&pool, "ud_lines", json!({"order_id": order["id"]})).await;
+        add(&pool, "ud_lines", json!({"order_id": order["id"]})).await;
+        add(&pool, "ud_notes", json!({"order_id": order["id"]})).await;
+    }
+    let clerk = tt.seed_users(Side::A, &["clerk"], "clerk-password-1").await;
+    let clerk = clerk.unwrap().remove(0);
+    let grant = async |codename: &str| {
+        let id = clerk.user_id().unwrap();
+        let given = set_user_perm(Grantor::System, id, codename, true, &pool);
+        given.await.unwrap();
+    };
+    for codename in ["auth.access_admin", "ud_parts.view", "ud_parts.delete"] {
+        grant(codename).await;
+    }
+    let site = Site::login(tt, Side::A, &clerk);
+    let one = format!("/ud_parts/{}/delete", ids[0]);
+    let both = format!(
+        "action=delete_selected&_selected={}&_selected={}",
+        ids[0], ids[1]
+    );
+    for (right, table) in [
+        ("ud_orders.delete", "ud_orders"),
+        ("ud_lines.delete", "ud_lines"),
+        ("ud_notes.change", "ud_notes"),
+    ] {
+        for (uri, body) in [(one.as_str(), ""), ("/ud_parts/__action", both.as_str())] {
+            let page = site.post(uri, body).await;
+            assert_eq!(page.status, 403, "{uri} without {right}: {}", page.body);
+            assert!(page.body.contains(table), "{uri}: {}", page.body);
+        }
+        assert_eq!(rows(&pool, PARTS).await.len(), 3, "without {right}");
+        grant(right).await;
+    }
+    // The page that asks first tells nothing of tables this user may not see.
+    let ask = format!("{both}&_ask=1");
+    let asked = site.post("/ud_parts/__action", &ask).await;
+    assert!(
+        asked
+            .body
+            .contains("Rows of a table that you may not see change or go too"),
+        "{}",
+        asked.body
+    );
+    for name in ["Orders", "Lines", "Notes"] {
+        assert!(!asked.body.contains(name), "{name}: {}", asked.body);
+        grant(&format!("ud_{}.view", name.to_lowercase())).await;
+    }
+    // A row that nothing links to needs no more.
+    let alone = format!("/ud_parts/{}/delete", ids[2]);
+    let few = person(tt, "few", &["ud_parts.view", "ud_parts.delete"]).await;
+    few.post(&alone, "").await.saved();
+
+    let asked = site
+        .post("/ud_parts/__action", &format!("{both}&_ask=1"))
+        .await;
+    for line in [
+        "2 rows of Orders are deleted too",
+        "4 rows of Lines are deleted too",
+        "2 rows of Notes lose their link",
+    ] {
+        assert!(asked.body.contains(line), "{line}: {}", asked.body);
+    }
+    site.post(&one, "").await.saved();
+    let rest = format!("action=delete_selected&_selected={}", ids[1]);
+    site.post("/ud_parts/__action", &rest).await.saved();
+    for (table, left) in [("ud_orders", 0), ("ud_lines", 0), ("ud_notes", 2)] {
+        assert_eq!(rows(&pool, table).await.len(), left, "{table}");
+    }
+    let ops = async |table: &str| {
+        let log = audited(&pool, table).await;
+        log.into_iter().map(|(op, _)| op).collect::<Vec<_>>()
+    };
+    assert_eq!(ops(PARTS).await, ["delete"; 3]);
+    assert_eq!(ops("ud_orders").await, ["delete"; 2]);
+    assert_eq!(ops("ud_lines").await, ["delete"; 4]);
+    assert_eq!(ops("ud_notes").await, ["update"; 2]);
+}
+
 async fn a_new_table_links_to_another<DB: TenantDb>(tt: &TwoTenants<DB>) {
     stock(tt).await;
     let a = Site::open(tt, Side::A);
@@ -983,6 +1169,7 @@ rustango::two_tenants_test! {
     scenarios: [
         the_list_sorts_searches_and_pages,
         rows_are_made_changed_and_deleted_with_an_audit_entry,
+        an_edit_writes_only_what_changed,
         a_write_that_cannot_be_audited_is_undone,
         a_refused_form_comes_back_with_what_was_typed,
         a_user_needs_the_codename_of_each_page,
@@ -998,5 +1185,6 @@ rustango::two_tenants_test! {
         a_dropped_table_takes_its_rights,
         a_failed_grant_is_told,
         a_new_table_links_to_another,
+        a_delete_asks_for_the_rights_behind_its_links,
     ],
 }

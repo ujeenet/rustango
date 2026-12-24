@@ -387,6 +387,13 @@ impl DynModel {
             let q = BulkUpdateQuery::new(self.schema, set, batch.rows);
             return on.update_many(&q).await.map_err(|e| self.refused(e));
         }
+        let same = match how {
+            Many::Upsert(by) if self.schema.audit_track.is_some() => {
+                let parts = batch.rows.chunks(KEYS);
+                parts.map(|rows| batch.same(rows, by)).collect()
+            }
+            _ => Vec::new(),
+        };
         let mut q = BulkInsertQuery::new(self.schema, batch.columns, batch.rows);
         if let Many::Upsert(by) = how {
             let set = batch.given.iter().copied().filter(|c| !by.contains(c));
@@ -396,7 +403,7 @@ impl DynModel {
             let set = if set.is_empty() { by.clone() } else { set };
             q.on_conflict = Some(ConflictClause::do_update(by.clone(), set));
         }
-        on.insert_many(q).await.map_err(|e| self.refused(e))?;
+        on.insert_many(q, same).await.map_err(|e| self.refused(e))?;
         Ok(n)
     }
 
@@ -472,23 +479,8 @@ impl DynModel {
         if let Some(d) = deleted.filter(|d| !by.contains(d)) {
             read.push(self.field_named(d)?);
         }
-        let keys = match by {
-            [one] => {
-                let values = rows.iter().map(|r| batch.key(r, by).remove(0)).collect();
-                Filter::new(one, Op::In, SqlValue::List(values)).into()
-            }
-            _ => WhereExpr::Or(
-                rows.iter()
-                    .map(|r| {
-                        let parts = by.iter().zip(batch.key(r, by));
-                        let parts = parts.map(|(c, v)| Filter::new(c, Op::Eq, v).into());
-                        WhereExpr::And(parts.collect())
-                    })
-                    .collect(),
-            ),
-        };
         let mut q = SelectQuery::new(self.schema);
-        q.where_clause = keys;
+        q.where_clause = batch.same(rows, by);
         q.projection = Some(read.iter().map(|f| f.column).collect());
         q.lock_mode = lock.then(locked);
         let cells: Vec<_> = read.iter().map(|f| Cell::of(f)).collect();
@@ -516,8 +508,14 @@ impl DynModel {
             return Ok(0);
         }
         let (model, first) = (self.clone(), how.clone());
-        let done = atomic(pool, move |tx| {
-            Box::pin(async move { model.save(&first, batches, &mut *tx.lock().await?).await })
+        let (again, mut batches) = (self.retries(), batches);
+        let done = atomic_retry(pool, retry(again), move |tx| {
+            let batches = match again {
+                true => batches.clone(),
+                false => std::mem::take(&mut batches),
+            };
+            let (model, how) = (model.clone(), first.clone());
+            Box::pin(async move { model.save(&how, batches, &mut *tx.lock().await?).await })
         })
         .await;
         let why = match done {
@@ -532,6 +530,12 @@ impl DynModel {
             })
         })
         .await
+    }
+
+    /// An audited write looks for its rows first, and on MySQL two such looks
+    /// at once can lock each other out: the loser runs again.
+    pub(crate) fn retries(&self) -> bool {
+        self.schema.audit_track.is_some()
     }
 
     async fn write_many_on(
@@ -641,6 +645,25 @@ impl Batch {
         by.iter().map(of).collect()
     }
 
+    /// Finds the stored rows with the same `by` as one of `rows`.
+    fn same(&self, rows: &[Vec<SqlValue>], by: &[&'static str]) -> WhereExpr {
+        match by {
+            [one] => {
+                let values = rows.iter().map(|r| self.key(r, by).remove(0)).collect();
+                Filter::new(one, Op::In, SqlValue::List(values)).into()
+            }
+            _ => WhereExpr::Or(
+                rows.iter()
+                    .map(|r| {
+                        let parts = by.iter().zip(self.key(r, by));
+                        let parts = parts.map(|(c, v)| Filter::new(c, Op::Eq, v).into());
+                        WhereExpr::And(parts.collect())
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
     fn keep(&mut self, keep: &[bool]) {
         let mut is = keep.iter();
         self.rows.retain(|_| *is.next().expect("one for each row"));
@@ -667,6 +690,10 @@ pub(crate) fn locked() -> LockMode {
     let mut lock = LockMode::default();
     lock.silent_on_sqlite = true;
     lock
+}
+
+pub(crate) fn retry(again: bool) -> RetryOptions {
+    RetryOptions::new(if again { 3 } else { 1 })
 }
 
 /// `why`, of the row `number`.

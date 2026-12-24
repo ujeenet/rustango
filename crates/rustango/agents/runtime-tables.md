@@ -61,7 +61,7 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 - CSV: `CsvImport::new().columns(file)?` guesses columns, `.preview(&model, file, 20)?` checks, `.update_by(&["email"]).keep_good_rows().resume_as("upload-7").run(&model, file, pool).await?` imports (in a job too). `CsvExport::new().write(query, &mut out, pool).await?`.
 - `TableRules`: `max_tables(200)`, `max_changes_per_day(500)`. `history(name, limit)` tells who changed what.
 - Pages for people: feature `console`, once at start `Console::with_rules(rules)?.install()?`. At `/admin/dyn_table` they make, share, change and drop tables, views and summary tables, type formulas and questions, and export rows. The CSV import also needs `.storage(disk)`; imports and refreshes run in a worker after `.jobs(&queue).await` (the queue itself, wrap it later), before `install`, in the workers too. `.options(ReflectOptions::default().read_only(&["created_at"]))` hides or locks columns on all pages. A timetable for summary tables: feature `schedules`, `.schedules(&schedules)` with `.task::<RefreshSummary>()` in them.
-- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)` with `.require_auth(..)`.
+- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)` with `.require_auth(..)`. Audit each row: `.options(ReflectOptions::default().audit_all())` on `DynSpecs` or `Console`.
 
 ## Errors
 

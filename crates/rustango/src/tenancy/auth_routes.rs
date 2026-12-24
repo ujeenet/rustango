@@ -728,35 +728,23 @@ async fn login_in(
     headers: axum::http::HeaderMap,
     body: LoginInput,
 ) -> Result<Json<LoginOutput>, Response> {
-    use crate::auth::login_throttle::LoginRefused;
+    use crate::auth::login_throttle::{LoginDoor, LoginRefused};
     use crate::auth::User;
     use crate::orm::signals::auth::{
-        meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
-        UserLoggedInContext, UserLoginFailedContext,
+        meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
     };
 
     let tenant = bound_tenant(&auth, &t)?;
-    let meta = meta_from_parts(&extensions, &headers, Some("/auth/login"));
-    let fire_failed = |reason: AuthFailureReason| -> UserLoginFailedContext {
-        UserLoginFailedContext {
-            source: "jwt",
-            attempted_username: Some(body.username.clone()),
-            reason,
-            request: meta.clone(),
-            tenant: Some(t.org.slug.clone()),
-        }
+    let door = LoginDoor {
+        source: "jwt",
+        request: meta_from_parts(&extensions, &headers, Some("/auth/login")),
+        tenant: Some(t.org.slug.clone()),
     };
 
     // Rate limits and the account lock, before the lookup (#1609). Same
     // scope as the tenant admin login, which shares the user table.
-    let mut attempt = crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Tenant(tenant.clone()),
-            &ip,
-            &body.username,
-        )
-        .await
-        .map_err(LoginRefused::into_response)?;
+    let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant.clone());
+    let mut attempt = door.begin(&scope, &ip, &body.username).await?;
     let busy = |e: crate::tenancy::TenancyError| match e {
         crate::tenancy::TenancyError::Busy => LoginRefused::Busy.into_response(),
         e => err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -774,13 +762,12 @@ async fn login_in(
             .await
             .map_err(busy)?;
         attempt.failed().await;
-        send_user_login_failed(fire_failed(AuthFailureReason::InvalidCredentials)).await;
+        door.failed(&body.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
     };
-    attempt
-        .resolve(crate::tenancy::login_key(field, &user))
-        .await
-        .map_err(LoginRefused::into_response)?;
+    let stored = crate::tenancy::login_key(field, &user);
+    door.resolve(&mut attempt, &body.username, stored).await?;
     let uid = user
         .id
         .require()
@@ -799,7 +786,8 @@ async fn login_in(
 
     if !user.active {
         attempt.failed().await;
-        send_user_login_failed(fire_failed(AuthFailureReason::Inactive)).await;
+        door.failed(&body.username, AuthFailureReason::Inactive)
+            .await;
         // Audit M4 — at the login endpoint, an inactive account must
         // look identical to an unknown user / wrong password (same 401
         // + message) so the API can't be used to enumerate accounts.
@@ -817,7 +805,8 @@ async fn login_in(
             .map_err(outage)?;
     if !ok {
         attempt.failed().await;
-        send_user_login_failed(fire_failed(AuthFailureReason::InvalidCredentials)).await;
+        door.failed(&body.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
     }
 
@@ -834,10 +823,8 @@ async fn login_in(
                     Ok(attempt) => attempt,
                     Err(refused) => {
                         if matches!(refused, CodeRefusal::Invalid) {
-                            send_user_login_failed(fire_failed(
-                                AuthFailureReason::InvalidCredentials,
-                            ))
-                            .await;
+                            door.failed(&body.username, AuthFailureReason::InvalidCredentials)
+                                .await;
                         }
                         return Err(refused.into_response());
                     }
@@ -855,7 +842,7 @@ async fn login_in(
         <User as crate::core::Model>::SCHEMA,
         uid,
         &user.password_hash,
-        outcome.rehash().map(str::to_owned),
+        crate::auth::passwords::Upgrade::of(&outcome, &body.password),
     )
     .await;
 
@@ -865,7 +852,7 @@ async fn login_in(
         user_id,
         username: user.username.clone(),
         is_superuser: user.is_superuser,
-        request: meta,
+        request: door.request,
         tenant: Some(t.org.slug.clone()),
     })
     .await;
@@ -960,13 +947,12 @@ async fn sso_code_step(
     page: crate::auth::sso::policy::LoginPage,
     t: &TenantScope,
     tenant: &TenantSlug,
+    door: &crate::auth::login_throttle::LoginDoor,
 ) -> Result<Option<crate::auth::login_throttle::LoginAttempt>, Response> {
-    use crate::tenancy::sso_handoff::HandoffError;
     use crate::tenancy::user_totp::{owed, Owner};
     let user = match crate::tenancy::sso_handoff::peek_app_code(parts, &body.code, page).await {
         Ok(user) => user,
-        Err(HandoffError::StoreUnavailable) => return Err(store_down()),
-        Err(_) => return Err(err(StatusCode::UNAUTHORIZED, "invalid or expired code")),
+        Err(e) => return Err(refused_code(door, e).await),
     };
     let uid = user
         .id
@@ -979,18 +965,38 @@ async fn sso_code_step(
         Err(e) => return Err(outage(e)),
     };
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
-    let attempt = crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Tenant(tenant.clone()),
-            &ip,
-            crate::tenancy::login_key(crate::tenancy::login_field(), &user),
-        )
-        .await
-        .map_err(crate::auth::login_throttle::LoginRefused::into_response)?;
-    owed_code(t.pool(), owner, &device, attempt, body.totp_code.as_deref())
-        .await
-        .map(Some)
-        .map_err(CodeRefusal::into_response)
+    let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant.clone());
+    let login = crate::tenancy::login_key(crate::tenancy::login_field(), &user);
+    let attempt = door.begin(&scope, &ip, login).await?;
+    match owed_code(t.pool(), owner, &device, attempt, body.totp_code.as_deref()).await {
+        Ok(attempt) => Ok(Some(attempt)),
+        Err(refused) => {
+            // A missing code is the question, not a failed login.
+            if matches!(refused, CodeRefusal::Invalid) {
+                let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
+                door.failed(&user.username, reason).await;
+            }
+            Err(refused.into_response())
+        }
+    }
+}
+
+/// The answer to a one-time code that does not redeem, reported as a failed login.
+#[cfg(feature = "sso")]
+async fn refused_code(
+    door: &crate::auth::login_throttle::LoginDoor,
+    e: crate::tenancy::sso_handoff::HandoffError,
+) -> Response {
+    if matches!(
+        e,
+        crate::tenancy::sso_handoff::HandoffError::StoreUnavailable
+    ) {
+        return store_down();
+    }
+    tracing::warn!(target: "rustango::tenancy", error = %e, "SSO code refused");
+    let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
+    door.failed("", reason).await;
+    err(StatusCode::UNAUTHORIZED, "invalid or expired code")
 }
 
 /// The body of `POST {prefix}/sso/redeem`.
@@ -1025,28 +1031,22 @@ async fn sso_redeem_in(
     parts: axum::http::request::Parts,
     body: RedeemInput,
 ) -> Response {
-    use crate::tenancy::sso_handoff::{redeem_app_code, HandoffError};
+    use crate::tenancy::sso_handoff::redeem_app_code;
     let tenant = match bound_tenant(&auth, &t) {
         Ok(tenant) => tenant,
         Err(resp) => return resp,
     };
-    let refused = |e: HandoffError| match e {
-        HandoffError::StoreUnavailable => store_down(),
-        e => {
-            tracing::warn!(target: "rustango::tenancy", error = %e, "SSO code refused");
-            err(StatusCode::UNAUTHORIZED, "invalid or expired code")
-        }
-    };
+    let door = crate::tenancy::sso::login_door(&t.org, "jwt_sso", &parts);
     // A device owed a code is asked for one, as the password login does,
     // before the app code is spent: a missing or wrong code keeps it.
     #[cfg(feature = "totp")]
-    let attempt = match sso_code_step(&parts, &body, auth.0.sso_page, &t, &tenant).await {
+    let attempt = match sso_code_step(&parts, &body, auth.0.sso_page, &t, &tenant, &door).await {
         Ok(attempt) => attempt,
         Err(resp) => return resp,
     };
     let signed = match redeem_app_code(&parts, &body.code, auth.0.sso_page).await {
         Ok(s) => s,
-        Err(e) => return refused(e),
+        Err(e) => return refused_code(&door, e).await,
     };
     #[cfg(feature = "totp")]
     if let Some(attempt) = attempt {
@@ -1072,11 +1072,7 @@ async fn sso_redeem_in(
             user_id,
             username: signed.user.username.clone(),
             is_superuser: signed.user.is_superuser,
-            request: crate::orm::signals::auth::meta_from_parts(
-                &parts.extensions,
-                &parts.headers,
-                Some(parts.uri.path()),
-            ),
+            request: door.request,
             tenant: Some(t.org.slug.clone()),
         },
     )

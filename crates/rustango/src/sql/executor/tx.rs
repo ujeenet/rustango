@@ -41,10 +41,16 @@ pub struct PoolTx<'a> {
 /// A driver connection a [`PoolTx`] can begin on.
 pub(crate) trait BeginTx {
     fn begin_tx(&mut self) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>>;
+
+    /// [`Self::begin_tx`] that takes SQLite's write lock at once: a deferred
+    /// transaction that reads first fails on a busy database, it does not wait.
+    fn begin_write_tx(
+        &mut self,
+    ) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>>;
 }
 
 macro_rules! begin_tx {
-    ($feature:literal, $conn:ty, $variant:ident) => {
+    ($feature:literal, $conn:ty, $variant:ident, $($write:tt)+) => {
         #[cfg(feature = $feature)]
         impl BeginTx for $conn {
             fn begin_tx(
@@ -52,12 +58,28 @@ macro_rules! begin_tx {
             ) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>> {
                 Box::pin(async move { Ok(TxConn::$variant(self.begin().await?)) })
             }
+
+            fn begin_write_tx(
+                &mut self,
+            ) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>> {
+                Box::pin(async move { Ok(TxConn::$variant(self.$($write)+.await?)) })
+            }
         }
     };
 }
-begin_tx!("postgres", crate::sql::DbConn<sqlx::Postgres>, Postgres);
-begin_tx!("mysql", crate::sql::DbConn<sqlx::MySql>, Mysql);
-begin_tx!("sqlite", crate::sql::DbConn<sqlx::Sqlite>, Sqlite);
+begin_tx!(
+    "postgres",
+    crate::sql::DbConn<sqlx::Postgres>,
+    Postgres,
+    begin()
+);
+begin_tx!("mysql", crate::sql::DbConn<sqlx::MySql>, Mysql, begin());
+begin_tx!(
+    "sqlite",
+    crate::sql::DbConn<sqlx::Sqlite>,
+    Sqlite,
+    begin_with("BEGIN IMMEDIATE")
+);
 
 /// What [`PoolTx::status`] found on the server.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,6 +158,14 @@ impl<'a> PoolTx<'a> {
         pool: &PoolId,
     ) -> Result<Self, ExecError> {
         Ok(Self::new(conn.begin_tx().await?, pool.clone()))
+    }
+
+    /// [`Self::begin_on`] for writes, see [`BeginTx::begin_write_tx`].
+    pub(crate) async fn begin_write_on<C: BeginTx + ?Sized>(
+        conn: &'a mut C,
+        pool: &PoolId,
+    ) -> Result<Self, ExecError> {
+        Ok(Self::new(conn.begin_write_tx().await?, pool.clone()))
     }
 
     /// The driver-typed transaction, to run sqlx queries on.

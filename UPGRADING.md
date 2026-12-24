@@ -174,6 +174,7 @@ untouched.
 - **`AggregateQuery::group_by_exprs` holds `GroupExpr`.** Only for code that builds the query by hand: wrap each expression in `GroupExpr::hidden(expr)`, or `GroupExpr::named("key", expr)` to return its value.
 - **SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`**, as on PostgreSQL and MySQL. It was a `SqlValue::Decimal`, only in the rows of `.fetch()`.
 - **MySQL: `/` between two integers is a whole number in more places**, as on the other databases: also when one side is a `cast` to an integer, `length` or `extract_*`. Use `decimal_div` for the fraction.
+- **An admin save writes only the changed fields.** An `AdminDerivedField` hook gets only those in `values`, on the main form too: read the others from `before`. A save with no change sends no `admin_pre_save` or `admin_post_save` and runs no hook, also when only inline rows changed; those send their own signals. A form posted without the hidden `shown-<field>` inputs, such as from a script or your own `form.html` that does not print `input`, is written as before.
 - **Reset passwords that were typed in an admin inline row.** This matters only if you registered an inline whose child is a user table with a password field, such as a custom user model. Such a row stored the password as typed, so that user could not sign in: set a new password on the user's own page, and replace the old one wherever else it is used. The audit log never held it.
 - **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
 - **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.
@@ -502,6 +503,9 @@ untouched.
 - **`AuthFlowError::Database` holds a `DatabaseFault`, not a `String`.** It still prints the same text. `is_try_later()` says whether to answer 503 or 500. `AuthFlowError::from(exec_error)` builds one.
 - **`JtiBlacklist::session_ended` returns a `Result`.** On an error refuse the request with a 503 and keep the cookie.
 - **A second factor or an SSO password rule that cannot be read is a 503**, not a 401 or a page with a wrong-code text. `ModelBackend` returns `AuthError::Exec` for it, and `authenticate_user` an error instead of `None`.
+- **`user_login_failed` comes more often.** It now also reports a sign-in that a rate limit or the account lock refuses (`AuthFailureReason::Locked`), a wrong authenticator code, and a sign-in that fails at the identity provider (`Other`, with no username). If you count these signals for an alarm, look at `reason`.
+- **Runtime models: a REST table the caller may not view is a 404.** Before, a signed-in caller without `{table}.view` got 403. Who may view it and lacks the right for the write still gets 403, and without a login it stays 401. A caller with only `{table}.add` can still add.
+- **Runtime models: a delete asks for the tables behind the links.** Give the role `{other}.delete` for a link with `CASCADE`, or `{other}.change` for `SET NULL`, or the delete is a 403.
 
 ## 0.98.0
 

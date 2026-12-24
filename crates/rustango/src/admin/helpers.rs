@@ -839,7 +839,9 @@ fn form_span(f: &FieldSchema) -> u8 {
         },
         T::Uuid => 3,
         T::I16 | T::I32 | T::I64 | T::F32 | T::F64 | T::Decimal | T::Bool => 2,
-        T::Date | T::DateTime | T::Time => 2,
+        T::Date | T::Time => 2,
+        // A date and a time are cut off in a third of the row.
+        T::DateTime => 3,
         _ => 6,
     }
 }
@@ -1051,6 +1053,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
         };
         if pk_locked && !lock_input {
             input_html.push_str(&render::keep_box(f, value, widget_override));
+            // After a refused save, the mark of what was shown first.
+            let again = refusal.and(prefill).map(|form| (form, ""));
+            input_html.push_str(&super::shown::hidden_input(model, f, value, "", again));
         }
         // `raw_id_fields`: when the field is an FK / O2O and is named
         // in `admin.raw_id_fields`, append a magnifying-glass lookup

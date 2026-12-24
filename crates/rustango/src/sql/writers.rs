@@ -61,6 +61,9 @@ pub(super) struct Sql<'d> {
     /// aggregating query's projection, HAVING or ORDER BY, which are
     /// the places SQL accepts an aggregate call.
     pub aggregate_allowed: bool,
+    /// Inside a total's argument or a group key, whose integers are signed
+    /// 64 bits on every backend.
+    in_number: bool,
     /// Set while writing a grouped aggregate's HAVING and ORDER BY over
     /// a derived table. See [`DerivedJoins`].
     pub derived_joins: Option<DerivedJoins>,
@@ -208,6 +211,7 @@ impl<'d> Sql<'d> {
             scope_stack: Vec::new(),
             qualifier: None,
             aggregate_allowed: false,
+            in_number: false,
             derived_joins: None,
             group_keys: None,
             join_types: Vec::new(),
@@ -239,6 +243,7 @@ impl<'d> Sql<'d> {
             scope_stack: Vec::new(),
             qualifier: None,
             aggregate_allowed: false,
+            in_number: false,
             derived_joins: None,
             group_keys: None,
             join_types: Vec::new(),
@@ -2644,7 +2649,13 @@ fn write_number_arg(b: &mut Sql<'_>, expr: &crate::core::Expr) -> Result<(), Sql
             b.sql.push_str(" END");
             Ok(())
         }
-        DialectKind::Sqlite | DialectKind::Mysql => write_expr(b, expr, None),
+        DialectKind::Mysql => {
+            let outer = std::mem::replace(&mut b.in_number, true);
+            let r = write_expr(b, expr, None);
+            b.in_number = outer;
+            r
+        }
+        DialectKind::Sqlite => write_expr(b, expr, None),
     }
 }
 
@@ -2659,7 +2670,8 @@ fn has_arithmetic(expr: &crate::core::Expr) -> bool {
 }
 
 /// Refuse arithmetic whose result depends on the backend: a decimal with a
-/// float loses digits, and SQLite divides whole decimals as integers.
+/// float loses digits, SQLite divides whole decimals as integers and cuts both
+/// sides of `%` to integers.
 fn check_arithmetic(b: &Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlError> {
     use crate::core::{BinOp, Expr, FieldType as T};
     if let Expr::BinOp { left, op, right } = expr {
@@ -2675,6 +2687,12 @@ fn check_arithmetic(b: &Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlErro
                 reason: "`/` on a decimal; use `decimal_div`",
             });
         }
+        if matches!(op, BinOp::Mod) && types.iter().flatten().any(|t| !is_int(*t)) {
+            return Err(SqlError::Arithmetic {
+                reason: "`%` takes only whole numbers; for the cents of a price: \
+                         `cast(round(price * 100), FieldType::I64) % 100`",
+            });
+        }
     }
     let mut parts = expr.value_parts().into_iter();
     parts.try_for_each(|e| check_arithmetic(b, e))
@@ -2688,11 +2706,28 @@ fn widen_ints(b: &Sql<'_>, expr: &crate::core::Expr) -> crate::core::Expr {
     match expr {
         Expr::Literal(SqlValue::I16(n)) => Expr::Literal(SqlValue::I64(i64::from(*n))),
         Expr::Literal(SqlValue::I32(n)) => Expr::Literal(SqlValue::I64(i64::from(*n))),
+        // PostgreSQL shifts by an `INTEGER` only.
+        Expr::BinOp { left, op, right } if matches!(op, BinOp::BitShl | BinOp::BitShr) => {
+            let by = if expr_type(b, right) == Some(T::I64) {
+                Box::new(Expr::Cast {
+                    expr: right.clone(),
+                    ty: T::I32,
+                })
+            } else {
+                right.clone()
+            };
+            Expr::BinOp {
+                left: Box::new(wide(left)),
+                op: *op,
+                right: by,
+            }
+        }
         Expr::BinOp { left, op, right }
-            if matches!(
-                op,
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-            ) =>
+            if op.is_bitwise()
+                || matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                ) =>
         {
             Expr::BinOp {
                 left: Box::new(wide(left)),
@@ -2718,6 +2753,14 @@ fn widen_ints(b: &Sql<'_>, expr: &crate::core::Expr) -> crate::core::Expr {
                 args: args.iter().map(wide).collect(),
             }
         }
+        // PostgreSQL gives a float for the floor of an integer.
+        Expr::Function { kind, args } if matches!(kind, F::Floor | F::Ceil) => match &args[..] {
+            [n] if expr_type(b, n).is_some_and(is_int) => wide(n),
+            _ => Expr::Function {
+                kind: *kind,
+                args: args.iter().map(wide).collect(),
+            },
+        },
         _ if matches!(expr_type(b, expr), Some(T::I16 | T::I32)) => Expr::Cast {
             expr: Box::new(expr.clone()),
             ty: T::I64,
@@ -3545,6 +3588,14 @@ fn write_expr(
                     dialect: b.d.name(),
                 });
             }
+            // MySQL's bit operators give an unsigned number.
+            let signed = b.in_number
+                && op.is_bitwise()
+                && b.d.kind() == DialectKind::Mysql
+                && is_int_expr(b, expr);
+            if signed {
+                b.sql.push_str("CAST(");
+            }
             b.sql.push('(');
             // Nested casts only apply at the literal leaf — clear here
             // so an outer NULL cast doesn't bleed into the operand.
@@ -3577,6 +3628,9 @@ fn write_expr(
             b.sql.push(' ');
             write_expr(b, right, None)?;
             b.sql.push(')');
+            if signed {
+                b.sql.push_str(" AS SIGNED)");
+            }
             Ok(())
         }
         Expr::Function { kind, args } => write_function(b, *kind, args),
@@ -5985,6 +6039,12 @@ fn write_sqlite_whole(
     past: &str,
     args: &[crate::core::Expr],
 ) -> Result<(), SqlError> {
+    // `ROUND` makes a float of a whole number.
+    if let [n] = args {
+        if expr_type(b, n).is_some_and(is_int) {
+            return write_expr(b, n, None);
+        }
+    }
     b.sql.push('(');
     write_call_unary(b, "ROUND", args)?;
     b.sql.push_str(step);

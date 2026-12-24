@@ -286,3 +286,13 @@ pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
         }
     }
 }
+
+/// What a person calls a thing of this `kind`.
+pub(super) fn what_is(kind: &str) -> &'static str {
+    match kind {
+        "view" => "view",
+        "summary" => "summary table",
+        "old_rows" => "table of old rows",
+        _ => "table",
+    }
+}

@@ -1210,6 +1210,8 @@ pub(crate) struct RuntimePin {
     pub(crate) schema: Option<Arc<str>>,
     /// For the person whose row breaks one.
     pub(crate) rules: Arc<[crate::__dynmodels::RuleText]>,
+    /// What a delete of its rows also takes.
+    pub(crate) links: Arc<dyn crate::__dynmodels::FindLinks>,
 }
 
 /// One relation [`ViewSet::prefetch_related`] loads.
@@ -2893,6 +2895,31 @@ impl ViewSetState {
             #[cfg(feature = "tenancy")]
             Scope::Unknown => Err(PermOutcome::Forbidden),
         }
+    }
+
+    /// Run `delete`, which for a runtime model also follows the links of its
+    /// table: they are in the database only.
+    async fn with_links(
+        &self,
+        pool: &crate::sql::Pool,
+        delete: impl std::future::Future<Output = Response>,
+    ) -> Response {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(pin) = &self.vs.pinned {
+            if self.vs.schema.soft_delete_column.is_none() {
+                return match pin.links.links(pool).await {
+                    Ok(links) => links.scope(delete).await,
+                    Err(e) => crate::http::api_errors::ApiError::logged(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "viewset::destroy::links",
+                        &e,
+                    )
+                    .into_response(),
+                };
+            }
+        }
+        let _ = pool;
+        delete.await
     }
 
     /// The tables a hard delete reaches whose codename for the reach the
@@ -6435,18 +6462,29 @@ async fn handle_destroy(
     ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
-    let (parts, _body, mut acq) =
+    let (parts, _body, acq) =
         match enter(&state, req, state.vs.perms.destroy_need(), "destroy").await {
             Ok(x) => x,
             Err(resp) => return resp,
         };
-    let scope = scope_filters(&state, &parts, &HashMap::new());
+    let pool = acq.pool.clone();
+    let delete = destroy(&state, pk_raw.as_deref(), parts, acq);
+    state.with_links(&pool, delete).await
+}
 
-    let pk_field = match pk_field_or_500(&state) {
+async fn destroy(
+    state: &Arc<ViewSetState>,
+    pk_raw: Option<&str>,
+    parts: axum::http::request::Parts,
+    mut acq: AcquiredConn,
+) -> Response {
+    let scope = scope_filters(state, &parts, &HashMap::new());
+
+    let pk_field = match pk_field_or_500(state) {
         Ok(f) => f,
         Err(resp) => return resp,
     };
-    let pk_val = match item_key::item_pk(&state, &mut acq, &parts, pk_raw.as_deref()).await {
+    let pk_val = match item_key::item_pk(state, &mut acq, &parts, pk_raw).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -6461,9 +6499,9 @@ async fn handle_destroy(
             Err(refused) => return perm_refusal(refused, &parts),
         },
     };
-    let app = AppCode::of(&state, &acq, &parts, (None, crate::core::WriteKind::Update));
+    let app = AppCode::of(state, &acq, &parts, (None, crate::core::WriteKind::Update));
     let removal = Removal {
-        state: &state,
+        state,
         parts: &parts,
         scope: &scope,
         item: (pk_field, &pk_val),
@@ -6482,7 +6520,7 @@ async fn handle_destroy(
         let failed = match removal.attempt(&mut acq, &mut tx, &mut after).await {
             Ok(()) => match crate::sql::commit_then(&acq.pool, tx, after).await {
                 Ok(()) => {
-                    wrote(&state);
+                    wrote(state);
                     return no_content();
                 }
                 Err(e) => return destroy_failure(app.is_some(), &e).into_response(),

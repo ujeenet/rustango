@@ -686,9 +686,60 @@ pub struct ReflectOptions {
     pub(crate) soft_delete: Option<String>,
     pub(crate) ty: BTreeMap<String, FieldType>,
     pub(crate) in_schema: Option<String>,
+    pub(crate) audit: Audit,
+}
+
+/// Which writes are in the audit log, and with what.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Audit {
+    #[default]
+    Off,
+    Columns(BTreeSet<String>),
+    All,
+}
+
+impl Audit {
+    /// The columns an entry keeps, none for all; `None` when it is off.
+    pub(crate) fn columns(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Off => None,
+            Self::Columns(c) => Some(c.iter().cloned().collect()),
+            Self::All => Some(Vec::new()),
+        }
+    }
 }
 
 impl ReflectOptions {
+    /// Write every insert, update and delete of a row to the
+    /// [audit log](rustango::audit), with the values of these columns, in the
+    /// transaction of the write. Of a secret it says only that it is set.
+    /// It is off by default.
+    ///
+    /// ```
+    /// # use rustango_dynmodels::ReflectOptions;
+    /// let opts = ReflectOptions::default().audit(&["price", "stock"]);
+    /// # let _ = opts;
+    /// ```
+    #[must_use]
+    pub fn audit(mut self, cols: &[&str]) -> Self {
+        let cols = cols.iter().map(|c| (*c).to_owned());
+        match &mut self.audit {
+            Audit::All => {}
+            Audit::Columns(c) => c.extend(cols),
+            // Without a name it stays off: an empty list is no choice.
+            Audit::Off if cols.len() == 0 => {}
+            Audit::Off => self.audit = Audit::Columns(cols.collect()),
+        }
+        self
+    }
+
+    /// [`Self::audit`] with every column.
+    #[must_use]
+    pub fn audit_all(mut self) -> Self {
+        self.audit = Audit::All;
+        self
+    }
+
     /// Hide these columns as credentials.
     #[must_use]
     pub fn secret(mut self, cols: &[&str]) -> Self {
@@ -754,6 +805,16 @@ impl ReflectOptions {
         self.soft_delete = self
             .soft_delete
             .filter(|c| spec.column(c).is_some_and(marks));
+        self.audit = match self.audit {
+            Audit::Columns(mut c) => {
+                c.retain(has);
+                // An empty list would mean all columns.
+                Some(c)
+                    .filter(|c| !c.is_empty())
+                    .map_or(Audit::Off, Audit::Columns)
+            }
+            other => other,
+        };
         self
     }
 
@@ -763,6 +824,8 @@ impl ReflectOptions {
     pub(crate) fn for_answer(self, spec: &DynModelSpec) -> Self {
         let mut out = self.fitting(spec);
         out.soft_delete = None;
+        // Nobody writes its rows one by one.
+        out.audit = Audit::Off;
         out
     }
 
@@ -786,6 +849,14 @@ impl ReflectOptions {
             .chain(&self.read_only)
             .chain(self.soft_delete.iter())
             .chain(self.ty.keys())
+            .chain(
+                match &self.audit {
+                    Audit::Columns(c) => Some(c),
+                    Audit::Off | Audit::All => None,
+                }
+                .into_iter()
+                .flatten(),
+            )
             .map(String::as_str)
     }
 }

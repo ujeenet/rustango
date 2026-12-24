@@ -21,6 +21,7 @@ mod formula;
 mod hidden;
 mod ident;
 mod join;
+mod links;
 mod model;
 mod named;
 mod names;

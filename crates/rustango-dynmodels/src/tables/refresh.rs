@@ -228,7 +228,7 @@ impl Filled {
                 let read = read.fetch(pool).await?;
                 summaries.extend(read.iter().filter_map(|r| r.id.get().copied()));
             }
-            None => {}
+            Some(DynSource::OldRows(_)) | None => {}
         }
         if summaries.is_empty() {
             return Ok(None);

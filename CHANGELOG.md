@@ -74,6 +74,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The media router's permission check reads `POST /uploads/begin`, `POST /collections` and `POST /media/{id}/move` bodies the same way the handler does. Before, a body with a repeated key showed the check no `uploaded_by_id`, `collection_id` or `parent_id`, so a non-superuser could file an upload as another user, or into a collection they may not view.
 - Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
 - Jobs: with no dead-letter callback, the worker logs a dead sealed job's error as the dead row keeps it, its length and hash unless the job sets `HISTORY_ERRORS`. Before, the log had the full text.
+- A user linked to a shared "SSO only" provider can no longer sign in with a password in a build with `tenancy` and `sso` but without `admin-sso`. The rule was missing there.
+- The `next` address of a member sign-in on a path-prefix tenant must stay under that prefix, also after `..` is worked out, as in the tenant admin.
+- The tenant admin stores an upgraded password hash only after the second-factor code. Before, the password alone wrote it, which ended the user's other sessions.
+- Runtime models: deleting a row in the admin or over REST needs the rights on the rows of other tables that go along or lose their link, as for compiled models. Before, a `CASCADE` or `SET NULL` link changed them without asking.
+- `user_login_failed` is sent for each refused sign-in: with the reason `Locked` when a rate limit or the account lock refuses it, for a wrong authenticator code or a bad one-time code of an app sign-in, and for a sign-in that fails at the provider. A server that is busy or a database outage still sends nothing. If you count these signals, expect more of them.
 
 ### Added
 
@@ -128,6 +133,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - **MariaDB keeps dates before 1970 and after January 2038.** A `DateTime<Utc>` outside that range was saved as NULL without an error, and a filter with one found nothing. MySQL, PostgreSQL and SQLite were not affected. Rows saved before this release stay NULL: check nullable date-time columns that can hold such dates.
 - The admin's bulk menu lists only the actions this user may run, by the rule that runs them. "Delete selected" was offered without the right to delete, and hidden from users who may delete but not change.
 - `flush`, `dumpdata` and `loaddata` leave the tables of `rustango-dynmodels` alone, because their rows describe tables that exist.
+- Totals and group keys: `floor`, `ceil` and the bit operators give one type on every database (a negative result of a bit operator was a huge number on MySQL), `%` on a `Decimal` or a float is refused with what to write instead (SQLite gave a wrong number), and a `Decimal` constant goes into a formula: `price * dec!(1.2)`.
 - `funcs::ceil` and `funcs::floor` work on SQLite. The bundled SQLite has no such functions, so a query with one failed.
 - On MariaDB a nullable column without a default is read as having none. It was read as the text `NULL` where runtime models compare a table with its spec.
 - **Tenant job workers start every job they find.** One look at a tenant started only one job, so a short job waited for a long one to end when another process had sent both, also in another queue or with a free place (`per_tenant`).
@@ -226,6 +232,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cargo rustango new --rustango-path ../rustango/crates/rustango` writes a relative path into `Cargo.toml`. Before, it wrote an absolute one, which breaks on another machine.
 - `TenantPools::ddl_pool(org)` always returns a pool of its own. Before, a PostgreSQL or MySQL tenant with its own database got the pool its requests share, so closing it broke them until the next restart. See UPGRADING.md.
 - A file upload form passes the CSRF check with `{{ csrf_input | safe }}`, without JavaScript, when the token comes before the file. Before, it always got a 403. The check reads at most the first 64 KiB and never holds the file in memory.
+- Saving an edit form in the admin no longer undoes another user's change. Only the fields you changed are written, as in inline rows, also on tables made at run time and on tenant users. If both of you changed the same field, the last save wins. A save without a change writes nothing: no audit entry, signal or hook call. Before, a form opened before a sale put the old stock back. See UPGRADING.md.
+- The operator console's tenant form and shared single sign-on form write only the fields you changed too, and their audit entries name only those.
+- `create-user` and `create-superuser` say that the username or the email is taken. Before, they printed the database's error.
+- A form or JSON body over the size limit is refused in plain words. Before, the page said "Failed to buffer the request body".
+- The admin home page lists tables made at run time, as the side menu does.
+- A read-only date and time in an admin form is no longer cut off.
+- `TenantQueue` is `Clone`.
+- The login session of an app's own users works without the `sso` feature: `tenancy::member_session` has the cookie, `CurrentMember` and `logout`. The names in `tenancy::member_auth` stay.
+- The example of the `querystring` template filter no longer gives a link with two question marks.
+- An SSO invite for a whole domain cannot be saved without "Max uses" from the edit form any more. The check read only the fields that changed, so it missed the domain.
+- A form over the size limit behind the CSRF check is refused in plain words too.
+- `create-user` names the username or the email only when that is what clashed. Another unique key, or an error of the primary key, prints the database's own error.
+- `member_session::mint_cookie_for` makes a member's session cookie with the right path for a path-prefix tenant. `mint_cookie` always used `/`, which `logout_at` does not clear there.
+- Two sign-ins at the same moment with an old password hash both work. Before, the second one was signed out at once.
 
 ## [0.98.0] — 2026-12-21
 

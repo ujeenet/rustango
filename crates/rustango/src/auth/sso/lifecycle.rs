@@ -170,7 +170,7 @@ async fn provider_rules(
     Ok(None)
 }
 
-#[cfg(all(feature = "tenancy", feature = "admin-sso"))]
+#[cfg(feature = "tenancy")]
 async fn shared_rules(
     pool: &Pool,
     registry: Option<&Pool>,
@@ -205,7 +205,7 @@ async fn shared_rules(
     }))
 }
 
-#[cfg(not(all(feature = "tenancy", feature = "admin-sso")))]
+#[cfg(not(feature = "tenancy"))]
 async fn shared_rules(_: &Pool, _: Option<&Pool>, _: i64) -> Result<Option<Lifecycle>, String> {
     // No shared provider signs anyone in in this build.
     Ok(None)
@@ -223,9 +223,7 @@ async fn sso_only(
             continue;
         }
         // Without the registry a shared provider's rule is unknown: refuse.
-        if cfg!(all(feature = "tenancy", feature = "admin-sso"))
-            && registry.is_none()
-            && source == LinkSource::Shared.as_str()
+        if cfg!(feature = "tenancy") && registry.is_none() && source == LinkSource::Shared.as_str()
         {
             return Ok(true);
         }
@@ -438,5 +436,49 @@ mod tests {
         assert_eq!(super::idle_cutoff(now, i32::MAX), None);
         let month = super::idle_cutoff(now, 30).unwrap();
         assert_eq!(now - month, chrono::TimeDelta::days(30));
+    }
+
+    /// A shared `sso_only` provider refuses passwords in every build that signs
+    /// members in through one, `admin-sso` or not.
+    #[cfg(all(feature = "tenancy", feature = "sqlite"))]
+    #[tokio::test]
+    async fn a_shared_sso_only_provider_refuses_passwords() {
+        use super::{password_login_allowed, Pool, SsoLink};
+        use crate::auth::sso::link::{create_link, ProviderKey};
+        use crate::auth::sso::LinkSource;
+        use crate::tenancy::sso::SharedSsoProvider;
+        use crate::testkit::create_tables_for;
+        std::env::set_var("RUSTANGO_SECRET_KEY", "sso-lifecycle-test-key");
+        let (dir, pools) = (tempfile::tempdir().unwrap(), ["tenant", "registry"]);
+        let [tenant, registry] =
+            pools.map(|name| format!("sqlite://{}?mode=rwc", dir.path().join(name).display()));
+        let tenant = Pool::connect(&tenant).await.unwrap();
+        let registry = Pool::connect(&registry).await.unwrap();
+        create_tables_for::<crate::auth::User>(&tenant)
+            .await
+            .unwrap();
+        create_tables_for::<SsoLink>(&tenant).await.unwrap();
+        create_tables_for::<SharedSsoProvider>(&registry)
+            .await
+            .unwrap();
+        let mut user = crate::testkit::user();
+        user.insert(&tenant).await.unwrap();
+        let mut shared = SharedSsoProvider::new("corp", "oidc", "cid", "s3cret");
+        shared.issuer_url = Some("https://idp.example".into());
+        shared.sso_only = true;
+        shared.insert(&registry).await.unwrap();
+        let key = ProviderKey::for_row(
+            LinkSource::Shared,
+            *shared.id.get().unwrap(),
+            &shared.kind,
+            shared.issuer_url.as_deref(),
+        );
+        assert!(password_login_allowed(&tenant, Some(&registry), &user).await);
+        create_link(&tenant, &key, "sub-1", *user.id.get().unwrap())
+            .await
+            .unwrap();
+        assert!(!password_login_allowed(&tenant, Some(&registry), &user).await);
+        // Without the registry the rule is unknown.
+        assert!(!password_login_allowed(&tenant, None, &user).await);
     }
 }

@@ -33,6 +33,8 @@ pub(super) enum Cell {
     F64,
     Bool,
     Decimal,
+    /// A whole decimal MySQL calls an integer (`FLOOR(price)`).
+    IntDecimal,
     /// A sized `Decimal` field: read as `Decimal`, then at its scale.
     ScaledDecimal(crate::core::DecimalSpec),
     Uuid,
@@ -430,6 +432,12 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             {
                 return Cell::I64
             }
+            Some(FieldType::Decimal)
+                if !ty.name().contains("UNSIGNED")
+                    && <i64 as sqlx::Type<sqlx::MySql>>::compatible(ty) =>
+            {
+                return Cell::IntDecimal
+            }
             Some(FieldType::Json)
                 if ty.name() != "JSON" && <Vec<u8> as sqlx::Type<sqlx::MySql>>::compatible(ty) =>
             {
@@ -475,6 +483,7 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
                 .map(|s| uuid::Uuid::parse_str(&s).map_or(SqlValue::String(s), SqlValue::Uuid)),
             Cell::JsonText => get::<_, Vec<u8>>(self, i)
                 .map(|b| serde_json::from_slice(&b).map_or(SqlValue::Binary(b), SqlValue::Json)),
+            Cell::IntDecimal => get::<_, i64>(self, i).map(|n| SqlValue::Decimal(n.into())),
             Cell::Decimal => {
                 get::<_, super::values::DecimalCell>(self, i).map(|d| SqlValue::Decimal(d.0))
             }

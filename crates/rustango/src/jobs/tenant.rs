@@ -825,6 +825,7 @@ impl JobRegistry for TenantJobs {
 }
 
 /// One tenant's queue, from [`TenantJobs::on`] or [`TenantJobs::for_org`].
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct TenantQueue {
     shared: Arc<Shared>,

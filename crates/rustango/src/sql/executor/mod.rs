@@ -502,6 +502,8 @@ pub use raw_rows::{raw_query_rows, RawRow, RawRows};
 pub(crate) mod row_to_json;
 #[cfg(feature = "_dynmodels")]
 pub(crate) use row_to_json::cells_as_json_strict_on;
+#[cfg(feature = "passwords")]
+pub(crate) use row_to_json::one_row_as_json_on;
 #[cfg(feature = "postgres")]
 pub use row_to_json::row_to_json;
 #[cfg(feature = "mysql")]

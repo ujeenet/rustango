@@ -6,14 +6,15 @@ use std::io::Read;
 use std::pin::Pin;
 
 use rustango::core::{Column as _, FieldSchema};
-use rustango::sql::{atomic, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::orm::audit::{self, PendingEntry};
+use rustango::sql::{atomic, atomic_retry, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::Auto;
 use serde_json::{Map, Value};
 
 use super::models::DynImport;
 use super::sheet::{column_names, Guess, Line, Sheet};
 use super::since::{last_change, Since};
-use crate::bulk::{Batch, Many};
+use crate::bulk::{retry, Batch, Many};
 use crate::{DynColumn, DynIdent, DynModel, DynModelError, DynType, MAX_COLUMNS};
 
 /// Lines a guess of the types reads.
@@ -337,6 +338,18 @@ impl CsvImport {
         file: R,
         pool: &Pool,
     ) -> Result<CsvReport, DynModelError> {
+        self.run_logged(model, file, None, pool).await
+    }
+
+    /// [`Self::run`], with one audit entry for the whole file, saved with its
+    /// last step.
+    pub(crate) async fn run_logged<R: Read + Send + 'static>(
+        &self,
+        model: &DynModel,
+        file: R,
+        log: Option<LogImport>,
+        pool: &Pool,
+    ) -> Result<CsvReport, DynModelError> {
         model.on(pool)?;
         let by: Vec<_> = self.by.iter().map(String::as_str).collect();
         let how = match by.is_empty() {
@@ -358,6 +371,7 @@ impl CsvImport {
             how,
             fields,
             name: self.resume_as.clone(),
+            log,
         };
         if self.keep_good {
             return run.all(sheet).await;
@@ -506,7 +520,11 @@ impl Progress {
     }
 }
 
+/// The audit entry of an import that ended.
+pub(crate) type LogImport = Box<dyn Fn(&CsvReport) -> PendingEntry + Send + Sync>;
+
 struct Run {
+    log: Option<LogImport>,
     model: DynModel,
     pool: Pool,
     how: Many,
@@ -515,12 +533,6 @@ struct Run {
 }
 
 impl Run {
-    fn busy(&self) -> DynModelError {
-        DynModelError::Busy {
-            table: self.model.table().to_owned(),
-        }
-    }
-
     /// What the name of an import stands for, with every row after it: the
     /// table and the columns, as they were called at `since`.
     fn mark(&self, headers: &[String], since: &Since) -> Mark {
@@ -579,7 +591,7 @@ impl Run {
             updated_at: Auto::default(),
         };
         row.insert(&self.pool).await.map_err(|e| match e {
-            e if e.is_unique_violation() => self.busy(),
+            e if e.is_unique_violation() => busy(&self.model),
             e => e.into(),
         })?;
         at.id = Some(row.id);
@@ -634,7 +646,8 @@ impl Run {
         }
         let mut done = at.clone();
         done.finished = true;
-        self.store(&at, &done, Vec::new()).await?;
+        let entry = self.log.as_ref().map(|log| log(&done.report));
+        self.store(&at, &done, (Vec::new(), entry)).await?;
         Ok(done.report)
     }
 
@@ -674,7 +687,7 @@ impl Run {
             let next = at.after(items);
             let good = items.iter().filter_map(|i| i.row.as_ref().ok());
             let queries = self.model.batches(&self.how, good.map(|row| (1, row)))?;
-            match self.store(at, &next, queries).await {
+            match self.store(at, &next, (queries, None)).await {
                 Ok(()) => {
                     *at = next;
                     Ok(())
@@ -702,37 +715,55 @@ impl Run {
         &self,
         was: &Progress,
         next: &Progress,
-        queries: Vec<Batch>,
+        (queries, entry): (Vec<Batch>, Option<PendingEntry>),
     ) -> Result<(), DynModelError> {
-        let step = next.id.clone().map(|id| {
-            DynImport::objects()
-                .where_(DynImport::id.eq(id))
-                .where_(DynImport::read_rows.eq(stored(was.report.rows)))
-                .where_(DynImport::finished.eq(false))
-                .update()
-                .set("read_rows", stored(next.report.rows))
-                .set("mark", next.mark.stored())
-                .set("report", super::change::json(&next.report))
-                .set("finished", next.finished)
-                .set("updated_at", chrono::Utc::now())
-        });
-        if step.is_none() && queries.is_empty() {
+        if next.id.is_none() && queries.is_empty() && entry.is_none() {
             return Ok(());
         }
-        let (model, on, busy) = (self.model.clone(), self.pool.clone(), self.busy());
-        let how = self.how.clone();
-        atomic(&self.pool, move |tx| {
+        let (again, mut queries) = (self.model.retries(), queries);
+        let all = std::sync::Arc::new((
+            self.model.clone(),
+            self.how.clone(),
+            self.pool.clone(),
+            (was.clone(), next.clone(), entry),
+        ));
+        atomic_retry(&self.pool, retry(again), move |tx| {
+            let queries = match again {
+                true => queries.clone(),
+                false => std::mem::take(&mut queries),
+            };
+            let all = all.clone();
             Box::pin(async move {
-                if let Some(step) = step {
-                    if step.execute(&on).await? != 1 {
-                        return Err(busy);
+                let (model, how, on, (was, next, entry)) = &*all;
+                if let Some(id) = next.id.clone() {
+                    let moved = DynImport::objects()
+                        .where_(DynImport::id.eq(id))
+                        .where_(DynImport::read_rows.eq(stored(was.report.rows)))
+                        .where_(DynImport::finished.eq(false))
+                        .update()
+                        .set("read_rows", stored(next.report.rows))
+                        .set("mark", next.mark.stored())
+                        .set("report", super::change::json(&next.report))
+                        .set("finished", next.finished)
+                        .set("updated_at", chrono::Utc::now());
+                    if moved.execute(on).await? != 1 {
+                        return Err(busy(model));
                     }
                 }
-                let mut tx = tx.lock().await?;
-                model.save(&how, queries, &mut tx).await.map(drop)
+                model.save(how, queries, &mut *tx.lock().await?).await?;
+                match entry {
+                    Some(entry) => Ok(audit::emit_one(on, entry).await?),
+                    None => Ok(()),
+                }
             })
         })
         .await
+    }
+}
+
+fn busy(model: &DynModel) -> DynModelError {
+    DynModelError::Busy {
+        table: model.table().to_owned(),
     }
 }
 

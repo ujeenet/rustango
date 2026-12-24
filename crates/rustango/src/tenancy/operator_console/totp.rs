@@ -132,13 +132,6 @@ fn code_url(next: &str) -> String {
     format!("/login/totp?next={}", urlencoding_lite(next))
 }
 
-/// Key for the rehash sealed in the pending cookie, apart from the session MAC.
-fn upgrade_key(state: &ConsoleState) -> String {
-    let key =
-        crate::auth::signed_cookie::sign(&state.session_secret, b"rustango-op-totp-rehash-v1");
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key)
-}
-
 /// The password matched: set the pending cookie and ask for the code.
 /// A rehash rides along encrypted; `code_submit` stores it.
 pub(super) fn challenge(
@@ -151,9 +144,7 @@ pub(super) fn challenge(
         Err(resp) => return resp,
     };
     let mut pending = Pending::new(&state.session_secret, oid, &op.password_hash);
-    pending.upgrade = op.upgrade().and_then(|new| {
-        crate::crypto::aead::encrypt_with(Some(&upgrade_key(state)), new.as_bytes(), TAG).ok()
-    });
+    pending.carry_upgrade(&state.session_secret, TAG, op.upgrade());
     let mut resp = Redirect::to(&code_url(next)).into_response();
     resp.headers_mut().append(
         header::SET_COOKIE,
@@ -181,10 +172,7 @@ async fn pending_operator(
     else {
         return Ok(None);
     };
-    let upgrade = pending.upgrade.as_deref().and_then(|sealed| {
-        let new = crate::crypto::aead::decrypt_with(Some(&upgrade_key(state)), sealed, TAG).ok()?;
-        String::from_utf8(new).ok()
-    });
+    let upgrade = pending.carried_upgrade(&state.session_secret, TAG);
     let holds = op.active
         && pending
             .pwf
@@ -326,9 +314,7 @@ pub(super) async fn code_submit(
     crate::http::Form(form): crate::http::Form<CodeInput>,
 ) -> Response<Body> {
     use crate::auth::login_throttle::LoginScope;
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
+    use crate::orm::signals::auth::AuthFailureReason;
     let next = sanitize_next(form.next.as_deref());
     let op = match pending_operator(&state, &headers).await {
         Ok(Some(op)) => op,
@@ -340,12 +326,11 @@ pub(super) async fn code_submit(
         Err(resp) => return resp,
     };
     // The same lock and limits as the password step.
-    let attempt = match crate::auth::login_throttle::shared()
-        .begin(&LoginScope::Operator, &ip, &op.username)
-        .await
-    {
+    let door = super::login_door(&extensions, &headers, "/login/totp");
+    let scope = LoginScope::Operator;
+    let attempt = match door.begin(&scope, &ip, &op.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
     let code = form.totp_code.as_deref().unwrap_or("").trim();
     let (checked, enrolled) = match owed(&state, &op).await {
@@ -375,22 +360,14 @@ pub(super) async fn code_submit(
         Ok(checked) => checked,
         Err(e) => return ApiError::page_outage("operator_console::totp", &e),
     };
-    let meta = meta_from_parts(&extensions, &headers, Some("/login/totp"));
     attempt
         .settle_code(Some(accepted), code, CodeStep::SignIn)
         .await;
     if !accepted {
         if !code.is_empty() {
             audit(&state, &op, "totp_failed", "login").await;
-            send_user_login_failed(UserLoginFailedContext {
-                source: "operator",
-                attempted_username: Some(op.username.clone()),
-                reason: AuthFailureReason::InvalidCredentials,
-                request: meta,
-                // Operators live in the registry, outside any tenant.
-                tenant: None,
-            })
-            .await;
+            door.failed(&op.username, AuthFailureReason::InvalidCredentials)
+                .await;
         }
         let message = if code.is_empty() {
             "Enter the 6-digit code from your authenticator app."
@@ -403,7 +380,7 @@ pub(super) async fn code_submit(
         audit(&state, &op, "totp_enroll", "login").await;
     }
     let op = op.complete(&state.registry).await;
-    let mut resp = start_session(&state, &op, &next, meta).await;
+    let mut resp = start_session(&state, &op, &next, door.request).await;
     resp.headers_mut()
         .append(header::SET_COOKIE, pending_cookie("", 0));
     resp

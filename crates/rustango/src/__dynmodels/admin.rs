@@ -10,7 +10,7 @@ use axum::http::request::Parts;
 use axum::http::Request;
 use axum::response::{IntoResponse as _, Response};
 
-use super::RuleText;
+use super::{RowLinks, RuleText};
 use crate::admin::AdminViewCtx;
 use crate::auth::grants::Effective;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
@@ -50,6 +50,10 @@ pub trait AdminTables: Send + Sync + 'static {
         linked: &'a (dyn Fn(&str) -> bool + Send + Sync),
         pool: &'a Pool,
     ) -> AdminFound<'a, Option<AdminTable>>;
+
+    /// What a delete of rows of `table` also takes or changes.
+    fn links<'a>(&'a self, table: &'static ModelSchema, pool: &'a Pool)
+        -> AdminFound<'a, RowLinks>;
 
     /// Every table on `pool`, for the sidebar and the lists of codenames.
     fn names<'a>(&'a self, pool: &'a Pool) -> AdminFound<'a, Vec<AdminTableName>>;

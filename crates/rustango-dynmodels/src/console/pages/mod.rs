@@ -33,7 +33,7 @@ use tera::{Context, Tera};
 pub(super) use rows::{about_rows, buttons};
 
 use super::rights::Person;
-use super::words::{explain, step_text};
+use super::words::explain;
 use super::{rights, Console, INSTALLED};
 use crate::hidden::Hidden;
 use crate::{
@@ -174,6 +174,7 @@ impl Page {
         })?;
         let who = rustango::admin::session::from_extensions(&parts.extensions);
         let tables = TableEditor::build(&console.rules, target).by(name_of(who.as_ref()));
+        let tables = tables.logged(rights::changed);
         let params = params_of(&mut parts).await;
         let query = axum::extract::Query::try_from_uri(&parts.uri);
         let query = query.map_or_else(|_| Vec::new(), |q| q.0);
@@ -469,13 +470,8 @@ impl Page {
         Ok(self.ctx.render(page.with_crumbs(crumbs)))
     }
 
-    /// Write a finished change to the audit log, and show the table.
+    /// Show the table after a change.
     async fn done(&self, row: &DynTable, op: AuditOp) -> Answer {
-        let last = self.tables.history(&row.name, 1).await.unwrap_or_default();
-        let steps = last.first().map(|c| steps_of(&c.steps)).unwrap_or_default();
-        let say = |s| step_text(s, table::what_is(&row.kind));
-        let said: Vec<String> = steps.iter().map(say).collect();
-        rights::record(row, op, &said.join(", "), self.pool()).await;
         #[cfg(feature = "schedules")]
         timetable::follow(self, row).await;
         // 303, so a reload does not post again.
@@ -502,11 +498,8 @@ fn is_being_made(t: &DynTable) -> bool {
 
 /// The steps to tell of: what follows a rename is a part of it.
 fn steps_of(stored: &Value) -> Vec<DynStep> {
-    let mut steps: Vec<DynStep> = serde_json::from_value(stored.clone()).unwrap_or_default();
-    if let Some(DynStep::RenameTable { .. } | DynStep::RenameColumn { .. }) = steps.first() {
-        steps.truncate(1);
-    }
-    steps
+    let steps: Vec<DynStep> = serde_json::from_value(stored.clone()).unwrap_or_default();
+    rights::told(&steps).to_vec()
 }
 
 /// The name the history keeps.

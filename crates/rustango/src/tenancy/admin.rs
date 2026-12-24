@@ -1477,13 +1477,15 @@ async fn login_submit(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    use crate::auth::login_throttle::LoginRefused;
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
+    use crate::auth::login_throttle::{LoginDoor, LoginRefused};
+    use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
 
     let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, &headers);
-    let meta = meta_from_parts(extensions, &headers, Some(routes.login_url.as_str()));
+    let door = LoginDoor {
+        source: "tenant_admin",
+        request: meta_from_parts(extensions, &headers, Some(routes.login_url.as_str())),
+        tenant: Some(org.slug.clone()),
+    };
 
     let bytes = match http_body_util::BodyExt::collect(body).await {
         Ok(b) => b.to_bytes(),
@@ -1514,16 +1516,10 @@ async fn login_submit(
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     // Rate limits and the account lock, before the lookup (#1609).
-    let mut attempt = match crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Tenant(tenant),
-            &ip,
-            &form.username,
-        )
-        .await
-    {
+    let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant);
+    let mut attempt = match door.begin(&scope, &ip, &form.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
 
     // The form's `username` carries whatever `[auth] login_field` names.
@@ -1545,17 +1541,8 @@ async fn login_submit(
         );
         flash::keep_username(resp, &form.username, cookie_path)
     };
-    let fire_failed = |reason: AuthFailureReason| {
-        let ctx = UserLoginFailedContext {
-            source: "tenant_admin",
-            attempted_username: Some(form.username.clone()),
-            reason,
-            request: meta.clone(),
-            tenant: Some(org.slug.clone()),
-        };
-        async move { send_user_login_failed(ctx).await }
-    };
-    let Some(mut user) = found else {
+    let fire_failed = |reason: AuthFailureReason| door.failed(&form.username, reason);
+    let Some(user) = found else {
         // Audit H1 — this handler does its own lookup+verify (so it
         // wasn't covered by the authenticate_*_pool timing fix); spend a
         // verify's worth of work on the unknown-user path so timing
@@ -1570,8 +1557,9 @@ async fn login_submit(
         fire_failed(AuthFailureReason::InvalidCredentials).await;
         return bad_creds();
     };
-    if let Err(refused) = attempt.resolve(super::login_key(field, &user)).await {
-        return refused.into_response();
+    let stored = super::login_key(field, &user);
+    if let Err(refused) = door.resolve(&mut attempt, &form.username, stored).await {
+        return refused;
     }
     let Ok(uid) = user.id.require() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "user has no id").into_response();
@@ -1586,7 +1574,10 @@ async fn login_submit(
     )
     .await
     {
-        Ok(outcome) => (outcome.is_match(), outcome.rehash().map(str::to_owned)),
+        Ok(outcome) => (
+            outcome.is_match(),
+            crate::auth::passwords::Upgrade::of(&outcome, &form.password),
+        ),
         Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
         Err(_) => (false, None),
     };
@@ -1619,14 +1610,6 @@ async fn login_submit(
         return bad_creds();
     }
 
-    user.password_hash = crate::auth::passwords::store_upgrade(
-        tenant_pool,
-        <super::auth::User as crate::core::Model>::SCHEMA,
-        uid,
-        &user.password_hash,
-        upgrade,
-    )
-    .await;
     // An explicit `next` wins; then the landing rules (role and `any`).
     #[cfg(feature = "sso")]
     let next = match next {
@@ -1647,10 +1630,11 @@ async fn login_submit(
             cookie_path,
             rule: cfg.console_access,
             user: &user,
+            upgrade,
             ttl_secs: route_ttl(routes),
             landing,
             via: super::console_access::Via::Password,
-            request: meta.clone(),
+            request: door.request.clone(),
         },
         attempt,
     )
@@ -2453,20 +2437,7 @@ pub(super) fn tenant_next(
     // and the login/logout loop guard. Do not hand-roll them here.
     let s = crate::auth::decorators::login_next(next, &routes.login_url, &routes.logout_url)?;
     // A prefix tenant shares its host: `/` is the console, `/t2/` another tenant.
-    if cookie_path != "/" && !stays_under(&s, cookie_path) {
-        return None;
-    }
-    Some(s)
-}
-
-/// Is `next` under `prefix` once the browser resolves `\`, `%2e` and dot segments?
-fn stays_under(next: &str, prefix: &str) -> bool {
-    use crate::auth::decorators::{has_dot_segment, resolved_path};
-    let raw = next.split(['?', '#']).next().unwrap_or_default();
-    let path = resolved_path(next);
-    super::routes::path_is_under(raw, prefix)
-        && super::routes::path_is_under(&path, prefix)
-        && !has_dot_segment(&path)
+    super::routes::stays_under(&s, cookie_path).then_some(s)
 }
 
 /// A landing rule's path, joined under the tenant's prefix and checked like a `next`.

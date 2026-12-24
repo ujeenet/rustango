@@ -39,6 +39,7 @@ fn console() -> &'static Console {
             .skip(&["note"])
             .secret(&["pay"])
             .read_only(&["grade"])
+            .audit(&["grade"])
             .soft_delete("gone_at");
         let console = Console::with_rules(fixture::rules()).unwrap().options(opts);
         let console = console.storage(fixture::files().clone());
@@ -504,6 +505,35 @@ async fn why_of(w: &World, table: &str) -> String {
     panic!("it did not fail");
 }
 
+/// Neither the table nor the one that links to it has all the columns the
+/// options name: a delete follows the link all the same.
+async fn a_delete_reaches_a_table_without_the_options<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let w = world(tt).await;
+    let table = |n: &str| DynIdent::new(n.to_owned()).unwrap();
+    let id = || DynColumn::id(name("id"));
+    let teams = DynModelSpec::new(table("ud_teams"), vec![id(), text("name"), text("note")]);
+    w.tables.create(&teams, "Teams").await.unwrap();
+    let to = DynColumn::new(name("team_id"), DynType::I64)
+        .references(table("ud_teams"), DynOnDelete::Cascade);
+    let posts = DynModelSpec::new(table("ud_posts"), vec![id(), text("name"), to]);
+    w.tables.create(&posts, "Posts").await.unwrap();
+    for n in 1..=2 {
+        add(&w.pool, "ud_teams", &json!({"name": format!("team {n}")})).await;
+        let post = json!({"name": "first", "team_id": n});
+        add(&w.pool, "ud_posts", &post).await;
+    }
+    let rights = ["auth.access_admin", "ud_teams.view", "ud_teams.delete"];
+    let rights = [&rights[..], &["ud_posts.view", "ud_posts.delete"]].concat();
+    let (clerk, _) = person(tt, &w, "clerk", &rights).await;
+    clerk.post("/ud_teams/1/delete", "").await.saved();
+    let many = "action=delete_selected&_selected=2";
+    let ask = format!("{many}&_ask=1");
+    let asked = clerk.post("/ud_teams/__action", &ask).await.body;
+    assert!(asked.contains("1 row of Posts is deleted too"), "{asked}");
+    clerk.post("/ud_teams/__action", many).await.saved();
+    assert_eq!(rows(&w, "ud_posts").await, [] as [Value; 0]);
+}
+
 /// A row with a time in the soft-delete column is in the trash, so who fills
 /// that column needs the right to delete.
 async fn an_import_deletes_only_with_the_right<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -582,6 +612,7 @@ rustango::two_tenants_test! {
         the_tables_keep_the_options,
         a_question_keeps_the_options,
         an_older_question_keeps_the_options,
+        a_delete_reaches_a_table_without_the_options,
         an_import_deletes_only_with_the_right,
     ],
 }
