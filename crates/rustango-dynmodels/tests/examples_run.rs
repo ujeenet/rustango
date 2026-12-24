@@ -7,6 +7,7 @@
 mod change_table;
 #[cfg(feature = "console")]
 #[path = "../examples/console.rs"]
+#[allow(dead_code)] // Its `main` serves until it is stopped.
 mod console;
 #[path = "../examples/create_table.rs"]
 mod create_table;

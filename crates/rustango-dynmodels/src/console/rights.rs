@@ -28,7 +28,7 @@ pub(super) async fn list(table: &str, pool: &Pool) -> Result<(), rustango::tenan
 /// # Errors
 /// Why they were not given; the table is there all the same.
 #[cfg_attr(
-    not(any(feature = "tenancy", feature = "admin-staff")),
+    not(all(feature = "tenancy", feature = "admin-staff")),
     allow(unused_variables, clippy::unused_async)
 )]
 pub(super) async fn give_maker(
