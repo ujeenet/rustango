@@ -32,7 +32,7 @@ pub(super) enum Store {
 
 impl Store {
     #[cfg_attr(
-        not(any(feature = "tenancy", feature = "admin-staff")),
+        not(all(feature = "tenancy", feature = "admin-staff")),
         allow(unused_variables)
     )]
     pub(super) fn of(ctx: &AdminViewCtx, who: Option<&AdminSession>) -> Option<Self> {
@@ -73,10 +73,7 @@ pub(super) struct Grants {
     pub(super) roles: Vec<Change>,
 }
 
-#[cfg_attr(
-    not(any(feature = "tenancy", feature = "admin-staff")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(super) enum Failed {
     /// The rule of the permission pages says no.
     Refused(String),
@@ -111,6 +108,10 @@ impl Grants {
     ///
     /// # Errors
     /// Why nothing was saved.
+    #[cfg_attr(
+        not(any(feature = "tenancy", feature = "admin-staff")),
+        allow(unused_variables)
+    )]
     pub(super) async fn save(self, store: Store, pool: &Pool) -> Result<(), Failed> {
         let on = pool.clone();
         atomic(pool, move |_tx| {

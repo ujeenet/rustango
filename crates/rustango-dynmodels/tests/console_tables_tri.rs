@@ -253,6 +253,15 @@ async fn columns_are_added_changed_and_dropped<DB: TenantDb>(tt: &TwoTenants<DB>
     let form = maker.ok("/ud_cities/new").await;
     assert!(form.contains(">closed</option>"), "{form}");
     assert!(maker.ok("/ud_cities").await.contains("open"));
+    // The list counts what the table's page lists: the key, the name, the state.
+    let list = maker.ok("/dyn_table").await;
+    assert!(
+        list.contains(r#"<td data-label="Columns">3</td>"#),
+        "{list}"
+    );
+    let page = maker.ok(&at).await;
+    let count = r#"Columns <span class="count-badge">3</span>"#;
+    assert!(page.contains(count), "{page}");
 
     // A required column without a default does not fit the rows there are.
     let bad = change(&maker, &at, "new-column", "name=Zip&kind=text&required=on").await;

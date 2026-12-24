@@ -280,7 +280,8 @@ async fn write(page: &Page, table: &str, made: bool) -> Result<(), Wrong> {
         (StatusCode::INTERNAL_SERVER_ERROR, why.to_owned())
     };
     let ids = ids_in(&page.posted);
-    let some = match store_of(page).filter(|_| !ids.is_empty()) {
+    let store = store_of(page);
+    let some = match store.filter(|_| !ids.is_empty()) {
         Some(store) => {
             let read = roles(page, store, (!made).then_some(table), Which::Ids(ids)).await;
             read.map_err(|e| failed(e.to_string()))?.some
@@ -298,7 +299,7 @@ async fn write(page: &Page, table: &str, made: bool) -> Result<(), Wrong> {
                 continue;
             }
             #[cfg(feature = "admin-staff")]
-            if !made && !page.ctx.is_tenant_admin() {
+            if !made && matches!(store, Some(Store::Staff)) {
                 // The rule of the permission pages, as a tenant's are judged.
                 if role.mine || !page.ctx.holds(table, action) {
                     return Err((StatusCode::FORBIDDEN, rights::SUPERUSER.to_owned()));
