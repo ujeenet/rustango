@@ -164,8 +164,10 @@ impl Site {
     /// `app` after its login form took `form`.
     pub async fn sign_in(app: Router, uri: &str, form: &str) -> Self {
         let mut site = Self::new(app, "", String::new());
-        site.cookie = site.post(uri, form).await.session;
-        assert!(site.cookie.contains("session="), "not signed in");
+        let page = site.post(uri, form).await;
+        let signed_in = page.session.contains("session=");
+        assert!(signed_in, "not signed in: {} {}", page.status, page.body);
+        site.cookie = page.session;
         site
     }
 

@@ -61,7 +61,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["testkit"] }
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["testkit", "totp"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tower = { workspace = true, features = ["util"] }

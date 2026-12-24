@@ -23,6 +23,11 @@ async fn setup(pool: &Pool) {
     fixture::console();
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool).await.unwrap();
+    // `migrate` makes it in an app; without it the login refuses, as it
+    // must when the second factor cannot be read.
+    rustango::admin::totp_store::ensure_table(pool)
+        .await
+        .unwrap();
     rustango::orm::audit::ensure_table(pool).await.unwrap();
     for name in ["ud_parts", "ud_bolts"] {
         drop_table(pool, name).await;
