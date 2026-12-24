@@ -782,7 +782,8 @@ pub async fn complete_request(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or(super::error::NamingError::NoName)?;
-        out.slug = super::provision_hooks::free_slug(registry, name).await?;
+        let host = super::provision_hooks::HostFrom::of(&out.host_pattern, &out.path_prefix);
+        out.slug = super::provision_hooks::free_slug(registry, name, host).await?;
     }
     if out.server() == Some("") {
         out.storage = match default_server(registry).await? {
@@ -1756,6 +1757,10 @@ fn validate_fields(request: &ProvisionRequest) -> Result<ProvisionRequest, Strin
         return Err("a first admin needs the tenant's migrations; do not skip them".into());
     }
 
+    // Before a database is made: the row they go in is the last thing written.
+    fits_its_column("display_name", request.display_name.as_deref())?;
+    fits_its_column("path_prefix", request.path_prefix.as_deref())?;
+
     let mut out = request.clone();
     // The `<slug>.<APEX>` default is filled in here so it is validated too.
     let pattern = request.host_pattern.clone().or_else(|| {
@@ -1770,6 +1775,20 @@ fn validate_fields(request: &ProvisionRequest) -> Result<ProvisionRequest, Strin
         return Err(unroutable(&out.slug));
     }
     Ok(out)
+}
+
+/// Refuse a value longer than its `rustango_orgs` column.
+fn fits_its_column(column: &str, value: Option<&str>) -> Result<(), String> {
+    let schema = <Org as crate::core::Model>::SCHEMA;
+    let (Some(field), Some(value)) = (schema.field(column), value) else {
+        return Ok(());
+    };
+    crate::core::validate_value(schema.name, field, &value.to_owned().into()).map_err(|e| {
+        e.value_rejection().map_or_else(
+            || format!("the {column} is not valid"),
+            |(_, why)| format!("the {} {why}", column.replace('_', " ")),
+        )
+    })
 }
 
 /// Whether a resolver can reach a tenant with these routing keys.
@@ -1805,7 +1824,12 @@ fn default_host_pattern(request: &ProvisionRequest, apex: Option<String>) -> Opt
     if request.path_prefix.is_some() || request.slug.is_empty() {
         return None;
     }
-    apex.map(|apex| format!("{}.{apex}", request.slug))
+    apex.map(|apex| host_on_apex(&request.slug, &apex))
+}
+
+/// The default host of a tenant with `slug`.
+pub(crate) fn host_on_apex(slug: &str, apex: &str) -> String {
+    format!("{slug}.{apex}")
 }
 
 /// The schema a schema-mode tenant is created in.

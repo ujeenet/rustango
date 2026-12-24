@@ -70,13 +70,48 @@ pub fn slug_from_name(name: &str) -> String {
     }
 }
 
+/// Where a new tenant's host comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostFrom {
+    /// `<slug>.<apex>`, so a slug whose host is taken is no use.
+    Slug,
+    /// The request names a host or a path prefix.
+    Request,
+}
+
+impl HostFrom {
+    pub(crate) fn of(host: &Option<String>, prefix: &Option<String>) -> Self {
+        let given = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+        if given(host) || given(prefix) {
+            Self::Request
+        } else {
+            Self::Slug
+        }
+    }
+
+    /// Whether another tenant answers on the host `slug` would give.
+    async fn taken(self, registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
+        let apex = super::server::configured_apex_domain();
+        let (Self::Slug, Some(apex)) = (self, apex) else {
+            return Ok(false);
+        };
+        let host = super::provision::host_on_apex(slug, &apex);
+        Ok(super::org_host::host_claimed(registry, &host, None).await?)
+    }
+}
+
 /// A free slug for a tenant called `name`, or `base-2`, `base-3`, … up to
 /// `base-99`, then `base-` plus four random hex digits. A slug is taken
 /// when a tenant has it, a run is creating a database for it, an open run
-/// is provisioning it, or the schema rule refuses it.
-pub(crate) async fn free_slug(registry: &Pool, name: &str) -> Result<String, TenancyError> {
+/// is provisioning it, the schema rule refuses it, or its default host is
+/// another tenant's.
+pub(crate) async fn free_slug(
+    registry: &Pool,
+    name: &str,
+    host: HostFrom,
+) -> Result<String, TenancyError> {
     let base = slug_from_name(name);
-    first_free_slug(&base, |slug| slug_taken(registry, slug)).await
+    first_free_slug(&base, |slug| slug_taken(registry, slug, host)).await
 }
 
 async fn first_free_slug<F, Fut>(base: &str, taken: F) -> Result<String, TenancyError>
@@ -95,9 +130,9 @@ where
 }
 
 /// Whether a new tenant may not take `slug`.
-async fn slug_taken(registry: &Pool, slug: String) -> Result<bool, TenancyError> {
+async fn slug_taken(registry: &Pool, slug: String, host: HostFrom) -> Result<bool, TenancyError> {
     let recorded = !records_of(registry, &slug).await?.is_empty();
-    Ok(recorded || slug_in_use(registry, &slug).await?)
+    Ok(recorded || slug_in_use(registry, &slug, host).await?)
 }
 
 async fn records_of(
@@ -114,17 +149,22 @@ async fn records_of(
 /// Whether the run that had `slug` before may not have it back. A record
 /// with no live tenant is what that run left: the new run reclaims it.
 #[cfg(feature = "webhook")]
-pub(crate) async fn slug_lost(registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
+pub(crate) async fn slug_lost(
+    registry: &Pool,
+    slug: &str,
+    host: HostFrom,
+) -> Result<bool, TenancyError> {
     for record in records_of(registry, slug).await? {
         if record.live_org(registry).await?.is_some() {
             return Ok(true);
         }
     }
-    slug_in_use(registry, slug).await
+    slug_in_use(registry, slug, host).await
 }
 
-/// Whether a tenant or an open run has `slug`, or a rule refuses it.
-async fn slug_in_use(registry: &Pool, slug: &str) -> Result<bool, TenancyError> {
+/// Whether a tenant or an open run has `slug` or its default host, or a
+/// rule refuses it.
+async fn slug_in_use(registry: &Pool, slug: &str, host: HostFrom) -> Result<bool, TenancyError> {
     if super::provision::validate_slug_for_new(slug).is_err() {
         return Ok(true);
     }
@@ -135,7 +175,8 @@ async fn slug_in_use(registry: &Pool, slug: &str) -> Result<bool, TenancyError> 
     if org.is_some() {
         return Ok(true);
     }
-    super::provision_store::slug_has_open_run(registry, slug).await
+    Ok(host.taken(registry, slug).await?
+        || super::provision_store::slug_has_open_run(registry, slug).await?)
 }
 
 // ---------------------------------------------------------------- names

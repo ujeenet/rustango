@@ -28,6 +28,19 @@ pub(crate) enum ConsoleRefused {
     Device(#[source] crate::sql::ExecError),
 }
 
+impl ConsoleRefused {
+    /// The answer when the sign-in could not be decided.
+    pub(crate) fn unreadable_response(self) -> axum::response::Response {
+        let e = match self {
+            Self::NoAccess => super::TenancyError::Validation("no console access".into()),
+            Self::Storage(e) => e,
+            #[cfg(feature = "totp")]
+            Self::Device(e) => e.into(),
+        };
+        super::extractors::TenantRejection::page("console sign-in", e)
+    }
+}
+
 /// Whether `user` may enter the console under `rule`, read on `pool`.
 pub(crate) async fn console_access(
     rule: ConsoleAccess,

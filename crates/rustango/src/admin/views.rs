@@ -2916,6 +2916,7 @@ fn claim_refusal(
     match e {
         ClaimError::Taken(key) => format!("{key} is already used by another tenant.").into(),
         ClaimError::Reserved(key) => format!("{key} is the central SSO host.").into(),
+        ClaimError::HalfMade(why) => format!("{why}.").into(),
         ClaimError::Driver(e) => write_error(model, &e),
     }
 }

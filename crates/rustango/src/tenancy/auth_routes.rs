@@ -757,7 +757,7 @@ async fn login_in(
     let field = crate::tenancy::login_field();
     let found = crate::tenancy::find_login_user(t.pool(), field, &body.username)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(read_failed)?;
 
     let Some(mut user) = found else {
         // H1: spend a verify's worth of work on the unknown-user path so
@@ -1154,7 +1154,7 @@ async fn refresh_in(
             .where_(User::id.eq(claims.sub))
             .fetch(t.pool())
             .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(read_failed)?;
         let Some(user) = users.into_iter().next().filter(|u| u.active) else {
             return Err(refused());
         };
@@ -1493,7 +1493,7 @@ async fn session_user(
         .await
         .map_err(|e| match e {
             SessionLookup::Refused => unauthorized("invalid or expired token"),
-            SessionLookup::Db(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            SessionLookup::Db(e) => read_failed(e),
         })
 }
 
@@ -1593,6 +1593,12 @@ fn outage(cause: impl std::fmt::Display) -> Response {
 #[cfg(feature = "sso")]
 fn store_down() -> Response {
     crate::http::api_errors::ApiError::unavailable("try again later", 1).into_response()
+}
+
+/// A failed read of the tenant's data: the extractors' `503` for an outage.
+fn read_failed(e: crate::sql::ExecError) -> Response {
+    crate::tenancy::extractors::TenantRejection::from(crate::tenancy::TenancyError::from(e))
+        .into_response()
 }
 
 /// An `ApiError` body; a 5xx cause is logged, not sent.
@@ -2079,6 +2085,21 @@ mod tests {
             Ok(*user.id.get().unwrap())
         );
         assert!(b.verify_for_tenant(&token, &t).await.is_err());
+    }
+
+    /// The tenant's database is down: a `503`, as the extractors answer.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_token_read_during_an_outage_is_a_503() {
+        let (auth, pool, user) = verify_env("jwt_outage").await;
+        let token = login_access(&auth, &user);
+        let scope = TenantScope::from(sqlite_tenant(&pool).await);
+        // The user's row cannot be read; the revocation store still can.
+        crate::sql::raw_execute_pool("DROP TABLE rustango_users", Vec::new(), &pool)
+            .await
+            .unwrap();
+        let res = session_user(&auth, &token, &scope).await.unwrap_err();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     /// #1848 — an MCP agent token from the same lifecycle is not a user bearer.

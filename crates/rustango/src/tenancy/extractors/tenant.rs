@@ -556,6 +556,25 @@ impl From<TenancyError> for TenantRejection {
     }
 }
 
+impl TenantRejection {
+    /// The answer of a tenant page whose tenant or pool lookup failed: the
+    /// extractors' `503` for an outage, else a `500`. The cause is logged:
+    /// it can name the tenant's database host.
+    pub(crate) fn page(context: &str, e: TenancyError) -> Response {
+        let text = e.to_string();
+        match Self::from(e) {
+            r @ (Self::Unavailable(_) | Self::Busy | Self::Maintenance) => {
+                crate::http::error_pages::with_page_words(r.into_response())
+            }
+            _ => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body::server_error_body(context, &text),
+            )
+                .into_response(),
+        }
+    }
+}
+
 impl IntoResponse for TenantRejection {
     fn into_response(self) -> Response {
         use crate::http::api_errors::ApiError;
