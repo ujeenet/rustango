@@ -2294,6 +2294,49 @@ async fn the_tenant_login_uses_its_app_database(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// `ensure-tenant-roles` counts the app's databases as the tenant's own,
+/// and skips one that is gone.
+async fn ensuring_the_login_keeps_its_app_database(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "ensuring_the_login_keeps_its_app_database")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("ensapp");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    typed!(env.registry, p => {
+        let p = p.on_tenant_provisioned(|ctx| async move {
+            ctx.create_database("{own}_extra").await?;
+            Ok(())
+        });
+        provision_with(&env, &p, &a).await.expect("provisioned");
+    });
+    let ensure = ["ensure-tenant-roles", "--tenant", a.as_str()];
+    let out = env.run(&env.dir("good"), &ensure).await.expect("ensured");
+    if env.backend() == BackendKind::MySql {
+        // Postgres also reports the shared server's own databases here.
+        assert!(out.contains("isolated"), "{out}");
+        let check = [&ensure[..], &["--check"]].concat();
+        env.run(&env.dir("good"), &check).await.expect("isolated");
+    }
+    let extra = format!("{}_extra", main_database(&env, &a).await);
+    if env.backend() == BackendKind::Postgres {
+        drop_by_hand(&env, &extra).await;
+        env.run(&env.dir("good"), &ensure)
+            .await
+            .expect("without it");
+    }
+    env.clean(&[&a]).await;
+    if named_database_exists(&env, &extra).await {
+        drop_by_hand(&env, &extra).await;
+    }
+}
+
 /// Two saved servers and no default: a name-only create is refused,
 /// never quietly put in a schema.
 async fn two_saved_servers_need_a_default(pool: &Pool) {
@@ -3203,6 +3246,7 @@ tri_dialect_test! {
         late_failures_roll_back,
         a_purge_keeps_an_app_database_it_did_not_make,
         the_tenant_login_uses_its_app_database,
+        ensuring_the_login_keeps_its_app_database,
         two_saved_servers_need_a_default,
         a_name_skips_open_runs_and_reserved_slugs,
         an_interrupted_run_is_reclaimed,
