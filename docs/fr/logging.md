@@ -214,7 +214,6 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::semaphore` | Permis d'un `Semaphore` non renouvelés ou perdus |
 | `rustango::server` | Démarrage et arrêt du serveur |
 | `rustango::session` | Fichiers de clé de session et secrets : chargés, générés, droits resserrés |
-| `rustango::sessions` | Échecs du stockage de sessions dans `SessionLayer` |
 | `rustango::shutdown` | Gestion des signaux et hooks d'arrêt |
 | `rustango::sql` | Exécution des requêtes |
 | `rustango::sql::pool` | Pool de connexions : pings échoués, erreurs de `after_connect`, checkpoints WAL SQLite |

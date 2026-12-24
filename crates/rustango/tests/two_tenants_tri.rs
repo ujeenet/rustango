@@ -10,6 +10,7 @@ use rustango::tenancy::{TenantDb, TenantPools};
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 use rustango::testkit::matrix::Backend;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 

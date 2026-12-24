@@ -12,6 +12,7 @@ env -> sql: connect_diagnosis::redact lives in sql
 http::error_pages -> tenancy::extractors: error pages read SessionUser/MountedTenantContext
 http::error_pages -> tenancy: error pages render tenant branding
 i18n -> admin: i18n admin editor uses admin session/CSRF
+i18n -> http::api_errors: the i18n admin editor answers a failed query like every admin page
 auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
 panic_guard -> middleware::request_id: panic log carries RequestId

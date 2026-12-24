@@ -1406,8 +1406,10 @@ mod tests {
 
     /// A registry that never answers, as when its host is gone and the
     /// connections stay open.
+    #[cfg(feature = "sqlite")]
     struct Silent;
 
+    #[cfg(feature = "sqlite")]
     #[async_trait]
     impl OrgResolver for Silent {
         async fn resolve(&self, _: &Parts, _: &Pool) -> Result<Option<Org>, TenancyError> {
