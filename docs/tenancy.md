@@ -343,7 +343,9 @@ Generic tenancy code takes `DB: TenantDb`, a sealed trait for Postgres, MySQL
 and SQLite (as `sized` above does). `DB::into_pool(p)` turns a `rustango::sql::DbPool<DB>`
 into a `rustango::sql::Pool`. `pools.scoped_pool(&org)` returns a tenant's
 pool, `pools.acquire(&org)` holds one of its connections and `pools.ddl_pool(&org)`
-can change its tables; all three refuse a tenant in maintenance. A database
+can change its tables; all three refuse a tenant in maintenance. The DDL pool is
+a small new one on each call, so take it for a table change and then
+`close().await` it: requests keep their own pool. A database
 tenant with no `database_url` opens `TenantPools::url_template`'s URL, `{slug}`
 replaced by its slug. `TenantPools::<DB>::with_registry(pool)` takes a registry on
 another backend than the tenants, such as SQLite tenants listed in Postgres.

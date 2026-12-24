@@ -1994,6 +1994,7 @@ dependencies = [
  "inventory",
  "lettre",
  "libc",
+ "multer",
  "password-hash",
  "pin-project-lite",
  "rand 0.8.8",

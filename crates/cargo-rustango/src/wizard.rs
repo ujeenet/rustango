@@ -9,7 +9,7 @@ use std::io::{self, IsTerminal, Write};
 
 use super::{Backend, NewArgs, NewFlags, Template, OPTIONAL_FEATURES};
 
-const TEMPLATES: &[(&str, Template, &str)] = &[
+pub(super) const TEMPLATES: &[(&str, Template, &str)] = &[
     (
         "fullstack",
         Template::Fullstack,
@@ -27,7 +27,7 @@ const TEMPLATES: &[(&str, Template, &str)] = &[
     ),
 ];
 
-const BACKENDS: &[(&str, Backend, &str)] = &[
+pub(super) const BACKENDS: &[(&str, Backend, &str)] = &[
     (
         "postgres",
         Backend::Postgres,

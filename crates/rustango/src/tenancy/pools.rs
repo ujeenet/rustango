@@ -827,7 +827,7 @@ pub(super) fn evict_to_fit<DB: Database>(
     evicted
 }
 
-/// Connections a never-cached background pool may open.
+/// Connections a never-cached pool (background work, DDL) may open.
 const BACKGROUND_MAX_CONNECTIONS: u32 = 2;
 
 /// A tenant pool for background work: the cached one, or one of its own
@@ -2190,14 +2190,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         org: &Org,
         of: PoolUse,
     ) -> Result<Arc<crate::sql::DbPool<DB>>, TenancyError> {
-        // Another backend's URL must not open here: SQLite would take it as a file name.
-        if org.backend_kind != DB::BACKEND {
-            return Err(TenancyError::BackendMismatch {
-                slug: org.slug.clone(),
-                org: org.backend_kind,
-                serving: DB::BACKEND,
-            });
-        }
+        self.refuse_other_backend(org)?;
         let source = PoolSource::database(org, &self.secrets_for_logins);
         if let Some(pool) = self.cached_database_pool(&org.slug, &source, of).await {
             return Ok(pool);
@@ -2400,14 +2393,17 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// A pool on `org`'s tables for DDL at runtime, such as
     /// `DatabaseJobQueue::ensure_table`. A schema tenant's own role
     /// cannot change tables, so this one logs in as the registry on the
-    /// tenant's schema. Not cached: drop it when done, and keep row work
-    /// on [`Self::scoped_pool`].
+    /// tenant's schema. Always a small pool of its own, never cached: close
+    /// or drop it when done, and keep row work on [`Self::scoped_pool`].
     ///
     /// # Errors
     /// As [`Self::scoped_pool`].
     pub async fn ddl_pool(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
         // Runtime app code: a parked tenant stays refused.
         self.refuse_maintenance(&org.slug).await?;
+        if org.storage_mode == StorageMode::Database {
+            return self.own_database_pool(org).await;
+        }
         Ok(self.operator_pool_dyn(org).await?.0)
     }
 
@@ -2424,27 +2420,12 @@ impl<DB: TenantDb> TenantPools<DB> {
         self.refuse_maintenance(&org.slug).await?;
         match org.storage_mode {
             StorageMode::Database => {
-                if org.backend_kind != DB::BACKEND {
-                    return Err(TenancyError::BackendMismatch {
-                        slug: org.slug.clone(),
-                        org: org.backend_kind,
-                        serving: DB::BACKEND,
-                    });
-                }
+                self.refuse_other_backend(org)?;
                 let source = PoolSource::database(org, &self.secrets_for_logins);
                 if let Some(pool) = self.peek_database_pool(&org.slug, &source).await {
                     return Ok(BackgroundPool::cached(DB::into_pool((*pool).clone())));
                 }
-                let _slot = self
-                    .gate
-                    .get_or_init(|| BuildGate::new(&self.config))
-                    .admit()
-                    .await?;
-                let login = self.pool_login(org).await?;
-                let mut config = self.config.clone();
-                config.database_pool_max_connections = BACKGROUND_MAX_CONNECTIONS;
-                let pool = self.open_database_pool(org, &login, &config, 0).await?;
-                Ok(BackgroundPool::own(DB::into_pool(pool)))
+                Ok(BackgroundPool::own(self.own_database_pool(org).await?))
             }
             StorageMode::Schema => {
                 #[cfg(feature = "postgres")]
@@ -2458,6 +2439,34 @@ impl<DB: TenantDb> TenantPools<DB> {
                 })
             }
         }
+    }
+
+    /// Another backend's URL must not open here: SQLite would take it as a
+    /// file name.
+    fn refuse_other_backend(&self, org: &Org) -> Result<(), TenancyError> {
+        if org.backend_kind == DB::BACKEND {
+            return Ok(());
+        }
+        Err(TenancyError::BackendMismatch {
+            slug: org.slug.clone(),
+            org: org.backend_kind,
+            serving: DB::BACKEND,
+        })
+    }
+
+    /// A small pool on database tenant `org`, the caller's own to close.
+    async fn own_database_pool(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
+        self.refuse_other_backend(org)?;
+        let _slot = self
+            .gate
+            .get_or_init(|| BuildGate::new(&self.config))
+            .admit()
+            .await?;
+        let login = self.pool_login(org).await?;
+        let mut config = self.config.clone();
+        config.database_pool_max_connections = BACKGROUND_MAX_CONNECTIONS;
+        let pool = self.open_database_pool(org, &login, &config, 0).await?;
+        Ok(DB::into_pool(pool))
     }
 
     /// With no watcher running (a worker or CLI binary), read the

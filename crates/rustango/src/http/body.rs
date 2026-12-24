@@ -40,17 +40,33 @@ pub(crate) struct Prefixed {
 
 impl http_body::Body for Prefixed {
     type Data = Bytes;
-    type Error = axum::Error;
+    // Unwrapped once: axum finds a length error (413) only two wraps deep.
+    type Error = axum::BoxError;
 
     fn poll_frame(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, axum::Error>>> {
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, axum::BoxError>>> {
         if let Some(head) = self.head.take() {
             return std::task::Poll::Ready(Some(Ok(http_body::Frame::data(head))));
         }
-        std::pin::Pin::new(&mut self.rest).poll_frame(cx)
+        std::pin::Pin::new(&mut self.rest)
+            .poll_frame(cx)
+            .map_err(axum::Error::into_inner)
     }
+}
+
+/// Whether a body read failed on a size cap, not on the stream.
+#[cfg_attr(not(any(feature = "admin", feature = "csrf")), allow(dead_code))]
+pub(crate) fn over_cap(e: &axum::Error) -> bool {
+    let mut err: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(e) = err {
+        if e.is::<http_body_util::LengthLimitError>() {
+            return true;
+        }
+        err = e.source();
+    }
+    false
 }
 
 #[cfg(test)]
