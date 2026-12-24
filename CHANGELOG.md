@@ -158,6 +158,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
 - `on_first_admin` gets `FirstAdminRequest::is_rerun` on a resume, and the app's admin gets an audit entry.
 - `ensure-tenant-roles`, plain, `--check` and `--adopt`, counts the databases an app's setup made with `create_database` as the tenant's own. Before, it refused every tenant that had one, and told you to revoke the grant the app needs.
+- A tenant whose create was killed part way can be finished: `--resume` and the run page work one hour after the last step, without a restart. Until then they say so, and an activation is refused. Before, `--resume` answered "already exists", and an activation put a half-migrated tenant live.
 
 ## [0.98.0] — 2026-12-21
 
