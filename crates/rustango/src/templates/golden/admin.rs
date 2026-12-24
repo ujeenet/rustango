@@ -43,7 +43,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             "login.html",
             with(json!({
                 "title": "Sign in", "action": "/admin/login", "next": "/admin/",
-                "error": "Bad credentials", "totp_enabled": true, "totp_step": false,
+                "error": "Bad credentials", "username": "ann", "totp_enabled": true, "totp_step": false,
                 "sso_enabled": true,
                 "sso_providers": [{"login_url": "/sso/x", "label": "Corp SSO"}],
             })),
@@ -112,6 +112,13 @@ fn cases() -> Vec<(&'static str, Value)> {
         (
             "delete_refused.html",
             with(json!({"model": model(), "message": "Referenced by 2 comments"})),
+        ),
+        (
+            "delete_selected.html",
+            with(json!({
+                "model": model(), "count": 2, "selected": ["1", "2"], "soft": false,
+                "list_url": "/admin/post?q=x&page=2", "list_query": "&q=x&page=2",
+            })),
         ),
         (
             "change_password.html",

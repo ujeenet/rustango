@@ -165,6 +165,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin: a form no longer offers staff what the save refuses: blank inline rows without `add`, Delete boxes without `delete`, and "Save and add another" without `add`.
 - Admin: a refused duplicate names the fields by their labels and marks them, also for a key of several fields and in inline rows, where the message names the row too.
 - Admin: an untouched save no longer changes a stored colour that is not `#rrggbb`, or a number outside its slider. A ticked "Keep" box holds the value until you pick a new one.
+- Admin: a bulk action goes back to the same list, with its filters, search, order and page. Before, it dropped them.
+- Admin: "Delete selected" first asks on a page of its own and says how many rows go, also without JavaScript. A script that posts the action itself is not asked.
+- Admin: a row whose text key is `new`, or starts with `__`, opens and saves; its links led to the admin's own pages. The keys `.` and `..` are refused on create, as a browser drops them from a URL.
+- Admin: a foreign key that the database refuses marks its input. SQLite does not say which key it was, so there only a model with one foreign key gets the mark.
+- Admin: an inline panel offers no more blank rows than `max_num` leaves.
+- Admin and operator console: a refused sign-in keeps the username.
 
 ## [0.98.0] — 2026-12-21
 

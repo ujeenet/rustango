@@ -612,7 +612,7 @@ fn not_null_column_in(msg: &str) -> Option<&str> {
         .filter(|c| !c.is_empty())
 }
 
-/// The unique key a refused write clashed with, as the database names it.
+/// The key that refused a write, as the database names it.
 #[cfg(feature = "admin")]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ViolatedKey {
@@ -633,6 +633,11 @@ fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
             Some(name) => ViolatedKey::Named(name.trim_end_matches('\'').to_owned()),
             None => ViolatedKey::Columns(rest.split(", ").map(bare).collect()),
         });
+    }
+    // "... a foreign key constraint fails (`db`.`t`, CONSTRAINT `x` FOREIGN KEY ...)"
+    if let Some(rest) = msg.strip_prefix("Cannot add or update a child row: ") {
+        let name = rest.split_once("CONSTRAINT `")?.1.split('`').next()?;
+        return Some(ViolatedKey::Named(name.to_owned()));
     }
     // The last one: the entry itself may hold the same words.
     let (_, key) = msg.rsplit_once(" for key '")?;
@@ -717,16 +722,13 @@ impl ExecError {
         not_null_column_in(db.message()).map(str::to_owned)
     }
 
-    /// The unique key a UNIQUE refusal names: PG reports it, SQLite and
-    /// MySQL only in the message.
+    /// The unique or foreign key a refusal names: PG reports it, MySQL only
+    /// in the message, and SQLite never names a foreign key.
     #[cfg(feature = "admin")]
     pub(crate) fn violated_key(&self) -> Option<ViolatedKey> {
         let Self::Driver(sqlx::Error::Database(db)) = self else {
             return None;
         };
-        if db.kind() != sqlx::error::ErrorKind::UniqueViolation {
-            return None;
-        }
         match db.constraint() {
             Some(name) => Some(ViolatedKey::Named(name.to_owned())),
             None => violated_key_in(db.message()),

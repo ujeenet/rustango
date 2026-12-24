@@ -336,8 +336,8 @@ On the parent's **detail** page the children render as a read-only table; on the
 **edit** page they become an editable FormSet (add / change / delete rows in
 place). Options: `kind` (`Tabular` — one table row per child, or `Stacked` — a
 fieldset per child), `label`, `fields` (default: every scalar except the FK),
-`extra` (blank rows offered for adding), `max_num` (a save that adds rows past
-it is refused), and `readonly_fields`. A user without the child's `add` permission gets no
+`extra` (blank rows offered for adding), `max_num` (the most rows one parent may
+have: no more blank rows are offered, and a save past it is refused), and `readonly_fields`. A user without the child's `add` permission gets no
 blank rows, and one without `delete` no Delete boxes. Inline rows pass the child's `view` hook,
 secret fields are never shown, and an extra row with a typed natural PK inserts.
 A row is saved as on the child's own page: a typed password is checked and hashed.
@@ -389,6 +389,11 @@ Pick rows with the checkboxes, choose the action in the picker, and submit
 (`POST /<prefix>/<table>/__action`). `delete_selected` is built in — you don't
 register it. An action name listed in `admin(actions = ...)` without a
 registered handler simply won't appear.
+
+`delete_selected` first shows a page that says how many rows will go, and
+deletes them when you confirm. It is a plain form, so it works without
+JavaScript. A script that posts the action itself is not asked. After any
+action you are back on the same list: same filters, search, order and page.
 
 `ActionPerm::Change` checks the action like an edit: `{table}.change` plus an
 object hook named after the action. An action that deletes should pass

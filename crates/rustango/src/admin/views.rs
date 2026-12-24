@@ -21,8 +21,8 @@ use super::forms;
 use super::helpers::{
     admin_config_or_default, build_fk_joins, chrome_context, fk_display_targets,
     fk_map_from_joined_rows_json, is_secret_field, keeps_stored, label_field, lookup_model,
-    parse_pk, primary_key_or_internal, render_cell_json, render_secret_cell, resolve_model,
-    resolve_model_and_pk, search_columns, url_filterable, FormLayout, ListQuery,
+    parse_pk, pk_segment, primary_key_or_internal, render_cell_json, render_secret_cell,
+    resolve_model, resolve_model_and_pk, search_columns, url_filterable, FormLayout, ListQuery,
 };
 use super::notice::Notice;
 use super::queryset_hooks::{LinkedWrite, RowScope};
@@ -816,8 +816,7 @@ pub(crate) async fn table_view(
             // A detail URL needs a pk. Rows without one keep plain
             // cell content.
             // A trashed row has no detail page.
-            let pk_path = (!pk_raw.is_empty() && !trashed)
-                .then(|| crate::http::url_codec::url_encode(&pk_raw));
+            let pk_path = (!pk_raw.is_empty() && !trashed).then(|| pk_segment(&pk_raw));
             let detail_href = pk_path.as_ref().map(|pk| {
                 format!(
                     "{prefix}/{table}/{pk}",
@@ -1073,6 +1072,8 @@ pub(crate) async fn table_view(
         "page": page,
         "last_page": last_page,
         "pager_suffix": pager_suffix_str,
+        // Where a bulk action returns to.
+        "list_query": list_query.with_page(page).suffix(),
         // Count-skip pager fields. Templates branch on
         // `count_skipped` to render "Page N" with `has_next` driving
         // prev/next. A custom template that ignores them sees
@@ -2180,7 +2181,7 @@ fn post_save_redirect(
 ) -> String {
     if form.contains_key("_continue") {
         // Encoded: a raw CR/LF in a string PK panics `Redirect::to`.
-        let pk = crate::http::url_codec::url_encode(pk_value);
+        let pk = pk_segment(pk_value);
         let edit = if can_edit { "/edit" } else { "" };
         format!("{admin_prefix}/{table}/{pk}{edit}")
     } else if form.contains_key("_addanother") && can_add {
@@ -2555,7 +2556,7 @@ pub(crate) async fn detail_view(
             "label_plural": model.display_label_plural(),
         },
         // Links carry the key as one encoded segment or query value.
-        "pk_path": crate::http::url_codec::url_encode(&pk_text),
+        "pk_path": pk_segment(&pk_text),
         "pk": pk_text,
         "cells": cells_ctx,
         "read_only": state.is_read_only(model.table),
@@ -2734,6 +2735,12 @@ pub(crate) async fn create_submit(
             return Ok(refused(FormRefusal::of_value(model, &e)).await);
         }
     };
+    if let Some(why) = form
+        .get(pk_field.name)
+        .and_then(|pk| FormRefusal::unreachable_key(pk_field, pk))
+    {
+        return Ok(refused(why).await);
+    }
     stamp_readonly_timestamps(model, &admin_cfg, &mut collected);
     crate::auth::object_permissions::default_locked_flags(
         model,
@@ -2942,10 +2949,34 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
             Some(f) => FormRefusal::about(f, " is required."),
             None => Refusal::NotNull.message().to_owned().into(),
         },
+        Some(Refusal::ForeignKey) => match dangling_field(model, e) {
+            Some(f) => FormRefusal::about(f, " points to a row that does not exist."),
+            None => Refusal::ForeignKey.message().to_owned().into(),
+        },
         Some(r) => r.message().to_owned().into(),
         None => "The change could not be saved.".to_owned().into(),
     };
     msg.with_error_id(&id)
+}
+
+/// The foreign key `e` refused: the one it names, or the model's only one
+/// where the database names none (SQLite).
+fn dangling_field(
+    model: &'static crate::core::ModelSchema,
+    e: &crate::sql::ExecError,
+) -> Option<&'static FieldSchema> {
+    use crate::sql::ViolatedKey;
+    let mut fks = model.scalar_fields().filter(|f| f.relation.is_some());
+    match e.violated_key() {
+        Some(ViolatedKey::Named(name)) => {
+            fks.find(|f| crate::migrate::ddl::fk_constraint_name(model.table, f.column) == name)
+        }
+        Some(_) => None,
+        None => {
+            let only = fks.next()?;
+            fks.next().is_none().then_some(only)
+        }
+    }
 }
 
 /// The columns of the unique key `e` names; empty when it is not one of `model`'s.
@@ -3189,7 +3220,7 @@ pub(crate) async fn edit_form(
 ) -> Result<Response, AdminError> {
     // No `{table}.change`: the save would be refused, so show the read-only detail.
     if state.is_read_only(resolve_model(&state, &table)?.table) {
-        let pk = crate::http::url_codec::url_encode(&pk_raw);
+        let pk = pk_segment(&pk_raw);
         let detail = format!("{}/{table}/{pk}", state.config.admin_prefix);
         return Ok(Redirect::to(&detail).into_response());
     }
@@ -4073,6 +4104,103 @@ fn blocking_referrers(table: &str) -> Vec<String> {
 
 // ============================================================== ACTIONS
 
+/// A posted bulk action.
+struct BulkForm {
+    action: Option<String>,
+    selected: Vec<String>,
+    /// The list it was run from, filters and page included.
+    list: ListQuery,
+    /// The list page's own form: a delete asks before it runs. A script that
+    /// posts without the key has decided already.
+    ask: bool,
+}
+
+impl BulkForm {
+    fn parse(
+        state: &AppState,
+        model: &'static crate::core::ModelSchema,
+        body: &[u8],
+    ) -> Result<Self, AdminError> {
+        // Pairs, not a map: `_selected` repeats.
+        let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(body)
+            .map_err(|e| AdminError::BadRequest(format!("unreadable action form: {e}")))?;
+        crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
+            .map_err(|e| AdminError::BadRequest(e.to_string()))?;
+        let mut out = Self {
+            action: None,
+            selected: Vec::new(),
+            list: ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table)),
+            ask: false,
+        };
+        let (mut trashed, mut from) = (false, Vec::<(String, String)>::new());
+        for (k, v) in pairs {
+            match k.as_str() {
+                // The bottom bar posts `action_bottom`, so it does not clash
+                // with the top bar's empty default: the first one set wins.
+                "action" | "action_bottom" if !v.is_empty() && out.action.is_none() => {
+                    out.action = Some(v);
+                }
+                "_selected" => out.selected.push(v),
+                "trashed" => trashed = v == "1",
+                "_ask" => out.ask = v == "1",
+                // Only ever a query on this list's own path.
+                "_list" => from = serde_urlencoded::from_str(&v).unwrap_or_default(),
+                _ => {}
+            }
+        }
+        if out.selected.len() > MAX_IN_KEYS {
+            return Err(AdminError::Form(forms::FormError::Parse {
+                field: "_selected".to_owned(),
+                ty: "selection",
+                value: out.selected.len().to_string(),
+                detail: format!("an action takes at most {MAX_IN_KEYS} rows"),
+            }));
+        }
+        for (k, v) in from {
+            if k != Notice::PARAM && k != "trashed" {
+                out.list.push(k, v);
+            }
+        }
+        if trashed && model.soft_delete_column.is_some() {
+            out.list.push("trashed", "1");
+        }
+        Ok(out)
+    }
+}
+
+/// The page that asks before `rows` are deleted. Its form posts the action
+/// again, for those rows only.
+fn confirm_delete(
+    state: &AppState,
+    model: &'static crate::core::ModelSchema,
+    rows: &[serde_json::Value],
+    pk_field: &'static FieldSchema,
+    list: &ListQuery,
+) -> String {
+    let selected: Vec<String> = rows
+        .iter()
+        .filter_map(|row| render::read_value_as_string_json(row, pk_field))
+        .collect();
+    let ctx = serde_json::json!({
+        "model": {
+            "name": model.name,
+            "table": model.table,
+            "label": model.display_label(),
+            "label_plural": model.display_label_plural(),
+        },
+        "count": selected.len(),
+        "selected": selected,
+        "soft": model.soft_delete_column.is_some(),
+        "list_url": list.url(),
+        "list_query": list.suffix(),
+    });
+    render_with_chrome(
+        "delete_selected.html",
+        ctx,
+        chrome_context(state, Some(model.table)),
+    )
+}
+
 /// `POST /<table>/__action`: run a bulk action. Form payload:
 ///
 /// ```text
@@ -4095,43 +4223,13 @@ pub(crate) async fn action_submit(
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     let acting = acting(&state, &parts, model).await?;
 
-    // Parse the form keeping repeated keys. `Form<HashMap>` would
-    // collapse the duplicate `_selected` keys into one, so read the
-    // raw body into a `Vec` of pairs instead.
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(&body)
-        .map_err(|e| AdminError::BadRequest(format!("unreadable action form: {e}")))?;
-    crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
-        .map_err(|e| AdminError::BadRequest(e.to_string()))?;
-
-    // The bottom action bar posts `action_bottom` so it does not
-    // clash with the top bar's empty default. The first non-empty
-    // value wins, whichever bar sent it.
-    let mut action_name: Option<String> = None;
-    let mut selected_raw: Vec<String> = Vec::new();
-    let mut trashed = false;
-    for (k, v) in pairs {
-        if (k == "action" || k == "action_bottom") && !v.is_empty() && action_name.is_none() {
-            action_name = Some(v);
-        } else if k == "_selected" {
-            selected_raw.push(v);
-        } else if k == "trashed" {
-            trashed = v == "1";
-        }
-    }
-    if selected_raw.len() > MAX_IN_KEYS {
-        return Err(AdminError::Form(forms::FormError::Parse {
-            field: "_selected".to_owned(),
-            ty: "selection",
-            value: selected_raw.len().to_string(),
-            detail: format!("an action takes at most {MAX_IN_KEYS} rows"),
-        }));
-    }
-    // Back to the list the action was run from (#1918).
-    let list_url = if trashed && model.soft_delete_column.is_some() {
-        format!("{}/{}?trashed=1", state.config.admin_prefix, model.table)
-    } else {
-        format!("{}/{}", state.config.admin_prefix, model.table)
-    };
+    let BulkForm {
+        action: action_name,
+        selected: selected_raw,
+        list,
+        ask,
+    } = BulkForm::parse(&state, model, &body)?;
+    let list_url = list.url();
     let back = || Ok(Redirect::to(&list_url).into_response());
     let done = |deleted: bool| {
         let notice = if deleted {
@@ -4212,6 +4310,10 @@ pub(crate) async fn action_submit(
     }
 
     let is_delete = matches!(write, BulkWrite::Delete);
+    if is_delete && ask {
+        let html = confirm_delete(&state, model, &before_rows, pk_field, &list);
+        return Ok(Html(html).into_response());
+    }
     let audit_op = match (is_delete, model.soft_delete_column) {
         (true, Some(_)) => crate::orm::audit::AuditOp::SoftDelete,
         (true, None) => crate::orm::audit::AuditOp::Delete,

@@ -39,6 +39,13 @@ impl FormRefusal {
         }
     }
 
+    /// Why no row may get the key `pk`: a browser drops `.` and `..` from a
+    /// path, escaped or not, so its pages could never be opened.
+    pub(crate) fn unreachable_key(field: &FieldSchema, pk: &str) -> Option<Self> {
+        matches!(pk, "." | "..")
+            .then(|| Self::about(field, " cannot be `.` or `..`: no page could show the row."))
+    }
+
     /// Another row of `model` holds the key made of `columns`; with none
     /// known, the refusal names no field.
     pub(crate) fn taken(model: &'static ModelSchema, columns: &[&str]) -> Self {
