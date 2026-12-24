@@ -263,6 +263,7 @@ where
     }
 }
 
+#[cfg(feature = "tenancy")]
 fn status(code: StatusCode, body: &'static str) -> Response<Body> {
     let mut r = Response::new(Body::from(body));
     *r.status_mut() = code;
