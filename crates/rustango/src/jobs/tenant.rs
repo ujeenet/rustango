@@ -1397,8 +1397,10 @@ impl<DB: TenantDb> Supervisor<DB> {
 
     fn wake(&mut self, org_id: i64) {
         if let Some(t) = self.tenants.get_mut(&org_id) {
-            // A dispatch frees no seat: a job ending does.
+            // The new job may not need the full limit. Look soon, not at
+            // once: a dispatch frees no seat, and a storm costs one look.
             if t.phase == Phase::Blocked {
+                self.schedule(org_id, Instant::now() + LIMIT_FULL.0);
                 return;
             }
             t.backoff = Duration::ZERO;

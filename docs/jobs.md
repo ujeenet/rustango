@@ -1405,6 +1405,7 @@ one who arrives at midnight. The rules:
 | Job dispatched by | Picked up after |
 |---|---|
 | this process (`on`, `for_org`) | at once |
+| this process, while another queue or limit key of the tenant is full | 250 ms |
 | another process, tenant busy | the current slice |
 | another process, tenant idle | up to `idle_poll_max` |
 | anyone, with `dispatch_at(when)` | `when` |

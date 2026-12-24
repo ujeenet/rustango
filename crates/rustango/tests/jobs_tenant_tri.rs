@@ -1725,6 +1725,41 @@ async fn named_queue_runs_beside_a_full_one<DB: TenantDb>(tt: &TwoTenants<DB>, _
     assert!(both, "the named queue waited for the unnamed one");
 }
 
+/// A queue with no place left holds up its own jobs only: one dispatched to
+/// another queue of the tenant still starts at once, not at the next look.
+async fn dispatch_beside_a_waiting_queue_starts_at_once<DB: TenantDb>(
+    tt: &TwoTenants<DB>,
+    _row: Row,
+) {
+    let jobs = TenantJobs::new()
+        .idle_poll_max(Duration::from_secs(60))
+        .shutdown_grace(Duration::from_secs(1))
+        .queue(rustango::jobs::QueueLimits::new(bulk()));
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let id = q.tenant().unwrap().org_id;
+    let named = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let named = named.queue(bulk());
+    named.dispatch(&Hold).await.unwrap();
+    named.dispatch(&mark("second")).await.unwrap();
+    let blocked = wait_until(Duration::from_secs(10), || {
+        jobs.phase_of(id) == Some("blocked")
+    })
+    .await;
+    // The wait between two looks has grown to seconds by now.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let sent = Instant::now();
+    q.dispatch(&mark("quick")).await.unwrap();
+    let quick = wait_until(Duration::from_secs(10), || !ran("quick").is_empty()).await;
+    let took = sent.elapsed();
+    HOLD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    let second = wait_until(Duration::from_secs(10), || !ran("second").is_empty()).await;
+    workers.shutdown().await;
+    assert!(blocked && quick && second);
+    assert!(took < Duration::from_secs(1), "it waited {took:?}");
+}
+
 /// Two processes, 4 places each: a key limited to 2 never runs 3 at once.
 async fn key_limit_holds_over_two_supervisors<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
     let four = std::num::NonZeroUsize::new(4).unwrap();
@@ -2400,6 +2435,7 @@ rows! {
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",
     named_queue_runs_beside_a_full_one: "0",
+    dispatch_beside_a_waiting_queue_starts_at_once: "0",
     key_limit_holds_over_two_supervisors: "0",
     cluster_limit_holds_over_two_supervisors: "0",
     database_queue_honours_a_key_limit: "0",
