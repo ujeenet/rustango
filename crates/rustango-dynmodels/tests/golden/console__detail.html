@@ -1,3 +1,13 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+</style>
+
 
 <div class="alert alert-warning" role="alert"><div><p><strong>The last change of this table is not finished.</strong> The database stopped in the middle, so its rows cannot be opened now.</p>
 <p>"Try again" does the rest. "Go back" brings back how it was; a column that was dropped comes back empty.</p>
@@ -48,11 +58,14 @@
     </div>
   </section>
   
-  <form method="post" action="/admin/dyn_table/1/sharing">
+  <form id="sharing" method="post" action="/admin/dyn_table/1/sharing?roles=2">
   
   <fieldset class="form-fieldset">
     <legend>Who may see and edit this</legend>
     <p class="help-text empty-note">Each role is a group of people. Superusers may always open the table.</p>
+
+<p class="help-text empty-note">Roles 1 to 2 of 5 are here, by name. Save before you turn the page. <a href="/admin/dyn_table/1?roles=1#sharing">Roles before these</a> <a href="/admin/dyn_table/1?roles=3#sharing">More roles</a></p>
+
 
 <div class="form-grid">
 

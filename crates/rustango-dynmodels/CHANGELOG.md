@@ -15,8 +15,10 @@ The first version as a crate of its own. It needs rustango 0.99.
   The feature `admin-staff` adds staff logins.
 - The console also changes tables: add, change, rename and drop columns, indexes and rules, rename or drop the table, link
   two tables, and finish or undo a change that stopped. Each page shows the history. A change that loses data asks first.
-- "Who may see and edit this": the maker shares a table with a role. A person sees only the tables they may view.
-- A link column has the admin's list of rows, and lists show the linked row's name, if the reader may view that table.
+- "Who may see and edit this": the maker shares a table with a role, all choices saved or none. A person sees only the
+  tables they may view.
+- A link column has the admin's list of rows, and lists show the linked row's name, if the reader may view that table. For
+  others the field is closed, and the form tells nobody which rows are there.
 - The feature `tables`: `TableEditor` makes and changes real tables while the app runs, with columns, relations, link
   tables, indexes and checks. A change that may lose data is refused without `DataLoss::Allow`. Each change is in a history,
   and a change that stopped half way on MySQL or MariaDB can go on (`resume`) or go back (`undo`).

@@ -804,9 +804,12 @@ async fn a_dropped_table_takes_its_rights<DB: TenantDb>(tt: &TwoTenants<DB>) {
 async fn a_failed_grant_is_told<DB: TenantDb>(tt: &TwoTenants<DB>) {
     stock(tt).await;
     let maker = person(tt, "maker", &["dyn_table.view", "dyn_table.add"]).await;
+    let pool = tt.pool(Side::A).await.unwrap();
     let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
     drop_table(&ddl, Permission::SCHEMA.table).await;
-    let made = maker.post("/dyn_table/new", NEW_TABLE).await;
+    let role = create_role("stock", "", &pool).await.unwrap();
+    let form = format!("{NEW_TABLE}&role_{role}=view");
+    let made = maker.post("/dyn_table/new", &form).await;
     assert_eq!(made.status, 200, "{}", made.body);
     assert!(
         made.body.contains("the rights on it could not be saved")
@@ -816,6 +819,12 @@ async fn a_failed_grant_is_told<DB: TenantDb>(tt: &TwoTenants<DB>) {
     );
     let there = editor(tt, Side::A).await.get("ud_spare_wheels").await;
     assert!(there.is_ok(), "{there:?}");
+    // The rights that came before the failed one are undone.
+    let users = UserPermission::objects().fetch(&pool).await.unwrap();
+    let roles = RolePermission::objects().fetch(&pool).await.unwrap();
+    let mut held = users.iter().map(|r| &r.codename);
+    assert!(!held.any(|c| c.starts_with("ud_spare_wheels.")));
+    assert!(roles.is_empty(), "{roles:?}");
 }
 
 /// What the form refuses leaves no table and no row that says there is one.
@@ -859,6 +868,22 @@ async fn a_refused_table_leaves_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(a.get("/ud_table1").await.status, 404);
 }
 
+/// `page` less its one-time values: the style nonce and the form token.
+fn without_nonce(page: &str) -> String {
+    let mut page = page.to_owned();
+    for start in ["nonce=\"", "name=\"_csrf\" value=\""] {
+        let mut parts = page.split(start);
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        out.extend(
+            parts
+                .filter_map(|p| p.split_once('"'))
+                .map(|(_, rest)| rest),
+        );
+        page = out;
+    }
+    page
+}
+
 /// A link offers the ready tables; the row's form picks from the other's rows
 /// and the list shows their names, for who may view that table.
 async fn a_new_table_links_to_another<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -870,6 +895,7 @@ async fn a_new_table_links_to_another<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "{form}"
     );
     a.post("/ud_parts", "sku=one&qty=5").await.saved();
+    a.post("/ud_parts", "sku=two&qty=5").await.saved();
     let body = "label=Orders&c0_name=Part&c0_kind=link&c0_target=ud_parts&c0_required=on";
     let made = a.post("/dyn_table/new", body).await;
     assert_eq!(made.status, 303, "{}", made.body);
@@ -902,10 +928,42 @@ async fn a_new_table_links_to_another<DB: TenantDb>(tt: &TwoTenants<DB>) {
             "{uri}: {page}"
         );
     }
-    assert!(clerk
-        .ok("/ud_orders/new")
-        .await
-        .contains(r#"type="number""#));
+    // The link is required, so they cannot add a row, whatever they type.
+    let form = clerk.ok("/ud_orders/new").await;
+    assert!(
+        form.contains("you cannot add a row here") && form.contains("readonly"),
+        "{form}"
+    );
+    let answers = ["1", "999", ""].map(|id| format!("part={id}"));
+    let mut said = Vec::new();
+    for body in &answers {
+        let page = clerk.post("/ud_orders", body).await;
+        assert!(page.body.contains("you cannot add a row here"), "{body}");
+        said.push((page.status, without_nonce(&page.body)));
+    }
+    assert!(said.iter().all(|p| *p == said[0]), "one answer for all");
+    // An edit keeps the link, and does not tell which part there is.
+    let editor = person(tt, "editor", &["ud_orders.view", "ud_orders.change"]).await;
+    let form = editor.ok("/ud_orders/1/edit").await;
+    assert!(form.contains("you cannot change it"), "{form}");
+    editor.post("/ud_orders/1", "part=1").await.saved();
+    editor.post("/ud_orders/1", "").await.saved();
+    let [there, missing] = [
+        editor.post("/ud_orders/1", "part=2").await,
+        editor.post("/ud_orders/1", "part=999").await,
+    ];
+    assert!(
+        there.body.contains("so you cannot change it."),
+        "{}",
+        there.body
+    );
+    assert_eq!(there.status, missing.status);
+    assert_eq!(without_nonce(&there.body), without_nonce(&missing.body));
+    let pool = tt.pool(Side::A).await.unwrap();
+    assert_eq!(rows(&pool, "ud_orders").await[0]["part"], json!(1));
+    // Nor is a delete offered to who may not delete.
+    assert!(!editor.ok("/ud_orders").await.contains("delete_selected"));
+    assert!(a.ok("/ud_orders").await.contains("delete_selected"));
     let bad = a.post("/ud_orders", "part=999").await;
     assert_ne!(bad.status, 303, "{}", bad.body);
 }

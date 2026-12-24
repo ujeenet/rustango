@@ -174,7 +174,11 @@ These are the rights a person needs. Give them to a role, on the [permission pag
 | `ud_parts.view`, `.add`, `.change`, `.delete` | The rows of the table `ud_parts`. |
 
 The choice **Who may see and edit this** writes the last line for you. You can only share what you may do yourself. Later
-changes for a role you are in are made by a superuser, so nobody gives rights to themselves.
+changes for a role you are in are made by a superuser, so nobody gives rights to themselves. The choices are saved all
+together or not at all. With more than 200 roles, the page shows 200 at a time, with a link to the next ones.
+
+**A link to a table you may not see** is closed: the form says why, and an edit keeps what is stored. If every row needs
+that link, you cannot add a row. Ask for the right to see the other table.
 
 **Tables made by your code** are on the page too. Their rights must be put on the permission pages once:
 

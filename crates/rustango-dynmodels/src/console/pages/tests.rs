@@ -39,9 +39,10 @@ fn every_template_parses_and_escapes() {
     let roles = json!({ "roles": [
         { "id": 1, "name": "<b>", "mine": false, "choice": "view", "held": ["view"] },
         { "id": 2, "name": "Mine", "mine": true, "choice": "keep", "held": ["add"] },
-    ] });
+    ], "cut": true, "new": true, "from": 1, "to": 2, "total": 5, "page": 1, "before": null,
+       "after": null });
     let new = json!({
-        "f": form, "kinds": KINDS, "targets": [], "prefix": "ud_", "sharing": roles,
+        "f": form, "kinds": KINDS, "targets": [], "prefix": "ud_", "sharing": &roles,
     });
     let page = filled("new.html", new);
     assert!(
@@ -49,6 +50,11 @@ fn every_template_parses_and_escapes() {
         "{page}"
     );
     assert!(page.contains(r#"<option value="view" selected>"#), "{page}");
+    let mut turned = roles;
+    turned["new"] = json!(false);
+    turned["page"] = json!(2);
+    turned["before"] = json!("/admin/dyn_table/1?roles=1#sharing");
+    turned["after"] = json!("/admin/dyn_table/1?roles=3#sharing");
     let detail = json!({
         "id": 1, "ready": false, "used_by": [{ "label": "<b>", "url": "/admin/dyn_table/2" }],
         "columns": [
@@ -62,7 +68,7 @@ fn every_template_parses_and_escapes() {
         ],
         "indexes": [{ "name": "ud_t_idx", "columns": ["state"], "unique": true, "only": "<b>" }],
         "checks": [{ "name": "ud_t_ok", "text": "<b>" }],
-        "history": [{ "who": "<b>", "at": "now", "said": ["<b>"] }], "sharing": roles,
+        "history": [{ "who": "<b>", "at": "now", "said": ["<b>"] }], "sharing": turned,
         "add_url": "/admin/ud_t/new", "rows_url": "/admin/ud_t", "may_change": true,
         "may_drop": true, "may_finish": true, "being_made": false,
     });
