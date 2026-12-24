@@ -1,12 +1,9 @@
 //! The list, a new table, one table's page, and what happens to a whole table.
 
 use super::super::form::{table_label, table_name, Asked, Form, KINDS};
-use super::super::words::{condition_text, default_text, kind_of, on_delete_text, step_text};
+use super::super::words::{condition_text, default_text, kind_of, on_delete_text};
 use super::*;
-use crate::{DataLoss, DynChange, DynColumn, ReflectOptions};
-
-/// The most entries of the history on a page.
-const HISTORY: i64 = 20;
+use crate::{DataLoss, DynColumn, ReflectOptions};
 
 pub(super) async fn list(page: Page) -> Answer {
     let rows: Vec<Value> = page
@@ -107,66 +104,6 @@ impl Page {
     }
 }
 
-/// The changes of the table `name`, the newest first, also under its older
-/// names, back to when it was made.
-async fn history(page: &Page, name: &str) -> Result<Vec<DynChange>, DynModelError> {
-    let mut out: Vec<DynChange> = Vec::new();
-    let mut name = name.to_owned();
-    let mut last = i64::MAX;
-    'names: loop {
-        for c in page.tables.history(&name, HISTORY).await? {
-            let id = c.id.get().copied().unwrap_or_default();
-            // Newer entries of an older name are another table's.
-            if id >= last {
-                continue;
-            }
-            last = id;
-            let was = c.before.as_ref().map(|s| s["table"].as_str());
-            let was = was.map(|n| n.unwrap_or_default().to_owned());
-            out.push(c);
-            match was {
-                None => return Ok(out),
-                _ if out.len() as i64 >= HISTORY => return Ok(out),
-                Some(old) if old != name => {
-                    name = old;
-                    continue 'names;
-                }
-                Some(_) => {}
-            }
-        }
-        return Ok(out);
-    }
-}
-
-/// One entry in plain words; a secret column stays without a name.
-fn entry(c: &DynChange) -> Value {
-    let specs = [&c.before, &c.after].map(|s| {
-        let spec = s.clone().map(serde_json::from_value::<DynModelSpec>);
-        spec.and_then(Result::ok)
-    });
-    let secret = |n: &DynIdent| {
-        let mut specs = specs.iter().flatten();
-        specs.any(|s| {
-            let by = |h: &DynColumn| s.uses_of_column(h.name.as_str());
-            let mut hidden = s.columns.iter().filter(|c| c.is_hidden());
-            hidden.any(|h| {
-                h.name == *n
-                    || by(h)
-                        .iter()
-                        .any(|u| u.split(' ').nth(1) == Some(n.as_str()))
-            })
-        })
-    };
-    let say = |s: &DynStep| match s.names().into_iter().any(secret) {
-        true => "Changed something about a hidden column".to_owned(),
-        false => step_text(s),
-    };
-    let said: Vec<String> = steps_of(&c.steps).iter().map(say).collect();
-    json!({
-        "who": c.who, "at": c.at.format("%Y-%m-%d %H:%M UTC").to_string(), "said": said,
-    })
-}
-
 pub(super) async fn detail(page: Page) -> Answer {
     let (row, all) = page.row().await?;
     let label = page.label(&row);
@@ -187,7 +124,7 @@ pub(super) async fn detail(page: Page) -> Answer {
             json!({
                 "name": c.name, "kind": kind_of(c), "link": link(c), "key": c.primary_key,
                 "required": !c.nullable, "unique": c.unique, "default": shown_default(c),
-                "choices": c.choices,
+                "choices": c.choices, "formula": c.generated.as_ref().map(ToString::to_string),
             })
         })
         .collect();
@@ -219,17 +156,21 @@ pub(super) async fn detail(page: Page) -> Answer {
         (ready && page.ctx.holds(&row.name, "view") && page.ctx.holds(&row.name, right))
             .then(|| page.ctx.url(&format!("/{}{path}", row.name)))
     };
-    let changes = history(&page, &row.name).await.unwrap_or_default();
+    // The roles and who is in them are for those who may change that.
+    let sharing = match page.ctx.holds(TABLE, "change") {
+        true => sharing::of(&page, &row).await,
+        false => Value::Null,
+    };
     let values = json!({
         "id": id_of(&row), "name": row.name, "ready": ready, "columns": columns,
         "version": row.version, "indexes": indexes, "checks": checks, "used_by": used_by,
-        "history": changes.iter().map(entry).collect::<Vec<_>>(),
+        "history": history::of(&page, &row).await,
         "may_change": may("change"),
         "may_drop": may("delete") && page.may_lose(&row.name),
         "may_finish": !ready && may_finish(&page, &row),
         "being_made": is_being_made(&row),
         "rows_url": rows("view", ""), "add_url": rows("add", "/new"),
-        "sharing": sharing::of(&page, &row).await, "choices": sharing::CHOICES,
+        "sharing": sharing, "choices": sharing::CHOICES,
     });
     page.render("detail.html", &label, values)
 }
@@ -370,8 +311,13 @@ fn may_finish(page: &Page, row: &DynTable) -> bool {
     let Some(pending) = &row.pending else {
         return false;
     };
-    let loses = |s: &DynStep| matches!(s, DynStep::DropTable | DynStep::DropColumn(_));
-    let loses = steps_of(&pending["steps"]).iter().any(loses);
+    let spec = |of: &str| serde_json::from_value::<DynModelSpec>(pending[of].clone()).ok();
+    let steps: Option<Vec<DynStep>> = serde_json::from_value(pending["steps"].clone()).ok();
+    let loses = match (spec("old"), spec("new"), steps) {
+        (None, Some(_), _) => false,
+        (Some(old), Some(new), Some(steps)) => steps.iter().any(|s| s.loses(&old, &new)),
+        _ => true,
+    };
     let right = match (pending["old"].is_null(), pending["new"].is_null()) {
         (true, _) => "add",
         (_, true) => "delete",

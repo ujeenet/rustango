@@ -1,0 +1,47 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<div class="record-main">
+<section class="card" aria-label="Import">
+  <div class="card-head"><h2>&lt;b&gt;</h2></div>
+  <div class="card-body">
+  
+  <p><strong>The import stopped.</strong> &lt;b&gt;</p>
+  
+  </div>
+</section>
+<p>The first of the wrong rows are here. There are 1 more.</p>
+
+<section class="card list-card" aria-label="Wrong rows">
+  <div class="card-head"><h2>What is wrong</h2></div>
+  <div class="table-wrap"><table class="table list-table">
+  <thead><tr><th scope="col">Line</th><th scope="col">Column</th><th scope="col">Why</th></tr></thead>
+  <tbody><tr><td data-label="Line">3</td><td data-label="Column">&lt;b&gt;</td><td data-label="Why">&lt;b&gt;</td></tr></tbody>
+  </table></div>
+</section>
+
+
+<form method="post" action="/" class="action-row">
+  
+  <button type="submit" name="act" value="good" class="btn btn-primary">Save the good rows</button>
+  <a class="btn btn-secondary" href="/?change=1">Change the columns</a>
+  <button type="submit" name="act" value="drop" class="btn btn-ghost">Throw the file away</button>
+  
+</form>
+</div>

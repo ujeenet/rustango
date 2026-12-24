@@ -2,7 +2,11 @@
 //! `dyn_table`, so these routes are the only way to it, each behind its codename.
 
 mod columns;
+mod formula;
+mod history;
+mod import;
 mod parts;
+mod rows;
 mod sharing;
 mod table;
 
@@ -11,7 +15,7 @@ use std::sync::OnceLock;
 use axum::body::Body;
 use axum::extract::{FromRequest as _, FromRequestParts as _, RawPathParams};
 use axum::http::request::Parts;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Redirect, Response};
 use rustango::__dynmodels::DdlTarget;
 use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminSession, AdminViewCtx};
@@ -20,6 +24,8 @@ use rustango::orm::audit::AuditOp;
 use rustango::sql::Pool;
 use serde_json::{json, Value};
 use tera::{Context, Tera};
+
+pub(super) use rows::{about_rows, buttons};
 
 use super::words::{explain, step_text};
 use super::{rights, Console, INSTALLED};
@@ -58,6 +64,8 @@ routes! {
     POST "{id}/sharing" "change" "" => sharing::save;
     GET "{id}/new-column" "change" "" => columns::new_form;
     POST "{id}/new-column" "change" "" => columns::create;
+    GET "{id}/new-formula" "change" "" => formula::new_form;
+    POST "{id}/new-formula" "change" "" => formula::create;
     GET "{id}/column/{part}" "change" "" => columns::form;
     POST "{id}/column/{part}" "change" "" => columns::change;
     POST "{id}/column/{part}/rename" "change" "" => columns::rename;
@@ -88,6 +96,9 @@ struct Page {
     console: &'static Console,
     tables: TableEditor,
     who: Option<AdminSession>,
+    /// The request; a page of the tables has it without its query, as hooks
+    /// may ask for any of it.
+    parts: Parts,
     params: Vec<(String, String)>,
     query: Vec<(String, String)>,
     /// Empty for a GET.
@@ -109,7 +120,30 @@ impl Page {
             let why = "The app has not turned this page on: call `Console::install` at start.";
             return Err(alert(&ctx, StatusCode::SERVICE_UNAVAILABLE, why));
         };
-        let (mut parts, body) = req.into_parts();
+        let (parts, body) = req.into_parts();
+        let method = parts.method.clone();
+        let mut page = Self::build(ctx, console, pool, parts.clone()).await?;
+        page.parts.uri = parts.uri.path().parse().unwrap_or_default();
+        if method == Method::POST {
+            page.read_form(Request::from_parts(parts, body)).await?;
+        }
+        Ok(page)
+    }
+
+    async fn read_form(&mut self, req: Request<Body>) -> Result<(), Response> {
+        let form = axum::Form::from_request(req, &()).await;
+        let form = form.map_err(|e| alert(&self.ctx, e.status(), "The form could not be read."))?;
+        self.posted = form.0;
+        Ok(())
+    }
+
+    /// The page of a request whose form is not read yet.
+    async fn build(
+        ctx: AdminViewCtx,
+        console: &'static Console,
+        pool: &Pool,
+        mut parts: Parts,
+    ) -> Result<Self, Response> {
         let target = DdlTarget::of_admin(&parts.extensions, pool).map_err(|why| {
             tracing::error!(target: "rustango::dynmodels", why, "table page");
             let why = "No tables can be made in this admin.";
@@ -120,20 +154,15 @@ impl Page {
         let params = params_of(&mut parts).await;
         let query = axum::extract::Query::try_from_uri(&parts.uri);
         let query = query.map_or_else(|_| Vec::new(), |q| q.0);
-        let mut posted = Vec::new();
-        if parts.method == Method::POST {
-            let form = axum::Form::from_request(Request::from_parts(parts, body), &()).await;
-            axum::Form(posted) =
-                form.map_err(|e| alert(&ctx, e.status(), "The form could not be read."))?;
-        }
         Ok(Self {
             ctx,
             console,
             tables,
             who,
+            parts,
             params,
             query,
-            posted,
+            posted: Vec::new(),
         })
     }
 
@@ -162,9 +191,14 @@ impl Page {
         self.ctx.holds(&t.name, "view") || (is_being_made(t) && self.ctx.holds(TABLE, "add"))
     }
 
+    /// Every table, also those this user may not see.
+    async fn rows(&self) -> Result<Vec<DynTable>, Response> {
+        self.tables.list().await.map_err(|e| self.refused(&e))
+    }
+
     /// The tables this user sees.
     async fn all(&self) -> Result<Vec<DynTable>, Response> {
-        let all = self.tables.list().await.map_err(|e| self.refused(&e))?;
+        let all = self.rows().await?;
         Ok(all.into_iter().filter(|t| self.sees(t)).collect())
     }
 
@@ -338,8 +372,13 @@ fn is_being_made(t: &DynTable) -> bool {
     t.state == DynState::Pending && old == Some(true)
 }
 
+/// The steps to tell of: what follows a rename is a part of it.
 fn steps_of(stored: &Value) -> Vec<DynStep> {
-    serde_json::from_value(stored.clone()).unwrap_or_default()
+    let mut steps: Vec<DynStep> = serde_json::from_value(stored.clone()).unwrap_or_default();
+    if let Some(DynStep::RenameTable { .. } | DynStep::RenameColumn { .. }) = steps.first() {
+        steps.truncate(1);
+    }
+    steps
 }
 
 /// The name the history keeps.
@@ -375,10 +414,18 @@ fn fill(name: &str, values: &Value) -> Result<String, tera::Error> {
             "rename.html",
             "drop.html",
             "column.html",
+            "calculated.html",
+            "column_end.html",
+            "formula.html",
             "drop_column.html",
             "index.html",
             "rule.html",
             "link.html",
+            "export.html",
+            "import.html",
+            "import_columns.html",
+            "import_problems.html",
+            "import_status.html",
             "sharing.html",
             "style.html"
         ])

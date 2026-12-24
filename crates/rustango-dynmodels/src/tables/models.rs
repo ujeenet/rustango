@@ -231,9 +231,63 @@ pub struct DynImport {
     pub read_rows: i64,
     /// Tells this file from another one.
     pub mark: i64,
+    /// The newest [`DynChange`] when it began: its columns may be renamed.
+    pub seen: Option<i64>,
     /// A [`crate::CsvReport`].
     pub report: Value,
     pub finished: bool,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(auto_now, index)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
+/// Where a file somebody gave to the admin is.
+#[derive(TextEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynUploadState {
+    /// Its columns are still being chosen.
+    Draft,
+    /// A job was queued.
+    Waiting,
+    Running,
+    Done,
+    /// It stopped, and can go on.
+    Failed,
+}
+
+/// A CSV file that somebody imports in the admin; the file itself is in the
+/// storage of the [`Console`](crate::Console) until it is done.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "dyn_upload", app = "dyn", access = "never")]
+#[non_exhaustive]
+pub struct DynUpload {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    /// The [`DynTable`] it goes to: its name may change meanwhile.
+    pub table_id: i64,
+    /// Its key in the storage; empty once it was removed.
+    #[rustango(max_length = 300)]
+    pub file: String,
+    /// The name it had on the computer of the user.
+    #[rustango(max_length = 200)]
+    pub name: String,
+    pub size: i64,
+    /// Bytes read so far.
+    pub done: i64,
+    #[rustango(max_length = 150)]
+    pub who: String,
+    /// The same user for the program, which asks for their rights again.
+    pub person: Value,
+    /// How to read it, as the pages keep it.
+    pub choices: Value,
+    #[rustango(text_enum, max_length = 16)]
+    pub state: DynUploadState,
+    /// Why it stopped, for people.
+    pub why: String,
+    /// A [`crate::CsvReport`].
+    pub report: Value,
     #[rustango(auto_now_add)]
     pub created_at: Auto<DateTime<Utc>>,
     #[rustango(auto_now, index)]
@@ -266,4 +320,5 @@ rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_t
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_change"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_function"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_import"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_upload"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_refresh"));

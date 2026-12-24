@@ -1,0 +1,184 @@
+{
+  "app": "dyn",
+  "engine": 2,
+  "format": 1,
+  "id": "0003_views_and_uploads",
+  "operations": [
+    {
+      "from": "query",
+      "op": "rename_column",
+      "table": "dyn_table",
+      "to": "formulas",
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "summary_id"
+          ],
+          "constraint": true,
+          "name": "dyn_refresh_summary_id_key",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "error",
+            "max_length": 500,
+            "nullable": true,
+            "ty": "string"
+          },
+          {
+            "column": "failed_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "column": "finished_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "row_count",
+            "nullable": true,
+            "ty": "i64"
+          },
+          {
+            "column": "started_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "column": "summary_id",
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "dyn_refresh",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "updated_at"
+          ],
+          "name": "dyn_upload_updated_at_idx"
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "choices",
+            "nullable": false,
+            "ty": "json"
+          },
+          {
+            "column": "created_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "done",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "file",
+            "max_length": 300,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "name",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "person",
+            "nullable": false,
+            "ty": "json"
+          },
+          {
+            "column": "report",
+            "nullable": false,
+            "ty": "json"
+          },
+          {
+            "column": "size",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "state",
+            "max_length": 16,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "table_id",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "updated_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "who",
+            "max_length": 150,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "why",
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "dyn_upload",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "column": {
+        "column": "seen",
+        "nullable": true,
+        "ty": "i64"
+      },
+      "op": "add_column",
+      "table": "dyn_import",
+      "v": 1
+    }
+  ],
+  "parents": [
+    "0002_create_table_dyn_import"
+  ],
+  "phase": "contract",
+  "target": "tenant"
+}

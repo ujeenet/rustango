@@ -74,12 +74,10 @@ pub enum AuthFlowError {
     /// Issue #391.
     #[error("password rejected: {0}")]
     WeakPassword(String),
-    /// Driver / SQL failure during the password UPDATE. The message
-    /// carries the underlying driver error; callers typically log it
-    /// and surface a generic "try again" message to the operator.
-    /// Issue #391.
+    /// The database failed; the link is not used up. Log the text, do not
+    /// show it. [`DatabaseFault::is_try_later`] tells a `503` from a `500`.
     #[error("database error: {0}")]
-    Database(String),
+    Database(DatabaseFault),
     /// The token was already redeemed (audit N1). Returned by the
     /// `verify_single_use` variants when the signature has been seen
     /// before within its lifetime — defeats replay of a leaked
@@ -92,6 +90,61 @@ pub enum AuthFlowError {
     /// The tenant's SSO rules let this user sign in only through SSO.
     #[error("password sign-in is turned off for this account")]
     PasswordLoginDisabled,
+}
+
+/// A database failure in an auth flow: its text, and whether a later try can work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseFault {
+    message: String,
+    try_later: bool,
+}
+
+impl DatabaseFault {
+    /// Whether the database was busy or away: answer `503` with `Retry-After`.
+    #[must_use]
+    pub fn is_try_later(&self) -> bool {
+        self.try_later
+    }
+
+    /// The framework's answer: that `503`, else a logged `500`.
+    #[cfg(feature = "_axum")]
+    pub(crate) fn answer(&self, context: &str) -> crate::http::api_errors::ApiError {
+        use crate::http::api_errors::ApiError;
+        if self.try_later {
+            return ApiError::outage(context, self);
+        }
+        ApiError::logged(axum::http::StatusCode::INTERNAL_SERVER_ERROR, context, self)
+    }
+}
+
+impl std::fmt::Display for DatabaseFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<&crate::sql::ExecError> for DatabaseFault {
+    fn from(e: &crate::sql::ExecError) -> Self {
+        Self {
+            message: e.to_string(),
+            try_later: e.is_transient() || e.is_outage(),
+        }
+    }
+}
+
+impl From<String> for DatabaseFault {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            try_later: false,
+        }
+    }
+}
+
+impl From<crate::sql::ExecError> for AuthFlowError {
+    fn from(e: crate::sql::ExecError) -> Self {
+        Self::Database(DatabaseFault::from(&e))
+    }
 }
 
 /// Who a link is for: one tenant, or an app-chosen audience. Signed into
@@ -597,10 +650,9 @@ async fn sso_allows_password(
         let found = crate::auth::User::objects()
             .filter("id", user_id)
             .fetch(pool)
-            .await
-            .map_err(|e| AuthFlowError::Database(e.to_string()))?;
+            .await?;
         if let Some(user) = found.first() {
-            if !crate::auth::sso::lifecycle::password_login_allowed(pool, registry, user).await {
+            if !crate::auth::sso::lifecycle::password_rules(pool, registry, user).await? {
                 return Err(AuthFlowError::PasswordLoginDisabled);
             }
         }
@@ -630,15 +682,10 @@ async fn sso_allows_password_into(
         let found = crate::admin::AdminUser::objects()
             .filter("id", user_id)
             .fetch(pool)
-            .await
-            .map_err(|e| AuthFlowError::Database(e.to_string()))?;
+            .await?;
         if let Some(user) = found.first() {
-            if !crate::auth::sso::lifecycle::admin_password_allowed(
-                pool,
-                user_id,
-                user.is_superuser,
-            )
-            .await
+            if !crate::auth::sso::lifecycle::admin_password_rules(pool, user_id, user.is_superuser)
+                .await?
             {
                 return Err(AuthFlowError::PasswordLoginDisabled);
             }
@@ -694,7 +741,12 @@ async fn write_password_hash(
 ) -> Result<i64, AuthFlowError> {
     let hash = crate::auth::passwords::hash_async(new_password)
         .await
-        .map_err(|e| AuthFlowError::Database(e.to_string()))?;
+        .map_err(|e| {
+            AuthFlowError::Database(DatabaseFault {
+                message: e.to_string(),
+                try_later: matches!(e, crate::auth::passwords::PasswordError::Busy),
+            })
+        })?;
     if let Some(rotation) = rotation {
         let written = rotate_user_password(pool, user_id, hash, &rotation).await?;
         // A changed password (or a missing row) ends the link (#2248).
@@ -718,9 +770,7 @@ async fn write_password_hash(
         crate::core::SqlValue::String(hash),
         crate::core::SqlValue::I64(user_id),
     ];
-    crate::sql::raw_execute_pool(&sql, args, pool)
-        .await
-        .map_err(|e| AuthFlowError::Database(e.to_string()))?;
+    crate::sql::raw_execute_pool(&sql, args, pool).await?;
     Ok(user_id)
 }
 
@@ -772,7 +822,7 @@ async fn rotate_user_password(
     };
     crate::sql::update_pool(&query, pool)
         .await
-        .map_err(|e| AuthFlowError::Database(e.to_string()))
+        .map_err(AuthFlowError::from)
 }
 
 // ------------------------------------------------------------------ Email verification

@@ -26,6 +26,7 @@ mod reader;
 mod refresh;
 mod rights;
 mod sheet;
+pub(crate) mod since;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 #[cfg(all(test, feature = "sqlite"))]
@@ -38,17 +39,23 @@ use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 
 use crate::check::invalid;
+use crate::names::MadeOf;
 use crate::spec::{DynColumn, DynIndex, DynModelSpec, DynOnDelete};
 use crate::{
     plan, DynExpr, DynIdent, DynModel, DynModelError, DynPlan, DynQuerySpec, DynRow, DynSource,
     ReflectOptions,
 };
+#[cfg(feature = "console")]
+pub(crate) use change::part_is_taken;
 use change::Ask;
 
 pub use command::{sync_migrations, MIGRATIONS};
 pub use export::CsvExport;
 pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
-pub use models::{DynChange, DynImport, DynRefresh, DynSavedFormula, DynState, DynTable};
+pub use models::{
+    DynChange, DynImport, DynRefresh, DynSavedFormula, DynState, DynTable, DynUpload,
+    DynUploadState,
+};
 pub use reader::DynReader;
 pub use refresh::refresh_summary;
 #[cfg(feature = "jobs")]
@@ -272,11 +279,7 @@ impl TableEditor {
     /// # Errors
     /// The query failed.
     pub async fn history(&self, name: &str, limit: i64) -> Result<Vec<DynChange>, DynModelError> {
-        let rows = DynChange::objects()
-            .where_(DynChange::kind.is_in(models::KINDS.map(str::to_owned)))
-            .where_(DynChange::name.eq(name.to_owned()));
-        let rows = rows.order_by(&[("id", true)]).limit(limit);
-        Ok(rows.fetch(self.pool()).await?)
+        since::history(name, limit, self.pool()).await
     }
 
     /// The steps from `old` to `new`, after every check that needs no database.
@@ -352,7 +355,8 @@ impl TableEditor {
             columns.push(c);
         }
         let pair = vec![DynIdent::column(a)?, DynIdent::column(b)?];
-        let index = DynIndex::new(DynIdent::new(format!("{name}_pair"))?, pair).unique();
+        let mut index = DynIndex::new(DynIdent::new(format!("{name}_pair"))?, pair).unique();
+        index.made_of = Some(MadeOf::Words("pair".to_owned()));
         self.create(&DynModelSpec::new(name.clone(), columns).index(index), "")
             .await
     }
@@ -716,7 +720,8 @@ impl TableEditor {
         .await
     }
 
-    /// Rename a column, also in the table's indexes, checks and formulas.
+    /// Rename a column, also in the table's indexes, checks and formulas. The
+    /// names the crate made for them follow; those chosen in code stay.
     ///
     /// # Errors
     /// As [`Self::apply`].
@@ -734,7 +739,8 @@ impl TableEditor {
     }
 
     /// Rename the table, also in the relations of the tables that point to it
-    /// and in the `{table}.…` rights people hold.
+    /// and in the `{table}.…` rights people hold. The names the crate made for
+    /// its indexes and checks follow; those chosen in code stay.
     ///
     /// # Errors
     /// As [`Self::apply`]; [`DynModelError::Exists`] when `to` is taken.

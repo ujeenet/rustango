@@ -292,9 +292,16 @@ impl JtiBlacklist {
         }
     }
 
-    /// `true` once [`Self::end_session`] revoked `sid`, or the store failed.
-    pub async fn session_ended(&self, sid: &str) -> bool {
-        crate::auth::jti_store::or_closed(self.store.is_used(&Self::ended_key(sid)).await, true)
+    /// `true` once [`Self::end_session`] revoked `sid`.
+    ///
+    /// # Errors
+    /// The store failed: refuse the request, answer `503`, and keep the
+    /// cookie. It says nothing about the session.
+    pub async fn session_ended(
+        &self,
+        sid: &str,
+    ) -> Result<bool, crate::auth::jti_store::JtiStoreError> {
+        self.store.is_used(&Self::ended_key(sid)).await
     }
 
     /// The `:` keeps it apart from a handoff jti, which is base64url.
@@ -378,8 +385,8 @@ mod tests {
         let broken = JtiBlacklist::with_store(Arc::new(Broken));
         assert!(!broken.end_session("s1", exp).await);
         assert!(
-            broken.session_ended("s1").await,
-            "a failed store fails closed"
+            broken.session_ended("s1").await.is_err(),
+            "a failed store is not an ended session"
         );
         assert!(broken.is_used("j").await, "a failed store fails closed");
         assert_eq!(
@@ -389,7 +396,7 @@ mod tests {
         let ok = JtiBlacklist::new();
         assert!(ok.end_session("s1", exp).await);
         assert!(ok.end_session("s1", exp).await, "already ended counts");
-        assert!(ok.session_ended("s1").await);
+        assert!(ok.session_ended("s1").await.unwrap());
     }
 
     fn payload(ttl: i64) -> HandoffPayload {

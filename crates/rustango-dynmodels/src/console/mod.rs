@@ -6,15 +6,24 @@ mod pages;
 #[cfg(test)]
 mod restore_tests;
 mod rights;
+mod uploads;
 mod words;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::OnceLock;
 
+use axum::body::Body;
+use axum::http::Request;
+use axum::response::Response;
 use rustango::__dynmodels::{
-    install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables,
+    install_admin_tables, AdminButton, AdminFound, AdminTable, AdminTableError, AdminTableName,
+    AdminTables,
 };
+use rustango::admin::AdminViewCtx;
 use rustango::core::ModelSchema;
 use rustango::sql::Pool;
+use rustango::storage::BoxedStorage;
 
 use super::{DynModelError, DynSpecs, DynTable, TableRules};
 
@@ -35,10 +44,22 @@ static INSTALLED: OnceLock<Console> = OnceLock::new();
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Console {
     specs: DynSpecs,
     rules: TableRules,
+    /// Where the files of an import wait.
+    files: Option<BoxedStorage>,
+    max_upload: usize,
+}
+
+impl std::fmt::Debug for Console {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Console")
+            .field("rules", &self.rules)
+            .field("max_upload", &self.max_upload)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Console {
@@ -56,7 +77,29 @@ impl Console {
     /// As [`DynSpecs::new`].
     pub fn with_rules(rules: TableRules) -> Result<Self, DynModelError> {
         let specs = DynSpecs::new::<DynTable>(rules.prefix())?;
-        Ok(Self { specs, rules })
+        Ok(Self {
+            specs,
+            rules,
+            files: None,
+            max_upload: 20 << 20,
+        })
+    }
+
+    /// Where the files wait that people import, under `dyn-imports/`. Every
+    /// server and every worker needs the same one: a folder of one computer is
+    /// enough only while there is one. Without it there is no import.
+    #[must_use]
+    pub fn storage(mut self, files: BoxedStorage) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// The largest file to import; 20 MB by default. A worker holds the file
+    /// in memory. A body limit of your app may be lower.
+    #[must_use]
+    pub fn max_upload(mut self, bytes: usize) -> Self {
+        self.max_upload = bytes;
+        self
     }
 
     /// Turn the pages on in every admin of this process.
@@ -103,23 +146,33 @@ impl AdminTables for Console {
     fn find<'a>(
         &'a self,
         table: &'a str,
+        linked: &'a (dyn Fn(&str) -> bool + Send + Sync),
         pool: &'a Pool,
-    ) -> AdminFound<'a, Option<&'static ModelSchema>> {
+    ) -> AdminFound<'a, Option<AdminTable>> {
         Box::pin(async move {
-            let found = self.specs.for_admin(table, pool).await;
+            let found = self.specs.for_admin(table, linked, pool).await;
             let found = found.map_err(|e| match e {
                 DynModelError::Busy { .. } | DynModelError::HalfDone { .. } => {
                     AdminTableError::Changing
                 }
                 DynModelError::SpecMismatch { column, why } if why.is_drift() => {
+                    let what = match column.is_empty() {
+                        true => "It is about a hidden column".to_owned(),
+                        false => format!("Column `{column}`: {why}"),
+                    };
                     AdminTableError::Shown(format!(
                         "The table `{table}` has changed and no longer fits its description. \
-                         Column `{column}`: {why}."
+                         {what}."
                     ))
                 }
                 e => AdminTableError::Logged(format!("runtime table `{table}`: {e}")),
             })?;
-            Ok(found.map(|m| m.schema()))
+            Ok(found.map(|t| AdminTable {
+                model: t.model.schema(),
+                label: t.label,
+                rules: t.model.links.rules.clone(),
+                linked: t.linked,
+            }))
         })
     }
 
@@ -130,5 +183,19 @@ impl AdminTables for Console {
             let one = |(name, label)| AdminTableName { name, label };
             Ok(names?.into_iter().map(one).collect())
         })
+    }
+
+    fn page(
+        &'static self,
+        table: &'static ModelSchema,
+        page: String,
+        pool: Pool,
+        req: Request<Body>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send>> {
+        Box::pin(pages::about_rows(self, table, page, pool, req))
+    }
+
+    fn buttons(&self, table: &str, ctx: &AdminViewCtx) -> Vec<AdminButton> {
+        pages::buttons(table, ctx)
     }
 }

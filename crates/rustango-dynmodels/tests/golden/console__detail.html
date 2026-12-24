@@ -6,6 +6,15 @@
 ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
 ul.card-body li + li { margin-top: var(--rg-s2); }
 p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
 </style>
 
 
@@ -23,7 +32,7 @@ p.card-body { margin: 0; }
 <div class="record-layout">
 <div class="record-main">
   <section class="card list-card" aria-label="Columns">
-    <div class="card-head"><h2>Columns <span class="count-badge">3</span></h2><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-column">Add a column</a></div>
+    <div class="card-head"><h2>Columns <span class="count-badge">3</span></h2><div class="action-row"><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-formula">Calculate a column</a> <a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-column">Add a column</a></div></div>
     <div class="table-wrap">
     <table class="table list-table">
       <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Rules</th><th scope="col">Default</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr></thead>

@@ -1079,6 +1079,31 @@ impl LoginAttempt {
         detached(self.held().release()).await;
     }
 
+    /// Check a typed second-factor `code` with `redeem`, which also marks it
+    /// used. The attempt comes back with whether the code was right; an empty
+    /// one is not checked. A database that fails has judged nothing: the
+    /// attempt is given back uncounted, and the caller answers its `503`.
+    ///
+    /// # Errors
+    /// What `redeem` failed with. Never read it as a wrong code.
+    #[cfg(feature = "totp")]
+    pub(crate) async fn check_code<E>(
+        self,
+        code: &str,
+        redeem: impl std::future::Future<Output = Result<bool, E>>,
+    ) -> Result<(Self, bool), E> {
+        if code.is_empty() {
+            return Ok((self, false));
+        }
+        match redeem.await {
+            Ok(right) => Ok((self, right)),
+            Err(e) => {
+                self.prompted().await;
+                Err(e)
+            }
+        }
+    }
+
     /// Report a second-factor code check. Only a wrong, non-empty code
     /// counts; a right one at sign-in clears every failure, on an account
     /// page only those wrong codes made. `None` gives the tokens back.

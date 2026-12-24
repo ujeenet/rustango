@@ -421,21 +421,8 @@ fn plain_name(text: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.to_owned())
 }
 
-/// A name for an index or a rule: it starts with the table's, as such names
-/// are shared by all tables of a database.
-fn part_name(spec: &DynModelSpec, words: &str) -> Result<DynIdent, String> {
-    let mut base = format!("{}_{words}", spec.table);
-    base.truncate(58);
-    let taken = |n: &str| spec.part_names().any(|p| p.as_str() == n);
-    let mut name = base.clone();
-    for n in 2.. {
-        if !taken(&name) {
-            break;
-        }
-        name = format!("{base}_{n}");
-    }
-    DynIdent::new(name).map_err(|_| "Choose a shorter name.".to_owned())
-}
+/// Whether another table of the database has this name for a part.
+pub(super) type Taken<'a> = &'a dyn Fn(&str) -> bool;
 
 /// The form of a new index: up to [`IndexForm::COLUMNS`] columns, in order.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -459,7 +446,7 @@ impl IndexForm {
         form
     }
 
-    pub(super) fn index(&self, spec: &DynModelSpec) -> Result<DynIndex, String> {
+    pub(super) fn index(&self, spec: &DynModelSpec, taken: Taken<'_>) -> Result<DynIndex, String> {
         let mut names = Vec::new();
         for c in self.columns.iter().filter(|c| !c.is_empty()) {
             let c = shown(spec, c)?;
@@ -471,9 +458,7 @@ impl IndexForm {
         if names.is_empty() {
             return Err("Choose at least one column.".to_owned());
         }
-        let words: Vec<&str> = names.iter().map(DynIdent::as_str).collect();
-        let name = part_name(spec, &format!("{}_idx", words.join("_")))?;
-        let index = DynIndex::new(name, names);
+        let index = DynIndex::on(spec, names, taken);
         Ok(if self.unique { index.unique() } else { index })
     }
 }
@@ -609,23 +594,35 @@ impl RuleForm {
         form
     }
 
-    pub(super) fn check(&self, spec: &DynModelSpec) -> Result<DynCheck, String> {
+    /// Nothing is chosen in the lists.
+    pub(super) fn is_blank(&self) -> bool {
+        self.tests.iter().all(Test::is_blank)
+    }
+
+    /// What the lists say.
+    pub(super) fn condition(&self, spec: &DynModelSpec) -> Result<DynCondition, String> {
+        let first = self.tests[0].condition(spec)?;
+        if self.tests[1].is_blank() {
+            return Ok(first);
+        }
+        let both = vec![first, self.tests[1].condition(spec)?];
+        Ok(match &*self.join {
+            "or" => DynCondition::Or(both),
+            _ => DynCondition::And(both),
+        })
+    }
+
+    pub(super) fn check(
+        &self,
+        spec: &DynModelSpec,
+        condition: DynCondition,
+        taken: Taken<'_>,
+    ) -> Result<DynCheck, String> {
         let words = plain_name(&self.name).ok_or(
             "Give the rule a name with the letters a to z, digits and spaces, such as \"Price is \
              not negative\".",
         )?;
-        let first = self.tests[0].condition(spec)?;
-        let condition = if self.tests[1].is_blank() {
-            first
-        } else {
-            let both = vec![first, self.tests[1].condition(spec)?];
-            if self.join == "or" {
-                DynCondition::Or(both)
-            } else {
-                DynCondition::And(both)
-            }
-        };
-        Ok(DynCheck::new(part_name(spec, &words)?, condition))
+        Ok(DynCheck::named(spec, &words, condition, taken))
     }
 }
 

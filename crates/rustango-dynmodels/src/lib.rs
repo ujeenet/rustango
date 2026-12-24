@@ -21,6 +21,7 @@ mod ident;
 mod join;
 mod model;
 mod named;
+mod names;
 mod patch;
 mod plan;
 mod query;
@@ -69,7 +70,8 @@ pub use tables::RefreshSummary;
 pub use tables::{
     refresh_summary, sync_migrations, CsvColumn, CsvExport, CsvImport, CsvPreview, CsvProblem,
     CsvReport, CsvRow, DataLoss, DynChange, DynImport, DynPreview, DynReader, DynRefresh,
-    DynSavedFormula, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
+    DynSavedFormula, DynState, DynTable, DynUpload, DynUploadState, TableEditor, TableRules,
+    MIGRATIONS,
 };
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;

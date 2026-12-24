@@ -10,12 +10,14 @@ use fixture::Site;
 use rustango::auth::permissions::{
     create_role, set_user_perm, Grantor, RoleId, RolePermission, UserRole,
 };
+use rustango::auth::UserId;
 use rustango::core::Model as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
-    DynChange, DynColumn, DynIdent, DynModelSpec, DynState, DynTable, DynType, TableEditor,
+    DataLoss, DynChange, DynCheck, DynColumn, DynIdent, DynModelSpec, DynState, DynTable, DynType,
+    TableEditor,
 };
 use serde_json::json;
 
@@ -426,6 +428,59 @@ async fn an_unfinished_change_is_finished_or_taken_back<DB: TenantDb>(tt: &TwoTe
     assert_eq!(maker.get(&at).await.status, 404);
 }
 
+/// A half-done change that loses data needs the right to delete rows, also to
+/// go on with it.
+async fn a_losing_change_is_not_finished_by_anyone<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let at = make(&maker, CITIES).await;
+    let editor = [
+        "auth.access_admin",
+        "dyn_table.view",
+        "dyn_table.change",
+        "ud_cities.view",
+        "ud_cities.change",
+    ];
+    let (editor, _) = person(tt, &t.pool, "editor", &editor).await;
+    let old = t.tables.get("ud_cities").await.unwrap();
+    let mut shorter = old.table_spec().unwrap();
+    let mut longer = shorter.clone();
+    let name = |spec: &mut DynModelSpec, n| {
+        let c = spec.columns.iter_mut().find(|c| c.name.as_str() == "name");
+        c.unwrap().max_length = Some(n);
+    };
+    name(&mut shorter, 5);
+    name(&mut longer, 80);
+    let step = json!({ "change_type": "name" });
+    half_done(&t, "ud_cities", Some(&shorter), step.clone()).await;
+    assert!(!editor.ok(&at).await.contains("Try again"));
+    let no = editor.post(&format!("{at}/finish"), "").await;
+    assert_eq!(no.status, 403, "{}", no.body);
+    maker.post(&format!("{at}/undo"), "").await.saved();
+    half_done(&t, "ud_cities", Some(&longer), step).await;
+    editor.post(&format!("{at}/finish"), "").await.saved();
+    let name = column_of(&t, "ud_cities", "name").await.unwrap();
+    assert_eq!(name.max_length, Some(80));
+}
+
+/// Roles, and who got which right, are for those who may change that or read
+/// the audit log.
+async fn a_reader_of_a_table_sees_no_roles<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let at = make(&maker, CITIES).await;
+    let team = create_role("Readers", "", &t.pool).await.unwrap();
+    let share = format!("{at}/sharing");
+    let given = maker.post(&share, &format!("role_{team}=view")).await;
+    given.saved();
+    let reader = ["auth.access_admin", "dyn_table.view", "ud_cities.view"];
+    let (reader, _) = person(tt, &t.pool, "reader", &reader).await;
+    let page = reader.ok(&at).await;
+    assert!(!page.contains("Readers"), "{page}");
+    assert!(page.contains("Made the table"), "{page}");
+    assert!(maker.ok(&at).await.contains("Readers may now see rows"));
+}
+
 async fn indexes_rules_and_links_are_made<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let t = tenant(tt).await;
     let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
@@ -547,15 +602,333 @@ async fn a_secret_column_is_on_no_page<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
 }
 
+/// The names a form made follow a rename, so the old name is free for a new
+/// table with the same parts.
+/// The page of a table changed by hand names an open column, never a secret one.
+async fn a_drift_of_a_secret_column_has_no_name<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    make(&maker, CITIES).await;
+    for (secret, named) in [(true, false), (false, true)] {
+        let mut row = t.tables.get("ud_cities").await.unwrap();
+        let mut spec = row.table_spec().unwrap();
+        spec.columns.retain(|c| c.name.as_str() != "vault_no");
+        let mut c = DynColumn::new(DynIdent::column("vault_no").unwrap(), DynType::I64);
+        c.nullable = true;
+        c.secret = secret;
+        spec.columns.push(c);
+        row.spec = serde_json::to_value(&spec).unwrap();
+        row.save(&t.pool).await.unwrap();
+        let page = maker.get("/ud_cities").await;
+        assert_eq!(page.status, 409, "{}", page.body);
+        assert_eq!(page.body.contains("vault_no"), named, "{}", page.body);
+    }
+}
+
+async fn a_new_table_may_have_an_old_name_and_its_parts<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let site = Site::open(tt, Side::A);
+    let orders = "label=Orders&c0_name=Code&c0_kind=text&c0_size=20&c1_name=Price&c1_kind=decimal";
+    let rule = "name=Price+is+fine&a_column=price&a_op=gte&a_value=0";
+    for name in ["old", "older", ""] {
+        let at = make(&site, orders).await;
+        change(&site, &at, "new-index", "column=code&unique=on")
+            .await
+            .saved();
+        change(&site, &at, "new-rule", rule).await.saved();
+        if name.is_empty() {
+            break;
+        }
+        let form = format!("label={name}&name={name}");
+        change(&site, &at, "rename", &form).await.saved();
+        let page = site.ok(&at).await;
+        let said = format!("Renamed the table to ud_{name}");
+        assert!(page.contains(&said), "{page}");
+        // The person asked for one thing, so the history says one.
+        assert!(!page.contains("Dropped the index"), "{page}");
+        let spec = t.tables.get(&format!("ud_{name}")).await.unwrap();
+        let spec = spec.table_spec().unwrap();
+        let named = (spec.indexes[0].name.as_str(), spec.checks[0].name.as_str());
+        let want = [
+            format!("ud_{name}_code_idx"),
+            format!("ud_{name}_price_is_fine"),
+        ];
+        assert_eq!([named.0, named.1], want.each_ref().map(String::as_str));
+    }
+}
+
+/// A refused rule says which one, in the admin; never what the driver said.
+async fn a_broken_rule_is_named<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let site = Site::open(tt, Side::A);
+    let orders = "label=Orders&c0_name=Code&c0_kind=text&c0_size=20&c1_name=Price&c1_kind=number";
+    let at = make(&site, orders).await;
+    let rule = "name=Price+is+not+negative&a_column=price&a_op=gte&a_value=0";
+    change(&site, &at, "new-rule", rule).await.saved();
+    // One a developer named.
+    let says = rustango_dynmodels::DynCondition::parse("price < 100").unwrap();
+    let check = DynCheck::new(DynIdent::new("ud_orders_low").unwrap(), says);
+    let old = t.tables.get("ud_orders").await.unwrap();
+    let old = old.table_spec().unwrap();
+    let new = old.clone().check(check);
+    t.tables.apply(&old, &new, DataLoss::Refuse).await.unwrap();
+    site.post("/ud_orders", "code=a&price=5").await.saved();
+    for (uri, price, says) in [
+        (
+            "/ud_orders",
+            -1,
+            "&quot;Price is not negative&quot; (price &gt;= 0)",
+        ),
+        (
+            "/ud_orders/1",
+            -1,
+            "&quot;Price is not negative&quot; (price &gt;= 0)",
+        ),
+        ("/ud_orders", 100, "This breaks the rule price &lt; 100."),
+    ] {
+        let page = site.post(uri, &format!("code=b&price={price}")).await;
+        assert_ne!(page.status, 303, "{}", page.body);
+        let shown = page.body.replace("&#x27;", "'");
+        assert!(shown.contains(says), "{uri} {price}: {shown}");
+        assert!(shown.contains("Your changes were not saved."), "{shown}");
+        for not in ["onstraint", "ud_orders_"] {
+            assert!(!shown.contains(not), "{not}: {shown}");
+        }
+    }
+}
+
+/// The card "History" also tells who was let in and by whom, once, and not
+/// what is told of another table with the name.
+async fn the_history_tells_who_may_see_a_table<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let team = create_role("Readers", "", &t.pool).await.unwrap();
+    // An earlier table with this name.
+    let first = make(&maker, CITIES).await;
+    maker
+        .post(&format!("{first}/sharing"), &format!("role_{team}=all"))
+        .await
+        .saved();
+    change(&maker, &first, "drop", "sure=1").await.saved();
+
+    let at = make(&maker, CITIES).await;
+    let page = maker.ok(&at).await;
+    assert!(
+        page.contains("maker may now see, add, change and delete rows"),
+        "{page}"
+    );
+    assert!(!page.contains("Readers may"), "another table's: {page}");
+
+    let share = format!("{at}/sharing");
+    for (choice, says) in [
+        ("edit", "Readers may now see, add and change rows"),
+        ("view", "Readers may no longer add and change rows"),
+    ] {
+        maker
+            .post(&share, &format!("role_{team}={choice}"))
+            .await
+            .saved();
+        let page = maker.ok(&at).await;
+        let told = page.split(says).collect::<Vec<_>>();
+        assert_eq!(told.len(), 2, "{says}: {page}");
+        let by = told[1].split("</li>").next().unwrap();
+        assert!(by.contains("maker, 20"), "{by}");
+    }
+
+    // They come along with a new name, and the move itself is no news.
+    change(&maker, &at, "rename", "label=Towns&name=towns")
+        .await
+        .saved();
+    let page = maker.ok(&at).await;
+    assert_eq!(page.matches("Readers may").count(), 2, "{page}");
+    let (_, clerk) = person(tt, &t.pool, "clerk", &["ud_towns.view"]).await;
+    let clerk = UserId::new(clerk);
+    let codename = "ud_towns.view";
+    let no = set_user_perm(Grantor::System, clerk, codename, false, &t.pool);
+    no.await.unwrap();
+    let page = maker.ok(&at).await;
+    let news = page.find("clerk may no longer see rows");
+    let old = page.find("clerk may now see rows");
+    assert!(news.unwrap() < old.unwrap(), "{page}");
+    assert!(
+        news.unwrap() < page.find("Renamed the table").unwrap(),
+        "{page}"
+    );
+}
+
+/// A formula is typed: looked at first, told where it is wrong, and saved as
+/// a column, a rule, or an index over some rows.
+async fn a_formula_is_typed<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let orders = "label=Orders&c0_name=Code&c0_kind=text&c0_size=20&c1_name=Price&c1_kind=number\
+                  &c2_name=Amount&c2_kind=number";
+    let at = make(&maker, orders).await;
+    for line in ["code=a&price=5&amount=3", "code=b&price=-2&amount="] {
+        maker.post("/ud_orders", line).await.saved();
+    }
+    // What nobody else may learn: a column no page tells of.
+    let old = t.tables.get("ud_orders").await.unwrap();
+    let old = old.table_spec().unwrap();
+    let pin = DynColumn::new(DynIdent::column("pin").unwrap(), DynType::I64);
+    let mut new = old.clone();
+    new.columns.push(pin.nullable().secret());
+    t.tables.apply(&old, &new, DataLoss::Refuse).await.unwrap();
+
+    let form = maker.ok(&format!("{at}/new-formula")).await;
+    for said in ["<code>price</code>", "<code>round(", "Look at the result"] {
+        assert!(form.contains(said), "{said}: {form}");
+    }
+    assert!(!form.contains("pin</code>"), "{form}");
+
+    let column = "name=Total&act=look&formula=";
+    let look = change(&maker, &at, "new-formula", &format!("{column}price*amount")).await;
+    assert_eq!(look.status, 200, "{}", look.body);
+    assert!(look.body.contains("<strong>15</strong>"), "{}", look.body);
+    assert!(column_of(&t, "ud_orders", "total").await.is_none());
+    // The mark stands under the wrong word.
+    for (formula, word, why) in [
+        ("price*amont", "amont", "There is no column `amont`"),
+        ("price*pin", "pin", "There is no column `pin`"),
+        ("price%2Bcode", "code", ""),
+        ("price*id", "id", "the key"),
+        ("price*", "…", ""),
+    ] {
+        let body = format!("{column}{formula}").replace("act=look", "act=save");
+        let bad = change(&maker, &at, "new-formula", &body).await;
+        assert_eq!(bad.status, 422, "{formula}: {}", bad.body);
+        let mark = format!("<mark>{word}</mark>");
+        assert!(bad.body.contains(&mark), "{formula}: {}", bad.body);
+        assert!(bad.body.contains(why), "{formula}: {}", bad.body);
+    }
+    let save = |formula: &str| format!("name=Total&act=save&formula={formula}");
+    change(&maker, &at, "new-formula", &save("price*amount"))
+        .await
+        .saved();
+    assert!(maker.ok("/ud_orders").await.contains("15"));
+    let page = maker.ok(&format!("{at}/column/total")).await;
+    assert!(page.contains("price * amount"), "{page}");
+    change(&maker, &at, "column/total", &save("price*amount*2"))
+        .await
+        .saved();
+    assert!(maker.ok("/ud_orders").await.contains("30"));
+
+    // A rule: the row that breaks it is shown before, and refuses it.
+    let rule = "name=Not+free&formula=price+%3E+0+or+amount+%3E+0";
+    let look = change(&maker, &at, "new-rule", &format!("{rule}&act=look")).await;
+    assert_eq!(look.status, 200, "{}", look.body);
+    assert!(look.body.contains("Fits the rule"), "{}", look.body);
+    let late = "name=Dear&formula=price+%3E+0&act=";
+    let look = change(&maker, &at, "new-rule", &format!("{late}look")).await;
+    assert!(look.body.contains("<strong>no</strong>"), "{}", look.body);
+    let refused = change(&maker, &at, "new-rule", &format!("{late}save")).await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    let both = format!("{rule}&a_column=price&a_op=gt&a_value=0");
+    let both = change(&maker, &at, "new-rule", &both).await;
+    assert_eq!(both.status, 422, "{}", both.body);
+    let no = "name=Not+free&act=save&formula=price+%3E+-3";
+    change(&maker, &at, "new-rule", no).await.saved();
+    let broken = maker.post("/ud_orders", "code=c&price=-9&amount=1").await;
+    assert!(broken.body.contains("Not free"), "{}", broken.body);
+
+    // An index over some rows, where the database has one.
+    let form = maker.ok(&format!("{at}/new-index")).await;
+    let some = t.pool.dialect().name() != "mysql";
+    assert_eq!(form.contains(r#"name="formula""#), some, "{form}");
+    if some {
+        let index = "column=code&unique=on&act=save&formula=price+%3E+0";
+        change(&maker, &at, "new-index", index).await.saved();
+        maker
+            .post("/ud_orders", "code=b&price=-1&amount=")
+            .await
+            .saved();
+        let twice = maker.post("/ud_orders", "code=a&price=1&amount=1").await;
+        assert_ne!(twice.status, 303, "{}", twice.body);
+    }
+}
+
+/// The file has the rows the list shows, and nothing a spreadsheet would run.
+async fn rows_are_exported<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let cities = "label=Cities&c0_name=Name&c0_kind=text&c0_size=40&c1_name=People&c1_kind=number";
+    make(&maker, cities).await;
+    let old = t.tables.get("ud_cities").await.unwrap();
+    let old = old.table_spec().unwrap();
+    let mut new = old.clone();
+    let pin = DynColumn::new(DynIdent::column("pin").unwrap(), DynType::I64);
+    new.columns.push(pin.nullable().secret());
+    t.tables.apply(&old, &new, DataLoss::Refuse).await.unwrap();
+    for line in [
+        "name=Rome&people=3",
+        "name=%3D1%2B1&people=-4",
+        "name=Romsey&people=",
+    ] {
+        maker.post("/ud_cities", line).await.saved();
+    }
+    let list = maker.ok("/ud_cities?q=Rom").await;
+    let link = "/ud_cities/__data/export?q=Rom";
+    assert!(list.contains(link), "{list}");
+    let form = maker.ok(link).await;
+    assert!(form.contains("<strong>2</strong>"), "{form}");
+    assert!(form.contains(r#"name="q" value="Rom""#), "{form}");
+
+    let file = "/ud_cities/__data/export.csv";
+    let all = maker.ok(file).await;
+    assert_eq!(
+        all.lines().collect::<Vec<_>>(),
+        ["id,name,people", "1,Rome,3", "2,'=1+1,-4", "3,Romsey,"]
+    );
+    let some = maker.ok(&format!("{file}?q=Rom&_split=semicolon")).await;
+    assert_eq!(
+        some.lines().collect::<Vec<_>>(),
+        ["id;name;people", "1;Rome;3", "3;Romsey;"]
+    );
+    let raw = maker.ok(&format!("{file}?_raw=1")).await;
+    assert!(raw.contains("2,=1+1,-4"), "{raw}");
+
+    // `dyn_table.view` is no right to the rows.
+    let (other, _) = person(tt, &t.pool, "other", &ALL).await;
+    for page in [link, file] {
+        assert_eq!(other.get(page).await.status, 404, "{page}");
+    }
+    let (reader, _) = person(
+        tt,
+        &t.pool,
+        "reader",
+        &["auth.access_admin", "ud_cities.view"],
+    )
+    .await;
+    assert_eq!(reader.ok(file).await, all);
+    // More rows than one read takes.
+    let model = fixture::live(&t.pool, "ud_cities").await;
+    let rows: Vec<_> = (0..2100)
+        .map(|n| json!({ "name": format!("c{n}"), "people": n }))
+        .map(|r| r.as_object().unwrap().clone())
+        .collect();
+    model.insert_many(&rows, &t.pool).await.unwrap();
+    let long = reader.ok(file).await;
+    assert_eq!(long.lines().count(), 2104);
+    assert_eq!(long.matches("id,name").count(), 1);
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        rows_are_exported,
+        a_formula_is_typed,
         roles_are_chosen_for_a_table,
         rights_are_saved_all_or_none,
         a_long_list_says_it_is_cut,
         columns_are_added_changed_and_dropped,
         a_table_is_renamed_and_dropped,
         an_unfinished_change_is_finished_or_taken_back,
+        a_losing_change_is_not_finished_by_anyone,
+        a_reader_of_a_table_sees_no_roles,
+        a_drift_of_a_secret_column_has_no_name,
         indexes_rules_and_links_are_made,
         a_secret_column_is_on_no_page,
+        a_new_table_may_have_an_old_name_and_its_parts,
+        a_broken_rule_is_named,
+        the_history_tells_who_may_see_a_table,
     ],
 }

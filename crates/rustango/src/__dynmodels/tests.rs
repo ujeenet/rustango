@@ -14,12 +14,16 @@ const NAMES: &[&str] = &[
     "enum Stopped",
     "enum TriggerChange",
     "enum ViewChange",
+    "fn admin_rows",
     "fn answer_cell",
+    "fn app_judges_rows",
     "fn app_keeps_rights",
     "fn apply_change",
     "fn check_cursor_field",
     "fn check_json_path",
     "fn column_slot",
+    "fn fk_constraint_name",
+    "fn held_now",
     "fn install_admin_tables",
     "fn is_credential_name",
     "fn is_lock_wait",
@@ -35,18 +39,24 @@ const NAMES: &[&str] = &[
     "fn pool_addr",
     "fn query_slot",
     "fn queryset",
-    "fn refuses_values",
+    "fn refused_values",
     "fn server_version",
     "fn table_slot",
     "fn trigger_names",
+    "fn unfit_value",
+    "fn unique_constraint_name",
     "fn viewset",
     "fn within",
+    "struct AdminButton",
+    "struct AdminRows",
+    "struct AdminTable",
     "struct AdminTableName",
     "struct BudgetSpent",
     "struct CatalogError",
     "struct Cell",
     "struct DdlTarget",
     "struct Found",
+    "struct HeldNow",
     "struct Interner",
     "struct JsonBody",
     "struct Leak",
@@ -58,6 +68,7 @@ const NAMES: &[&str] = &[
     "struct Pinned",
     "struct RegisterOfTables",
     "struct RequestPin",
+    "struct RuleText",
     "struct StoredQuery",
     "struct TableChange",
     "struct TablePlace",
@@ -188,6 +199,7 @@ async fn a_schema_tenants_statements_name_its_schema() {
             })
             .unwrap();
         assert_eq!(schema.table, "dyn_seam");
+        assert_eq!(schema.name, "Seam", "people read it in errors");
         let q = queryset::<crate::core::tenant::Org>(schema)
             .compile()
             .unwrap();

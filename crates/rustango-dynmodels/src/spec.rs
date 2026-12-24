@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::check::invalid;
 use super::expr::{DynCondition, DynExpr, DynValue};
 use super::formula::DynResult;
+use super::names::{self, MadeOf};
 use super::saved::DynSource;
 use super::{DynIdent, DynModelError};
 use rustango::core::{FieldSchema, FieldType};
@@ -199,6 +200,13 @@ impl DynModelSpec {
         }
     }
 
+    /// The tables its columns point to; one may be there twice.
+    #[cfg(feature = "console")]
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &str> {
+        let links = self.columns.iter().filter_map(|c| c.references.as_ref());
+        links.map(|r| r.table.as_str())
+    }
+
     /// The first key column.
     #[must_use]
     pub fn key(&self) -> Option<&DynColumn> {
@@ -355,9 +363,28 @@ pub struct DynIndex {
     /// Columns kept in the index and not searched by; PostgreSQL only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<DynIdent>,
+    /// Set when its name was made, not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) made_of: Option<MadeOf>,
 }
 
 impl DynIndex {
+    /// An index with a made name, which a rename of the table or a column changes.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    pub(crate) fn on(
+        spec: &DynModelSpec,
+        columns: Vec<DynIdent>,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let taken = |n: &str| taken(n) || spec.part_names().any(|p| p.as_str() == n);
+        let name = names::made(&spec.table, &names::words_of(columns.iter()), &taken);
+        let made_of = Some(MadeOf::Columns);
+        Self {
+            made_of,
+            ..Self::new(name, columns)
+        }
+    }
+
     #[must_use]
     pub fn new(name: DynIdent, columns: Vec<DynIdent>) -> Self {
         let column = |name| DynIndexColumn { name, desc: false };
@@ -368,6 +395,7 @@ impl DynIndex {
             method: DynIndexMethod::Btree,
             only: None,
             include: Vec::new(),
+            made_of: None,
         }
     }
 
@@ -404,12 +432,44 @@ impl DynIndex {
 pub struct DynCheck {
     pub name: DynIdent,
     pub condition: DynCondition,
+    /// Set when its name was made, not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) made_of: Option<MadeOf>,
 }
 
 impl DynCheck {
     #[must_use]
     pub fn new(name: DynIdent, condition: DynCondition) -> Self {
-        Self { name, condition }
+        Self {
+            name,
+            condition,
+            made_of: None,
+        }
+    }
+
+    /// The name a person gave it, when its own is made from that.
+    pub(crate) fn label(&self) -> Option<String> {
+        let Some(MadeOf::Words(words)) = &self.made_of else {
+            return None;
+        };
+        let words = words.replace('_', " ");
+        let (first, rest) = words.split_at(1);
+        Some(first.to_uppercase() + rest)
+    }
+
+    /// A check with a name made of `words`, which a rename of the table changes.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    pub(crate) fn named(
+        spec: &DynModelSpec,
+        words: &str,
+        condition: DynCondition,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let taken = |n: &str| taken(n) || spec.part_names().any(|p| p.as_str() == n);
+        Self {
+            made_of: Some(MadeOf::Words(words.to_owned())),
+            ..Self::new(names::made(&spec.table, words, &taken), condition)
+        }
     }
 }
 

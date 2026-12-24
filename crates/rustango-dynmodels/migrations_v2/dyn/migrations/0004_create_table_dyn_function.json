@@ -78,7 +78,7 @@
     }
   ],
   "parents": [
-    "0003_changes"
+    "0003_views_and_uploads"
   ],
   "target": "tenant"
 }

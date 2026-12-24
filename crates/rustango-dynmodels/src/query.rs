@@ -391,6 +391,13 @@ impl DynQuerySet {
         Ok((c.fields, key.filter(number).filter(|_| whole)))
     }
 
+    /// The rows a list of the admin shows.
+    #[cfg(feature = "console")]
+    pub(crate) fn shown(mut self, rows: rustango::__dynmodels::AdminRows) -> Self {
+        self.search = rows.search.map(|s| (s.columns, s.query));
+        self.where_raw(rows.only)
+    }
+
     /// Read `field` too.
     #[cfg(feature = "tables")]
     pub(crate) fn also(mut self, field: &FieldSchema) -> Self {

@@ -114,6 +114,7 @@ fn tokens(text: &str) -> Parsed<Vec<(usize, Token)>> {
 }
 
 /// What a piece of text turned out to be.
+#[derive(Clone)]
 enum Piece {
     Value(DynExpr),
     Test(DynCondition),
@@ -125,6 +126,9 @@ struct Parser<'f> {
     tokens: Vec<(usize, Token)>,
     next: usize,
     depth: usize,
+    /// Each finished piece and its first letter, the inner ones first; only
+    /// for [`located`].
+    places: Option<Vec<(usize, Piece)>>,
 }
 
 impl<'f> Parser<'f> {
@@ -134,7 +138,16 @@ impl<'f> Parser<'f> {
             tokens: tokens(text)?,
             next: 0,
             depth: 0,
+            places: None,
         })
+    }
+
+    /// `piece`, which began at `at`, is finished.
+    fn done(&mut self, at: usize, piece: Piece) -> Piece {
+        if let Some(places) = &mut self.places {
+            places.push((at, piece.clone()));
+        }
+        piece
     }
 
     fn at(&self) -> usize {
@@ -241,11 +254,11 @@ impl<'f> Parser<'f> {
         }
         let mut all = vec![self.test(at, first)?];
         loop {
-            let at = self.at();
+            let next_at = self.at();
             let next = read(self)?;
-            all.push(self.test(at, next)?);
+            all.push(self.test(next_at, next)?);
             if !self.word(word) {
-                return Ok(Piece::Test(join(all)));
+                return Ok(self.done(at, Piece::Test(join(all))));
             }
         }
     }
@@ -268,7 +281,8 @@ impl<'f> Parser<'f> {
                 return self.unexpected("`null`");
             }
             let test = self.value(at, left)?.is_null();
-            return Ok(Piece::Test(if not { test.negate() } else { test }));
+            let test = if not { test.negate() } else { test };
+            return Ok(self.done(at, Piece::Test(test)));
         }
         let Some(sign) = self.sign(&["<=", ">=", "<>", "!=", "=", "<", ">"]) else {
             return Ok(left);
@@ -282,9 +296,10 @@ impl<'f> Parser<'f> {
             _ => DynOp::Ne,
         };
         let left = self.value(at, left)?;
-        let at = self.at();
+        let right_at = self.at();
         let right = self.sum()?;
-        Ok(Piece::Test(left.compare(op, self.value(at, right)?)))
+        let test = left.compare(op, self.value(right_at, right)?);
+        Ok(self.done(at, Piece::Test(test)))
     }
 
     fn sum(&mut self) -> Parsed<Piece> {
@@ -310,6 +325,7 @@ impl<'f> Parser<'f> {
             let right = read(self)?;
             let right = self.value(right_at, right)?;
             left = Piece::Value(self.value(at, left)?.math(op, right));
+            left = self.done(at, left);
         }
         Ok(left)
     }
@@ -329,6 +345,12 @@ impl<'f> Parser<'f> {
     }
 
     fn atom(&mut self) -> Parsed<Piece> {
+        let at = self.at();
+        let piece = self.one()?;
+        Ok(self.done(at, piece))
+    }
+
+    fn one(&mut self) -> Parsed<Piece> {
         let at = self.at();
         let e = match self.peek().clone() {
             Token::Sign("(") => {
@@ -505,7 +527,75 @@ pub(crate) fn is_word(name: &str) -> bool {
     WORDS.contains(&name) || is_function(name)
 }
 
+/// What [`located`] may find, as [`Piece`] knows it.
+#[cfg(any(feature = "console", test))]
+pub(crate) enum Asked<'a> {
+    Value(&'a DynExpr),
+    Test(&'a DynCondition),
+}
+
+/// The parsed text; `fits` says why a piece of it does not fit the table, and
+/// the error then has the place of the innermost one that is wrong.
+#[cfg(any(feature = "console", test))]
+fn located(
+    text: &str,
+    own: &DynFormulas,
+    whole: impl FnOnce(&Parser, Piece) -> Parsed<Piece>,
+    fits: &dyn Fn(Asked<'_>) -> Result<(), String>,
+) -> Parsed<Piece> {
+    let mut p = Parser::of(text, own)?;
+    p.places = Some(Vec::new());
+    let piece = p.any()?;
+    p.end()?;
+    let piece = whole(&p, piece)?;
+    let fits = |piece: &Piece| match piece {
+        Piece::Value(e) => fits(Asked::Value(e)),
+        Piece::Test(c) => fits(Asked::Test(c)),
+    };
+    let Err(why) = fits(&piece) else {
+        return Ok(piece);
+    };
+    let places = p.places.unwrap_or_default();
+    let place = |e: &DynExpr| {
+        let mut all = places.iter().rev();
+        all.find_map(|(at, p)| matches!(p, Piece::Value(x) if x == e).then_some(*at))
+    };
+    for (at, piece) in &places {
+        let Err(why) = fits(piece) else { continue };
+        let at = match piece {
+            // The side that is no number.
+            Piece::Value(DynExpr::Math { left, right, .. }) => {
+                let zero = || DynExpr::value(0_i64);
+                let bad = |e: &DynExpr| {
+                    let alone = e.clone().math(DynMathOp::Add, zero());
+                    fits(&Piece::Value(alone)).is_err()
+                };
+                let mut sides = [left, right].into_iter().filter(|e| bad(e));
+                sides.next().and_then(|e| place(e))
+            }
+            Piece::Test(DynCondition::Compare { right, .. }) => place(right),
+            _ => None,
+        }
+        .unwrap_or(*at);
+        return fail(at, why);
+    }
+    fail(1, why)
+}
+
 impl DynExpr {
+    /// [`Self::parse`], where `fits` judges each piece.
+    #[cfg(any(feature = "console", test))]
+    pub(crate) fn read(
+        text: &str,
+        fits: &dyn Fn(Asked<'_>) -> Result<(), String>,
+    ) -> Result<Self, DynModelError> {
+        let whole = |p: &Parser, piece| p.value(1, piece).map(Piece::Value);
+        match located(text, &DynFormulas::default(), whole, fits)? {
+            Piece::Value(e) => Ok(e),
+            Piece::Test(_) => fail(1, "a condition stands where a value should: use `if(…)`"),
+        }
+    }
+
     /// A formula from text: `round(price * qty, 2)`.
     ///
     /// Columns by name, in a query also `customer.city`; `'text'`; `+ - * / %`; the functions of
@@ -520,6 +610,19 @@ impl DynExpr {
 }
 
 impl DynCondition {
+    /// [`Self::parse`], where `fits` judges each piece.
+    #[cfg(any(feature = "console", test))]
+    pub(crate) fn read(
+        text: &str,
+        fits: &dyn Fn(Asked<'_>) -> Result<(), String>,
+    ) -> Result<Self, DynModelError> {
+        let whole = |p: &Parser, piece| p.test(1, piece).map(Piece::Test);
+        match located(text, &DynFormulas::default(), whole, fits)? {
+            Piece::Test(c) => Ok(c),
+            Piece::Value(_) => fail(1, "a value stands where a condition should"),
+        }
+    }
+
     /// A condition from text: `price > 0 and (paid or note is not null)`.
     ///
     /// # Errors

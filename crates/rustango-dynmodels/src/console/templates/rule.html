@@ -1,3 +1,4 @@
+{% include "style.html" %}
 {% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
 <form method="post" action="{{ here }}/new-rule" class="change-form">
 {{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">
@@ -23,9 +24,18 @@
   </div>
 </fieldset>
 {% endfor %}
+<fieldset class="form-fieldset">
+  <legend>Or write a formula</legend>
+  <p class="help-text empty-note">For what the lists cannot say. Leave the lists empty then.</p>
+  <div class="form-grid">
+    {% set hint = "price >= 0 and price <= list_price * 2" %}
+    {% include "formula.html" %}
+  </div>
+</fieldset>
 </div>
-<div class="action-row form-submit-row savebar">
+<div class="action-row form-submit-row">
   <a class="btn btn-ghost" href="{{ here }}">Cancel</a>
-  <button type="submit" class="btn btn-primary">Add the rule</button>
+  <button type="submit" name="act" value="look" class="btn btn-secondary">Look at the rows</button>
+  <button type="submit" name="act" value="save" class="btn btn-primary">Add the rule</button>
 </div>
 </form>

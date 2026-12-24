@@ -12,7 +12,8 @@ use serde_json::{Map, Value};
 
 use super::models::DynImport;
 use super::sheet::{column_names, Guess, Line, Sheet};
-use crate::{DynColumn, DynIdent, DynModel, DynModelError, DynType};
+use super::since::{last_change, Since};
+use crate::{DynColumn, DynIdent, DynModel, DynModelError, DynType, MAX_COLUMNS};
 
 /// Lines a guess of the types reads.
 const SAMPLE: usize = 1000;
@@ -173,7 +174,7 @@ impl CsvImport {
 
     /// Remember under this name, one for each file, how far the import is. The
     /// same call after a crash goes on from there, and after the end it only
-    /// gives the report again.
+    /// gives the report again. The table and its columns may be renamed meanwhile.
     #[must_use]
     pub fn resume_as(mut self, name: impl Into<String>) -> Self {
         self.resume_as = Some(name.into());
@@ -194,8 +195,11 @@ impl CsvImport {
         self
     }
 
-    fn open<R: Read>(&self, file: R) -> Result<Sheet<R>, DynModelError> {
-        Sheet::open(file, self.delimiter, self.max_line, self.max_bytes)
+    /// `columns` are those of the table the file is for; it may have more, to
+    /// leave out.
+    fn open<R: Read>(&self, file: R, columns: usize) -> Result<Sheet<R>, DynModelError> {
+        let most = columns.max(MAX_COLUMNS) + MAX_COLUMNS;
+        Sheet::open(file, self.delimiter, self.max_line, self.max_bytes, most)
     }
 
     /// Columns for a new table that takes this file: their names from the
@@ -204,7 +208,7 @@ impl CsvImport {
     /// # Errors
     /// [`DynModelError::Csv`]: the file cannot be read.
     pub fn columns<R: Read>(&self, file: R) -> Result<Vec<DynColumn>, DynModelError> {
-        let mut sheet = self.open(file)?;
+        let mut sheet = self.open(file, 0)?;
         let mut rows = Vec::new();
         while rows.len() < SAMPLE {
             let Some(line) = sheet.next()? else { break };
@@ -285,7 +289,7 @@ impl CsvImport {
         file: R,
         rows: usize,
     ) -> Result<CsvPreview, DynModelError> {
-        let mut sheet = self.open(file)?;
+        let mut sheet = self.open(file, model.columns().count())?;
         let (fields, mut problems) = self.fields(model, &sheet.headers);
         let mut shown = Vec::new();
         for _ in 0..rows {
@@ -338,7 +342,7 @@ impl CsvImport {
             true => None,
             false => Some(model.unique_key(&by)?),
         };
-        let sheet = self.open(file)?;
+        let sheet = self.open(file, model.columns().count())?;
         let (fields, wrong) = self.fields(model, &sheet.headers);
         if let Some(first) = wrong.into_iter().next() {
             let header = first.column.map(|h| format!("`{h}`: ")).unwrap_or_default();
@@ -347,13 +351,6 @@ impl CsvImport {
                 why: format!("{header}{}", first.why),
             });
         }
-        // What the name of an import stands for, with every row after it.
-        let mut mark = Mark::new(model.table());
-        for (header, field) in sheet.headers.iter().zip(&fields) {
-            mark.add(header);
-            mark.add(field.map_or("", |f| f.column));
-        }
-        self.by.iter().for_each(|c| mark.add(c));
         let run = Run {
             model: model.clone(),
             pool: pool.clone(),
@@ -362,11 +359,11 @@ impl CsvImport {
             name: self.resume_as.clone(),
         };
         if self.keep_good {
-            return run.all(sheet, mark).await;
+            return run.all(sheet).await;
         }
         atomic(pool, move |_tx| {
             Box::pin(async move {
-                let report = run.all(sheet, mark).await?;
+                let report = run.all(sheet).await?;
                 match report.refused {
                     0 => Ok(report),
                     _ => Err(DynModelError::NotImported(Box::new(report))),
@@ -417,7 +414,7 @@ fn read_row(
             "" if !f.nullable => Err("a value is needed".to_owned()),
             _ => model
                 .value_from_text(f.name, text)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| unfit(f, text).unwrap_or_else(|| e.to_string())),
         };
         let value = value.map_err(|why| problem(at, Some(header), why))?;
         row.insert(f.name.to_owned(), value);
@@ -428,6 +425,16 @@ fn read_row(
         other => problem(at, None, other),
     })?;
     Ok(row)
+}
+
+/// What is wrong with the text of a cell, for people.
+fn unfit(field: &FieldSchema, text: &str) -> Option<String> {
+    let words = rustango::__dynmodels::unfit_value(field, text)?;
+    let words = words.trim_end_matches('.');
+    Some(match words.strip_prefix(": ") {
+        Some(says) => says.to_owned(),
+        None => format!("it{words}"),
+    })
 }
 
 /// A short number for what was read so far (FNV-1a): not a secret, only a
@@ -513,8 +520,23 @@ impl Run {
         }
     }
 
-    /// Where the import of this name is, or a new one.
-    async fn begin(&self, mark: Mark) -> Result<Progress, DynModelError> {
+    /// What the name of an import stands for, with every row after it: the
+    /// table and the columns, as they were called at `since`.
+    fn mark(&self, headers: &[String], since: &Since) -> Mark {
+        let mut mark = Mark::new(&since.table);
+        let then = |c: &str| since.then(c).unwrap_or_else(|| format!("new {c}"));
+        for (header, field) in headers.iter().zip(&self.fields) {
+            mark.add(header);
+            mark.add(&field.map_or_else(String::new, |f| then(f.column)));
+        }
+        self.by.iter().flatten().for_each(|c| mark.add(&then(c)));
+        mark
+    }
+
+    /// Where the import of this name is, or a new one, and the mark it began with.
+    async fn begin(&self, headers: &[String]) -> Result<(Mark, Progress), DynModelError> {
+        let table = self.model.table();
+        let mark = self.mark(headers, &Since::now_is(table));
         let mut at = Progress {
             report: CsvReport::default(),
             mark,
@@ -522,22 +544,34 @@ impl Run {
             finished: false,
         };
         let Some(name) = &self.name else {
-            return Ok(at);
+            return Ok((mark, at));
         };
         let rows = DynImport::objects().where_(DynImport::name.eq(name.clone()));
-        if let Some(row) = rows.fetch(&self.pool).await?.into_iter().next() {
+        let seen = last_change(&self.pool).await?;
+        if let Some(mut row) = rows.fetch(&self.pool).await?.into_iter().next() {
+            at.id = Some(row.id.clone());
+            if row.read_rows == 0 && !row.finished {
+                // Nothing of it is done, so it may begin again.
+                row.mark = mark.stored();
+                row.seen = Some(seen);
+                row.target = table.to_owned();
+                row.save(&self.pool).await?;
+                return Ok((mark, at));
+            }
+            let since = Since::read(table, row.seen.unwrap_or(i64::MAX), &self.pool).await?;
+            let since = since.ok_or_else(|| self.another_file())?;
             at.report = serde_json::from_value(row.report).unwrap_or_default();
             at.mark = Mark(row.mark.cast_unsigned());
-            at.id = Some(row.id);
             at.finished = row.finished;
-            return Ok(at);
+            return Ok((self.mark(headers, &since), at));
         }
         let mut row = DynImport {
             id: Auto::default(),
             name: name.clone(),
-            target: self.model.table().to_owned(),
+            target: table.to_owned(),
             read_rows: 0,
             mark: mark.stored(),
+            seen: Some(seen),
             report: super::change::json(&at.report),
             finished: false,
             created_at: Auto::default(),
@@ -548,15 +582,11 @@ impl Run {
             e => e.into(),
         })?;
         at.id = Some(row.id);
-        Ok(at)
+        Ok((mark, at))
     }
 
-    async fn all<R: Read>(
-        &self,
-        mut sheet: Sheet<R>,
-        mut mark: Mark,
-    ) -> Result<CsvReport, DynModelError> {
-        let mut at = self.begin(mark).await?;
+    async fn all<R: Read>(&self, mut sheet: Sheet<R>) -> Result<CsvReport, DynModelError> {
+        let (mut mark, mut at) = self.begin(&sheet.headers).await?;
         for _ in 0..at.report.rows {
             match sheet.next()? {
                 Some(line) => mark.line(&line),
@@ -607,6 +637,19 @@ impl Run {
         Ok(done.report)
     }
 
+    /// What is wrong with a row, when another one may still go in.
+    fn of_a_row(&self, e: &DynModelError) -> Option<String> {
+        match e {
+            DynModelError::Exec(e) => {
+                rustango::__dynmodels::refused_values(e, &self.model.links.rules)
+            }
+            DynModelError::Row { why, .. } if matches!(**why, DynModelError::Deleted { .. }) => {
+                Some(why.to_string())
+            }
+            _ => None,
+        }
+    }
+
     fn another_file(&self) -> DynModelError {
         let name = self.name.as_deref().unwrap_or_default();
         DynModelError::Csv {
@@ -634,21 +677,19 @@ impl Run {
                     *at = next;
                     Ok(())
                 }
-                Err(e) if is_of_a_row(&e) => {
+                Err(e) => {
+                    let Some(why) = self.of_a_row(&e) else {
+                        return Err(e);
+                    };
                     if let [item] = items {
                         let mut item = item.clone();
-                        let e = match e {
-                            DynModelError::Row { why, .. } => *why,
-                            e => e,
-                        };
-                        item.row = Err(problem(item.line, None, e));
+                        item.row = Err(problem(item.line, None, why));
                         return self.save(&[item], at).await;
                     }
                     let (first, rest) = items.split_at(items.len() / 2);
                     self.save(first, at).await?;
                     self.save(rest, at).await
                 }
-                Err(e) => Err(e),
             }
         })
     }
@@ -689,15 +730,6 @@ impl Run {
             })
         })
         .await
-    }
-}
-
-/// Another row may still go in.
-fn is_of_a_row(e: &DynModelError) -> bool {
-    match e {
-        DynModelError::Exec(e) => rustango::__dynmodels::refuses_values(e),
-        DynModelError::Row { why, .. } => matches!(**why, DynModelError::Deleted { .. }),
-        _ => false,
     }
 }
 

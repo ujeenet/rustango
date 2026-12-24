@@ -179,6 +179,8 @@ pub struct DynAggregateBuilder {
     rows: DynQuerySet,
     /// `None` is one total row; an empty list is refused.
     group: Option<Vec<String>>,
+    /// A name, a value of the row, and its type: read beside the group.
+    beside: Vec<(String, Expr, FieldType)>,
     totals: Vec<(String, DynAggregate)>,
     having: Vec<(String, Op, SqlValue)>,
     order: Vec<(String, bool)>,
@@ -193,6 +195,7 @@ impl DynQuerySet {
         DynAggregateBuilder {
             rows: self,
             group: None,
+            beside: Vec::new(),
             totals: Vec::new(),
             having: Vec::new(),
             order: Vec::new(),
@@ -217,6 +220,14 @@ impl DynAggregateBuilder {
         self.group
             .get_or_insert_with(Vec::new)
             .push(column.to_owned());
+        self
+    }
+
+    /// Read `value` too, which depends on the group alone: a formula beside
+    /// the key.
+    #[cfg(feature = "console")]
+    pub(crate) fn beside(mut self, alias: &str, value: Expr, ty: FieldType) -> Self {
+        self.beside.push((alias.to_owned(), value, ty));
         self
     }
 
@@ -341,9 +352,16 @@ impl DynAggregateBuilder {
             _ => None,
         });
         let group_by: Vec<&'static str> = group_by.collect();
-        let joined = cells
-            .iter()
-            .filter(|c| matches!(c.expr, Expr::AliasedColumn { .. }));
+        for (name, expr, ty) in self.beside {
+            let key = format!("__key{}", cells.len()).into();
+            cells.push(Cell {
+                key,
+                name,
+                ty: widest(ty),
+                expr,
+            });
+        }
+        let joined = cells.iter().filter(|c| !matches!(c.expr, Expr::Column(_)));
         let joined = joined.map(|c| GroupExpr::named(c.key.clone(), c.expr.clone()));
         let group_by_exprs: Vec<GroupExpr> = joined.collect();
         let mut aggregates = Vec::with_capacity(self.totals.len());
@@ -376,7 +394,8 @@ impl DynAggregateBuilder {
             }
         }
 
-        let mut query = if joins.is_empty() || cut {
+        let plain = joins.is_empty() && group_by_exprs.is_empty();
+        let mut query = if plain || cut {
             let of_joined = |e: &AggregateExpr| matches!(e, AggregateExpr::Agg { arg, .. } if matches!(**arg, Expr::AliasedColumn { .. }));
             if !group_by_exprs.is_empty() || aggregates.iter().any(|(_, e)| of_joined(e)) {
                 let why = "totals of a joined column take no limit, offset or search before them";

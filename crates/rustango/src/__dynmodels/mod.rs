@@ -34,11 +34,15 @@ mod web;
 #[cfg(feature = "admin")]
 pub(crate) use admin::admin_tables;
 #[cfg(feature = "admin")]
-pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables};
+pub use admin::{
+    admin_rows, app_judges_rows, held_now, install_admin_tables, AdminButton, AdminFound,
+    AdminRows, AdminTable, AdminTableError, AdminTableName, AdminTables, HeldNow,
+};
 pub use ddl::{
-    answer_cell, apply_change, column_slot, own_function, query_slot, server_version, table_slot,
-    trigger_names, ChangeError, Changer, DdlTarget, Found, FunctionChange, KeepOld, RowTriggers,
-    StoredQuery, TableChange, TriggerChange, ViewChange,
+    answer_cell, apply_change, column_slot, fk_constraint_name, own_function, query_slot,
+    server_version, table_slot, trigger_names, unique_constraint_name, ChangeError, Changer,
+    DdlTarget, Found, FunctionChange, KeepOld, RowTriggers, StoredQuery, TableChange,
+    TriggerChange, ViewChange,
 };
 pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};
 #[cfg(feature = "tenancy")]
@@ -329,8 +333,9 @@ impl TablePlace {
             .filter(|n| self.alias && schema_alias::refuse_shared_write(n).is_err())
     }
 
-    /// The model `build` gives for `shape`, built once per shape. Its
-    /// table and the schema are set here.
+    /// The model `build` gives for `shape`, built once per shape. Its table
+    /// and the schema are set here; the name is for people, and they read it in
+    /// errors.
     ///
     /// # Errors
     /// [`BudgetSpent`] for a new shape past the interner's cap.
@@ -478,16 +483,44 @@ pub struct LiveIndex {
     pub partial: bool,
 }
 
-/// The database refused the values of a row, so another row may still go in.
+/// One rule of a table in words, for the person whose row breaks it. Passed
+/// with each request: a text that people type is never leaked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleText {
+    /// The constraint's name in the database.
+    pub name: String,
+    pub says: String,
+    /// The columns it is about.
+    pub columns: Vec<String>,
+}
+
+impl RuleText {
+    #[cfg(feature = "_axum")]
+    pub(crate) fn message(&self) -> String {
+        format!("This breaks the rule {}.", self.says)
+    }
+}
+
+/// Why the database refused the values of a row of a table with `rules`, for
+/// people; `None` for any other error. Another row may still go in.
 /// Here because the codes of the drivers are read in the core only.
 #[cfg(feature = "_axum")]
 #[must_use]
-pub fn refuses_values(e: &ExecError) -> bool {
-    e.is_refused_value()
+pub fn refused_values(e: &ExecError, rules: &[RuleText]) -> Option<String> {
+    e.refused_values(rules)
+}
+
+/// Why `text` cannot be a value of `field`, in words that follow its name;
+/// `None` when it can. The admin's forms use the same words.
+#[must_use]
+pub fn unfit_value(field: &FieldSchema, text: &str) -> Option<String> {
+    crate::forms::words::unfit(field, text)
 }
 
 /// One live foreign key.
 pub struct LiveFk {
+    /// `None` on SQLite when it has no name.
+    pub name: Option<String>,
     pub columns: Vec<String>,
     pub to: String,
     pub to_columns: Vec<String>,
@@ -589,6 +622,7 @@ impl LiveTable {
                 .fks
                 .into_iter()
                 .map(|fk| LiveFk {
+                    name: fk.name,
                     columns: fk.columns,
                     to: fk.ref_table,
                     to_columns: fk.ref_columns,

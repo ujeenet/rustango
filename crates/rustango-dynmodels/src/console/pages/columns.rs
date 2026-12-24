@@ -40,7 +40,7 @@ pub(super) async fn create(page: Page) -> Answer {
 }
 
 /// The form's words follow "Column 1:" on the page of a new table.
-fn first_up(why: &str) -> String {
+pub(super) fn first_up(why: &str) -> String {
     let mut chars = why.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + chars.as_str()
@@ -58,6 +58,9 @@ impl Page {
 pub(super) async fn form(page: Page) -> Answer {
     let t = page.table().await?;
     let c = page.column(&t)?;
+    if c.generated.is_some() {
+        return formula::form(&page, &t, c, None);
+    }
     show(&page, &t, c, &Line::of(c), None)
 }
 
@@ -95,6 +98,9 @@ enum Refusal {
 pub(super) async fn change(page: Page) -> Answer {
     let t = page.table().await?;
     let was = page.column(&t)?;
+    if was.generated.is_some() {
+        return formula::save(&page, &t, Some(was)).await;
+    }
     let line = Line {
         name: was.name.to_string(),
         ..Line::read(&page.posted)
@@ -162,6 +168,7 @@ pub(super) async fn rename(page: Page) -> Answer {
     };
     match moved {
         Ok(row) => page.done(&row, AuditOp::Update).await,
+        Err(wrong) if was.generated.is_some() => formula::form(&page, &t, was, Some(wrong)),
         Err(wrong) => show(&page, &t, was, &Line::of(was), Some(Refusal::Wrong(wrong))),
     }
 }

@@ -17,6 +17,7 @@ mod common;
 
 include!("docs_compile/data_warehouse_blocks.rs");
 
+/// The page's fences, by hash: editing one changes its line here.
 use b_0a70ebbe as guessed;
 use b_0f924b2f as history;
 use b_44b73bcf as many;
@@ -25,7 +26,6 @@ use b_53d5fb2c as api;
 use b_7a8cd38d as duplicates;
 use b_7d669c1e as exported;
 use b_7ee646a5 as rights;
-/// The page's fences, by hash: editing one changes its line here.
 use b_84f962d0 as calculate;
 use b_877acab4 as half_done;
 use b_8c90e347 as imported;
@@ -34,6 +34,7 @@ use b_a06f003a as rows;
 use b_a3fe83f4 as link;
 use b_ac2441bb as formula;
 use b_b53ceb00 as setup;
+use b_b5c501e6 as pages;
 use b_ba8ac5ce as looked;
 use b_bcf83ce5 as relation;
 use b_c5b3e6fb as change;
@@ -54,8 +55,6 @@ use b_ff418843 as kept;
 use b_4210e3a8 as margin;
 use b_1208604f as noted;
 use b_66925515 as versions;
-
-use b_b5c501e6 as pages;
 
 use rustango_dynmodels::{DynModelError, DynState, ReflectOptions};
 use serde_json::json;

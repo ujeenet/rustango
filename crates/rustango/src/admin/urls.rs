@@ -1067,6 +1067,11 @@ fn protected_routes(
         )
         .route("/{table}/{pk}/edit", get(views::edit_form))
         .route("/{table}/{pk}/delete", post(views::delete_submit));
+    #[cfg(feature = "_dynmodels")]
+    let routes = routes.route(
+        "/{table}/__data/{*page}",
+        axum::routing::any(super::runtime::data_page),
+    );
     // Extra routes a model registers for itself. Each inventory
     // entry is checked against the built-in routes, then mounted
     // on the same protected router.
@@ -1258,6 +1263,35 @@ impl AppState {
             #[cfg(feature = "_dynmodels")]
             runtime: super::runtime::RuntimeTables::default(),
         }
+    }
+
+    /// What people call `model`: one row, and all of them.
+    pub(crate) fn labels(&self, model: &'static crate::core::ModelSchema) -> (String, String) {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return (label.to_owned(), label.to_owned());
+        }
+        let label = model.display_label().to_owned();
+        (label, model.display_label_plural().to_owned())
+    }
+
+    /// The name of `model` in an error.
+    pub(crate) fn name<'a>(&'a self, model: &'static crate::core::ModelSchema) -> &'a str {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return label;
+        }
+        model.name
+    }
+
+    /// `model` for a template: `label` and `label_plural` are for headings and
+    /// breadcrumbs, `table` for routing.
+    pub(crate) fn named(&self, model: &'static crate::core::ModelSchema) -> serde_json::Value {
+        let (label, label_plural) = self.labels(model);
+        serde_json::json!({
+            "name": self.name(model), "table": model.table, "label": label,
+            "label_plural": label_plural,
+        })
     }
 
     /// Fields this user may not write on `action`.

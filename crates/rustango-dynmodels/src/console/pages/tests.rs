@@ -86,13 +86,50 @@ fn every_template_parses_and_escapes() {
     filled("column.html", column);
     let drop = json!({ "column": "city", "kind": "Text", "used_by": ["index <b>"] });
     filled("drop_column.html", drop);
-    let index = json!({ "picked": ["", ""], "unique": false, "columns": ["city"] });
+    let the = json!({
+        "text": "<b>", "wrong": { "why": "<b>", "before": "1 + ", "word": "<b>", "after": "" },
+        "look": { "head": ["<b>"], "title": "Result", "rows": [["<b>", ""]] },
+        "columns": [{ "name": "city", "kind": "Text" }], "functions": [["round(<b>)", "<b>"]],
+    });
+    let index = json!({ "picked": ["", ""], "unique": false, "columns": ["city"], "box": &the });
     filled("index.html", index);
     let rule = json!({
         "f": super::super::form::RuleForm::default(), "columns": ["city"],
-        "tests": super::super::form::TESTS,
+        "tests": super::super::form::TESTS, "box": &the,
     });
     filled("rule.html", rule);
+    let calculated = json!({
+        "box": &the, "column": null, "new_name": "<b>", "gives": "Text", "l": { "name": null },
+        "may_drop": false,
+    });
+    filled("calculated.html", calculated);
+    let export = json!({
+        "to": "/admin/ud_t/__data/export.csv", "kept": [["q", "<b>"]], "count": 2,
+        "splits": rows::splits(), "list": "/admin/ud_t",
+    });
+    filled("export.html", export);
+    let problems = json!([{ "line": 3, "column": "<b>", "why": "<b>" }]);
+    let import = json!({
+        "to": "/admin/ud_t/__data/import", "missing": null, "limit": "20 MB",
+        "list": "/admin/ud_t",
+        "recent": [{ "name": "<b>", "url": "/", "state": "Done", "at": "now" }],
+    });
+    filled("import.html", import);
+    let columns = json!({
+        "to": "/", "file": "<b>", "size": "1 KB", "splits": rows::splits(), "split": "comma",
+        "columns": [{ "n": 0, "header": "<b>", "to": "city", "example": ["<b>"] }],
+        "fields": [{ "name": "city", "needed": true }], "keys": ["a,b"], "by": "a,b",
+        "keep_good": false, "looked": true, "checked": 2, "all": true, "wrong_rows": 1,
+        "problems": &problems,
+    });
+    filled("import_columns.html", columns);
+    let status = json!({
+        "to": "/", "new": "/", "file": "<b>", "state": "failed", "runs": false,
+        "silent": false, "percent": 10, "why": "<b>", "saved": 1, "refused": 1, "rows": 2,
+        "problems": problems, "by": "", "more": 1, "may_choose": true, "may_keep": true,
+        "list": "/admin/ud_t",
+    });
+    filled("import_status.html", status);
     let link = json!({ "left": "", "right": "", "targets": [], "sharing": null });
     filled("link.html", link);
 }

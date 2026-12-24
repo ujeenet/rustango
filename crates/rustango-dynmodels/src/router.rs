@@ -446,6 +446,24 @@ fn action(method: &axum::http::Method) -> &'static str {
     }
 }
 
+fn writes(method: &axum::http::Method) -> bool {
+    matches!(action(method), "add" | "change")
+}
+
+/// The links of `model` to a table whose `{table}.view` the caller lacks. The
+/// admin closes the same ones.
+async fn closed_links(model: &DynModel, pin: &RequestPin, parts: &mut Parts) -> Vec<String> {
+    let mut closed = Vec::new();
+    for link in &model.links.relations {
+        let view = format!("{}.view", link.to);
+        let need = CallerNeed::Codename(&view);
+        if pin.refusal(parts, need).await.is_some() {
+            closed.push(link.column.clone());
+        }
+    }
+    closed
+}
+
 /// Serves `{prefix}/{table}` and `{prefix}/{table}/{pk}` for whatever the
 /// resolver allows. Cheap to clone; clones share the view cache.
 #[derive(Clone)]
@@ -555,7 +573,7 @@ impl DynRouter {
         req: Request,
     ) -> Response {
         let (mut parts, body) = req.into_parts();
-        let pin = match pin_of(source, &parts).await {
+        let mut pin = match pin_of(source, &parts).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -584,6 +602,9 @@ impl DynRouter {
                 return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e).into_response();
             }
         };
+        if self.access == DynAccess::Codenames && writes(&parts.method) {
+            pin.close_links(closed_links(&view.model, &pin, &mut parts).await);
+        }
         let pool = pin.pool().clone();
         let answer = pin.serve(router, Request::from_parts(parts, body)).await;
         // The table moved under the view: the next request re-reads it.

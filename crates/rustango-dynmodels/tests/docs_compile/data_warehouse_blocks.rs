@@ -28,6 +28,21 @@ mod b_b5c501e6 {
     }
 }
 
+// use rustango::jobs::JobRegistry;
+mod b_8be93d6d {
+    use crate::prelude::*;
+    use rustango::jobs::JobRegistry;
+    use rustango::storage::BoxedStorage;
+    use rustango_dynmodels::{Console, DynModelError};
+
+    /// Call it at start, in the servers and in the workers. `disk` must be one that all of them can reach.
+    pub async fn with_imports(queue: &impl JobRegistry, disk: BoxedStorage) -> Result<(), DynModelError> {
+        let console = Console::new("ud_")?.storage(disk).max_upload(50 << 20);
+        console.jobs(queue).await;
+        console.install()
+    }
+}
+
 // use rustango::sql::Pool;
 mod b_7ee646a5 {
     use crate::prelude::*;

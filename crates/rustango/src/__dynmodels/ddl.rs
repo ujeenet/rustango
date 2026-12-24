@@ -616,3 +616,15 @@ fn failed(e: MigrateError) -> ChangeError {
         e => ChangeError::Failed(e.to_string()),
     }
 }
+
+/// The name a migration gives the relation of `column`.
+#[must_use]
+pub fn fk_constraint_name(table: &str, column: &str) -> String {
+    crate::migrate::ddl::fk_constraint_name(table, column)
+}
+
+/// The name a migration gives the unique constraint of `column`.
+#[must_use]
+pub fn unique_constraint_name(table: &str, column: &str) -> String {
+    crate::migrate::ddl::unique_constraint_name(table, column)
+}

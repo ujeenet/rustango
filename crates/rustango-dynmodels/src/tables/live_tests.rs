@@ -365,6 +365,7 @@ async fn ten_buyers_cannot_buy_six_of_five() {
                                 target: String::new(),
                                 read_rows: 1,
                                 mark: 0,
+                                seen: None,
                                 report: json!({}),
                                 finished: true,
                                 created_at: Auto::default(),

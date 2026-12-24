@@ -2436,6 +2436,7 @@ dependencies = [
  "axum",
  "chrono",
  "csv",
+ "futures-util",
  "rust_decimal",
  "rustango",
  "serde",

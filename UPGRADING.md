@@ -153,6 +153,11 @@ untouched.
 
 ---
 
+## Unreleased
+
+- A runtime table's REST API (`DynAccess::Codenames`) lets a caller set a link only when they hold `{target}.view`. Give your writers that codename; sending back the stored value still works.
+- `rustango-dynmodels` has one more table, `dyn_upload`. Run `manage dynmodels sync`, then `manage dbmigrate apply` (on MariaDB `makemigrations`, then `migrate`). Its feature `console` now also turns on `jobs-postgres` and `uploads` of rustango.
+
 ## 0.99.0
 
 - **`funcs::length` counts characters on MySQL and MariaDB.** It wrote `LENGTH(x)` there, which counts bytes, so `é` was 2. Now it writes `CHAR_LENGTH(x)`, as PostgreSQL and SQLite always counted. Do you need the bytes? Read the text and use `str::len`. A MySQL index on the expression `LENGTH(x)` no longer helps such a filter: make it over `CHAR_LENGTH(x)`. Numbers you stored with `length` keep the old count until you write them again.
@@ -491,6 +496,10 @@ untouched.
 - **A tenant lookup ends after the pool's acquire timeout plus 5 seconds**, also in a resolver of your own. A resolver that needs longer must cache its answer.
 - **Setting `active` on a tenant whose create did not finish is refused** in the registry admin and with a 409 by a ViewSet over `rustango_orgs`. Resume the create instead.
 - **`TenantPools::ddl_pool(org)` opens a new small pool on every call**, also for a tenant with its own PostgreSQL or MySQL database. Take it for a table change, then call `close().await` on it. Do not use it for each request: `scoped_pool(org)` is the shared one.
+- **A taken tenant name is `TenancyError::Taken(TakenName)`.** Before, it was `Validation` with a text that said "drop it first". If you match that text, match the variant. Progress streams have a new `ProvisionEvent::SlugChanged`, sent when a slug made from a name was just taken and the next one is used, so read the final slug from the outcome.
+- **`AuthFlowError::Database` holds a `DatabaseFault`, not a `String`.** It still prints the same text. `is_try_later()` says whether to answer 503 or 500. `AuthFlowError::from(exec_error)` builds one.
+- **`JtiBlacklist::session_ended` returns a `Result`.** On an error refuse the request with a 503 and keep the cookie.
+- **A second factor or an SSO password rule that cannot be read is a 503**, not a 401 or a page with a wrong-code text. `ModelBackend` returns `AuthError::Exec` for it, and `authenticate_user` an error instead of `None`.
 
 ## 0.98.0
 

@@ -1,0 +1,9 @@
+{% if problems | length > 0 %}
+<section class="card list-card" aria-label="Wrong rows">
+  <div class="card-head"><h2>What is wrong</h2></div>
+  <div class="table-wrap"><table class="table list-table">
+  <thead><tr><th scope="col">Line</th><th scope="col">Column</th><th scope="col">Why</th></tr></thead>
+  <tbody>{% for p in problems %}<tr><td data-label="Line">{{ p.line }}</td><td data-label="Column">{% if p.column %}{{ p.column }}{% else %}<span class="faint">The row</span>{% endif %}</td><td data-label="Why">{{ p.why }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}

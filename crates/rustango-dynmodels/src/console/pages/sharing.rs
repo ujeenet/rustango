@@ -57,7 +57,7 @@ impl Role {
 
 /// The roles' tables; `None` for an admin without roles, or an app that
 /// keeps its own.
-fn store_of(page: &Page) -> Option<Store> {
+pub(super) fn store_of(page: &Page) -> Option<Store> {
     let store = Store::of(&page.ctx, page.who.as_ref());
     #[cfg(feature = "tenancy")]
     if matches!(store, Some(Store::Tenant)) && rustango::__dynmodels::app_keeps_rights() {

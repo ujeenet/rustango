@@ -14,7 +14,7 @@
 <div class="record-layout">
 <div class="record-main">
   <section class="card list-card" aria-label="Columns">
-    <div class="card-head"><h2>Columns <span class="count-badge">{{ columns | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/new-column">Add a column</a>{% endif %}</div>
+    <div class="card-head"><h2>Columns <span class="count-badge">{{ columns | length }}</span></h2>{% if may_change %}<div class="action-row"><a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/new-formula">Calculate a column</a> <a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/new-column">Add a column</a></div>{% endif %}</div>
     <div class="table-wrap">
     <table class="table list-table">
       <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Rules</th><th scope="col">Default</th>{% if may_change %}<th class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
@@ -22,8 +22,8 @@
       {% for c in columns %}
       <tr>
         <td data-label="Name"><code>{{ c.name }}</code>{% if c.key %} <span class="badge plain">Key</span>{% endif %}</td>
-        <td data-label="Type">{{ c.kind }}{% if c.link %} to {% if c.link.url %}<a href="{{ c.link.url }}">{{ c.link.label }}</a>{% else %}{{ c.link.label }}{% endif %}<br><small class="faint">{{ c.link.on_delete }}</small>{% endif %}{% if c.choices | length > 0 %}<br><small class="faint">Only: {{ c.choices | join(sep=", ") }}</small>{% endif %}</td>
-        <td data-label="Rules">{% if c.key %}Numbered by itself{% elif c.required and c.unique %}Required, no two the same{% elif c.required %}Required{% elif c.unique %}No two the same{% else %}<span class="faint">None</span>{% endif %}</td>
+        <td data-label="Type">{{ c.kind }}{% if c.link %} to {% if c.link.url %}<a href="{{ c.link.url }}">{{ c.link.label }}</a>{% else %}{{ c.link.label }}{% endif %}<br><small class="faint">{{ c.link.on_delete }}</small>{% endif %}{% if c.formula %}<br><small class="faint">= <code>{{ c.formula }}</code></small>{% endif %}{% if c.choices | length > 0 %}<br><small class="faint">Only: {{ c.choices | join(sep=", ") }}</small>{% endif %}</td>
+        <td data-label="Rules">{% if c.key %}Numbered by itself{% elif c.formula %}Calculated{% elif c.required and c.unique %}Required, no two the same{% elif c.required %}Required{% elif c.unique %}No two the same{% else %}<span class="faint">None</span>{% endif %}</td>
         <td data-label="Default">{% if c.default %}{{ c.default }}{% else %}<span class="faint">None</span>{% endif %}</td>
         {% if may_change %}<td class="col-actions">{% if not c.key %}<a class="btn-row-action" href="{{ base }}/{{ id }}/column/{{ c.name }}" aria-label="Change {{ c.name }}">Change</a>{% endif %}</td>{% endif %}
       </tr>

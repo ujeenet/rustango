@@ -220,6 +220,16 @@ impl ApiError {
         Self::logged(StatusCode::SERVICE_UNAVAILABLE, context, cause).with_retry_after(1)
     }
 
+    /// The same for a page. Used where a second factor cannot be checked: the
+    /// answer is always "try again", never a refusal of the code.
+    #[cfg(any(
+        feature = "tenancy",
+        all(feature = "admin", any(feature = "totp", feature = "sso"))
+    ))]
+    pub(crate) fn page_outage(context: &str, cause: impl std::fmt::Display) -> Response {
+        crate::http::error_pages::with_page_words(Self::outage(context, cause).into_response())
+    }
+
     /// A failed database call: a lost conflict (deadlock, lock timeout,
     /// serialization failure, `SQLITE_BUSY`, no free connection) or a database
     /// that is away is a `503`, a
@@ -240,10 +250,8 @@ impl ApiError {
         if status.is_server_error() {
             return Self::logged(status, context, e);
         }
-        Self::from_status(
-            status,
-            crate::error::body::client_error_body(context, e, true),
-        )
+        let logged = crate::error::body::client_error_body(context, e, true);
+        Self::from_status(status, crate::sql::broken_rule_here(e).unwrap_or(logged))
     }
 
     /// The `503` for an error that carries a lost conflict or a database that

@@ -14,7 +14,12 @@ impl DynModel {
     pub fn viewset(&self, fields: &[&str]) -> Result<ViewSet, DynModelError> {
         self.key()?;
         self.check_fields(fields)?;
-        let set = rustango::__dynmodels::viewset(self.schema, fields, &self.pin);
+        let set = rustango::__dynmodels::viewset(
+            self.schema,
+            fields,
+            &self.pin,
+            self.links.rules.clone(),
+        );
         Ok(match self.read_only {
             true => set.read_only(),
             false => set,

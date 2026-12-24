@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use rustango::core::{FieldType, SqlValue};
+use rustango::core::{FieldSchema, FieldType, Op, SqlValue};
 use rustango::sql::Pool;
 use serde_json::Value;
 
@@ -73,41 +73,29 @@ impl CsvExport {
     pub async fn write<W: Write>(
         &self,
         query: DynQuerySet,
-        out: W,
+        mut out: W,
         pool: &Pool,
     ) -> Result<u64, DynModelError> {
-        let mut csv = csv::WriterBuilder::new()
-            .delimiter(self.delimiter)
-            .from_writer(out);
-        let (fields, by) = query.clone().pages()?;
-        let mut names = csv::StringRecord::new();
-        fields.iter().for_each(|f| names.push_field(&f.name));
-        csv.write_record(&names).map_err(failed)?;
-        let mut count = 0;
-        let mut after: Option<SqlValue> = None;
-        loop {
-            let mut page = query.clone();
-            if let Some(key) = by {
-                if let Some(last) = after.take() {
-                    page = page.filter_op(key.name, rustango::core::Op::Gt, last);
-                }
-                page = page.also(key).order_by_asc(key.name).limit(PAGE);
-            }
-            let rows = page.fetch(pool).await?;
-            for row in &rows {
-                let cells = fields.iter().map(|f| self.cell(f, row));
-                csv.write_record(cells).map_err(failed)?;
-            }
-            count += rows.len() as u64;
-            let last = by.zip(rows.last());
-            after = last
-                .and_then(|(key, row)| DynValue::Int(row.get(key.name)?.as_i64()?).as_type(key.ty));
-            if after.is_none() || (rows.len() as i64) < PAGE {
-                break;
-            }
+        let mut parts = self.parts(query)?;
+        while let Some(part) = parts.next(pool).await? {
+            out.write_all(&part).map_err(failed)?;
         }
-        csv.flush().map_err(failed)?;
-        Ok(count)
+        out.flush().map_err(failed)?;
+        Ok(parts.rows)
+    }
+
+    /// The file of [`Self::write`] in parts, to send while it is read.
+    pub(crate) fn parts(&self, query: DynQuerySet) -> Result<CsvParts, DynModelError> {
+        let (fields, by) = query.clone().pages()?;
+        Ok(CsvParts {
+            export: self.clone(),
+            query,
+            fields,
+            by,
+            after: None,
+            at: At::Start,
+            rows: 0,
+        })
     }
 
     fn cell(&self, column: &Picked, row: &DynRow) -> String {
@@ -125,5 +113,61 @@ impl CsvExport {
             return format!("'{text}");
         }
         text
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum At {
+    Start,
+    Middle,
+    End,
+}
+
+/// A CSV file that is read part by part.
+pub(crate) struct CsvParts {
+    export: CsvExport,
+    query: DynQuerySet,
+    fields: Vec<Picked>,
+    /// The key the parts follow.
+    by: Option<&'static FieldSchema>,
+    after: Option<SqlValue>,
+    at: At,
+    rows: u64,
+}
+
+impl CsvParts {
+    /// The next rows as text, the names of the columns first; `None` at the end.
+    pub(crate) async fn next(&mut self, pool: &Pool) -> Result<Option<Vec<u8>>, DynModelError> {
+        if self.at == At::End {
+            return Ok(None);
+        }
+        let mut csv = csv::WriterBuilder::new()
+            .delimiter(self.export.delimiter)
+            .from_writer(Vec::new());
+        if self.at == At::Start {
+            let names = self.fields.iter().map(|f| f.name.as_str());
+            csv.write_record(names).map_err(failed)?;
+        }
+        let mut page = self.query.clone();
+        if let Some(key) = self.by {
+            if let Some(last) = self.after.take() {
+                page = page.filter_op(key.name, Op::Gt, last);
+            }
+            page = page.also(key).order_by_asc(key.name).limit(PAGE);
+        }
+        let rows = page.fetch(pool).await?;
+        for row in &rows {
+            let cells = self.fields.iter().map(|f| self.export.cell(f, row));
+            csv.write_record(cells).map_err(failed)?;
+        }
+        self.rows += rows.len() as u64;
+        let last = self.by.zip(rows.last());
+        self.after =
+            last.and_then(|(key, row)| DynValue::Int(row.get(key.name)?.as_i64()?).as_type(key.ty));
+        let more = self.after.is_some() && rows.len() as i64 == PAGE;
+        self.at = if more { At::Middle } else { At::End };
+        csv.into_inner()
+            .map(Some)
+            .map_err(|e| failed(e.into_error()))
     }
 }

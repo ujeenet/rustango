@@ -940,9 +940,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
         (format!("{admin_prefix}/{}", model.table), None)
     };
     let title = if pk_locked {
-        format!("Edit {}", model.display_label())
+        format!("Edit {}", state.labels(model).0)
     } else {
-        format!("New {}", model.display_label())
+        format!("New {}", state.labels(model).0)
     };
 
     let admin_cfg = model
@@ -1144,12 +1144,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         .collect();
 
     let ctx = serde_json::json!({
-        "model": {
-            "name": model.name,
-            "table": model.table,
-            "label": model.display_label(),
-            "label_plural": model.display_label_plural(),
-        },
+        "model": state.named(model),
         "title": title,
         "action": action,
         "edit_pk_path": edit_pk.as_deref().map(pk_segment),

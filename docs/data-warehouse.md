@@ -71,8 +71,9 @@ rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tabl
 ```
 
 **2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, `dyn_import` how
-far an import is, `dyn_refresh` how old a summary table is, and `dyn_function` the formulas with a name. The first
-command copies the crate's migrations into your project. The second one runs them, also for each tenant:
+far an import is, `dyn_upload` the files that people import in the admin, `dyn_refresh` how old a summary table is, and
+`dyn_function` the formulas with a name. The first command copies the crate's migrations into your project. The second
+one runs them, also for each tenant:
 
 ```bash
 cargo run -- dynmodels sync
@@ -154,13 +155,14 @@ Everything is on the page of the table:
 |---|---|---|
 | Add a column | **Add a column** | Are there rows already? Then a required column needs a default. |
 | Change or rename a column | **Change** in its line | A shorter text can cut data. The page asks you first. |
+| Let the database calculate a column | **Calculate a column** | See [Type a formula](#type-a-formula). |
 | Drop a column | **Change**, then **Drop the column…** | Its data goes from every row. |
 | Find rows faster | **Add an index** | Choose the columns you search by. |
 | Keep wrong rows out | **Add a rule** | Such as: `price` is at least 0. |
-| Give the table another name | **Rename** | The rows, the rights and the history come along. |
+| Give the table another name | **Rename** | The rows, the rights and the history come along. So do the names of its indexes and rules. |
 | Say who may open it | **Who may see and edit this** | One choice for each role. |
 | Drop the table | **Drop the table…** | You see what goes: the rows, the rights. A table that is still used stays. |
-| See who did what | Look at **History** | The newest change is at the top. |
+| See who did what | Look at **History** | The newest change is at the top. It also tells who may see the table now, and who let them in. |
 
 On the page **Tables** there is one more button, **Link two tables**. Use it for [many to many](#many-to-many).
 
@@ -169,6 +171,104 @@ On the page **Tables** there is one more button, **Link two tables**. Use it for
 
 **"Someone else changed this table"?** A colleague was faster. Look at the table again, then repeat your change. Nothing
 of theirs is lost.
+
+### Type a formula
+
+Some values nobody should type. The total of an order is its price times its amount. Press **Calculate a column** on the
+page of the table, give it a name, and write the formula:
+
+```text
+round(price * amount, 2)
+```
+
+Beside the box you see the columns you may use, all functions with an example, and how to write a formula. Then press
+**Look at the result**. You see the first 10 rows and what the formula gives there. Nothing is saved yet.
+
+[![A formula with its result for the first rows](img/warehouse-formula-light.png)](img/warehouse-formula-light.png)
+
+A typing mistake? The page marks the word and says why:
+
+[![The word amont is marked: there is no such column](img/warehouse-formula-wrong.png)](img/warehouse-formula-wrong.png)
+
+To change the formula later, press **Change** in the line of the column. The database then works out every row again, so
+on a big table this takes a while.
+
+The same box is in two more places:
+
+- **Add a rule**: for a rule that the lists cannot say, such as `price >= 0 and price <= list_price * 2`. The look shows
+  which rows fit it already.
+- **Add an index**: for an index over only some rows, such as `paid = false`. PostgreSQL and SQLite can do it. MySQL and
+  MariaDB cannot, so there is no box there.
+
+What a formula can do is in [Calculate](#calculate).
+
+### Import and export rows
+
+**Export** is above the rows of every table you may see. Search or filter first: the file gets the rows the list shows, on
+all its pages. The file is safe to open in a spreadsheet. Is it for a program? Then tick the box on the page: every text is
+written [as it is](#export-a-csv).
+
+**Import** is there if you may add rows. It takes four steps:
+
+1. **Upload** the CSV file. Its first line has the names of the columns.
+2. **Choose** which column of the file goes where. Columns with the same name are found by themselves. The page checks the
+   first 1000 rows and tells you which lines are wrong, and why.
+3. **Decide.** Is one row wrong? Then save nothing, or save the good rows. Is a row there already? With a column that has no
+   two the same, such as an article number, the import can update that row. For this you need the right to change rows.
+4. Press **Import**. A worker does it, and the page shows how far it is. You may close the page. The import goes on.
+
+[![Step 2: the columns of the file, and one wrong row](img/warehouse-import-light.png)](img/warehouse-import-light.png)
+
+At the end you see how many rows are saved, and the first 100 wrong ones with their line and the reason. "Save nothing" and
+some rows are wrong? Then you can still press **Save the good rows**, or choose the columns again.
+
+**The server stopped in the middle?** The import goes on by itself. If nothing happens for 10 minutes, the page has the
+button **Try again**. It goes on from where it stopped, and saves no row twice.
+
+**Somebody changed the table meanwhile?** A new name of the table or of a column does no harm: the import follows it. A
+column that you chose and that is gone stops the import, with a clear text.
+
+**Your rights are asked again** when the worker begins, and each time it goes on. Did you lose the right to add rows, or was
+your login turned off? Then no more rows are saved.
+
+Only the person who uploaded a file, and a superuser, can open its import. A link to a table that you may not see is not in
+the list of columns, because the answer would tell you which rows are there.
+
+**For the developer.** An import needs two things from your app: a [storage](files.md) for the files, and a
+[job queue](jobs.md) in the database:
+
+```rust
+use rustango::jobs::JobRegistry;
+use rustango::storage::BoxedStorage;
+use rustango_dynmodels::{Console, DynModelError};
+
+/// Call it at start, in the servers and in the workers. `disk` must be one that all of them can reach.
+pub async fn with_imports(queue: &impl JobRegistry, disk: BoxedStorage) -> Result<(), DynModelError> {
+    let console = Console::new("ud_")?.storage(disk).max_upload(50 << 20);
+    console.jobs(queue).await;
+    console.install()
+}
+```
+
+`queue` is your `DatabaseJobQueue`, or `TenantJobs` in an app with tenants. `Cli::jobs` and `Cli::tenant_jobs` also show it
+to the admin. If you build the router yourself, add the queue as an `Extension`.
+
+| Option | What it does | Default |
+|---|---|---|
+| `storage(disk)` | Where the files wait, in the folder `dyn-imports/`. | None: the page says that it is missing |
+| `max_upload(bytes)` | The largest file. A worker holds the whole file in memory. | 20 MB |
+
+- A file is removed when its rows are saved, or when you throw it away. What nobody touches for 7 days goes with the next
+  upload.
+- Does your app have a body limit, such as `BodyLimitLayer`? Then it must let the file through too.
+- An import of a tenant runs in that tenant's queue and uses only that tenant's database.
+- Does your app have its own rules for single rows of a table, such as "only your own orders"? Then that table has no
+  import. Such a rule asks the request who is there, and a worker has no request.
+- The rights are asked again for users of the tenant and of the admin. An operator, or a login that only your app knows,
+  is asked on the page and not again by the worker.
+- A file with far more columns than the table may have is refused.
+- With "Save nothing" all rows are saved in one transaction. On SQLite the page shows no progress then, because SQLite lets
+  only one write at a time.
 
 ### A login for the pages
 
@@ -182,7 +282,8 @@ These are the rights a person needs. Give them to a role, on the [permission pag
 | `dyn_table.delete` | **Drop the table…**, together with `ud_parts.delete`. |
 | `ud_parts.view`, `.add`, `.change`, `.delete` | The rows of the table `ud_parts`. |
 
-The choice **Who may see and edit this** writes the last line for you. You can only share what you may do yourself. Later
+The choice **Who may see and edit this** writes the last line for you. Only people with `dyn_table.change` see it, because
+it names the roles. You can only share what you may do yourself. Later
 changes for a role you are in are made by a superuser, so nobody gives rights to themselves. The choices are saved all
 together or not at all. With more than 200 roles, the page shows 200 at a time, with a link to the next ones.
 
@@ -423,6 +524,9 @@ pub async fn faster_and_safer(tables: &TableEditor) -> Result<DynTable, DynModel
 
 An index can also be `unique()`. PostgreSQL has more: `method(DynIndexMethod::Gin)` for JSON columns, `Hash`, `Brin`, and
 `include(..)`. `only(condition)` builds an index over a part of the rows, on PostgreSQL and SQLite.
+
+Does a row break a rule? Then the admin and the REST API say which one, by its name and formula. They say nothing of a
+rule over a secret column.
 
 ## Calculate
 
@@ -1271,6 +1375,10 @@ pub async fn change_customers(tables: &TableEditor) -> Result<(), DynModelError>
 - **No surprise from outside.** Did somebody change the table by hand, with a database tool? Then you get `Drifted`, and
   the editor does not touch it. `check(name)` looks without changing anything.
 
+**A rename is a small rebuild.** Indexes, rules and links that got their name from the table get the new name too, so
+the old name is free for a new table. The database makes them again, which takes a while on a big table. A name that you
+chose in code stays.
+
 **Rights follow the table.** People hold rights such as `ud_customers.view`. Drop the table, and those rights are deleted
 with it, in the same step. So a new table with the old name starts closed. Rename the table, and the rights get the new
 name. Does your app keep rights in its own tables, with a [permission source](auth-backends.md)? The editor cannot delete
@@ -1343,6 +1451,9 @@ pub fn warehouse_api() -> Result<axum::Router, DynModelError> {
     Ok(DynRouter::new(specs).tenant_router("/api/tables").require_auth(logins))
 }
 ```
+
+A link is safe here too. Somebody may write orders but not see customers. Then they cannot put a new customer into an
+order: each number gets the same answer, so nobody can find out which customers there are.
 
 Do not forget `.require_auth(..)`. It finds out who is calling. Without it nobody is signed in, so every answer is a
 refusal.
