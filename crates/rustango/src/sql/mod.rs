@@ -332,16 +332,18 @@ pub(crate) use pool::tag_role;
 pub(crate) use pool::tag_tenant_database;
 #[cfg(feature = "_dynmodels")]
 pub(crate) use pool::tenant_schema_of;
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) use pool::within;
 pub(crate) use pool::PoolId;
 #[cfg(any(feature = "_dynmodels", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use pool::STEP_TIMEOUT;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
-#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
-pub(crate) use pool::{within, STEP_TIMEOUT};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

@@ -1420,7 +1420,7 @@ mod tests {
     #[tokio::test]
     async fn a_lookup_on_a_silent_registry_ends_as_an_outage() {
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
-        let limit = pool.acquire_timeout() + crate::sql::STEP_TIMEOUT;
+        let limit = pool.acquire_timeout() + std::time::Duration::from_secs(5);
         let (parts, ()) = http::Request::new(()).into_parts();
         let chain = ChainResolver::new().push(Silent);
         tokio::time::pause();
