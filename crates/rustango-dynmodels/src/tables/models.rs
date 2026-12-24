@@ -107,6 +107,7 @@ fn known(table: &str, kind: &str, format: i64) -> Result<(), DynModelError> {
 
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 impl crate::DynSpecSource for DynTable {
+    const LABEL_FIELD: Option<&'static str> = Some("label");
     const GATE_FIELDS: &'static [&'static str] = &["state", "kind", "format"];
 
     /// Only a ready table is served, and none of an unknown format.

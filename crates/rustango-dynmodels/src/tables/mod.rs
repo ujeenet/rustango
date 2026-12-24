@@ -111,7 +111,7 @@ pub struct TableEditor {
 }
 
 impl TableEditor {
-    fn build(rules: &TableRules, target: DdlTarget) -> Self {
+    pub(crate) fn build(rules: &TableRules, target: DdlTarget) -> Self {
         Self {
             rules: rules.clone(),
             target,
