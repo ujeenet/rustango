@@ -462,15 +462,15 @@ mod b_f728f8a9 {
 }
 
 // use rustango::core::funcs::{
-mod b_ca68c24a {
+mod b_ce4e94c6 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             use rustango::core::funcs::{
-                now, trunc_date, trunc_month,
+                bucket, now,
                 extract_year, extract_month, extract_weekday,
             };
-            use rustango::core::F;
+            use rustango::core::{DateKind, F};
 
             let id: i64 = 42;
             // 1. Stamp server-side current time on write.
@@ -495,13 +495,9 @@ mod b_ca68c24a {
                 .where_(Signup::weekday.eq(5_i64))            // 5 = Friday (0=Sun)
                 .fetch(&pool).await?;
 
-            // 4. For range filters where you'd be tempted to write
-            // `created_at >= trunc_year(now())` directly: don't. The function
-            // builders for `Trunc*` return text on MySQL/SQLite (see caveats
-            // below), so a column-vs-trunc comparison in WHERE only behaves
-            // well on PG. Compute the boundary in Rust instead and pass it as a
-            // typed literal — works the same on every backend and uses the
-            // index on `created_at`:
+            // 4. To filter on a range, compare the plain column with a time you work
+            // out in Rust. The database can then use the index on `created_at`. A
+            // function around the column would make it read every row.
             use chrono::{Datelike, TimeZone};
             use rustango::sql::UpdaterPool as _;
             let this_year = chrono::Utc::now().year();
@@ -511,18 +507,12 @@ mod b_ca68c24a {
                 .where_(Order::created_at.gte(year_start))
                 .fetch(&pool).await?;
 
-            // 5. `Trunc*` shines on the *write* side. `trunc_date` is the
-            // one trunc-family builder with identical SQL on every dialect
-            // (`DATE(x)`) — handy for grouping by day without the type-divergence
-            // caveat the year/month variants carry.
+            // 5. `bucket` gives the first day of the month (or week, year, …). Store it
+            // in a DATE column, or group by it: see "Sales per month" under Aggregations.
             Order::objects()
                 .update()
-                .set_expr("day_bucket", trunc_date(F("created_at")))     // DATE column on every backend
-                .set_expr("month_bucket", trunc_month(F("created_at")))  // see caveat
+                .set_expr("day_bucket", bucket(F("created_at"), DateKind::Month))
                 .execute(&pool).await?;
-            // `month_bucket` should be `TIMESTAMPTZ` on PG and `VARCHAR(10)` /
-            // `TEXT` on MySQL/SQLite — parse client-side when reading if you
-            // need a typed `chrono::NaiveDate`.
         };
         Ok(())
     }
@@ -664,6 +654,76 @@ mod b_c5dd2d88 {
                 .values(&["author_id"])
                 .annotate("n", count_all().into())
                 .compile()?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::aggregates::{avg, sum};
+mod b_38c360f2 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::aggregates::{avg, sum};
+            use rustango::core::funcs::decimal_div;
+
+            let rows = Sale::objects()
+                .aggregate()
+                .annotate("revenue", sum(Sale::price.f() * Sale::qty).into())
+                .annotate("pieces", sum(Sale::qty.f() * 2_i64).default(0_i64).into())
+                .annotate("price_per_kilo", avg(decimal_div(Sale::price.f(), Sale::kilos.f())).into())
+                .fetch(&pool).await?;
+            let revenue = &rows[0]["revenue"]; // SqlValue::Decimal
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::aggregates::{count_all, sum};
+mod b_e51cd9ab {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::aggregates::{count_all, sum};
+            use rustango::core::funcs::bucket;
+            use rustango::core::{DateKind, WeekStart};
+
+            let per_month = Sale::objects()
+                .aggregate()
+                .group_by_expr("month", bucket(Sale::placed_at.f(), DateKind::Month))
+                .annotate("sales", count_all().into())
+                .annotate("revenue", sum(Sale::price.f() * Sale::qty).into())
+                .order_by(&[("month", false)])
+                .fetch(&pool).await?;
+            // [{month: 2026-01-01, sales: 12, revenue: 340.00}, {month: 2026-02-01, …}]
+
+            // Weeks that start on Monday, by the clock of a shop in India (+05:30).
+            let india = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+            let week = bucket(Sale::placed_at.f(), DateKind::Week(WeekStart::Monday)).zone(india);
+            let per_week = Sale::objects()
+                .aggregate()
+                .group_by_expr("week", week)
+                .annotate("sales", count_all().into())
+                .fetch(&pool).await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::aggregates::count_all;
+mod b_356ea66a {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::aggregates::count_all;
+            use rustango::core::funcs::upper;
+
+            let rows = Author::objects()
+                .aggregate()
+                .group_by_expr("initials", upper(Author::name.f()))
+                .annotate("n", count_all().into())
+                .order_by(&[("n", true)])
+                .fetch(&pool).await?;
         };
         Ok(())
     }

@@ -24,6 +24,11 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Link two tables](#link-two-tables)
 - [Many to many](#many-to-many)
 - [Indexes and rules](#indexes-and-rules)
+- [Calculate](#calculate)
+- [Join two tables](#join-two-tables)
+- [Recipes](#recipes)
+- [Import a CSV](#import-a-csv)
+- [Export a CSV](#export-a-csv)
 - [Change a table safely](#change-a-table-safely)
 - [Who changed what](#who-changed-what)
 - [Several tenants](#several-tenants)
@@ -62,8 +67,9 @@ rustango = { version = "0.99", features = ["batteries", "postgres"] }
 rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tables"] }
 ```
 
-**2. Make its two own tables.** `dyn_table` holds the specs, and `dyn_change` holds the history. The first command
-copies the crate's migrations into your project. The second one runs them, also for each tenant:
+**2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, and `dyn_import` how
+far an import is. The first command copies the crate's migrations into your project. The second one
+runs them, also for each tenant:
 
 ```bash
 cargo run -- dynmodels sync
@@ -275,20 +281,20 @@ pub async fn first_customers(tables: &TableEditor) -> Result<Vec<DynRow>, DynMod
 Everything else you can do with rows is in [Runtime models](runtime-models.md#query-and-write): filters, totals, updates
 and deletes.
 
-**Is your value a text from a form or a CSV file?** `value_from_text` turns it into the right type for the column, and
-refuses `"abc"` for a number:
+**Is your value a text from a form?** `value_from_text` turns it into the right type for the column, and
+refuses `"abc"` for a number. For a whole file see [Import a CSV](#import-a-csv).
 
 ```rust
 use rustango_dynmodels::{DynModel, DynModelError};
 use serde_json::{Map, Value};
 
-/// One line of a CSV file as a row. `header` holds the column names.
-pub fn csv_row(
+/// A sent form as a row. `names` holds the column names.
+pub fn form_row(
     model: &DynModel,
-    header: &[&str],
-    line: &[&str],
+    names: &[&str],
+    texts: &[&str],
 ) -> Result<Map<String, Value>, DynModelError> {
-    let cells = header.iter().zip(line);
+    let cells = names.iter().zip(texts);
     cells
         .map(|(column, text)| Ok(((*column).to_owned(), model.value_from_text(column, text)?)))
         .collect()
@@ -415,6 +421,358 @@ pub async fn faster_and_safer(tables: &TableEditor) -> Result<DynTable, DynModel
 An index can also be `unique()`. PostgreSQL has more: `method(DynIndexMethod::Gin)` for JSON columns, `Hash`, `Brin`, and
 `include(..)`. `only(condition)` builds an index over a part of the rows, on PostgreSQL and SQLite.
 
+## Calculate
+
+<!-- screenshot: the formula field with its live result type, light and dark -->
+
+The price and the quantity are there. Who multiplies them? You could, in every report, and one day somebody forgets. A
+**calculated column** does it for you. You give a formula, and the database keeps the result up to date. Nobody can write
+a wrong total into it.
+
+A person types the formula as text, and `DynExpr::parse` reads it:
+
+```rust
+use rustango_dynmodels::{DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec};
+use rustango_dynmodels::{DynRow, DynTable, DynType, ReflectOptions, TableEditor};
+use serde_json::json;
+
+pub async fn make_lines(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+    let price = DynColumn::new(DynIdent::column("price")?, DynType::Decimal).decimal(10, 2);
+    let columns = vec![
+        DynColumn::id(DynIdent::column("id")?),
+        DynColumn::new(DynIdent::column("product")?, DynType::String).max_length(40),
+        price,
+        DynColumn::new(DynIdent::column("qty")?, DynType::I32),
+        DynColumn::new(DynIdent::column("sold_at")?, DynType::DateTime).default_now(),
+    ];
+    let spec = DynModelSpec::new(DynIdent::new("ud_lines")?, columns)
+        .calculated(DynIdent::column("total")?, DynExpr::parse("price * qty")?)?
+        .calculated(DynIdent::column("month")?, DynExpr::parse("start_of_month(sold_at)")?)?;
+    tables.create(&spec, "Order lines").await
+}
+
+pub async fn sell_tea(tables: &TableEditor) -> Result<DynRow, DynModelError> {
+    let lines = tables.model("ud_lines", ReflectOptions::default()).await?;
+    let row = json!({"product": "tea", "price": "2.50", "qty": 4});
+    // The answer holds `total`, 10.00. Nobody sent it.
+    lines.insert(row.as_object().unwrap(), tables.pool()).await
+}
+```
+
+You do not choose the type of the column. The formula knows it: `price * qty` is a decimal, `start_of_month` is a date.
+`formula.result(&spec)` tells you before you save, so a form can show it while the user types.
+
+The table is already there, with rows in it? `set_formula` adds the column and fills it in for every row. Call it again to
+change the formula:
+
+```rust
+use rustango_dynmodels::{DynExpr, DynIdent, DynModelError, DynTable, TableEditor};
+
+pub async fn size_of_a_sale(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+    let lines = DynIdent::new("ud_lines")?;
+    let formula = DynExpr::parse("if(price * qty >= 100, 'big', qty > 10, 'many', 'small')")?;
+    tables.set_formula(&lines, &DynIdent::column("size")?, formula).await
+}
+```
+
+**What you can write in a formula:**
+
+| You write | You get |
+|---|---|
+| `price`, `` `order` `` | A column. Use backticks when its name is a word of the formula language, such as `null` or `if`. |
+| `5`, `1.20`, `'tea'`, `true` | A plain value. A quote inside a text is doubled: `'it''s'`. |
+| `date('2026-01-31')`, `datetime('2026-01-31T10:00:00Z')` | A plain date, or a date and time. |
+| `+ - *` and brackets | Numbers, as in school. |
+| `a / b` | A decimal with 10 places. Empty when `b` is 0. |
+| `a % b` | What is left of a division of whole numbers. |
+| `round(a, 2)`, `abs(a)` | A rounded number, a number without its minus. |
+| `concat(a, b, ..)` | Texts and whole numbers in one text. |
+| `upper(a)`, `lower(a)`, `trim(a)`, `replace(a, 'x', 'y')`, `substr(a, 1, 3)`, `text(a)` | Text. `substr` counts from 1, and `text` turns a whole number into text. |
+| `year(d)`, `quarter(d)`, `month(d)`, `week(d)`, `weekday(d)`, `day(d)`, `hour(t)`, `minute(t)` | A number. Sunday is 0, and weeks are the ISO weeks. |
+| `date(t)`, `start_of_week(d)`, `start_of_month(d)`, `start_of_quarter(d)`, `start_of_year(d)` | A date. A week starts on Monday. One `start_of…` cannot stand inside another. |
+| `coalesce(a, b, ..)` | The first one that is not empty. |
+| `nullif(a, b)` | Empty when both are the same, else `a`. |
+| `if(question, a, b)` | `a` when the answer is yes, else `b`. More questions go before the `b`: `if(q1, a, q2, b, c)`. |
+
+A question compares with `=`, `<>`, `<`, `<=`, `>` and `>=`, asks `is null` or `is not null`, and joins with `and`, `or`
+and `not`. `DynCondition::parse` reads one for a check or an index: `price > 0 and qty > 0`.
+
+**A mistake gets a clear answer.** `price * ` says "expected a column or a value, found the end", with the place in the
+text. `name + 1` says "it calculates with text: join texts with `concat(a, b)`".
+
+**Good to know:**
+
+- The text never goes to the database. It becomes data first, and the ORM writes the SQL. `price; drop table x` is only a
+  formula that does not read.
+- **Empty stays empty.** `price * qty` is empty when one of them is. Write `coalesce(qty, 0)` if you want a zero.
+- All dates are in UTC. A sale at half past midnight in Paris belongs to the day before.
+- A formula reads the plain columns of its own row. It cannot read another calculated column, the key that the database
+  counts, or a secret.
+- A rename goes into the formula. When you change the type of a column it reads, `change_column` gives the calculated
+  column its new type. With `apply` you call `recalculate()` on the new spec yourself.
+- A decimal keeps at most 28 digits, 12 of them after the point. A result that does not fit refuses the row.
+- You may filter, sort and total by a calculated column, and give it an index. For "no two rows alike" use a unique
+  index, as `unique()` is for plain columns.
+
+## Join two tables
+
+An order holds the number of its customer. A person wants the name. A **join** follows the relation and brings the
+columns of the other table into the row:
+
+```rust
+use rustango_dynmodels::{DynModelError, DynRow, ReflectOptions, TableEditor};
+
+pub async fn orders_with_names(tables: &TableEditor) -> Result<Vec<DynRow>, DynModelError> {
+    let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+    let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+    orders
+        .objects()
+        .join("customer_id", &customers)
+        // The relation is `customer_id`, so the customer is called `customer`.
+        .columns(&["id", "total", "customer.name"])
+        .filter("customer.email__contains", "@example.com")
+        .order_by_asc("customer.name")
+        .fetch(tables.pool())
+        .await
+}
+```
+
+Each row has the keys `id`, `total` and `customer.name`.
+
+- **`join` or `left_join`?** `join` leaves out an order without a customer. `left_join` keeps it, and its
+  `customer.name` is empty.
+- **The name of the other table** is the relation's column without `_id`. A relation in a column `shop` is `shop.name`.
+- **One more step?** Join from the joined table: `.join("customer.region_id", &regions)`, then `customer.region.name`. A
+  query takes 5 joins.
+- **`columns`** picks what you read. Without it a row has the columns of the first table only, as always.
+- A deleted row of a table with soft delete is not joined. A secret column is neither read nor searched.
+- You can join only along a relation, and only tables of one database.
+
+A row has one customer, but a customer has many orders. So start from the table with the relation, the orders.
+
+## Recipes
+
+### The top ten
+
+Which customers bought the most? Group the orders by the customer, add up, and take the first ten:
+
+```rust
+use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
+use rustango::core::SqlValue;
+use std::collections::HashMap;
+
+pub async fn top_ten(
+    tables: &TableEditor,
+) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+    let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+    let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+    orders
+        .objects()
+        .join("customer_id", &customers)
+        .values(&["customer_id", "customer.name"])
+        .annotate("spent", aggregates::sum("total"))
+        // `true` is "the largest first". The number decides between equals.
+        .order_by(&[("spent", true), ("customer_id", false)])
+        .limit(10)
+        .fetch(tables.pool())
+        .await
+}
+```
+
+Group by the number too, not only by the name. There may be two customers called Ada.
+
+### Find duplicates
+
+Somebody typed the same product twice. Group by the column that should be different in every row, and keep the groups
+with more than one:
+
+```rust
+use rustango_dynmodels::{aggregates, DynModel, DynModelError};
+use rustango::core::{Op, SqlValue};
+use rustango::sql::Pool;
+use std::collections::HashMap;
+
+pub async fn duplicates(
+    model: &DynModel,
+    column: &str,
+    pool: &Pool,
+) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+    model
+        .objects()
+        .values(&[column])
+        .annotate("times", aggregates::count_all())
+        .having("times", Op::Gt, 1_i64)
+        .order_by(&[("times", true), (column, false)])
+        .fetch(pool)
+        .await
+}
+```
+
+No rows? Then add a unique index, and it stays that way.
+
+### Many rows at once
+
+One call for a thousand rows is much faster than a thousand calls. `insert_many` writes all rows or none. `upsert_many`
+looks at a key first: is the row there, it is updated; is it not, it is inserted:
+
+```rust
+use rustango_dynmodels::{DynModelError, ReflectOptions, TableEditor};
+use serde_json::{json, Map, Value};
+
+pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> {
+    let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+    let rows: Vec<Map<String, Value>> = [("Ada L.", "ada@example.com"), ("Alan", "alan@example.com")]
+        .into_iter()
+        .map(|(name, email)| json!({"name": name, "email": email}))
+        .filter_map(|row| row.as_object().cloned())
+        .collect();
+    // `email` is unique, so it can tell who is who.
+    customers.upsert_many(&rows, &["email"], tables.pool()).await
+}
+```
+
+- The key is one unique column, or all columns of one unique index. Without one you get `NotUnique`.
+- Only the columns you name are changed. The same key twice in one call? The last row wins.
+- MySQL and MariaDB look at every unique index of the table, not only at yours. With a second one the editor refuses,
+  because the database could change the wrong row.
+- Does a [soft-deleted](runtime-models.md) row have the key? Then you get `Row` with `Deleted` inside. The row stays
+  deleted and unchanged: bring it back first if you want it.
+- One change for many rows: `objects().filter("status", "open").update(&patch, pool)`.
+- A wrong row gives `Row` with its number, and nothing is written.
+
+## Import a CSV
+
+A CSV file is a table as plain text: one row on a line, commas between the cells. Every spreadsheet can save one. The
+first line holds the names of the columns.
+
+**1. Is there no table yet?** Let the file say what it needs. The editor looks at the first 1000 rows and guesses the
+type of each column:
+
+```rust
+use rustango_dynmodels::{CsvImport, DynColumn, DynIdent};
+use rustango_dynmodels::{DynModelError, DynModelSpec, TableEditor};
+
+pub async fn table_for(tables: &TableEditor, csv: &str) -> Result<(), DynModelError> {
+    let mut columns = vec![DynColumn::id(DynIdent::column("id")?)];
+    for column in CsvImport::new().columns(csv.as_bytes())? {
+        // The person knows more than a guess: no two contacts share an address.
+        columns.push(match column.name.as_str() {
+            "email" => column.unique(),
+            _ => column,
+        });
+    }
+    let spec = DynModelSpec::new(DynIdent::new("ud_contacts")?, columns);
+    tables.create(&spec, "Contacts").await?;
+    Ok(())
+}
+```
+
+`Full name` becomes the column `full_name`. A postcode such as `01234` stays a text, because a number would lose the
+zero. A guess is only a guess, so show it to the person first.
+
+**2. Look before you jump.** `preview` reads the first rows and checks them. It writes nothing:
+
+```rust
+use rustango_dynmodels::{CsvImport, DynModel, DynModelError};
+
+pub fn look(model: &DynModel, csv: &str) -> Result<Vec<String>, DynModelError> {
+    let preview = CsvImport::new().preview(model, csv.as_bytes(), 20)?;
+    let problems = preview.problems.iter();
+    Ok(problems.map(|p| format!("line {}: {}", p.line, p.why)).collect())
+}
+```
+
+`preview.columns` tells which column takes which cells, and `preview.rows` holds the rows as texts, for a small table on
+the page. The line numbers are those of the file. Your user opens it and looks at line 7.
+
+**3. Import.** Give it the file itself. It is read piece by piece, so it does not need to fit in the memory:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{CsvImport, CsvReport, DynModel, DynModelError};
+use std::fs::File;
+
+pub async fn import_contacts(
+    model: &DynModel,
+    file: File,
+    upload: i64,
+    pool: &Pool,
+) -> Result<CsvReport, DynModelError> {
+    CsvImport::new()
+        .column("Mail", "email")
+        .skip("Notes")
+        .update_by(&["email"])
+        .keep_good_rows()
+        .resume_as(format!("upload-{upload}"))
+        .run(model, file, pool)
+        .await
+}
+```
+
+| Call | What it does | Without it |
+|---|---|---|
+| `column("Mail", "email")` | The cells under `Mail` go to the column `email`. | By name: `Full name` is `full_name` |
+| `skip("Notes")` | Leaves these cells out. | A header without a column is an error |
+| `update_by(&["email"])` | Updates the row with this key, inserts a new one. The key must be unique. | Always inserts |
+| `keep_good_rows()` | Saves the good rows, and reports the wrong ones. | All rows or none: `NotImported` |
+| `resume_as(name)` | Goes on after a crash, see below. | Starts again |
+| `delimiter(b';')` | What is between two cells. | A comma |
+| `max_bytes(n)`, `max_line(n)` | Refuses a larger file, a longer line. | 100 MB, 1 MB |
+
+The report has `rows`, `saved`, `refused` and the first 100 `problems`.
+
+- An **empty cell** is empty in the table too. If the column must have a value, it gets its default; without a default
+  the row is wrong.
+- Dates are `2026-12-31`, times `2026-12-31T10:00:00Z`, numbers `1234.50` without a comma for the thousands. A file
+  with `31.12.2026` is refused, not guessed. Nobody likes a birthday on the wrong day.
+- The file must be UTF-8 text. In a spreadsheet choose "CSV UTF-8".
+- A cell may have more than one line. Its line ends are saved as `\n`, also when the file has `\r\n`.
+- A quote that is never closed stops the import. Else half of the file would end up in one cell.
+- Rows are written 500 at a time. Without `keep_good_rows` one transaction holds them all, so a very large file keeps
+  it open for long.
+
+**In a job.** A large file takes minutes, so let a [background job](jobs.md) do it. `run` is a plain function, and
+it takes the `pool()` of the job. What if the server stops in the middle?
+
+```text
+  rows    1 …  500     saved, and "500 rows done" with them
+  rows  501 … 1000     saved, and "1000 rows done" with them
+  rows 1001 … 1500     the power goes off: nothing of this part is saved
+        |
+        v
+  the job runs again   "upload-7? 1000 rows are done" -> goes on with row 1001
+```
+
+The rows and the note are saved in one transaction, so no row is there twice. This needs `resume_as` with a name that is
+new for each file, such as the number of the upload. Another file under an old name is refused. The notes are in the
+model `DynImport`; delete old ones when you like.
+
+A job of a tenant with a schema of its own can fill tables, but not make them. So make the table in the request, and
+import in the job.
+
+## Export a CSV
+
+Every query can become a file:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{CsvExport, DynModel, DynModelError};
+
+pub async fn contacts_as_csv(model: &DynModel, pool: &Pool) -> Result<Vec<u8>, DynModelError> {
+    let query = model.objects().columns(&["full_name", "email"]);
+    let mut file = Vec::new();
+    CsvExport::new().write(query, &mut file, pool).await?;
+    Ok(file)
+}
+```
+
+**Why is there a `'` in my file?** A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` as a formula. If a
+stranger typed `=…` as their name, your accountant's computer would run it. So such a text gets a `'` in front, and it
+stays a text. Numbers are left alone. Is the file for a program? Then `CsvExport::new().raw()` writes everything as it is.
+
+Secret columns are left out. A query without an order and a limit is read in parts, so a large table does not fill the
+memory. Any other query is read in one go.
+
 ## Change a table safely
 
 Tables change, and the rows in them should live through it. Each change has its own call:
@@ -426,6 +784,7 @@ Tables change, and the rows in them should live through it. Each change has its 
 | Drop a column | `drop_column` |
 | Rename a column or a table | `rename_column`, `rename_table` |
 | Add or drop an index | `add_index`, `drop_index` |
+| Add a calculated column, or give it a new formula | `set_formula` |
 | Make several changes in one go | `apply(&old, &new, ..)` |
 | Look at the steps before you do them | `plan(&old, &new)` |
 | Change the name for people | `set_label` |
@@ -551,6 +910,7 @@ can show it.
 | Error | What it means | What to do |
 |---|---|---|
 | `InvalidSpec` | The spec cannot be a table. The text says which part: no columns, no key, two columns with one name, a default that does not fit. | Correct that part. Nothing was made. |
+| `Formula` | The text of a formula does not read. `at` is the place of the first wrong letter. | Show the text with that place marked. |
 | `InvalidName` | A name with a space, a capital letter in the prefix, a quote or another sign. | Use `a` to `z`, `0` to `9` and `_`. |
 | `Prefix` | The table's name does not start with your prefix. | Call it `ud_orders`, not `orders`. |
 | `Exists` | A table, view or index has this name. | Choose another name, or change the table that is there. |
@@ -558,7 +918,7 @@ can show it.
 | `Limit` | Too many tables, or too many changes in 24 hours. | Drop a table you do not need, wait, or raise the limit in `TableRules`. |
 | `Busy` | A migration, another change or a long query holds the table. | Try again in a moment. |
 | `WouldLoseData` | The change drops or shortens data. `steps` says where. | Ask the user. Then call again with `DataLoss::Allow`. |
-| `StillUsed` | A table, a view, an index or a check uses it. `by` says which. | Change or drop those first. |
+| `StillUsed` | A table, a view, an index, a check or a formula uses it. `by` says which. | Change or drop those first. |
 | `Stale` | Somebody changed the table after you read it. | Read it again, and look if your change still makes sense. |
 | `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. |
 | `HalfDone` | A change stopped in the middle. | `resume` or `undo`, see below. |
@@ -566,6 +926,12 @@ can show it.
 | `NoTarget` | This login may not change tables. | See [Several tenants](#several-tenants). |
 | `UnknownFormat` | A newer version of the crate wrote this row. | Update the app on this server. |
 | `NotFound` | There is no such table. | Look at `list()`. |
+| `Csv` | The file cannot be read, or a header has no column. `line` tells where. | Look at that line. Name a column, or `skip` it. |
+| `NotImported` | Some rows of the file are wrong, so nothing was saved. | Show the `problems` of the report, or use `keep_good_rows`. |
+| `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
+| `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
+| `Deleted` | The key is the one of a soft-deleted row. | Bring that row back first, or use another key. |
+| `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
 
 ### A half-done change
 
@@ -618,6 +984,9 @@ What each database cannot do:
 | `Gin`, `Hash`, `Brin`, `include` | yes | no | no |
 | A backslash in a default or a rule | yes | no | yes |
 | A UUID as the key | yes | yes | no |
+| `upper` and `lower` of `é` | yes | yes | only `a` to `z` |
+| A formula over a relation with `Cascade` or `SetNull` | yes | no | yes |
+| A backslash in a formula | yes | no | yes |
 
 ## Limits
 
@@ -627,8 +996,9 @@ What each database cannot do:
   small.
 - A column can become longer, or a bigger number. It cannot turn from text into a number: add a new column for that.
 - The key of a table does not change, and a relation does not move to another table.
-- Not there yet: calculated columns, indexes that sort down (`desc`) and `gist` indexes. The spec has a place for them,
-  and the editor refuses them with a clear text.
+- Not there yet: indexes that sort down (`desc`) and `gist` indexes. The spec has a place for them, and the editor
+  refuses them with a clear text.
+- `Drifted` does not see a formula that somebody changed by hand: each database writes a formula in its own way.
 - A trigger you wrote by hand is not looked at. If it names a column you drop, it breaks.
 - `choices` are checked by forms, REST and the runtime model. A program that writes to the database by itself can store
   another text. Use a check to stop that too.
@@ -636,7 +1006,7 @@ What each database cannot do:
 ## Backups and `manage` commands
 
 - Back up the database as you always do. The tables, the specs and the history are all in it.
-- `manage dumpdata` and `loaddata` leave `dyn_table` and `dyn_change` out. A spec without its table would promise
+- `manage dumpdata` and `loaddata` leave `dyn_table`, `dyn_change` and `dyn_import` out. A spec without its table would promise
   something that is not there.
 - `manage flush` does not empty them, for the same reason.
 - `makemigrations` and `dbmigrate make` do not see the tables your users made. They will never write a migration that
@@ -652,6 +1022,9 @@ cargo run --example create_table --features sqlite,tables
 cargo run --example link_tables --features sqlite,tables
 cargo run --example change_table --features sqlite,tables
 cargo run --example console --features sqlite,admin-staff
+cargo run --example calculate --features sqlite,tables
+cargo run --example join_tables --features sqlite,tables
+cargo run --example import_csv --features sqlite,tables
 ```
 
 [Read their code](https://github.com/ujeenet/rustango/tree/main/crates/rustango-dynmodels/examples).

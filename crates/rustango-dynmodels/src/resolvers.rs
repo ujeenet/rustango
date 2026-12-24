@@ -9,7 +9,7 @@ use axum::http::request::Parts;
 use super::model::AdminShape;
 use super::query::Unbound;
 use super::{DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynView, ReflectOptions};
-use rustango::__dynmodels as seam;
+use rustango::__dynmodels::{self as seam, Cell};
 use rustango::sql::Pool;
 
 /// Shapes each view before it is served: permissions, filters, owner.
@@ -213,10 +213,10 @@ impl DynSpecs {
         pool: &Pool,
     ) -> Result<Vec<serde_json::Value>, DynModelError> {
         let field = |f| self.model.field(f).expect("checked in `new`");
-        let fields: Vec<_> = fields.into_iter().map(field).collect();
+        let cells: Vec<_> = fields.into_iter().map(|f| Cell::of(field(f))).collect();
         let pin = seam::TenantPin::of(pool);
         let run = pin.on(pool).expect("a pool's own pin");
-        Ok(run.rows(&query.compile()?, &fields).await?)
+        Ok(run.rows(&query.compile()?, &cells).await?)
     }
 
     /// `name` starts with the prefix, in any case, and is an identifier.

@@ -3,9 +3,18 @@
 
 mod change;
 mod command;
+#[cfg(all(test, feature = "sqlite"))]
+mod csv_tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod data_tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod edge_tests;
+mod export;
+mod import;
 mod lower;
 mod models;
 mod rights;
+mod sheet;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 
@@ -15,11 +24,13 @@ use rustango::sql::{FetcherPool as _, Pool};
 
 use crate::check::invalid;
 use crate::spec::{DynColumn, DynIndex, DynModelSpec, DynOnDelete};
-use crate::{plan, DynIdent, DynModel, DynModelError, DynPlan, ReflectOptions};
+use crate::{plan, DynExpr, DynIdent, DynModel, DynModelError, DynPlan, ReflectOptions};
 use change::Ask;
 
 pub use command::{sync_migrations, MIGRATIONS};
-pub use models::{DynChange, DynState, DynTable};
+pub use export::CsvExport;
+pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
+pub use models::{DynChange, DynImport, DynState, DynTable};
 
 /// What to do about a half-done change.
 const FINISH: &str = "finish it with `resume`, or take it back with `undo`";
@@ -360,7 +371,8 @@ impl TableEditor {
         .await
     }
 
-    /// Give the column of this name the type and rules of `column`.
+    /// Give the column of this name the type and rules of `column`. The
+    /// calculated columns that read it take their new type too.
     ///
     /// # Errors
     /// As [`Self::apply`].
@@ -376,6 +388,25 @@ impl TableEditor {
                 return Err(unknown(table, &column.name));
             };
             *found = column;
+            *s = s.clone().recalculate()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Add the calculated column `column`, or give it a new formula. The
+    /// database fills it in for every row that is there.
+    ///
+    /// # Errors
+    /// As [`DynModelSpec::calculated`] and [`Self::apply`].
+    pub async fn set_formula(
+        &self,
+        table: &DynIdent,
+        column: &DynIdent,
+        formula: DynExpr,
+    ) -> Result<DynTable, DynModelError> {
+        self.edit(table, DataLoss::Refuse, |s| {
+            *s = s.clone().calculated(column.clone(), formula)?;
             Ok(())
         })
         .await
@@ -384,8 +415,8 @@ impl TableEditor {
     /// Drop a column and its data.
     ///
     /// # Errors
-    /// As [`Self::apply`]; [`DynModelError::StillUsed`] while an index or a
-    /// check reads it.
+    /// As [`Self::apply`]; [`DynModelError::StillUsed`] while an index, a
+    /// check or a formula reads it.
     pub async fn drop_column(
         &self,
         table: &DynIdent,
@@ -439,7 +470,7 @@ impl TableEditor {
         .await
     }
 
-    /// Rename a column, also in the table's indexes and checks.
+    /// Rename a column, also in the table's indexes, checks and formulas.
     ///
     /// # Errors
     /// As [`Self::apply`].

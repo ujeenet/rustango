@@ -14,6 +14,7 @@ const NAMES: &[&str] = &[
     "fn apply_change",
     "fn check_cursor_field",
     "fn check_json_path",
+    "fn column_slot",
     "fn install_admin_tables",
     "fn is_credential_name",
     "fn is_lookup",
@@ -24,10 +25,12 @@ const NAMES: &[&str] = &[
     "fn owner_column",
     "fn pool_addr",
     "fn queryset",
+    "fn refuses_values",
     "fn viewset",
     "struct AdminTableName",
     "struct BudgetSpent",
     "struct CatalogError",
+    "struct Cell",
     "struct DdlTarget",
     "struct Found",
     "struct Interner",
@@ -97,6 +100,34 @@ async fn a_pin_gives_no_statement_on_another_pool() {
     assert!(!pin.same(&TenantPin::of(&other)));
     drop(own);
     assert!(pin.is_closed(), "a pin kept a dropped pool open");
+}
+
+/// A slot is written as the column's name, and a formula that doubles its text
+/// stops at the limit instead of filling the memory.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn ddl_names_its_columns_and_has_an_end() {
+    use crate::core::{funcs, DateKind, Expr, Op, WhereExpr};
+    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    let ddl = DdlTarget::own(&pool).unwrap();
+    let day = Expr::Column(column_slot(1, FieldType::Date).unwrap());
+    let text = ddl.expr(&day, &["a", "b"]).unwrap();
+    assert_eq!(text, "\"b\"");
+    let deleted = WhereExpr::ExprCompare {
+        lhs: day.clone(),
+        op: Op::IsNull,
+        rhs: Expr::Literal(true.into()),
+    };
+    let text = ddl.condition(&deleted, &["a", "b"]).unwrap();
+    assert_eq!(text, "\"b\" IS NULL");
+    assert!(column_slot(64, FieldType::Date).is_none());
+
+    let quarter = |e| funcs::bucket(e, DateKind::Quarter).into();
+    let two = (0..2).fold(day.clone(), |e, _| quarter(e));
+    assert!(ddl.expr(&two, &["a", "b"]).is_ok());
+    let many = (0..40).fold(day, |e, _| quarter(e));
+    let why = ddl.expr(&many, &["a", "b"]).unwrap_err();
+    assert!(why.contains("too long"), "{why}");
 }
 
 /// Runtime schemas and migration schemas spend separate budgets.

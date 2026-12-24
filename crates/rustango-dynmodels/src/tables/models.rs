@@ -153,6 +153,32 @@ pub struct DynChange {
     pub steps: Value,
 }
 
+/// How far an import with a name is ([`crate::CsvImport::resume_as`]).
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "dyn_import", app = "dyn", access = "never")]
+#[non_exhaustive]
+pub struct DynImport {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 150, unique)]
+    pub name: String,
+    /// The table it writes to.
+    #[rustango(max_length = 63)]
+    pub target: String,
+    /// Rows of the file that are done.
+    pub read_rows: i64,
+    /// Tells this file from another one.
+    pub mark: i64,
+    /// A [`crate::CsvReport`].
+    pub report: Value,
+    pub finished: bool,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(auto_now, index)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
 // Their rows stay when `flush` empties the app: the live tables do too.
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_table"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_change"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_import"));

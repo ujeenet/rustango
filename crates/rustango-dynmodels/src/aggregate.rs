@@ -4,12 +4,13 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use super::join::{self, Joined, Place};
 use super::model::Refused;
 use super::query::{no_plain_use, Unbound};
 use super::{DynIdent, DynModel, DynModelError, DynQuerySet, TotalsError};
 use rustango::__dynmodels as seam;
 use rustango::core::{
-    AggregateExpr, AggregateQuery, Expr, FieldSchema, FieldType, NullsOrder, Op, OrderItem,
+    AggFunc, AggregateExpr, AggregateQuery, Expr, FieldType, GroupExpr, NullsOrder, Op, OrderItem,
     SqlValue, WhereExpr,
 };
 use rustango::sql::sqlx::Error as SqlxError;
@@ -114,15 +115,16 @@ impl Func {
         }
     }
 
-    fn over(self, column: &'static str) -> AggregateExpr {
-        match self {
-            Self::Count => AggregateExpr::Count(Some(column)),
-            Self::CountDistinct => AggregateExpr::CountDistinct(column),
-            Self::Sum => AggregateExpr::Sum(column),
-            Self::Avg => AggregateExpr::Avg(column),
-            Self::Max => AggregateExpr::Max(column),
-            Self::Min => AggregateExpr::Min(column),
-        }
+    fn over(self, arg: Expr) -> AggregateExpr {
+        let func = match self {
+            Self::CountDistinct => return AggregateExpr::distinct(AggFunc::Count, arg),
+            Self::Count => AggFunc::Count,
+            Self::Sum => AggFunc::Sum,
+            Self::Avg => AggFunc::Avg,
+            Self::Max => AggFunc::Max,
+            Self::Min => AggFunc::Min,
+        };
+        AggregateExpr::over(func, arg)
     }
 }
 
@@ -257,7 +259,14 @@ impl DynAggregateBuilder {
 
     fn plan(self) -> Result<(AggregateQuery, Vec<Cell>), DynModelError> {
         let secrets = self.rows.secrets;
-        let (select, model) = self.rows.compile_parts()?;
+        // The totals name their own columns.
+        let c = self.rows.columns_of_totals().compile_parts()?;
+        let (select, model, joins) = (c.select, c.model, c.joins);
+        let find = |name: &str, takes: &dyn Fn(FieldType) -> bool| {
+            column(&model, &joins, secrets, name, takes)
+        };
+        // Rows cut short are counted from a list, which has no joined columns.
+        let cut = select.limit.is_some() || select.offset.is_some() || select.search.is_some();
         // A negative limit or offset is the error a queryset gives.
         let mut slice = seam::queryset::<Unbound>(model.schema());
         if let Some(n) = self.limit {
@@ -280,12 +289,17 @@ impl DynAggregateBuilder {
         }
         let mut cells: Vec<Cell> = Vec::new();
         for name in self.group.unwrap_or_default() {
-            let f = column(&model, secrets, &name, |ty| !no_plain_use(ty))?;
+            let place = find(&name, &|ty| !no_plain_use(ty))?;
+            let f = place.field();
+            let key = match place {
+                Place::Own(_) => Cow::Borrowed(f.column),
+                Place::Joined(..) => format!("__key{}", cells.len()).into(),
+            };
             cells.push(Cell {
-                key: Cow::Borrowed(f.column),
+                key,
                 name,
                 ty: widest(f.ty),
-                expr: Expr::Column(f.column),
+                expr: place.expr(),
             });
         }
         let group_by = cells.iter().filter_map(|c| match c.expr {
@@ -293,14 +307,22 @@ impl DynAggregateBuilder {
             _ => None,
         });
         let group_by: Vec<&'static str> = group_by.collect();
+        let joined = cells
+            .iter()
+            .filter(|c| matches!(c.expr, Expr::AliasedColumn { .. }));
+        let joined = joined.map(|c| GroupExpr::named(c.key.clone(), c.expr.clone()));
+        let group_by_exprs: Vec<GroupExpr> = joined.collect();
         let mut aggregates = Vec::with_capacity(self.totals.len());
         for (i, (alias, total)) in self.totals.into_iter().enumerate() {
             DynIdent::parse("alias", alias.clone())?;
             let (expr, ty) = match total.column {
                 None => (AggregateExpr::Count(None), FieldType::I64),
                 Some(c) => {
-                    let f = column(&model, secrets, &c, |ty| total.func.takes(ty))?;
-                    (total.func.over(f.column), total.func.gives(f.ty))
+                    let place = find(&c, &|ty| total.func.takes(ty))?;
+                    (
+                        total.func.over(place.expr()),
+                        total.func.gives(place.field().ty),
+                    )
                 }
             };
             // An alias equal to a column could shadow it, and no column has `__`.
@@ -320,8 +342,25 @@ impl DynAggregateBuilder {
             }
         }
 
-        let mut query = AggregateQuery::over_select(select, aggregates);
+        let mut query = if joins.is_empty() || cut {
+            let of_joined = |e: &AggregateExpr| matches!(e, AggregateExpr::Agg { arg, .. } if matches!(**arg, Expr::AliasedColumn { .. }));
+            if !group_by_exprs.is_empty() || aggregates.iter().any(|(_, e)| of_joined(e)) {
+                let why = "totals of a joined column take no limit, offset or search before them";
+                return Err(Refused::Join {
+                    table: model.table().to_owned(),
+                    why: why.to_owned(),
+                }
+                .into());
+            }
+            AggregateQuery::over_select(select, aggregates)
+        } else {
+            let mut query = AggregateQuery::new(select.model, aggregates);
+            query.joins = select.joins;
+            query.where_clause = select.where_clause;
+            query
+        };
         query.group_by = group_by;
+        query.group_by_exprs = group_by_exprs;
         query.limit = self.limit;
         query.offset = self.offset;
         for (key, desc) in self.order {
@@ -380,22 +419,28 @@ impl Cell {
 }
 
 /// `name`'s field, when a total may read it and `takes` its type.
-fn column(
+fn column<'q>(
     model: &DynModel,
+    joins: &'q [Joined],
     secrets: bool,
     name: &str,
-    takes: impl Fn(FieldType) -> bool,
-) -> Result<&'static FieldSchema, DynModelError> {
-    let f = model.field_named(name)?;
+    takes: &dyn Fn(FieldType) -> bool,
+) -> Result<Place<'q>, DynModelError> {
+    let place = join::place(model, joins, name)?;
+    let f = place.field();
     let field = name.to_owned();
     if f.is_credential() && !secrets {
-        let table = model.table().to_owned();
+        let table = match place {
+            Place::Own(_) => model.table(),
+            Place::Joined(j, _) => j.model.table(),
+        }
+        .to_owned();
         return Err(Refused::Credential { table, field }.into());
     }
     if !takes(f.ty) {
         return Err(Refused::NotFilterable { field }.into());
     }
-    Ok(f)
+    Ok(place)
 }
 
 /// `v` as a value of type `ty`, a [`widest`] one; `None` when it is no such

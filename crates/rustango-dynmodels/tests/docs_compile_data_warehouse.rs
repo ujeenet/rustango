@@ -13,18 +13,28 @@ mod common;
 include!("docs_compile/data_warehouse_blocks.rs");
 
 /// The page's fences, by hash: editing one changes its line here.
+use b_0a70ebbe as guessed;
 use b_0f924b2f as history;
+use b_44b73bcf as many;
 use b_502f94ae as indexes;
 use b_53d5fb2c as api;
+use b_7a8cd38d as duplicates;
+use b_7d669c1e as exported;
 use b_7ee646a5 as rights;
+use b_84f962d0 as calculate;
 use b_877acab4 as half_done;
+use b_8c90e347 as imported;
+use b_9e0eaf82 as join;
 use b_a06f003a as rows;
 use b_a3fe83f4 as link;
-use b_aa34c674 as csv;
+use b_ac2441bb as formula;
 use b_b53ceb00 as setup;
 use b_b5c501e6 as pages;
+use b_ba8ac5ce as looked;
 use b_bcf83ce5 as relation;
 use b_c5b3e6fb as change;
+use b_c838ae20 as top;
+use b_cdbcf8fe as form;
 use b_d0e7303b as create;
 
 use rustango_dynmodels::{DynModelError, DynState, ReflectOptions};
@@ -45,7 +55,7 @@ async fn the_story_runs() {
         .await
         .unwrap();
     let header = ["name", "email", "city"];
-    let row = csv::csv_row(&model, &header, &["Linus", "linus@example.com", ""]).unwrap();
+    let row = form::form_row(&model, &header, &["Linus", "linus@example.com", ""]).unwrap();
     assert_eq!(row["city"], json!(null));
     model.insert(&row, &pool).await.unwrap();
 
@@ -87,13 +97,57 @@ async fn the_story_runs() {
         "no such customer"
     );
 
+    let named = join::orders_with_names(&tables).await.unwrap();
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].get("customer.name"), Some(&json!("Ada")));
+    let top = top::top_ten(&tables).await.unwrap();
+    assert_eq!((top.len(), &top[0]["customer.name"]), (1, &"Ada".into()));
+    assert_eq!(many::names_by_email(&tables).await.unwrap(), 2);
+    assert_eq!(model.objects().count(&pool).await.unwrap(), 4);
+    let ada = model.objects().filter("email", "ada@example.com");
+    let ada = ada.first(&pool).await.unwrap().unwrap();
+    assert_eq!(ada.get("name"), Some(&json!("Ada L.")));
+    let twice = duplicates::duplicates(&model, "city", &pool).await.unwrap();
+    assert_eq!((twice.len(), &twice[0]["times"]), (1, &2_i64.into()));
+
+    let text = "Full name,Mail,Zip,Notes\nAda,ada@example.com,01234,\n=1+1,eve@example.com,7,x\n";
+    guessed::table_for(&tables, &text.replace("Mail", "Email"))
+        .await
+        .unwrap();
+    let contacts = tables.model("ud_contacts", ReflectOptions::default()).await;
+    let contacts = contacts.unwrap();
+    let seen = looked::look(&contacts, text).unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("line 1: the table has no column `mail`"));
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("c.csv"), text).unwrap();
+    for _ in 0..2 {
+        let file = std::fs::File::open(folder.path().join("c.csv")).unwrap();
+        let report = imported::import_contacts(&contacts, file, 7, &pool).await;
+        assert_eq!(report.unwrap().saved, 2);
+    }
+    let file = exported::contacts_as_csv(&contacts, &pool).await.unwrap();
+    let want = "full_name,email\nAda,ada@example.com\n'=1+1,eve@example.com\n";
+    assert_eq!(String::from_utf8(file).unwrap(), want);
+
     change::change_customers(&tables).await.unwrap();
     let story = history::story(&tables).await.unwrap();
     assert_eq!(story.len(), 4);
     assert!(story[0].starts_with("anna at "), "{story:?}");
+    calculate::make_lines(&tables).await.unwrap();
+    let line = calculate::sell_tea(&tables).await.unwrap();
+    assert_eq!(line.get("total"), Some(&json!("10.00")));
+    formula::size_of_a_sale(&tables).await.unwrap();
+    let lines = tables
+        .model("ud_lines", ReflectOptions::default())
+        .await
+        .unwrap();
+    let line = lines.objects().first(&pool).await.unwrap().unwrap();
+    assert_eq!(line.get("size"), Some(&json!("small")));
+
     half_done::finish_all(&tables).await.unwrap();
     let all = tables.list().await.unwrap();
-    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 4);
+    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 6);
     api::warehouse_api().unwrap();
 
     pages::turn_the_pages_on().unwrap();
@@ -106,6 +160,7 @@ fn the_page_explains_every_error_of_a_change() {
     let page = include_str!("../../../docs/data-warehouse.md");
     for error in [
         "InvalidSpec",
+        "Formula",
         "InvalidName",
         "Prefix",
         "Exists",
@@ -120,6 +175,12 @@ fn the_page_explains_every_error_of_a_change() {
         "NoTarget",
         "UnknownFormat",
         "NotFound",
+        "Csv",
+        "NotImported",
+        "Join",
+        "NotUnique",
+        "Row",
+        "Deleted",
     ] {
         assert!(page.contains(&format!("| `{error}` |")), "{error}");
     }

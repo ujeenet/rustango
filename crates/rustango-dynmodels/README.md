@@ -13,7 +13,7 @@ same queries, the same writes and the same REST endpoints, and you write no SQL.
 - REST endpoints for one table, or for all tables a rule allows, each action behind its own permission
 - The rows in the admin's own pages, with rights and an audit log (feature `console`)
 - Each tenant sees only its own tables
-- Your users make and change their own tables, with relations, indexes, rules and a history (feature `tables`)
+- Your users make and change their own tables, with relations, indexes, rules, calculated columns and a history (feature `tables`)
 - PostgreSQL, MySQL, MariaDB and SQLite
 
 ## Start
@@ -74,10 +74,10 @@ async fn make(pool: &Pool) -> Result<(), DynModelError> {
 ```
 
 It also adds, renames and drops columns, asks before data is lost, and keeps a history. First run
-`manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own two tables.
+`manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own tables.
 
 Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
-`link_tables` and `change_table`.
+`link_tables`, `change_table`, `calculate`, `join_tables` and `import_csv`.
 
 ## Let people make tables in the admin
 

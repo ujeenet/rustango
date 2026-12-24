@@ -22,7 +22,8 @@ use super::writers::{
     write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
-use crate::query::{DateKind, DateTimeKind};
+use crate::core::{DateKind, WeekStart};
+use crate::query::DateTimeKind;
 
 /// The insert id a skipped `DoNothing` insert reports. No auto-increment
 /// column reaches it: a signed BIGINT stops at 2^63 - 1.
@@ -291,10 +292,24 @@ impl Dialect for MySql {
         "RAND"
     }
 
-    fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
+    fn date_bucket_sql(&self, kind: DateKind, col: &str, offset_secs: i32) -> String {
+        let col = match offset_secs {
+            0 => col.to_owned(),
+            n => format!("({col} + INTERVAL {n} SECOND)"),
+        };
+        // No `DATE_FORMAT`: MariaDB takes it in no generated column. No
+        // `MAKEDATE`: it reads the year 50 as 2050.
+        let day = |rest: String| format!("DATE(CONCAT(LPAD(YEAR({col}), 4, '0'), {rest}))");
         match kind {
-            DateKind::Year => format!("DATE(DATE_FORMAT({col}, '%Y-01-01'))"),
-            DateKind::Month => format!("DATE(DATE_FORMAT({col}, '%Y-%m-01'))"),
+            DateKind::Year => day("'-01-01'".to_owned()),
+            DateKind::Quarter => day(format!("'-', LPAD(QUARTER({col}) * 3 - 2, 2, '0'), '-01'")),
+            DateKind::Month => day(format!("'-', LPAD(MONTH({col}), 2, '0'), '-01'")),
+            DateKind::Week(WeekStart::Monday) => {
+                format!("(DATE({col}) - INTERVAL WEEKDAY({col}) DAY)")
+            }
+            DateKind::Week(WeekStart::Sunday) => {
+                format!("(DATE({col}) - INTERVAL (DAYOFWEEK({col}) - 1) DAY)")
+            }
             DateKind::Day => format!("DATE({col})"),
         }
     }

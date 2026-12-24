@@ -77,11 +77,12 @@ fn op_text(op: DynOp) -> &'static str {
     }
 }
 
+/// A value alone as people write it; a formula as the formula box takes it.
 fn side(e: &DynExpr) -> String {
     match e {
-        DynExpr::Column(c) => c.to_string(),
         DynExpr::Value(DynValue::Text(s)) => format!("\"{s}\""),
         DynExpr::Value(v) => value_text(v),
+        e => e.to_string(),
     }
 }
 

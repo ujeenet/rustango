@@ -10,12 +10,15 @@
 //! <https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md>
 
 mod aggregate;
+mod bulk;
 mod check;
 #[cfg(feature = "console")]
 mod console;
 mod error;
 mod expr;
+mod formula;
 mod ident;
+mod join;
 mod model;
 mod plan;
 mod query;
@@ -27,6 +30,7 @@ mod row;
 mod spec;
 #[cfg(feature = "tables")]
 mod tables;
+mod text;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod tuning;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -38,7 +42,8 @@ pub use check::MAX_COLUMNS;
 #[cfg(feature = "console")]
 pub use console::Console;
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
-pub use expr::{DynCondition, DynExpr, DynOp, DynValue};
+pub use expr::{DynCondition, DynExpr, DynMathOp, DynOp, DynValue, DynWhen};
+pub use formula::{DynFunction, DynResult};
 pub use ident::DynIdent;
 pub use model::DynModel;
 pub use plan::{plan, DynPlan, DynStep};
@@ -54,7 +59,8 @@ pub use spec::{
 };
 #[cfg(feature = "tables")]
 pub use tables::{
-    sync_migrations, DataLoss, DynChange, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
+    sync_migrations, CsvColumn, CsvExport, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow,
+    DataLoss, DynChange, DynImport, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
 };
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;
@@ -63,6 +69,8 @@ pub use tuning::DynTuning;
 mod aggregate_tests;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod formula_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(all(test, any(feature = "admin", feature = "tenancy")))]

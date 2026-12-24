@@ -81,18 +81,18 @@ mod b_a06f003a {
 }
 
 // use rustango_dynmodels::{DynModel, DynModelError};
-mod b_aa34c674 {
+mod b_cdbcf8fe {
     use crate::prelude::*;
     use rustango_dynmodels::{DynModel, DynModelError};
     use serde_json::{Map, Value};
 
-    /// One line of a CSV file as a row. `header` holds the column names.
-    pub fn csv_row(
+    /// A sent form as a row. `names` holds the column names.
+    pub fn form_row(
         model: &DynModel,
-        header: &[&str],
-        line: &[&str],
+        names: &[&str],
+        texts: &[&str],
     ) -> Result<Map<String, Value>, DynModelError> {
-        let cells = header.iter().zip(line);
+        let cells = names.iter().zip(texts);
         cells
             .map(|(column, text)| Ok(((*column).to_owned(), model.value_from_text(column, text)?)))
             .collect()
@@ -160,6 +160,206 @@ mod b_502f94ae {
         let not_negative = total.compare(DynOp::Gte, DynExpr::value(0_i64));
         let new = old.clone().check(DynCheck::new(DynIdent::new("ud_orders_total")?, not_negative));
         tables.apply(&old, &new, rustango_dynmodels::DataLoss::Refuse).await
+    }
+}
+
+// use rustango_dynmodels::{DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec};
+mod b_84f962d0 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec};
+    use rustango_dynmodels::{DynRow, DynTable, DynType, ReflectOptions, TableEditor};
+    use serde_json::json;
+
+    pub async fn make_lines(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+        let price = DynColumn::new(DynIdent::column("price")?, DynType::Decimal).decimal(10, 2);
+        let columns = vec![
+            DynColumn::id(DynIdent::column("id")?),
+            DynColumn::new(DynIdent::column("product")?, DynType::String).max_length(40),
+            price,
+            DynColumn::new(DynIdent::column("qty")?, DynType::I32),
+            DynColumn::new(DynIdent::column("sold_at")?, DynType::DateTime).default_now(),
+        ];
+        let spec = DynModelSpec::new(DynIdent::new("ud_lines")?, columns)
+            .calculated(DynIdent::column("total")?, DynExpr::parse("price * qty")?)?
+            .calculated(DynIdent::column("month")?, DynExpr::parse("start_of_month(sold_at)")?)?;
+        tables.create(&spec, "Order lines").await
+    }
+
+    pub async fn sell_tea(tables: &TableEditor) -> Result<DynRow, DynModelError> {
+        let lines = tables.model("ud_lines", ReflectOptions::default()).await?;
+        let row = json!({"product": "tea", "price": "2.50", "qty": 4});
+        // The answer holds `total`, 10.00. Nobody sent it.
+        lines.insert(row.as_object().unwrap(), tables.pool()).await
+    }
+}
+
+// use rustango_dynmodels::{DynExpr, DynIdent, DynModelError, DynTable, TableEditor};
+mod b_ac2441bb {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynExpr, DynIdent, DynModelError, DynTable, TableEditor};
+
+    pub async fn size_of_a_sale(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+        let lines = DynIdent::new("ud_lines")?;
+        let formula = DynExpr::parse("if(price * qty >= 100, 'big', qty > 10, 'many', 'small')")?;
+        tables.set_formula(&lines, &DynIdent::column("size")?, formula).await
+    }
+}
+
+// use rustango_dynmodels::{DynModelError, DynRow, ReflectOptions, TableEditor};
+mod b_9e0eaf82 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynModelError, DynRow, ReflectOptions, TableEditor};
+
+    pub async fn orders_with_names(tables: &TableEditor) -> Result<Vec<DynRow>, DynModelError> {
+        let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+        let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+        orders
+            .objects()
+            .join("customer_id", &customers)
+            // The relation is `customer_id`, so the customer is called `customer`.
+            .columns(&["id", "total", "customer.name"])
+            .filter("customer.email__contains", "@example.com")
+            .order_by_asc("customer.name")
+            .fetch(tables.pool())
+            .await
+    }
+}
+
+// use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
+mod b_c838ae20 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
+    use rustango::core::SqlValue;
+    use std::collections::HashMap;
+
+    pub async fn top_ten(
+        tables: &TableEditor,
+    ) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+        let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+        let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+        orders
+            .objects()
+            .join("customer_id", &customers)
+            .values(&["customer_id", "customer.name"])
+            .annotate("spent", aggregates::sum("total"))
+            // `true` is "the largest first". The number decides between equals.
+            .order_by(&[("spent", true), ("customer_id", false)])
+            .limit(10)
+            .fetch(tables.pool())
+            .await
+    }
+}
+
+// use rustango_dynmodels::{aggregates, DynModel, DynModelError};
+mod b_7a8cd38d {
+    use crate::prelude::*;
+    use rustango_dynmodels::{aggregates, DynModel, DynModelError};
+    use rustango::core::{Op, SqlValue};
+    use rustango::sql::Pool;
+    use std::collections::HashMap;
+
+    pub async fn duplicates(
+        model: &DynModel,
+        column: &str,
+        pool: &Pool,
+    ) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+        model
+            .objects()
+            .values(&[column])
+            .annotate("times", aggregates::count_all())
+            .having("times", Op::Gt, 1_i64)
+            .order_by(&[("times", true), (column, false)])
+            .fetch(pool)
+            .await
+    }
+}
+
+// use rustango_dynmodels::{DynModelError, ReflectOptions, TableEditor};
+mod b_44b73bcf {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynModelError, ReflectOptions, TableEditor};
+    use serde_json::{json, Map, Value};
+
+    pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> {
+        let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+        let rows: Vec<Map<String, Value>> = [("Ada L.", "ada@example.com"), ("Alan", "alan@example.com")]
+            .into_iter()
+            .map(|(name, email)| json!({"name": name, "email": email}))
+            .filter_map(|row| row.as_object().cloned())
+            .collect();
+        // `email` is unique, so it can tell who is who.
+        customers.upsert_many(&rows, &["email"], tables.pool()).await
+    }
+}
+
+// use rustango_dynmodels::{CsvImport, DynColumn, DynIdent};
+mod b_0a70ebbe {
+    use crate::prelude::*;
+    use rustango_dynmodels::{CsvImport, DynColumn, DynIdent};
+    use rustango_dynmodels::{DynModelError, DynModelSpec, TableEditor};
+
+    pub async fn table_for(tables: &TableEditor, csv: &str) -> Result<(), DynModelError> {
+        let mut columns = vec![DynColumn::id(DynIdent::column("id")?)];
+        for column in CsvImport::new().columns(csv.as_bytes())? {
+            // The person knows more than a guess: no two contacts share an address.
+            columns.push(match column.name.as_str() {
+                "email" => column.unique(),
+                _ => column,
+            });
+        }
+        let spec = DynModelSpec::new(DynIdent::new("ud_contacts")?, columns);
+        tables.create(&spec, "Contacts").await?;
+        Ok(())
+    }
+}
+
+// use rustango_dynmodels::{CsvImport, DynModel, DynModelError};
+mod b_ba8ac5ce {
+    use crate::prelude::*;
+    use rustango_dynmodels::{CsvImport, DynModel, DynModelError};
+
+    pub fn look(model: &DynModel, csv: &str) -> Result<Vec<String>, DynModelError> {
+        let preview = CsvImport::new().preview(model, csv.as_bytes(), 20)?;
+        let problems = preview.problems.iter();
+        Ok(problems.map(|p| format!("line {}: {}", p.line, p.why)).collect())
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_8c90e347 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{CsvImport, CsvReport, DynModel, DynModelError};
+    use std::fs::File;
+
+    pub async fn import_contacts(
+        model: &DynModel,
+        file: File,
+        upload: i64,
+        pool: &Pool,
+    ) -> Result<CsvReport, DynModelError> {
+        CsvImport::new()
+            .column("Mail", "email")
+            .skip("Notes")
+            .update_by(&["email"])
+            .keep_good_rows()
+            .resume_as(format!("upload-{upload}"))
+            .run(model, file, pool)
+            .await
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_7d669c1e {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{CsvExport, DynModel, DynModelError};
+
+    pub async fn contacts_as_csv(model: &DynModel, pool: &Pool) -> Result<Vec<u8>, DynModelError> {
+        let query = model.objects().columns(&["full_name", "email"]);
+        let mut file = Vec::new();
+        CsvExport::new().write(query, &mut file, pool).await?;
+        Ok(file)
     }
 }
 

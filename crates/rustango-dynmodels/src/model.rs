@@ -6,10 +6,12 @@ use super::query::not_filterable;
 use super::spec::{DynModelSpec, ReflectOptions};
 use super::DynQuerySet;
 use super::{DynIdent, DynModelError, SpecMismatchKind};
+use std::sync::Arc;
+
 use rustango::__dynmodels::{
     self as seam, Interner, Leak, LiveColumn, LiveTable, MappedType, Pinned, TablePlace, TenantPin,
 };
-use rustango::core::{AdminConfig, FieldSchema, FieldType, ModelSchema, ModelScope, Relation};
+use rustango::core::{AdminConfig, FieldSchema, FieldType, ModelSchema, ModelScope};
 use rustango::sql::{DialectKind, Pool, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
@@ -36,6 +38,43 @@ pub struct DynModel {
     pub(super) schema: &'static ModelSchema,
     pub(super) pk: Option<&'static FieldSchema>,
     pub(super) pin: TenantPin,
+    pub(super) links: Arc<Links>,
+}
+
+/// What the live table says about its rows and those of other tables.
+#[derive(Default)]
+pub(crate) struct Links {
+    pub(crate) relations: Vec<Relation>,
+    /// The columns of each index that lets no two rows be alike, the key's too.
+    pub(crate) unique: Vec<Vec<String>>,
+}
+
+/// A foreign key of one column.
+pub(crate) struct Relation {
+    pub(crate) column: String,
+    pub(crate) to: String,
+    pub(crate) key: String,
+}
+
+impl Links {
+    fn of(live: &LiveTable) -> Self {
+        let relations = live.fks.iter().filter_map(|fk| {
+            let ([column], [key]) = (&fk.columns[..], &fk.to_columns[..]) else {
+                return None;
+            };
+            let (column, to, key) = (column.clone(), fk.to.clone(), key.clone());
+            Some(Relation { column, to, key })
+        });
+        let unique = live.indexes.iter().filter(|i| i.unique && !i.partial);
+        let mut unique: Vec<Vec<String>> = unique.map(|i| i.columns.clone()).collect();
+        // SQLite keeps no index for a whole-number key.
+        let key = live.columns.iter().filter(|c| c.pk > 0);
+        unique.push(key.map(|c| c.name.clone()).collect());
+        Self {
+            relations: relations.collect(),
+            unique,
+        }
+    }
 }
 
 impl std::fmt::Debug for DynModel {
@@ -70,7 +109,7 @@ impl DynModel {
         let place = TablePlace::of(table.as_str(), opts.in_schema.as_deref(), pool)?;
         let live = read(&place, table).await?;
         let shape = reflect_shape(place.kind(), &live, &opts)?;
-        Self::interned(&shape, &place)
+        Self::interned(&shape, &place, &live)
     }
 
     /// The spec's columns, each checked against the live table.
@@ -87,7 +126,7 @@ impl DynModel {
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
         let live = read(&place, &spec.table).await?;
         let shape = spec_shape(place.kind(), &live, spec, &opts)?;
-        Self::interned(&shape, &place)
+        Self::interned(&shape, &place, &live)
     }
 
     /// [`Self::from_spec`] for the admin's pages: named `label`, without the
@@ -105,12 +144,16 @@ impl DynModel {
         let live = read(&place, &spec.table).await?;
         let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
         shape.admin = Some(about);
-        let model = Self::interned(&shape, &place)?;
+        let model = Self::interned(&shape, &place, &live)?;
         model.key()?;
         Ok(model)
     }
 
-    fn interned(shape: &Shape, place: &TablePlace) -> Result<Self, DynModelError> {
+    fn interned(
+        shape: &Shape,
+        place: &TablePlace,
+        live: &LiveTable,
+    ) -> Result<Self, DynModelError> {
         // A shared schema serves reads only.
         if let Some(logical) = place.shared() {
             if shape.columns.iter().any(|c| c.editable) {
@@ -124,7 +167,13 @@ impl DynModel {
             .model(&DYN, &key, |_, leak| shape.build(leak))
             .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
         let pk = schema.primary_key();
-        Ok(Self { schema, pk, pin })
+        let links = Arc::new(Links::of(live));
+        Ok(Self {
+            schema,
+            pk,
+            pin,
+            links,
+        })
     }
 
     #[must_use]
@@ -180,7 +229,7 @@ impl DynModel {
         Ok(self.field_of(name)?)
     }
 
-    fn field_of(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
+    pub(crate) fn field_of(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
         self.schema.field(name).ok_or_else(|| Refused::Unknown {
             table: self.table().to_owned(),
             field: name.to_owned(),
@@ -254,6 +303,8 @@ pub(crate) enum Refused {
     Unknown { table: String, field: String },
     NotFilterable { field: String },
     Credential { table: String, field: String },
+    Join { table: String, why: String },
+    Query(rustango::core::QueryError),
 }
 
 impl From<Refused> for DynModelError {
@@ -265,6 +316,8 @@ impl From<Refused> for DynModelError {
                 table,
                 fields: vec![field],
             },
+            Refused::Join { table, why } => Self::Join { table, why },
+            Refused::Query(e) => Self::Query(Box::new(e)),
         }
     }
 }
@@ -381,7 +434,7 @@ impl Shape {
             fields.retain(|f| !f.is_credential());
             for (column, to, on) in &about.links {
                 if let Some(f) = fields.iter_mut().find(|f| f.column == column) {
-                    f.relation = Some(Relation::fk(leak.str(to), leak.str(on)));
+                    f.relation = Some(rustango::core::Relation::fk(leak.str(to), leak.str(on)));
                 }
             }
         }
@@ -621,6 +674,7 @@ pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
         schema,
         pk: schema.primary_key(),
         pin: TenantPin::of(pool),
+        links: Arc::default(),
     }
 }
 

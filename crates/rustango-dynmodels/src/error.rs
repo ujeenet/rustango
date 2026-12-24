@@ -89,6 +89,30 @@ pub enum DynModelError {
     /// `search` narrows reads only.
     #[error("a delete cannot use `search`; filter instead")]
     SearchOnDelete,
+    /// One row of many is wrong; none was written.
+    #[error("row {row}: {why}")]
+    #[non_exhaustive]
+    Row { row: usize, why: Box<DynModelError> },
+    /// Rows cannot be matched by these columns.
+    #[error("`{table}`: {why}")]
+    #[non_exhaustive]
+    NotUnique { table: String, why: String },
+    /// The key is one of a deleted row, which an update does not bring back.
+    #[error("`{table}`: the row with this key is deleted; restore it first")]
+    #[non_exhaustive]
+    Deleted { table: String },
+    /// A CSV file that cannot be read or written; `line` counts from 1.
+    #[error("the CSV file, line {line}: {why}")]
+    #[non_exhaustive]
+    Csv { line: u64, why: String },
+    /// Some rows of a CSV file are wrong, so none was saved.
+    #[cfg(feature = "tables")]
+    #[error("nothing was imported: {} rows are wrong{}", .0.refused, .0.first())]
+    NotImported(Box<crate::CsvReport>),
+    /// A join that follows no relation, or a name of one that is not joined.
+    #[error("a query of `{table}`: {why}")]
+    #[non_exhaustive]
+    Join { table: String, why: String },
     /// Totals with a wrong alias, group, order key or `having`.
     #[error("totals of `{table}`: {why}")]
     #[non_exhaustive]
@@ -101,6 +125,10 @@ pub enum DynModelError {
     #[error("table `{table}`: {why}")]
     #[non_exhaustive]
     InvalidSpec { table: String, why: String },
+    /// A text formula that does not read; `at` counts its letters from 1.
+    #[error("the formula at letter {at}: {why}")]
+    #[non_exhaustive]
+    Formula { at: usize, why: String },
     /// The table's name does not start with the prefix of runtime tables.
     #[error("`{table}`: a table made at runtime is named `{prefix}…`")]
     #[non_exhaustive]

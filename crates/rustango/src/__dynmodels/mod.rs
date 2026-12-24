@@ -11,9 +11,9 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::core::{
-    intern, is_framework_table, is_temp_table_name, AggregateQuery, CountQuery, DecimalSpec,
-    DeleteQuery, FieldSchema, FieldType, GenericM2MEntry, InsertQuery, Model, ModelEntry,
-    ModelSchema, SelectQuery, SqlValue, UpdateQuery,
+    intern, is_framework_table, is_temp_table_name, AggregateQuery, BulkInsertQuery, CountQuery,
+    DecimalSpec, DeleteQuery, FieldSchema, FieldType, GenericM2MEntry, InsertQuery, Model,
+    ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding, FormError};
@@ -21,6 +21,7 @@ use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::v2::typemap;
 use crate::query::QuerySet;
+use crate::sql::executor::row_to_json::Cell as RowCell;
 use crate::sql::schema_alias::{self, in_tenant_schema};
 use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError, SqlExecutor};
 
@@ -33,7 +34,9 @@ mod web;
 pub(crate) use admin::admin_tables;
 #[cfg(feature = "admin")]
 pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables};
-pub use ddl::{apply_change, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange};
+pub use ddl::{
+    apply_change, column_slot, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange,
+};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -90,6 +93,26 @@ impl TenantPin {
     }
 }
 
+/// One cell to read: its field, its name in the result set and in the row. A
+/// joined column has names of its own, which are not kept for good.
+pub struct Cell<'a> {
+    pub field: &'static FieldSchema,
+    pub label: &'a str,
+    pub key: &'a str,
+}
+
+impl Cell<'static> {
+    /// `field` under its own names.
+    #[must_use]
+    pub fn of(field: &'static FieldSchema) -> Self {
+        Self {
+            field,
+            label: field.column,
+            key: field.name,
+        }
+    }
+}
+
 /// An executor on the pin's own pool. Each statement names the tenant's schema.
 pub struct Pinned<E> {
     exec: E,
@@ -97,16 +120,24 @@ pub struct Pinned<E> {
 }
 
 impl<'c, E: SqlExecutor<'c>> Pinned<E> {
-    /// Rows as `fields`; a cell that does not decode is an error.
+    /// Rows as `cells`; one that does not decode is an error.
     ///
     /// # Errors
     /// [`ExecError`].
     pub async fn rows(
         self,
         query: &SelectQuery,
-        fields: &[&'static FieldSchema],
+        cells: &[Cell<'_>],
     ) -> Result<Vec<Value>, ExecError> {
-        let run = crate::sql::rows_as_json_strict_on(self.exec, query, fields);
+        let cells: Vec<_> = cells
+            .iter()
+            .map(|c| RowCell {
+                field: c.field,
+                label: c.label,
+                key: c.key,
+            })
+            .collect();
+        let run = crate::sql::cells_as_json_strict_on(self.exec, query, &cells);
         in_tenant_schema(self.schema, run).await
     }
 
@@ -141,6 +172,15 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         let run = crate::sql::executor::insert_returning_on(query.clone(), self.exec);
         let returning = in_tenant_schema(self.schema, run).await?;
         crate::sql::inserted_pk(&query, &returning, pk)
+    }
+
+    /// Insert many rows, in statements as large as the database takes.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn insert_many(self, query: BulkInsertQuery) -> Result<(), ExecError> {
+        let run = crate::sql::executor::bulk_insert_owned_on(query, self.exec);
+        in_tenant_schema(self.schema, run).await.map(drop)
     }
 
     /// # Errors
@@ -252,17 +292,13 @@ impl TablePlace {
             named.unwrap_or_default().as_bytes(),
             shape,
         ]);
-        let schema = interner.0.get_or_build(key, |leak| {
-            let mut schema = build(&crate::hex::hex_encode(&key[..6]), &mut Leak(leak));
+        let schema = interner.built(key, |leak| {
+            let mut schema = build(&crate::hex::hex_encode(&key[..6]), leak);
             schema.table = leak.str(&self.at.table);
             schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
-            Ok::<_, std::convert::Infallible>(schema)
-        });
-        match schema {
-            Ok(schema) => Ok((schema, self.pin.clone())),
-            Err(intern::InternError::Full(full)) => Err(BudgetSpent { bytes: full.cap }),
-            Err(intern::InternError::Build(never)) => match never {},
-        }
+            schema
+        })?;
+        Ok((schema, self.pin.clone()))
     }
 }
 
@@ -283,6 +319,33 @@ impl Interner {
     #[must_use]
     pub const fn new(label: &'static str, cap: usize) -> Self {
         Self(intern::Interner::new(label, cap))
+    }
+
+    /// The model `build` gives for `key`, built once: names that last for
+    /// something no single table has, such as the columns of a join.
+    ///
+    /// # Errors
+    /// [`BudgetSpent`] for a new key past the cap.
+    pub fn model(
+        &self,
+        key: &[&[u8]],
+        build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
+    ) -> Result<&'static ModelSchema, BudgetSpent> {
+        self.built(intern::key(key), build)
+    }
+
+    fn built(
+        &self,
+        key: [u8; 32],
+        build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
+    ) -> Result<&'static ModelSchema, BudgetSpent> {
+        let build =
+            |leak: &mut intern::Leak| Ok::<_, std::convert::Infallible>(build(&mut Leak(leak)));
+        match self.0.get_or_build(key, build) {
+            Ok(schema) => Ok(schema),
+            Err(intern::InternError::Full(full)) => Err(BudgetSpent { bytes: full.cap }),
+            Err(intern::InternError::Build(never)) => match never {},
+        }
     }
 
     /// Bytes leaked so far.
@@ -332,12 +395,23 @@ pub struct LiveIndex {
     pub name: String,
     pub columns: Vec<String>,
     pub unique: bool,
+    /// It covers only the rows of its `WHERE`.
+    pub partial: bool,
+}
+
+/// The database refused the values of a row, so another row may still go in.
+/// Here because the codes of the drivers are read in the core only.
+#[cfg(feature = "_axum")]
+#[must_use]
+pub fn refuses_values(e: &ExecError) -> bool {
+    e.is_refused_value()
 }
 
 /// One live foreign key.
 pub struct LiveFk {
     pub columns: Vec<String>,
     pub to: String,
+    pub to_columns: Vec<String>,
     /// `CASCADE`, `SET NULL`, `NO ACTION` and so on.
     pub on_delete: String,
 }
@@ -418,6 +492,7 @@ impl LiveTable {
                     name: ix.name,
                     columns: ix.columns,
                     unique: ix.unique,
+                    partial: ix.predicate.is_some(),
                 })
                 .collect(),
             fks: t
@@ -426,6 +501,7 @@ impl LiveTable {
                 .map(|fk| LiveFk {
                     columns: fk.columns,
                     to: fk.ref_table,
+                    to_columns: fk.ref_columns,
                     on_delete: fk.on_delete,
                 })
                 .collect(),

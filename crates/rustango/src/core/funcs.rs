@@ -7,7 +7,7 @@
 //! use rustango::core::F;
 //! use rustango::core::funcs::{
 //!     lower, concat, coalesce, greatest, round_to,
-//!     now, extract_year, extract_month, extract_weekday, trunc_date,
+//!     now, extract_year, extract_month, extract_weekday, bucket,
 //! };
 //!
 //! // Text — normalize a name on the way in.
@@ -29,7 +29,7 @@
 //! .set_expr("published_at", now())
 //! .set_expr("bucket_year", extract_year(F("created_at")))
 //! .set_expr("weekday", extract_weekday(F("created_at")))    // 0 = Sunday
-//! .set_expr("day_bucket", trunc_date(F("created_at")))      // DATE on every backend
+//! .set_expr("month", bucket(F("created_at"), DateKind::Month)) // DATE on every backend
 //! ```
 //!
 //! ## Per-dialect notes
@@ -54,10 +54,9 @@
 //!   own way, so one date gives three different values. Use it on a
 //!   single backend only. Otherwise compute the week start as a
 //!   `chrono::DateTime` in Rust and filter on the timestamp column.
-//! - **`trunc_year` / `trunc_month`** return a timestamp on PG but
-//!   text on MySQL / SQLite. Cast app-side if you need a typed
-//!   `chrono::NaiveDate`. `trunc_date` is the one trunc builder with
-//!   the same SQL everywhere.
+//! - **`bucket`** gives a `DATE` on every backend, in UTC or a fixed offset.
+//! - **`decimal_div`** gives a decimal with 10 digits after the point, and
+//!   NULL for a zero divisor.
 //!
 //! ## Composition with `F()` + arithmetic
 //!
@@ -82,7 +81,7 @@
 //! [`Expr::Function`]: crate::core::Expr::Function
 
 use super::expr::{Expr, ScalarFn};
-use super::SqlValue;
+use super::{Bucket, DateKind, SqlValue};
 
 // ---------- Unary functions ----------
 
@@ -182,6 +181,26 @@ pub fn replace(s: impl Into<Expr>, from: impl Into<Expr>, to: impl Into<Expr>) -
 pub fn nullif(a: impl Into<Expr>, b: impl Into<Expr>) -> Expr {
     Expr::Function {
         kind: ScalarFn::NullIf,
+        args: vec![a.into(), b.into()],
+    }
+}
+
+/// Digits after the point in a [`decimal_div`].
+pub(crate) const DECIMAL_DIV_PLACES: u32 = 10;
+
+/// `a / b` as a decimal with 10 digits after the point, the same on every
+/// backend, and NULL when `b` is zero. A plain `/` on two integers drops the
+/// fraction, and fails on a zero in PostgreSQL.
+///
+/// ```
+/// use rustango::core::funcs::decimal_div;
+/// use rustango::core::F;
+/// let each = decimal_div(F("total"), F("qty"));
+/// ```
+#[must_use]
+pub fn decimal_div(a: impl Into<Expr>, b: impl Into<Expr>) -> Expr {
+    Expr::Function {
+        kind: ScalarFn::DecimalDiv,
         args: vec![a.into(), b.into()],
     }
 }
@@ -325,32 +344,20 @@ pub fn extract_quarter(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::ExtractQuarter, arg)
 }
 
-/// `DATE(x)` — drop the time part of a timestamp. Returns `DATE`,
-/// with the same SQL on all three backends.
-#[must_use]
-pub fn trunc_date(arg: impl Into<Expr>) -> Expr {
-    unary(ScalarFn::TruncDate, arg)
-}
-
-/// `DATE_TRUNC('year', x)` (PG) / `DATE_FORMAT(x, '%Y-01-01')`
-/// (MySQL) / `strftime('%Y-01-01', x)` (SQLite). **PG returns a
-/// timestamp, the others text** — cast app-side if you need a type.
-#[must_use]
-pub fn trunc_year(arg: impl Into<Expr>) -> Expr {
-    unary(ScalarFn::TruncYear, arg)
-}
-
-/// `DATE_TRUNC('month', x)` etc. See [`trunc_year`] re: return type.
-#[must_use]
-pub fn trunc_month(arg: impl Into<Expr>) -> Expr {
-    unary(ScalarFn::TruncMonth, arg)
-}
-
-/// `DATE_TRUNC('day', x)` (PG, timestamp) / `DATE(x)` (MySQL, date) /
-/// `date(x)` (SQLite, text).
-#[must_use]
-pub fn trunc_day(arg: impl Into<Expr>) -> Expr {
-    unary(ScalarFn::TruncDay, arg)
+/// The first day of the year, quarter, month, week or day that holds `source`,
+/// a date or a time. A `NaiveDate` on every backend, NULL for NULL; UTC unless
+/// [`Bucket::zone`] says otherwise.
+///
+/// ```
+/// use rustango::core::funcs::bucket;
+/// use rustango::core::{DateKind, Expr, WeekStart, F};
+/// let month = bucket(F("placed_at"), DateKind::Month);
+/// let india = chrono::FixedOffset::east_opt(19_800).unwrap(); // +05:30
+/// let week = bucket(F("placed_at"), DateKind::Week(WeekStart::Monday)).zone(india);
+/// # let _: (Expr, Expr) = (month.into(), week.into());
+/// ```
+pub fn bucket(source: impl Into<Expr>, unit: DateKind) -> Bucket {
+    Bucket::new(source.into(), unit)
 }
 
 // ---------- Internal helpers ----------

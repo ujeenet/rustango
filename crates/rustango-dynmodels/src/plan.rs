@@ -1,7 +1,8 @@
 //! What moves one spec to another, as steps.
 
 use super::check::invalid;
-use super::spec::{DynColumn, DynModelSpec};
+use super::formula::DynResult;
+use super::spec::{DynCheck, DynColumn, DynIndex, DynModelSpec};
 use super::{DynIdent, DynModelError, DynType};
 
 /// One step of a change. A rename is never guessed from a drop and an add.
@@ -136,6 +137,22 @@ fn retype(old: &DynColumn, new: &DynColumn) -> Option<bool> {
     })
 }
 
+/// Whether the calculated column `c` of both has to be made again: its formula
+/// or its type is new, or the type of a column it reads.
+fn rebuilt(c: &DynColumn, old: &DynModelSpec, new: &DynModelSpec) -> bool {
+    let was = old.column(c.name.as_str());
+    let (Some(formula), Some(was)) = (&c.generated, was.filter(|w| w.generated.is_some())) else {
+        return false;
+    };
+    let same = |name: &str| {
+        let holds = |s: &DynModelSpec| s.column(name).map(DynResult::of);
+        holds(old) == holds(new)
+    };
+    was.generated != c.generated
+        || !same(c.name.as_str())
+        || !formula.columns().iter().all(|n| same(n.as_str()))
+}
+
 /// The steps that move `old` to `new`, both of one table. A renamed column is
 /// a drop and an add here: rename it with its own call.
 ///
@@ -150,24 +167,52 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
         ));
     }
     let mut p = DynPlan::default();
+    // No server changes a formula, or a column that one reads: the calculated
+    // column goes first and comes back last, with all that uses it.
+    let again: Vec<&DynColumn> = new
+        .columns
+        .iter()
+        .filter(|c| rebuilt(c, old, new))
+        .collect();
+    let touched = |reads: &dyn Fn(&str) -> bool| again.iter().any(|c| reads(c.name.as_str()));
+    let index = |i: &DynIndex| touched(&|c| i.reads(c));
+    let check = |k: &DynCheck| touched(&|c| k.condition.reads(c));
     for i in &old.indexes {
-        if !new.indexes.contains(i) {
+        if !new.indexes.contains(i) || index(i) {
             p.push(DynStep::DropIndex(i.name.clone()), false);
         }
     }
     for c in &old.checks {
-        if !new.checks.contains(c) {
+        if !new.checks.contains(c) || check(c) {
             p.push(DynStep::DropCheck(c.name.clone()), false);
+        }
+    }
+    for c in old.columns.iter().filter(|c| c.generated.is_some()) {
+        if new.column(c.name.as_str()).is_none() || again.iter().any(|a| a.name == c.name) {
+            // Its values can be calculated again.
+            p.push(DynStep::DropColumn(c.name.clone()), false);
         }
     }
     for c in &new.columns {
         let Some(was) = old.column(c.name.as_str()) else {
+            if c.generated.is_some() {
+                continue;
+            }
             if c.primary_key {
                 return bad(format!("the key cannot become `{}`", c.name));
             }
             p.push(DynStep::AddColumn(c.name.clone()), false);
             continue;
         };
+        if was.generated.is_some() != c.generated.is_some() {
+            return bad(format!(
+                "`{}` cannot turn calculated or plain: drop the column and add it again",
+                c.name
+            ));
+        }
+        if c.generated.is_some() {
+            continue;
+        }
         let target = |c: &DynColumn| c.references.as_ref().map(|r| r.table.clone());
         if was.primary_key != c.primary_key
             || was.auto != c.auto
@@ -212,7 +257,7 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
             p.push(DynStep::ChangeRules(c.name.clone()), false);
         }
     }
-    for c in &old.columns {
+    for c in old.columns.iter().filter(|c| c.generated.is_none()) {
         if new.column(c.name.as_str()).is_none() {
             if c.primary_key {
                 return bad(format!("the key `{}` cannot be dropped", c.name));
@@ -220,13 +265,18 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
             p.push(DynStep::DropColumn(c.name.clone()), true);
         }
     }
+    for c in new.columns.iter().filter(|c| c.generated.is_some()) {
+        if old.column(c.name.as_str()).is_none() || again.iter().any(|a| a.name == c.name) {
+            p.push(DynStep::AddColumn(c.name.clone()), false);
+        }
+    }
     for i in &new.indexes {
-        if !old.indexes.contains(i) {
+        if !old.indexes.contains(i) || index(i) {
             p.push(DynStep::AddIndex(i.name.clone()), false);
         }
     }
     for c in &new.checks {
-        if !old.checks.contains(c) {
+        if !old.checks.contains(c) || check(c) {
             p.push(DynStep::AddCheck(c.name.clone()), false);
         }
     }
