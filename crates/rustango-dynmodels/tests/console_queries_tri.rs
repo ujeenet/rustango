@@ -72,11 +72,13 @@ async fn ten_links_cost_a_few_queries() {
         rustango::orm::audit::ensure_table(&pool).await.unwrap();
         let name = |n: String| DynIdent::new(n).unwrap();
         let id = || DynColumn::id(DynIdent::column("id").unwrap());
-        for t in ["ud_many".to_owned(), "ud_none".to_owned()]
-            .into_iter()
-            .chain((0..10).map(|n| format!("ud_to{n}")))
-        {
-            drop_table(&pool, &t).await;
+        // Each links to the one before, so the last goes first.
+        let all = ["ud_many".to_owned(), "ud_none".to_owned()].into_iter();
+        let all: Vec<_> = all
+            .chain((0..10).rev().map(|n| format!("ud_to{n}")))
+            .collect();
+        for t in &all {
+            drop_table(&pool, t).await;
         }
         let tables = TableEditor::new(&fixture::rules(), &pool).unwrap();
         let mut many = vec![id()];
@@ -168,6 +170,8 @@ async fn ten_links_cost_a_few_queries() {
             }
         }
         assert_eq!(rustango::__dynmodels::leaked_bytes(), leaked, "{b:?}");
-        drop_table(&pool, "ud_many").await;
+        for t in &all {
+            drop_table(&pool, t).await;
+        }
     }
 }
