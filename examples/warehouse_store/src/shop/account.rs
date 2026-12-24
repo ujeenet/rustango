@@ -14,7 +14,7 @@ use rustango::core::tenant::TenantSlug;
 use rustango::forms::{Form as _, FormErrors};
 use rustango::http::messages::Level;
 use rustango::templates::tera::Context;
-use rustango::tenancy::member_auth;
+use rustango::tenancy::member_session;
 use rustango::tenancy::{auth::authenticate_user, auth::Authenticated};
 use rustango::Form;
 
@@ -176,7 +176,7 @@ pub async fn sign_up(visit: Visit, Form(posted): Form<Words>) -> Result<Response
 async fn enter(mut visit: Visit, user: User, next: &str, welcome: &str) -> Result<Response, Oops> {
     let tenant = tenant(&visit)?;
     let secret = visit.shop().session_secret();
-    let cookie = member_auth::mint_cookie(secret, &user, &tenant, LOGIN)?;
+    let cookie = member_session::mint_cookie(secret, &user, &tenant, LOGIN)?;
     cart::take_along(&mut visit, user).await?;
     visit.session.cycle_id();
     let mut response = visit.say(Level::Success, welcome, next);
@@ -188,7 +188,7 @@ async fn enter(mut visit: Visit, user: User, next: &str, welcome: &str) -> Resul
 pub async fn logout(visit: Visit) -> Result<Response, Oops> {
     let mut response = visit.say(Level::Info, "You are logged out.", "/");
     if let Some(user) = &visit.user {
-        let cookie = member_auth::logout(visit.pool(), user).await?;
+        let cookie = member_session::logout(visit.pool(), user).await?;
         add_cookie(&mut response, &cookie);
     }
     Ok(response)

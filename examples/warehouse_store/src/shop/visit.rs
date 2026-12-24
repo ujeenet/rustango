@@ -15,7 +15,7 @@ use rustango::http::messages::{self, Level};
 use rustango::sql::Pool;
 use rustango::templates::tera::{Context, Tera};
 use rustango::tenancy::extractors::TenantScope;
-use rustango::tenancy::member_auth::CurrentMember;
+use rustango::tenancy::CurrentMember;
 
 use super::cart;
 use crate::tables::ShelfError;
