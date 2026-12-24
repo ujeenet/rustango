@@ -35,6 +35,8 @@ x-app-env: &app-env
   RUSTANGO_SESSION_SECRET: "${RUSTANGO_SESSION_SECRET:?generate one with openssl rand -base64 32}"
   # Encrypts SSO client secrets at rest (`EncryptedString`).
   RUSTANGO_SECRET_KEY: "${RUSTANGO_SECRET_KEY:?generate one with openssl rand -base64 32}"
+  # Derives the login of each Postgres schema tenant and of each new tenant.
+  RUSTANGO_TENANT_ROLE_SECRET: "${RUSTANGO_TENANT_ROLE_SECRET:?openssl rand -base64 32}"
   # The service-token key `/_soak/service-token` verifies with (#1538).
   SOAK_SERVICE_TOKEN_SECRET: "${SOAK_SERVICE_TOKEN_SECRET:?generate one with openssl rand -base64 32}"
   RUSTANGO_BIND: 0.0.0.0:8080
@@ -176,34 +178,20 @@ services:
       timeout: 2s
       retries: 20
 
+  # MinIO's own images need a login now; CI uses this archive too.
   minio:
-    image: quay.io/minio/minio:latest
-    # A normal service, not the `docker run` step CI uses — that
-    # workaround exists because GitHub Actions `services:` has no
-    # `command:` field. Compose does.
-    command: ["server", "/data", "--console-address", ":9001"]
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     environment:
       MINIO_ROOT_USER: rustango
       MINIO_ROOT_PASSWORD: rustango123
+      MINIO_DEFAULT_BUCKETS: commerce-media
     ports: ["${SOAK_MINIO_PORT:-9100}:9000", "${SOAK_MINIO_CONSOLE_PORT:-9101}:9001"]
-    volumes: [minio-data:/data]
+    volumes: [minio-data:/bitnami/minio/data]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
       interval: 3s
       timeout: 3s
       retries: 20
-
-  minio-init:
-    # The server image ships `mc`; quay.io/minio/mc now needs a login.
-    image: quay.io/minio/minio:latest
-    restart: "no"
-    depends_on:
-      minio: {condition: service_healthy}
-    entrypoint:
-      - sh
-      - -c
-      - mc alias set m http://minio:9000 rustango rustango123 &&
-        mc mb --ignore-existing m/commerce-media
 
   # What the chaos script pauses to take the MySQL registry alone away
   # (tenant URLs name `my` itself), and the collector that never answers.

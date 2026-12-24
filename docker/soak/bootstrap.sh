@@ -102,7 +102,7 @@ done
 # SQLite. PostgreSQL saves none, so such a tenant gets a schema.
 case "${DATABASE_URL}" in
 mysql://*)
-    app add-db-server main --host my --port 3306 --user root --tls disable \
+    app add-db-server main --host my --port 3306 --user root --tls require \
         --password-env SOAK_DB_ADMIN_PASSWORD || log "saved server already there"
     app test-db-server main
     ;;

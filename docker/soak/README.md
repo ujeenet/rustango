@@ -14,6 +14,7 @@ together, under load, against real infrastructure.
 ```bash
 export RUSTANGO_SESSION_SECRET="$(openssl rand -base64 32)"
 export RUSTANGO_SECRET_KEY="$(openssl rand -base64 32)"        # SSO secrets at rest
+export RUSTANGO_TENANT_ROLE_SECRET="$(openssl rand -base64 32)" # tenant database logins
 export SOAK_SERVICE_TOKEN_SECRET="$(openssl rand -base64 32)"  # #1538 probe
 
 # ~25 min of image builds the first time; the BuildKit cache is shared
