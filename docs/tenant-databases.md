@@ -418,6 +418,9 @@ Only the name is needed. rustango makes the rest:
 
 A slug you give yourself still works, everywhere.
 
+The name can have 255 characters. A longer one is refused before anything is
+made.
+
 Console: **Organizations → New tenant**. Type the name. The slug shows under
 it; **Advanced** lets you type your own. **Test connection** shows the slug,
 the database name, the server and the host the create would use. A double
@@ -440,7 +443,8 @@ taken it. If one has, the retry makes a new slug from the name.
 
 A slug made from a name also skips a slug another create is still working
 on, and names the database or schema checks refuse, such as `public` or
-`postgres`: `Public` becomes `public-2`.
+`postgres`: `Public` becomes `public-2`. When the host comes from the slug, it
+also skips a slug whose host another tenant already has.
 
 Code: `ProvisionRequest::named("Café Ünïon")`.
 

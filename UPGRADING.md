@@ -468,7 +468,11 @@ untouched.
 - **`migrate` adds a column to `rustango_tenant_databases`.** `made_by_app` is on for a database an app's setup made, and off for every row you have now: those are the tenants' own databases. Run `migrate` (engine v1: `makemigrations`, then `migrate`) on the registry before you start the new version. It adds one column with a default and changes no row. Without the column, creating or purging a tenant on a saved server fails.
 - **Two saved servers and no default refuse a name-only create.** Set `[tenancy.provision] default_server`, keep one server active, or name a server. Only a registry with no saved server falls back to schema mode.
 
+- **A ViewSet `PUT` no longer renames its row.** With `lookup_field` or `upsert_on_put()`, a body that names another key than the URL is a `400`. Before, `PUT /pages/about` with `"slug": "team"` moved the page, and another primary key was ignored. Rename with `PATCH`, or leave the key out.
+- **Admin "Save and continue editing" redirects to `/<table>/<pk>/edit`**, not to the detail page. This matters only to a test or a script that reads the `Location`.
 - **Over-long role names and codenames fail with `GrantRefusal::TooLong`.** Before, a grant or a new role failed with `TenancyError::Exec`, and `revoke_role_perm` or `clear_user_perm` did nothing and returned `Ok`. Check with `max_codename_len()` and `max_role_name_len()` first.
+- **A tenant page whose database is down answers 503, not 500**: sign-in, admin, logout and `/api/auth`. An alert or a test that waits for the 500 must expect 503.
+- **Setting `active` on a tenant whose create did not finish is refused** in the registry admin and with a 409 by a ViewSet over `rustango_orgs`. Resume the create instead.
 
 ## 0.98.0
 

@@ -325,8 +325,13 @@ What went wrong is in `error.type`:
 **rustango's own pages** have a span too, with a short name. Every page of the admin is `GET /admin`: the name of a table
 or the key of a row does not leave your server. The same goes for the login and the operator console.
 
-**No span:** `/health`, `/ready` and static files, because they only make noise. An address that does not exist has no
-span either. It is in the numbers, without its address.
+**Pages without a route.** A CMS, a static site or a single-page app often serves its pages from the router's
+`.fallback(...)`: it looks the path up in a table or a folder. Such a page has a span named `GET (fallback)`, and the
+numbers have it under the route `(fallback)`. All these pages share that one name, because the real path does not leave
+your server. To tell them apart, put a span of your own around the lookup and name it as you like.
+
+**No span:** `/health`, `/ready` and static files under `static_url`, because they only make noise. An address that does
+not exist, so the fallback answers 404, has no span either. It is in the numbers, without its address.
 
 **For each of your own spans, one more**, inside the request it belongs to.
 
@@ -750,7 +755,7 @@ Traces leave your server. So the crate sends little by default:
 
 | | By default | To change it |
 |---|---|---|
-| The path | The route: `/posts/{id}`, not `/posts/7`. Left out when no route fits | |
+| The path | The route: `/posts/{id}`, not `/posts/7`. `(fallback)` for a page of the router's fallback. Left out when nobody serves the address | |
 | The query (`?token=...`) | Never on a span | |
 | Log lines and error texts | Not sent | `span_events(true)` |
 | The logs | Not sent | `OTEL_LOGS_EXPORTER=otlp` |
@@ -1106,6 +1111,8 @@ For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-file
 - Of your own routes, only those you give to `trace()` have a span. Wrap a router for `nest_with` too:
   `nest_with(trace(shop()))`. Without that its requests are counted, but without a route.
 - A wrong method (the answer 405) and a refused form token (CSRF) are counted, and have no span of your route.
+- When the fallback answers 404, your own spans inside it are sent all the same, without the request around them.
+- `record_db_error` in a page of the fallback marks the request, not the query.
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
 - The connection pool has no spans of its own yet.
 - On SQLite, a query inside a span that your `spans` filter leaves out has no span either. On other databases it does.

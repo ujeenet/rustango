@@ -1354,6 +1354,8 @@ POST /api/pages {"slug": "news", "title": "News"}
 - The match is exact on every database: `Hello` does not find `hello`. (MySQL
   usually ignores case; here it does not.) On MySQL, two slugs that differ only in
   case still clash when you save them, as a `409`.
+- A `PUT` whose body names another slug than the URL is a `400`, and nothing is saved.
+  To rename a row, send the new slug with `PATCH`.
 - After the lookup, the request goes on with the primary key, so every other rule
   works as before.
 
@@ -1378,7 +1380,8 @@ PUT /api/pages/about {"title": "About"}        200  (the row exists now: replace
   A caller with only one of them gets a `404` or a `403` for the other case.
 - The create follows the create's rules: its writable fields, its filter-backend pins,
   its `add` hooks and its throttle.
-- If the body names another key than the URL, the answer is a `400`. A JSON body may
+- If the body names another key than the URL, the answer is a `400`, whether the row
+  exists or not. A JSON body may
   leave the key out: it comes from the URL. This works with `strict_bodies(true)` too.
 - The key must be one the client picks: a lookup field, or a primary key the database
   does not number. With an auto-numbered key the router panics at startup.

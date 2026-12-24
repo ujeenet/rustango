@@ -323,10 +323,13 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   form.addEventListener('change', show);
 })();
 (function () {
-  // Moving a slider or picking a colour gives the field a value.
+  // Moving a slider or picking a colour gives the field a new value, so
+  // neither "No value" nor "Keep" holds; of the two boxes one stays ticked.
   document.getElementById('change-form').addEventListener('input', (e) => {
-    const box = e.target.parentElement.querySelector('[data-rustango-no-value]');
-    if (box && box !== e.target) box.checked = false;
+    const field = e.target.closest('.no-value') ? e.target.closest('.no-value').parentElement : e.target.parentElement;
+    field.querySelectorAll('[data-rustango-no-value]').forEach((box) => {
+      if (box !== e.target) box.checked = false;
+    });
   });
 })();
 (function () {
@@ -384,11 +387,17 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     var sources = entry.sources.map(function(name) {
       return document.querySelector('[name="' + name + '"]');
     }).filter(Boolean);
+    function fromSources() {
+      return slugify(sources.map(function(el) { return el.value || ''; }).join(' '));
+    }
     function recompute() {
       if (target.dataset.userEdited === '1') return;
-      var parts = sources.map(function(el) { return el.value || ''; });
-      target.value = slugify(parts.join(' '));
+      target.value = fromSources();
     }
+    
+    // Shown again: a value the sources do not give was typed by hand.
+    if (target.value && target.value !== fromSources()) target.dataset.userEdited = '1';
+    
     sources.forEach(function(el) { el.addEventListener('input', recompute); });
   });
 })();

@@ -219,10 +219,13 @@ never save, so building the admin panics and names the model and column. A
 
 [![The Post change form grouped into Content and Publishing fieldsets, each field with the right input widget for its type](img/admin-fieldsets.png)](img/admin-fieldsets.png)
 
-Submitting a form validates the input, writes the row, records an audit entry,
-and redirects to the read-only **detail** view
-(`GET /<prefix>/<table>/<pk>`), which shows every field plus inlines and the
-audit card (below). The detail page's **Edit** and **Delete** buttons lead to
+Submitting a form validates the input, writes the row and records an audit entry.
+**Save** then goes to the list, **Save and continue editing** opens the form again, and
+**Save and add another** opens an empty one. A user who may not change the row lands on
+its detail page instead, and one who may not add rows does not see the last button.
+
+The read-only **detail** view (`GET /<prefix>/<table>/<pk>`) shows every field plus
+inlines and the audit card (below). Its **Edit** and **Delete** buttons lead to
 the form and the delete confirmation.
 
 ### Form widgets
@@ -234,6 +237,9 @@ A `choices` or `text_enum` field is a `<select>` of its values; any other posted
 value is refused with a form error.
 A refused value is explained in plain words with the field's label ("Rating must be a whole number."),
 above the form and under its input. The input is marked too, in inline rows as well.
+So is a value another row already has ("A Post with this Slug already exists."): with a key of
+several fields, each of them is marked. A refused form never sends a typed password back; it
+asks you to type it again.
 
 Override per field with `formfield_overrides = "field:widget"`:
 
@@ -256,7 +262,13 @@ widget gets a "No value" box beside it. While the box is ticked, the field is sa
 Picking a value unticks it. Tick it again to clear the field. A script that posts the form
 ticks it with `empty-<field>=1`.
 
-**Line breaks.** Browsers send every line break as CRLF. The admin saves new and edited
+**A stored value the widget cannot show.** The colour picker knows only `#rrggbb`, and a slider
+stops at its ends. When the field holds `red`, or 500 on a slider up to 100, a ticked "Keep red" box
+stands beside it, and a save leaves the value alone. Picking a new value unticks it. A script that
+posts the form ticks it with `keep-<field>=1`.
+
+**Line breaks.** A one-line input drops them, so stored text that has some is shown in a
+`<textarea>`. Browsers send every line break as CRLF. The admin saves new and edited
 text with LF. Text that differs from the stored one only in its line breaks was not
 edited, so it stays as it is stored.
 
@@ -324,8 +336,9 @@ On the parent's **detail** page the children render as a read-only table; on the
 **edit** page they become an editable FormSet (add / change / delete rows in
 place). Options: `kind` (`Tabular` — one table row per child, or `Stacked` — a
 fieldset per child), `label`, `fields` (default: every scalar except the FK),
-`extra` (blank rows offered for adding), `max_num` (a save that adds rows past
-it is refused), and `readonly_fields`. Inline rows pass the child's `view` hook,
+`extra` (blank rows offered for adding), `max_num` (the most rows one parent may
+have: no more blank rows are offered, and a save past it is refused), and `readonly_fields`. A user without the child's `add` permission gets no
+blank rows, and one without `delete` no Delete boxes. Inline rows pass the child's `view` hook,
 secret fields are never shown, and an extra row with a typed natural PK inserts.
 A row is saved as on the child's own page: a typed password is checked and hashed.
 
@@ -376,6 +389,11 @@ Pick rows with the checkboxes, choose the action in the picker, and submit
 (`POST /<prefix>/<table>/__action`). `delete_selected` is built in — you don't
 register it. An action name listed in `admin(actions = ...)` without a
 registered handler simply won't appear.
+
+`delete_selected` first shows a page that says how many rows will go, and
+deletes them when you confirm. It is a plain form, so it works without
+JavaScript. A script that posts the action itself is not asked. After any
+action you are back on the same list: same filters, search, order and page.
 
 `ActionPerm::Change` checks the action like an edit: `{table}.change` plus an
 object hook named after the action. An action that deletes should pass

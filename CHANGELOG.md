@@ -100,6 +100,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
+- A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.
+- A `DatabaseJobQueue` frees the limit seat a dead worker left in a queue that no process runs any more, for example after a rename, once its lock is over 5 minutes old. Before, that key had one seat less for good, so its jobs could wait for ever. `TenantJobs` already did this.
+- Job workers no longer hang for ever when the database host goes silent and the connections stay open. A claim, a heartbeat and a sweep now have a time limit, and a write of how a job ended gives its worker back after 30 minutes. A job that an unanswered claim had taken goes back with its attempt. Before, the workers took no new jobs until a restart, most of all on MySQL.
 - Tenant workers start a job for a free queue within 250 ms when another queue of the tenant, or a limit key, is full. Before, a job dispatched in that state waited up to 5 s.
 - A registry database that does not answer no longer slows tenant jobs down. The workers read the org list beside the jobs. Before, every tenant's jobs waited up to 10 s each while the registry hung.
 - Many tenants on one database server that hangs no longer hold up the jobs of tenants on other servers. Slow and failing tenants are checked on slots of their own. Before, a healthy tenant's job could wait half a minute or more.
@@ -163,6 +167,26 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ensure-tenant-roles`, plain, `--check` and `--adopt`, counts the databases an app's setup made with `create_database` as the tenant's own. Before, it refused every tenant that had one, and told you to revoke the grant the app needs.
 - A tenant whose create was killed part way can be finished: `--resume` and the run page work one hour after the last step, without a restart. Until then they say so, and an activation is refused. Before, `--resume` answered "already exists", and an activation put a half-migrated tenant live.
 - A double click on **New tenant**, in the console and in the registry admin, makes one tenant. Before, with only a name filled in, the second click made another one, `acme-2`.
+- Admin: **Save and continue editing** opens the edit form again, not the detail page.
+- Admin: a filter chip for rows without a value says "no value", not "1" or "Yes". A page past the end shows the last page, and an empty filtered, dated or trash list no longer says that the table has no rows.
+- ViewSets: a `PUT` found by `lookup_field`, or with `upsert_on_put()`, answers a `400` when the body names another key than the URL, as the docs say. Before, it renamed the row, or ignored the key. See UPGRADING.md.
+- Admin: a save keeps the line breaks of text in a one-line field, and the outer spaces of an email or URL field, in the form and in inline rows. Before, the browser dropped them and an untouched save stored that.
+- Admin: a refused form asks for a typed password again. Before, the field came back empty and the next save kept the old password without a word. A slug typed by hand stays after a refusal too.
+- Admin: a form no longer offers staff what the save refuses: blank inline rows without `add`, Delete boxes without `delete`, and "Save and add another" without `add`.
+- Admin: a refused duplicate names the fields by their labels and marks them, also for a key of several fields and in inline rows, where the message names the row too.
+- Admin: an untouched save no longer changes a stored colour that is not `#rrggbb`, or a number outside its slider. A ticked "Keep" box holds the value until you pick a new one.
+- A tenant whose create failed or still runs cannot be put live by setting `active` in the registry admin or through a REST API over `rustango_orgs`. Before, only the console and the CLI refused it.
+- While a tenant's database is down, its sign-in, admin and logout pages and the `/api/auth` routes answer 503 with `Retry-After`, as the app's own routes do. Before, they answered 500.
+- A display name or path prefix longer than its column is refused before a tenant's database is made. Before, the database was made and dropped again, and the error did not say why.
+- A slug made from a name skips one whose default host another tenant already has. Before, the create was refused.
+- `migrate-tenant-storage` checks that `pg_dump` and `psql` run before the tenant goes offline. Before, a missing tool was found only after the drain wait.
+- A new tenant's row and the link to the run that makes it are saved together, so a create killed at that point can always be resumed.
+- Admin: a bulk action goes back to the same list, with its filters, search, order and page. Before, it dropped them.
+- Admin: "Delete selected" first asks on a page of its own and says how many rows go, also without JavaScript. A script that posts the action itself is not asked.
+- Admin: a row whose text key is `new`, or starts with `__`, opens and saves; its links led to the admin's own pages. The keys `.` and `..` are refused on create, as a browser drops them from a URL.
+- Admin: a foreign key that the database refuses marks its input. SQLite does not say which key it was, so there only a model with one foreign key gets the mark.
+- Admin: an inline panel offers no more blank rows than `max_num` leaves.
+- Admin and operator console: a refused sign-in keeps the username.
 
 ## [0.98.0] — 2026-12-21
 

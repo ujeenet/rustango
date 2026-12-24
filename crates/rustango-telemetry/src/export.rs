@@ -21,6 +21,7 @@ use opentelemetry_sdk::trace::{
 use opentelemetry_sdk::Resource;
 
 use crate::queries::{self, holds_sql};
+use crate::request::UNSERVED;
 use crate::target::Target;
 use crate::Error;
 
@@ -233,6 +234,9 @@ impl SpanProcessor for Queues {
     fn on_start(&self, _: &mut Span, _: &Context) {}
 
     fn on_end(&self, span: SpanData) {
+        if span.attributes.iter().any(|a| a.key.as_str() == UNSERVED) {
+            return;
+        }
         let is_whole = span.parent_span_id == SpanId::INVALID
             || matches!(span.span_kind, SpanKind::Server | SpanKind::Consumer);
         let queue = if is_whole { &self.whole } else { &self.parts };

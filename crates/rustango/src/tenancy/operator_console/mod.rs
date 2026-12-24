@@ -1420,6 +1420,12 @@ async fn login_form(
         ),
     );
     ctx.insert("next", &q.next.unwrap_or_else(|| "/".into()));
+    // Only beside the refusal: a fresh sign-in starts empty.
+    let username = q
+        .error
+        .as_ref()
+        .and_then(|_| flash::kept_username(&headers));
+    ctx.insert("username", &username);
     ctx.insert("error", &q.error);
     render(&state, "op_login.html", &ctx)
 }
@@ -1480,10 +1486,9 @@ async fn login_submit(
                 tenant: None,
             })
             .await;
-            return flash::redirect(
-                &format!("/login?next={}", urlencoding_lite(&next)),
-                flash::Flash::Error("Invalid credentials"),
-            );
+            let to = format!("/login?next={}", urlencoding_lite(&next));
+            let resp = flash::redirect(&to, flash::Flash::Error("Invalid credentials"));
+            return flash::keep_username(resp, &form.username, "/");
         }
         Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
         Err(e) => {
@@ -2756,6 +2761,51 @@ mod flash_tests {
         let page = login_page("error=Call+0800+PHISH+now").await;
         assert!(page.contains("<form"), "{page}");
         assert!(!page.contains("PHISH"), "{page}");
+    }
+
+    /// A refused sign-in keeps the username, in a cookie and not in the URL,
+    /// and only beside its message.
+    #[tokio::test]
+    async fn a_refused_login_keeps_the_username() {
+        use super::flash;
+        use axum::http::{header, HeaderMap};
+        let secret = super::SessionSecret::from_bytes(vec![3; 32]);
+        let refused = flash::Flash::Error("Invalid credentials");
+        let resp = flash::signed_redirect(&secret, "/login", refused);
+        let to = resp.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let resp = flash::keep_username(resp, "zoé;x", "/");
+        assert_eq!(resp.headers()[header::LOCATION], to.as_str());
+        let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        let mut sent = HeaderMap::new();
+        let pair = cookie.split(';').next().unwrap();
+        sent.insert(header::COOKIE, pair.parse().unwrap());
+        assert_eq!(flash::kept_username(&sent).as_deref(), Some("zoé;x"));
+        let long = flash::keep_username(
+            flash::redirect("/login", flash::Flash::Error("x")),
+            &"a".repeat(300),
+            "/",
+        );
+        assert!(long.headers().get(header::SET_COOKIE).is_none());
+
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = super::OperatorConsole::new(std::sync::Arc::new(pools), secret)
+            .read_only()
+            .router();
+        for (uri, shown) in [(to.as_str(), true), ("/login", false)] {
+            let req = Request::get(uri)
+                .header(header::COOKIE, pair)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await;
+            let page = String::from_utf8_lossy(&body.unwrap()).into_owned();
+            assert_eq!(page.contains(r#"value="zoé;x""#), shown, "{uri}: {page}");
+        }
     }
 
     /// A tenant user who lands on the apex is told to use the site's own host.

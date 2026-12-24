@@ -773,13 +773,31 @@ pub(crate) async fn append_note(
 /// # Errors
 /// A registry write failure.
 pub async fn attach_org(registry: &Pool, run_id: i64, org_id: i64) -> Result<(), TenancyError> {
+    crate::sql::update_pool(&attach_query(run_id, org_id)?, registry).await?;
+    Ok(())
+}
+
+/// [`attach_org`] in the transaction that inserts the tenant, so a process
+/// killed between the two leaves neither.
+pub(crate) async fn attach_org_tx(
+    tx: &mut crate::sql::PoolTx<'_>,
+    run_id: i64,
+    org_id: i64,
+) -> Result<(), crate::sql::ExecError> {
+    crate::sql::update_tx(&attach_query(run_id, org_id)?, tx).await?;
+    Ok(())
+}
+
+fn attach_query(
+    run_id: i64,
+    org_id: i64,
+) -> Result<crate::core::UpdateQuery, crate::sql::ExecError> {
     ProvisioningRun::objects()
         .where_(ProvisioningRun::id.eq(run_id))
         .update()
         .set("org_id", org_id)
-        .execute(registry)
-        .await?;
-    Ok(())
+        .compile()
+        .map_err(crate::sql::ExecError::from)
 }
 
 impl ProvisioningEvent {
@@ -1230,11 +1248,7 @@ pub(crate) async fn unfinished_creator(
     registry: &Pool,
     org_id: i64,
 ) -> Result<Option<UnfinishedCreator>, TenancyError> {
-    let creator = ProvisioningRun::objects()
-        .where_(ProvisioningRun::org_id.eq(Some(org_id)))
-        .where_(ProvisioningRun::kind.eq(RunKind::Provision.as_str().to_owned()))
-        .order_by(&[("id", false)])
-        .limit(1)
+    let creator = creator_run(org_id)
         .fetch(registry)
         .await?
         .into_iter()
@@ -1255,6 +1269,46 @@ pub(crate) async fn unfinished_creator(
         ))),
         RunState::Pending | RunState::Succeeded => None,
     })
+}
+
+/// The provision run that created `org_id`: its first one.
+fn creator_run(org_id: i64) -> crate::query::QuerySet<ProvisioningRun> {
+    ProvisioningRun::objects()
+        .where_(ProvisioningRun::org_id.eq(Some(org_id)))
+        .where_(ProvisioningRun::kind.eq(RunKind::Provision.as_str().to_owned()))
+        .order_by(&[("id", false)])
+        .limit(1)
+}
+
+/// Why `run`, which failed, keeps its tenant from being activated.
+pub(crate) fn left_inactive(run: &ProvisioningRun) -> String {
+    let (slug, id) = (&run.slug, run.id.get().copied().unwrap_or_default());
+    format!(
+        "tenant `{slug}` was left inactive by failed provision run #{id}; resume that run \
+         (console run page, or `create-tenant {slug} --resume`) instead of activating it"
+    )
+}
+
+/// Inside the write that activates `org_id`: why it may not go live, if its
+/// create did not finish. It closes no dead run, as [`unfinished_creator`]
+/// does, since the write's transaction may still roll back.
+#[cfg(feature = "admin")]
+pub(crate) async fn activation_refused_tx(
+    tx: &mut crate::sql::PoolTx<'_>,
+    org_id: i64,
+) -> Result<Option<String>, crate::sql::ExecError> {
+    use crate::sql::FetcherTx as _;
+    let run = creator_run(org_id).fetch_tx(tx).await?.into_iter().next();
+    Ok(run.and_then(|run| match RunState::parse(&run.state) {
+        RunState::Failed => Some(left_inactive(&run)),
+        RunState::Running => Some(format!(
+            "provision run #{} of tenant `{}` has not finished; its run page says when it can \
+             be resumed",
+            run.id.get().copied().unwrap_or_default(),
+            run.slug
+        )),
+        RunState::Pending | RunState::Succeeded => None,
+    }))
 }
 
 /// Unlink `org_id` from every provision run that did not succeed: a running

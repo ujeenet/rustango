@@ -462,8 +462,13 @@ impl<'a> Reporter<'a> {
         self
     }
 
-    /// Link the new Org to this run as soon as it exists, so a retry can
-    /// tell which run made it.
+    /// The run these steps are recorded in.
+    fn run_id(&self) -> Option<i64> {
+        self.store.as_ref().map(|s| s.run_id)
+    }
+
+    /// Link the Org a resume picks up to this run, so a retry can tell which
+    /// run made it. A new Org is linked as it is inserted.
     async fn registered(&self, org_id: i64) {
         let Some(store) = &self.store else {
             return;
@@ -782,7 +787,8 @@ pub async fn complete_request(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or(super::error::NamingError::NoName)?;
-        out.slug = super::provision_hooks::free_slug(registry, name).await?;
+        let host = super::provision_hooks::HostFrom::of(&out.host_pattern, &out.path_prefix);
+        out.slug = super::provision_hooks::free_slug(registry, name, host).await?;
     }
     if out.server() == Some("") {
         out.storage = match default_server(registry).await? {
@@ -1082,7 +1088,7 @@ async fn provision_reported<DB: TenantDb>(
         .await;
     let schema_name = schema.as_ref().map(|s| s.as_str().to_owned());
     let mut org = new_org_row(&checked, schema_name, checked.stored_database_url());
-    let org_id = match super::org_host::insert_org(&registry, &mut org).await {
+    let org_id = match super::org_host::insert_org(&registry, &mut org, rep.run_id()).await {
         Ok(id) => id,
         Err(e) => {
             if let Some(schema) = &schema {
@@ -1163,7 +1169,6 @@ async fn registered(org_id: i64, rep: &Reporter<'_>) {
     // This pod sees the new tenant immediately; others converge on the
     // registry fingerprint (see `resolver::sync_org_generation`).
     super::invalidate_org_cache();
-    rep.registered(org_id).await;
     rep.step(ProvisionStep::RegisterOrg, Progress::Ok).await;
     rep.notify(ProvisionEvent::Registered { org_id });
 }
@@ -1237,7 +1242,7 @@ async fn provision_on_server<DB: TenantDb>(
         }
     };
     let mut org = new_org_row(checked, None, Some(stored));
-    let org_id = match super::org_host::insert_org(&registry, &mut org).await {
+    let org_id = match super::org_host::insert_org(&registry, &mut org, rep.run_id()).await {
         Ok(id) => id,
         Err(e) => {
             let failed: Result<ProvisionOutcome, _> = rep.fail(ProvisionStep::RegisterOrg, e).await;
@@ -1756,6 +1761,10 @@ fn validate_fields(request: &ProvisionRequest) -> Result<ProvisionRequest, Strin
         return Err("a first admin needs the tenant's migrations; do not skip them".into());
     }
 
+    // Before a database is made: the row they go in is the last thing written.
+    fits_its_column("display_name", request.display_name.as_deref())?;
+    fits_its_column("path_prefix", request.path_prefix.as_deref())?;
+
     let mut out = request.clone();
     // The `<slug>.<APEX>` default is filled in here so it is validated too.
     let pattern = request.host_pattern.clone().or_else(|| {
@@ -1770,6 +1779,20 @@ fn validate_fields(request: &ProvisionRequest) -> Result<ProvisionRequest, Strin
         return Err(unroutable(&out.slug));
     }
     Ok(out)
+}
+
+/// Refuse a value longer than its `rustango_orgs` column.
+fn fits_its_column(column: &str, value: Option<&str>) -> Result<(), String> {
+    let schema = <Org as crate::core::Model>::SCHEMA;
+    let (Some(field), Some(value)) = (schema.field(column), value) else {
+        return Ok(());
+    };
+    crate::core::validate_value(schema.name, field, &value.to_owned().into()).map_err(|e| {
+        e.value_rejection().map_or_else(
+            || format!("the {column} is not valid"),
+            |(_, why)| format!("the {} {why}", column.replace('_', " ")),
+        )
+    })
 }
 
 /// Whether a resolver can reach a tenant with these routing keys.
@@ -1805,7 +1828,12 @@ fn default_host_pattern(request: &ProvisionRequest, apex: Option<String>) -> Opt
     if request.path_prefix.is_some() || request.slug.is_empty() {
         return None;
     }
-    apex.map(|apex| format!("{}.{apex}", request.slug))
+    apex.map(|apex| host_on_apex(&request.slug, &apex))
+}
+
+/// The default host of a tenant with `slug`.
+pub(crate) fn host_on_apex(slug: &str, apex: &str) -> String {
+    format!("{slug}.{apex}")
 }
 
 /// The schema a schema-mode tenant is created in.

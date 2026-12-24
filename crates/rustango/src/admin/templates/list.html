@@ -95,6 +95,16 @@
   <h2>No results</h2>
   <p>No rows match {% if q %}&ldquo;{{ q }}&rdquo;{% else %}these filters{% endif %}.</p>
   <div class="actions"><a class="btn btn-secondary" href="{{ admin_prefix }}/{{ model.table }}{{ sort_suffix | default(value='') | safe }}">Clear {% if q %}search{% else %}filters{% endif %}</a></div>
+  {% elif page > 1 %}
+  <h2>No more rows</h2>
+  <p>The list ends before page {{ page }}.</p>
+  <div class="actions"><a class="btn btn-secondary" href="{{ admin_prefix }}/{{ model.table }}?page=1{{ pager_suffix | safe }}">First page</a></div>
+  {% elif date_narrowed | default(value=false) %}
+  <h2>No results</h2>
+  <p>No rows in this period.</p>
+  <div class="actions"><a class="btn btn-secondary" href="{{ filters_reset_url | safe }}">Show all dates</a></div>
+  {% elif trashed %}
+  <h2>No deleted rows</h2>
   {% else %}
   <h2>No rows yet</h2>
   <p>{% if can_add %}Add the first {{ model.label | default(value=model.name) }} to get started.{% endif %}</p>
@@ -111,6 +121,8 @@
 <form method="post" action="{{ admin_prefix }}/{{ model.table }}/__action" class="list-form" data-rustango-bulk>
   {{ csrf_input | safe }}
   {% if trashed %}<input type="hidden" name="trashed" value="1">{% endif %}
+  <input type="hidden" name="_list" value="{{ list_query }}">
+  <input type="hidden" name="_ask" value="1">
   {% if selectable and actions_on_top %}
   <div class="bulk-bar action-bar action-bar-top" role="region" aria-label="Bulk actions">
     <span class="bulk-count" data-rustango-bulk-count aria-live="polite">Select rows to act on</span>

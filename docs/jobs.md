@@ -1180,13 +1180,23 @@ let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(
 
 A worker holds a job until it has written how the job ended. If that write waits
 for a locked table, the job stays held and does not run twice. The worker waits
-like this for 30 minutes at most. After that it logs an error, and the next sweep
-gives the job to another worker.
+like this for 30 minutes at most. After that it logs an error and takes new jobs,
+and the next sweep gives the old job to a worker again.
+
+**A database that goes silent.** Sometimes a database host disappears and the
+connections stay open, so no answer and no error ever comes. A worker that asks for
+a job waits for the pool's `acquire_timeout` plus 5 seconds, logs an error and tries
+again on another connection. If the lost request had taken a job, the worker gives
+it back first, with its attempt. What it cannot give back, the next sweep frees.
+You do not have to restart the process.
 
 Jobs run at least once: a reclaimed job runs again, so key the job's own
 writes on `(ctx.id(), ctx.attempt())`. A queue sweeps only its own rows (its
 `queue_name`, or unnamed rows for an unnamed queue), so differently named queues
-sharing a table do not free each other's jobs. Unnamed queues share the unnamed
+sharing a table do not free each other's jobs. One exception: a job with a
+[limit](#limits-over-all-processes) whose lock is older than the threshold, and at
+least 5 minutes, is freed in every queue, so a dead worker of a queue you renamed
+does not hold the limit for good. Unnamed queues share the unnamed
 rows, so unnamed queues in several processes need the same `heartbeat_interval`.
 `reclaim_stuck_jobs` sweeps every queue's rows.
 

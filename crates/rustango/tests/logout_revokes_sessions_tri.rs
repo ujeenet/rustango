@@ -717,16 +717,38 @@ async fn a_stale_tenant_admin_cookie_cannot_revoke(pool: &Pool) {
     assert_eq!(env.user_row(&user).await.sessions_revoked_at, None);
 }
 
-/// A tenant logout that cannot read the user is a 500.
-async fn a_tenant_admin_logout_that_cannot_read_fails(pool: &Pool) {
+/// With the tenant's database down, every tenant page is the 503 a monitor
+/// and a proxy retry, and names no cause.
+async fn a_tenant_page_during_an_outage_is_a_503(pool: &Pool) {
     let env = tenancy(pool).await;
     let user = env.user().await;
     let cookie = env.login(&user).await;
     env.tenant_pool.close().await;
-    assert_eq!(
-        env.tenant_logout(&cookie).await,
-        StatusCode::INTERNAL_SERVER_ERROR
+    let form = format!(
+        "username={}&password={}&_csrf=t",
+        user.username,
+        secrets::password("tenant-password-1855")
     );
+    for (method, uri, body, cookie) in [
+        ("POST", "/__login", form.as_str(), ""),
+        ("GET", "/", "", cookie.as_str()),
+        ("GET", "/rustango_users", "", cookie.as_str()),
+        ("GET", "/__change-password", "", cookie.as_str()),
+        ("POST", "/__logout", "_csrf=t", cookie.as_str()),
+    ] {
+        let res = env.admin_req(method, uri, body.into(), cookie).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{method} {uri}"
+        );
+        assert!(res.headers().contains_key(header::RETRY_AFTER), "{uri}");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("closed pool"), "{uri}: {text}");
+    }
 }
 
 /// Logging out of an impersonation leaves the operator signed in; the
@@ -1041,7 +1063,7 @@ tri_dialect_test! {
         a_tenant_admin_login_lands_after_the_cutoff,
         a_tenant_admin_logout_ends_a_cookie_from_a_faster_clock,
         a_stale_tenant_admin_cookie_cannot_revoke,
-        a_tenant_admin_logout_that_cannot_read_fails,
+        a_tenant_page_during_an_outage_is_a_503,
         an_impersonation_logout_keeps_the_operator_signed_in,
         a_handoff_from_before_the_operator_logout_is_refused,
         an_impersonation_session_carries_the_handoff_mint_time,

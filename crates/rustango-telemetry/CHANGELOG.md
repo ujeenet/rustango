@@ -17,6 +17,8 @@ The first version. It needs rustango 0.99.
   are metrics; how big they are is one with `body_sizes(true)`.
 - The admin, the login and the operator console have a span under a short name, such as `GET /admin`. Health checks and
   static files have none. A wrong method, a refused form token, a panic and a time limit are counted.
+- A page served by the router's fallback has a span `GET (fallback)`, with its queries inside. A 404 of the fallback has
+  none: nobody serves that address.
 - Each database query has a span inside its request, named after its words and tables, such as `SELECT posts`. The SQL is
   never sent. One request sends 200 at most, and says how many it left out. What is inside a request waits in a queue
   of its own, so it cannot push a request out. When a queue is full the log says once

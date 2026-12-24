@@ -45,6 +45,7 @@ use crate::tenancy::first_admin::{FirstAdmin, Handover};
 use crate::tenancy::form_once;
 use crate::tenancy::preflight::{self, Preflight};
 use crate::tenancy::provision::{self, DatabaseSource, ProvisionRequest, TenantStorage};
+use crate::tenancy::provision_hooks::HostFrom;
 use crate::tenancy::provision_store::{self as store, RunState};
 
 /// How often the stream looks for new events.
@@ -329,7 +330,9 @@ async fn with_slug(
     let mut out = form.clone();
     if field("slug").is_none() {
         if let Some(name) = field("display_name") {
-            let slug = crate::tenancy::provision_hooks::free_slug(registry, name)
+            let given = |k: &str| field(k).map(ToOwned::to_owned);
+            let host = HostFrom::of(&given("host_pattern"), &given("path_prefix"));
+            let slug = crate::tenancy::provision_hooks::free_slug(registry, name, host)
                 .await
                 .map_err(|e| {
                     e.user_facing()

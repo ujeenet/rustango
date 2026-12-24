@@ -90,7 +90,15 @@ async fn login_form(
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
     let next = crate::auth::decorators::extract_next(&query);
     let error = query.get("sso_error").and_then(|c| sso_error_message(c));
-    login_page(&state, &extensions, &headers, error, false, next.as_deref()).await
+    login_page(
+        &state,
+        &extensions,
+        &headers,
+        error,
+        false,
+        (next.as_deref(), None),
+    )
+    .await
 }
 
 /// What the login page says for an SSO redirect's `?sso_error=` code.
@@ -113,9 +121,10 @@ async fn login_response(
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
     error: Option<&str>,
-    next: Option<&str>,
+    form: &LoginInput,
 ) -> Response {
-    login_page(state, extensions, headers, error, false, next).await
+    let typed = (form.next.as_deref(), Some(form.username.as_str()));
+    login_page(state, extensions, headers, error, false, typed).await
 }
 
 /// A `next` this admin's sign-in may land on, as on the tenant admin.
@@ -159,17 +168,18 @@ pub(super) async fn sso_totp_response(
     headers: &axum::http::HeaderMap,
     error: Option<&str>,
 ) -> Response {
-    login_page(state, extensions, headers, error, true, None).await
+    login_page(state, extensions, headers, error, true, (None, None)).await
 }
 
-/// `totp_step` renders only the code field, posting to the SSO step.
+/// `totp_step` renders only the code field, posting to the SSO step. A
+/// refused sign-in shows the `username` typed again, never the password.
 async fn login_page(
     state: &AppState,
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
     error: Option<&str>,
     totp_step: bool,
-    next: Option<&str>,
+    (next, username): (Option<&str>, Option<&str>),
 ) -> Response {
     use crate::forms::csrf;
     // Under `protect_with_csrf` the outer layer already chose the token (#2131).
@@ -178,7 +188,7 @@ async fn login_page(
         None => csrf::ensure_token_under_layer(headers, extensions),
     };
     let csrf_input = csrf::csrf_input_html(&token);
-    let html = render_login_form(state, error, &csrf_input, totp_step, next).await;
+    let html = render_login_form(state, error, &csrf_input, totp_step, (next, username)).await;
     let mut resp = Html(html).into_response();
     if let Some(cookie) = set_cookie {
         if let Ok(v) = HeaderValue::from_str(&cookie) {
@@ -193,7 +203,7 @@ async fn render_login_form(
     error: Option<&str>,
     csrf_input: &str,
     totp_step: bool,
-    next: Option<&str>,
+    (next, username): (Option<&str>, Option<&str>),
 ) -> String {
     let admin_prefix = &state.config.admin_prefix;
     // One SSO button per enabled `SsoProvider` row.
@@ -231,6 +241,7 @@ async fn render_login_form(
         "totp_step": totp_step,
         "next": admin_next(state, next),
         "error": error,
+        "username": username,
         "csrf_input": csrf_input,
         "sso_enabled": sso_enabled,
         "sso_providers": sso_providers_json,
@@ -319,7 +330,7 @@ async fn login_submit(
             &extensions,
             &headers,
             Some("Your session expired or the form was invalid. Please try again."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
@@ -380,7 +391,7 @@ async fn login_submit(
             &extensions,
             &headers,
             Some("Invalid credentials."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     };
@@ -436,7 +447,7 @@ async fn login_submit(
             &extensions,
             &headers,
             Some("Invalid credentials."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
@@ -455,7 +466,7 @@ async fn login_submit(
             &extensions,
             &headers,
             Some("Invalid credentials."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
@@ -492,7 +503,7 @@ async fn login_submit(
                     &extensions,
                     &headers,
                     Some("Invalid credentials."),
-                    form.next.as_deref(),
+                    &form,
                 )
                 .await;
             }
@@ -528,7 +539,7 @@ async fn login_submit(
                     &extensions,
                     &headers,
                     Some("Enter the 6-digit code from your authenticator app."),
-                    form.next.as_deref(),
+                    &form,
                 )
                 .await;
             }
@@ -551,7 +562,7 @@ async fn login_submit(
             &extensions,
             &headers,
             Some(&refused.message()),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
@@ -1750,6 +1761,8 @@ mod outer_csrf_tests {
             .unwrap();
         let body = String::from_utf8_lossy(&body);
         assert!(body.contains("Invalid credentials."), "{body}");
+        assert!(body.contains(r#"value="nobody""#), "{body}");
+        assert!(!body.contains(r#"value="wrong""#), "{body}");
     }
 }
 

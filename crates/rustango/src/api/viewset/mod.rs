@@ -5447,7 +5447,8 @@ struct RoutingClaims {
 
 /// Why a claimed write failed.
 enum ClaimFailed {
-    /// Another tenant holds the value; the message names it.
+    /// Another tenant holds the value, or the tenant may not go live; the
+    /// message says which.
     #[cfg(feature = "tenancy")]
     Taken(String),
     Driver(crate::sql::ExecError),
@@ -5482,6 +5483,7 @@ impl From<crate::tenancy::org_host::ClaimError> for ClaimFailed {
                 Self::Taken(format!("{key} is already used by another tenant"))
             }
             ClaimError::Reserved(key) => Self::Taken(format!("{key} is the central SSO host")),
+            ClaimError::HalfMade(why) => Self::Taken(why),
             ClaimError::Driver(e) => Self::Driver(e),
         }
     }
@@ -6049,7 +6051,8 @@ async fn update_inner(
     // The body is in memory before the transaction opens: a slow upload
     // must not hold the write lock. Its errors still answer after the gate.
     let buffered = read_capped(&parts, body).await;
-    let url_key = upsert
+    let keyed = upsert || (!partial && state.vs.item.lookup().is_some());
+    let url_key = keyed
         .then(|| upsert::UrlKey::of(&state, pk_raw.as_deref()))
         .flatten();
     let pk_val = match (found, rights) {
@@ -6207,7 +6210,10 @@ impl Edit<'_> {
                 .await
                 .map_err(|e| Failed::Answer(e.into_response()))?;
         if let Some(key) = self.url_key {
-            key.complete(write_set, kind, &mut form, json.as_mut());
+            key.refuse_other(write_set, &form)?;
+            if state.vs.item.upserts() {
+                key.complete(write_set, kind, &mut form, json.as_mut());
+            }
         }
         let encoding = if json.is_some() {
             Encoding::Json

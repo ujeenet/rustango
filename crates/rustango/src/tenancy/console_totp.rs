@@ -374,7 +374,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
         },
         Err(e) => {
             warn!(target: LOG, slug = %p.org.slug, error = %e, "console sign-in");
-            (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response()
+            e.unreadable_response()
         }
     };
     clear_pending(resp, p.cookie_path)

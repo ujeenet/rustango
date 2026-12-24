@@ -260,6 +260,7 @@ A handler that returns `RustangoResult<T>` can use `?` on a database call. The a
 | the row is not there, such as a `save` of a deleted row | 404 `not_found` |
 | a unique value is taken | 409 `conflict` |
 | two writes blocked each other, a lock wait ran out, or no free connection | 503 `service_unavailable` with `Retry-After: 1` |
+| the database is down, restarting, or dropped the connection | 503 `service_unavailable` with `Retry-After: 1` |
 | anything else, such as a wrong query | 500 `internal_error` |
 
 `find` gives you an `Option`, so there you say it yourself: `.ok_or_else(|| ApiError::not_found("no such post"))`.

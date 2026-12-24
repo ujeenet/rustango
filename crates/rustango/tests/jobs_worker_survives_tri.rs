@@ -12,14 +12,15 @@
 
 use rustango::prelude::*;
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{
-    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, JobRegistry,
-    JobSink, JobState, RunHistory, UniqueKey,
+    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobLimit, JobQueue,
+    JobRegistry, JobSink, JobState, RunHistory, UniqueKey,
 };
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
@@ -1095,6 +1096,289 @@ async fn a_sweep_leaves_another_queues_rows_alone(pool: &Pool) {
     }
 }
 
+/// A dead worker's limit seat in a queue nobody runs any more is freed, so
+/// the key's next job runs; a seat two minutes old may be live and is kept.
+async fn a_dead_seat_of_a_dropped_queue_is_freed(pool: &Pool) {
+    let limit = || Dispatch::now().limit(JobLimit::new("smtp", NonZeroU32::MIN).unwrap());
+    let lock = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead:w0'",
+        pool.dialect().placeholder(1)
+    );
+    for (minutes, freed) in [(60, true), (2, false)] {
+        rustango::sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
+            .await
+            .expect("clear");
+        let dropped = queue(pool, 1, Duration::from_secs(10)).await;
+        let held = Tick {
+            token: token(pool, "dropped_queue"),
+        };
+        let dropped = dropped.queue_name("before");
+        dropped.enqueue(&held, limit()).await.unwrap();
+        let since = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+        rustango::sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(since)], pool)
+            .await
+            .expect("lock as a dead worker");
+        let next = token(pool, &format!("renamed_queue_{minutes}"));
+        let q = queue(pool, 1, Duration::from_millis(10))
+            .await
+            .reclaim_stuck_after(Duration::from_millis(50))
+            .queue_name("after");
+        let tick = Tick {
+            token: next.clone(),
+        };
+        q.enqueue(&tick, limit()).await.unwrap();
+        q.start().await;
+        if freed {
+            wait_for("the job behind a dead seat", || counts(&next).1 == 1).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!(counts(&next).1, 0, "a live seat was taken away");
+        }
+        q.shutdown().await;
+    }
+}
+
+/// Runs once at most, so a lost claim that spent its attempt shows.
+#[derive(Serialize, Deserialize)]
+struct Once {
+    token: String,
+}
+
+impl Job for Once {
+    const NAME: &'static str = "tri:once";
+    const MAX_ATTEMPTS: u32 = 1;
+    async fn run(&self) -> Result<(), JobError> {
+        start(&self.token);
+        finish(&self.token);
+        Ok(())
+    }
+}
+
+/// Workers whose claims wait on a silent database run new jobs once it is
+/// back, without a restart.
+async fn a_silent_database_does_not_keep_the_workers(pool: &Pool) {
+    let Some((link, far)) = silent_link::to(pool).await else {
+        return;
+    };
+    // One connection per worker, so each claim meets the silence on an open one.
+    let mut warm = Vec::new();
+    for _ in 0..4 {
+        warm.push(far.acquire().await.expect("a connection"));
+    }
+    drop(warm);
+    let q = queue(&far, 4, Duration::from_secs(10)).await;
+    q.start().await;
+    let before = token(pool, "before_silence");
+    let tick = |token: &str| Tick {
+        token: token.to_owned(),
+    };
+    let near = queue(pool, 1, Duration::from_secs(10)).await;
+    near.dispatch(&tick(&before)).await.unwrap();
+    wait_for("a job over the link", || counts(&before).1 == 1).await;
+
+    link.go_silent();
+    // Every worker is in a claim by now.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    link.come_back();
+    let after = token(pool, "after_silence");
+    near.dispatch(&tick(&after)).await.unwrap();
+    wait_long("a job after the silence", || counts(&after).1 == 1).await;
+    q.shutdown().await;
+    assert_eq!(counts(&after), (1, 1), "ran once");
+}
+
+/// A claim that took the job but whose answer got lost gives it back with its
+/// attempt, long before a reclaim.
+async fn a_claim_without_an_answer_is_given_back(pool: &Pool) {
+    let Some((link, far)) = silent_link::to(pool).await else {
+        return;
+    };
+    let q = queue(&far, 1, Duration::from_secs(10)).await;
+    q.register::<Once>().await;
+    let near = queue(pool, 1, Duration::from_secs(10)).await;
+    near.register::<Once>().await;
+    let once = token(pool, "unanswered_claim");
+    // MySQL sends the row before its commit: there the commit's answer goes.
+    link.lose_the_claim_of(&once, pool.dialect().name() == "mysql");
+    near.dispatch(&Once {
+        token: once.clone(),
+    })
+    .await
+    .unwrap();
+    q.start().await;
+    wait_for("the lost answer", || link.lost()).await;
+    let held: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        "SELECT COUNT(*) FROM rustango_jobs WHERE locked_at IS NOT NULL",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("held");
+    assert_eq!(held[0].0, 1, "the claim landed");
+    assert_eq!(counts(&once).0, 0, "no worker knows of it");
+    wait_long("the job given back", || counts(&once).1 == 1).await;
+    q.shutdown().await;
+    assert_eq!(counts(&once), (1, 1), "ran once");
+    assert_eq!(job_rows(pool).await, 0, "and is done");
+}
+
+/// [`wait_for`], past a claim's time limit.
+async fn wait_long(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !cond() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A TCP link to the test database that can go silent and stay open.
+mod silent_link {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use rustango::sql::Pool;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::watch;
+
+    #[derive(Default)]
+    struct Lose {
+        token: Vec<u8>,
+        next_answer: bool,
+        done: bool,
+    }
+
+    pub struct Link {
+        silent: watch::Sender<bool>,
+        lose: Arc<Mutex<Option<Lose>>>,
+    }
+
+    impl Link {
+        /// Nothing passes any more; open connections stay so for good.
+        pub fn go_silent(&self) {
+            self.silent.send_replace(true);
+        }
+
+        /// New connections pass again.
+        pub fn come_back(&self) {
+            self.silent.send_replace(false);
+        }
+
+        /// Lose the answer that holds `token`, or the one after it, and all
+        /// later ones on that connection. Once.
+        pub fn lose_the_claim_of(&self, token: &str, next_answer: bool) {
+            *self.lose.lock().unwrap() = Some(Lose {
+                token: token.as_bytes().to_vec(),
+                next_answer,
+                done: false,
+            });
+        }
+
+        pub fn lost(&self) -> bool {
+            self.lose.lock().unwrap().as_ref().is_some_and(|l| l.done)
+        }
+    }
+
+    /// A link to `pool`'s database, without TLS as it reads the answers, and a
+    /// pool over it; `None` on SQLite.
+    pub async fn to(pool: &Pool) -> Option<(Link, Pool)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let wait = Duration::from_secs(1);
+        let (server, far) = match pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => {
+                let to = (*p.connect_options()).clone();
+                let server = (to.get_host().to_owned(), to.get_port());
+                let options = rustango::sql::PgPoolOptions::new().acquire_timeout(wait);
+                let far = options.connect_lazy_with(
+                    to.ssl_mode(sqlx::postgres::PgSslMode::Disable)
+                        .host("127.0.0.1")
+                        .port(port),
+                );
+                (server, Pool::Postgres(far))
+            }
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => {
+                let to = (*p.connect_options()).clone();
+                let server = (to.get_host().to_owned(), to.get_port());
+                let options = rustango::sql::MySqlPoolOptions::new().acquire_timeout(wait);
+                let far = options.connect_lazy_with(
+                    to.ssl_mode(sqlx::mysql::MySqlSslMode::Disabled)
+                        .host("127.0.0.1")
+                        .port(port),
+                );
+                (server, Pool::Mysql(far))
+            }
+            #[allow(unreachable_patterns)]
+            _ => return None,
+        };
+        let (silent, seen) = watch::channel(false);
+        let lose = Arc::new(Mutex::new(None));
+        let link = Link {
+            silent,
+            lose: Arc::clone(&lose),
+        };
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let server = TcpStream::connect((server.0.as_str(), server.1));
+                let (seen, lose) = (seen.clone(), Arc::clone(&lose));
+                let server = server.await.expect("the test database");
+                tokio::spawn(connection(client, server, seen, lose));
+            }
+        });
+        Some((link, far))
+    }
+
+    async fn connection(
+        mut client: TcpStream,
+        mut server: TcpStream,
+        mut silent: watch::Receiver<bool>,
+        lose: Arc<Mutex<Option<Lose>>>,
+    ) {
+        let (from_client, to_client) = client.split();
+        let (from_server, to_server) = server.split();
+        let (mut found, mut lost) = (false, false);
+        let answers = |answer: &[u8]| {
+            lost = lost || loses(&lose, answer, &mut found);
+            !lost
+        };
+        tokio::select! {
+            // The client left: the server sees it too.
+            () = pass(from_client, to_server, |_| true) => return,
+            () = pass(from_server, to_client, answers) => return,
+            _ = silent.wait_for(|silent| *silent) => {}
+        }
+        // Open, and nobody reads or writes it again.
+        std::future::pending::<()>().await;
+    }
+
+    /// Whether `answer` is the one to lose; `found` once the token was seen.
+    fn loses(lose: &Mutex<Option<Lose>>, answer: &[u8], found: &mut bool) -> bool {
+        let mut lose = lose.lock().unwrap();
+        let Some(lose) = lose.as_mut().filter(|l| !l.done) else {
+            return false;
+        };
+        let here = answer.windows(lose.token.len()).any(|w| w == lose.token);
+        lose.done = *found || (here && !lose.next_answer);
+        *found |= here;
+        lose.done
+    }
+
+    async fn pass(
+        mut from: impl AsyncRead + Unpin,
+        mut to: impl AsyncWrite + Unpin,
+        mut passes: impl FnMut(&[u8]) -> bool,
+    ) {
+        let mut buffer = vec![0; 64 * 1024];
+        while let Ok(n @ 1..) = from.read(&mut buffer).await {
+            if passes(&buffer[..n]) && to.write_all(&buffer[..n]).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// A threshold of five heartbeats leaves a live long job alone.
 async fn the_sweep_does_not_reclaim_a_live_job(pool: &Pool) {
     let slow = token(pool, "sweep_live");
@@ -2037,6 +2321,9 @@ tri_dialect_test! {
         a_row_out_of_attempts_is_dead_lettered_not_run,
         a_dead_workers_row_is_reclaimed_while_running,
         a_dead_workers_row_is_reclaimed_at_boot,
+        a_dead_seat_of_a_dropped_queue_is_freed,
+        a_silent_database_does_not_keep_the_workers,
+        a_claim_without_an_answer_is_given_back,
         the_sweep_does_not_reclaim_a_live_job,
         a_heartbeat_keeps_a_long_job_leased,
         a_reclaim_beside_heartbeats_does_not_fail,

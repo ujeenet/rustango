@@ -20,9 +20,9 @@ use super::form_refusal::FormRefusal;
 use super::forms;
 use super::helpers::{
     admin_config_or_default, build_fk_joins, chrome_context, fk_display_targets,
-    fk_map_from_joined_rows_json, is_secret_field, label_field, lookup_model, parse_pk,
-    primary_key_or_internal, render_cell_json, render_secret_cell, resolve_model,
-    resolve_model_and_pk, search_columns, url_filterable, FormLayout, ListQuery,
+    fk_map_from_joined_rows_json, is_secret_field, keeps_stored, label_field, lookup_model,
+    parse_pk, pk_segment, primary_key_or_internal, render_cell_json, render_secret_cell,
+    resolve_model, resolve_model_and_pk, search_columns, url_filterable, FormLayout, ListQuery,
 };
 use super::notice::Notice;
 use super::queryset_hooks::{LinkedWrite, RowScope};
@@ -368,8 +368,8 @@ pub(crate) async fn table_view(
     } else {
         admin_cfg.list_per_page as i64
     };
-    let page = crate::query::list_params::parse_page(&params);
-    let offset = crate::query::list_params::check_offset(
+    let mut page = crate::query::list_params::parse_page(&params);
+    let mut offset = crate::query::list_params::check_offset(
         crate::query::list_params::page_offset(page, page_size),
         ADMIN_MAX_OFFSET,
     )
@@ -540,6 +540,11 @@ pub(crate) async fn table_view(
     let open_pager = row_total
         .and_then(crate::sql::row_total::RowTotal::exact)
         .is_none();
+    // Rows went since the link was made: the last page, not an empty one.
+    if !open_pager {
+        page = page.min((total.max(1) - 1) / page_size + 1);
+        offset = crate::query::list_params::page_offset(page, page_size);
+    }
     let joins = build_fk_joins(&state, model, &parts);
     // Withheld rows leave gaps on a page, and an order picked by the user
     // would place them: no sorting then.
@@ -811,8 +816,7 @@ pub(crate) async fn table_view(
             // A detail URL needs a pk. Rows without one keep plain
             // cell content.
             // A trashed row has no detail page.
-            let pk_path = (!pk_raw.is_empty() && !trashed)
-                .then(|| crate::http::url_codec::url_encode(&pk_raw));
+            let pk_path = (!pk_raw.is_empty() && !trashed).then(|| pk_segment(&pk_raw));
             let detail_href = pk_path.as_ref().map(|pk| {
                 format!(
                     "{prefix}/{table}/{pk}",
@@ -883,11 +887,12 @@ pub(crate) async fn table_view(
             let name = k.split("__").next().unwrap_or(k);
             let field = model.field(name);
             let label = field.map_or_else(|| render::humanize(name), render::caption);
-            // `?fk__isnull=1` holds no key.
-            let flag = k.ends_with("__isnull") || k.ends_with("__isempty");
-            let shown = field
-                .filter(|f| !flag || f.relation.is_none())
-                .map_or_else(|| v.clone(), |f| filter_value_label(f, v));
+            // `?name__isnull=1` holds no value, only the flag.
+            let shown = match FieldLookup::parse(k).1 {
+                FieldLookup::IsNull => "no value".to_owned(),
+                FieldLookup::IsEmpty => "empty text".to_owned(),
+                FieldLookup::Eq => field.map_or_else(|| v.clone(), |f| filter_value_label(f, v)),
+            };
             serde_json::json!({
                 "key": k,
                 "value": shown,
@@ -1067,6 +1072,8 @@ pub(crate) async fn table_view(
         "page": page,
         "last_page": last_page,
         "pager_suffix": pager_suffix_str,
+        // Where a bulk action returns to.
+        "list_query": list_query.with_page(page).suffix(),
         // Count-skip pager fields. Templates branch on
         // `count_skipped` to render "Page N" with `has_next` driving
         // prev/next. A custom template that ignores them sees
@@ -1075,6 +1082,8 @@ pub(crate) async fn table_view(
         "count_skipped": count_skipped,
         "has_next": has_next_skipped,
         "trashed": trashed,
+        // A picked year, month or day narrows the list with no chip.
+        "date_narrowed": !admin_cfg.date_hierarchy.is_empty() && date_sel.year.is_some(),
         "trash_toggle_url": model.soft_delete_column.map(|_| if trashed {
             list_query.without(&["trashed", "page"]).url()
         } else {
@@ -2161,19 +2170,21 @@ fn list_order_by(
 // arrives as a form key:
 //
 //   _save        → the list view
-//   _continue    → back to the detail page
-//   _addanother  → an empty add form
-pub(crate) fn post_save_redirect(
+//   _continue    → the edit form again, or the detail page without `can_edit`
+//   _addanother  → an empty add form, or the list without `can_add`
+fn post_save_redirect(
     admin_prefix: &str,
     table: &str,
     pk_value: &str,
     form: &HashMap<String, String>,
+    (can_edit, can_add): (bool, bool),
 ) -> String {
     if form.contains_key("_continue") {
         // Encoded: a raw CR/LF in a string PK panics `Redirect::to`.
-        let pk = crate::http::url_codec::url_encode(pk_value);
-        format!("{admin_prefix}/{table}/{pk}")
-    } else if form.contains_key("_addanother") {
+        let pk = pk_segment(pk_value);
+        let edit = if can_edit { "/edit" } else { "" };
+        format!("{admin_prefix}/{table}/{pk}{edit}")
+    } else if form.contains_key("_addanother") && can_add {
         // `/new`, not `/add` — that is the route `urls.rs` mounts.
         format!("{admin_prefix}/{table}/{CREATE_SEGMENT}")
     } else {
@@ -2545,7 +2556,7 @@ pub(crate) async fn detail_view(
             "label_plural": model.display_label_plural(),
         },
         // Links carry the key as one encoded segment or query value.
-        "pk_path": crate::http::url_codec::url_encode(&pk_text),
+        "pk_path": pk_segment(&pk_text),
         "pk": pk_text,
         "cells": cells_ctx,
         "read_only": state.is_read_only(model.table),
@@ -2724,6 +2735,12 @@ pub(crate) async fn create_submit(
             return Ok(refused(FormRefusal::of_value(model, &e)).await);
         }
     };
+    if let Some(why) = form
+        .get(pk_field.name)
+        .and_then(|pk| FormRefusal::unreachable_key(pk_field, pk))
+    {
+        return Ok(refused(why).await);
+    }
     stamp_readonly_timestamps(model, &admin_cfg, &mut collected);
     crate::auth::object_permissions::default_locked_flags(
         model,
@@ -2887,7 +2904,12 @@ pub(crate) async fn create_submit(
         },
     )
     .await;
-    let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_value, &form);
+    // A `change` hook judges the row, which is not read back here.
+    let can_edit = !state.is_read_only(model.table)
+        && !crate::auth::object_permissions::Hooks::All.judges(model.table, Some("change"));
+    let may = (can_edit, may_add(&state, &parts, model.table));
+    let prefix = &state.config.admin_prefix;
+    let target = post_save_redirect(prefix, model.table, &pk_value, &form, may);
     Ok(Redirect::to(&Notice::Created.on(&target)).into_response())
 }
 
@@ -2901,6 +2923,7 @@ fn claim_refusal(
     match e {
         ClaimError::Taken(key) => format!("{key} is already used by another tenant.").into(),
         ClaimError::Reserved(key) => format!("{key} is the central SSO host.").into(),
+        ClaimError::HalfMade(why) => format!("{why}.").into(),
         ClaimError::Driver(e) => write_error(model, &e),
     }
 }
@@ -2921,36 +2944,74 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
     let refusal = e.refusal();
     let id = super::errors::log_with_id("admin write refused", e, refusal.is_some());
     let msg = match refusal {
-        Some(Refusal::Unique) => {
-            let unique: Vec<&str> = model
-                .scalar_fields()
-                .filter(|f| f.unique && !f.primary_key)
-                .map(|f| f.name)
+        Some(Refusal::Unique) => FormRefusal::taken(model, &clashing_columns(model, e)),
+        Some(Refusal::NotNull) => match e.not_null_column().and_then(|c| model.field_by_column(&c))
+        {
+            Some(f) => FormRefusal::about(f, " is required."),
+            None => Refusal::NotNull.message().to_owned().into(),
+        },
+        Some(Refusal::ForeignKey) => match dangling_field(model, e) {
+            Some(f) => FormRefusal::about(f, " points to a row that does not exist."),
+            None => Refusal::ForeignKey.message().to_owned().into(),
+        },
+        Some(r) => r.message().to_owned().into(),
+        None => "The change could not be saved.".to_owned().into(),
+    };
+    msg.with_error_id(&id)
+}
+
+/// The foreign key `e` refused: the one it names, or the model's only one
+/// where the database names none (SQLite).
+fn dangling_field(
+    model: &'static crate::core::ModelSchema,
+    e: &crate::sql::ExecError,
+) -> Option<&'static FieldSchema> {
+    use crate::sql::ViolatedKey;
+    let mut fks = model.scalar_fields().filter(|f| f.relation.is_some());
+    match e.violated_key() {
+        Some(ViolatedKey::Named(name)) => {
+            fks.find(|f| crate::migrate::ddl::fk_constraint_name(model.table, f.column) == name)
+        }
+        Some(_) => None,
+        None => {
+            let only = fks.next()?;
+            fks.next().is_none().then_some(only)
+        }
+    }
+}
+
+/// The columns of the unique key `e` names; empty when it is not one of `model`'s.
+fn clashing_columns(
+    model: &'static crate::core::ModelSchema,
+    e: &crate::sql::ExecError,
+) -> Vec<&'static str> {
+    use crate::sql::ViolatedKey;
+    let pk = || model.primary_key().map(|f| f.column);
+    match e.violated_key() {
+        Some(ViolatedKey::Columns(names)) => {
+            let known: Option<Vec<_>> = names
+                .iter()
+                .map(|c| model.field_by_column(c).map(|f| f.column))
                 .collect();
-            // A typed PK or a composite unique may be what clashed instead.
-            let other_keys = model.primary_key().is_none_or(|pk| !pk.auto)
-                || model.indexes.iter().any(|i| i.unique);
-            if unique.is_empty() || other_keys {
-                format!("A {} with these values already exists.", model.name)
-            } else {
-                format!(
-                    "A {} with this {} already exists.",
-                    model.name,
-                    unique.join(" or ")
-                )
+            known.unwrap_or_default()
+        }
+        Some(ViolatedKey::Primary) => pk().into_iter().collect(),
+        Some(ViolatedKey::Named(name)) => {
+            if let Some(index) = model.indexes.iter().find(|i| i.unique && i.name == name) {
+                return index.columns.to_vec();
+            }
+            let of_field = model.fields.iter().find(|f| {
+                f.unique
+                    && crate::migrate::ddl::unique_constraint_name(model.table, f.column) == name
+            });
+            match of_field {
+                Some(f) => vec![f.column],
+                None if name == format!("{}_pkey", model.table) => pk().into_iter().collect(),
+                None => Vec::new(),
             }
         }
-        Some(Refusal::NotNull) => match e
-            .not_null_column()
-            .filter(|c| model.scalar_fields().any(|f| f.column == c))
-        {
-            Some(c) => format!("A required value is missing: {c}."),
-            None => Refusal::NotNull.message().to_owned(),
-        },
-        Some(r) => r.message().to_owned(),
-        None => "The change could not be saved.".to_owned(),
-    };
-    format!("{msg} (error id {id})").into()
+        None => Vec::new(),
+    }
 }
 
 /// Fill read-only, NOT NULL timestamps with no default: the form never
@@ -3078,7 +3139,8 @@ pub(super) fn lf(s: &str) -> String {
 }
 
 /// What the browser posted, as the user meant it; run before `form` is parsed.
-/// A ticked "No value" box empties its input, a colour or a slider.
+/// A ticked "No value" box empties its input, a colour or a slider; a ticked
+/// "Keep" box, or the stored colour in lower case, means the stored value.
 ///
 /// A browser submits CRLF line breaks, and drops the first one of a textarea.
 /// Text that differs from the stored one only so becomes the stored text;
@@ -3092,6 +3154,17 @@ pub(super) fn settle_posted(
     for f in model.scalar_fields() {
         if super::helpers::says_no_value(&cfg, f, form, "") {
             form.insert(f.name.to_owned(), String::new());
+            continue;
+        }
+        let Some(row) = before.filter(|_| super::helpers::always_posts(&cfg, f)) else {
+            continue;
+        };
+        let stored = render::render_value_for_input_json(row, f);
+        let same = form
+            .get(f.name)
+            .is_some_and(|sent| *sent == stored.to_ascii_lowercase());
+        if same || keeps_stored(&cfg, f, form, "") {
+            form.insert(f.name.to_owned(), stored);
         }
     }
     for f in model
@@ -3148,7 +3221,7 @@ pub(crate) async fn edit_form(
 ) -> Result<Response, AdminError> {
     // No `{table}.change`: the save would be refused, so show the read-only detail.
     if state.is_read_only(resolve_model(&state, &table)?.table) {
-        let pk = crate::http::url_codec::url_encode(&pk_raw);
+        let pk = pk_segment(&pk_raw);
         let detail = format!("{}/{table}/{pk}", state.config.admin_prefix);
         return Ok(Redirect::to(&detail).into_response());
     }
@@ -3359,6 +3432,13 @@ pub(crate) async fn update_submit(
             .scalar_fields()
             .filter(|f| is_secret_field(&admin_cfg, f))
             .filter(|f| form.get(f.name).is_none_or(String::is_empty))
+            .map(|f| f.name),
+    );
+    // Not written, so a stored value the field no longer allows stays too.
+    skip.extend(
+        model
+            .scalar_fields()
+            .filter(|f| keeps_stored(&admin_cfg, f, &form, ""))
             .map(|f| f.name),
     );
     let mut collected = match forms::collect_values(model, &form, &skip) {
@@ -3604,7 +3684,14 @@ pub(crate) async fn update_submit(
             use super::inlines::InlineApplyError as E;
             rollback_quietly(tx, model.table).await;
             let why = match e {
-                E::Write { child, error } => write_error(child, &error),
+                E::Write { child, error, at } => {
+                    let why = write_error(child, &error);
+                    match at {
+                        Some(at) => why.in_row(child.name, &at),
+                        // Its field is the child's: never marked on the parent's input.
+                        None => why.message.into(),
+                    }
+                }
                 E::MaxNum { child } => format!("{} allows no more rows here.", child.name).into(),
                 #[cfg(feature = "tenancy")]
                 E::Claim { child, error } => claim_refusal(child, error),
@@ -3622,9 +3709,7 @@ pub(crate) async fn update_submit(
                     })
                 }
             };
-            // Its field is the child's: never marked on the parent's input.
-            let why = format!("Nothing was saved: {}", why.message);
-            return Ok(refused(why.into()).await);
+            return Ok(refused(why.nothing_saved()).await);
         }
     };
     if let Err(e) = tx.commit().await {
@@ -3649,7 +3734,9 @@ pub(crate) async fn update_submit(
         row.send(false, &state).await;
     }
 
-    let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_raw, &form);
+    let may = (true, may_add(&state, &parts, model.table));
+    let prefix = &state.config.admin_prefix;
+    let target = post_save_redirect(prefix, model.table, &pk_raw, &form, may);
     Ok(Redirect::to(&Notice::Saved.on(&target)).into_response())
 }
 
@@ -4018,6 +4105,103 @@ fn blocking_referrers(table: &str) -> Vec<String> {
 
 // ============================================================== ACTIONS
 
+/// A posted bulk action.
+struct BulkForm {
+    action: Option<String>,
+    selected: Vec<String>,
+    /// The list it was run from, filters and page included.
+    list: ListQuery,
+    /// The list page's own form: a delete asks before it runs. A script that
+    /// posts without the key has decided already.
+    ask: bool,
+}
+
+impl BulkForm {
+    fn parse(
+        state: &AppState,
+        model: &'static crate::core::ModelSchema,
+        body: &[u8],
+    ) -> Result<Self, AdminError> {
+        // Pairs, not a map: `_selected` repeats.
+        let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(body)
+            .map_err(|e| AdminError::BadRequest(format!("unreadable action form: {e}")))?;
+        crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
+            .map_err(|e| AdminError::BadRequest(e.to_string()))?;
+        let mut out = Self {
+            action: None,
+            selected: Vec::new(),
+            list: ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table)),
+            ask: false,
+        };
+        let (mut trashed, mut from) = (false, Vec::<(String, String)>::new());
+        for (k, v) in pairs {
+            match k.as_str() {
+                // The bottom bar posts `action_bottom`, so it does not clash
+                // with the top bar's empty default: the first one set wins.
+                "action" | "action_bottom" if !v.is_empty() && out.action.is_none() => {
+                    out.action = Some(v);
+                }
+                "_selected" => out.selected.push(v),
+                "trashed" => trashed = v == "1",
+                "_ask" => out.ask = v == "1",
+                // Only ever a query on this list's own path.
+                "_list" => from = serde_urlencoded::from_str(&v).unwrap_or_default(),
+                _ => {}
+            }
+        }
+        if out.selected.len() > MAX_IN_KEYS {
+            return Err(AdminError::Form(forms::FormError::Parse {
+                field: "_selected".to_owned(),
+                ty: "selection",
+                value: out.selected.len().to_string(),
+                detail: format!("an action takes at most {MAX_IN_KEYS} rows"),
+            }));
+        }
+        for (k, v) in from {
+            if k != Notice::PARAM && k != "trashed" {
+                out.list.push(k, v);
+            }
+        }
+        if trashed && model.soft_delete_column.is_some() {
+            out.list.push("trashed", "1");
+        }
+        Ok(out)
+    }
+}
+
+/// The page that asks before `rows` are deleted. Its form posts the action
+/// again, for those rows only.
+fn confirm_delete(
+    state: &AppState,
+    model: &'static crate::core::ModelSchema,
+    rows: &[serde_json::Value],
+    pk_field: &'static FieldSchema,
+    list: &ListQuery,
+) -> String {
+    let selected: Vec<String> = rows
+        .iter()
+        .filter_map(|row| render::read_value_as_string_json(row, pk_field))
+        .collect();
+    let ctx = serde_json::json!({
+        "model": {
+            "name": model.name,
+            "table": model.table,
+            "label": model.display_label(),
+            "label_plural": model.display_label_plural(),
+        },
+        "count": selected.len(),
+        "selected": selected,
+        "soft": model.soft_delete_column.is_some(),
+        "list_url": list.url(),
+        "list_query": list.suffix(),
+    });
+    render_with_chrome(
+        "delete_selected.html",
+        ctx,
+        chrome_context(state, Some(model.table)),
+    )
+}
+
 /// `POST /<table>/__action`: run a bulk action. Form payload:
 ///
 /// ```text
@@ -4040,43 +4224,13 @@ pub(crate) async fn action_submit(
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     let acting = acting(&state, &parts, model).await?;
 
-    // Parse the form keeping repeated keys. `Form<HashMap>` would
-    // collapse the duplicate `_selected` keys into one, so read the
-    // raw body into a `Vec` of pairs instead.
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(&body)
-        .map_err(|e| AdminError::BadRequest(format!("unreadable action form: {e}")))?;
-    crate::query::list_params::reject_nul_in(pairs.iter().map(|(_, v)| v))
-        .map_err(|e| AdminError::BadRequest(e.to_string()))?;
-
-    // The bottom action bar posts `action_bottom` so it does not
-    // clash with the top bar's empty default. The first non-empty
-    // value wins, whichever bar sent it.
-    let mut action_name: Option<String> = None;
-    let mut selected_raw: Vec<String> = Vec::new();
-    let mut trashed = false;
-    for (k, v) in pairs {
-        if (k == "action" || k == "action_bottom") && !v.is_empty() && action_name.is_none() {
-            action_name = Some(v);
-        } else if k == "_selected" {
-            selected_raw.push(v);
-        } else if k == "trashed" {
-            trashed = v == "1";
-        }
-    }
-    if selected_raw.len() > MAX_IN_KEYS {
-        return Err(AdminError::Form(forms::FormError::Parse {
-            field: "_selected".to_owned(),
-            ty: "selection",
-            value: selected_raw.len().to_string(),
-            detail: format!("an action takes at most {MAX_IN_KEYS} rows"),
-        }));
-    }
-    // Back to the list the action was run from (#1918).
-    let list_url = if trashed && model.soft_delete_column.is_some() {
-        format!("{}/{}?trashed=1", state.config.admin_prefix, model.table)
-    } else {
-        format!("{}/{}", state.config.admin_prefix, model.table)
-    };
+    let BulkForm {
+        action: action_name,
+        selected: selected_raw,
+        list,
+        ask,
+    } = BulkForm::parse(&state, model, &body)?;
+    let list_url = list.url();
     let back = || Ok(Redirect::to(&list_url).into_response());
     let done = |deleted: bool| {
         let notice = if deleted {
@@ -4157,6 +4311,10 @@ pub(crate) async fn action_submit(
     }
 
     let is_delete = matches!(write, BulkWrite::Delete);
+    if is_delete && ask {
+        let html = confirm_delete(&state, model, &before_rows, pk_field, &list);
+        return Ok(Html(html).into_response());
+    }
     let audit_op = match (is_delete, model.soft_delete_column) {
         (true, Some(_)) => crate::orm::audit::AuditOp::SoftDelete,
         (true, None) => crate::orm::audit::AuditOp::Delete,
@@ -4616,7 +4774,7 @@ mod tests {
     }
 
     // Post-save redirect routing:
-    //   _continue   → detail page
+    //   _continue   → edit form
     //   _addanother → empty add form
     //   anything else, including _save → list view
 
@@ -4643,7 +4801,7 @@ mod tests {
 
     #[test]
     fn default_save_redirects_to_list_view() {
-        let url = post_save_redirect("/__admin", "post", "42", &form_with("_save"));
+        let url = post_save_redirect("/__admin", "post", "42", &form_with("_save"), (true, true));
         assert_eq!(url, "/__admin/post");
     }
 
@@ -4651,19 +4809,38 @@ mod tests {
     fn save_with_no_button_name_redirects_to_list_view() {
         // Some clients submit without the button name, such as a
         // JS-driven `form.submit()`. The default is the list.
-        let url = post_save_redirect("/__admin", "post", "42", &HashMap::new());
+        let url = post_save_redirect("/__admin", "post", "42", &HashMap::new(), (true, true));
         assert_eq!(url, "/__admin/post");
     }
 
     #[test]
-    fn continue_redirects_to_detail() {
-        let url = post_save_redirect("/__admin", "post", "42", &form_with("_continue"));
-        assert_eq!(url, "/__admin/post/42");
+    fn continue_redirects_to_the_edit_form() {
+        let url = post_save_redirect(
+            "/__admin",
+            "post",
+            "42",
+            &form_with("_continue"),
+            (true, true),
+        );
+        assert_eq!(url, "/__admin/post/42/edit");
+    }
+
+    #[test]
+    fn a_button_the_user_may_not_follow_lands_on_a_page_they_may_see() {
+        let to = |b| post_save_redirect("/a", "post", "42", &form_with(b), (false, false));
+        assert_eq!(to("_continue"), "/a/post/42");
+        assert_eq!(to("_addanother"), "/a/post");
     }
 
     #[test]
     fn addanother_redirects_to_create_form() {
-        let url = post_save_redirect("/__admin", "post", "42", &form_with("_addanother"));
+        let url = post_save_redirect(
+            "/__admin",
+            "post",
+            "42",
+            &form_with("_addanother"),
+            (true, true),
+        );
         // Spelled out rather than built from `CREATE_SEGMENT`: against the
         // const this would pass whatever the const said. This used to
         // assert `/add`, which no route has ever served (#1635).
@@ -4676,8 +4853,8 @@ mod tests {
         // safer choice: stay on the record just saved.
         let mut form = form_with("_continue");
         form.insert("_addanother".to_owned(), "1".to_owned());
-        let url = post_save_redirect("/__admin", "post", "42", &form);
-        assert_eq!(url, "/__admin/post/42");
+        let url = post_save_redirect("/__admin", "post", "42", &form, (true, true));
+        assert_eq!(url, "/__admin/post/42/edit");
     }
 
     fn order_cols(order: &[crate::core::OrderItem]) -> Vec<(&'static str, bool)> {
@@ -4769,7 +4946,13 @@ mod tests {
     fn admin_prefix_is_honored() {
         // An app that mounts the admin at `/manage` instead of the
         // default `/__admin` gets the right base path everywhere.
-        let url = post_save_redirect("/manage", "post", "42", &form_with("_continue"));
-        assert_eq!(url, "/manage/post/42");
+        let url = post_save_redirect(
+            "/manage",
+            "post",
+            "42",
+            &form_with("_continue"),
+            (true, true),
+        );
+        assert_eq!(url, "/manage/post/42/edit");
     }
 }

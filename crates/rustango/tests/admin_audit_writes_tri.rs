@@ -373,6 +373,34 @@ async fn inline_writes_of_an_unaudited_child_are_logged(pool: &Pool) {
     assert_eq!(qty, [9], "the save was rolled back");
 }
 
+/// The edit form offers no blank row that the save would refuse.
+async fn blank_rows_stop_at_max_num(pool: &Pool) {
+    let o = seed_order(pool).await;
+    // `max_num` is 2 and `extra` 1: a blank row under one item, none under two.
+    for (held, blank) in [(1, true), (2, false)] {
+        let mut item = Item {
+            id: Auto::default(),
+            order_id: o,
+            qty: held,
+        };
+        item.insert(pool).await.expect("insert item");
+        let req = Request::builder()
+            .uri(format!("/aaw_order/{o}/edit"))
+            .body(Body::empty())
+            .unwrap();
+        let app = rustango::admin::Builder::new(pool.clone())
+            .admin_prefix("")
+            .build();
+        let res = app.oneshot(req).await.unwrap();
+        let html = res.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&html);
+        let last = format!(r#"name="aaw_item-{}-qty""#, held - 1);
+        assert!(html.contains(&last), "{html}");
+        let next = format!(r#"name="aaw_item-{held}-qty""#);
+        assert_eq!(html.contains(&next), blank, "{held} items: {html}");
+    }
+}
+
 /// A refused inline save (past `max_num`) rolls back and leaves no history,
 /// even for a child without `audit(...)`, whose rows are written after the commit.
 async fn a_rolled_back_inline_save_leaves_no_history(pool: &Pool) {
@@ -747,6 +775,7 @@ tri_dialect_test! {
     scenarios: [
         inline_child_writes_are_audited,
         inline_writes_of_an_unaudited_child_are_logged,
+        blank_rows_stop_at_max_num,
         a_rolled_back_inline_save_leaves_no_history,
         inline_child_audit_failure_saves_nothing,
         inline_delete_and_update_audit_failure_save_nothing,

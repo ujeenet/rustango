@@ -1255,6 +1255,8 @@ with `--resume`: it migrates and activates that tenant.
 The same works when the process was killed. Its run counts as dead one hour
 after its last step; until then `--resume` and an activation are refused and
 say when to try again. To start over at once, use `purge-tenant`.
+The registry admin and a REST API over `rustango_orgs` refuse to set `active`
+on such a tenant too.
 
 Each mode checks its rights before anything is made and, when one is
 missing, names it and prints the statements that fix it: schema mode needs
@@ -1419,7 +1421,7 @@ reaches other running pods.
 
 ### `migrate-tenant-storage`
 
-Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`.
+Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`. It checks for them first, while the tenant is still online.
 
 ```bash
 cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_URL" --dry-run

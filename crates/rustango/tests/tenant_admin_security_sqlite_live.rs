@@ -866,7 +866,10 @@ impl Env {
             .unwrap();
         let to = res.headers()[header::LOCATION].to_str().unwrap().to_owned();
         assert!(to.contains("flash_sig="), "unsigned message: {to}");
-        self.get(&to, cookie).await.1
+        let set = res.headers().get_all(header::SET_COOKIE).iter();
+        let set = set.filter_map(|c| c.to_str().ok()?.split(';').next());
+        let cookies: Vec<&str> = std::iter::once(cookie).chain(set).collect();
+        self.get(&to, &cookies.join("; ")).await.1
     }
 }
 
@@ -889,6 +892,7 @@ async fn the_login_page_shows_no_crafted_message() {
         )
         .await;
     assert!(page.contains("Invalid credentials"), "{page}");
+    assert!(page.contains(r#"value="nobody""#), "{page}");
 }
 
 /// Only messages the admin itself signed show on the password page.

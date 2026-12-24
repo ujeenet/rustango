@@ -6730,6 +6730,26 @@ where
     true
 }
 
+/// The first heartbeat has landed when the work ends, however short. Left
+/// behind, it could land later and make a dead run's record look alive.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_short_fleet_leaves_no_heartbeat_behind() {
+    use crate::migrate::v2::ledger::{fleet_stale, FLEET_RUNS};
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    let sql = format!(
+        "INSERT INTO {FLEET_RUNS} (run_id, direction, plan_hash, state, heartbeat_at, started_at) \
+         VALUES ('old', 'up', 'p', 'running', '2000-01-01 00:00:00', '2000-01-01 00:00:00')"
+    );
+    raw_execute_pool(&sql, Vec::new(), &f.registry)
+        .await
+        .unwrap();
+    beating(&f.registry, None, std::future::ready(())).await;
+    let stale = fleet_stale(&f.registry, std::time::Duration::from_secs(60)).await;
+    assert_eq!(stale.unwrap(), None);
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_dead_fleet_record_is_taken_over_pg() {

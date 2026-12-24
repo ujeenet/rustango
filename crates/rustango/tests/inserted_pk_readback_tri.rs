@@ -182,14 +182,14 @@ async fn admin_create_redirects_to_the_new_pk(pool: &Pool) {
         "slug=rust&name=Rust&_continue=1".into(),
     )
     .await;
-    assert_eq!(got, "/pk1894_tag/rust?_notice=created");
+    assert_eq!(got, "/pk1894_tag/rust/edit?_notice=created");
     let got = location(
         admin(),
         "/pk1894_token",
         format!("id={UUID_A}&name=T&_continue=1"),
     )
     .await;
-    assert_eq!(got, format!("/pk1894_token/{UUID_A}?_notice=created"));
+    assert_eq!(got, format!("/pk1894_token/{UUID_A}/edit?_notice=created"));
 }
 
 async fn post(app: axum::Router, uri: &str, body: &str) -> axum::response::Response {
@@ -228,7 +228,9 @@ async fn db_default_pk_is_read_or_refused_before_the_insert(pool: &Pool) {
     } else {
         assert_eq!(
             loc,
-            Some(format!("/pk1978_coupon/{UUID_DEFAULT}?_notice=created"))
+            Some(format!(
+                "/pk1978_coupon/{UUID_DEFAULT}/edit?_notice=created"
+            ))
         );
         // The second INSERT hits the same default PK.
         assert!(committed.is_err(), "{committed:?}");
@@ -291,8 +293,8 @@ async fn admin_create_fills_a_v7_pk(pool: &Pool) {
     let loc = location(v7_admin(pool), "/pk1725_doc", "name=A&_continue=1".into()).await;
     v7(loc
         .strip_prefix("/pk1725_doc/")
-        .and_then(|l| l.strip_suffix("?_notice=created"))
-        .expect("detail url"));
+        .and_then(|l| l.strip_suffix("/edit?_notice=created"))
+        .expect("edit url"));
 }
 
 async fn model_form_fills_a_v7_pk(pool: &Pool) {

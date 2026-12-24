@@ -166,6 +166,10 @@ impl Queries {
         if !asked.is_sampled() {
             return;
         }
+        if let Some(request) = request.as_ref().filter(|r| r.is_unsure(&cx)) {
+            request.keep(query);
+            return;
+        }
         // One with rows did not fail, nor did a `COMMIT` the app never sees.
         let may_fail = seen.rows + seen.affected == 0 && query.statement.kind == Kind::Work;
         if let Some(query) = self.send(query, &cx, request.as_deref()) {

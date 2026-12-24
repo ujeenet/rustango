@@ -513,7 +513,7 @@ async fn create_submit_for_auto_pk_assigns_pk_and_redirects() {
         "expected /__admin/admin_widget/<id>, got `{location}`"
     );
     let pk: i64 = location[prefix.len()..]
-        .strip_suffix("?_notice=created")
+        .strip_suffix("/edit?_notice=created")
         .expect("the created notice")
         .parse()
         .expect("redirect should include numeric PK");
@@ -557,7 +557,7 @@ async fn create_submit_inserts_row_and_redirects() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert_eq!(location, "/__admin/admin_user/42?_notice=created");
+    assert_eq!(location, "/__admin/admin_user/42/edit?_notice=created");
 
     // Verify the row landed via direct sqlx.
     let row = sqlx::query("SELECT name, age, is_active FROM admin_user WHERE id = 42")
@@ -697,7 +697,7 @@ async fn edit_submit_updates_row_and_redirects() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         response.headers().get(header::LOCATION).unwrap(),
-        "/__admin/admin_user/1?_notice=saved",
+        "/__admin/admin_user/1/edit?_notice=saved",
     );
 
     let row = sqlx::query("SELECT name, age FROM admin_user WHERE id = 1")

@@ -692,7 +692,7 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let to = res.headers()["location"].to_str().unwrap().to_owned();
     assert_eq!(
         to,
-        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc?_notice=created")
+        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc/edit?_notice=created")
     );
     // The encoded segment routes back to the row (404 otherwise).
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;
@@ -725,6 +725,8 @@ async fn null_facet_lists_the_null_rows(pool: &Pool) {
         body.contains("x-title") && !body.contains("y-title"),
         "{body}"
     );
+    // The chip says what the filter means, not its flag.
+    assert!(body.contains("<b>Rank</b> no value"), "{body}");
     // The active NULL value toggles back off.
     assert!(body.contains(r#"href="/adm/adminls_slug""#), "{body}");
 }
@@ -1170,9 +1172,177 @@ async fn a_hooked_fk_sorts_by_its_key(pool: &Pool) {
     }
 }
 
+/// A page past the end shows the last one; an empty narrowed list never
+/// says the table has no rows.
+async fn an_empty_page_never_says_the_table_is_empty(pool: &Pool) {
+    let body = get(pool, "/adminls_item").await;
+    assert!(body.contains("No rows yet"), "{body}");
+    for title in ["one", "two", "three"] {
+        seed(pool, title, false).await;
+    }
+    let body = get(pool, "/adminls_item?page=9").await;
+    assert!(body.contains("Page 2 of 2"), "{body}");
+    assert!(body.contains("three"), "{body}");
+    let body = get(pool, "/adminls_item?page=9&count=skip").await;
+    assert!(body.contains("No more rows"), "{body}");
+    let body = get(pool, "/adminls_item?year=1999").await;
+    assert!(body.contains("No rows in this period."), "{body}");
+    let body = get(pool, "/adminls_item?trashed=1").await;
+    assert!(body.contains("No deleted rows"), "{body}");
+    assert!(!body.contains("No rows yet"), "{body}");
+}
+
+/// Where a bulk action posted with `form` returns to.
+async fn bulk_target(pool: &Pool, form: &str) -> String {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/adminls_item/__action")
+        .header("content-type", "application/x-www-form-urlencoded");
+    let app = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix(PREFIX)
+        .build();
+    let res = app
+        .oneshot(req.body(Body::from(form.to_owned())).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    res.headers()["location"].to_str().unwrap().to_owned()
+}
+
+/// The value of the hidden input `name`.
+fn hidden(body: &str, name: &str) -> String {
+    let at = format!(r#"<input type="hidden" name="{name}" value=""#);
+    let (_, rest) = body
+        .split_once(&at)
+        .unwrap_or_else(|| panic!("no hidden {name}: {body}"));
+    rest.split('"').next().unwrap().to_owned()
+}
+
+/// A bulk action goes back to the same filters, order and page, and never
+/// off the list.
+async fn a_bulk_action_keeps_the_list_state(pool: &Pool) {
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        ids.push(seed(pool, &format!("a&b-{i}"), true).await);
+    }
+    let body = get(pool, "/adminls_item?q=a%26b&flag=true&sort=-title&page=2").await;
+    let list = hidden(&body, "_list");
+    let form = format!(
+        "action=delete_selected&_selected={}&_list={}",
+        ids[0],
+        rustango::http::url_codec::url_encode(&list)
+    );
+    let to = bulk_target(pool, &form).await;
+    let query = "q=a%26b&flag=true&sort=-title&page=2";
+    assert_eq!(
+        to,
+        format!("{PREFIX}/adminls_item?{query}&_notice=deleted"),
+        "{list}"
+    );
+    get(pool, to.strip_prefix(PREFIX).unwrap()).await;
+
+    // Whatever `_list` says, it stays a query on this list.
+    let form = format!(
+        "action=delete_selected&_selected={}&_list=//evil.test/%3Fa%3D1",
+        ids[1]
+    );
+    let to = bulk_target(pool, &form).await;
+    assert!(
+        to.starts_with(&format!("{PREFIX}/adminls_item?")) && !to.contains("//evil"),
+        "{to}"
+    );
+}
+
+/// The list's own form asks before it deletes, names the count, and its
+/// answer deletes those rows.
+async fn delete_selected_asks_first(pool: &Pool) {
+    let mut ids = Vec::new();
+    for t in ["one", "two", "three"] {
+        ids.push(seed(pool, t, true).await);
+    }
+    let list = get(pool, "/adminls_item?flag=true").await;
+    let ask = hidden(&list, "_ask");
+    let form = format!(
+        "action=delete_selected&_selected={}&_selected={}&_ask={ask}&_list=flag%3Dtrue",
+        ids[0], ids[1]
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri("/adminls_item/__action")
+        .header("content-type", "application/x-www-form-urlencoded");
+    let (status, page) = send(pool, req, Body::from(form)).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Delete 2 rows?"), "{page}");
+    assert!(
+        page.contains(r#"href="/adm/adminls_item?flag=true""#),
+        "{page}"
+    );
+    // A soft delete can be undone.
+    assert!(!page.contains("cannot be undone"), "{page}");
+    for id in &ids[..2] {
+        let row = format!(r#"name="_selected" value="{id}""#);
+        assert!(page.contains(&row), "{page}");
+    }
+    assert!(!page.contains(r#"name="_ask""#), "{page}");
+    let live = get(pool, "/adminls_item?count=skip").await;
+    assert!(live.contains("one"), "deleted before the answer: {live}");
+
+    let answer = format!(
+        "action={}&_selected={}&_selected={}&_list={}",
+        hidden(&page, "action"),
+        ids[0],
+        ids[1],
+        rustango::http::url_codec::url_encode(&hidden(&page, "_list"))
+    );
+    let to = bulk_target(pool, &answer).await;
+    assert_eq!(to, "/adm/adminls_item?flag=true&_notice=deleted");
+    let left = get(pool, "/adminls_item").await;
+    assert!(left.contains("1 row") && left.contains("three"), "{left}");
+}
+
+/// Keys spelled like the admin's own pages open and save; `.` and `..`,
+/// which no URL can carry, are refused.
+async fn keys_named_like_a_page_are_reachable(pool: &Pool) {
+    for key in ["new", "__action", "__autocomplete"] {
+        seed_slug(pool, key, "k", None).await;
+    }
+    let list = get(pool, "/adminls_slug").await;
+    for path in ["%6Eew", "%5F_action", "%5F_autocomplete"] {
+        assert!(list.contains(&format!("/adminls_slug/{path}")), "{list}");
+        for uri in [
+            format!("/adminls_slug/{path}"),
+            format!("/adminls_slug/{path}/edit"),
+        ] {
+            let page = get(pool, &uri).await;
+            assert!(page.contains("-title"), "{uri}: {page}");
+        }
+    }
+    let form = "slug=new&title=changed&token=";
+    let status = post(pool, "/adminls_slug/%6Eew", form).await;
+    assert!(status.is_redirection(), "{status}");
+    let page = get(pool, "/adminls_slug/%6Eew").await;
+    assert!(page.contains("changed"), "{page}");
+
+    for key in [".", ".."] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/adminls_slug")
+            .header("content-type", "application/x-www-form-urlencoded");
+        let body = Body::from(format!("slug={key}&title=dots&token=k"));
+        let (status, page) = send(pool, req, body).await;
+        assert_eq!(status, StatusCode::OK, "{key}: {page}");
+        assert!(page.contains(r#"id="slug-error""#), "{key}: {page}");
+    }
+    assert!(!get(pool, "/adminls_slug").await.contains("dots"));
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_bulk_action_keeps_the_list_state,
+        delete_selected_asks_first,
+        keys_named_like_a_page_are_reachable,
+        an_empty_page_never_says_the_table_is_empty,
         autocomplete_without_search_columns_is_empty,
         equal_sort_keys_page_in_pk_order,
         links_keep_the_whole_filter_state,

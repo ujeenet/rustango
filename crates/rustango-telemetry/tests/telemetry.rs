@@ -39,6 +39,18 @@ fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/refused", get(refused))
 }
 
+/// A site whose pages are looked up, not routed.
+async fn page(uri: axum::http::Uri) -> (axum::http::StatusCode, &'static str) {
+    use axum::http::StatusCode;
+    count().await;
+    tracing::info_span!("look_up").in_scope(|| ());
+    match uri.path() {
+        "/zzabout" => (StatusCode::OK, "about"),
+        "/zzbroken" => (StatusCode::INTERNAL_SERVER_ERROR, "broken"),
+        _ => (StatusCode::NOT_FOUND, "nothing here"),
+    }
+}
+
 async fn count() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     raw_execute_pool("SELECT 'zzsql' AS n", Vec::new(), &pool)
@@ -282,7 +294,9 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
             println!("42");
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
-        .api(if has("asks-early") {
+        .api(if has("fallback") {
+            rustango_telemetry::trace(api().fallback(page))
+        } else if has("asks-early") {
             let ask = |req: axum::extract::Request, next: axum::middleware::Next| async {
                 count().await;
                 next.run(req).await
@@ -409,6 +423,49 @@ fn a_query_at_the_edges_belongs_to_its_request() {
     assert_eq!(of(&early), 2);
     assert_eq!(of(&collector.span("GET /stream")), 2);
     assert_eq!(names(&collector, "SELECT").len(), 4);
+}
+
+/// A page served by the router's fallback has a span like any other; an address
+/// nobody serves has none, and its queries neither.
+#[test]
+fn a_page_of_the_fallback_has_a_span() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "fallback");
+    let server = app.serve();
+    server.get("/zzabout?q=zzleak", &["User-Agent: test", OUTSIDE]);
+    server.get("/zzbroken", &[]);
+    server.get("/zznobody", &[]);
+    server.get("/posts/7", &[]);
+    server.stop();
+    let spans = collector.spans();
+    let pages: Vec<_> = spans
+        .iter()
+        .filter(|s| s.name == "GET (fallback)")
+        .collect();
+    let status = |s: &Span| attribute(s, "http.response.status_code").unwrap();
+    let mut answers: Vec<_> = pages.iter().map(|s| status(s)).collect();
+    answers.sort();
+    assert_eq!(answers, ["200", "500"]);
+    for page in &pages {
+        assert_eq!(attribute(page, "http.route").unwrap(), "(fallback)");
+        for name in ["SELECT", "look_up"] {
+            let inside = |s: &&Span| s.name == name && s.parent_span_id == page.span_id;
+            assert_eq!(spans.iter().filter(inside).count(), 1, "{name}");
+        }
+    }
+    assert_eq!(names(&collector, "SELECT").len(), 2);
+    let about = pages.iter().find(|s| status(s) == "200").unwrap();
+    assert_eq!(attribute(about, "user_agent.original").unwrap(), "test");
+    assert_eq!(hex(&about.links[0].trace_id), OUTSIDE_TRACE);
+    collector.span("GET /posts/{id}");
+    assert_eq!(
+        requests(&collector, "200").iter().flatten().count(),
+        2,
+        "the page and the route"
+    );
+    assert_eq!(requests(&collector, "404"), [None]);
+    assert!(!collector.has("/zz") && !collector.has("zzleak"));
+    assert!(!collector.has("rustango.unserved"));
 }
 
 #[test]
