@@ -3,6 +3,8 @@
 
 mod form;
 mod pages;
+#[cfg(test)]
+mod restore_tests;
 mod rights;
 mod words;
 
@@ -89,6 +91,10 @@ impl Console {
     }
 }
 
+rustango::inventory::submit! {
+    rustango::admin::AdminAppHeading::new("dyn", "Data")
+}
+
 impl AdminTables for Console {
     fn listed_by(&self) -> &'static ModelSchema {
         self.specs.lister()
@@ -121,9 +127,5 @@ impl AdminTables for Console {
             let one = |(name, label)| AdminTableName { name, label };
             Ok(names?.into_iter().map(one).collect())
         })
-    }
-
-    fn heading(&self) -> &'static str {
-        "Data"
     }
 }

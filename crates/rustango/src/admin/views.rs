@@ -1018,6 +1018,7 @@ pub(crate) async fn table_view(
         .actions
         .iter()
         .filter(|name| !trashed || **name == "restore_selected")
+        .filter(|name| BulkWrite::offered(&state, model, name))
         .map(|name| {
             let label = match *name {
                 "delete_selected" => "Delete selected".to_owned(),
@@ -2639,12 +2640,14 @@ pub(crate) async fn create_form(
     // empty list on failure falls back to the plain input.
     let gfk_cts = preload_gfk_cts(&state, model).await;
     let fk_choices = FkChoices::for_form(&state, &parts, model, false).await;
+    let locked = state.locked_fields(model, AdminWrite::Add);
+    let closed = super::runtime_links::no_new_row(model, &locked.hidden_links);
     Ok(Html(super::helpers::render_form_with_inlines_and_picker(
         &state,
         model,
         None,
         /* pk_locked */ false,
-        None,
+        closed.as_ref(),
         Vec::new(),
         &gfk_cts,
         &fk_choices,
@@ -2712,6 +2715,9 @@ pub(crate) async fn create_submit(
 
     let pk_field = primary_key_or_internal(model)?;
     settle_posted(model, &mut form, None);
+    // Locked fields are left out, so the column default applies.
+    let locked = state.locked_fields(model, AdminWrite::Add);
+    let closed = super::runtime_links::settle(model, &locked.hidden_links, &mut form, None);
     // A refused save shows the form again with what was typed.
     let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
     let refused = |why: FormRefusal| async move {
@@ -2720,8 +2726,9 @@ pub(crate) async fn create_submit(
     // `readonly_fields` are display-only, so they are not form input.
     // An auto PK never is; a `default_uuid_v7` one is stamped (#1725).
     let admin_cfg = admin_config_or_default(model);
-    // Locked fields are left out, so the column default applies.
-    let locked = state.locked_fields(model, AdminWrite::Add);
+    if let Some(why) = closed {
+        return Ok(refused(why).await);
+    }
     let mut skip: Vec<&str> = locked.all().collect();
     skip.extend(FormLayout::of(model, &admin_cfg, false).unrendered(model));
     // A defaulted field the form does not send, or sends blank where blank
@@ -3406,6 +3413,9 @@ pub(crate) async fn update_submit(
     }
 
     settle_posted(model, &mut form, pre_update_row.as_ref());
+    let locked = state.locked_fields(model, AdminWrite::Change);
+    let stored = pre_update_row.as_ref();
+    let closed = super::runtime_links::settle(model, &locked.hidden_links, &mut form, stored);
     // A refused save shows the form again with what was typed.
     let again_pk = (pk_value.clone(), pk_raw.clone());
     let (state_ref, parts_ref, form_ref, again_pk_ref) = (&state, &parts, &form, &again_pk);
@@ -3427,7 +3437,10 @@ pub(crate) async fn update_submit(
     // skipped on the server too.
     let admin_cfg = admin_config_or_default(model);
     let mut skip: Vec<&'static str> = vec![pk_field.name];
-    skip.extend(state.locked_fields(model, AdminWrite::Change).all());
+    if let Some(why) = closed {
+        return Ok(refused(why).await);
+    }
+    skip.extend(locked.all());
     // Fields the edit form hides are left as they are.
     skip.extend(FormLayout::of(model, &admin_cfg, true).unrendered(model));
     // An empty secret keeps the stored one.
@@ -4615,6 +4628,15 @@ enum BulkWrite {
 }
 
 impl BulkWrite {
+    /// Whether the menu has `action`: [`Self::plan`] takes it from this user.
+    /// One without a handler stays, so its error tells the developer.
+    fn offered(state: &AppState, model: &'static crate::core::ModelSchema, action: &str) -> bool {
+        match Self::plan(state, model, action) {
+            Ok(write) => write.is_some(),
+            Err(e) => matches!(e, AdminError::Internal(_)),
+        }
+    }
+
     /// `None` is a no-op: `restore_selected` on a model without soft delete.
     fn plan(
         state: &AppState,

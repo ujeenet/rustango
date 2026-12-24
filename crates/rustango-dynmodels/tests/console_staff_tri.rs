@@ -194,6 +194,30 @@ async fn staff_who_make_a_table_may_use_it(pool: &Pool) {
     assert_eq!(site.get("/ud_bolts").await.status, 404);
 }
 
+/// `create-admin-role --perm` takes a table that is there now, and no other.
+async fn the_command_knows_the_tables(pool: &Pool) {
+    let run = |name: String, perm: &'static str| async move {
+        let args = ["create-admin-role", &name, "--perm", perm].map(str::to_owned);
+        let mut out = Vec::new();
+        let here = std::path::Path::new("./migrations");
+        rustango::manage::migrate::run_with_writer(pool, here, args, &mut out)
+            .await
+            .map(|()| String::from_utf8(out).unwrap())
+            .map_err(|e| e.to_string())
+    };
+    let out = run(unique("cli"), "ud_parts.view").await.unwrap();
+    assert!(out.contains("granted `ud_parts.view`"), "{out}");
+    let tables = TableEditor::new(&fixture::rules(), pool).unwrap();
+    let parts = DynIdent::new("ud_parts").unwrap();
+    for bad in ["ud_nope.view", "ud_parts.nope"] {
+        let e = run(unique("cli"), bad).await.unwrap_err();
+        assert!(e.contains(bad), "{e}");
+    }
+    tables.drop_table(&parts, DataLoss::Allow).await.unwrap();
+    let e = run(unique("cli"), "ud_parts.view").await.unwrap_err();
+    assert!(e.contains("ud_parts.view"), "{e}");
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -201,5 +225,6 @@ tri_dialect_test!(
         an_unknown_table_is_not_granted,
         staff_who_make_a_table_may_use_it,
         a_role_is_chosen_on_the_pages,
+        the_command_knows_the_tables,
     ],
 );

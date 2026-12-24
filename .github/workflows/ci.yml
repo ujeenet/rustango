@@ -2096,6 +2096,7 @@ jobs:
           binary(=console_tri) |
           binary(=console_tables_tri) |
           binary(=console_staff_tri) |
+          binary(=console_queries_tri) |
           binary(=schedules_tenants_tri) |
           binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |

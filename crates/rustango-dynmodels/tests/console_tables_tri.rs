@@ -7,9 +7,11 @@
 mod fixture;
 
 use fixture::Site;
-use rustango::auth::permissions::{create_role, set_user_perm, Grantor, RoleId, UserRole};
+use rustango::auth::permissions::{
+    create_role, set_user_perm, Grantor, RoleId, RolePermission, UserRole,
+};
 use rustango::core::Model as _;
-use rustango::sql::{Auto, Pool};
+use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
@@ -144,12 +146,97 @@ async fn roles_are_chosen_for_a_table<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(editor.post("/ud_towns/1/delete", "").await.status, 403);
     let more = editor.post(&share, &format!("role_{readers}=all")).await;
     assert_eq!(more.status, 403, "{}", more.body);
-    assert_eq!(viewer.post("/ud_towns/1/delete", "").await.status, 403);
+    // Not even the rights the editor has: nothing of a refused form is saved.
+    assert_eq!(viewer.post("/ud_towns/1/delete", "").await.status, 404);
     // `dyn_table.view` changes nothing.
     let no = viewer.post(&share, &format!("role_{readers}=all")).await;
     assert_eq!(no.status, 403, "{}", no.body);
     let page = maker.ok(&at).await;
     assert!(page.contains("Your own role: ask a superuser"), "{page}");
+}
+
+/// One refused choice, and none of the form is saved.
+async fn rights_are_saved_all_or_none<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, id) = person(tt, &t.pool, "maker", &ALL).await;
+    let theirs = create_role("a team", "", &t.pool).await.unwrap();
+    let own = create_role("b team", "", &t.pool).await.unwrap();
+    join(&t.pool, id, own).await;
+    let share = format!("{}/sharing", make(&maker, CITIES).await);
+    let both = format!("role_{theirs}=view&role_{own}=view");
+    let refused = maker.post(&share, &both).await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("No right was changed"));
+    assert_eq!(held_by_roles(&t.pool).await, Vec::<String>::new());
+    maker
+        .post(&share, &format!("role_{theirs}=view"))
+        .await
+        .saved();
+    assert_eq!(held_by_roles(&t.pool).await, ["ud_cities.view"]);
+}
+
+async fn held_by_roles(pool: &Pool) -> Vec<String> {
+    let rows = RolePermission::objects().fetch(pool).await.unwrap();
+    rows.into_iter().map(|r| r.codename).collect()
+}
+
+/// 200 roles are on a page and 50 tables in the side menu: both say so, and
+/// link to the rest.
+async fn a_long_list_says_it_is_cut<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let site = Site::open(tt, Side::A);
+    let mut last = None;
+    for n in 0..201 {
+        let name = format!("team {n:03}");
+        last = Some(create_role(&name, "", &t.pool).await.unwrap());
+    }
+    let last = format!("role_{}", last.unwrap());
+    let form = site.ok("/dyn_table/new").await;
+    assert!(
+        form.contains("Roles 1 to 200 of 201 are here") && !form.contains(&last),
+        "{form}"
+    );
+    let at = make(&site, CITIES).await;
+    let first = site.ok(&at).await;
+    let next = format!("/admin{at}?roles=2#sharing").replace("/admin/admin", "/admin");
+    assert!(first.contains(&next) && !first.contains(&last), "{first}");
+    let second = format!("{at}?roles=2");
+    let shown = site.ok(&second).await;
+    assert!(
+        shown.contains("Roles 201 to 201 of 201") && shown.contains(&last),
+        "{shown}"
+    );
+    let share = format!("{at}/sharing?roles=2");
+    let saved = site.post(&share, &format!("{last}=view")).await;
+    assert!(saved.location.ends_with("roles=2"), "{}", saved.location);
+    saved.saved();
+    assert_eq!(held_by_roles(&t.pool).await, ["ud_cities.view"]);
+
+    // Only the names count here, so no table is behind these rows.
+    let mut names = Vec::new();
+    for n in 0..51 {
+        let mut row = t.tables.get("ud_cities").await.unwrap();
+        row.id = Auto::default();
+        row.name = format!("ud_z{n:02}");
+        row.label = format!("Zone {n:02}");
+        row.insert(&t.pool).await.unwrap();
+        names.push(format!("{}.view", row.name));
+    }
+    let page = site.ok("/__docs").await;
+    assert!(
+        page.contains("2 more: see all tables") && !page.contains("Zone 50"),
+        "{page}"
+    );
+    assert!(site.ok("/dyn_table").await.contains("Zone 50"));
+    // Without the page "Tables" there is no other way to the rest.
+    let mut rights = vec!["auth.access_admin"];
+    rights.extend(names.iter().map(String::as_str));
+    let (clerk, _) = person(tt, &t.pool, "clerk", &rights).await;
+    let page = clerk.ok("/__docs").await;
+    assert!(
+        page.contains("Zone 50") && !page.contains("see all tables"),
+        "{page}"
+    );
 }
 
 async fn columns_are_added_changed_and_dropped<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -166,6 +253,15 @@ async fn columns_are_added_changed_and_dropped<DB: TenantDb>(tt: &TwoTenants<DB>
     let form = maker.ok("/ud_cities/new").await;
     assert!(form.contains(">closed</option>"), "{form}");
     assert!(maker.ok("/ud_cities").await.contains("open"));
+    // The list counts what the table's page lists: the key, the name, the state.
+    let list = maker.ok("/dyn_table").await;
+    assert!(
+        list.contains(r#"<td data-label="Columns">3</td>"#),
+        "{list}"
+    );
+    let page = maker.ok(&at).await;
+    let count = r#"Columns <span class="count-badge">3</span>"#;
+    assert!(page.contains(count), "{page}");
 
     // A required column without a default does not fit the rows there are.
     let bad = change(&maker, &at, "new-column", "name=Zip&kind=text&required=on").await;
@@ -453,6 +549,8 @@ async fn a_secret_column_is_on_no_page<DB: TenantDb>(tt: &TwoTenants<DB>) {
 rustango::two_tenants_test! {
     scenarios: [
         roles_are_chosen_for_a_table,
+        rights_are_saved_all_or_none,
+        a_long_list_says_it_is_cut,
         columns_are_added_changed_and_dropped,
         a_table_is_renamed_and_dropped,
         an_unfinished_change_is_finished_or_taken_back,

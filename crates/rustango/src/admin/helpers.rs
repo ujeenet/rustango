@@ -305,7 +305,8 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
     for e in entries {
         let label = e
             .resolved_app_label()
-            .map_or_else(|| "Project".to_owned(), str::to_owned);
+            .map_or("Project", super::app_heading::heading_of)
+            .to_owned();
         let framework = e.module_path.starts_with("rustango::");
         by_app.entry((framework, label)).or_default().push(e);
     }
@@ -317,12 +318,6 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
             models,
         })
         .collect();
-    #[cfg(feature = "_dynmodels")]
-    for g in &mut groups {
-        if let Some(heading) = super::runtime::heading(&g.models) {
-            heading.clone_into(&mut g.label);
-        }
-    }
     groups.sort_by(|a, b| {
         a.framework
             .cmp(&b.framework)
@@ -999,6 +994,10 @@ pub(crate) fn render_form_with_inlines_and_picker(
             ..*f
         };
         let is_readonly_field = locked.contains(f.name);
+        let hidden_note = locked
+            .hidden_links
+            .contains(&f.name)
+            .then(|| super::runtime_links::note(f, pk_locked));
         // The plain-text twin of `extra`, without "required": the form marks
         // the optional fields instead.
         let note = if f.primary_key {
@@ -1094,7 +1093,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
             // `help_text` — short caption rendered under the input.
             // `None` means no caption; the template treats it as
             // falsy and renders nothing.
-            "help_text": f.help_text,
+            "help_text": hidden_note.or(f.help_text),
         })
     };
 

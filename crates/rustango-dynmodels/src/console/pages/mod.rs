@@ -89,6 +89,7 @@ struct Page {
     tables: TableEditor,
     who: Option<AdminSession>,
     params: Vec<(String, String)>,
+    query: Vec<(String, String)>,
     /// Empty for a GET.
     posted: Vec<(String, String)>,
 }
@@ -117,6 +118,8 @@ impl Page {
         let who = rustango::admin::session::from_extensions(&parts.extensions);
         let tables = TableEditor::build(&console.rules, target).by(name_of(who.as_ref()));
         let params = params_of(&mut parts).await;
+        let query = axum::extract::Query::try_from_uri(&parts.uri);
+        let query = query.map_or_else(|_| Vec::new(), |q| q.0);
         let mut posted = Vec::new();
         if parts.method == Method::POST {
             let form = axum::Form::from_request(Request::from_parts(parts, body), &()).await;
@@ -129,6 +132,7 @@ impl Page {
             tables,
             who,
             params,
+            query,
             posted,
         })
     }
@@ -139,6 +143,11 @@ impl Page {
 
     fn param(&self, name: &str) -> &str {
         let found = self.params.iter().find(|(n, _)| n == name);
+        found.map_or("", |(_, v)| v)
+    }
+
+    fn query(&self, name: &str) -> &str {
+        let found = self.query.iter().find(|(n, _)| n == name);
         found.map_or("", |(_, v)| v)
     }
 
@@ -370,7 +379,8 @@ fn fill(name: &str, values: &Value) -> Result<String, tera::Error> {
             "index.html",
             "rule.html",
             "link.html",
-            "sharing.html"
+            "sharing.html",
+            "style.html"
         ])
         .map(|()| tera)
         .map_err(|e| format!("{e:?}"))

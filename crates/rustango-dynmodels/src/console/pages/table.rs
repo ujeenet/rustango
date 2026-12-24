@@ -1,7 +1,6 @@
 //! The list, a new table, one table's page, and what happens to a whole table.
 
 use super::super::form::{table_label, table_name, Asked, Form, KINDS};
-use super::super::rights;
 use super::super::words::{condition_text, default_text, kind_of, on_delete_text, step_text};
 use super::*;
 use crate::{DataLoss, DynChange, DynColumn, ReflectOptions};
@@ -21,8 +20,7 @@ pub(super) async fn list(page: Page) -> Answer {
                 "label": page.label(t),
                 "name": t.name,
                 "ready": ready,
-                // The key is not theirs to count.
-                "columns": t.table_spec().ok().map(|s| s.columns.len().saturating_sub(1)),
+                "columns": t.table_spec().ok().map(|s| shown_columns(&s).count()),
                 "rows_url": (ready && page.ctx.holds(&t.name, "view"))
                     .then(|| page.ctx.url(&format!("/{}", t.name))),
             })
@@ -30,6 +28,11 @@ pub(super) async fn list(page: Page) -> Answer {
         .collect();
     let values = json!({ "rows": rows, "may_add": page.ctx.holds(TABLE, "add") });
     page.render("list.html", "Tables", values)
+}
+
+/// The columns a table's page lists and the list counts, the key too.
+fn shown_columns(spec: &DynModelSpec) -> impl Iterator<Item = &DynColumn> {
+    spec.columns.iter().filter(|c| !c.is_hidden())
 }
 
 pub(super) async fn new_form(page: Page) -> Answer {
@@ -83,21 +86,23 @@ pub(super) async fn create(page: Page) -> Answer {
 impl Page {
     /// A table was made: its maker may open it, and the roles that were chosen.
     pub(super) async fn made(&self, row: &DynTable) -> Answer {
-        let pool = self.pool();
-        let given = rights::give_maker(&self.ctx, self.who.as_ref(), &row.name, pool).await;
-        let shared = sharing::share_new(self, &row.name).await;
+        let given = sharing::share_new(self, &row.name).await;
         let shown = self.done(row, AuditOp::Create).await;
-        let Err(why) = given.and(shared) else {
+        if given.is_ok() {
             return shown;
-        };
-        tracing::error!(target: "rustango::dynmodels", table = %row.name, why, "rights of a new table");
+        }
+        let what = "The table is there, but the rights on it could not be saved. Nobody has any \
+                    yet. Do not make it again:";
         // Not on the table's page: its maker may not open that one now.
-        let why = format!(
-            "The table is there, but the rights on it could not be saved. Do not make it again: \
-             ask a superuser to give you `{0}.view`, `{0}.add`, `{0}.change` and `{0}.delete` on \
-             the permission pages.",
-            row.name
-        );
+        let why = if self.ctx.holds(&row.name, "view") {
+            format!("{what} open it, and choose there who may see it.")
+        } else {
+            format!(
+                "{what} ask a superuser to give you `{0}.view`, `{0}.add`, `{0}.change` and \
+                 `{0}.delete` on the permission pages.",
+                row.name
+            )
+        };
         Ok(alert(&self.ctx, StatusCode::OK, &why))
     }
 }
@@ -177,10 +182,7 @@ pub(super) async fn detail(page: Page) -> Answer {
             "on_delete": on_delete_text(to.on_delete),
         }))
     };
-    let columns: Vec<Value> = spec
-        .columns
-        .iter()
-        .filter(|c| !c.is_hidden())
+    let columns: Vec<Value> = shown_columns(&spec)
         .map(|c| {
             json!({
                 "name": c.name, "kind": kind_of(c), "link": link(c), "key": c.primary_key,
@@ -227,7 +229,7 @@ pub(super) async fn detail(page: Page) -> Answer {
         "may_finish": !ready && may_finish(&page, &row),
         "being_made": is_being_made(&row),
         "rows_url": rows("view", ""), "add_url": rows("add", "/new"),
-        "sharing": sharing::of(&page, &row.name).await, "choices": sharing::CHOICES,
+        "sharing": sharing::of(&page, &row).await, "choices": sharing::CHOICES,
     });
     page.render("detail.html", &label, values)
 }

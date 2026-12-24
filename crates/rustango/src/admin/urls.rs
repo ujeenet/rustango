@@ -1267,6 +1267,10 @@ impl AppState {
         crate::auth::object_permissions::LockedFields {
             readonly: super::helpers::admin_config_or_default(model).readonly_fields,
             superuser_only,
+            #[cfg(feature = "_dynmodels")]
+            hidden_links: self.runtime.hidden_links(model, self),
+            #[cfg(not(feature = "_dynmodels"))]
+            hidden_links: Vec::new(),
         }
     }
 

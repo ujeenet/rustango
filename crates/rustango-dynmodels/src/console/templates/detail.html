@@ -1,3 +1,4 @@
+{% include "style.html" %}
 {% if not ready %}
 <div class="alert alert-warning" role="alert"><div><p><strong>{% if being_made %}This table is not finished.{% else %}The last change of this table is not finished.{% endif %}</strong> The database stopped in the middle, so its rows cannot be opened now.</p>
 {% if may_finish %}<p>"Try again" does the rest. "{% if being_made %}Take the table away{% else %}Go back{% endif %}" {% if being_made %}drops what there is of it{% else %}brings back how it was; a column that was dropped comes back empty{% endif %}.</p>
@@ -32,7 +33,7 @@
     </div>
   </section>
   {% if sharing %}
-  <form method="post" action="{{ base }}/{{ id }}/sharing">
+  <form id="sharing" method="post" action="{{ base }}/{{ id }}/sharing{% if sharing.page > 1 %}?roles={{ sharing.page }}{% endif %}">
   {{ csrf | safe }}
   <fieldset class="form-fieldset"{% if not may_change %} disabled{% endif %}>
     <legend>Who may see and edit this</legend>

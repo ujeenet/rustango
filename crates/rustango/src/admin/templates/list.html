@@ -53,7 +53,7 @@
     {% endfor %}
 {% endblock topbar_actions %}
 {% block body %}
-{% set selectable = actions and actions | length > 0 and not read_only %}
+{% set selectable = actions and actions | length > 0 %}
 {% set has_rail = (facets and facets | length > 0) or (custom_filters and custom_filters | length > 0) %}
 <div class="list-shell{% if not has_rail %} no-rail{% endif %}">
 <section class="card list-card list-main" aria-label="{{ model.label_plural | default(value=model.name) }}">
