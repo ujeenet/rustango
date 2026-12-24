@@ -5447,7 +5447,8 @@ struct RoutingClaims {
 
 /// Why a claimed write failed.
 enum ClaimFailed {
-    /// Another tenant holds the value; the message names it.
+    /// Another tenant holds the value, or the tenant may not go live; the
+    /// message says which.
     #[cfg(feature = "tenancy")]
     Taken(String),
     Driver(crate::sql::ExecError),
@@ -5482,6 +5483,7 @@ impl From<crate::tenancy::org_host::ClaimError> for ClaimFailed {
                 Self::Taken(format!("{key} is already used by another tenant"))
             }
             ClaimError::Reserved(key) => Self::Taken(format!("{key} is the central SSO host")),
+            ClaimError::HalfMade(why) => Self::Taken(why),
             ClaimError::Driver(e) => Self::Driver(e),
         }
     }

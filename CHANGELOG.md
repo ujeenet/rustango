@@ -160,6 +160,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ensure-tenant-roles`, plain, `--check` and `--adopt`, counts the databases an app's setup made with `create_database` as the tenant's own. Before, it refused every tenant that had one, and told you to revoke the grant the app needs.
 - A tenant whose create was killed part way can be finished: `--resume` and the run page work one hour after the last step, without a restart. Until then they say so, and an activation is refused. Before, `--resume` answered "already exists", and an activation put a half-migrated tenant live.
 - A double click on **New tenant**, in the console and in the registry admin, makes one tenant. Before, with only a name filled in, the second click made another one, `acme-2`.
+- A tenant whose create failed or still runs cannot be put live by setting `active` in the registry admin or through a REST API over `rustango_orgs`. Before, only the console and the CLI refused it.
 
 ## [0.98.0] — 2026-12-21
 

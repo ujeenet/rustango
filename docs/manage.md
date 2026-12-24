@@ -1255,6 +1255,8 @@ with `--resume`: it migrates and activates that tenant.
 The same works when the process was killed. Its run counts as dead one hour
 after its last step; until then `--resume` and an activation are refused and
 say when to try again. To start over at once, use `purge-tenant`.
+The registry admin and a REST API over `rustango_orgs` refuse to set `active`
+on such a tenant too.
 
 Each mode checks its rights before anything is made and, when one is
 missing, names it and prints the statements that fix it: schema mode needs

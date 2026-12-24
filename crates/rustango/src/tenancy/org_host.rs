@@ -360,6 +360,9 @@ pub(crate) enum ClaimError {
     /// The central SSO host, which no tenant may hold.
     #[cfg_attr(not(feature = "sso"), allow(dead_code))]
     Reserved(ClaimKey),
+    /// The write activates a tenant whose create did not finish.
+    #[cfg(feature = "admin")]
+    HalfMade(String),
     Driver(crate::sql::ExecError),
 }
 
@@ -379,6 +382,8 @@ impl ClaimError {
         match self {
             Self::Taken(k) => HostError::Taken(k.lock_name()),
             Self::Reserved(k) => HostError::IsCentralSso(k.lock_name()),
+            #[cfg(feature = "admin")]
+            Self::HalfMade(_) => unreachable!("a host claim activates no tenant"),
             Self::Driver(e) => HostError::Driver(e),
         }
     }
@@ -392,6 +397,8 @@ impl ClaimError {
             Self::Reserved(k) => {
                 super::TenancyError::Validation(format!("{k} is the central SSO host"))
             }
+            #[cfg(feature = "admin")]
+            Self::HalfMade(why) => super::TenancyError::Validation(why),
             Self::Driver(e) => super::TenancyError::Exec(e),
         }
     }
@@ -992,8 +999,13 @@ inventory::submit! { crate::orm::signals::admin::AdminWriteHook(routing_written)
 pub(crate) enum AdminClaims {
     /// Another table, or no routing value changed.
     Nothing,
-    /// An edited tenant's new values, claimed before its UPDATE.
-    OrgBefore(Vec<ClaimKey>),
+    /// An edited tenant's new values, claimed before its UPDATE. `activates`:
+    /// the edit puts it live, refused after the UPDATE if its create did
+    /// not finish.
+    OrgBefore {
+        keys: Vec<ClaimKey>,
+        activates: bool,
+    },
     /// A new tenant's values, claimed once its INSERT gave it an id.
     OrgAfter(Vec<ClaimKey>),
     /// An extra host: its written row is the lock; checked after the write.
@@ -1066,10 +1078,10 @@ impl AdminClaims {
                     keys.push(key);
                 }
             }
-            return Ok(match (keys.is_empty(), before.is_some()) {
-                (true, _) => Self::Nothing,
-                (false, true) => Self::OrgBefore(keys),
-                (false, false) => Self::OrgAfter(keys),
+            return Ok(match before {
+                Some(row) => Self::org_edit(keys, sets_active(values) && row["active"] != true),
+                None if keys.is_empty() => Self::Nothing,
+                None => Self::OrgAfter(keys),
             });
         }
         if table == <OrgHost as crate::core::Model>::SCHEMA.table {
@@ -1108,10 +1120,21 @@ impl AdminClaims {
         table: &str,
         values: &mut [(&'static str, crate::core::SqlValue)],
     ) -> Result<Self, String> {
-        Ok(match Self::of(table, values, None)? {
-            Self::OrgAfter(keys) => Self::OrgBefore(keys),
-            other => other,
-        })
+        if table != <crate::core::tenant::Org as crate::core::Model>::SCHEMA.table {
+            return Self::of(table, values, None);
+        }
+        let keys = match Self::of(table, values, None)? {
+            Self::OrgAfter(keys) => keys,
+            _ => Vec::new(),
+        };
+        Ok(Self::org_edit(keys, sets_active(values)))
+    }
+
+    fn org_edit(keys: Vec<ClaimKey>, activates: bool) -> Self {
+        if keys.is_empty() && !activates {
+            return Self::Nothing;
+        }
+        Self::OrgBefore { keys, activates }
     }
 
     /// Claim all of it in `tx`, already open and written: no retry, and on
@@ -1125,9 +1148,10 @@ impl AdminClaims {
         pk: &crate::core::SqlValue,
     ) -> Result<(), ClaimError> {
         match (self, pk_id(pk)) {
-            (Self::OrgBefore(keys), Some(id)) => claim_routing_tx(tx, keys, id).await,
-            _ => self.after_write(tx, pk).await,
+            (Self::OrgBefore { keys, .. }, Some(id)) => claim_routing_tx(tx, keys, id).await?,
+            _ => {}
         }
+        self.after_write(tx, pk).await
     }
 
     /// Whether a write deadlocked on this claim is worth one retry.
@@ -1159,7 +1183,7 @@ impl AdminClaims {
         hosts: &[String],
     ) -> Result<crate::sql::WriteTx, ClaimError> {
         let keys: &[ClaimKey] = match self {
-            Self::OrgBefore(keys) => keys,
+            Self::OrgBefore { keys, .. } => keys,
             _ => &[],
         };
         let held: Vec<ClaimKey> = hosts.iter().cloned().map(ClaimKey::Host).collect();
@@ -1206,9 +1230,23 @@ impl AdminClaims {
                 }
                 Ok(())
             }
-            Self::Nothing | Self::OrgBefore(_) => Ok(()),
+            Self::OrgBefore {
+                activates: true, ..
+            } => match super::provision_store::activation_refused_tx(tx, id).await? {
+                Some(why) => Err(ClaimError::HalfMade(why)),
+                None => Ok(()),
+            },
+            Self::Nothing | Self::OrgBefore { .. } => Ok(()),
         }
     }
+}
+
+/// Whether a write of `rustango_orgs` sets `active`.
+#[cfg(feature = "admin")]
+fn sets_active(values: &[(&'static str, crate::core::SqlValue)]) -> bool {
+    values
+        .iter()
+        .any(|(c, v)| *c == "active" && matches!(v, crate::core::SqlValue::Bool(true)))
 }
 
 #[cfg(feature = "admin")]
