@@ -653,7 +653,7 @@ shows each click with pictures.
 - `DynSpecs::view` shapes the REST views only, not these pages. An admin with
   `show_only` serves only the tables it names.
 
-## Who changed what
+### Who changed what
 
 The admin writes each change of a row to the [audit log](admin.md#audit-trail): who, when, and which
 values. Your code and REST do not, until you ask for it. It is one word in the options:

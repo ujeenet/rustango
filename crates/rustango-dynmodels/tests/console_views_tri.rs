@@ -14,7 +14,7 @@ use rustango::auth::object_permissions::ObjectPermission;
 use rustango::auth::permissions::{set_user_perm, Grantor};
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, TenantJobs};
-use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::matrix::drop_table;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
@@ -756,6 +756,7 @@ async fn a_summary_has_a_timetable<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "{page}"
     );
     // What only the page of the schedule sets, this form leaves alone.
+    use rustango::sql::UpdaterPool as _;
     let set = ScheduleRow::objects().update().set("enabled", false);
     let set = set.set("spread_secs", 90_i64).set("catch_up", true);
     set.execute(&w.pool).await.unwrap();

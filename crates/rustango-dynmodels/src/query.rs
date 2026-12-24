@@ -506,7 +506,7 @@ impl DynQuerySet {
 
     /// [`Self::fetch`], stopped by the database after `limit`. An open `atomic`
     /// block refuses it.
-    #[cfg(feature = "console")]
+    #[cfg(feature = "tables")]
     pub(crate) async fn fetch_within(
         self,
         limit: std::time::Duration,

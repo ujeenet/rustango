@@ -55,11 +55,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
         "all checks of one inline target",
     ),
     (
-        "rustango/src/admin/login_view.rs",
-        "login_submit",
-        "the login steps, in order",
-    ),
-    (
         "rustango/src/admin/views.rs",
         "table_view",
         "filters, page and context of the list",

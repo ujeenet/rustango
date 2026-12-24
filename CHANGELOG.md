@@ -121,6 +121,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- SQLite: a delete in several statements on a connection you took yourself waits for another writer. Before, it could fail at once with "database is locked".
 - **Two tenants created with the same name at the same moment both succeed.** The second gets the next slug, with its own host, schema or database and login. When you chose the slug, schema or database name yourself, the second create is refused with the new `TenancyError::Taken`. It no longer suggests dropping what may belong to another create, and it never cleans up the other one's things.
 - **A second-factor code is no longer counted as wrong when the database fails.** The sign-in and account pages, the JWT login and SSO answer 503 with `Retry-After`. The try does not count against the lockout and the code stays good. The same goes for a password whose SSO rules cannot be read, also over HTTP Basic.
 - A password reset answers 503 with `Retry-After`, not 500, while the database is away or busy, and the set-password page does too. The link stays good. `AuthFlowError::Database` holds a `DatabaseFault` that tells the two apart.

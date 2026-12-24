@@ -290,6 +290,7 @@ impl DynQuerySpec {
     }
 
     /// Show `see` every part of every formula in it.
+    #[cfg(feature = "tables")]
     pub(crate) fn each<'e>(&'e self, see: &mut dyn FnMut(&'e DynExpr)) {
         for o in &self.outputs {
             match &o.value {
@@ -302,6 +303,7 @@ impl DynQuerySpec {
         }
     }
 
+    #[cfg(feature = "tables")]
     pub(crate) fn each_mut(&mut self, see: &mut dyn FnMut(&mut DynExpr)) {
         for o in &mut self.outputs {
             match &mut o.value {
@@ -315,6 +317,7 @@ impl DynQuerySpec {
     }
 
     /// Every column it names, with its table.
+    #[cfg(feature = "tables")]
     pub(crate) fn visit(&self, on: &mut dyn FnMut(&DynIdent, &DynIdent)) {
         let mut see = |join: Option<&DynIdent>, name: &DynIdent| {
             if let Some(table) = self.table_of(join) {
@@ -374,6 +377,7 @@ impl DynQuerySpec {
     }
 
     /// Follow a renamed column. The names of its outputs stay.
+    #[cfg(feature = "tables")]
     pub(crate) fn rename_column(&mut self, table: &DynIdent, from: &DynIdent, to: &DynIdent) {
         let old = self.clone();
         let mut see = |join: Option<&DynIdent>, name: &mut DynIdent| {
@@ -396,6 +400,7 @@ impl DynQuerySpec {
     }
 
     /// Follow a renamed table.
+    #[cfg(feature = "tables")]
     pub(crate) fn rename_table(&mut self, from: &DynIdent, to: &DynIdent) {
         let joined = self.joins.iter_mut().map(|j| &mut j.table);
         for t in std::iter::once(&mut self.from).chain(joined) {

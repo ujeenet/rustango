@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - No table yet? `TableEditor` makes it from a `DynModelSpec`: see [runtime tables](runtime-tables.md).
 - `DynView::customize(|t| t.page_size(50).cursor_pagination_desc("id"))`: pages, order, throttles, write routes and row filters of a table behind a `DynRouter`.
 - Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
-- Admin pages: once at start `Console::new("ud_")?.install()?`. Page "Tables" makes, changes and shares tables (`dyn_table.view`, `.add`, `.change`, `.delete`); the maker gets the new table's `{table}.view`, `.add`, `.change`, `.delete`; `sync_permissions(&pool)` lists those of tables made in code.
+- Admin pages: once at start `Console::new("ud_")?.install()?`. Page "Warehouse" makes, changes and shares tables (`dyn_table.view`, `.add`, `.change`, `.delete`); the maker gets the new table's `{table}.view`, `.add`, `.change`, `.delete`; `sync_permissions(&pool)` lists those of tables made in code.
 - Totals: `values(&[..])` (per group) or `aggregate()` (one row), then `annotate`, `having`, `order_by`, `limit`, `fetch`. Rust only, no REST.
 
 ## Errors
@@ -72,8 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Traps
 
 - Reflect after the migrations ran, and again after an `ALTER TABLE`. No signals; a relation is served as its id.
-- Writes over HTTP need permission codenames and the crate's `tenancy` feature; without them only a read-only router builds. A `DynRouter` also needs `.require_auth(..)`, else signed-in admins get 401. A table the caller may not view is a 404.
-- A delete that also deletes or empties rows of other tables needs `{other}.delete` or `{other}.change`, over REST and in the admin.
+- Writes over HTTP need permission codenames and the crate's `tenancy` feature; without them only a read-only router builds. A `DynRouter` also needs `.require_auth(..)`, else signed-in admins get 401. A table the caller may not view is a 404. A delete that also deletes or empties rows of other tables needs `{other}.delete` or `{other}.change`, over REST and in the admin.
 - In a multi-tenant app pass the tenant's pool, and reflect per tenant if their tables differ.
 
 ## Full guide
