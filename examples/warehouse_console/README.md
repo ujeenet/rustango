@@ -31,12 +31,13 @@ cargo run                      # starts the site and the job workers
 | User | What they can do |
 |---|---|
 | `admin` | Everything |
-| `editor` | Make tables, work with rows, start imports and summaries |
+| `editor` | Make and change tables, work with rows, start imports and summaries |
 | `viewer` | Only look |
 | `nobody` | Sign in, and see nothing |
 
-Who makes a table may work in it at once. The others need a right first: as `admin`, open **Role permissions** under
-**Framework tables** and give the role `viewer` the right `ud_table1.view`.
+Who makes a table may work in it at once. Nobody else sees it until you share it: choose what each role may do under
+**Who may see and edit this**. You find it on the form of a new table, and later on the page of the table. Only `admin`
+can drop a table.
 
 The password of all four is `password`. It is in `.env`, for this local demo only.
 
@@ -45,11 +46,13 @@ The password of all four is `password`. It is in `.env`, for this local demo onl
 1. Sign in as `admin` and open **Tables**, then **New table**. Give it a name and some columns, such as a text and a
    date. Then add rows. Now look at another tenant: your table is not there. All three have a table **Orders**, each with
    other columns.
-2. **CSV imports**, then "First orders", then **Start import**. A job reads the file. Load the page again to see how many
+2. Make a second table with a column of the type "Link to a table". When you add a row, you pick the other row from a
+   list. On the page of the table you can also add, change, rename and drop columns.
+3. **CSV imports**, then "First orders", then **Start import**. A job reads the file. Load the page again to see how many
    lines are done and which ones are bad.
-3. **Summaries**, open one, then **Build summary**. The result is in **Summary lines**. It runs again every night: see
+4. **Summaries**, open one, then **Build summary**. The result is in **Summary lines**. It runs again every night: see
    **Schedules**.
-4. **Jobs** shows what ran, and what failed.
+5. **Jobs** shows what ran, and what failed.
 
 The rows are also there as JSON:
 

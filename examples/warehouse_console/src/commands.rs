@@ -15,7 +15,7 @@ use rustango::tenancy::manage::api::{
     create_tenant_if_missing, create_user_if_missing, CreateTenantOpts,
 };
 use rustango::tenancy::{db_server, DbServerError, DbServerSpec, TenantPools, TlsMode};
-use rustango_dynmodels::{DynColumn, DynIdent, DynModelSpec, DynType, TableEditor};
+use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynModelSpec, DynType, TableEditor};
 
 use crate::models::{CsvImport, Status, Summary};
 use crate::tables;
@@ -31,7 +31,7 @@ const ORDERS: &str = "ud_orders";
 struct Sample {
     slug: &'static str,
     mode: StorageMode,
-    columns: fn() -> Result<Vec<DynColumn>, Failure>,
+    columns: fn() -> Result<Vec<DynColumn>, DynModelError>,
     csv: &'static str,
     group: &'static str,
     value: &'static str,
@@ -88,6 +88,7 @@ const ROLES: [(&str, &[&str]); 3] = [
         &[
             "dyn_table.view",
             "dyn_table.add",
+            "dyn_table.change",
             "wh_import.view",
             "wh_import.add",
             "wh_import.run",
@@ -227,6 +228,6 @@ async fn samples(sample: &Sample, pools: &Arc<Pools>, org: &Org) -> Result<(), F
     Ok(())
 }
 
-fn column(name: &str, ty: DynType) -> Result<DynColumn, Failure> {
+fn column(name: &str, ty: DynType) -> Result<DynColumn, DynModelError> {
     Ok(DynColumn::new(DynIdent::column(name)?, ty))
 }

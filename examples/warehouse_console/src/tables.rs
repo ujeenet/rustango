@@ -12,22 +12,22 @@ const PREFIX: &str = "ud_";
 
 /// # Errors
 /// A prefix the crate refuses.
-pub fn rules() -> Result<TableRules, Box<DynModelError>> {
-    Ok(TableRules::new(PREFIX)?)
+pub fn rules() -> Result<TableRules, DynModelError> {
+    TableRules::new(PREFIX)
 }
 
 /// The admin page "Tables", and the pages of their rows.
 ///
 /// # Errors
 /// As [`rules`].
-pub fn console() -> Result<Console, Box<DynModelError>> {
-    Ok(Console::with_rules(rules()?)?)
+pub fn console() -> Result<Console, DynModelError> {
+    Console::with_rules(rules()?)
 }
 
 /// # Errors
 /// As [`rules`].
-pub fn specs() -> Result<DynSpecs, Box<DynModelError>> {
-    Ok(DynSpecs::new::<DynTable>(PREFIX)?)
+pub fn specs() -> Result<DynSpecs, DynModelError> {
+    DynSpecs::new::<DynTable>(PREFIX)
 }
 
 /// The table `name`, checked against the live one.
