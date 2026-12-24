@@ -5,9 +5,9 @@
 //! one; here the `Tenant` extractor supplies the request's own.
 
 use axum::response::Html;
-use rustango::RustangoError;
 use rustango::sql::FetcherPool as _;
 use rustango::tenancy::extractors::Tenant;
+use rustango::RustangoError;
 
 use super::models::Product;
 

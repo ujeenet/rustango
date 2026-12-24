@@ -144,7 +144,8 @@ not a packaging choice.
 
 **Connections.** `TENANT_POOL_*` sizes each tenant pool (6) and caps
 the cache at 8, below the 20 tenants on purpose so the run forces pool
-eviction (#1527). `max_connections=600` on `pg` and
+eviction (#1527). That rebuilds more pools than the default 600 a minute, so
+`TENANT_POOL_BUILDS_PER_MINUTE: "0"` lifts that limit. `max_connections=600` on `pg` and
 `--max-connections=1200` on `my` stay well above the draw, so an
 exhaustion failure is the app's, not this file's.
 

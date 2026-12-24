@@ -24,7 +24,7 @@ mod urls;
 mod views;
 
 use rustango::sql::Pool;
-use rustango::tenancy::RouteConfig;
+use rustango::tenancy::{HeaderResolver, RouteConfig};
 
 fn fail_ratio_pct() -> u8 {
     std::env::var("SOAK_FAIL_RATIO_PCT")
@@ -121,6 +121,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The console's New tenant page and its purge runs.
         .with_tenant_provisioning("migrations")
         .tenant_jobs(jobs)
+        // On a host that names no tenant, `X-Org` may pick one of these two.
+        .tenant_header(HeaderResolver::default().allow_only(["t01", "t02"]))
         // Item 5 of the review: the config tiers now actually drive the
         // server (bind, security headers, CORS, body limit).
         .with_settings(&settings)

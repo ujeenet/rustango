@@ -46,6 +46,8 @@ x-app-env: &app-env
   TRUSTED_PROXIES: "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
   # Unlocks the `/_soak/*` probes that write rows or dial out.
   SOAK_PROBES: "1"
+  # Lets a tenant's own SSO provider name the test one, on a private address.
+  RUSTANGO_TENANT_OUTBOUND_ALLOW: idp
   SOAK_IDP_ISSUER: http://idp:9000
   RUSTANGO_ENV: prod
   # A soak legitimately saturates pools; 5s turns that into spurious
@@ -75,6 +77,9 @@ x-app-env: &app-env
   # eviction, which used to fail every tenant past the cap (#1527, #1528).
   TENANT_POOL_CACHE_MAX: "8"
   TENANT_POOL_SCOPED_CACHE_MAX: "8"
+  # Load over 20 tenants with room for 8 rebuilds pools all the time, more
+  # than the default 600 a minute.
+  TENANT_POOL_BUILDS_PER_MINUTE: "0"
   # Unlocks `POST /_soak/tenants/{slug}/active`, which is the only way
   # to make a tenant *stop* being active — and therefore the only way to
   # observe a deactivated tenant's workers stopping. Off by default in the

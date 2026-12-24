@@ -148,7 +148,12 @@ class Console:
 
     @classmethod
     async def sign_in(cls, client, base):
-        r, session, token = await console_login(client, base, *OPERATOR)
+        # The login limit per address may be used up by the checks before.
+        for _ in range(4):
+            r, session, token = await console_login(client, base, *OPERATOR)
+            if r.status_code != 429:
+                break
+            await asyncio.sleep(min(int(r.headers.get("retry-after", 30)), 90) + 1)
         if not session:
             raise RuntimeError(f"operator sign-in answered {r.status_code}")
         return cls(client, base, session, token)
@@ -161,17 +166,23 @@ class Console:
                                       data={**form, "_csrf": self.token})
 
     async def new_form(self):
-        """The one-time token of a fresh New tenant page."""
+        """The one-time token of a fresh New tenant page; notes where data can go."""
         page = await self.get("/orgs/new")
         m = re.search(r'name="form_token"\s+value="([^"]+)"', page.text)
         if not m:
             raise RuntimeError(f"New tenant page: {page.status_code}, no form token")
+        # A database on the saved server; Postgres saves none and takes a schema.
+        servers = re.search(r'<select id="server".*?</select>', page.text, re.S)
+        server = re.search(r'<option value="([^"]+)"', servers[0]) if servers else None
+        self.storage = ({"storage_mode": "database", "database_source": "server",
+                         "server": server[1]} if server else {"storage_mode": "schema"})
         self.token = page_csrf(page) or set_cookie_value(page, "rustango_csrf") or self.token
         return m[1]
 
     async def create(self, form_token, name):
-        """Send the form with a name only; the run's id, or why not."""
-        r = await self.post("/orgs/new", {"form_token": form_token, "display_name": name})
+        """Send the form with a name and where the data goes; the run's id, or why not."""
+        r = await self.post("/orgs/new", {**self.storage, "form_token": form_token,
+                                         "display_name": name})
         m = re.search(r"provision/(\d+)", r.headers.get("location", ""))
         if r.status_code != 303 or not m:
             alert = re.search(r'alert-error[^>]*>([^<]+)', r.text)

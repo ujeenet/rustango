@@ -358,14 +358,14 @@ async def check_bulk_atomic(client, name, base, headers=None):
         REPORT.add("bulk create leaves zero rows on rollback", issue, "FAIL",
                    f"rejected with {r.status_code} but {n} row(s) committed", name)
 
-    # #1193 — a 400 from the database, with the driver text kept out.
-    problem = envelope_problem(r) if r.status_code == 400 else f"status {r.status_code}"
+    # #1193 — a 409 for the taken key, with the driver text kept out.
+    problem = envelope_problem(r) if r.status_code == 409 else f"status {r.status_code}"
     leaked = [w for w in DRIVER_WORDS if w in r.text.lower()]
     if problem or leaked:
-        REPORT.add("constraint error is a 400 envelope without driver text", "#1193",
+        REPORT.add("duplicate key is a 409 envelope without driver text", "#1193",
                    "FAIL", problem or f"body names {leaked}: {r.text[:200]}", name)
     else:
-        REPORT.add("constraint error is a 400 envelope without driver text", "#1193",
+        REPORT.add("duplicate key is a 409 envelope without driver text", "#1193",
                    "PASS", r.json().get("message", ""), name)
 
 

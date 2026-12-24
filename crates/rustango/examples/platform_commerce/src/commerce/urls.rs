@@ -24,13 +24,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Json};
 use axum::routing::{get, post};
 use axum::Router;
+use rustango::api::viewset::ViewSet;
 use rustango::core::Model as _;
+use rustango::jobs::{DatabaseJobQueue, Dispatch, JobQueue as _, JobSink as _};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
-use rustango::jobs::{DatabaseJobQueue, Dispatch, JobQueue as _, JobSink as _};
 use rustango::sql::Pool;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
-use rustango::api::viewset::ViewSet;
 use rustango::RustangoError;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
@@ -85,16 +85,20 @@ pub fn api(
         .route("/_soak/jobs", get(soak_jobs))
         .route(
             "/_soak/jobs/ledger",
-            get(|State(st): State<AppState>, Query(q): Query<ledger::Since>| async move {
-                ledger::ledger(&st.pool, q).await
-            }),
+            get(
+                |State(st): State<AppState>, Query(q): Query<ledger::Since>| async move {
+                    ledger::ledger(&st.pool, q).await
+                },
+            ),
         )
         .route("/_soak/jobs/verify", post(verify_orders))
         .route(
             "/_soak/jobs/runs",
-            post(|State(st): State<AppState>, Json(b): Json<ledger::Ids>| async move {
-                ledger::last_runs(&st.pool, b).await
-            }),
+            post(
+                |State(st): State<AppState>, Json(b): Json<ledger::Ids>| async move {
+                    ledger::last_runs(&st.pool, b).await
+                },
+            ),
         )
         .route("/_soak/jobs/slow", post(slow_jobs))
         .route(
@@ -108,13 +112,23 @@ pub fn api(
 /// Promotions over the API. The global scope hides `visible = false`
 /// rows from list, detail, update and delete (#1746).
 fn promotions(pool: &Pool) -> Router<AppState> {
-    ViewSet::for_model(Promotion::SCHEMA, &["id", "code", "label", "amount_cents", "visible", "deleted_at"])
-        .allow_anonymous() // soak only: no single-database sign-in yet
-        .filter_fields(&["code", "visible"])
-        .search_fields(&["code"])
-        .limit_offset_pagination()
-        .router("/api/v1/promotions", pool.clone())
-        .with_state(())
+    ViewSet::for_model(
+        Promotion::SCHEMA,
+        &[
+            "id",
+            "code",
+            "label",
+            "amount_cents",
+            "visible",
+            "deleted_at",
+        ],
+    )
+    .allow_anonymous() // soak only: no single-database sign-in yet
+    .filter_fields(&["code", "visible"])
+    .search_fields(&["code"])
+    .limit_offset_pagination()
+    .router("/api/v1/promotions", pool.clone())
+    .with_state(())
 }
 
 /// The card code is the primary key, and a create keeps it (#1671).
@@ -135,27 +149,35 @@ fn promotion_pages(pool: &Pool) -> Router<AppState> {
     let tera = views::promotion_templates();
     let s = Promotion::SCHEMA;
     Router::new()
-        .merge(ListView::for_model(s).allow_anonymous().order_by("id", true).router(
+        .merge(
+            ListView::for_model(s)
+                .allow_anonymous()
+                .order_by("id", true)
+                .router("/promos", tera.clone(), pool.clone()),
+        )
+        .merge(
+            CreateView::for_model(s, PROMO_FIELDS)
+                .allow_anonymous()
+                .success_url("/promos")
+                .router("/promos", tera.clone(), pool.clone()),
+        )
+        .merge(DetailView::for_model(s).allow_anonymous().router(
             "/promos",
             tera.clone(),
             pool.clone(),
         ))
-        .merge(CreateView::for_model(s, PROMO_FIELDS).allow_anonymous().success_url("/promos").router(
-            "/promos",
-            tera.clone(),
-            pool.clone(),
-        ))
-        .merge(DetailView::for_model(s).allow_anonymous().router("/promos", tera.clone(), pool.clone()))
-        .merge(UpdateView::for_model(s, PROMO_FIELDS).allow_anonymous().success_url("/promos").router(
-            "/promos",
-            tera.clone(),
-            pool.clone(),
-        ))
-        .merge(DeleteView::for_model(s).allow_anonymous().success_url("/promos").router(
-            "/promos",
-            tera,
-            pool.clone(),
-        ))
+        .merge(
+            UpdateView::for_model(s, PROMO_FIELDS)
+                .allow_anonymous()
+                .success_url("/promos")
+                .router("/promos", tera.clone(), pool.clone()),
+        )
+        .merge(
+            DeleteView::for_model(s)
+                .allow_anonymous()
+                .success_url("/promos")
+                .router("/promos", tera, pool.clone()),
+        )
         .with_state(())
 }
 
@@ -267,17 +289,28 @@ fn cache_namespace() -> String {
 
 /// Limit/offset pagination, filtering and search.
 fn products(pool: &Pool) -> Router<AppState> {
-    ViewSet::for_model(Product::SCHEMA, &["id", "sku", "name", "description", "price_cents", "active", "created_at"])
-        .allow_anonymous() // soak only: no single-database sign-in yet
-        .serializer::<ProductSerializer>()
-        .filter_fields(&["active", "sku"])
-        .search_fields(&["sku", "name"])
-        .ordering_fields(&["created_at", "price_cents", "sku"])
-        .limit_offset_pagination()
-        .page_size(25)
-        .max_page_size(200)
-        .router("/api/v1/products", pool.clone())
-        .with_state(())
+    ViewSet::for_model(
+        Product::SCHEMA,
+        &[
+            "id",
+            "sku",
+            "name",
+            "description",
+            "price_cents",
+            "active",
+            "created_at",
+        ],
+    )
+    .allow_anonymous() // soak only: no single-database sign-in yet
+    .serializer::<ProductSerializer>()
+    .filter_fields(&["active", "sku"])
+    .search_fields(&["sku", "name"])
+    .ordering_fields(&["created_at", "price_cents", "sku"])
+    .limit_offset_pagination()
+    .page_size(25)
+    .max_page_size(200)
+    .router("/api/v1/products", pool.clone())
+    .with_state(())
 }
 
 /// What the two order APIs render and write.
@@ -340,34 +373,49 @@ fn orders_raw(pool: &Pool) -> Router<AppState> {
 /// back and leave zero rows (#1403). `unique_together(order_id,
 /// product_id)` on the model is what makes that provokable from a test.
 fn order_lines(pool: &Pool) -> Router<AppState> {
-    ViewSet::for_model(OrderLine::SCHEMA, &["id", "order_id", "product_id", "quantity", "unit_price_cents"])
-        .allow_anonymous() // soak only: no single-database sign-in yet
-        .filter_fields(&["order_id", "product_id"])
-        .page_size(50)
-        .router("/api/v1/order-lines", pool.clone())
-        .with_state(())
+    ViewSet::for_model(
+        OrderLine::SCHEMA,
+        &[
+            "id",
+            "order_id",
+            "product_id",
+            "quantity",
+            "unit_price_cents",
+        ],
+    )
+    .allow_anonymous() // soak only: no single-database sign-in yet
+    .filter_fields(&["order_id", "product_id"])
+    .page_size(50)
+    .router("/api/v1/order-lines", pool.clone())
+    .with_state(())
 }
 
 fn customers(pool: &Pool) -> Router<AppState> {
-    ViewSet::for_model(Customer::SCHEMA, &["id", "email", "full_name", "loyalty_tier", "created_at"])
-        .allow_anonymous() // soak only: no single-database sign-in yet
-        .serializer::<CustomerSerializer>()
-        .filter_fields(&["loyalty_tier"])
-        .search_fields(&["email", "full_name"])
-        .limit_offset_pagination()
-        .router("/api/v1/customers", pool.clone())
-        .with_state(())
+    ViewSet::for_model(
+        Customer::SCHEMA,
+        &["id", "email", "full_name", "loyalty_tier", "created_at"],
+    )
+    .allow_anonymous() // soak only: no single-database sign-in yet
+    .serializer::<CustomerSerializer>()
+    .filter_fields(&["loyalty_tier"])
+    .search_fields(&["email", "full_name"])
+    .limit_offset_pagination()
+    .router("/api/v1/customers", pool.clone())
+    .with_state(())
 }
 
 /// Writable on purpose: the reconciliation job writes the same rows, so
 /// the soak generates real contention rather than simulating it.
 fn inventory(pool: &Pool) -> Router<AppState> {
-    ViewSet::for_model(InventoryItem::SCHEMA, &["id", "product_id", "location", "on_hand", "updated_at"])
-        .allow_anonymous() // soak only: no single-database sign-in yet
-        .filter_fields(&["product_id", "location"])
-        .limit_offset_pagination()
-        .router("/api/v1/inventory", pool.clone())
-        .with_state(())
+    ViewSet::for_model(
+        InventoryItem::SCHEMA,
+        &["id", "product_id", "location", "on_hand", "updated_at"],
+    )
+    .allow_anonymous() // soak only: no single-database sign-in yet
+    .filter_fields(&["product_id", "location"])
+    .limit_offset_pagination()
+    .router("/api/v1/inventory", pool.clone())
+    .with_state(())
 }
 
 /// Dispatch the per-order jobs and return 202.
@@ -447,13 +495,11 @@ async fn soak_info(State(st): State<AppState>) -> Json<serde_json::Value> {
     }))
 }
 
-/// Queue depth. Note `pending_count()` on the database queue counts
-/// only rows with `locked_at IS NULL`, so a job being worked on right
-/// now is invisible here — which is exactly why the harness also counts
-/// `ShipmentEvent` rows rather than trusting this number alone.
-async fn soak_jobs(State(st): State<AppState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "pending": st.queue.pending_count().await,
+/// Queue depth, without the schedule clock. It leaves out running jobs,
+/// which is why the harness also counts `ShipmentEvent` rows.
+async fn soak_jobs(State(st): State<AppState>) -> Result<Json<serde_json::Value>, RustangoError> {
+    Ok(Json(serde_json::json!({
+        "pending": ledger::waiting(&st.pool).await?,
         "registered": jobs::registered_job_names(),
-            }))
+    })))
 }

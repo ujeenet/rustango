@@ -36,7 +36,9 @@ use rustango::auth::principal::AuthenticatedUser;
 use rustango::core::tenant::Org;
 use rustango::core::Model as _;
 use rustango::http::api_errors::ApiError;
-use rustango::jobs::{DatabaseJobQueue, Dispatch, JobQueue as _, JobSink as _, QueueName, TenantJobs};
+use rustango::jobs::{
+    DatabaseJobQueue, Dispatch, JobQueue as _, JobSink as _, QueueName, TenantJobs,
+};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::middleware::real_ip::RealIpRouterExt as _;
@@ -87,7 +89,7 @@ pub fn api(
     let auth = jwt_auth();
     Router::new()
         .merge(rest_api(&auth).with_state(()))
-        .merge(promotion_pages())
+        .merge(promotion_pages(&auth))
         .merge(order_actions(&auth))
         .merge(payments(&auth, cache.clone()))
         .merge(account())
@@ -96,16 +98,20 @@ pub fn api(
         .route("/_soak/jobs", get(soak_jobs))
         .route(
             "/_soak/jobs/ledger",
-            get(|t: Tenant<crate::Db>, Query(q): Query<ledger::Since>| async move {
-                ledger::ledger(t.pool(), q).await
-            }),
+            get(
+                |t: Tenant<crate::Db>, Query(q): Query<ledger::Since>| async move {
+                    ledger::ledger(t.pool(), q).await
+                },
+            ),
         )
         .route("/_soak/jobs/verify", post(verify_orders))
         .route(
             "/_soak/jobs/runs",
-            post(|t: Tenant<crate::Db>, Json(b): Json<ledger::Ids>| async move {
-                ledger::last_runs(t.pool(), b).await
-            }),
+            post(
+                |t: Tenant<crate::Db>, Json(b): Json<ledger::Ids>| async move {
+                    ledger::last_runs(t.pool(), b).await
+                },
+            ),
         )
         .route("/_soak/jobs/slow", post(slow_jobs))
         .route("/_soak/tenants/{slug}/active", post(soak_set_tenant_active))
@@ -189,9 +195,9 @@ fn gift_cards() -> Router {
 const PROMO_FIELDS: &[&str] = &["code", "label", "amount_cents", "visible"];
 
 /// Server-rendered promotion pages. They apply the global scope like
-/// the API, need the model's codenames like it, and every POST
+/// the API, need its Bearer token and codenames, and every POST
 /// needs the CSRF token.
-fn promotion_pages() -> Router<AppState> {
+fn promotion_pages(auth: &JwtAuth) -> Router<AppState> {
     let tera = views::promotion_templates();
     let s = Promotion::SCHEMA;
     Router::new()
@@ -224,6 +230,10 @@ fn promotion_pages() -> Router<AppState> {
                 .success_url("/promos")
                 .tenant_router("/promos", tera),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
         .with_state(())
 }
 
@@ -404,9 +414,15 @@ async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
                 "rustango_sso_links.view",
             ] {
                 let uid = rustango::auth::permissions::UserId::new(id);
-                rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, uid, code, true, pool)
-                    .await
-                    .map_err(|e| err(&e))?;
+                rustango::auth::permissions::set_user_perm(
+                    rustango::auth::permissions::Grantor::System,
+                    uid,
+                    code,
+                    true,
+                    pool,
+                )
+                .await
+                .map_err(|e| err(&e))?;
             }
         }
         users.insert(
@@ -696,19 +712,12 @@ async fn soak_info(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<ser
     }))
 }
 
-async fn soak_jobs(t: Tenant<crate::Db>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
+async fn soak_jobs(t: Tenant<crate::Db>) -> Result<Json<serde_json::Value>, RustangoError> {
+    Ok(Json(serde_json::json!({
         "tenant": t.org.slug,
-        "pending": pending_on(t.pool()).await,
+        "pending": ledger::waiting(t.pool()).await?,
         "registered": jobs::registered_job_names(),
-    }))
-}
-
-/// Jobs waiting in one tenant's table. A queue with no workers only reads.
-async fn pending_on(pool: &rustango::sql::Pool) -> usize {
-    DatabaseJobQueue::with_workers(pool.clone(), 0)
-        .pending_count()
-        .await
+    })))
 }
 
 /// The tenant `slug` from the registry, active or not, and its pool.
@@ -716,18 +725,14 @@ async fn registry_tenant(
     st: &AppState,
     ctx: &TenantContext<crate::Db>,
     slug: &str,
-) -> Result<(Org, rustango::sql::Pool), (StatusCode, String)> {
+) -> Result<(Org, rustango::sql::Pool), Response> {
     let org = Org::objects()
         .filter("slug", slug.to_owned())
         .first(&st.registry)
         .await
-        .map_err(rustango::server_error)?
-        .ok_or((StatusCode::NOT_FOUND, format!("no tenant `{slug}`")))?;
-    let pool = ctx
-        .pools
-        .scoped_pool(&org)
-        .await
-        .map_err(rustango::server_error)?;
+        .map_err(fail)?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no tenant `{slug}`")).into_response())?;
+    let pool = ctx.pools.scoped_pool(&org).await.map_err(fail)?;
     Ok((org, pool))
 }
 
@@ -737,10 +742,11 @@ async fn soak_tenant_pending(
     State(st): State<AppState>,
     Extension(ctx): Extension<Arc<TenantContext<crate::Db>>>,
     Path(slug): Path<String>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, Response> {
     let (_, pool) = registry_tenant(&st, &ctx, &slug).await?;
+    let pending = ledger::waiting(&pool).await.map_err(fail)?;
     Ok(Json(
-        serde_json::json!({ "tenant": slug, "pending": pending_on(&pool).await }),
+        serde_json::json!({ "tenant": slug, "pending": pending }),
     ))
 }
 
@@ -752,23 +758,24 @@ async fn soak_tenant_dispatch(
     Extension(ctx): Extension<Arc<TenantContext<crate::Db>>>,
     Extension(jobs): Extension<TenantJobs>,
     Path(slug): Path<String>,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<StatusCode, Response> {
     if std::env::var("SOAK_ALLOW_TENANT_MUTATION").as_deref() != Ok("1") {
         return Err((
             StatusCode::FORBIDDEN,
-            "set SOAK_ALLOW_TENANT_MUTATION=1 to enable this endpoint".to_owned(),
-        ));
+            "set SOAK_ALLOW_TENANT_MUTATION=1 to enable this endpoint",
+        )
+            .into_response());
     }
     let (org, _) = registry_tenant(&st, &ctx, &slug).await?;
     jobs.for_org(&org, &ctx.pools)
         .await
-        .map_err(rustango::server_error)?
+        .map_err(fail)?
         .dispatch(&jobs::FatalProbe {
             tenant: slug,
             order_id: 0,
         })
         .await
-        .map_err(rustango::server_error)?;
+        .map_err(fail)?;
     Ok(StatusCode::ACCEPTED)
 }
 

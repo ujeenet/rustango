@@ -20,6 +20,9 @@ use super::models::ShipmentEvent;
 /// Pages of history one ledger reads at most (500 runs each).
 const MAX_PAGES: usize = 100;
 
+/// `rustango-schedules` always keeps its next tick queued: never work left over.
+const CLOCK: &str = "sched:clock";
+
 /// A queued or running job, in rustango's own table.
 #[derive(Model, Debug, Clone)]
 #[rustango(
@@ -61,12 +64,24 @@ pub struct Since {
     pub since: i64,
 }
 
+/// Jobs waiting for a worker; a running job is not one of them.
+pub async fn waiting(pool: &Pool) -> Result<i64, RustangoError> {
+    Ok(LiveJob::objects()
+        .exclude("name", CLOCK)
+        .filter("locked_at__isnull", true)
+        .count(pool)
+        .await?)
+}
+
 /// Counts of waiting, running and dead jobs, and every dead job whose
 /// `attempts` differs from its rows in the run history.
 pub async fn ledger(pool: &Pool, from: Since) -> Result<Json<Value>, RustangoError> {
     let now = chrono::Utc::now();
     let since = chrono::DateTime::from_timestamp(from.since, 0).unwrap_or(now);
-    let live = LiveJob::objects().fetch(pool).await?;
+    let live = LiveJob::objects()
+        .exclude("name", CLOCK)
+        .fetch(pool)
+        .await?;
     let running: Vec<Value> = live
         .iter()
         .filter_map(|j| {

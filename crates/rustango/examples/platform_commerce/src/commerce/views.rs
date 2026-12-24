@@ -2,8 +2,8 @@
 
 use axum::extract::State;
 use axum::response::Html;
-use rustango::RustangoError;
 use rustango::sql::FetcherPool as _;
+use rustango::RustangoError;
 
 use super::models::Product;
 use super::urls::AppState;

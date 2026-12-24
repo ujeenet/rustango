@@ -359,9 +359,15 @@ async fn order_writes_need_the_change_codename() {
     }
 
     let codename = rustango::auth::permissions::codename_for::<super::models::Order>("change");
-    permissions::set_user_perm(rustango::auth::permissions::Grantor::System, uid, &codename, true, &pool)
-        .await
-        .expect("grant");
+    permissions::set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        &codename,
+        true,
+        &pool,
+    )
+    .await
+    .expect("grant");
     for (method, path) in &writes {
         let (status, body) = call(method.clone(), path).await;
         assert!(
