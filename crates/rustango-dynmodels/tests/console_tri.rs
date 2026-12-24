@@ -3,6 +3,8 @@
 
 #![cfg(all(feature = "console", feature = "tenancy"))]
 
+#[path = "../../rustango/tests/support/browser_form.rs"]
+mod browser;
 #[path = "console_tri/fixture.rs"]
 mod fixture;
 
@@ -219,6 +221,53 @@ async fn rows_are_made_changed_and_deleted_with_an_audit_entry<DB: TenantDb>(tt:
     assert_eq!(log, want.map(|(op, id)| (op.to_owned(), id.clone())));
     let log = a.ok("/audit?entity_table=ud_parts").await;
     assert!(log.contains("ud_parts"), "{log}");
+}
+
+/// A save of one field keeps what another user stored in the others: a
+/// runtime table's row, and a tenant user.
+async fn an_edit_writes_only_what_changed<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::auth::User;
+    stock(tt).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let a = Site::open(tt, Side::A);
+    a.post("/ud_parts", "sku=bolt&qty=10&note=").await.saved();
+    let id = rows(&pool, PARTS).await[0]["id"].to_string();
+    let uri = format!("/ud_parts/{id}");
+    let mine = browser::browser_form(&a.ok(&format!("{uri}/edit")).await);
+    a.post(&uri, "sku=bolt&qty=7&note=sold").await.saved();
+    a.post(&uri, &mine.set("sku", "nut").body()).await.saved();
+    let row = &rows(&pool, PARTS).await[0];
+    assert_eq!(
+        (&row["sku"], &row["qty"], &row["note"]),
+        (&json!("nut"), &json!(7), &json!("sold")),
+        "the other edit was undone"
+    );
+    let log = audited(&pool, PARTS).await.len();
+    let same = browser::browser_form(&a.ok(&format!("{uri}/edit")).await);
+    a.post(&uri, &same.body()).await.saved();
+    assert_eq!(audited(&pool, PARTS).await.len(), log);
+
+    let boss = person(
+        tt,
+        "boss",
+        &["rustango_users.view", "rustango_users.change"],
+    )
+    .await;
+    let staff = tt.seed_users(Side::A, &["staff"], "some-password-1").await;
+    let mut staff = staff.unwrap().remove(0);
+    let id = staff.user_id().unwrap();
+    let uri = format!("/rustango_users/{id}");
+    let mine = browser::browser_form(&boss.ok(&format!("{uri}/edit")).await);
+    assert!(!mine.has("shown-password_hash"));
+    staff.active = false;
+    staff.save(&pool).await.unwrap();
+    let mine = mine.set("username", "renamed");
+    boss.post(&uri, &mine.body()).await.saved();
+    let now = User::objects().filter("id", id).fetch(&pool).await;
+    let now = now.unwrap().remove(0);
+    assert_eq!(now.username, "renamed");
+    assert!(!now.active, "the edit switched the account on again");
+    assert_eq!(now.password_hash, staff.password_hash);
 }
 
 /// No audit entry, no change: both are one transaction.
@@ -594,11 +643,23 @@ async fn the_side_menu_has_the_tables_one_may_open<DB: TenantDb>(tt: &TwoTenants
         let back = crumbs.contains("/dyn_table\">Tables</a>");
         assert_eq!(back, marked == "ud_parts", "{uri}: {crumbs}");
     }
+    // The home page has them as tiles, with "Add" for who may add.
+    let home = a.ok("/").await;
+    let tile = |page: &str| {
+        let tiles = page.split("<div class=\"model-tile\">").skip(1);
+        let mut tiles = tiles.filter_map(|t| t.split("</div>").next());
+        tiles.find(|t| t.contains("Spare parts")).map(str::to_owned)
+    };
+    let own = tile(&home).unwrap_or_else(|| panic!("no tile: {home}"));
+    assert!(own.contains("/ud_parts/new\""), "{own}");
+    assert!(!home.contains("ud_only_b"));
     // Without the page "Tables": the one table, and no way to the others.
     let reader = person(tt, "reader", &["ud_parts.view"]).await;
     let page = reader.ok("/ud_parts").await;
     let nav = menu(&page);
     assert!(nav.iter().any(|l| l.contains("/ud_parts\"")), "{nav:?}");
+    let own = tile(&reader.ok("/").await).expect("a tile");
+    assert!(!own.contains("/new"), "{own}");
     assert!(!page.contains("dyn_table") && !page.contains("ud_more"));
     drop(pool);
 }
@@ -985,6 +1046,7 @@ rustango::two_tenants_test! {
     scenarios: [
         the_list_sorts_searches_and_pages,
         rows_are_made_changed_and_deleted_with_an_audit_entry,
+        an_edit_writes_only_what_changed,
         a_write_that_cannot_be_audited_is_undone,
         a_refused_form_comes_back_with_what_was_typed,
         a_user_needs_the_codename_of_each_page,

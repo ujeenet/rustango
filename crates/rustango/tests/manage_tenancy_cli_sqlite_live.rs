@@ -252,6 +252,32 @@ async fn create_user_never_takes_a_flag_as_the_username() {
     );
 }
 
+/// A taken name or email is said in words, not in the database's.
+#[tokio::test]
+async fn create_user_names_what_is_taken() {
+    let b = boot().await;
+    b.tenant("acme").await;
+    let create = |name: &'static str, email: &'static str| {
+        let args = ["create-user", "acme", name, "--email", email];
+        let rest = ["--skip-validation", "--password", "pw"];
+        [&args[..], &rest[..]].concat()
+    };
+    b.run(&create("bob", "bob@x.test")).await.expect("bob");
+    for (args, says) in [
+        (
+            create("bob", "other@x.test"),
+            "user `bob` already exists in tenant `acme`",
+        ),
+        (
+            create("rob", "bob@x.test"),
+            "a user with the email `bob@x.test` already exists in tenant `acme`",
+        ),
+    ] {
+        let err = b.run(&args).await.expect_err("taken");
+        assert!(err.contains(says) && !err.contains("UNIQUE"), "{err}");
+    }
+}
+
 /// A trailing `--password` once took the injected `--superuser` as the password.
 #[tokio::test]
 async fn a_valued_flag_never_takes_the_next_flag_as_its_value() {

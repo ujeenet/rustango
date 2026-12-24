@@ -102,6 +102,7 @@ pub mod manage;
 /// `SsoProvider` rows — builds with `tenancy + sso`, no admin required.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod member_auth;
+pub mod member_session;
 // The next two carry their docs inside: outer docs would make rustdoc
 // resolve the inner links from this module.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
@@ -214,9 +215,8 @@ pub use login::{configure_login_field, find_login_user, login_field, login_key};
 #[cfg(feature = "sso")]
 pub use login::{email_gaps, EmailGaps};
 #[cfg(all(feature = "tenancy", feature = "sso"))]
-pub use member_auth::{
-    member_sso_router, CurrentMember, MemberAuthConfig, OnSignIn, SsoSignIn, MEMBER_COOKIE,
-};
+pub use member_auth::{member_sso_router, MemberAuthConfig, OnSignIn, SsoSignIn};
+pub use member_session::{CurrentMember, MEMBER_COOKIE};
 pub use middleware::RouterAuthExt;
 pub use migrate::{
     migrate_one_tenant, migrate_tenants, Chain, MigrateOptions, TenantMigrationEvent,

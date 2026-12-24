@@ -134,6 +134,27 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
 
 // ---------- create-user (Slice 6) ----------
 
+/// Which of a refused new user's names another user has.
+async fn taken(
+    pool: &crate::sql::Pool,
+    slug: &str,
+    username: &str,
+    email: Option<&str>,
+) -> Result<TenancyError, TenancyError> {
+    use crate::sql::FetcherPool as _;
+    let same_name = crate::auth::User::objects()
+        .where_(crate::auth::User::username.eq(username.to_owned()))
+        .limit(1)
+        .fetch(pool)
+        .await?;
+    let what = match email.filter(|_| same_name.is_empty()) {
+        Some(e) => format!("a user with the email `{e}`"),
+        None => format!("user `{username}`"),
+    };
+    let why = format!("{what} already exists in tenant `{slug}`");
+    Ok(TenancyError::Validation(why))
+}
+
 pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -222,7 +243,13 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         email: email.as_deref(),
     }
     .insert(&scoped)
-    .await?;
+    .await;
+    let user = match user {
+        Err(TenancyError::Exec(e)) if e.is_unique_violation() => {
+            return Err(taken(&scoped, &slug, &username, email.as_deref()).await?);
+        }
+        user => user?,
+    };
     let row_id: i64 = user.id.require()?;
     if auto_promoted {
         writeln!(
