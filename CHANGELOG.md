@@ -187,6 +187,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin: a foreign key that the database refuses marks its input. SQLite does not say which key it was, so there only a model with one foreign key gets the mark.
 - Admin: an inline panel offers no more blank rows than `max_num` leaves.
 - Admin and operator console: a refused sign-in keeps the username.
+- The admin home no longer says "Audit Off" to a user who may not read the audit log. The line now shows only to a user who may.
 
 ## [0.98.0] — 2026-12-21
 
