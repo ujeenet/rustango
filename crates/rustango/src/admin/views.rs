@@ -3017,7 +3017,7 @@ fn write_error(
     let id = super::errors::log_with_id("admin write refused", e, refusal.is_some());
     let msg = match refusal {
         Some(Refusal::Unique) => {
-            FormRefusal::taken(model, state.name(model), &clashing_columns(model, e))
+            FormRefusal::taken(model, state.name(model), &e.clashing_columns(model))
         }
         Some(Refusal::NotNull) => match e.not_null_column().and_then(|c| model.field_by_column(&c))
         {
@@ -3057,40 +3057,6 @@ fn dangling_field(
             let only = fks.next()?;
             fks.next().is_none().then_some(only)
         }
-    }
-}
-
-/// The columns of the unique key `e` names; empty when it is not one of `model`'s.
-fn clashing_columns(
-    model: &'static crate::core::ModelSchema,
-    e: &crate::sql::ExecError,
-) -> Vec<&'static str> {
-    use crate::sql::ViolatedKey;
-    let pk = || model.primary_key().map(|f| f.column);
-    match e.violated_key() {
-        Some(ViolatedKey::Columns(names)) => {
-            let known: Option<Vec<_>> = names
-                .iter()
-                .map(|c| model.field_by_column(c).map(|f| f.column))
-                .collect();
-            known.unwrap_or_default()
-        }
-        Some(ViolatedKey::Primary) => pk().into_iter().collect(),
-        Some(ViolatedKey::Named(name)) => {
-            if let Some(index) = model.indexes.iter().find(|i| i.unique && i.name == name) {
-                return index.columns.to_vec();
-            }
-            let of_field = model.fields.iter().find(|f| {
-                f.unique
-                    && crate::migrate::ddl::unique_constraint_name(model.table, f.column) == name
-            });
-            match of_field {
-                Some(f) => vec![f.column],
-                None if name == format!("{}_pkey", model.table) => pk().into_iter().collect(),
-                None => Vec::new(),
-            }
-        }
-        None => Vec::new(),
     }
 }
 

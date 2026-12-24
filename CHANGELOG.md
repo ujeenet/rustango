@@ -237,6 +237,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `TenantQueue` is `Clone`.
 - The login session of an app's own users works without the `sso` feature: `tenancy::member_session` has the cookie, `CurrentMember` and `logout`. The names in `tenancy::member_auth` stay.
 - The example of the `querystring` template filter no longer gives a link with two question marks.
+- An SSO invite for a whole domain cannot be saved without "Max uses" from the edit form any more. The check read only the fields that changed, so it missed the domain.
+- A form over the size limit behind the CSRF check is refused in plain words too.
+- `create-user` names the username or the email only when that is what clashed. Another unique key, or an error of the primary key, prints the database's own error.
+- `member_session::mint_cookie_for` makes a member's session cookie with the right path for a path-prefix tenant. `mint_cookie` always used `/`, which `logout_at` does not clear there.
 
 ## [0.98.0] — 2026-12-21
 

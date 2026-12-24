@@ -71,7 +71,7 @@ use crate::tenancy::TenantDb;
 
 use super::member_session::mint_cookie_at;
 pub use super::member_session::{
-    clear_cookie, decode, encode, logout, logout_at, mint_cookie, CurrentMember,
+    clear_cookie, decode, encode, logout, logout_at, mint_cookie, mint_cookie_for, CurrentMember,
     MemberSessionError, MemberSessionPayload, MEMBER_COOKIE,
 };
 
@@ -1465,6 +1465,14 @@ mod tests {
         let cleared = logout_at(&pool, &user, &org, "/acme/logout").await.unwrap();
         assert_eq!(path_of(&minted).as_deref(), Some("/acme"));
         assert_eq!(path_of(&cleared), path_of(&minted));
+        // An app's own sign-in page mints on the same path, bound to the org.
+        let own = mint_cookie_for(&secret(), &user, &org, "/acme/login", 60).unwrap();
+        assert_eq!(path_of(&own), path_of(&cleared));
+        let value = own.split(['=', ';']).nth(1).unwrap();
+        let tenant = crate::core::tenant::TenantSlug::of(&org).unwrap();
+        assert!(decode(&secret(), &tenant, value).is_ok());
+        let by_host = mint_cookie_for(&secret(), &user, &org, "/login", 60).unwrap();
+        assert_eq!(path_of(&by_host).as_deref(), Some("/"));
     }
 
     /// Under a path prefix, `?next` must stay under it.

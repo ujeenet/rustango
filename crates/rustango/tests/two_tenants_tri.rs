@@ -93,12 +93,51 @@ async fn the_heir_takes_the_slug_under_a_new_id<DB: TenantDb>(tt: &TwoTenants<DB
     assert_eq!(bodies, strings(&["kept"]));
 }
 
+/// `create-user` names a taken name or email; any other unique key keeps the
+/// database's own error.
+async fn create_user_says_which_key_refused_it<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let dir = tempfile::tempdir().expect("dir");
+    let create = |name: &'static str, email: &'static str| {
+        let args = ["create-user", tt.slug(Side::A), name, "--email", email];
+        let rest = ["--skip-validation", "--password", "pw"];
+        let args: Vec<String> = args.iter().chain(&rest).map(|a| (*a).to_owned()).collect();
+        let dir = dir.path().to_owned();
+        async move {
+            let (pools, url) = (tt.pools(), tt.registry_url());
+            rustango::tenancy::manage::run_with_writer(pools, url, &dir, args, &mut Vec::new())
+                .await
+                .map_err(|e| e.to_string())
+        }
+    };
+    create("bob", "bob@x.test").await.expect("bob");
+    let taken = create("bob", "other@x.test").await.expect_err("name");
+    assert!(taken.starts_with("user `bob` already exists"), "{taken}");
+    let taken = create("rob", "bob@x.test").await.expect_err("email");
+    assert!(taken.contains("the email `bob@x.test` already"), "{taken}");
+
+    // A key of the app's own, over a column the command sets itself.
+    rustango::sql::raw_execute_pool(
+        "CREATE UNIQUE INDEX tt_one_active ON rustango_users (active)",
+        Vec::new(),
+        &tt.pool(Side::A).await.expect("tenant pool"),
+    )
+    .await
+    .expect("index");
+    let other = create("rob", "rob@x.test").await.expect_err("the index");
+    assert!(!other.contains("already exists in tenant"), "{other}");
+    assert!(
+        other.to_lowercase().contains("unique") || other.contains("Duplicate"),
+        "{other}"
+    );
+}
+
 rustango::two_tenants_test! {
     scenarios: [
         rows_stay_in_their_tenant,
         users_stay_in_their_tenant,
         orgs_are_distinct,
         the_heir_takes_the_slug_under_a_new_id,
+        create_user_says_which_key_refused_it,
     ],
 }
 

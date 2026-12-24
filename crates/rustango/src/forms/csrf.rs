@@ -868,7 +868,7 @@ async fn check_request(
     cap_an_unbounded_read(&mut limited);
     let bytes = axum::RequestExt::extract::<axum::body::Bytes, _>(limited)
         .await
-        .map_err(axum::response::IntoResponse::into_response)?;
+        .map_err(|r| crate::http::api_errors::ApiError::refused_body(r.status(), &r.body_text()))?;
     let form_token = read_form_field(&bytes, CSRF_FORM_FIELD);
     if !tokens_match(expected, form_token.as_deref()) {
         return Err(reject.respond(CsrfFailure::Token));
@@ -928,7 +928,7 @@ async fn read_multipart_token(
     drop(form);
     if let Some(e) = failed {
         return Err(if crate::http::body::over_cap(&e) {
-            StatusCode::PAYLOAD_TOO_LARGE.into_response()
+            crate::http::api_errors::ApiError::refused_body(StatusCode::PAYLOAD_TOO_LARGE, "")
         } else {
             StatusCode::BAD_REQUEST.into_response()
         });

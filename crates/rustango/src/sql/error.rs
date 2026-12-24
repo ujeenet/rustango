@@ -807,6 +807,44 @@ impl ExecError {
         }
     }
 
+    /// The columns of the unique key that refused the write; empty when it is
+    /// not one of `model`'s.
+    #[cfg(feature = "admin")]
+    pub(crate) fn clashing_columns(
+        &self,
+        model: &'static crate::core::ModelSchema,
+    ) -> Vec<&'static str> {
+        let pk = || model.primary_key().map(|f| f.column);
+        match self.violated_key() {
+            Some(ViolatedKey::Columns(names)) => {
+                let known: Option<Vec<_>> = names
+                    .iter()
+                    .map(|c| model.field_by_column(c).map(|f| f.column))
+                    .collect();
+                known.unwrap_or_default()
+            }
+            Some(ViolatedKey::Primary) => pk().into_iter().collect(),
+            Some(ViolatedKey::Named(name)) => {
+                if let Some(index) = model.indexes.iter().find(|i| i.unique && i.name == name) {
+                    return index.columns.to_vec();
+                }
+                // MySQL names an inline UNIQUE after its column.
+                let of_field = model.fields.iter().find(|f| {
+                    f.unique
+                        && (f.column == name
+                            || crate::migrate::ddl::unique_constraint_name(model.table, f.column)
+                                == name)
+                });
+                match of_field {
+                    Some(f) => vec![f.column],
+                    None if name == format!("{}_pkey", model.table) => pk().into_iter().collect(),
+                    None => Vec::new(),
+                }
+            }
+            None => Vec::new(),
+        }
+    }
+
     /// A UNIQUE or primary-key violation, on any backend: answer 409
     /// "already taken" on a sign-up instead of matching driver errors.
     #[must_use]

@@ -173,7 +173,7 @@ fn secure_suffix() -> &'static str {
 /// Build a `Set-Cookie` value minting a fresh member session for `user`
 /// on `slug`, valid for `ttl` seconds. `HttpOnly; SameSite=Lax; Path=/`
 /// with `; Secure` as [`secure_cookies`] says. Changing the user's password
-/// ends the session.
+/// ends the session. On a path-prefix tenant use [`mint_cookie_for`].
 ///
 /// # Errors
 /// [`crate::sql::UnsavedRow`] if `user` was never saved.
@@ -184,6 +184,25 @@ pub fn mint_cookie(
     ttl: i64,
 ) -> Result<String, crate::sql::UnsavedRow> {
     mint_cookie_at(secret, user, tenant, ttl, "/")
+}
+
+/// [`mint_cookie`] for a sign-in page of your own on any tenant: the cookie's
+/// path is `org`'s path prefix when `request_path` (the full path, e.g.
+/// `OriginalUri`) is under it, so tenants on one host keep their own sign-ins.
+/// [`logout_at`] clears it.
+///
+/// # Errors
+/// [`crate::sql::UnsavedRow`] if `user` or `org` was never saved.
+pub fn mint_cookie_for(
+    secret: &SessionSecret,
+    user: &User,
+    org: &crate::core::tenant::Org,
+    request_path: &str,
+    ttl: i64,
+) -> Result<String, crate::sql::UnsavedRow> {
+    let tenant = crate::core::tenant::TenantSlug::new(org.id.require()?, org.slug.as_str());
+    let path = super::routes::cookie_path(org, request_path);
+    mint_cookie_at(secret, user, &tenant, ttl, path)
 }
 
 /// [`mint_cookie`] scoped to `path`, a path-prefix tenant's prefix (#2098).
@@ -229,8 +248,9 @@ pub async fn logout(pool: &crate::sql::Pool, user: &User) -> Result<String, crat
     Ok(clear_cookie())
 }
 
-/// [`logout`] whose cookie clears the path the sign-in minted it with: `org`'s path
-/// prefix when `request_path` (the full path, e.g. `OriginalUri`) is under it (#2251).
+/// [`logout`] for a cookie of [`mint_cookie_for`] or of the SSO pages: it clears
+/// `org`'s path prefix when `request_path` (the full path, e.g. `OriginalUri`) is
+/// under it. A cookie of [`mint_cookie`] is on `/`, which only [`logout`] clears.
 ///
 /// # Errors
 /// [`crate::sql::ExecError`] when the cut-off cannot be stored.

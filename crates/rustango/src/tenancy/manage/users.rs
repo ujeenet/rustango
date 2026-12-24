@@ -134,25 +134,26 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
 
 // ---------- create-user (Slice 6) ----------
 
-/// Which of a refused new user's names another user has.
-async fn taken(
-    pool: &crate::sql::Pool,
+/// The error of a refused new user: a taken name or email in words, by the key
+/// that refused it; any other error as it came.
+fn refused_user(
+    e: crate::sql::ExecError,
     slug: &str,
     username: &str,
     email: Option<&str>,
-) -> Result<TenancyError, TenancyError> {
-    use crate::sql::FetcherPool as _;
-    let same_name = crate::auth::User::objects()
-        .where_(crate::auth::User::username.eq(username.to_owned()))
-        .limit(1)
-        .fetch(pool)
-        .await?;
-    let what = match email.filter(|_| same_name.is_empty()) {
-        Some(e) => format!("a user with the email `{e}`"),
-        None => format!("user `{username}`"),
+) -> TenancyError {
+    let model = <crate::auth::User as crate::core::Model>::SCHEMA;
+    let clash = if e.is_unique_violation() {
+        e.clashing_columns(model)
+    } else {
+        Vec::new()
     };
-    let why = format!("{what} already exists in tenant `{slug}`");
-    Ok(TenancyError::Validation(why))
+    let what = match (clash.as_slice(), email) {
+        (["username"], _) => format!("user `{username}`"),
+        (["email"], Some(email)) => format!("a user with the email `{email}`"),
+        _ => return e.into(),
+    };
+    TenancyError::Validation(format!("{what} already exists in tenant `{slug}`"))
 }
 
 pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
@@ -245,8 +246,8 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     .insert(&scoped)
     .await;
     let user = match user {
-        Err(TenancyError::Exec(e)) if e.is_unique_violation() => {
-            return Err(taken(&scoped, &slug, &username, email.as_deref()).await?);
+        Err(TenancyError::Exec(e)) => {
+            return Err(refused_user(e, &slug, &username, email.as_deref()));
         }
         user => user?,
     };

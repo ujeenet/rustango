@@ -42,7 +42,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> 
         let is_get = matches!(*req.method(), Method::GET | Method::HEAD);
         let axum::extract::RawForm(bytes) = axum::extract::RawForm::from_request(req, state)
             .await
-            .map_err(|r| refused_body(r.status(), &r.body_text()))?;
+            .map_err(|r| ApiError::refused_body(r.status(), &r.body_text()))?;
         // A body of the wrong shape is a 422 (a query string a 400), as `axum::Form` answers it.
         let status = if is_get {
             StatusCode::BAD_REQUEST
@@ -51,16 +51,6 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> 
         };
         decode_urlencoded(&bytes, status).map(Self)
     }
-}
-
-/// A body that did not arrive, in the app's error format; one over the limit
-/// is said in words a visitor reads.
-fn refused_body(status: StatusCode, text: &str) -> Response {
-    let text = match status {
-        StatusCode::PAYLOAD_TOO_LARGE => "This is too large to send. Send less at once.",
-        _ => text,
-    };
-    ApiError::rejection(status, text)
 }
 
 /// The query string: `axum::extract::Query`, with every rejection in the
@@ -118,7 +108,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let axum::Json(value) = axum::Json::<serde_json::Value>::from_request(req, state)
             .await
-            .map_err(|r| refused_body(r.status(), &r.body_text()))?;
+            .map_err(|r| ApiError::refused_body(r.status(), &r.body_text()))?;
         reject_nul_json(&value)
             .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
         // A body of the wrong shape is a 422, as `axum::Json` answers it.

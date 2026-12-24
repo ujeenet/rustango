@@ -432,8 +432,13 @@ Differences from the admin flow:
   (parity with the admin session).
 - **Logout.** `member_auth::logout(&pool, &user)` ends the member's
   sessions on every device and returns the `Set-Cookie` value that clears
-  the cookie. On a path-prefix tenant use `logout_at`, which clears the
-  cookie on the prefix path.
+  the cookie. That clears a cookie on `/`.
+- **Your own login page.** `member_session::mint_cookie_for(&secret, &user,
+  &org, request_path, ttl)` returns the `Set-Cookie` value of a new session.
+  It picks the cookie's path: `/`, or the prefix of a path-prefix tenant
+  (`/acme`), so two tenants on one host do not overwrite each other's cookie.
+  Clear such a cookie with `logout_at` and the same `org` and path. `mint_cookie`
+  always uses `/`; pair it with `logout`.
 
 Read the current member in a handler with the **`CurrentMember`**
 extractor — the member analogue of `SessionUser`. It's infallible
