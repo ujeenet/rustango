@@ -1211,13 +1211,6 @@ async fn own_pages_close_the_generic_ones(pool: &Pool) {
 /// The bulk menu has what the server takes from this user, and nothing else.
 async fn the_bulk_menu_offers_only_what_its_user_may_do(pool: &Pool) {
     use rustango::admin::ActionPerm;
-    let mut draft = Draft {
-        id: Auto::default(),
-        title: "d".into(),
-        deleted_at: None,
-    };
-    draft.insert(pool).await.expect("draft");
-    let id = *draft.id.get().expect("pk");
     let app = builder(pool)
         .console_access(ConsoleAccess::AccessAdmin)
         .register_action("ast_draft", "publish", ActionPerm::Change, |_| {
@@ -1239,6 +1232,14 @@ async fn the_bulk_menu_offers_only_what_its_user_may_do(pool: &Pool) {
         ),
     ];
     for (rights, offered) in cases {
+        // The last case's delete took the row of its turn.
+        let mut draft = Draft {
+            id: Auto::default(),
+            title: "d".into(),
+            deleted_at: None,
+        };
+        draft.insert(pool).await.expect("draft");
+        let id = *draft.id.get().expect("pk");
         let cookie = login(&app, &staff(pool, "bulk", rights).await).await;
         let list = get(&app, "/ast_draft", &cookie).await.body;
         for action in all {
@@ -1252,7 +1253,8 @@ async fn the_bulk_menu_offers_only_what_its_user_may_do(pool: &Pool) {
                 "{rights:?}: {action}"
             );
         }
-        assert_eq!(list.contains("_selected"), !offered.is_empty(), "{list}");
+        let picker = list.contains(r#"aria-label="Bulk actions""#);
+        assert_eq!(picker, !offered.is_empty(), "{rights:?}: {list}");
     }
 }
 

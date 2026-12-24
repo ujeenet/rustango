@@ -128,11 +128,12 @@ pub use make::{
 };
 pub use progress::{MigrationEvent, MigrationObserver, Outcome};
 pub use rebuild::TableRebuild;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use runner::change_table;
+
 // Engine v1 internals and the per-ledger permutations `Builder` covers.
 #[doc(hidden)]
 pub use runner::migrate_dry_run_with_ledger;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use runner::change_table;
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use runner::migrate_pool_locked;
 #[doc(hidden)]

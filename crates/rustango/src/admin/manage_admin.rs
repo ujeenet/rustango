@@ -542,20 +542,23 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
     let name = parsed.required(0, USAGE)?;
     let perms = parsed.values("--perm");
     let known = super::staff::admin_codenames(|_| true);
-    let mut unknown: Vec<&str> = perms
+    let unknown: Vec<&str> = perms
         .iter()
         .copied()
         .filter(|p| !known.contains(*p))
         .collect();
     #[cfg(feature = "_dynmodels")]
-    if !unknown.is_empty() {
+    let unknown = if unknown.is_empty() {
+        unknown
+    } else {
         let runtime = super::runtime::codenames_on(pool).await.map_err(|e| {
             MigrateError::Validation(format!(
                 "create-admin-role: the tables made at run time cannot be read: {e:?}"
             ))
         })?;
-        unknown.retain(|p| !runtime.contains(*p));
-    }
+        let missing = unknown.into_iter().filter(|p| !runtime.contains(*p));
+        missing.collect()
+    };
     if let Some(bad) = unknown.first() {
         return Err(MigrateError::Validation(format!(
             "create-admin-role: `{bad}` is not a permission of any model or table"

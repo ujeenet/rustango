@@ -105,10 +105,10 @@ pub(crate) use executor::{
 };
 #[cfg(all(test, feature = "jobs-postgres", feature = "postgres"))]
 pub(crate) use writers::compile_insert_if_changed;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use writers::inline_condition;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use writers::compile_insert_lock;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use writers::inline_condition;
 #[cfg(all(
     test,
     feature = "jobs-postgres",
