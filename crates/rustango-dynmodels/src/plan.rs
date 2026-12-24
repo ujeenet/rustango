@@ -27,7 +27,7 @@ pub enum DynStep {
     ChangeDefault(DynIdent),
     ChangeUnique(DynIdent),
     ChangeOnDelete(DynIdent),
-    /// Its secret mark or choices, which no database holds.
+    /// Its secret mark, choices or validators, which no database holds.
     ChangeRules(DynIdent),
     AddIndex(DynIdent),
     DropIndex(DynIdent),
@@ -37,6 +37,9 @@ pub enum DynStep {
     ChangeSoftDelete,
     /// The query of a view or a summary table.
     ChangeQuery,
+    /// What the database does by itself at each write: the time of the last
+    /// change, and the old rows.
+    ChangeTriggers,
 }
 
 #[cfg(feature = "console")]
@@ -48,6 +51,7 @@ impl DynStep {
             | Self::DropTable
             | Self::RenameTable { .. }
             | Self::ChangeSoftDelete
+            | Self::ChangeTriggers
             | Self::ChangeQuery => Vec::new(),
             Self::RenameColumn { from, to } => vec![from, to],
             Self::AddColumn(n)
@@ -87,6 +91,7 @@ impl std::fmt::Display for DynStep {
             Self::DropCheck(c) => write!(f, "drop check `{c}`"),
             Self::ChangeSoftDelete => f.write_str("change which column marks deleted rows"),
             Self::ChangeQuery => f.write_str("change the query"),
+            Self::ChangeTriggers => f.write_str("change what happens at each write"),
         }
     }
 }
@@ -126,7 +131,7 @@ impl DynStep {
 }
 
 /// `Some(loses)` for a new type a column can take.
-fn retype(old: &DynColumn, new: &DynColumn) -> Option<bool> {
+pub(crate) fn retype(old: &DynColumn, new: &DynColumn) -> Option<bool> {
     use DynType as T;
     let int = |t: T| match t {
         T::I16 => Some(1),
@@ -193,6 +198,9 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
     let mut steps = Vec::new();
     if old.soft_delete != new.soft_delete {
         steps.push(DynStep::ChangeSoftDelete);
+    }
+    if (&old.touched, &old.old_rows) != (&new.touched, &new.old_rows) {
+        steps.push(DynStep::ChangeTriggers);
     }
     // No server changes a formula, or a column that one reads: the calculated
     // column goes first and comes back last, with all that uses it.
@@ -279,7 +287,7 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
         if was.references != c.references {
             steps.push(DynStep::ChangeOnDelete(c.name.clone()));
         }
-        if was.choices != c.choices || was.secret != c.secret {
+        if was.choices != c.choices || was.validators != c.validators || was.secret != c.secret {
             steps.push(DynStep::ChangeRules(c.name.clone()));
         }
     }

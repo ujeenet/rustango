@@ -23,6 +23,8 @@ use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
 
 #[cfg(feature = "jobs-postgres")]
 pub(crate) mod queue;
+#[cfg(feature = "_dynmodels")]
+pub(crate) mod routines;
 
 /// Where a FROM, JOIN or DML table name is qualified. A qualified table is
 /// still exposed under its bare name, so `<table>.<column>` stays as it is.

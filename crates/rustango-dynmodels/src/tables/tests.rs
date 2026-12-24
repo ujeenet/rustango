@@ -42,7 +42,7 @@ fn rules() -> TableRules {
     TableRules::new("ud_").unwrap()
 }
 
-async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Place {
+pub(super) async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Place {
     rustango::testkit::create_tables_for::<DynTable>(&pool)
         .await
         .unwrap();
@@ -53,6 +53,9 @@ async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Plac
         .await
         .unwrap();
     rustango::testkit::create_tables_for::<DynRefresh>(&pool)
+        .await
+        .unwrap();
+    rustango::testkit::create_tables_for::<DynSavedFormula>(&pool)
         .await
         .unwrap();
     Place {
@@ -78,6 +81,7 @@ async fn tenant<DB: rustango::tenancy::TenantDb>(
         DynChange::SCHEMA,
         DynImport::SCHEMA,
         DynRefresh::SCHEMA,
+        DynSavedFormula::SCHEMA,
     ])
     .await
     .unwrap();

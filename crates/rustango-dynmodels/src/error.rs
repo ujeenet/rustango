@@ -99,8 +99,22 @@ pub enum DynModelError {
     #[error("{why}")]
     #[non_exhaustive]
     Undecided { why: String },
+    /// The values break a rule of the table; `columns` are those it is about.
+    #[error("{why}")]
+    #[non_exhaustive]
+    BrokenRule { columns: Vec<String>, why: String },
+    /// The rows of a delete that others point to.
+    #[error("rows of other tables point to a row of `{table}`: delete or change those first")]
+    #[non_exhaustive]
+    StillReferenced { table: String },
+    /// The database does not have a rule of the spec, so nothing would keep it.
+    #[error(
+        "the database has no rule `{rule}` on `{table}`: add it there, or take it out of the spec"
+    )]
+    #[non_exhaustive]
+    MissingRule { table: String, rule: String },
     /// `search` narrows reads only.
-    #[error("a delete cannot use `search`; filter instead")]
+    #[error("an update or a delete cannot use `search`; filter instead")]
     SearchOnDelete,
     /// One row of many is wrong; none was written.
     #[error("row {row}: {why}")]
@@ -264,7 +278,7 @@ impl DynModelError {
     #[must_use]
     pub fn table_changed(&self) -> bool {
         match self {
-            Self::Busy { .. } | Self::HalfDone { .. } => true,
+            Self::Busy { .. } | Self::HalfDone { .. } | Self::MissingRule { .. } => true,
             Self::SpecMismatch { why, .. } => why.is_drift(),
             Self::Exec(e) => rustango::__dynmodels::is_stale_table(e),
             Self::Row { why, .. } => why.table_changed(),

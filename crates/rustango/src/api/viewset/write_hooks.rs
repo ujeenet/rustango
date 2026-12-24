@@ -167,7 +167,7 @@ impl From<ExecError> for HookError {
 /// A `422` with the errors by field, as a serializer answers.
 impl From<crate::forms::FormErrors> for HookError {
     fn from(errs: crate::forms::FormErrors) -> Self {
-        Self::Api(ApiError::validation("invalid input").with_details(errs.to_details()))
+        Self::Api(ApiError::invalid(&errs))
     }
 }
 

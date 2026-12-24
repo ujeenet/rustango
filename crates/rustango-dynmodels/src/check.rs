@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use rustango::__dynmodels::named_validator;
 use rustango::sql::DialectKind;
 
 use super::expr::{DynExpr, DynValue};
@@ -30,7 +31,7 @@ pub(crate) fn invalid(table: impl ToString, why: impl Into<String>) -> DynModelE
 }
 
 /// Lowercase only: MySQL and SQLite do not tell `A` from `a`, PostgreSQL does.
-fn lowercase(name: &DynIdent) -> Result<(), String> {
+pub(crate) fn lowercase(name: &DynIdent) -> Result<(), String> {
     if name.as_str().bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(format!("`{name}` needs lowercase letters"));
     }
@@ -60,6 +61,45 @@ impl DynColumn {
     /// Hidden from every read and never written: marked so, or named like one.
     pub(crate) fn is_hidden(&self) -> bool {
         self.secret || rustango::__dynmodels::is_credential_name(self.name.as_str())
+    }
+
+    /// Its validators are known ones, and its own texts pass them.
+    pub(crate) fn check_validators(&self) -> Result<(), String> {
+        if self.validators.is_empty() {
+            return Ok(());
+        }
+        if self.ty != DynType::String || self.generated.is_some() {
+            return Err(format!(
+                "column `{}` has validators, which only a written text has",
+                self.name
+            ));
+        }
+        let default = match &self.default {
+            Some(DynDefault::Value(DynValue::Text(s))) => Some(s.as_str()),
+            _ => None,
+        };
+        let texts = self.choices.iter().map(String::as_str).chain(default);
+        for name in &self.validators {
+            for text in std::iter::once(None).chain(texts.clone().map(Some)) {
+                match named_validator(name, text) {
+                    Err(all) => {
+                        return Err(format!(
+                            "column `{}`: no validator is called `{name}`, only {all}",
+                            self.name
+                        ))
+                    }
+                    Ok((_, Some(why))) => {
+                        return Err(format!(
+                            "column `{}`: its own `{}` is refused: {why}",
+                            self.name,
+                            text.unwrap_or_default()
+                        ))
+                    }
+                    Ok((_, None)) => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check(&self, kind: DialectKind) -> Result<(), String> {
@@ -106,6 +146,7 @@ impl DynColumn {
         if let Some(d) = &self.default {
             self.check_default(d)?;
         }
+        self.check_validators()?;
         if let Some(r) = &self.references {
             lowercase(&r.table)?;
             if self.primary_key || self.default.is_some() || self.is_hidden() {
@@ -368,6 +409,41 @@ impl DynModelSpec {
                 ));
             }
         }
+        if let Some(name) = &self.touched {
+            let set = |c: &&DynColumn| {
+                let starts = c.nullable || c.default == Some(DynDefault::Now);
+                c.name == *name && c.ty == DynType::DateTime && c.generated.is_none() && starts
+            };
+            if self.soft_delete.as_ref() == Some(name) || !self.columns.iter().any(|c| set(&c)) {
+                return Err(format!(
+                    "`{name}` is set at each write, so it must be a DateTime of its own that can be empty or starts as now"
+                ));
+            }
+        }
+        if self.old_rows.is_some() && kind == DialectKind::Mysql {
+            // They run no trigger for it.
+            let moved = |c: &&DynColumn| {
+                let rule = c.references.as_ref().map(|r| r.on_delete);
+                rule.is_some_and(|r| r != DynOnDelete::Restrict)
+            };
+            if let Some(c) = self.columns.iter().find(moved) {
+                return Err(format!(
+                    "MySQL and MariaDB keep no old row when a delete elsewhere changes this one: `{}` must refuse the delete",
+                    c.name
+                ));
+            }
+        }
+        if self.touched.is_some() || self.old_rows.is_some() {
+            if self.source.is_some() {
+                return Err("nobody writes to it, so nothing happens at a write".to_owned());
+            }
+            // Room for the names of the triggers.
+            if self.table.as_str().len() > 50 {
+                return Err(
+                    "its name needs 50 letters or less for what happens at each write".to_owned(),
+                );
+            }
+        }
         if self.is_view() && self.part_names().next().is_some() {
             return Err("a view has no indexes or checks".to_owned());
         }
@@ -430,12 +506,14 @@ impl DynModelSpec {
         let indexes = self.indexes.iter().filter(|i| i.reads(column));
         let checks = self.checks.iter().filter(|c| c.condition.reads(column));
         let formulas = self.columns.iter().filter(|c| c.reads(column));
+        let touched = self.touched.iter().filter(|c| c.as_str() == column);
         let marks = self.soft_delete.iter().filter(|c| c.as_str() == column);
         indexes
             .map(|i| format!("index {}", i.name))
             .chain(checks.map(|c| format!("check {}", c.name)))
             .chain(formulas.map(|c| format!("calculated column {}", c.name)))
             .chain(marks.map(|_| "the soft delete".to_owned()))
+            .chain(touched.map(|_| "the time of the last change".to_owned()))
             .collect()
     }
 }

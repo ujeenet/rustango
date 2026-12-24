@@ -222,7 +222,7 @@ fn both(before: Option<DynCondition>, more: DynCondition) -> DynCondition {
     }
 }
 
-/// Where the rows of a view or a summary table come from. A plain table has none.
+/// Where the rows of a table come from that nobody writes to. A plain table has none.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -231,13 +231,17 @@ pub enum DynSource {
     View(DynQuerySpec),
     /// Asked by a refresh, which keeps the answer in the table.
     Summary(DynQuerySpec),
+    /// The rows of this table as they were before each update and delete.
+    OldRows(DynIdent),
 }
 
 impl DynSource {
+    /// `None` for old rows.
     #[must_use]
-    pub fn query(&self) -> &DynQuerySpec {
+    pub fn query(&self) -> Option<&DynQuerySpec> {
         match self {
-            Self::View(q) | Self::Summary(q) => q,
+            Self::View(q) | Self::Summary(q) => Some(q),
+            Self::OldRows(_) => None,
         }
     }
 
@@ -249,9 +253,10 @@ impl DynSource {
 
 #[cfg(feature = "tables")]
 impl DynSource {
-    pub(crate) fn query_mut(&mut self) -> &mut DynQuerySpec {
+    pub(crate) fn query_mut(&mut self) -> Option<&mut DynQuerySpec> {
         match self {
-            Self::View(q) | Self::Summary(q) => q,
+            Self::View(q) | Self::Summary(q) => Some(q),
+            Self::OldRows(_) => None,
         }
     }
 }
@@ -272,6 +277,31 @@ impl DynQuerySpec {
         let mut found = false;
         self.visit(&mut |t, name| found |= name == column && t == table);
         found
+    }
+
+    /// Show `see` every part of every formula in it.
+    pub(crate) fn each<'e>(&'e self, see: &mut dyn FnMut(&'e DynExpr)) {
+        for o in &self.outputs {
+            match &o.value {
+                DynShown::Value(e) | DynShown::Total { of: Some(e), .. } => e.each(see),
+                DynShown::Total { of: None, .. } => {}
+            }
+        }
+        for c in self.only.iter().chain(&self.having) {
+            c.each(see);
+        }
+    }
+
+    pub(crate) fn each_mut(&mut self, see: &mut dyn FnMut(&mut DynExpr)) {
+        for o in &mut self.outputs {
+            match &mut o.value {
+                DynShown::Value(e) | DynShown::Total { of: Some(e), .. } => e.each_mut(see),
+                DynShown::Total { of: None, .. } => {}
+            }
+        }
+        for c in self.only.iter_mut().chain(&mut self.having) {
+            c.each_mut(see);
+        }
     }
 
     /// Every column it names, with its table.

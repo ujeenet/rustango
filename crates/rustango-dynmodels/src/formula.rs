@@ -9,8 +9,9 @@ use rustango::core::{
 
 use super::check::{invalid, MAX_DIGITS, MAX_TEXT};
 use super::expr::{DynCondition, DynExpr, DynMathOp, DynValue, DynWhen};
+use super::named::DynArg;
 use super::spec::{DynColumn, DynDecimal, DynModelSpec};
-use super::{DynIdent, DynModelError, DynType};
+use super::{DynFormula, DynIdent, DynModelError, DynType};
 
 /// More than any formula a person writes.
 const MAX_PARTS: usize = 100;
@@ -351,6 +352,28 @@ struct Walk<'a> {
     start: Option<DynFunction>,
     /// How many functions around this place write what they read again.
     again: usize,
+    /// The formulas with a name around this place, the inner one last.
+    inside: Vec<Inside<'a>>,
+}
+
+/// A formula with a name that is written in place: its arguments stand for
+/// these values.
+struct Inside<'a> {
+    takes: &'a [DynArg],
+    gets: &'a [DynExpr],
+}
+
+impl DynArg {
+    /// The argument as a formula reads it. A PostgreSQL function takes a
+    /// decimal with any places.
+    pub(crate) fn source(&self, name: &'static str) -> Source {
+        let holds = self.holds();
+        let sql = match self.decimal {
+            Some(d) => f::round_to(Expr::Column(name), small(d.places)),
+            None => Expr::Column(name),
+        };
+        Source { sql, holds }
+    }
 }
 
 impl<'a> Walk<'a> {
@@ -360,12 +383,13 @@ impl<'a> Walk<'a> {
             parts: 0,
             start: None,
             again: 0,
+            inside: Vec::new(),
         }
     }
 }
 
 /// `e` as an ORM expression with its type.
-pub(crate) fn lower(e: &DynExpr, column: ColumnOf<'_>) -> Result<(Expr, DynResult), String> {
+pub(crate) fn lower<'a>(e: &'a DynExpr, column: ColumnOf<'a>) -> Result<(Expr, DynResult), String> {
     let typed = Walk::new(column).expr(e, 0)?;
     let is = typed.is;
     Ok((typed.settled(), is))
@@ -414,7 +438,10 @@ pub(crate) fn lower_into(e: &DynExpr, to: DynResult, column: ColumnOf<'_>) -> Re
 }
 
 /// `c` as the ORM's own condition.
-pub(crate) fn lower_condition(c: &DynCondition, column: ColumnOf<'_>) -> Result<WhereExpr, String> {
+pub(crate) fn lower_condition<'a>(
+    c: &'a DynCondition,
+    column: ColumnOf<'a>,
+) -> Result<WhereExpr, String> {
     Walk::new(column).condition(c, 0)
 }
 
@@ -433,7 +460,7 @@ pub(crate) fn fit(v: &DynValue, ty: DynType) -> Option<SqlValue> {
     })
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     /// The function `name` writes what it reads more than once.
     fn writes_again(&mut self, name: &str) -> Result<(), String> {
         self.again += 1;
@@ -469,14 +496,72 @@ impl Walk<'_> {
         Ok(source)
     }
 
-    fn expr(&mut self, e: &DynExpr, depth: usize) -> Result<Typed, String> {
+    /// The name `e` is, when it is nothing but one of a column.
+    fn place(&self, e: &'a DynExpr) -> Option<(Option<&'a DynIdent>, &'a DynIdent)> {
+        match e {
+            _ if !self.inside.is_empty() => None,
+            DynExpr::Column(c) => Some((None, c)),
+            DynExpr::Joined { join, column } => Some((Some(join), column)),
+            _ => None,
+        }
+    }
+
+    /// The formula `of`, written in place.
+    fn formula(
+        &mut self,
+        of: &'a DynFormula,
+        gets: &'a [DynExpr],
+        depth: usize,
+    ) -> Result<Typed, String> {
+        let (takes, name) = (&of.args[..], &of.name);
+        if takes.len() != gets.len() {
+            return Err(format!(
+                "`{name}` takes {} values, not {}",
+                takes.len(),
+                gets.len()
+            ));
+        }
+        self.inside.push(Inside { takes, gets });
+        let out = self.expr(&of.formula, depth + 1);
+        self.inside.pop();
+        // Rounded here, as the function of its own on PostgreSQL is.
+        let settled = |t: Typed| {
+            let is = t.is;
+            Typed::new(t.settled(), is)
+        };
+        out.map(settled)
+            .map_err(|why| format!("in `{name}`: {why}"))
+    }
+
+    /// The value an argument stands for, seen from outside its formula.
+    fn argument(&mut self, name: &DynIdent, depth: usize) -> Result<Typed, String> {
+        let inside = self.inside.pop().expect("inside one");
+        let at = inside.takes.iter().position(|a| a.name == *name);
+        let out = match at {
+            None => Err(format!("there is no argument `{name}`")),
+            Some(i) => {
+                let (arg, e) = (&inside.takes[i], &inside.gets[i]);
+                let value = self.expr(e, depth + 1);
+                value.and_then(|t| given(arg, e, t))
+            }
+        };
+        self.inside.push(inside);
+        out
+    }
+
+    fn expr(&mut self, e: &'a DynExpr, depth: usize) -> Result<Typed, String> {
         self.part(depth)?;
-        if let Some((join, c)) = place(e) {
+        if let (DynExpr::Column(c), false) = (e, self.inside.is_empty()) {
+            return self.argument(c, depth);
+        }
+        if let Some((join, c)) = self.place(e) {
             let source = self.named(join, c)?;
             return Ok(Typed::new(source.sql, source.holds));
         }
         match e {
-            DynExpr::Column(_) | DynExpr::Joined { .. } => unreachable!("a place"),
+            DynExpr::Column(_) => unreachable!("a place"),
+            DynExpr::Joined { .. } => Err("it reads only its arguments".to_owned()),
+            DynExpr::Named { formula, args } => self.formula(formula, args, depth),
             DynExpr::Value(v) => {
                 let is = DynResult::value(v);
                 let v = fit(v, is.ty).ok_or("a value in it cannot be written")?;
@@ -507,10 +592,10 @@ impl Walk<'_> {
     }
 
     /// `items` as values of one type; a plain value takes the type of the others.
-    fn alike<'e>(
+    fn alike(
         &mut self,
         name: &str,
-        items: impl Iterator<Item = &'e DynExpr>,
+        items: impl Iterator<Item = &'a DynExpr>,
         depth: usize,
     ) -> Result<(Vec<Typed>, DynResult), String> {
         let mut typed = Vec::new();
@@ -545,9 +630,9 @@ impl Walk<'_> {
 
     fn math(
         &mut self,
-        left: &DynExpr,
+        left: &'a DynExpr,
         op: DynMathOp,
-        right: &DynExpr,
+        right: &'a DynExpr,
         depth: usize,
     ) -> Result<Typed, String> {
         let l = self.expr(left, depth + 1)?;
@@ -560,11 +645,6 @@ impl Walk<'_> {
             };
             return Err(format!("it calculates with {kind}{hint}"));
         }
-        // A plain number is as long as it is written.
-        let size = |e: &DynExpr, t: &Typed| match e {
-            DynExpr::Value(DynValue::Int(n)) => (n.unsigned_abs().max(1).ilog10() + 1, 0),
-            _ => t.is.size(),
-        };
         let ((a, b), (c, d)) = (size(left, &l), size(right, &r));
         let whole = l.is.is_whole() && r.is.is_whole();
         let is = match op {
@@ -600,7 +680,7 @@ impl Walk<'_> {
     fn call(
         &mut self,
         function: DynFunction,
-        args: &[DynExpr],
+        args: &'a [DynExpr],
         depth: usize,
     ) -> Result<Typed, String> {
         use DynFunction as F;
@@ -844,12 +924,12 @@ impl Walk<'_> {
         })
     }
 
-    fn condition(&mut self, c: &DynCondition, depth: usize) -> Result<WhereExpr, String> {
+    fn condition(&mut self, c: &'a DynCondition, depth: usize) -> Result<WhereExpr, String> {
         self.part(depth)?;
         Ok(match c {
             DynCondition::Compare { left, op, right } => {
                 // A column against a value keeps the ORM's plain filter.
-                match (place(left), right) {
+                match (self.place(left), right) {
                     (Some((join, c)), DynExpr::Value(v)) => {
                         let source = self.named(join, c)?;
                         if let Some(v) = fit(v, source.holds.ty) {
@@ -880,7 +960,7 @@ impl Walk<'_> {
                 }
             }
             DynCondition::IsNull(e) => {
-                let sql = match place(e) {
+                let sql = match self.place(e) {
                     // JSON and binary too: only whether it is there.
                     Some((join, c)) => self.found(join, c)?.sql,
                     None => self.expr(e, depth + 1)?.sql,
@@ -893,7 +973,7 @@ impl Walk<'_> {
         })
     }
 
-    fn all(&mut self, xs: &[DynCondition], depth: usize) -> Result<Vec<WhereExpr>, String> {
+    fn all(&mut self, xs: &'a [DynCondition], depth: usize) -> Result<Vec<WhereExpr>, String> {
         if xs.is_empty() {
             return Err("an empty list of conditions".to_owned());
         }
@@ -901,13 +981,64 @@ impl Walk<'_> {
     }
 }
 
-/// The name `e` is, when it is nothing but one.
-fn place(e: &DynExpr) -> Option<(Option<&DynIdent>, &DynIdent)> {
+/// Digits before and after the point of `t`, the value of `e`. A plain number
+/// is as long as it is written.
+fn size(e: &DynExpr, t: &Typed) -> (u32, u32) {
     match e {
-        DynExpr::Column(c) => Some((None, c)),
-        DynExpr::Joined { join, column } => Some((Some(join), column)),
-        _ => None,
+        DynExpr::Value(DynValue::Int(n)) => (n.unsigned_abs().max(1).ilog10() + 1, 0),
+        _ => t.is.size(),
     }
+}
+
+/// `t`, the value of `e`, as `arg` holds it.
+fn given(arg: &DynArg, e: &DynExpr, t: Typed) -> Result<Typed, String> {
+    use DynType as T;
+    let want = arg.holds();
+    let bad = || {
+        let hint = match (arg.ty, t.is.is_number()) {
+            (T::I64, true) => ": use `floor` or `ceil`",
+            _ => "",
+        };
+        Err(format!(
+            "argument `{}` takes {want}, not {}{hint}",
+            arg.name, t.is
+        ))
+    };
+    if let DynExpr::Value(v) = e {
+        let value = fit(v, arg.ty);
+        return match value {
+            Some(v) if arg.ty != T::Decimal && arg.ty != T::String => {
+                Ok(Typed::new(Expr::Literal(v), want))
+            }
+            _ if arg.ty == T::Decimal && t.is.is_number() && !t.is.is_float() => {
+                Ok(as_decimal(e, t, want))
+            }
+            _ if t.is.ty == arg.ty => Ok(t),
+            _ => bad(),
+        };
+    }
+    Ok(match arg.ty {
+        T::I64 if t.is.is_whole() => Typed::new(t.wide(), want),
+        T::F64 if t.is.is_float() => Typed::new(t.wide(), want),
+        T::F64 if t.is.is_number() => Typed::new(f::cast(t.settled(), FieldType::F64), want),
+        T::Decimal if t.is.is_number() && !t.is.is_float() => as_decimal(e, t, want),
+        // A text keeps its own length.
+        ty if ty == t.is.ty && !t.is.is_number() => t,
+        _ => return bad(),
+    })
+}
+
+/// `t` with the places of `want`, and all the digits it has before the point.
+fn as_decimal(e: &DynExpr, t: Typed, want: DynResult) -> Typed {
+    let ((whole, has), (least, places)) = (size(e, &t), want.size());
+    let is = DynResult::decimal(whole.max(least), places);
+    if has > places {
+        return Typed::new(f::round_to(t.sql, small(places)), is);
+    }
+    if t.is.is_whole() {
+        return Typed::new(t.wide(), is);
+    }
+    Typed::new(t.sql, is)
 }
 
 /// `sql <op> value`; a column keeps the ORM's plain filter.

@@ -160,13 +160,14 @@ pub(super) fn step_text(step: &DynStep, what: &str) -> String {
         S::ChangeDefault(c) => format!("Changed the default of {c}"),
         S::ChangeUnique(c) => format!("Changed whether two rows may have the same {c}"),
         S::ChangeOnDelete(c) => format!("Changed what a delete does to {c}"),
-        S::ChangeRules(c) => format!("Changed the choices of {c}"),
+        S::ChangeRules(c) => format!("Changed what {c} takes"),
         S::AddIndex(i) => format!("Added the index {i}"),
         S::DropIndex(i) => format!("Dropped the index {i}"),
         S::AddCheck(c) => format!("Added the rule {c}"),
         S::DropCheck(c) => format!("Dropped the rule {c}"),
         S::ChangeSoftDelete => "Changed how rows are deleted".to_owned(),
         S::ChangeQuery => "Changed the question".to_owned(),
+        S::ChangeTriggers => "Changed what the database writes by itself".to_owned(),
     }
 }
 

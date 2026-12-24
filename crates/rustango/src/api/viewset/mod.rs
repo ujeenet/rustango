@@ -2975,13 +2975,13 @@ fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Re
 /// A `422` from serializer validation, as every `validation_failed` is.
 /// `details` is `{"<field>": ["msg", …], …, "non_field_errors": [ … ]}`.
 fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
-    json_form_errors_msg("invalid input", errs)
+    ApiError::invalid(errs).into_response()
 }
 
 /// [`json_form_errors`] with its own message.
 fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
-    ApiError::validation(message)
-        .with_details(errs.to_details())
+    ApiError::invalid(errs)
+        .map_message(|_| message.to_owned())
         .into_response()
 }
 

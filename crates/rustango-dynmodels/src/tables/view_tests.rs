@@ -278,8 +278,8 @@ async fn what_a_query_reads_follows_or_stays() {
         assert_eq!(sorted(all(e, "ud_totals").await), sorted(want), "{at}");
         let spec = e.get("ud_best").await.unwrap().table_spec().unwrap();
         let q = spec.source.unwrap();
-        assert_eq!(q.query().from, orders, "{at}");
-        assert_eq!(q.query().joins[0].table, customers, "{at}");
+        assert_eq!(q.query().unwrap().from, orders, "{at}");
+        assert_eq!(q.query().unwrap().joins[0].table, customers, "{at}");
 
         let col_gone = e.drop_column(&orders, &id("price"), DataLoss::Allow).await;
         let why = refused!(col_gone, StillUsed, at);

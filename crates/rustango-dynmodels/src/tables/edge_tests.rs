@@ -162,7 +162,8 @@ async fn an_update_by_key_hits_no_other_row() {
                 let said = refused!(done, NotUnique, at);
                 assert!(said.contains("`twice` is unique too"), "{at}: {said}");
             } else {
-                refused!(done, Exec, at);
+                let said = refused!(done, Row, at);
+                assert!(said.starts_with("row 1: "), "{at}: {said}");
             }
         }
         let rows = slots.objects().fetch(e.pool()).await.unwrap();

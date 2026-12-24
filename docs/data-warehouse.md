@@ -25,6 +25,7 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Many to many](#many-to-many)
 - [Indexes and rules](#indexes-and-rules)
 - [Calculate](#calculate)
+- [Let the database write by itself](#let-the-database-write-by-itself)
 - [Join two tables](#join-two-tables)
 - [Save a question as a view](#save-a-question-as-a-view)
 - [Keep the answer in a summary table](#keep-the-answer-in-a-summary-table)
@@ -70,8 +71,9 @@ rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tabl
 ```
 
 **2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, `dyn_import` how
-far an import is, `dyn_upload` the files that people import in the admin, and `dyn_refresh` how old a summary table is.
-The first command copies the crate's migrations into your project. The second one runs them, also for each tenant:
+far an import is, `dyn_upload` the files that people import in the admin, `dyn_refresh` how old a summary table is, and
+`dyn_function` the formulas with a name. The first command copies the crate's migrations into your project. The second
+one runs them, also for each tenant:
 
 ```bash
 cargo run -- dynmodels sync
@@ -590,6 +592,10 @@ pub async fn make_orders(tables: &TableEditor) -> Result<DynTable, DynModelError
 
 The database guards the relation. An order for a customer who does not exist is refused.
 
+**Only an e-mail address?** `.validator("email")` lets nothing else in. It is the check that your own
+[models](models.md) use, so it has the same names: `email`, `url`, `slug`, `phone_e164`, `hex_color`, `iso_date` and
+more. A wrong name is refused, and the error lists all of them.
+
 **One to one?** Add `.unique()` to the column. Then each customer has at most one row there, such as one address card.
 
 A relation points only to another table made this way, not to one of your models.
@@ -745,6 +751,137 @@ text. `name + 1` says "it calculates with text: join texts with `concat(a, b)`".
 - A decimal keeps at most 28 digits, 12 of them after the point. A result that does not fit refuses the row.
 - You may filter, sort and total by a calculated column, and give it an index. For "no two rows alike" use a unique
   index, as `unique()` is for plain columns.
+
+### Give a formula a name
+
+<!-- screenshot: the page of named formulas, light and dark -->
+
+Three reports calculate the margin, and each one a little differently. Soon nobody trusts any of them. Write the formula
+**once** and give it a name, like a recipe card in a kitchen. Then every column, rule, view and summary table calls it:
+
+```rust
+use rustango_dynmodels::{DynArg, DynExpr, DynFormula, DynIdent};
+use rustango_dynmodels::{DynModelError, TableEditor};
+
+pub async fn name_the_margin(tables: &TableEditor) -> Result<(), DynModelError> {
+    let args = vec![
+        DynArg::decimal(DynIdent::new("price")?, 10, 2),
+        DynArg::decimal(DynIdent::new("cost")?, 10, 2),
+    ];
+    let margin = DynFormula::new(DynIdent::new("margin")?, args, DynExpr::parse("price - cost")?)?;
+    tables.create_function(&margin, "Margin of one piece").await?;
+
+    // `functions` knows the names, so parse with it.
+    let formula = tables.functions().await?.parse("margin(price, 1.20) * qty")?;
+    let (lines, gain) = (DynIdent::new("ud_lines")?, DynIdent::column("gain")?);
+    tables.set_formula(&lines, &gain, formula).await?;
+    Ok(())
+}
+```
+
+- An **argument** has a name and a type. `margin(1, 2)` puts 1 where the formula says `price`, and 2 where it says `cost`.
+- A formula can call another one. `parse_condition` reads a rule or a filter that calls them.
+- `change_function` changes the formula **everywhere**: calculated columns are filled in again, views and rules are made
+  again. It first looks if everything can follow, and changes nothing if not. Large tables take their time. If it stops
+  half way, call it again with the same formula and it goes on. A summary table shows the new numbers after its next
+  `refresh`.
+- `drop_function` gives `StillUsed` while something calls it. `function_history` tells who changed what.
+- On PostgreSQL there is also a real function with your prefix, `ud_margin(price, cost)`, for your other tools. The other
+  databases cannot call a function in a calculated column, so rustango writes the formula itself into each place there.
+- A decimal argument rounds what it gets to its places. A formula has at most 10 arguments and uses each of them, and one
+  tenant has at most 200 formulas.
+
+## Let the database write by itself
+
+Two small jobs are easy to forget in code: "note when this row was last changed" and "keep what was there before". The
+database can do both at **every** write, no matter who writes: your app, an import, or a person with an SQL program. The
+word for such a thing is a **trigger**: a doorbell that rings by itself when somebody opens the door. rustango has two of
+them ready. You write no SQL.
+
+<!-- screenshot: the two switches on the page of a table, light and dark -->
+
+### The time of the last change
+
+Name a date-and-time column, and the database puts the time in at each insert and update. Here a new column `changed_at`
+is added first:
+
+```rust
+use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynType, TableEditor};
+
+pub async fn note_the_time(tables: &TableEditor) -> Result<(), DynModelError> {
+    let (lines, column) = (DynIdent::new("ud_lines")?, DynIdent::column("changed_at")?);
+    let changed_at = DynColumn::new(column.clone(), DynType::DateTime).nullable();
+    tables.add_column(&lines, changed_at).await?;
+    tables.set_touched(&lines, Some(&column)).await?;
+    Ok(())
+}
+```
+
+- The column can be empty, or starts as now. Rows from before stay empty until their next change.
+- Nobody writes to it any more, also not a form or REST. The answer to an insert on SQLite does not hold the time yet:
+  read the row again.
+- `set_touched(&lines, None)` ends it. For a new table write `.touched(column)` on the spec.
+
+### Keep old versions of a row
+
+"What did this cost in March?" The table only knows today's price. So let the database copy each row to a second table
+just before it changes or goes, like a drawer for old price tags:
+
+```rust
+use rustango_dynmodels::{DynIdent, DynModelError, DynRow, ReflectOptions, TableEditor};
+
+pub async fn keep_old_lines(tables: &TableEditor) -> Result<(), DynModelError> {
+    // From now on old rows go to `ud_lines_old`.
+    tables.keep_old_rows(&DynIdent::new("ud_lines")?).await?;
+    Ok(())
+}
+
+/// How the line `id` looked at each time before, the newest first.
+pub async fn versions(tables: &TableEditor, id: i64) -> Result<Vec<DynRow>, DynModelError> {
+    let old = tables.model("ud_lines_old", ReflectOptions::default()).await?;
+    let rows = old.objects().filter("id", id).order_by_desc("old_id").limit(20);
+    rows.fetch(tables.pool()).await
+}
+```
+
+`ud_lines_old` has all columns of `ud_lines` and three of its own:
+
+| Column | What it holds |
+|---|---|
+| `old_id` | A number that counts up. |
+| `old_at` | When the row stopped being like this. |
+| `old_what` | `update` or `delete`. |
+
+**How it was at some moment?** The first old row with `old_at` after that moment. No such row? Then it is the row in the
+table itself, if it was there already.
+
+- One update of a thousand rows keeps a thousand old rows, and nobody empties the drawer for you. Call
+  `forget_old_rows(&old, before)` with the name `ud_lines_old` and a time, for example in a nightly job: older rows go.
+- Else it is only to read, and it has **its own rights**: `ud_lines_old.view`. Think before you give them. An old row still
+  has the address that a customer asked you to change. A filter that hides some rows of `ud_lines` from a person does not
+  know `ud_lines_old`. Secret columns are secret there too. But an option of
+  your app that hides a column by its name does not know the first name of a renamed one: mark such a column
+  [`secret()`](runtime-models.md) in the spec instead.
+- Change the table as you like. A new column is added there first. A dropped column stays there with its old values. A
+  renamed column keeps its first name there. If a new column needs a name that is taken, it gets `name_2`; the spec of
+  `ud_lines` says where each one goes, in `old_rows`.
+- `stop_keeping` ends it, and the old rows stay. They also stay when you drop `ud_lines`. Then, and only then, you can
+  drop `ud_lines_old`.
+- A row with a [soft delete](#deleted-rows) is an `update`, because the row is still there.
+
+**Good to know about both:**
+
+- The name of the table has at most 50 letters.
+- `check` finds a trigger that somebody dropped or switched off. The next change of the table makes it again, and so does
+  a second `keep_old_rows`.
+- PostgreSQL and SQLite change a table and its triggers in one step. **MySQL and MariaDB** take the triggers away while
+  the table changes. What others write in these moments is not kept. If a change stops there, call
+  [`resume` or `undo`](#a-half-done-change).
+- MySQL and MariaDB run no trigger when a delete in **another** table deletes or empties this row. So `keep_old_rows`
+  refuses a table with a `Cascade` or `SetNull` relation there. Use `Restrict`.
+- MySQL may forbid triggers to a login without the right `SUPER` while its binary log is on. You get `Ddl` with the two
+  ways out, before anything changed.
+- On SQLite a program that writes only the time column itself is not corrected.
 
 ## Join two tables
 
@@ -1115,7 +1252,78 @@ pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> 
   deleted and unchanged: bring it back first if you want it.
 - One change for many rows: `objects().filter("status", "open").update(&patch, pool)`. It gives back how many rows
   matched. The new value can be a formula too, see [below](#take-three-from-stock).
-- A wrong row gives `Row` with its number, and nothing is written.
+- A wrong row gives `Row` with its number, and nothing is written. That is true for each reason: a text outside the
+  `choices`, a text that is too long, a number with too many digits, a broken rule, a value that another row has. Row 1 is
+  the first one.
+
+Sometimes the list has old and new things in it, and the old ones must stay as they are. `insert_missing` puts in only the
+new ones. And when every row gets its own new value, `update_many` finds each row by its `id`:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynModel, DynModelError};
+use serde_json::{json, Map, Value};
+
+/// `rows` in the form that the calls take.
+fn maps(rows: Vec<Value>) -> Vec<Map<String, Value>> {
+    rows.into_iter().filter_map(|row| row.as_object().cloned()).collect()
+}
+
+/// How many were new.
+pub async fn add_the_new(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+    let rows = vec![
+        json!({"name": "Ada", "email": "ada@example.com"}),
+        json!({"name": "Grace", "email": "grace@example.com"}),
+    ];
+    customers.insert_missing(&maps(rows), &["email"], pool).await
+}
+
+/// How many of them were found.
+pub async fn new_names(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+    let rows = vec![json!({"id": 1, "name": "Ada King"}), json!({"id": 2, "name": "Alan T."})];
+    customers.update_many(&maps(rows), pool).await
+}
+```
+
+- `insert_missing` does not touch a row that is there, not even its time of the last change. Two servers may run it with
+  the same list at the same time: each row goes in once.
+- `update_many` changes only the columns you name. A row that is not there is not counted, and a soft-deleted one is an
+  error.
+- Every one of these calls has a form with `_on` at the end: `insert_many_on(&rows, &mut tx)`. It works in a
+  [transaction](transactions.md) that you opened. A wrong row takes back the rows of its own call, and your transaction
+  goes on.
+
+### Find it, or make it
+
+"Give me the tag *red*. If there is none, make one." Easy: look, and insert when nothing is there. But two people can look
+at the same moment, and then both insert. `get_or_create` is safe there: one of them makes the row, both get it.
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynModel, DynModelError, DynRow};
+use serde_json::json;
+
+/// The customer, and `true` when it is a new one.
+pub async fn customer(customers: &DynModel, email: &str, pool: &Pool) -> Result<(DynRow, bool), DynModelError> {
+    let by = json!({"email": email});
+    let defaults = json!({"name": "New customer"});
+    let (by, defaults) = (by.as_object().unwrap(), defaults.as_object().unwrap());
+    customers.get_or_create(by, defaults, pool).await
+}
+
+/// The same, but a customer who is there gets the new name.
+pub async fn renamed(customers: &DynModel, email: &str, name: &str, pool: &Pool) -> Result<DynRow, DynModelError> {
+    let (by, values) = (json!({"email": email}), json!({"name": name}));
+    let (by, values) = (by.as_object().unwrap(), values.as_object().unwrap());
+    let (row, _new) = customers.update_or_create(by, values, pool).await?;
+    Ok(row)
+}
+```
+
+- `by` names the key, or all columns of one unique index. Without one you get `NotUnique`: nothing would stop a second row.
+- `defaults` are used only for a new row. Together with `by` they need every column that an insert needs.
+- Is the row there but soft-deleted? Then you get `Deleted`, not a second one.
+- `get_or_create_on` and `update_or_create_on` work in your open transaction.
 
 ### Take three from stock
 
@@ -1151,7 +1359,7 @@ database lets one buyer in after the other, like a shop with one till.
   `ceil`, for a text that can be too long `substr`. Else you get `InvalidSpec` and nothing is written. A number that is
   too large for its column is an error of the database, and nothing is written either.
 - `where_` works in every query, also before `fetch` and `count`. It reads the columns of this table.
-- Secret columns are not read and not set. A column with `choices` takes only a plain value.
+- Secret columns are not read and not set. A column with `choices` or a validator takes only a plain value.
 
 Do you also write an order? Then the two must succeed or fail together. Inside [`atomic`](transactions.md) every call on
 the same pool belongs to one transaction, runtime tables and your own models alike. With a transaction you opened
@@ -1476,7 +1684,20 @@ pub async fn all_goods(specs: &DynSpecs, pool: &Pool) -> Result<Vec<DynRow>, Dyn
 }
 ```
 
-With `?` in a handler such an error becomes the 503 by itself.
+With `?` in a handler such an error becomes the 503 by itself. `table_changed()` is also `true` when a column got another
+type meanwhile.
+
+The other errors become the right answer too, the same one that `DynRouter` gives:
+
+| What was wrong | Answer |
+|---|---|
+| A value outside the `choices`, too long, with too many digits, or refused by a validator | 422, with the field in `details` |
+| A broken rule that is about one column | 422, with the field in `details` |
+| A broken rule about two or more columns, or a link to a row that is not there | 400 |
+| A value that must be unique and is taken, a soft-deleted key, or a delete of a row that others point to | 409 |
+| The database is away, or two writes were in each other's way | 503 with `Retry-After` |
+
+The words of the database are only in the log. For many rows the text starts with the number: `row 2: invalid input`.
 
 ## What went wrong
 
@@ -1498,7 +1719,7 @@ can show it.
 | `WouldLoseData` | The change drops or shortens data. `steps` says where. | Ask the user. Then call again with `DataLoss::Allow`. |
 | `StillUsed` | A table, a view, an index, a check or a formula uses it. `by` says which. | Change or drop those first. |
 | `Stale` | Somebody changed the table after you read it. | Read it again, and look if your change still makes sense. |
-| `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. A formula comes back with `set_formula`. |
+| `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. A formula comes back with `set_formula`, a trigger with `keep_old_rows` or any other change. |
 | `HalfDone` | A change stopped in the middle. | `resume` or `undo`, see below. |
 | `Ddl` | The database refused the change, for example a new `unique` column with equal rows. The text has its reason. | Correct the rows or the spec. |
 | `NoTarget` | This login may not change tables. | See [Several tenants](#several-tenants). |
@@ -1507,8 +1728,11 @@ can show it.
 | `Csv` | The file cannot be read, or a header has no column. `line` tells where. | Look at that line. Name a column, or `skip` it. |
 | `NotImported` | Some rows of the file are wrong, so nothing was saved. | Show the `problems` of the report, or use `keep_good_rows`. |
 | `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
-| `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
+| `NotUnique` | `upsert_many`, `insert_missing`, `get_or_create` or `update_or_create` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
 | `Deleted` | The key is the one of a soft-deleted row. | Bring that row back first, or use another key. |
+| `BrokenRule` | The values break a rule of the table. `columns` says which ones it is about. | Show the text: it has the rule in words. |
+| `StillReferenced` | A delete of a row that rows of other tables point to. | Delete or change those rows first. |
+| `MissingRule` | A spec of your own has a check that the real table does not have. Only the database can keep a check, so nothing would. | Add the check to the table, or take it out of the spec. |
 | `ReadOnly` | A write to a view or a summary table. | Write to the tables it reads. |
 | `TooSlow` | A preview took more than 10 seconds, or a refresh too many minutes. | Ask for fewer rows with `only`, or add an index. |
 | `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
@@ -1587,15 +1811,16 @@ What each database cannot do:
 - `check` reads a view, it does not compare its question. A view that somebody made anew by hand comes back with
   `change_query`.
 - A view of PostgreSQL 14 or older reads its tables with the rights of the login that made it.
-- A trigger you wrote by hand is not looked at. If it names a column you drop, it breaks.
+- A trigger you wrote by hand is not looked at. The two of rustango are [here](#let-the-database-write-by-itself). If it names a column you drop, it breaks.
 - `choices` are checked by forms, REST and the runtime model. A program that writes to the database by itself can store
-  another text. Use a check to stop that too.
+  another text. Use a check to stop that too. The same is true for validators. A new one checks what is written from then
+  on, not the rows that are there.
 
 ## Backups and `manage` commands
 
 - Back up the database as you always do. The tables, the specs and the history are all in it.
-- `manage dumpdata` and `loaddata` leave the tables of the crate out: `dyn_table`, `dyn_change`, `dyn_import`, `dyn_upload`
-  and `dyn_refresh`. A spec without its table would promise something that is not there.
+- `manage dumpdata` and `loaddata` leave the tables of the crate out: `dyn_table`, `dyn_change`, `dyn_import`, `dyn_upload`,
+  `dyn_refresh` and `dyn_function`. A spec without its table would promise something that is not there.
 - `manage flush` does not empty them, for the same reason.
 - `makemigrations` and `dbmigrate make` do not see the tables your users made. They will never write a migration that
   drops one.

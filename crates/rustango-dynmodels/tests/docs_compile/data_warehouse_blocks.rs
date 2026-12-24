@@ -257,6 +257,61 @@ mod b_ac2441bb {
     }
 }
 
+// use rustango_dynmodels::{DynArg, DynExpr, DynFormula, DynIdent};
+mod b_4210e3a8 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynArg, DynExpr, DynFormula, DynIdent};
+    use rustango_dynmodels::{DynModelError, TableEditor};
+
+    pub async fn name_the_margin(tables: &TableEditor) -> Result<(), DynModelError> {
+        let args = vec![
+            DynArg::decimal(DynIdent::new("price")?, 10, 2),
+            DynArg::decimal(DynIdent::new("cost")?, 10, 2),
+        ];
+        let margin = DynFormula::new(DynIdent::new("margin")?, args, DynExpr::parse("price - cost")?)?;
+        tables.create_function(&margin, "Margin of one piece").await?;
+
+        // `functions` knows the names, so parse with it.
+        let formula = tables.functions().await?.parse("margin(price, 1.20) * qty")?;
+        let (lines, gain) = (DynIdent::new("ud_lines")?, DynIdent::column("gain")?);
+        tables.set_formula(&lines, &gain, formula).await?;
+        Ok(())
+    }
+}
+
+// use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynType, TableEditor};
+mod b_1208604f {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynType, TableEditor};
+
+    pub async fn note_the_time(tables: &TableEditor) -> Result<(), DynModelError> {
+        let (lines, column) = (DynIdent::new("ud_lines")?, DynIdent::column("changed_at")?);
+        let changed_at = DynColumn::new(column.clone(), DynType::DateTime).nullable();
+        tables.add_column(&lines, changed_at).await?;
+        tables.set_touched(&lines, Some(&column)).await?;
+        Ok(())
+    }
+}
+
+// use rustango_dynmodels::{DynIdent, DynModelError, DynRow, ReflectOptions, TableEditor};
+mod b_66925515 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynIdent, DynModelError, DynRow, ReflectOptions, TableEditor};
+
+    pub async fn keep_old_lines(tables: &TableEditor) -> Result<(), DynModelError> {
+        // From now on old rows go to `ud_lines_old`.
+        tables.keep_old_rows(&DynIdent::new("ud_lines")?).await?;
+        Ok(())
+    }
+
+    /// How the line `id` looked at each time before, the newest first.
+    pub async fn versions(tables: &TableEditor, id: i64) -> Result<Vec<DynRow>, DynModelError> {
+        let old = tables.model("ud_lines_old", ReflectOptions::default()).await?;
+        let rows = old.objects().filter("id", id).order_by_desc("old_id").limit(20);
+        rows.fetch(tables.pool()).await
+    }
+}
+
 // use rustango_dynmodels::{DynModelError, DynRow, ReflectOptions, TableEditor};
 mod b_9e0eaf82 {
     use crate::prelude::*;
@@ -460,6 +515,58 @@ mod b_44b73bcf {
             .collect();
         // `email` is unique, so it can tell who is who.
         customers.upsert_many(&rows, &["email"], tables.pool()).await
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_5135d4db {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{DynModel, DynModelError};
+    use serde_json::{json, Map, Value};
+
+    /// `rows` in the form that the calls take.
+    fn maps(rows: Vec<Value>) -> Vec<Map<String, Value>> {
+        rows.into_iter().filter_map(|row| row.as_object().cloned()).collect()
+    }
+
+    /// How many were new.
+    pub async fn add_the_new(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+        let rows = vec![
+            json!({"name": "Ada", "email": "ada@example.com"}),
+            json!({"name": "Grace", "email": "grace@example.com"}),
+        ];
+        customers.insert_missing(&maps(rows), &["email"], pool).await
+    }
+
+    /// How many of them were found.
+    pub async fn new_names(customers: &DynModel, pool: &Pool) -> Result<u64, DynModelError> {
+        let rows = vec![json!({"id": 1, "name": "Ada King"}), json!({"id": 2, "name": "Alan T."})];
+        customers.update_many(&maps(rows), pool).await
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_a7185009 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{DynModel, DynModelError, DynRow};
+    use serde_json::json;
+
+    /// The customer, and `true` when it is a new one.
+    pub async fn customer(customers: &DynModel, email: &str, pool: &Pool) -> Result<(DynRow, bool), DynModelError> {
+        let by = json!({"email": email});
+        let defaults = json!({"name": "New customer"});
+        let (by, defaults) = (by.as_object().unwrap(), defaults.as_object().unwrap());
+        customers.get_or_create(by, defaults, pool).await
+    }
+
+    /// The same, but a customer who is there gets the new name.
+    pub async fn renamed(customers: &DynModel, email: &str, name: &str, pool: &Pool) -> Result<DynRow, DynModelError> {
+        let (by, values) = (json!({"email": email}), json!({"name": name}));
+        let (by, values) = (by.as_object().unwrap(), values.as_object().unwrap());
+        let (row, _new) = customers.update_or_create(by, values, pool).await?;
+        Ok(row)
     }
 }
 

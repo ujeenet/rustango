@@ -650,11 +650,11 @@ shows each click with pictures.
   this for you.
 
 **Limits.** A runtime model has no migrations, no signals and no OpenAPI entry.
-Only changes made in the admin are in the audit log, not those from REST or your code. It does not take database views or
-relation spans (`author__name`), `select_related` or `prefetch_related`. A
-foreign key is served as its id. An update of many rows at once is not there
-either: use [raw SQL](orm.md#raw-sql-escape-hatch). [Totals](#totals-and-groups)
-have no REST endpoint.
+Only changes made in the admin are in the audit log, not those from REST or your code. It does not take
+a database view that you made by hand (use [the editor](data-warehouse.md#save-a-question-as-a-view)),
+relation spans (`author__name`), `select_related` or `prefetch_related`: use
+`join`, whose columns are `author.name`. Over REST a foreign key is served as its
+id, and [totals](#totals-and-groups) have no endpoint.
 
 ## Reference
 
@@ -681,17 +681,47 @@ tenant data):
 **Spec types** (`DynType`, written in snake case in JSON): `i16`, `i32`,
 `i64`, `f32`, `f64`, `bool`, `string`, `date_time`, `date`, `time`, `uuid`,
 `json`, `decimal`, `binary`. A `DynColumn` has `nullable`, `primary_key`,
-`max_length` and `secret`. For a table the editor makes it also has `auto`,
-`unique`, `default`, `decimal`, `references` and `choices`; the spec then also
-has `indexes` and `checks`. All of these may be left out.
+`max_length`, `secret`, `choices` and `validators` (names such as `email` and `url`). For
+a table the editor makes it also has `auto`, `unique`, `default`, `decimal` and
+`references`; the spec then also has `indexes` and `checks`. All of these may be left out.
+
+A check is kept by the database only. So a spec for a table that you made
+yourself may name a check only when the table has one with that name, else the model is a
+`MissingRule`.
 
 SQLite keeps no length of a text. So a model from a spec checks the length
 there, and a model from `reflect` does not.
 
-**`DynQuerySet`**: `filter`, `exclude`, `filter_op`, `where_raw`, `search`,
-`order_by_asc`, `order_by_desc`, `limit`, `offset`, `with_secrets`, then
-`fetch`, `first`, `count`, `exists` or `delete` (each with an `_on` form).
-`DynModel` adds `get`, `insert`, `update` and `delete` by key.
+**`DynQuerySet`** (`model.objects()`). These build the query:
+
+| Method | What it does |
+|---|---|
+| `filter(key, value)`, `exclude(key, value)` | `stock__gte`, `joined__year` for a part of a date, `data__color` for a JSON key. |
+| `filter_op(field, op, value)`, `where_(condition)`, `where_raw(expr)` | An operator, a text such as `stock >= 3`, or a tree of tests. |
+| `search(&[..], term)` | Rows where one of these texts contains the term. Reads only. |
+| `join(column, &other)`, `left_join(column, &other)` | Follow a foreign key. The columns of the other table are then `customer.city`, in every call here. `left_join` keeps the rows that have none. |
+| `columns(&[..])` | Read only these columns, also of a joined table. |
+| `defer(&[..])` | Read every column but these, such as a long text that a list does not show. |
+| `order_by_asc`, `order_by_desc`, `limit`, `offset` | Order and part of the rows. |
+| `with_secrets()` | Read and match credential columns too. |
+| `values(&[..])`, `aggregate()` | Totals, see below. |
+
+And these run it: `fetch`, `first`, `count`, `exists`, `update(&patch, pool)` (one change for all
+matching rows, plain values or formulas) and `delete`. Each has an `_on` form.
+
+**`DynModel`** writes rows. Each call has an `_on` form for your own transaction:
+
+| Method | What it does |
+|---|---|
+| `get`, `insert`, `update`, `delete` | One row, by its key. |
+| `get_or_create(&by, &defaults, pool)` | The row with this unique key, or a new one. `true` when it is new. |
+| `update_or_create(&by, &values, pool)` | The same, and a row that is there gets the values. |
+| `insert_many(&rows, pool)` | All rows, or none. |
+| `insert_missing(&rows, &["email"], pool)` | Only the rows that are not there yet. |
+| `upsert_many(&rows, &["email"], pool)` | Insert, or update the row with this unique key. |
+| `update_many(&rows, pool)` | Each row has its key and its own new values. |
+
+[The warehouse guide](data-warehouse.md#many-rows-at-once) shows them.
 
 **Totals** (`DynAggregateBuilder`, from `DynQuerySet::values(&[..])` or
 `aggregate()`):
@@ -775,14 +805,21 @@ codenames of every table in `rustango_permissions`. You may call it again.
 | `Cursor` | A column a view cannot page by with a cursor. |
 | `Undecided` | A view with an action that has no codename and is not public. |
 | `ConsoleInstalled` | A second `Console::install` in one process. |
-| `SearchOnDelete` | `delete` on a query set that uses `search`. |
+| `SearchOnDelete` | `update` or `delete` on a query set that uses `search`. |
+| `BrokenRule { columns, why }` | The values break a check of the table. |
+| `MissingRule { rule }` | The spec has a check that the live table does not have. |
+| `StillReferenced` | A delete of a row that other rows point to. |
+| `Row { row, why }` | One of many rows is wrong. `row` is its number, from 1. |
+| `NotUnique`, `Deleted` | A call by a unique key without a unique index, or with the key of a deleted row. |
+| `Join` | A join that follows no foreign key, or a column of a table that is not joined. |
 | `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl`, `TooSlow` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
 | `ReadOnly` | A write to a view or a summary table: its rows come from a query. |
 | `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |
 
 Over REST, a refused or unknown table is the same 404 as a path nothing
-serves, and a cell that does not decode is a 500, both in the app's
-[error format](api-conventions.md#one-error-format).
+serves, and a cell that does not decode is a 500 (a 503 while the table changes), both in the app's
+[error format](api-conventions.md#one-error-format). With `?` in your own handler an error gives
+[the same answer](data-warehouse.md#what-went-wrong) as `DynRouter`.
 
 **Backends.**
 

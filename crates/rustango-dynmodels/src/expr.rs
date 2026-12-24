@@ -8,7 +8,7 @@ use rustango::core::{FieldType, Op, SqlValue};
 use uuid::Uuid;
 
 use super::formula::DynFunction;
-use super::DynIdent;
+use super::{DynFormula, DynIdent};
 
 /// A typed value in a spec.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -115,6 +115,11 @@ pub enum DynExpr {
         function: DynFunction,
         args: Vec<DynExpr>,
     },
+    /// A formula of one's own, with the definition it was written with.
+    Named {
+        formula: Box<DynFormula>,
+        args: Vec<DynExpr>,
+    },
     /// The first branch whose condition is true, else `otherwise`, else empty.
     Case {
         when: Vec<DynWhen>,
@@ -202,53 +207,70 @@ impl DynExpr {
         Self::Joined { join, column }
     }
 
-    /// Show `see` every column it names, with its join. All that asks what a
+    /// Show `see` this formula and every part of it. All that asks what a
     /// formula uses goes through here.
-    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
+    pub(crate) fn each<'e>(&'e self, see: &mut dyn FnMut(&'e DynExpr)) {
+        see(self);
         match self {
-            Self::Column(c) => see(None, c),
-            Self::Joined { join, column } => see(Some(join), column),
-            Self::Value(_) => {}
+            Self::Column(_) | Self::Joined { .. } | Self::Value(_) => {}
             Self::Math { left, right, .. } => {
-                left.visit(see);
-                right.visit(see);
+                left.each(see);
+                right.each(see);
             }
-            Self::Call { args, .. } => args.iter().for_each(|a| a.visit(see)),
+            // The columns of a definition are its arguments.
+            Self::Call { args, .. } | Self::Named { args, .. } => {
+                args.iter().for_each(|a| a.each(see));
+            }
             Self::Case { when, otherwise } => {
                 for w in when {
-                    w.condition.visit(see);
-                    w.then.visit(see);
+                    w.condition.each(see);
+                    w.then.each(see);
                 }
                 if let Some(e) = otherwise {
-                    e.visit(see);
+                    e.each(see);
                 }
             }
         }
     }
 
-    /// [`Self::visit`], where `see` may write another name: the one rewrite of
-    /// a renamed column.
+    /// [`Self::each`], where `see` may change the part: the one rewrite.
     #[cfg_attr(not(feature = "tables"), allow(dead_code))]
-    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
+    pub(crate) fn each_mut(&mut self, see: &mut dyn FnMut(&mut DynExpr)) {
+        see(self);
         match self {
-            Self::Column(c) => see(None, c),
-            Self::Joined { join, column } => see(Some(join), column),
-            Self::Value(_) => {}
+            Self::Column(_) | Self::Joined { .. } | Self::Value(_) => {}
             Self::Math { left, right, .. } => {
-                left.visit_mut(see);
-                right.visit_mut(see);
+                left.each_mut(see);
+                right.each_mut(see);
             }
-            Self::Call { args, .. } => args.iter_mut().for_each(|a| a.visit_mut(see)),
+            Self::Call { args, .. } | Self::Named { args, .. } => {
+                args.iter_mut().for_each(|a| a.each_mut(see));
+            }
             Self::Case { when, otherwise } => {
                 for w in when {
-                    w.condition.visit_mut(see);
-                    w.then.visit_mut(see);
+                    w.condition.each_mut(see);
+                    w.then.each_mut(see);
                 }
                 if let Some(e) = otherwise {
-                    e.visit_mut(see);
+                    e.each_mut(see);
                 }
             }
         }
+    }
+
+    /// Show `see` every column it names, with its join.
+    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
+        self.each(&mut |e| column_of(e, see));
+    }
+
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
+        self.each_mut(&mut |e| column_of_mut(e, see));
+    }
+
+    /// Every formula with a name it uses, also inside another one.
+    pub(crate) fn formulas<'e>(&'e self, out: &mut Vec<&'e DynFormula>) {
+        self.each(&mut |e| formulas_of(e, out));
     }
 
     /// Every column of its own table it names.
@@ -262,6 +284,43 @@ impl DynExpr {
     #[cfg_attr(not(feature = "tables"), allow(dead_code))]
     pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
         self.visit_mut(&mut own_name(from, to));
+    }
+}
+
+fn column_of<'e>(e: &'e DynExpr, see: &mut See<'_, 'e>) {
+    match e {
+        DynExpr::Column(c) => see(None, c),
+        DynExpr::Joined { join, column } => see(Some(join), column),
+        _ => {}
+    }
+}
+
+#[cfg_attr(not(feature = "tables"), allow(dead_code))]
+fn column_of_mut(e: &mut DynExpr, see: &mut SeeMut<'_>) {
+    match e {
+        DynExpr::Column(c) => see(None, c),
+        DynExpr::Joined { join, column } => see(Some(join), column),
+        _ => {}
+    }
+}
+
+/// The definition `e` holds, and those inside it.
+pub(crate) fn formulas_of<'e>(e: &'e DynExpr, out: &mut Vec<&'e DynFormula>) {
+    if let DynExpr::Named { formula, .. } = e {
+        out.push(formula);
+        formula.formula.formulas(out);
+    }
+}
+
+/// Put `to` in the place of every older definition with its name.
+#[cfg(feature = "tables")]
+pub(crate) fn redefine(e: &mut DynExpr, to: &DynFormula) {
+    if let DynExpr::Named { formula, .. } = e {
+        if formula.name == to.name {
+            **formula = to.clone();
+        } else {
+            formula.formula.each_mut(&mut |e| redefine(e, to));
+        }
     }
 }
 
@@ -329,30 +388,40 @@ impl DynCondition {
         Self::Not(Box::new(self))
     }
 
-    /// As [`DynExpr::visit`].
-    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
+    /// As [`DynExpr::each`].
+    pub(crate) fn each<'e>(&'e self, see: &mut dyn FnMut(&'e DynExpr)) {
         match self {
             Self::Compare { left, right, .. } => {
-                left.visit(see);
-                right.visit(see);
+                left.each(see);
+                right.each(see);
             }
-            Self::IsNull(e) => e.visit(see),
-            Self::And(xs) | Self::Or(xs) => xs.iter().for_each(|x| x.visit(see)),
-            Self::Not(x) => x.visit(see),
+            Self::IsNull(e) => e.each(see),
+            Self::And(xs) | Self::Or(xs) => xs.iter().for_each(|x| x.each(see)),
+            Self::Not(x) => x.each(see),
         }
     }
 
     #[cfg_attr(not(feature = "tables"), allow(dead_code))]
-    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
+    pub(crate) fn each_mut(&mut self, see: &mut dyn FnMut(&mut DynExpr)) {
         match self {
             Self::Compare { left, right, .. } => {
-                left.visit_mut(see);
-                right.visit_mut(see);
+                left.each_mut(see);
+                right.each_mut(see);
             }
-            Self::IsNull(e) => e.visit_mut(see),
-            Self::And(xs) | Self::Or(xs) => xs.iter_mut().for_each(|x| x.visit_mut(see)),
-            Self::Not(x) => x.visit_mut(see),
+            Self::IsNull(e) => e.each_mut(see),
+            Self::And(xs) | Self::Or(xs) => xs.iter_mut().for_each(|x| x.each_mut(see)),
+            Self::Not(x) => x.each_mut(see),
         }
+    }
+
+    /// As [`DynExpr::visit`].
+    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
+        self.each(&mut |e| column_of(e, see));
+    }
+
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
+        self.each_mut(&mut |e| column_of_mut(e, see));
     }
 
     /// Every column of its own table it names.

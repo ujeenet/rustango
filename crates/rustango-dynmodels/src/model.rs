@@ -69,7 +69,11 @@ pub(crate) struct Relation {
 }
 
 impl Links {
-    fn of(live: &LiveTable) -> Self {
+    /// A view has no table, and so none of them.
+    fn of(live: Option<&LiveTable>) -> Self {
+        let Some(live) = live else {
+            return Self::default();
+        };
         let relations = live.fks.iter().filter_map(|fk| {
             let ([column], [key]) = (&fk.columns[..], &fk.to_columns[..]) else {
                 return None;
@@ -122,13 +126,15 @@ impl DynModel {
         let place = TablePlace::of(table.as_str(), opts.in_schema.as_deref(), pool)?;
         let live = read(&place, table).await?;
         let shape = reflect_shape(place.kind(), &live, &opts)?;
-        Self::built(&shape, &place, Links::of(&live), false)
+        Self::built(&shape, &place, Links::of(Some(&live)), false)
     }
 
     /// The spec's columns, each checked against the live table.
     ///
     /// # Errors
-    /// As [`Self::reflect_with`], and [`DynModelError::SpecMismatch`].
+    /// As [`Self::reflect_with`], [`DynModelError::SpecMismatch`],
+    /// [`DynModelError::InvalidSpec`] for a validator nobody knows, and
+    /// [`DynModelError::MissingRule`] for a check the live table does not have.
     pub async fn from_spec(
         spec: &DynModelSpec,
         opts: ReflectOptions,
@@ -137,28 +143,33 @@ impl DynModel {
         guard_table(&spec.table)?;
         precheck(spec, &opts)?;
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
-        let (shape, links) = Self::shape_of(spec, &opts, &place).await?;
-        let model = Self::built(&shape, &place, links, spec.source.is_some())?;
-        Ok(model.with_rules(&spec.checks))
+        let (shape, live) = Self::shape_of(spec, &opts, &place).await?;
+        let model = Self::built(
+            &shape,
+            &place,
+            Links::of(live.as_ref()),
+            spec.source.is_some(),
+        )?;
+        model.with_rules(&spec.checks, live.as_ref())
     }
 
-    /// What `spec` says, checked against its table.
+    /// What `spec` says, checked against its table, and that table; a view has none.
     async fn shape_of(
         spec: &DynModelSpec,
         opts: &ReflectOptions,
         place: &TablePlace,
-    ) -> Result<(Shape, Links), DynModelError> {
+    ) -> Result<(Shape, Option<LiveTable>), DynModelError> {
         if spec.is_view() {
             // No catalog keeps the types of a view as its spec does.
             let shape = view_shape(spec, opts).finish(place.kind(), spec.table.as_str(), false)?;
-            return Ok((shape, Links::default()));
+            return Ok((shape, None));
         }
         let live = read(place, &spec.table).await?;
         let mut shape = spec_shape(place.kind(), &live, spec, opts)?;
         if spec.source.is_some() {
             shape.columns.iter_mut().for_each(|c| c.editable = false);
         }
-        Ok((shape, Links::of(&live)))
+        Ok((shape, Some(live)))
     }
 
     /// [`Self::from_spec`] for the admin's pages: without the credential
@@ -174,17 +185,22 @@ impl DynModel {
         guard_table(&spec.table)?;
         precheck(spec, &opts)?;
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
-        let (mut shape, known) = Self::shape_of(spec, &opts, &place).await?;
+        let (mut shape, live) = Self::shape_of(spec, &opts, &place).await?;
         shape.admin = Some(AdminShape {
             links,
             order: answer_order(spec),
             answer: spec.source.is_some(),
         });
-        let model = Self::built(&shape, &place, known, spec.source.is_some())?;
+        let model = Self::built(
+            &shape,
+            &place,
+            Links::of(live.as_ref()),
+            spec.source.is_some(),
+        )?;
         if !spec.is_view() {
             model.key()?;
         }
-        Ok(model.with_rules(&spec.checks))
+        model.with_rules(&spec.checks, live.as_ref())
     }
 
     /// The table of `spec` as other tables' links name its rows. It asks the
@@ -232,8 +248,20 @@ impl DynModel {
     }
 
     /// The same, with `rules` in words, but none over a secret column: what it
-    /// asks is a secret too.
-    fn with_rules(mut self, rules: &[DynCheck]) -> Self {
+    /// asks is a secret too. Only the database keeps them, so it must have each.
+    fn with_rules(
+        mut self,
+        rules: &[DynCheck],
+        live: Option<&LiveTable>,
+    ) -> Result<Self, DynModelError> {
+        let kept =
+            |c: &&DynCheck| live.is_some_and(|t| t.checks.iter().any(|n| n == c.name.as_str()));
+        if let Some(c) = rules.iter().find(|c| !kept(c)) {
+            return Err(DynModelError::MissingRule {
+                table: self.table().to_owned(),
+                rule: c.name.to_string(),
+            });
+        }
         let open: Vec<&str> = self.read_fields(false).map(|f| f.column).collect();
         let told = |c: &DynCheck| {
             let mut columns: Vec<String> = Vec::new();
@@ -258,7 +286,7 @@ impl DynModel {
         if let Some(links) = Arc::get_mut(&mut self.links) {
             links.rules = rules;
         }
-        self
+        Ok(self)
     }
 
     #[must_use]
@@ -486,6 +514,8 @@ struct Col {
     max_length: Option<u32>,
     decimal: Option<(u32, u32)>,
     choices: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    validators: Vec<&'static str>,
     default: Option<String>,
     auto: bool,
     unique: bool,
@@ -511,6 +541,7 @@ impl Col {
             } else {
                 Vec::new()
             },
+            validators: Vec::new(),
             default: c.default.clone(),
             auto: c.auto,
             unique: c.unique,
@@ -542,6 +573,9 @@ impl Col {
                 .collect();
             leak.slice(pairs)
         });
+        if !self.validators.is_empty() {
+            f.validators = leak.slice(self.validators.clone());
+        }
         f.editable = self.editable;
         f.case_insensitive = self.case_insensitive;
         f.secret = self.secret;
@@ -741,6 +775,8 @@ fn precheck(spec: &DynModelSpec, opts: &ReflectOptions) -> Result<(), DynModelEr
     let mut seen = std::collections::BTreeSet::new();
     for c in &spec.columns {
         c.name.as_column()?;
+        let checks = c.check_validators();
+        checks.map_err(|why| super::check::invalid(table, why))?;
         if !seen.insert(c.name.as_str()) {
             return Err(DynModelError::SpecMismatch {
                 column: c.name.to_string(),
@@ -772,6 +808,7 @@ fn view_shape(spec: &DynModelSpec, opts: &ReflectOptions) -> Shape {
             max_length: c.max_length,
             decimal: c.decimal.map(|d| (d.digits, d.places)),
             choices: Vec::new(),
+            validators: Vec::new(),
             default: None,
             auto: false,
             unique: false,
@@ -841,6 +878,11 @@ fn spec_shape(
         if ty == FieldType::String && !sc.choices.is_empty() {
             col.choices.clone_from(&sc.choices);
         }
+        if ty == FieldType::String {
+            let known = sc.validators.iter().map(|n| seam::named_validator(n, None));
+            col.validators = known.filter_map(|k| Some(k.ok()?.0)).collect();
+        }
+        col.editable &= spec.touched.as_ref() != Some(&sc.name);
         // Add-only: data may hide a column, only code may un-hide one.
         if sc.secret {
             col.secret = Some(true);

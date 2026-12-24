@@ -79,6 +79,8 @@ pub use schema::{
     m2m_through, str_eq, AdminConfigParts, FieldSchemaParts, GenericM2MEntry, ModelSchemaParts,
 };
 pub use text_enum::{TextEnum, UnknownVariant};
+#[cfg(feature = "_dynmodels")]
+pub(crate) use validate::named_validator;
 #[doc(hidden)]
 pub use validate::names as __validator_names;
 pub use validate::validate_value;

@@ -17,9 +17,9 @@ use super::tuning::Step;
 use super::{DynModel, DynModelError, DynTuning};
 use rustango::__dynmodels::{self as seam, CallerNeed, RequestPin, Throttle};
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
-use rustango::core::JsonAs;
+use rustango::core::{JsonAs, QueryError};
 use rustango::http::api_errors::ApiError;
-use rustango::sql::Pool;
+use rustango::sql::{ExecError, Pool};
 
 /// Picks the view a path name serves. Gets the request's own pool (a
 /// tenant's scoped pool under `tenant_router`), never the registry.
@@ -780,12 +780,31 @@ impl From<DynModelError> for ApiError {
             DynModelError::Form(_)
             | DynModelError::NotFilterable { .. }
             | DynModelError::ReadOnly { .. } => Self::bad_request(e.to_string()),
+            DynModelError::BrokenRule { columns, why } => seam::broken_rule_answer(&columns, why),
+            DynModelError::StillReferenced { .. } => seam::still_referenced_answer(),
+            DynModelError::Deleted { .. } => {
+                Self::conflict("the row with this key is deleted; restore it first")
+            }
+            DynModelError::Row { row, why } => {
+                seam::with_prefix((*why).into(), &format!("row {row}: "))
+            }
+            DynModelError::Query(q) => refused_query(&q),
+            DynModelError::Exec(e) => match *e {
+                ExecError::Query(q) => refused_query(&q),
+                e => seam::database_answer(LOG, &e),
+            },
             DynModelError::Forbidden { why, .. } => Self::forbidden(why),
             // Without the table name.
             DynModelError::Totals { why, .. } => Self::bad_request(why.to_string()),
             other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, other),
         }
     }
+}
+
+/// A value that a field refuses is the client's, any other wrong query ours.
+fn refused_query(e: &QueryError) -> ApiError {
+    let answer = seam::refused_value_answer(e);
+    answer.unwrap_or_else(|| ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e))
 }
 
 #[cfg(test)]

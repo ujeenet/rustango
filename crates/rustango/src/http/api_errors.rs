@@ -251,7 +251,35 @@ impl ApiError {
             return Self::logged(status, context, e);
         }
         let logged = crate::error::body::client_error_body(context, e, true);
-        Self::from_status(status, crate::sql::broken_rule_here(e).unwrap_or(logged))
+        #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+        if let Some(rule) = crate::sql::broken_rule_here(e) {
+            return Self::broken_rule(&rule.columns, rule.message(), status);
+        }
+        Self::from_status(status, logged)
+    }
+
+    /// A value the client sent breaks a rule of the table. A rule of one column
+    /// is that field's error, as a refused choice is; else `status`.
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    pub(crate) fn broken_rule(columns: &[String], message: String, status: StatusCode) -> Self {
+        let [column] = columns else {
+            return Self::from_status(status, message);
+        };
+        Self::field(column, message)
+    }
+
+    /// The `422` for the errors of a form, by field.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn invalid(errs: &crate::forms::FormErrors) -> Self {
+        Self::validation("invalid input").with_details(errs.to_details())
+    }
+
+    /// [`Self::invalid`] with one error.
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    pub(crate) fn field(name: &str, message: String) -> Self {
+        let mut errs = crate::forms::FormErrors::default();
+        errs.add(name, message);
+        Self::invalid(&errs)
     }
 
     /// The `503` for an error that carries a lost conflict or a database that

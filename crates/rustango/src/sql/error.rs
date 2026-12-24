@@ -602,7 +602,7 @@ pub(crate) enum Refusal {
     feature = "template_views",
     feature = "admin",
     feature = "tenancy",
-    all(feature = "_dynmodels", feature = "_axum")
+    feature = "_dynmodels"
 ))]
 impl Refusal {
     /// A plain message for the refused write; never the driver's text.
@@ -704,7 +704,7 @@ impl ExecError {
 
     /// Why the values of a row were refused, for people; `None` for any other
     /// error. `rules` are those of its table.
-    #[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn refused_values(&self, rules: &[RuleText]) -> Option<String> {
         if !self.is_refused_value() {
             return None;
@@ -754,7 +754,12 @@ impl ExecError {
     }
 
     /// A delete refused because other rows still point at the row.
-    #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
+    #[cfg(any(
+        feature = "template_views",
+        feature = "admin",
+        feature = "tenancy",
+        feature = "_dynmodels"
+    ))]
     pub(crate) fn is_still_referenced(&self) -> bool {
         self.refusal() == Some(Refusal::ForeignKey)
     }
@@ -857,7 +862,7 @@ impl ExecError {
     }
 
     /// The table or a column is not what the model was read as: a missing
-    /// table or column, or a cell that does not decode.
+    /// table or column, a value of another type, or a cell that does not decode.
     #[cfg(feature = "_dynmodels")]
     pub(crate) fn is_stale_schema(&self) -> bool {
         if self.is_row_decode()
@@ -874,12 +879,23 @@ impl ExecError {
         // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
         matches!(
             db.code().as_deref(),
-            Some("42P01" | "42703" | "42S02" | "42S22")
+            Some("42P01" | "42703" | "42804" | "42S02" | "42S22")
         ) || (db.code().as_deref() == Some("0A000") && db.message().starts_with("cached plan"))
             || (db.code().as_deref() == Some("1")
                 && ["no such table", "no such column"]
                     .iter()
                     .any(|m| db.message().starts_with(m)))
+    }
+
+    /// A cell did not decode because its column has another type by now, not
+    /// because one row is wrong.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn is_other_type(&self) -> bool {
+        matches!(
+            self,
+            Self::Driver(sqlx::Error::ColumnDecode { source, .. })
+                if source.is::<super::executor::row_to_json::OtherType>()
+        )
     }
 
     /// A deadlock the database broke by aborting this transaction:
@@ -890,7 +906,7 @@ impl ExecError {
 
     /// The database refused the values of a write: the data and constraint
     /// classes only, so a timeout or a full disk is not one.
-    #[cfg(feature = "_axum")]
+    #[cfg(any(feature = "_axum", feature = "_dynmodels"))]
     pub(crate) fn is_refused_value(&self) -> bool {
         let Self::Driver(sqlx::Error::Database(db)) = self else {
             return false;
@@ -999,20 +1015,26 @@ const fn transient_sqlite(code: i32) -> bool {
 
 /// SQLSTATE class 22 (data) or 23 (integrity), or a trigger's own PL/pgSQL
 /// `RAISE EXCEPTION` (P0001).
-#[cfg(any(feature = "_axum", test))]
+#[cfg(any(feature = "_axum", feature = "_dynmodels", test))]
 fn refused_value_sqlstate(state: &str) -> bool {
     state.starts_with("22") || state.starts_with("23") || state == "P0001"
 }
 
 /// The same classes, and those MySQL files under a general SQLSTATE: truncated
 /// (1265), no default (1364), wrong value (1366), a trigger's `SIGNAL` (1644), CHECK (3819).
-#[cfg(any(all(feature = "mysql", feature = "_axum"), test))]
+#[cfg(any(
+    all(feature = "mysql", any(feature = "_axum", feature = "_dynmodels")),
+    test
+))]
 fn refused_value_mysql(number: u16, state: Option<&str>) -> bool {
     matches!(number, 1265 | 1364 | 1366 | 1644 | 3819) || state.is_some_and(refused_value_sqlstate)
 }
 
 /// Any extended code of CONSTRAINT (19) or MISMATCH (20).
-#[cfg(any(all(feature = "sqlite", feature = "_axum"), test))]
+#[cfg(any(
+    all(feature = "sqlite", any(feature = "_axum", feature = "_dynmodels")),
+    test
+))]
 const fn refused_value_sqlite(code: i32) -> bool {
     matches!(code & 0xff, 19 | 20)
 }
@@ -1287,17 +1309,11 @@ pub(crate) fn note_stale(e: &ExecError) {
 }
 
 /// [`ExecError::broken_rule`] of the runtime model [`watch_stale`] serves.
-#[cfg(feature = "_axum")]
-pub(crate) fn broken_rule_here(e: &ExecError) -> Option<String> {
-    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
-    return SERVED
-        .try_with(|(rules, _)| e.broken_rule(rules).map(RuleText::message))
-        .ok()?;
-    #[cfg(not(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy"))))]
-    {
-        let _ = e;
-        None
-    }
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+pub(crate) fn broken_rule_here(e: &ExecError) -> Option<RuleText> {
+    SERVED
+        .try_with(|(rules, _)| e.broken_rule(rules).cloned())
+        .ok()?
 }
 
 #[cfg(test)]

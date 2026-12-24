@@ -70,7 +70,14 @@ pub struct DynModelSpec {
     /// refresh sees them unless it asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft_delete: Option<DynIdent>,
-    /// The query of a view or a summary table; a plain table has none.
+    /// The database sets this date and time at every insert and update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touched: Option<DynIdent>,
+    /// Where each row goes as it was, before an update or a delete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_rows: Option<DynOldRows>,
+    /// Where the rows of a view, a summary table or a table of old rows come
+    /// from; a plain table has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<DynSource>,
 }
@@ -84,6 +91,8 @@ impl DynModelSpec {
             indexes: Vec::new(),
             checks: Vec::new(),
             soft_delete: None,
+            touched: None,
+            old_rows: None,
             source: None,
         }
     }
@@ -92,6 +101,14 @@ impl DynModelSpec {
     #[must_use]
     pub fn soft_delete(mut self, column: DynIdent) -> Self {
         self.soft_delete = Some(column);
+        self
+    }
+
+    /// Set `column` to the time of every insert and update. It is a `DateTime`
+    /// that can be empty or starts as now.
+    #[must_use]
+    pub fn touched(mut self, column: DynIdent) -> Self {
+        self.touched = Some(column);
         self
     }
 
@@ -154,6 +171,35 @@ impl DynModelSpec {
         self.source.as_ref().is_some_and(DynSource::is_view)
     }
 
+    /// Show `see` every part of every formula in it.
+    #[cfg(feature = "tables")]
+    pub(crate) fn each<'e>(&'e self, see: &mut dyn FnMut(&'e DynExpr)) {
+        for e in self.columns.iter().filter_map(|c| c.generated.as_ref()) {
+            e.each(see);
+        }
+        let only = self.indexes.iter().filter_map(|i| i.only.as_ref());
+        for c in self.checks.iter().map(|c| &c.condition).chain(only) {
+            c.each(see);
+        }
+        if let Some(q) = self.source.as_ref().and_then(DynSource::query) {
+            q.each(see);
+        }
+    }
+
+    #[cfg(feature = "tables")]
+    pub(crate) fn each_mut(&mut self, see: &mut dyn FnMut(&mut DynExpr)) {
+        for e in self.columns.iter_mut().filter_map(|c| c.generated.as_mut()) {
+            e.each_mut(see);
+        }
+        let only = self.indexes.iter_mut().filter_map(|i| i.only.as_mut());
+        for c in self.checks.iter_mut().map(|c| &mut c.condition).chain(only) {
+            c.each_mut(see);
+        }
+        if let Some(q) = self.source.as_mut().and_then(DynSource::query_mut) {
+            q.each_mut(see);
+        }
+    }
+
     /// The tables its columns point to; one may be there twice.
     #[cfg(feature = "console")]
     pub(crate) fn targets(&self) -> impl Iterator<Item = &str> {
@@ -165,6 +211,41 @@ impl DynModelSpec {
     #[must_use]
     pub fn key(&self) -> Option<&DynColumn> {
         self.columns.iter().find(|c| c.primary_key)
+    }
+}
+
+/// Where a table keeps its old rows, from `TableEditor::keep_old_rows`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DynOldRows {
+    pub table: DynIdent,
+    /// The columns that have another name there: a renamed column keeps its
+    /// first one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub named: BTreeMap<DynIdent, DynIdent>,
+}
+
+#[cfg(feature = "tables")]
+impl DynOldRows {
+    pub(crate) fn new(table: DynIdent) -> Self {
+        Self {
+            table,
+            named: BTreeMap::new(),
+        }
+    }
+
+    /// The name of `column` there.
+    pub(crate) fn place<'a>(&'a self, column: &'a DynIdent) -> &'a DynIdent {
+        self.named.get(column).unwrap_or(column)
+    }
+
+    /// Follow a renamed column.
+    pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
+        let place = self.named.remove(from).unwrap_or_else(|| from.clone());
+        if place != *to {
+            self.named.insert(to.clone(), place);
+        }
     }
 }
 
@@ -432,6 +513,10 @@ pub struct DynColumn {
     /// The only texts a form or REST write may give a `String`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// Checks a text must pass, by the names a model's `validators` takes:
+    /// `email`, `url`, `slug` and so on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validators: Vec<String>,
     /// The database calculates it from the other columns of the row; nobody
     /// writes it. Made by [`DynModelSpec::calculated`], which sets the type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -460,6 +545,7 @@ impl DynColumn {
             decimal: None,
             references: None,
             choices: Vec::new(),
+            validators: Vec::new(),
             generated: None,
         }
     }
@@ -535,6 +621,15 @@ impl DynColumn {
     #[must_use]
     pub fn choices(mut self, choices: Vec<String>) -> Self {
         self.choices = choices;
+        self
+    }
+
+    /// Take only a text that this check of the framework passes: `email`,
+    /// `url`, `slug`, `phone_e164`, `hex_color`, `iso_date` and so on. It checks
+    /// what is written from now on, not the rows that are there.
+    #[must_use]
+    pub fn validator(mut self, name: impl Into<String>) -> Self {
+        self.validators.push(name.into());
         self
     }
 

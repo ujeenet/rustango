@@ -14,6 +14,7 @@ same queries, the same writes and the same REST endpoints, and you write no SQL.
 - The rows in the admin's own pages, with rights and an audit log (feature `console`)
 - Each tenant sees only its own tables
 - Your users make and change their own tables, with relations, indexes, rules, calculated columns and a history (feature `tables`)
+- Formulas with a name, the time of the last change, and old versions of a row, kept by the database (feature `tables`)
 - Saved questions as views, and summary tables that a job refreshes (features `tables` and `jobs`)
 - PostgreSQL, MySQL, MariaDB and SQLite
 

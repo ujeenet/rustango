@@ -189,6 +189,28 @@ where
     Ok((update_fn(tx, existing).await?, false))
 }
 
+/// A savepoint of one transaction: one step of it can fail alone.
+pub(crate) struct Savepoint(String);
+
+impl Savepoint {
+    pub(crate) async fn open(tx: &mut PoolTx<'_>) -> Result<Self, ExecError> {
+        // Its own name: a nested call on the same transaction must not replace it (MySQL).
+        let point = tx.next_savepoint("rustango_create");
+        tx.execute_unprepared(&format!("SAVEPOINT {point}")).await?;
+        Ok(Self(point))
+    }
+
+    pub(crate) async fn keep(self, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
+        let done = format!("RELEASE SAVEPOINT {}", self.0);
+        Ok(tx.execute_unprepared(&done).await?)
+    }
+
+    pub(crate) async fn undo(self, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
+        let undo = format!("ROLLBACK TO SAVEPOINT {0}; RELEASE SAVEPOINT {0}", self.0);
+        Ok(tx.execute_unprepared(&undo).await?)
+    }
+}
+
 /// `create_fn` in a savepoint of `tx`; on a unique violation, the row a
 /// concurrent writer inserted first, with `(row, created)`.
 async fn create_or_winner_tx<'t, T, F>(
@@ -207,21 +229,17 @@ where
         Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'a>,
     >,
 {
-    // Its own name: a nested call on the same transaction must not replace it (MySQL).
-    let point = tx.next_savepoint("rustango_create");
-    tx.execute_unprepared(&format!("SAVEPOINT {point}")).await?;
+    let point = Savepoint::open(tx).await?;
     let err = match create_fn(tx).await {
         Ok(row) => {
-            tx.execute_unprepared(&format!("RELEASE SAVEPOINT {point}"))
-                .await?;
+            point.keep(tx).await?;
             return Ok((row, true));
         }
         Err(e) => e,
     };
-    let undo = format!("ROLLBACK TO SAVEPOINT {point}; RELEASE SAVEPOINT {point}");
     // A deadlock or lost connection may have ended the whole transaction:
     // `create_fn`'s error says why, not the failed rollback.
-    if tx.execute_unprepared(&undo).await.is_err() || !err.is_unique_violation() {
+    if point.undo(tx).await.is_err() || !err.is_unique_violation() {
         return Err(err);
     }
     let select = winner_read(select, tx.dialect(), share);

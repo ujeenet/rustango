@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use super::models::DynImport;
 use super::sheet::{column_names, Guess, Line, Sheet};
 use super::since::{last_change, Since};
+use crate::bulk::{Batch, Many};
 use crate::{DynColumn, DynIdent, DynModel, DynModelError, DynType, MAX_COLUMNS};
 
 /// Lines a guess of the types reads.
@@ -338,9 +339,9 @@ impl CsvImport {
     ) -> Result<CsvReport, DynModelError> {
         model.on(pool)?;
         let by: Vec<_> = self.by.iter().map(String::as_str).collect();
-        let by = match by.is_empty() {
-            true => None,
-            false => Some(model.unique_key(&by)?),
+        let how = match by.is_empty() {
+            true => Many::Insert,
+            false => Many::Upsert(model.upsert_key(&by)?),
         };
         let sheet = self.open(file, model.columns().count())?;
         let (fields, wrong) = self.fields(model, &sheet.headers);
@@ -354,7 +355,7 @@ impl CsvImport {
         let run = Run {
             model: model.clone(),
             pool: pool.clone(),
-            by,
+            how,
             fields,
             name: self.resume_as.clone(),
         };
@@ -419,7 +420,7 @@ fn read_row(
         let value = value.map_err(|why| problem(at, Some(header), why))?;
         row.insert(f.name.to_owned(), value);
     }
-    let checked = model.batches([&row], None);
+    let checked = model.batches(&Many::Insert, [(1, &row)]);
     checked.map_err(|e| match e {
         DynModelError::Row { why, .. } => problem(at, None, why),
         other => problem(at, None, other),
@@ -508,7 +509,7 @@ impl Progress {
 struct Run {
     model: DynModel,
     pool: Pool,
-    by: Option<Vec<&'static str>>,
+    how: Many,
     fields: Fields,
     name: Option<String>,
 }
@@ -529,7 +530,7 @@ impl Run {
             mark.add(header);
             mark.add(&field.map_or_else(String::new, |f| then(f.column)));
         }
-        self.by.iter().flatten().for_each(|c| mark.add(&then(c)));
+        self.how.by().iter().for_each(|c| mark.add(&then(c)));
         mark
     }
 
@@ -643,6 +644,7 @@ impl Run {
             DynModelError::Exec(e) => {
                 rustango::__dynmodels::refused_values(e, &self.model.links.rules)
             }
+            DynModelError::BrokenRule { why, .. } => Some(why.clone()),
             DynModelError::Row { why, .. } if matches!(**why, DynModelError::Deleted { .. }) => {
                 Some(why.to_string())
             }
@@ -671,7 +673,7 @@ impl Run {
             }
             let next = at.after(items);
             let good = items.iter().filter_map(|i| i.row.as_ref().ok());
-            let queries = self.model.batches(good, self.by.as_deref())?;
+            let queries = self.model.batches(&self.how, good.map(|row| (1, row)))?;
             match self.store(at, &next, queries).await {
                 Ok(()) => {
                     *at = next;
@@ -700,7 +702,7 @@ impl Run {
         &self,
         was: &Progress,
         next: &Progress,
-        queries: Vec<rustango::core::BulkInsertQuery>,
+        queries: Vec<Batch>,
     ) -> Result<(), DynModelError> {
         let step = next.id.clone().map(|id| {
             DynImport::objects()
@@ -718,15 +720,16 @@ impl Run {
             return Ok(());
         }
         let (model, on, busy) = (self.model.clone(), self.pool.clone(), self.busy());
-        let by = self.by.clone();
-        atomic(&self.pool, move |_tx| {
+        let how = self.how.clone();
+        atomic(&self.pool, move |tx| {
             Box::pin(async move {
                 if let Some(step) = step {
                     if step.execute(&on).await? != 1 {
                         return Err(busy);
                     }
                 }
-                model.save_batches(queries, by.as_deref(), &on).await
+                let mut tx = tx.lock().await?;
+                model.save(&how, queries, &mut tx).await.map(drop)
             })
         })
         .await

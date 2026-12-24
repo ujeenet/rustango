@@ -213,6 +213,163 @@ fn the_deepest_formula_reads_back_from_its_json() {
     serde_json::from_str::<serde_json::Value>(&pending).unwrap();
 }
 
+fn own(name: &str, args: Vec<DynArg>, text: &str) -> Result<DynFormula, DynModelError> {
+    DynFormula::new(id(name), args, parse(text))
+}
+
+fn margin() -> DynFormula {
+    let money = |n| DynArg::decimal(id(n), 10, 2);
+    own("margin", vec![money("a"), money("b")], "a - b").unwrap()
+}
+
+/// A formula with a name is called like any function and typed by its values.
+#[test]
+fn a_formula_of_ones_own_is_called_by_name() {
+    let twice = own("twice", vec![DynArg::new(id("n"), DynType::I64)], "n + n").unwrap();
+    let start = own(
+        "since",
+        vec![DynArg::new(id("d"), DynType::Date)],
+        "year(d)",
+    )
+    .unwrap();
+    let short = own(
+        "short",
+        vec![DynArg::new(id("t"), DynType::String)],
+        "substr(t, 1, 3)",
+    );
+    let all: DynFormulas = [margin(), twice, start, short.unwrap()]
+        .into_iter()
+        .collect();
+    for (text, is) in [
+        ("margin(price, 5)", "Decimal(11, 2)"),
+        ("margin(price * 1.075, price)", "Decimal(12, 2)"),
+        ("margin(qty, price) * 2", "Decimal(14, 2)"),
+        ("twice(qty)", "I64"),
+        ("twice(twice(qty) + 1)", "I64"),
+        ("since(day)", "I32"),
+        ("since('2026-01-31')", "I32"),
+        ("short(name)", "String(3)"),
+        ("if(twice(qty) > 3, 1, 0)", "I64"),
+    ] {
+        let e = all.parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(e.to_string(), text);
+        assert_eq!(e.result(&sales()).unwrap().to_string(), is, "{text}");
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<DynExpr>(&json).unwrap(), e);
+    }
+    // The columns it reads are those of its values, and a rename changes no more.
+    let mut e = all.parse("margin(price, a)").unwrap();
+    assert_eq!(e.columns(), [&id("price"), &id("a")]);
+    e.rename_column(&id("a"), &id("c"));
+    assert_eq!(e.to_string(), "margin(price, c)");
+    assert_eq!(all.get("margin").unwrap(), &margin());
+
+    for (text, why) in [
+        ("margin(price)", "`margin` takes 2 values, not 1"),
+        (
+            "margin(weight, price)",
+            "in `margin`: argument `a` takes Decimal(10, 2), not F64",
+        ),
+        (
+            "margin(name, price)",
+            "in `margin`: argument `a` takes Decimal(10, 2), not String(40)",
+        ),
+        (
+            "margin(cost, price)",
+            "in `margin`: there is no column `cost`",
+        ),
+        (
+            "twice(price)",
+            "in `twice`: argument `n` takes I64, not Decimal(10, 2): use `floor` or `ceil`",
+        ),
+        (
+            "twice(1.5)",
+            "in `twice`: argument `n` takes I64, not Decimal(2, 1): use `floor` or `ceil`",
+        ),
+        (
+            "since(at)",
+            "in `since`: argument `d` takes Date, not DateTime",
+        ),
+        (
+            "since('soon')",
+            "in `since`: argument `d` takes Date, not String(4)",
+        ),
+    ] {
+        let e = all.parse(text).unwrap().result(&sales()).unwrap_err();
+        assert_eq!(e.to_string(), format!("table `dyn_sales`: {why}"), "{text}");
+    }
+    assert!(DynExpr::parse("margin(price, 1)").is_err());
+}
+
+/// A formula that doubles its value ends at the limit, however short it reads.
+#[test]
+fn formulas_in_formulas_have_an_end() {
+    let n = || vec![DynArg::new(id("n"), DynType::I64)];
+    let mut f = own("f0", n(), "n + n").unwrap();
+    for i in 1..20 {
+        let inner = f.of(vec![parse("n")]);
+        let twice = inner.clone().math(DynMathOp::Add, inner);
+        match DynFormula::new(id(&format!("f{i}")), n(), twice) {
+            Ok(next) => f = next,
+            Err(e) => {
+                assert!(e.to_string().contains("too long") && i < 8, "{i}: {e}");
+                return;
+            }
+        }
+    }
+    panic!("no end");
+}
+
+#[test]
+fn a_wrong_formula_of_ones_own_is_refused() {
+    let whole = |n| DynArg::new(id(n), DynType::I64);
+    for (name, args, text, why) in [
+        ("round", vec![whole("n")], "n", "another meaning"),
+        ("if", vec![whole("n")], "n", "another meaning"),
+        ("sum", vec![whole("n")], "n", "another meaning"),
+        ("Big", vec![whole("n")], "n", "lowercase"),
+        ("f", vec![], "1", "1 to 10 arguments"),
+        ("f", vec![whole("n"), whole("n")], "n", "there twice"),
+        ("f", vec![whole("n"), whole("m")], "n", "`m` is not used"),
+        (
+            "f",
+            vec![whole("n")],
+            "n + price",
+            "there is no column `price`",
+        ),
+        (
+            "f",
+            vec![whole("n")],
+            "n + t.price",
+            "there is no column `t.price`",
+        ),
+        (
+            "f",
+            vec![DynArg::new(id("n"), DynType::I32)],
+            "n",
+            "I64 or F64",
+        ),
+        (
+            "f",
+            vec![DynArg::new(id("n"), DynType::Json)],
+            "n",
+            "no formula reads",
+        ),
+        (
+            "f",
+            vec![DynArg::new(id("n"), DynType::Decimal)],
+            "n",
+            "digits",
+        ),
+    ] {
+        let e = own(name, args, text).unwrap_err().to_string();
+        assert!(e.contains(why), "{name}, {text}: {e}");
+    }
+    let itself = margin().of(vec![parse("n"), parse("n")]);
+    let e = DynFormula::new(id("margin"), vec![whole("n")], itself).unwrap_err();
+    assert!(e.to_string().contains("uses itself"), "{e}");
+}
+
 /// What does not fit the table is told at the innermost piece that is wrong.
 #[test]
 fn a_wrong_piece_has_its_place() {

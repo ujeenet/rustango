@@ -106,6 +106,10 @@ macro_rules! named_validators {
             $(pub const $name: &str = stringify!($name);)*
         }
 
+        /// The accepted names.
+        #[cfg(feature = "_dynmodels")]
+        const NAMED: &[&str] = &[$(stringify!($name)),*];
+
         fn named_check(name: &str) -> Option<fn(&str) -> Result<(), ValidationError>> {
             match name {
                 $(stringify!($name) => Some($check),)*
@@ -137,6 +141,22 @@ named_validators! {
     no_null => v::validate_prohibit_null_characters,
     email_list => v::validate_email_list,
     integer => v::validate_integer,
+}
+
+/// The check named `name`, for a field whose rules are known only at runtime:
+/// its name to keep in [`FieldSchema::validators`], and why it refuses `text`.
+/// `Err` lists the names there are.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn named_validator(
+    name: &str,
+    text: Option<&str>,
+) -> Result<(&'static str, Option<String>), String> {
+    let known = NAMED.iter().find(|n| **n == name).copied();
+    let (Some(known), Some(check)) = (known, named_check(name)) else {
+        return Err(NAMED.join(", "));
+    };
+    let refused = text.and_then(|t| check(t).err());
+    Ok((known, refused.map(|e| e.to_string())))
 }
 
 /// Run each `#[rustango(validators = "...")]` name in

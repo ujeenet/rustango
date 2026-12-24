@@ -67,6 +67,21 @@ The first version as a crate of its own. It needs rustango 0.99.
   to open in a spreadsheet. The new table `dyn_import` keeps how far an import is.
 - `DynModel::insert_many`, `upsert_many` by a unique key, and `DynQuerySet::update` write many rows in one call. An
   `upsert_many` never writes to a soft-deleted row: it answers `DynModelError::Deleted`.
+- `DynModel::get_or_create` and `update_or_create` find a row by a unique key or make it, and say which. Two calls at once
+  make one row. `insert_missing` skips the rows that are there, and `update_many` gives each row its own values by its key.
+- `insert_many_on`, `upsert_many_on`, `insert_missing_on`, `update_many_on`, `get_or_create_on` and `update_or_create_on` work
+  in a transaction you opened. A refused row takes back only its own call.
+- A wrong row of many always has its number (`DynModelError::Row`), also when the database refuses it: a broken rule, a
+  double value, a missing link.
+- `DynColumn::validator("email")` and the other validators of a model, on a runtime column. Code, REST, the CSV import and
+  the admin form ask them.
+- `DynQuerySet::defer` reads every column but some. Date parts and JSON keys work on a joined column
+  (`customer.joined__year`).
+- With `?` in a handler a refused value answers as `DynRouter` does: 422 with the field, 400 or 409, and 503 when the
+  database is away. It was a 500. A broken rule about one column is a 422 with the field in `details`, in REST too.
+- New errors: `BrokenRule`, `StillReferenced`, and `MissingRule` for a check in a spec that the live table does not have.
+  Before, such a check was ignored.
+- `DynModelError::table_changed` is also `true` after a column got another type.
 - `DynQuerySet::update` also takes formulas: `update(&[("stock", DynExpr::parse("stock - 3")?)], pool)` with
   `where_(DynCondition::parse("stock >= 3")?)` is one statement and gives how many rows changed. `update_on` runs it in a
   transaction.
@@ -76,6 +91,11 @@ The first version as a crate of its own. It needs rustango 0.99.
 - Views and summary tables: `TableEditor::create_view` and `create_summary` make them from a `DynQuerySpec`, a question as
   data with joins, formulas, totals, filters, order and limit. `preview` shows its first rows and `change_query` changes it.
   They follow a renamed table or column, and what they read is not dropped (`StillUsed`).
+- Formulas with a name: `TableEditor::create_function`, `change_function` and `drop_function` keep a `DynFormula` such as
+  `margin(price, cost)`, and `functions().await?.parse(..)` reads texts that call it. On PostgreSQL it is a function too.
+  The new table `dyn_function` holds them.
+- `TableEditor::set_touched` lets the database note the time of each write, and `keep_old_rows` lets it copy each row to a
+  table of its own before an update or a delete, whoever writes. `forget_old_rows` deletes the ones that are too old.
 - `DynReader`: `preview`, `create_view`, `create_summary` and `change_query` ask what the caller may read. A person sees
   only the tables and columns that `DynSpecs::served` shows them, else `DynModelError::Forbidden`.
 - `DynModelSpec::soft_delete` marks deleted rows. Reads, joins, previews, views and refreshes leave them out, unless the

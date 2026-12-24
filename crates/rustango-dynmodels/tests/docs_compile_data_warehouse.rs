@@ -54,6 +54,13 @@ use b_c8133779 as question;
 use b_e9c30712 as saved;
 use b_ff418843 as kept;
 
+use b_1208604f as noted;
+use b_4210e3a8 as margin;
+use b_66925515 as versions;
+
+use b_5135d4db as some;
+use b_a7185009 as found;
+
 use rustango_dynmodels::{DynModelError, DynState, ReflectOptions};
 use serde_json::json;
 
@@ -177,10 +184,27 @@ async fn the_story_runs() {
         .unwrap();
     let line = lines.objects().first(&pool).await.unwrap().unwrap();
     assert_eq!(line.get("size"), Some(&json!("small")));
+    margin::name_the_margin(&tables).await.unwrap();
+    noted::note_the_time(&tables).await.unwrap();
+    versions::keep_old_lines(&tables).await.unwrap();
+    let lines = tables
+        .model("ud_lines", ReflectOptions::default())
+        .await
+        .unwrap();
+    let price = json!({"price": "3.20"});
+    let price = price.as_object().unwrap();
+    lines.update(1_i64, price, &pool).await.unwrap();
+    let line = lines.objects().first(&pool).await.unwrap().unwrap();
+    assert_eq!(line.get("gain").unwrap(), &json!("8.00"));
+    assert!(line.get("changed_at").unwrap().is_string());
+    let past = versions::versions(&tables, 1).await.unwrap();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].get("price"), Some(&json!("2.50")));
+    assert_eq!(past[0].get("old_what"), Some(&json!("update")));
 
     half_done::finish_all(&tables).await.unwrap();
     let all = tables.list().await.unwrap();
-    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 7);
+    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 8);
     api::warehouse_api().unwrap();
 
     pages::turn_the_pages_on().unwrap();
@@ -230,6 +254,38 @@ async fn the_shop_never_sells_what_it_does_not_have() {
         (Some(&json!(0)), Some(&json!(3)))
     );
     assert_eq!(sales.objects().count(&pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_customer_is_never_there_twice() {
+    use rustango_dynmodels::{DynColumn, DynIdent, DynModelSpec, DynType};
+    let (pool, _folder) = common::new_database().await.unwrap();
+    let tables = setup::editor(&pool, "anna").unwrap();
+    let id = |n: &str| DynIdent::new(n.to_owned()).unwrap();
+    let text = |n: &str| DynColumn::new(id(n), DynType::String).max_length(100);
+    let columns = vec![
+        DynColumn::id(id("id")),
+        text("name"),
+        text("email").unique(),
+    ];
+    let spec = DynModelSpec::new(id("ud_people"), columns);
+    tables.create(&spec, "").await.unwrap();
+    let people = tables.model("ud_people", ReflectOptions::default()).await;
+    let people = people.unwrap();
+
+    for new in [true, false] {
+        let (ada, made) = found::customer(&people, "ada@example.com", &pool)
+            .await
+            .unwrap();
+        assert_eq!((ada.get("id"), made), (Some(&json!(1)), new));
+    }
+    let ada = found::renamed(&people, "ada@example.com", "Ada L.", &pool).await;
+    assert_eq!(ada.unwrap().get("name"), Some(&json!("Ada L.")));
+    assert_eq!(some::add_the_new(&people, &pool).await.unwrap(), 1);
+    assert_eq!(some::add_the_new(&people, &pool).await.unwrap(), 0);
+    assert_eq!(some::new_names(&people, &pool).await.unwrap(), 2);
+    let ada = people.get(1_i64, &pool).await.unwrap().unwrap();
+    assert_eq!(ada.get("name"), Some(&json!("Ada King")));
 }
 
 #[test]

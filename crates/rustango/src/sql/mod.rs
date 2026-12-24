@@ -119,7 +119,7 @@ pub use writers::DeletePlan;
 #[cfg(feature = "_dynmodels")]
 pub(crate) use writers::{
     compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
-    inline_query, COLUMN_SLOT,
+    inline_query, routines, COLUMN_SLOT,
 };
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
@@ -149,12 +149,12 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
-#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
-pub(crate) use error::watch_stale;
+#[cfg(feature = "_axum")]
+pub(crate) use error::note_stale;
 #[cfg(feature = "admin")]
 pub(crate) use error::ViolatedKey;
-#[cfg(feature = "_axum")]
-pub(crate) use error::{broken_rule_here, note_stale};
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use error::{broken_rule_here, watch_stale};
 pub(crate) use error::{
     driver_message, from_driver, is_outage_driver, is_permission_denied, is_transient_driver,
     retry_error,
