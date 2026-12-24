@@ -48,6 +48,8 @@ x-app-env: &app-env
   SOAK_PROBES: "1"
   # Lets a tenant's own SSO provider name the test one, on a private address.
   RUSTANGO_TENANT_OUTBOUND_ALLOW: idp
+  # The console's shared providers are the operator's own URLs: their own list.
+  RUSTANGO_OUTBOUND_ALLOW: idp
   SOAK_IDP_ISSUER: http://idp:9000
   RUSTANGO_ENV: prod
   # A soak legitimately saturates pools; 5s turns that into spurious

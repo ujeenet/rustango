@@ -31,9 +31,8 @@ import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-from argon2 import PasswordHasher
 from playwright.sync_api import sync_playwright
 
 APEX = os.environ.get("SOAK_APEX", "soak.localhost")
@@ -61,13 +60,9 @@ DEFAULT_INSTANCES = (
     "saas-my=saas:web-saas-my:8080,saas-sq=saas:web-saas-sq:8080"
 )
 
-HASHER = PasswordHasher()
-
-# Tenant users on PW_TENANT. The tenant admin cannot create users (its
-# create form drops the read-only `password_hash`), so bootstrap does,
-# with `app create-user <tenant> pw-<k> --password soak-pw-<k>-pw`.
-TENANT_USERS = ("csrf", "lock", "chg", "sso-user", "sso-staff", "sso-super", "shared")
-TENANT_SUPERUSERS = ("csrf", "sso-super")
+# Tenant users on PW_TENANT, made by bootstrap with
+# `app create-user <tenant> pw-<k> --password soak-pw-<k>-pw`.
+TENANT_USERS = ("sso-staff", "sso-super")
 
 
 def tuser(k):
@@ -185,7 +180,24 @@ class Site:
         return self.base + path
 
 
+TARGET = {}
+
+
+def fetch(route):
+    """`route.fetch()` for the app under test: it is not sent by the browser,
+    so it does not know the host rules of `launch`."""
+    u = urlparse(route.request.url)
+    cookies = "; ".join(f"{c['name']}={c['value']}"
+                        for c in route.request.frame.page.context.cookies(route.request.url))
+    headers = {**route.request.headers, "host": u.netloc}
+    if cookies:
+        headers["cookie"] = cookies
+    return route.fetch(url=u._replace(netloc=TARGET["app"]).geturl(), headers=headers,
+                       max_redirects=0)
+
+
 def launch(pw, target):
+    TARGET["app"] = target
     rules = (f"MAP {IDP_PUBLIC} {IDP_INTERNAL}, MAP *.{APEX} {target}, MAP {APEX} {target}, "
              f"MAP {SINGLE_HOST} {target}, MAP {UNLISTED_HOST} {target}")
     return pw.chromium.launch(args=[f"--host-resolver-rules={rules}"])
@@ -266,6 +278,10 @@ def submit(page, form, tamper=None, button=None, fill=None, timeout=20000):
             route.continue_(headers=h)
         routed = action.split("?")[0]
         page.route(routed, rewrite)
+    # Destructive admin forms ask in a dialog of the page; the console uses
+    # `confirm()`. Read before the click: it may navigate.
+    asks = form.get_attribute("data-confirm") is not None and \
+        page.locator("dialog [data-confirm-ok]").count() > 0
     try:
         with page.expect_response(
                 lambda r: r.request.method == "POST" and r.url.split("?")[0] == action.split("?")[0],
@@ -278,6 +294,8 @@ def submit(page, form, tamper=None, button=None, fill=None, timeout=20000):
                     btn.first.click()
                 else:
                     form.evaluate("f => f.requestSubmit()")
+            if asks:
+                page.locator("dialog[open] [data-confirm-ok]").click()
         resp = ri.value
         try:
             page.wait_for_load_state("load", timeout=10000)
@@ -346,7 +364,7 @@ def csrf_matrix(rec, browser, state, surface, label, issue, page_url, form_sel, 
 # ------------------------------------------------------------------ login
 
 
-def login(browser, site, user, pw, *, totp_code=None, ip=None, expect_ok=True):
+def login(browser, site, user, pw, *, totp_code=None, ip=None, expect_ok=True, retry=True):
     """Sign in through the real form. Returns (ctx, page, response)."""
     ctx = new_ctx(browser, None, ip)
     page = page_with_dialogs(ctx)
@@ -357,6 +375,12 @@ def login(browser, site, user, pw, *, totp_code=None, ip=None, expect_ok=True):
         page.fill("input[name=totp_code]", totp_code)
     form = page.locator("form:has(input[name=password])").first
     resp = submit(page, form)
+    if expect_ok and resp.status == 429 and retry:
+        # The limit per address is shared with the checks before, and a
+        # sabotage run follows a normal one.
+        ctx.close()
+        time.sleep(min(int(resp.headers.get("retry-after", "60")), 90) + 1)
+        return login(browser, site, user, pw, totp_code=totp_code, ip=ip, retry=False)
     if expect_ok and not has_session(ctx, site):
         raise RuntimeError(f"login as {user} failed: {resp.status} {page.url} "
                            f"{body_of(resp)[:160]!r}")
@@ -413,7 +437,9 @@ def signed_in_view(browser, state, site, path=None):
     ctx = new_ctx(browser, state)
     page = ctx.new_page()
     resp = page.goto(site.url(path or site.admin))
-    admitted = resp.status == 200 and urlparse(page.url).path.rstrip("/") != site.login.rstrip("/")
+    # 403 is a session without admin access; an ended one goes to the login page.
+    admitted = resp.status in (200, 403) and \
+        urlparse(page.url).path.rstrip("/") != site.login.rstrip("/")
     admitted = admitted and not page.locator("form:has(input[name=password])").count()
     ctx.close()
     return admitted, f"{resp.status} {urlparse(page.url).path}"
@@ -429,7 +455,7 @@ def check_headers(rec, browser, state, surface, urls):
     page = ctx.new_page()
     if SABOTAGE:
         def strip(route):
-            r = route.fetch()
+            r = fetch(route)
             h = {k: v for k, v in r.headers.items() if k.lower() not in want}
             route.fulfill(response=r, headers=h)
         page.route("**/*", strip)
@@ -467,7 +493,7 @@ def check_one_csrf_cookie(rec, browser, state, surface, url, form_sel=None):
     page = ctx.new_page()
     if SABOTAGE:
         def dup(route):
-            r = route.fetch()
+            r = fetch(route)
             h = dict(r.headers)
             h["set-cookie"] = (h.get("set-cookie", "") + "\nrustango_csrf=sabotage; Path=/; Secure").strip()
             route.fulfill(response=r, headers=h)
@@ -515,7 +541,7 @@ def check_escaping(rec, page, surface, url, marker):
         page.xss.clear()
         if SABOTAGE:
             def unescape(route):
-                r = route.fetch()
+                r = fetch(route)
                 body = r.text().replace("&lt;", "<").replace("&gt;", ">").replace(
                     "&quot;", '"').replace("&#x27;", "'").replace("&#39;", "'")
                 route.fulfill(response=r, body=body)
@@ -573,18 +599,23 @@ def fill_datetimes(form):
             el.fill("0")
 
 
-def create_admin_user(page, site, username, pw):
-    """A bare-admin superuser through the bare admin itself."""
-    page.goto(site.url(f"{site.admin}/rustango_admin_users/new"))
-    form = page.locator("form[action$='/rustango_admin_users']").first
+def create_admin_user(page, site, username, pw, table="rustango_admin_users", email=None,
+                      superuser=False):
+    """A user through the admin itself, which hashes the password. The bare
+    admin's are superusers."""
+    page.goto(site.url(f"{site.admin}/{table}/new"))
+    form = page.locator(f"form[action$='/{table}']").first
     form.locator("[name=username]").fill(username)
-    form.locator("[name=password_hash]").fill(HASHER.hash(pw))
-    for cb in ("is_superuser", "active"):
+    form.locator("[name=password_hash]").fill(pw)
+    if email:
+        form.locator("[name=email]").fill(email)
+    superuser = superuser or table == "rustango_admin_users"
+    for cb in ("is_superuser", "active") if superuser else ("active",):
         if form.locator(f"input[name={cb}]").count():
             form.locator(f"input[name={cb}]").check()
     fill_datetimes(form)
     resp = submit(page, form, button="button[name=_continue]")
-    m = re.search(r"/rustango_admin_users/(\d+)", page.url)
+    m = re.search(rf"/{table}/(\d+)", page.url)
     if resp.status >= 400 or not m:
         raise RuntimeError(f"creating admin user {username}: {resp.status} {page.url} "
                            f"{body_of(resp)[:200]!r}")
@@ -841,7 +872,14 @@ def check_totp(rec, browser, site, surface, user, pw):
     fresh, _ = totp(secret)
     name = f"{surface} TOTP sign-in with a fresh code"
     with guarded(rec, name, iss):
-        status, _, signed, p, c = attempt_login(browser, site, user, pw, xff(202), fresh)
+        status, ra, signed, p, c = attempt_login(browser, site, user, pw, xff(202), fresh)
+        if status == 429:
+            # The logins before spent the shared limit of this address.
+            c.close()
+            time.sleep(min(int(ra or 60), 90) + 1)
+            wait_next_step()
+            fresh, _ = totp(secret)
+            status, _, signed, p, c = attempt_login(browser, site, user, pw, xff(202), fresh)
         rec.control(name, iss, signed, f"{status}, signed in={signed}", p)
         c.close()
     name = f"{surface} TOTP same code in a new context refused"
@@ -959,10 +997,15 @@ def sso_signin(browser, site, slug, sub, email=None, verified=True, ip=None):
     return has_session(ctx, site), page, ctx
 
 
+def sso_error(page):
+    return parse_qs(urlparse(page.url).query).get("sso_error", [""])[0]
+
+
 def create_tenant_provider(page, site, slug, label, allow_email_link):
     page.goto(site.url(f"{site.admin}/rustango_sso_providers/new"))
     form = page.locator("form[action$='/rustango_sso_providers']").first
-    vals = {"slug": slug, "label": label, "issuer_url": IDP_ISSUER,
+    # The form takes https only; nobody signs in through this one.
+    vals = {"slug": slug, "label": label, "issuer_url": "https://idp.example.com",
             "client_id": "pw-client", "client_secret": "pw-secret"}
     for k, v in vals.items():
         if form.locator(f"[name={k}]").count():
@@ -1022,8 +1065,8 @@ def tenant_sso_checks(rec, browser, sup_state, site, surface):
     # A provider added through the admin UI is the superuser control.
     _, ui_id = create_tenant_provider(page, site, f"pw-ui-{RUN}", f"PW ui {RUN}", False)
     rec.control(f"{surface} superuser can add SsoProvider rows", iss, bool(ui_id), f"id {ui_id}", page)
-    # The sign-in providers come from the soak probe: a secret typed into the
-    # admin form is stored unencrypted in an encrypted column and never works.
+    # The sign-in providers come from the soak probe: the form refuses the
+    # fake IdP's http address.
     seeded = page.evaluate("() => fetch('/_soak/sso/seed', {method: 'POST'}).then(r => r.status)")
     if seeded != 200:
         rec.add(f"{surface} SSO providers", iss, "NOT-COVERED", f"/_soak/sso/seed -> {seeded}")
@@ -1034,9 +1077,15 @@ def tenant_sso_checks(rec, browser, sup_state, site, surface):
     m = re.search(r"/rustango_sso_providers/(\d+)", page.locator(
         "table tbody tr", has_text="idp-link").first.inner_html())
     link_id = int(m.group(1)) if m else None
-    mail = lambda k: f"{k}@{TENANT}.pw.example.test"  # noqa: E731
+
+    def mail(k):
+        return f"{'pw-link-' + RUN if k == 'sso-user' else k}@{TENANT}.pw.example.test"
     ids = {}
-    for k in ("sso-user", "sso-staff", "sso-super"):
+    # Email links only an account without rights, and ends its password: a
+    # new one for each run.
+    ids["sso-user"] = create_admin_user(page, site, f"pw-link-{RUN}", f"pw-link-{RUN}-pw",
+                                        "rustango_users", f"pw-link-{RUN}@{TENANT}.pw.example.test")
+    for k in ("sso-staff", "sso-super"):
         ids[k] = tenant_user_id(page, site, tuser(k)[0])
         set_user_email(page, site, ids[k], mail(k))
     # Staff: holds permissions, including add/change on both SSO tables.
@@ -1056,17 +1105,34 @@ def tenant_sso_checks(rec, browser, sup_state, site, surface):
             if signed is None:
                 rec.add(name, iss, "FAIL", f"no '{label}' button on the login page", p)
             else:
+                error = sso_error(p)
+                good = (not signed and error == "no_access" if want_signed == "linked"
+                        else signed == want_signed and error != "no_access")
                 (rec.control if want_signed else rec.verdict)(
-                            name, iss, signed == want_signed,
+                            name, iss, good,
                             f"sub {subject!r}, email {email!r}: signed in={signed} "
-                            f"at {urlparse(p.url).path}", p)
+                            f"at {urlparse(p.url).path} {error}", p)
             c.close()
 
-    # Sabotage runs each refusal with the input that must succeed.
-    sso(f"{surface} SSO email match without opt-in refused", False,
-        link_label if SABOTAGE else strict_label, sub("strict"), mail("sso-user"))
-    sso(f"{surface} SSO opt-in links a normal user by email", True,
+    # Sabotage runs each refusal with the input that must succeed, so after
+    # the account may sign in.
+    def strict():
+        sso(f"{surface} SSO email match without opt-in refused", False,
+            link_label if SABOTAGE else strict_label,
+            sub("sso-user") if SABOTAGE else sub("strict"), mail("sso-user"))
+
+    if not SABOTAGE:
+        strict()
+    # Linked, but not let in: the admin gives access after the link.
+    sso(f"{surface} SSO opt-in links a normal user by email", "linked",
         link_label, sub("sso-user"), mail("sso-user"))
+    ctx = new_ctx(browser, sup_state)
+    admin_create(page_with_dialogs(ctx), site, "rustango_user_permissions",
+                 {"user_id": ids["sso-user"], "codename": "auth.access_admin"},
+                 checkbox=("granted",))
+    ctx.close()
+    if SABOTAGE:
+        strict()
     sso(f"{surface} SSO later sign-in by subject alone works", True,
         link_label, sub("sso-user"), None, False)
     sso(f"{surface} SSO never links a superuser by email", False,
@@ -1156,6 +1222,12 @@ def saas_suite(rec, browser):
                 f"cannot sign in as {missing} on {TENANT}: bootstrap must create them")
     # Escaping fixture.
     admin_create(sup_page, tenant, "commerce_staff", {"name": PAYLOAD[:110]})
+    # This run's own users: the run before may have locked its accounts or
+    # left another password.
+    own = {}
+    for k in ("csrf", "lock", "chg"):
+        own[k] = (f"pw-{k}-{RUN}", f"soak-pw-{k}-pw")
+        create_admin_user(sup_page, tenant, *own[k], "rustango_users", superuser=k == "csrf")
     sup_ctx.close()
 
     check_headers(rec, browser, None, ta, [("login page", tenant.url("/__login"))])
@@ -1168,7 +1240,7 @@ def saas_suite(rec, browser):
     check_allowed_hosts(rec, browser, ta, tenant.url("/__login"),
                         [("login", "/__login"), ("admin", "/__admin"), ("app route", "/")])
 
-    csrf_user, csrf_pw = tuser("csrf")
+    csrf_user, csrf_pw = own["csrf"]
     # A sabotage run leaves the password changed; use whichever works.
     try:
         c, _, login_pw = login_either(browser, tenant, csrf_user, [csrf_pw, csrf_pw + "-2"])
@@ -1224,11 +1296,11 @@ def saas_suite(rec, browser):
     check_escaping(rec, epage, f"{ta} list", tenant.url("/__admin/commerce_staff?q=pw"), "alert(1663)")
     ectx.close()
     section(rec, "check_inline_parent", check_inline_parent, rec, browser, sup, tenant, ta)
-    check_password_change_ends_sessions(rec, browser, tenant, ta, *tuser("chg"),
+    check_password_change_ends_sessions(rec, browser, tenant, ta, *own["chg"],
                                         "/__change-password", fields)
     section(rec, "tenant_sso_checks", tenant_sso_checks, rec, browser, sup, tenant, ta)
     budget_pause()
-    check_login_limits(rec, browser, tenant, ta, *tuser("lock"), tuser("csrf"))
+    check_login_limits(rec, browser, tenant, ta, *own["lock"], own["csrf"])
 
     # --- operator console --------------------------------------------
     op_ctx, op_page, _ = login(browser, console, "soakops", OPERATOR_PW)
@@ -1251,6 +1323,7 @@ def saas_suite(rec, browser):
     for u in (lock_op, chg_op):
         create_operator(ppage, console, u, f"{u}-password")
     pctx.close()
+    section(rec, "console_logout", console_logout, rec, browser, console, oc)
     check_password_change_ends_sessions(rec, browser, console, oc, chg_op, f"{chg_op}-password",
                                         "/change-password",
                                         ("current_password", "new_password", "confirm_password"))
@@ -1358,7 +1431,11 @@ def console_writes(rec, browser, ops, console, oc):
     unknown = [a for a in extra if not a.endswith(known)]
     if unknown:
         rec.add(f"{oc} forms on /orgs the suite does not drive", iss, "NOT-COVERED", ", ".join(unknown))
-    # Logout last: its own user, so the rest keep their session.
+
+
+def console_logout(rec, browser, console, oc):
+    """#1710 — a logout ends every session of the operator, so it runs last."""
+    iss = "#1710"
     lctx, _, _ = login(browser, console, "soakops", OPERATOR_PW)
     lst = state_of(lctx)
     lctx.close()
@@ -1402,7 +1479,7 @@ def console_sso(rec, browser, ops, console, tenant, oc):
     ctx = new_ctx(browser, ops)
     page = page_with_dialogs(ctx)
     page.goto(console.url("/sso-shared"))
-    row = page.locator(f"tr:has-text('{slug(None)}')")
+    row = page.locator(f"tr.sso-row:has-text('{slug(None)}')")
     toggle = row.locator("form[action$='/email-link']")
     if not toggle.count():
         rec.add(f"{oc} shared SSO email-link toggle", iss, "FAIL", "no toggle form on the row", page)
@@ -1419,18 +1496,26 @@ def console_sso(rec, browser, ops, console, tenant, oc):
 
     # A normal user links through the shared provider by email.
     sctx, spage, _ = login(browser, tenant, *tuser("sso-super"))
-    email = f"shared@{TENANT}.pw.example.test"
-    set_user_email(spage, tenant, tenant_user_id(spage, tenant, tuser("shared")[0]), email)
-    sctx.close()
+    email = f"pw-shared-{RUN}@{TENANT}.pw.example.test"
+    uid = create_admin_user(spage, tenant, f"pw-shared-{RUN}", f"pw-shared-{RUN}-pw",
+                            "rustango_users", email)
     sub = f"shared-sub-{RUN}"
+    # Linked, but not let in before the admin gives access.
+    first, p, c = sso_signin(browser, tenant, slug(None), sub, email)
+    error = sso_error(p)
+    c.close()
+    admin_create(spage, tenant, "rustango_user_permissions",
+                 {"user_id": uid, "codename": "auth.access_admin"}, checkbox=("granted",))
+    sctx.close()
     signed, p, c = sso_signin(browser, tenant, slug(None), sub, email)
-    rec.control(f"{oc} shared provider with email linking links a normal user", iss, bool(signed),
-                f"signed in={signed}", p)
+    rec.control(f"{oc} shared provider with email linking links a normal user", iss,
+                not first and error == "no_access" and bool(signed),
+                f"first: signed in={first} {error}; with access: signed in={signed}", p)
     c.close()
 
     def toggled_off(p, t):
         p.goto(console.url("/sso-shared"))
-        r = p.locator(f"tr:has-text('{slug(None)}')")
+        r = p.locator(f"tr.sso-row:has-text('{slug(None)}')")
         return "Allow email linking" in r.inner_text()
 
     csrf_matrix(rec, browser, ops, oc, "shared SSO email-link toggle", iss, console.url("/sso-shared"),

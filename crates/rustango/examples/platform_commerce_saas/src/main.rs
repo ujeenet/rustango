@@ -126,6 +126,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Item 5 of the review: the config tiers now actually drive the
         // server (bind, security headers, CORS, body limit).
         .with_settings(&settings)
+        // For every route, the framework's sign-in pages included: a layer
+        // on the api router would leave those with the proxy's address.
+        .with_trusted_proxies(platform_commerce_saas::commerce::urls::trusted_proxies())?
         .api(rustango_telemetry::trace(urls::api(
             fail_ratio_pct(),
             pool_cfg.clone(),

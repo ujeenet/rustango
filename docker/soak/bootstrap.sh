@@ -186,14 +186,10 @@ for pair in "t03 sso-user" "t03 sso-staff" "t03 sso-other" "t04 lockprobe" "t06 
 done
 
 # The browser suite's users on t01; see its `TENANT_USERS`.
-for k in csrf sso-super; do
-    app create-user t01 "pw-$k" --password "soak-pw-$k-pw" --superuser 2>/dev/null \
-        || log "user pw-$k already exists"
-done
-for k in lock chg sso-user sso-staff shared; do
-    app create-user t01 "pw-$k" --password "soak-pw-$k-pw" 2>/dev/null \
-        || log "user pw-$k already exists"
-done
+app create-user t01 pw-sso-super --password soak-pw-sso-super-pw --superuser 2>/dev/null \
+    || log "user pw-sso-super already exists"
+app create-user t01 pw-sso-staff --password soak-pw-sso-staff-pw 2>/dev/null \
+    || log "user pw-sso-staff already exists"
 
 # The REST API takes a Bearer token and each model's codenames. `soakapi`
 # is the driver's API user on every tenant, granted them all; where it is

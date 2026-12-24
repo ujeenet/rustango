@@ -39,7 +39,6 @@ use rustango::http::api_errors::ApiError;
 use rustango::jobs::{Dispatch, JobSink as _, QueueName, TenantJobs};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
-use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
@@ -121,7 +120,6 @@ pub fn api(
         .with_state(state)
         // Login, refresh, logout and `me` over JWT, on every tenant.
         .merge(auth.router())
-        .real_ip(real_ip_layer())
 }
 
 /// One `JwtAuth` for the process: a second one would keep its own
@@ -455,21 +453,15 @@ async fn sso_seed(t: Tenant<crate::Db>, Query(q): Query<SsoSeed>) -> ProbeResult
 
 /// The proxies whose `X-Forwarded-For` this deployment believes, from
 /// `TRUSTED_PROXIES` (comma-separated CIDRs). Unset trusts none.
-fn real_ip_layer() -> rustango::middleware::real_ip::RealIpLayer {
-    let nets: Vec<String> = std::env::var("TRUSTED_PROXIES")
+#[must_use]
+pub fn trusted_proxies() -> Vec<String> {
+    std::env::var("TRUSTED_PROXIES")
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .collect();
-    let layer = rustango::middleware::real_ip::RealIpLayer::default();
-    if nets.is_empty() {
-        return layer;
-    }
-    layer
-        .trust_proxies(nets)
-        .expect("TRUSTED_PROXIES holds valid CIDRs")
+        .collect()
 }
 
 /// The one cached route, and the one place tenancy makes page caching
