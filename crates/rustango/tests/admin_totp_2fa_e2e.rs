@@ -482,6 +482,7 @@ async fn wrong_reenroll_codes_lock_the_account() {
 #[tokio::test]
 async fn a_failing_database_does_not_judge_the_code() {
     let (pool, _alice) = seed().await;
+    rustango::orm::audit::ensure_table(&pool).await.unwrap();
     let (id, secret) = enrolled_user(&pool, "olga").await;
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;

@@ -807,7 +807,8 @@ async fn provision_repicking<DB: TenantDb>(
 ) -> Result<ProvisionOutcome, TenancyError> {
     loop {
         rep.trying = Some(request.clone());
-        match provision_reported(pools, registry_url, dir, &request, rep).await {
+        // Boxed: the create's future is big, and callers' stacks are not.
+        match Box::pin(provision_reported(pools, registry_url, dir, &request, rep)).await {
             Err(e) => request = request.after_taken(&pools.registry_pool(), e).await?,
             done => return done,
         }
@@ -1066,7 +1067,8 @@ async fn in_run<DB: TenantDb>(
     let registry = pools.registry_pool();
     let mut rep = Reporter::new(observer).persisting(&registry, run_id, &request.slug);
     rep.resume = resume;
-    let result = provision_repicking(pools, registry_url, dir, request.clone(), &mut rep).await;
+    let retried = provision_repicking(pools, registry_url, dir, request.clone(), &mut rep);
+    let result = Box::pin(retried).await;
 
     // Close the run whatever happened, error paths included. A run
     // stuck at `running` is the ambiguity this table removes.

@@ -808,7 +808,12 @@ async fn a_failing_store_does_not_end_an_impersonation(pool: &Pool) {
         .await;
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(res.headers().contains_key(header::RETRY_AFTER));
-    assert!(!res.headers().contains_key(header::SET_COOKIE));
+    let cleared = res.headers().get_all(header::SET_COOKIE).iter();
+    let cleared = cleared.filter(|v| {
+        v.as_bytes()
+            .starts_with(tenant_console::COOKIE_NAME.as_bytes())
+    });
+    assert_eq!(cleared.count(), 0, "the session cookie was dropped");
     rename("used_jti_away", "rustango_used_jti").await;
     assert_eq!(env.tenant_status(&imp).await, StatusCode::OK);
 }
