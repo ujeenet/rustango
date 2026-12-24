@@ -13,9 +13,15 @@ The first version as a crate of its own. It needs rustango 0.99.
   tables, and work with the rows in the admin's own pages. The maker gets the new table's four codenames. Each write is in
   the audit log, and secret columns are on no page. `Console::sync_permissions` lists the codenames of tables made in code.
   The feature `admin-staff` adds staff logins.
+- The console also changes tables: add, change, rename and drop columns, indexes and rules, rename or drop the table, link
+  two tables, and finish or undo a change that stopped. Each page shows the history. A change that loses data asks first.
+- "Who may see and edit this": the maker shares a table with a role. A person sees only the tables they may view.
+- A link column has the admin's list of rows, and lists show the linked row's name, if the reader may view that table.
 - The feature `tables`: `TableEditor` makes and changes real tables while the app runs, with columns, relations, link
   tables, indexes and checks. A change that may lose data is refused without `DataLoss::Allow`. Each change is in a history,
   and a change that stopped half way on MySQL or MariaDB can go on (`resume`) or go back (`undo`).
+- The rights people hold on a table (`{table}.view` and the like) are deleted with it and renamed with it, in the
+  transaction that records the change. In an app with its own permission source a dropped name is not used again.
 - `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
 - `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
   and `checks`. A spec saved before still reads.

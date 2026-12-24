@@ -79,6 +79,22 @@ It also adds, renames and drops columns, asks before data is lost, and keeps a h
 Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
 `link_tables` and `change_table`.
 
+## Let people make tables in the admin
+
+The feature `console` adds pages to the rustango admin. People make a table, share it with a role, add rows, link tables,
+and change or drop them later. They type no code and no JSON.
+
+```rust
+use rustango_dynmodels::{Console, DynModelError};
+
+/// Call it once, before the server starts.
+fn admin_pages() -> Result<(), DynModelError> {
+    Console::new("ud_")?.install()
+}
+```
+
+Try it: `cargo run --example console --features sqlite,admin-staff`. Then open <http://127.0.0.1:8098/admin/dyn_table>.
+
 ## More
 
 - [Build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md): tables, relations,

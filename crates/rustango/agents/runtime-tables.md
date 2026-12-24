@@ -54,7 +54,8 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 - Changes: `create`, `create_link` (many to many), `add_column`, `change_column`, `rename_column`, `drop_column`, `add_index`, `drop_index`, `rename_table`, `drop_table`; several at once with `plan` and `apply(&old, &new, loss)`.
 - Columns: `.nullable()`, `.unique()`, `.default(..)`, `.default_now()`, `.decimal(12, 2)`, `.choices(..)`, `.references(..)`. Rules of a row: `DynCheck`.
 - `TableRules`: `max_tables(200)`, `max_changes_per_day(500)`. `history(name, limit)` tells who changed what.
-- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)`.
+- Pages for people: feature `console`, once at start `Console::with_rules(rules)?.install()?`. They make, share, change and drop tables at `/admin/dyn_table`.
+- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)` with `.require_auth(..)`.
 
 ## Errors
 

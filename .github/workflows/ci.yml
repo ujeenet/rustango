@@ -1977,9 +1977,6 @@ jobs:
           (binary(=rustango) & test(/^migrate::v2::alias_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::typemap::live_tests::/)) |
-          (package(=rustango-dynmodels) - test(/^tables::/) - binary(=dyn_chain_tri)) |
-          binary(=console_tri) |
-          binary(=console_staff_tri) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
           (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
           (binary(=rustango) & test(/^sql::logins::live_tests::/)) |
@@ -2095,7 +2092,10 @@ jobs:
           -E 'binary(=server_tenant_tri) |
           binary(=schedules_chain_tri) |
           binary(=dyn_chain_tri) |
-          (package(=rustango-dynmodels) & test(/^tables::/)) |
+          package(=rustango-dynmodels) |
+          binary(=console_tri) |
+          binary(=console_tables_tri) |
+          binary(=console_staff_tri) |
           binary(=schedules_tenants_tri) |
           binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |

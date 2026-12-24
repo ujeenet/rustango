@@ -1235,6 +1235,10 @@ async fn wait_long(what: &str, cond: impl Fn() -> bool) {
 }
 
 /// A TCP link to the test database that can go silent and stay open.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(dead_code, unused_imports)
+)]
 mod silent_link {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1282,8 +1286,15 @@ mod silent_link {
         }
     }
 
+    /// SQLite has no link that could go silent.
+    #[cfg(not(any(feature = "postgres", feature = "mysql")))]
+    pub async fn to(_: &Pool) -> Option<(Link, Pool)> {
+        None
+    }
+
     /// A link to `pool`'s database, without TLS as it reads the answers, and a
     /// pool over it; `None` on SQLite.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub async fn to(pool: &Pool) -> Option<(Link, Pool)> {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("address").port();

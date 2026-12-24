@@ -36,7 +36,7 @@ and module-scope registration macros.
 - [Inlines](#inlines) · [Bulk actions](#bulk-actions) · [Audit trail](#audit-trail)
 - [Computed columns & custom filters](#computed-columns-and-custom-filters)
 - [Custom views, querysets & permissions](#custom-views-querysets-and-permissions)
-- [Tables made at run time](#tables-made-at-run-time)
+  - [Tables made at run time](#tables-made-at-run-time)
 - [Authentication](#authentication) · [Staff access](#staff-access) · [Theming & branding](#theming-and-branding)
 - [`Builder` reference](#builder-reference) · [Routes reference](#routes-reference)
 - [The model reference (`__docs`)](#the-model-reference) · [Try the example](#try-the-example)
@@ -587,7 +587,7 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
 
 ---
 
-## Tables made at run time
+### Tables made at run time
 
 Your customers may make tables that your code does not know: see
 [runtime models](runtime-models.md#pages-in-the-admin). With the add-on crate
@@ -598,7 +598,9 @@ audit log. Without the add-on, nothing changes.
 - **Rights.** A table `ud_parts` needs `ud_parts.view`, `ud_parts.add`,
   `ud_parts.change` and `ud_parts.delete`, like any model. Without
   `ud_parts.view` the page is a 404, as if there were no such table.
-- **Sidebar.** All these tables share one entry: the model that describes them.
+- **Sidebar.** The group "Data" has the page **Tables** and up to 50 tables that this
+  person may view. The page **Tables** lists them all.
+- **Links.** The form shows the rows of the linked table by name, if this person may view it.
 - **`show_only` hides them.** The admin then serves only the tables you name. Name
   each runtime table too, or do not use `show_only`.
 - **Staff.** With `admin-staff`, the permission forms list the codenames of these tables.

@@ -367,6 +367,20 @@ async fn a_refused_table_leaves_nothing() {
         );
         raw(&sql, &p.ddl).await;
         refused!(e.create(&table("ud_u", vec![]), "").await, Exists, at);
+        // What the other tables say no to, on databases that would not.
+        let wrong = text("x", 9).references(id("ud_t"), DynOnDelete::Cascade);
+        let why = refused!(
+            e.create(&table("ud_w", vec![wrong]), "").await,
+            InvalidSpec,
+            at
+        );
+        assert!(why.contains("the type of the key"), "{at}: {why}");
+        let named = DynIndex::new(id("ud_t"), vec![id("id")]);
+        let why = e.create(&table("ud_w", vec![]).index(named), "").await;
+        assert!(
+            refused!(why, InvalidSpec, at).contains("is used by"),
+            "{at}"
+        );
         assert_eq!(e.list().await.unwrap().len(), 1, "{at}");
     }
 }
@@ -760,6 +774,21 @@ async fn a_half_done_change_is_finished_or_taken_back() {
             model(e, &name).await;
             refused!(e.resume(&t).await, InvalidSpec, at);
         }
+        // Going on fails, and nothing ran: the table is ready as it was.
+        let old = table("ud_same", vec![col("a", DynType::I64)]);
+        e.create(&old, "").await.unwrap();
+        let m = model(e, "ud_same").await;
+        for _ in 0..2 {
+            m.insert(&row(json!({"a": 1})), e.pool()).await.unwrap();
+        }
+        let mut new = old.clone();
+        new.columns[1].unique = true;
+        let steps = plan(&old, &new).unwrap().steps;
+        crash(e, "ud_same", Some(&old), Some(&new), steps).await;
+        refused!(e.resume(&id("ud_same")).await, Ddl, at);
+        let kept = e.get("ud_same").await.unwrap();
+        assert_eq!(kept.state, DynState::Ready, "{at}");
+        assert_eq!(kept.table_spec().unwrap(), old, "{at}");
         // After a CREATE nobody recorded, after a DROP, and in the middle of a rename.
         let made = table("ud_made", vec![]);
         e.create(&made, "").await.unwrap();

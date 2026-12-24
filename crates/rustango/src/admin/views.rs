@@ -2315,6 +2315,9 @@ pub(crate) async fn autocomplete_view(
     };
     // The column the asking FK stores (`on = "code"`), else the pk.
     let key_field = match params.get("from") {
+        // A link of a runtime table always stores the key.
+        #[cfg(feature = "_dynmodels")]
+        Some(_) if state.runtime.lister().is_some() => pk_field,
         Some(from) => autocomplete_key(model, from)
             .ok_or_else(|| AdminError::BadRequest("`from` is not an FK to this model".into()))?,
         None => pk_field,

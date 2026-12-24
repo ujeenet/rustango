@@ -32,7 +32,7 @@ mod web;
 #[cfg(feature = "admin")]
 pub(crate) use admin::admin_tables;
 #[cfg(feature = "admin")]
-pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTables};
+pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables};
 pub use ddl::{apply_change, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
@@ -464,6 +464,16 @@ pub fn is_reserved_table(table: &str) -> bool {
 #[must_use]
 pub fn is_credential_name(name: &str) -> bool {
     crate::secret_keys::is_credential_column_name(name)
+}
+
+/// Whether the app has a permission source of its own: rights in it cannot be
+/// deleted with a runtime table, so the add-on does not use a name twice.
+#[must_use]
+pub fn app_keeps_rights() -> bool {
+    #[cfg(feature = "tenancy")]
+    return crate::auth::grants::has_app_source();
+    #[cfg(not(feature = "tenancy"))]
+    false
 }
 
 /// A model's table whose rows say which runtime tables exist. `flush`,

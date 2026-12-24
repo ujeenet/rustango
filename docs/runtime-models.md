@@ -573,7 +573,7 @@ with the reason in the log. Everything you can set is in
   does not decode) also drops the entry. `invalidate` reaches only this
   process: other replicas see a new table within 5 seconds.
 
-## Pages in the admin
+### Pages in the admin
 
 People can make tables in the [admin](admin.md), and work with their rows in the
 same pages as any model: a list with search, sorting and pages, a form, delete and
@@ -590,13 +590,19 @@ pub fn admin_pages() -> Result<(), DynModelError> {
 }
 ```
 
-The sidebar now has the entry **Tables**. Click **New table**, name it, fill in one
-line for each column, and press **Create table**. The page of the new table has the
-button **Add row**. Its rows are at `/admin/ud_parts`.
+The sidebar now has the entry **Tables**, under **Data**. Click **New table**, name it, fill
+in one line for each column, and press **Create table**. The page of the new table has the
+button **Add row**. Its rows are at `/admin/ud_parts`. On the same page people change, share,
+rename and drop the table. [The warehouse guide](data-warehouse.md#in-the-admin-click-a-table-together)
+shows each click with pictures.
 
 - **Who may make a table**: a user with `dyn_table.view` and `dyn_table.add`. That user
-  gets the four rights of the new table at once. Nobody else has them yet: a superuser
-  gives them on the usual permission pages.
+  gets the four rights of the new table at once. Nobody else has them, until the maker
+  shares the table with a role: "Who may see and edit this".
+- **A table you may not see** is not in the list, and its page is a 404. Changes need
+  `dyn_table.change`, and dropping needs `dyn_table.delete`.
+- **Links**: the form shows a list of the other table's rows, by name. Someone who may not
+  see that table gets no names from it.
 - **Rights on the rows** are the four codenames of the table above. Without `ud_parts.view`
   the page is a 404. A table that your code makes with `TableEditor` works here too. Then
   `console.sync_permissions(&pool)` puts its codenames on the tenant's list of permissions.

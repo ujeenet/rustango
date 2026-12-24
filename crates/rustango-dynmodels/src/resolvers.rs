@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use axum::http::request::Parts;
 
+#[cfg(feature = "console")]
+use super::model::AdminShape;
 use super::query::Unbound;
 use super::{DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynView, ReflectOptions};
 use rustango::__dynmodels as seam;
@@ -308,11 +310,23 @@ impl DynSpecs {
         let Some(row) = self.row(name, pool).await? else {
             return Ok(None);
         };
-        let label = match row.label.trim() {
-            "" => self.caption(name),
-            label => label.to_owned(),
-        };
-        let model = DynModel::for_admin(&row.spec, self.opts.clone(), &label, pool).await;
+        let label = self.label_of(name, &row.label);
+        // A link names the key it stores, which only the target's spec tells.
+        let mut links = Vec::new();
+        for c in &row.spec.columns {
+            let Some(to) = c.references.as_ref().map(|r| r.table.as_str()) else {
+                continue;
+            };
+            let key = if to == name {
+                row.spec.key().map(|k| k.name.to_string())
+            } else {
+                let target = self.row(to, pool).await?;
+                target.and_then(|t| t.spec.key().map(|k| k.name.to_string()))
+            };
+            links.extend(key.map(|key| (c.name.to_string(), to.to_owned(), key)));
+        }
+        let about = AdminShape { label, links };
+        let model = DynModel::for_admin(&row.spec, self.opts.clone(), about, pool).await;
         match model {
             Ok(m) => Ok(Some(m)),
             Err(e) if e.is_unknown_table() => Ok(None),
@@ -331,16 +345,26 @@ impl DynSpecs {
         }
     }
 
-    /// Every served table, sorted; a row that cannot be served is left out.
-    pub(crate) async fn names(&self, pool: &Pool) -> Result<Vec<String>, DynModelError> {
+    fn label_of(&self, name: &str, label: &str) -> String {
+        match label.trim() {
+            "" => self.caption(name),
+            label => label.to_owned(),
+        }
+    }
+
+    /// Every served table and its name for people, sorted by the first; a row
+    /// that cannot be served is left out.
+    pub(crate) async fn labels(&self, pool: &Pool) -> Result<Vec<(String, String)>, DynModelError> {
         let [n, ..] = self.fields;
         let all = seam::queryset::<Unbound>(self.model).order_by(&[(n, false)]);
-        let fields = std::iter::once(n).chain(self.gate.0.iter().copied());
+        let gate = self.gate.0.iter().copied();
+        let fields = std::iter::once(n).chain(gate).chain(self.label);
         let rows = self.rows(all, fields, pool).await?;
         let served = |r: &serde_json::Value| {
             let name = r[n].as_str().filter(|n| self.may_name(n))?;
             let ok = matches!((self.gate.1)(name, r.as_object()?), Ok(true));
-            ok.then(|| name.to_owned())
+            let label = self.label.and_then(|l| r[l].as_str()).unwrap_or_default();
+            ok.then(|| (name.to_owned(), self.label_of(name, label)))
         };
         Ok(rows.iter().filter_map(served).collect())
     }

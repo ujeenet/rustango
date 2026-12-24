@@ -9,7 +9,7 @@ use super::{DynIdent, DynModelError, SpecMismatchKind};
 use rustango::__dynmodels::{
     self as seam, Interner, Leak, LiveColumn, LiveTable, MappedType, Pinned, TablePlace, TenantPin,
 };
-use rustango::core::{AdminConfig, FieldSchema, FieldType, ModelSchema, ModelScope};
+use rustango::core::{AdminConfig, FieldSchema, FieldType, ModelSchema, ModelScope, Relation};
 use rustango::sql::{DialectKind, Pool, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
@@ -96,7 +96,7 @@ impl DynModel {
     pub(crate) async fn for_admin(
         spec: &DynModelSpec,
         opts: ReflectOptions,
-        label: &str,
+        about: AdminShape,
         pool: &Pool,
     ) -> Result<Self, DynModelError> {
         guard_table(&spec.table)?;
@@ -104,7 +104,7 @@ impl DynModel {
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
         let live = read(&place, &spec.table).await?;
         let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
-        shape.admin_label = Some(label.to_owned());
+        shape.admin = Some(about);
         let model = Self::interned(&shape, &place)?;
         model.key()?;
         Ok(model)
@@ -283,7 +283,15 @@ struct Shape {
     columns: Vec<Col>,
     /// Set for the admin's own shape of the table.
     #[serde(skip_serializing_if = "Option::is_none")]
-    admin_label: Option<String>,
+    admin: Option<AdminShape>,
+}
+
+/// What the admin's own shape of a table adds.
+#[derive(serde::Serialize)]
+pub(crate) struct AdminShape {
+    pub(crate) label: String,
+    /// `(column, table it links to, that table's key)`.
+    pub(crate) links: Vec<(String, String, String)>,
 }
 
 #[derive(serde::Serialize)]
@@ -369,8 +377,13 @@ impl Shape {
     fn build(&self, leak: &mut Leak<'_>) -> ModelSchema {
         let mut fields: Vec<FieldSchema> = self.columns.iter().map(|c| c.field(leak)).collect();
         // No admin page can show or write a column its model does not have.
-        if self.admin_label.is_some() {
+        if let Some(about) = &self.admin {
             fields.retain(|f| !f.is_credential());
+            for (column, to, on) in &about.links {
+                if let Some(f) = fields.iter_mut().find(|f| f.column == column) {
+                    f.relation = Some(Relation::fk(leak.str(to), leak.str(on)));
+                }
+            }
         }
         let name = leak.str(&self.table);
         // The table's own name and schema are set by `TablePlace::model`.
@@ -379,26 +392,36 @@ impl Shape {
         schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
         schema.scope = ModelScope::Tenant;
         schema.managed = false;
-        if let Some(label) = &self.admin_label {
-            self.dress_for_admin(&mut schema, leak.str(label));
+        if let Some(about) = &self.admin {
+            self.dress_for_admin(&mut schema, about, leak);
         }
         schema
     }
 
     /// What the admin's pages read beside the columns. `audit_track` puts the
     /// audit entry in the write's own transaction.
-    fn dress_for_admin(&self, schema: &mut ModelSchema, label: &'static str) {
-        const DELETE: AdminConfig = admin_config(&["delete_selected"]);
-        const TRASH: AdminConfig = admin_config(&["delete_selected", "restore_selected"]);
+    fn dress_for_admin(&self, schema: &mut ModelSchema, about: &AdminShape, leak: &mut Leak<'_>) {
+        let label = leak.str(&about.label);
         schema.name = label;
         schema.verbose_name = Some(label);
         schema.verbose_name_plural = Some(label);
         schema.audit_track = Some(&[]);
-        schema.admin = Some(if self.soft_delete.is_some() {
-            &TRASH
-        } else {
-            &DELETE
-        });
+        let texts = || schema.fields.iter().filter(|f| f.ty == FieldType::String);
+        // A row is called by its first short text; without one, by its key.
+        schema.display = texts().find(|f| f.max_length.is_some()).map(|f| f.name);
+        // One line for a short text: the admin's own limit is for prose.
+        let lines = texts().filter(|f| f.max_length.is_some_and(|n| n <= 255));
+        let lines: Vec<_> = lines
+            .filter(|f| f.choices.is_none())
+            .map(|f| (f.name, "text"))
+            .collect();
+        let mut config = AdminConfig::DEFAULT;
+        config.formfield_overrides = leak.slice(lines);
+        config.actions = match self.soft_delete {
+            Some(_) => &["delete_selected", "restore_selected"],
+            None => &["delete_selected"],
+        };
+        schema.admin = leak.slice(vec![config]).first();
     }
 
     /// One key column a lookup can match when `keyed`, and a writable
@@ -435,13 +458,6 @@ impl Shape {
         }
         Ok(self)
     }
-}
-
-/// The bulk actions of a runtime table's list.
-const fn admin_config(actions: &'static [&'static str]) -> AdminConfig {
-    let mut config = AdminConfig::DEFAULT;
-    config.actions = actions;
-    config
 }
 
 /// `opts` may name only columns in `known`.
@@ -506,7 +522,7 @@ fn reflect_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
-        admin_label: None,
+        admin: None,
     }
     .finish(kind, &live.name, keyed)
 }
@@ -593,7 +609,7 @@ fn spec_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
-        admin_label: None,
+        admin: None,
     }
     .finish(kind, &live.name, true)
 }

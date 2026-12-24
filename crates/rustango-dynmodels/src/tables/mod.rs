@@ -5,6 +5,7 @@ mod change;
 mod command;
 mod lower;
 mod models;
+mod rights;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 
@@ -455,7 +456,8 @@ impl TableEditor {
         self.run(table, ask, DataLoss::Refuse).await
     }
 
-    /// Rename the table, also in the relations of the tables that point to it.
+    /// Rename the table, also in the relations of the tables that point to it
+    /// and in the `{table}.…` rights people hold.
     ///
     /// # Errors
     /// As [`Self::apply`]; [`DynModelError::Exists`] when `to` is taken.
@@ -468,7 +470,8 @@ impl TableEditor {
             .await
     }
 
-    /// Drop the table and its rows. Its history stays.
+    /// Drop the table and its rows, and every `{table}.…` right people hold.
+    /// Its history stays.
     ///
     /// # Errors
     /// As [`Self::apply`]; [`DynModelError::StillUsed`] while a table points to

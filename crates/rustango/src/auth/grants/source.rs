@@ -157,6 +157,12 @@ pub(crate) fn peek() -> Option<&'static Mode> {
     GRANT_SOURCE.get().map(|i| &i.mode)
 }
 
+/// Whether an app source is set, instead of or beside the framework tables.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn has_app_source() -> bool {
+    peek().is_some_and(|m| !matches!(m, Mode::Builtin))
+}
+
 /// The process's mode; the first call without a source fixes the framework tables.
 pub(crate) fn mode() -> &'static Mode {
     mode_of(&GRANT_SOURCE)

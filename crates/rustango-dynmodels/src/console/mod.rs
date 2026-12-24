@@ -4,10 +4,13 @@
 mod form;
 mod pages;
 mod rights;
+mod words;
 
 use std::sync::OnceLock;
 
-use rustango::__dynmodels::{install_admin_tables, AdminFound, AdminTableError, AdminTables};
+use rustango::__dynmodels::{
+    install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables,
+};
 use rustango::core::ModelSchema;
 use rustango::sql::Pool;
 
@@ -78,8 +81,8 @@ impl Console {
         pool: &Pool,
     ) -> Result<(), rustango::tenancy::TenancyError> {
         use rustango::tenancy::TenancyError;
-        let names = self.specs.names(pool).await;
-        for table in names.map_err(|e| TenancyError::Validation(e.to_string()))? {
+        let names = self.specs.labels(pool).await;
+        for (table, _) in names.map_err(|e| TenancyError::Validation(e.to_string()))? {
             rights::list(&table, pool).await?;
         }
         Ok(())
@@ -111,10 +114,16 @@ impl AdminTables for Console {
         })
     }
 
-    fn names<'a>(&'a self, pool: &'a Pool) -> AdminFound<'a, Vec<String>> {
+    fn names<'a>(&'a self, pool: &'a Pool) -> AdminFound<'a, Vec<AdminTableName>> {
         Box::pin(async move {
-            let names = self.specs.names(pool).await;
-            names.map_err(|e| AdminTableError::Logged(format!("runtime tables: {e}")))
+            let names = self.specs.labels(pool).await;
+            let names = names.map_err(|e| AdminTableError::Logged(format!("runtime tables: {e}")));
+            let one = |(name, label)| AdminTableName { name, label };
+            Ok(names?.into_iter().map(one).collect())
         })
+    }
+
+    fn heading(&self) -> &'static str {
+        "Data"
     }
 }

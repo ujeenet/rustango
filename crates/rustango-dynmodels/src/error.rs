@@ -66,14 +66,14 @@ pub enum DynModelError {
     CredentialField { table: String, fields: Vec<String> },
     /// A value is missing or does not fit its column.
     #[error(transparent)]
-    Form(#[from] rustango::forms::FormError),
+    Form(Box<rustango::forms::FormError>),
     /// A shared alias schema is read-only: mark every column read-only.
     #[error("schema `{logical}` is shared; a model in it must be read-only")]
     #[non_exhaustive]
     SharedSchemaWrite { logical: String },
     /// The schema alias cannot be resolved here.
     #[error(transparent)]
-    SchemaAlias(#[from] rustango::sql::SchemaAliasError),
+    SchemaAlias(Box<rustango::sql::SchemaAliasError>),
     /// A JSON key path a view would refuse.
     #[error("JSON path `{path}`: {why}")]
     #[non_exhaustive]
@@ -114,6 +114,11 @@ pub enum DynModelError {
     #[error("`{table}` exists")]
     #[non_exhaustive]
     Exists { table: String },
+    /// A dropped table had this name, and the app's own permission source may
+    /// still give rights to it: use another name.
+    #[error("`{table}` was the name of a dropped table, and the app may still give rights to it")]
+    #[non_exhaustive]
+    NameUsedBefore { table: String },
     /// A migration or another change runs, or the table is in use.
     #[error("`{table}` is busy: try again")]
     #[non_exhaustive]
@@ -153,11 +158,32 @@ pub enum DynModelError {
     Ddl { table: String, why: String },
     /// Building the query failed.
     #[error(transparent)]
-    Query(#[from] rustango::core::QueryError),
+    Query(Box<rustango::core::QueryError>),
     /// Running it failed.
     #[error(transparent)]
-    Exec(#[from] rustango::sql::ExecError),
+    Exec(Box<rustango::sql::ExecError>),
 }
+
+/// The framework's errors are boxed, so a `Result` of this one stays small.
+macro_rules! boxed {
+    ($($variant:ident($inner:ty)),* $(,)?) => {$(
+        impl From<$inner> for DynModelError {
+            fn from(e: $inner) -> Self {
+                Self::$variant(Box::new(e))
+            }
+        }
+    )*};
+}
+
+boxed! {
+    Form(rustango::forms::FormError),
+    SchemaAlias(rustango::sql::SchemaAliasError),
+    Query(rustango::core::QueryError),
+    Exec(rustango::sql::ExecError),
+}
+
+// Clippy warns at 128 bytes, in every app that returns it.
+const _: () = assert!(std::mem::size_of::<DynModelError>() <= 96);
 
 /// `atomic_retry` sees a conflict inside it.
 impl rustango::sql::RetryError for DynModelError {
