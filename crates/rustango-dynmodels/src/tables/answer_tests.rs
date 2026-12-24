@@ -250,7 +250,7 @@ async fn a_slow_answer_ends_on_the_server() {
         e.create(&spec, "").await.unwrap();
         insert(&p, "ud_slow", json!({"a": "ab".repeat(100), "n": 1})).await;
         let q = |s: &str| p.ddl.dialect().quote_ident(s);
-        for _ in 0..15 {
+        for _ in 0..17 {
             let (t, a, n) = (q("ud_slow"), q("a"), q("n"));
             let more = format!("INSERT INTO {t} ({a}, {n}) SELECT {a}, {n} FROM {t}");
             raw(&more, &p.ddl).await;
@@ -262,7 +262,7 @@ async fn a_slow_answer_ends_on_the_server() {
             let long = f(&format!("length({})", (0..2).fold("a".to_owned(), more)));
             DynQuerySpec::new(id("ud_slow")).total(id("most"), DynTotal::Sum, long)
         };
-        let slow = grown(9);
+        let slow = grown(10);
         let quick = DynQuerySpec::new(id("ud_slow")).total(id("most"), DynTotal::Sum, f("n"));
         let sum = id("ud_sum");
         e.create_summary(&sum, &quick, "", &app()).await.unwrap();
@@ -274,19 +274,23 @@ async fn a_slow_answer_ends_on_the_server() {
         row.save(e.pool()).await.unwrap();
 
         let limit = Duration::from_millis(300);
-        let (soon, start) = (Duration::from_secs(2), Instant::now());
+        let soon = Duration::from_secs(2);
+        // The client itself gives up only 5 seconds after the limit.
+        let quickly = |start: Instant, what: &str| {
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(4), "{at}, {what}: {took:?}");
+        };
+        let start = Instant::now();
         let seen = e.preview_within(limit, &slow, &app()).await;
         refused!(seen, TooSlow, at);
+        quickly(start, "preview");
         ended(&p.ddl, soon, at).await;
+        let start = Instant::now();
         let done = refresh::refresh_within(limit, "ud_sum", e.pool()).await;
         refused!(done, TooSlow, at);
+        quickly(start, "refresh");
         ended(&p.ddl, soon, at).await;
-        assert!(
-            start.elapsed() < Duration::from_secs(6),
-            "{at}: {:?}",
-            start.elapsed()
-        );
-        assert_eq!(all(e, "ud_sum").await, [json!({"most": 32768})], "{at}");
+        assert_eq!(all(e, "ud_sum").await, [json!({"most": 131072})], "{at}");
 
         // The caller goes away before the limit.
         let gone = Duration::from_millis(100);
@@ -384,6 +388,18 @@ async fn a_change_gives_way_to_a_refresh() {
             assert!(start.elapsed() < Duration::from_secs(15), "{at}");
         })
         .await;
+        // It waits for a short one.
+        let mut late = None;
+        while_refreshing(e, "ud_sum", async || {
+            let (e, sum, q) = (e.clone(), sum.clone(), q.clone());
+            late = Some(tokio::spawn(async move {
+                e.change_query(&sum, &q, &app()).await
+            }));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        })
+        .await;
+        let done = late.unwrap().await.unwrap();
+        done.unwrap_or_else(|x| panic!("{at}: {x}"));
         // Nothing is half done.
         for name in ["ud_sum", "ud_t"] {
             assert_eq!(e.get(name).await.unwrap().state, DynState::Ready, "{at}");

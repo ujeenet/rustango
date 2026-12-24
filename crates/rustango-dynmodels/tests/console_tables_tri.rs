@@ -411,7 +411,8 @@ async fn an_unfinished_change_is_finished_or_taken_back<DB: TenantDb>(tt: &TwoTe
             page.contains("not finished") && page.contains("Try again"),
             "{page}"
         );
-        assert_eq!(maker.get("/ud_cities").await.status, 404);
+        // The rows are read in the old shape meanwhile.
+        maker.ok("/ud_cities").await;
         let closed = maker.get(&format!("{at}/new-column")).await;
         assert_eq!(closed.status, 409, "{}", closed.body);
         let no = reader.post(&format!("{at}/{button}"), "").await;
