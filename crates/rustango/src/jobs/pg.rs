@@ -1930,18 +1930,23 @@ pub(crate) async fn reclaim_for(
     .map_err(JobError::Store)
 }
 
+/// How old a lock must be to free its seat in a queue no one here runs: that
+/// queue's workers may beat slower, so never below the default age.
+pub(crate) fn seat_age(older_than: Duration) -> Duration {
+    older_than.max(DEFAULT_RECLAIM_AFTER)
+}
+
 /// Free the stale seats in every queue: limited rows, or every row when
 /// `every_row` (a cluster limit counts them all).
-#[cfg(feature = "tenancy")]
 pub(crate) async fn reclaim_seats(
     pool: &Pool,
     older_than: Duration,
     every_row: bool,
     (shape, columns): (&TableShape, Columns),
-    tenant: &str,
+    tenant: Option<&str>,
 ) -> Result<u64, JobError> {
     let (all, lease) = (QueueFilter::All, (shape, columns.lease()));
-    reclaim_in(pool, older_than, all, !every_row, lease, Some(tenant))
+    reclaim_in(pool, older_than, all, !every_row, lease, tenant)
         .await
         .map_err(JobError::Store)
 }
@@ -2200,8 +2205,35 @@ pub(crate) fn source_of(context: Option<&str>, tenant: Option<&str>) -> Option<S
     crate::core::task_context::TaskContext::from_stored(Some(value)).source_token(tenant)
 }
 
-/// [`PgJobQueue::reclaim_stuck_after`]'s sweep of this queue's own rows, so
-/// it never frees a live job of a queue with a longer heartbeat.
+/// One sweep of this queue's own rows, so it never frees a live job of a
+/// queue with a longer heartbeat; then of the stale limit seats of every
+/// queue, as a key counts over all of them.
+async fn sweep(
+    pool: &Pool,
+    older_than: Duration,
+    shape: &TableShape,
+    queue_name: Option<&str>,
+) -> Result<u64, JobError> {
+    let columns = shape.get(pool).await?;
+    let queue = QueueFilter::of(queue_name, columns).map_err(|e| JobError::Queue(e.to_owned()))?;
+    let own = reclaim_in(
+        pool,
+        older_than,
+        queue,
+        false,
+        (shape, columns.lease()),
+        None,
+    )
+    .await
+    .map_err(JobError::Store)?;
+    if !columns.can_limit() {
+        return Ok(own);
+    }
+    let seats = reclaim_seats(pool, seat_age(older_than), false, (shape, columns), None);
+    Ok(own + seats.await?)
+}
+
+/// [`PgJobQueue::reclaim_stuck_after`]'s sweeps, one every `every`.
 async fn sweep_loop(
     pool: Pool,
     older_than: Duration,
@@ -2211,19 +2243,7 @@ async fn sweep_loop(
     queue_name: Option<Arc<str>>,
 ) {
     while !stop.is_set() {
-        let swept = match shape.get(&pool).await.and_then(|columns| {
-            QueueFilter::of(queue_name.as_deref(), columns)
-                .map(|queue| (queue, columns.lease()))
-                .map_err(|e| JobError::Queue(e.to_owned()))
-        }) {
-            Ok((queue, columns)) => {
-                reclaim_in(&pool, older_than, queue, false, (&shape, columns), None)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
-            Err(e) => Err(e.to_string()),
-        };
-        match swept {
+        match sweep(&pool, older_than, &shape, queue_name.as_deref()).await {
             Ok(0) => {}
             Ok(n) => {
                 tracing::warn!(target: "rustango::jobs::pg", reclaimed = n, "unlocked jobs a dead worker left locked")
