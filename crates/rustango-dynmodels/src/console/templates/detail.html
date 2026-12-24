@@ -1,6 +1,6 @@
 {% include "style.html" %}
 {% if not ready %}
-<div class="alert alert-warning" role="alert"><div><p><strong>{% if being_made %}This table is not finished.{% else %}The last change of this table is not finished.{% endif %}</strong> The database stopped in the middle, so its rows cannot be opened now.</p>
+<div class="alert alert-warning" role="alert"><div><p><strong>{% if being_made %}This table is not finished.{% else %}The last change of this table is not finished.{% endif %}</strong> The database stopped in the middle{% if being_made %}, so it has no rows to open yet{% else %}. Its rows are shown as they were before, while that still works{% endif %}.</p>
 {% if may_finish %}<p>"Try again" does the rest. "{% if being_made %}Take the table away{% else %}Go back{% endif %}" {% if being_made %}drops what there is of it{% else %}brings back how it was; a column that was dropped comes back empty{% endif %}.</p>
 <form method="post" action="{{ base }}/{{ id }}/finish" class="action-row">{{ csrf | safe }}<button type="submit" class="btn btn-primary btn-sm">Try again</button> <button type="submit" class="btn btn-secondary btn-sm" formaction="{{ base }}/{{ id }}/undo">{% if being_made %}Take the table away{% else %}Go back{% endif %}</button></form>
 {% else %}<p>Ask who began the change, or a superuser, to finish it.</p>{% endif %}</div></div>

@@ -251,6 +251,9 @@ async fn an_update_calculates_with_the_row() {
         let set = [("price", f("price * 1.255")), ("code", f("'a'"))];
         goods.objects().update(&set, e.pool()).await.unwrap();
         assert_eq!(cell(&goods, 1, "price", e).await, json!("12.54"), "{at}");
+        // SQLite would keep the longer number and only show this one.
+        let same = goods.objects().where_(when("price = 12.54"));
+        assert_eq!(same.count(e.pool()).await.unwrap(), 2, "{at}");
         assert_eq!(cell(&goods, 1, "code", e).await, "a", "{at}");
         let set = [("small", f("floor(price)")), ("state", f("'old'"))];
         goods.objects().update(&set, e.pool()).await.unwrap();
