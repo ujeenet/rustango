@@ -331,6 +331,12 @@ fn slot_name(place: usize, ty: FieldType) -> String {
     format!("{}{place}:{ty:?}", crate::sql::COLUMN_SLOT)
 }
 
+/// How many places [`column_slot`] has: the most columns of one table.
+#[must_use]
+pub const fn column_slots() -> usize {
+    SLOTS
+}
+
 /// What [`DdlTarget::expr`] writes as the name at `place` of its `columns`.
 #[must_use]
 pub fn column_slot(place: usize, ty: FieldType) -> Option<&'static str> {
@@ -557,7 +563,18 @@ async fn steps_around(
     }
     let postgres = d.kind() == DialectKind::Postgres;
     for f in functions.iter().filter(|_| postgres) {
-        let name = match f {
+        let like = match f {
+            FunctionChange::Make {
+                name, args, gives, ..
+            } => Some(routines::signature(d, name, args, *gives)?),
+            FunctionChange::Drop { .. } => None,
+        };
+        let (FunctionChange::Make { name, .. } | FunctionChange::Drop { name }) = f;
+        let there = catalog::own_functions(pool, name, like.as_ref()).await;
+        let there = there.map_err(|e| e.0)?;
+        let others = there.iter().filter(|(_, same)| !same);
+        first.extend(others.map(|(args, _)| routines::drop_function(d, name, args)));
+        match f {
             FunctionChange::Make {
                 name,
                 args,
@@ -566,13 +583,14 @@ async fn steps_around(
             } => {
                 let columns: Vec<&str> = args.iter().map(|a| a.0.as_str()).collect();
                 let body = crate::sql::inline_expr(d, body, slots(0), &columns);
-                let made = body.and_then(|b| routines::create_function(d, name, args, *gives, &b));
+                // One that is not ours is no longer replaced: that is an error.
+                let ours = there.iter().any(|(_, same)| *same);
+                let made = body
+                    .and_then(|b| routines::create_function(d, name, args, *gives, &b, ours));
                 last.extend(made?);
-                name
             }
-            FunctionChange::Drop { name } => name,
-        };
-        first.push(routines::drop_function(d, name));
+            FunctionChange::Drop { .. } => {}
+        }
     }
     last.extend(views);
     Ok((first, last))

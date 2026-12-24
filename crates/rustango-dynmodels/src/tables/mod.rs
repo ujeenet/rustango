@@ -390,6 +390,7 @@ impl TableEditor {
             old: Box::new(old.clone()),
             new: Box::new(new.clone()),
             repair: repair.cloned(),
+            follows: None,
         };
         self.run(&old.table, ask, loss).await
     }
@@ -534,6 +535,7 @@ impl TableEditor {
         let ask = Ask::ChangeQuery {
             query: query.clone(),
             reader: reader.clone(),
+            follows: None,
         };
         self.run(name, ask, DataLoss::Refuse).await
     }

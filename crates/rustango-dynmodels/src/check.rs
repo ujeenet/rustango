@@ -2,14 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use rustango::__dynmodels::named_validator;
+use rustango::__dynmodels::{column_slots, named_validator};
 use rustango::sql::DialectKind;
 
 use super::expr::{DynExpr, DynValue};
 use super::formula::{lower_condition, DynResult};
 use super::ident::guard_table;
 use super::spec::{DynColumn, DynDefault, DynIndex, DynIndexMethod, DynModelSpec, DynOnDelete};
-use super::{DynIdent, DynModelError, DynType};
+use super::{DynIdent, DynModelError, DynSource, DynType};
 
 /// The most columns of one table; each shape stays in memory for good.
 pub const MAX_COLUMNS: usize = 50;
@@ -350,8 +350,21 @@ impl DynModelSpec {
 
     fn rules(&self, kind: DialectKind) -> Result<(), String> {
         lowercase(&self.table)?;
-        if self.columns.len() > MAX_COLUMNS {
-            return Err(format!("more than {MAX_COLUMNS} columns"));
+        let places = column_slots();
+        match self.source {
+            // It also has the columns that are gone from its table.
+            Some(DynSource::OldRows(_)) if self.columns.len() > places => {
+                return Err(format!(
+                    "it is full: old rows have {places} columns at most, and a dropped column \
+                     keeps its own. Call `stop_keeping`, rename this table, and call \
+                     `keep_old_rows` for a new one"
+                ));
+            }
+            Some(DynSource::OldRows(_)) => {}
+            _ if self.columns.len() > MAX_COLUMNS => {
+                return Err(format!("more than {MAX_COLUMNS} columns"));
+            }
+            _ => {}
         }
         if self.indexes.len() > MAX_PARTS || self.checks.len() > MAX_PARTS {
             return Err(format!("more than {MAX_PARTS} indexes or checks"));
@@ -420,7 +433,7 @@ impl DynModelSpec {
                 ));
             }
         }
-        if self.old_rows.is_some() && kind == DialectKind::Mysql {
+        if self.keeps().is_some() && kind == DialectKind::Mysql {
             // They run no trigger for it.
             let moved = |c: &&DynColumn| {
                 let rule = c.references.as_ref().map(|r| r.on_delete);
@@ -433,7 +446,7 @@ impl DynModelSpec {
                 ));
             }
         }
-        if self.touched.is_some() || self.old_rows.is_some() {
+        if self.touched.is_some() || self.keeps().is_some() {
             if self.source.is_some() {
                 return Err("nobody writes to it, so nothing happens at a write".to_owned());
             }

@@ -199,7 +199,7 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
     if old.soft_delete != new.soft_delete {
         steps.push(DynStep::ChangeSoftDelete);
     }
-    if (&old.touched, &old.old_rows) != (&new.touched, &new.old_rows) {
+    if (&old.touched, old.keeps()) != (&new.touched, new.keeps()) {
         steps.push(DynStep::ChangeTriggers);
     }
     // No server changes a formula, or a column that one reads: the calculated

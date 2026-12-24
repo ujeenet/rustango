@@ -171,6 +171,11 @@ impl DynModelSpec {
         self.source.as_ref().is_some_and(DynSource::is_view)
     }
 
+    /// Where its old rows go now.
+    pub(crate) fn keeps(&self) -> Option<&DynOldRows> {
+        self.old_rows.as_ref().filter(|k| !k.stopped)
+    }
+
     /// Show `see` every part of every formula in it.
     #[cfg(feature = "tables")]
     pub(crate) fn each<'e>(&'e self, see: &mut dyn FnMut(&'e DynExpr)) {
@@ -220,10 +225,13 @@ impl DynModelSpec {
 #[non_exhaustive]
 pub struct DynOldRows {
     pub table: DynIdent,
-    /// The columns that have another name there: a renamed column keeps its
-    /// first one.
+    /// The name of each column there: a renamed column keeps its first one, and
+    /// one that is not here gets a new one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub named: BTreeMap<DynIdent, DynIdent>,
+    /// `TableEditor::stop_keeping` was called: the names are for a next time.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stopped: bool,
 }
 
 #[cfg(feature = "tables")]
@@ -232,6 +240,7 @@ impl DynOldRows {
         Self {
             table,
             named: BTreeMap::new(),
+            stopped: false,
         }
     }
 
@@ -240,10 +249,15 @@ impl DynOldRows {
         self.named.get(column).unwrap_or(column)
     }
 
+    /// Without the names of columns that are not in `columns`.
+    pub(crate) fn only(mut self, columns: &[DynColumn]) -> Self {
+        self.named.retain(|n, _| columns.iter().any(|c| c.name == *n));
+        self
+    }
+
     /// Follow a renamed column.
     pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
-        let place = self.named.remove(from).unwrap_or_else(|| from.clone());
-        if place != *to {
+        if let Some(place) = self.named.remove(from) {
             self.named.insert(to.clone(), place);
         }
     }

@@ -446,6 +446,12 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         self.current_timestamp_default()
     }
 
+    /// The time of one write, for a trigger: two writes of a transaction have two.
+    #[doc(hidden)]
+    fn write_time_sql(&self) -> String {
+        self.utc_now_sql()
+    }
+
     /// [`Self::utc_now_sql`] plus `secs` seconds. `secs` is SQL, for raw
     /// statements: a placeholder or a column, never a value from a user.
     /// The query builder's form is [`crate::core::funcs::now_plus_secs`].
