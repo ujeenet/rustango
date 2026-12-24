@@ -184,12 +184,7 @@ impl Shelf {
     ///
     /// # Errors
     /// The database refused.
-    pub async fn put_back(
-        &self,
-        id: i64,
-        quantity: i64,
-        pool: &Pool,
-    ) -> Result<(), DynModelError> {
+    pub async fn put_back(&self, id: i64, quantity: i64, pool: &Pool) -> Result<(), DynModelError> {
         match self.get(id, pool).await? {
             Some(product) => self.set_stock(id, product.stock + quantity, pool).await,
             None => Ok(()),
