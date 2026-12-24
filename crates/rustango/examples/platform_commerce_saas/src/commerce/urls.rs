@@ -40,10 +40,11 @@ use rustango::jobs::{DatabaseJobQueue, Dispatch, JobQueue as _, JobSink as _, Qu
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::middleware::real_ip::RealIpRouterExt as _;
-use rustango::sql::{RetryError, UpdaterPool as _};
+use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
 use rustango::tenancy::extractors::{SessionUser, Tenant, TenantContext};
+use rustango::tenancy::TenancyError;
 use rustango::RustangoError;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation, SlowProbe};
@@ -276,7 +277,8 @@ async fn may_change_orders(
     let refused = match has_perm(user.id(), &codename, t.pool()).await {
         Ok(true) => return Ok(()),
         Ok(false) => ApiError::forbidden(format!("needs `{codename}`")),
-        Err(e) if RetryError::is_transient(&e) => ApiError::unavailable("try again", 1),
+        // The framework maps a database error: 503 when it is away.
+        Err(TenancyError::Exec(e)) => return Err(fail(e)),
         Err(e) => ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "commerce::urls", e),
     };
     Err(refused.into_response())
