@@ -589,7 +589,11 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
     fields: &[&'static crate::core::FieldSchema],
     decode: CellDecode,
 ) -> Result<Vec<serde_json::Value>, ExecError> {
-    let stmt = exec.render(|d| d.compile_select(query))?;
+    let mut stmt = exec.render(|d| d.compile_select(query))?;
+    // A strict read says whether the table changed.
+    if decode.on_bad == OnBadCell::Fail {
+        stmt = stmt.with_types_of_now(exec.dialect().kind());
+    }
     let joined = joined_columns(&query.joins);
     let joined = &joined;
     run_on(exec, &stmt.sql, stmt.params, move |row| {
@@ -628,6 +632,7 @@ pub(crate) async fn cells_as_json_strict_on<'c, E: SqlExecutor<'c>>(
     cells: &[Cell<'_>],
 ) -> Result<Vec<serde_json::Value>, ExecError> {
     let stmt = exec.render(render)?;
+    let stmt = stmt.with_types_of_now(exec.dialect().kind());
     run_on(exec, &stmt.sql, stmt.params, move |row| {
         let cells = cells.iter().copied();
         match row {

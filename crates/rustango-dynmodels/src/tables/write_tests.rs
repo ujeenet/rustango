@@ -301,6 +301,34 @@ async fn another_type_is_a_changed_table() {
     }
 }
 
+/// A connection that ran the query before knows the column's type of now.
+#[tokio::test]
+async fn a_used_connection_sees_the_new_type() {
+    let _g = live_lock().lock().await;
+    for p in places("a_used_connection_sees_the_new_type").await {
+        let (e, at, pool) = (&p.editor, p.label, p.editor.pool());
+        let bare = table("ud_goods", vec![]);
+        let (mut numbers, mut texts) = (bare.clone(), bare.clone());
+        numbers.columns.push(col("about", DynType::I64).nullable());
+        texts.columns.push(text("about", 9).nullable());
+        e.create(&numbers, "").await.unwrap();
+        let was = model(e, "ud_goods").await;
+        was.insert(&row(json!({"about": 7})), pool).await.unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        was.objects().fetch_on(&mut conn).await.expect(at);
+
+        e.apply(&numbers, &bare, DataLoss::Allow).await.unwrap();
+        e.apply(&bare, &texts, DataLoss::Refuse).await.unwrap();
+        let now = model(e, "ud_goods").await;
+        let all = now.objects();
+        all.update(&row(json!({"about": "many"})), pool)
+            .await
+            .unwrap();
+        let err = was.objects().fetch_on(&mut conn).await.expect_err(at);
+        assert!(err.table_changed(), "{at}: {err:?}");
+    }
+}
+
 /// A joined column takes date parts and JSON keys, as a plain one does.
 #[tokio::test]
 async fn a_joined_column_takes_every_lookup() {

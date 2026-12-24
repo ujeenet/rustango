@@ -31,6 +31,8 @@ pub(crate) const WAL_CHECKPOINT_PASSIVE_SQL: &str = "PRAGMA wal_checkpoint(PASSI
 /// Copy all of the WAL and truncate it; holds writers back until the busy timeout.
 #[cfg(feature = "sqlite")]
 pub(crate) const WAL_CHECKPOINT_TRUNCATE_SQL: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
+/// Goes in front of a statement: gives no row, but makes the connection load the tables as they are.
+pub(crate) const LOAD_CATALOG_SQL: &str = "SELECT 1 FROM sqlite_schema LIMIT 0; ";
 #[cfg(feature = "sqlite")]
 pub(crate) const JOURNAL_MODE_SQL: &str = "PRAGMA journal_mode";
 #[cfg(feature = "sqlite")]
