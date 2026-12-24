@@ -178,6 +178,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - While a tenant's database is down, its sign-in, admin and logout pages and the `/api/auth` routes answer 503 with `Retry-After`, as the app's own routes do. Before, they answered 500.
 - A display name or path prefix longer than its column is refused before a tenant's database is made. Before, the database was made and dropped again, and the error did not say why.
 - A slug made from a name skips one whose default host another tenant already has. Before, the create was refused.
+- `migrate-tenant-storage` checks that `pg_dump` and `psql` run before the tenant goes offline. Before, a missing tool was found only after the drain wait.
+- A new tenant's row and the link to the run that makes it are saved together, so a create killed at that point can always be resumed.
 
 ## [0.98.0] — 2026-12-21
 

@@ -462,8 +462,13 @@ impl<'a> Reporter<'a> {
         self
     }
 
-    /// Link the new Org to this run as soon as it exists, so a retry can
-    /// tell which run made it.
+    /// The run these steps are recorded in.
+    fn run_id(&self) -> Option<i64> {
+        self.store.as_ref().map(|s| s.run_id)
+    }
+
+    /// Link the Org a resume picks up to this run, so a retry can tell which
+    /// run made it. A new Org is linked as it is inserted.
     async fn registered(&self, org_id: i64) {
         let Some(store) = &self.store else {
             return;
@@ -1083,7 +1088,7 @@ async fn provision_reported<DB: TenantDb>(
         .await;
     let schema_name = schema.as_ref().map(|s| s.as_str().to_owned());
     let mut org = new_org_row(&checked, schema_name, checked.stored_database_url());
-    let org_id = match super::org_host::insert_org(&registry, &mut org).await {
+    let org_id = match super::org_host::insert_org(&registry, &mut org, rep.run_id()).await {
         Ok(id) => id,
         Err(e) => {
             if let Some(schema) = &schema {
@@ -1164,7 +1169,6 @@ async fn registered(org_id: i64, rep: &Reporter<'_>) {
     // This pod sees the new tenant immediately; others converge on the
     // registry fingerprint (see `resolver::sync_org_generation`).
     super::invalidate_org_cache();
-    rep.registered(org_id).await;
     rep.step(ProvisionStep::RegisterOrg, Progress::Ok).await;
     rep.notify(ProvisionEvent::Registered { org_id });
 }
@@ -1238,7 +1242,7 @@ async fn provision_on_server<DB: TenantDb>(
         }
     };
     let mut org = new_org_row(checked, None, Some(stored));
-    let org_id = match super::org_host::insert_org(&registry, &mut org).await {
+    let org_id = match super::org_host::insert_org(&registry, &mut org, rep.run_id()).await {
         Ok(id) => id,
         Err(e) => {
             let failed: Result<ProvisionOutcome, _> = rep.fail(ProvisionStep::RegisterOrg, e).await;

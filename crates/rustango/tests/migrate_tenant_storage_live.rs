@@ -1253,6 +1253,61 @@ async fn migrate_into_an_existing_schema_is_refused_up_front() {
     pool.close().await;
 }
 
+/// Without the client tools the move is refused while the tenant is online.
+#[tokio::test]
+async fn a_move_without_pg_dump_is_refused_while_online() {
+    let _g = live_lock().lock().await;
+    if pool().await.is_none() {
+        eprintln!("skipping: DATABASE_URL missing");
+        return;
+    }
+    let (registry, pool) = private_registry("rustango_nodump_reg").await;
+    let src = ScratchDb::create(
+        &std::env::var("DATABASE_URL").unwrap(),
+        "rustango_nodump_src",
+    )
+    .await;
+    let src_pool = PgPool::connect(src.url()).await.unwrap();
+    sqlx_exec(
+        &src_pool,
+        "CREATE TABLE rustango_users (id BIGSERIAL PRIMARY KEY)",
+    )
+    .await;
+    src_pool.close().await;
+    movable_tenant(&pool, "nodump", src.url()).await;
+
+    let pools = TenantPools::new(pool.clone());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::set_var("PATH", "/no/such/dir");
+    let mut out = Vec::<u8>::new();
+    let argv = [
+        "migrate-tenant-storage",
+        "nodump",
+        "--to",
+        "schema",
+        "--schema-name",
+        "nodump_new",
+        "--drain-secs",
+        "0",
+    ];
+    let moved = run_with_writer(
+        &pools,
+        registry.url(),
+        std::path::Path::new("."),
+        args(&argv),
+        &mut out,
+    )
+    .await;
+    std::env::set_var("PATH", path);
+    let err = moved.expect_err("no pg_dump").to_string();
+    assert!(err.contains("pg_dump"), "{err}");
+    let out = String::from_utf8(out).unwrap();
+    assert!(!out.contains("deactivating"), "it went offline: {out}");
+    assert!(org_row(&pool, "nodump").await.active);
+    assert!(!schema_exists(&pool, "nodump_new").await);
+    pool.close().await;
+}
+
 /// A move and a create racing for one schema never both get it; the
 /// loser gets the usual refusal.
 #[tokio::test]

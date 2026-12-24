@@ -238,6 +238,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     };
 
     // 2. Every refusal before the tenant goes offline.
+    client_tools_run().await?;
     let restore = match (&target_schema, &source_schema) {
         (Some(schema), _) => {
             let allowed = &parsed.allow_extensions;
@@ -1303,6 +1304,24 @@ async fn pipe(
                 "{what} failed (exit {:?}): {}",
                 out.status.code(),
                 error_lines(&String::from_utf8_lossy(&out.stderr))
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Both client tools start here, checked while the tenant is still online.
+async fn client_tools_run() -> Result<(), TenancyError> {
+    for tool in ["pg_dump", "psql"] {
+        let mut cmd = tokio::process::Command::new(tool);
+        cmd.arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let status = spawn(&mut cmd, tool)?.wait().await?;
+        if !status.success() {
+            return Err(TenancyError::Validation(format!(
+                "`{tool} --version` failed ({status}); fix the Postgres client tools first"
             )));
         }
     }
