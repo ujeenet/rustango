@@ -91,7 +91,8 @@ pub(super) async fn detail(page: Page) -> Answer {
     let (row, all) = page.row().await?;
     let label = page.label(&row);
     let ready = row.state == DynState::Ready;
-    let spec = page.spec_of(&row).map_err(|e| page.refused(&e))?;
+    let stored = row.table_spec().map_err(|e| page.refused(&e))?;
+    let spec = page.hidden().await?.mark(stored.clone());
     let may = |right: &str| ready && page.ctx.holds(TABLE, right);
     let link = |c: &DynColumn| {
         let to = c.references.as_ref()?;
@@ -139,7 +140,7 @@ pub(super) async fn detail(page: Page) -> Answer {
         (ready && page.ctx.holds(&row.name, "view") && page.ctx.holds(&row.name, right))
             .then(|| page.ctx.url(&format!("/{}{path}", row.name)))
     };
-    let question = questions::card(&page, &row, &spec, &all).await;
+    let question = questions::card(&page, &row, [&stored, &spec], &all).await;
     let plain = spec.source.is_none();
     // The roles and who is in them are for those who may change that.
     let sharing = match page.ctx.holds(TABLE, "change") {
@@ -219,7 +220,7 @@ pub(super) async fn rename(page: Page) -> Answer {
 }
 
 async fn try_rename(page: &Page, t: &Table, label: &str, name: &str) -> Result<DynTable, Wrong> {
-    page.fresh(&t.row)?;
+    let tables = page.fresh(&t.row)?;
     table_label(label).map_err(unfit)?;
     let to = match name {
         "" => stored(&t.row.name),
@@ -227,7 +228,7 @@ async fn try_rename(page: &Page, t: &Table, label: &str, name: &str) -> Result<D
     };
     let mut row = t.row.clone();
     if to != t.spec.table {
-        let moved = page.tables.rename_table(&t.spec.table, &to).await;
+        let moved = tables.rename_table(&t.spec.table, &to).await;
         row = moved.map_err(|e| page.explain(&e))?;
     }
     let set = page.tables.set_label(&to, label).await;
@@ -307,8 +308,8 @@ pub(super) async fn drop_it(page: Page) -> Answer {
         page.fresh(&t.row)
     };
     let gone = match sure {
-        Ok(()) => {
-            let gone = page.tables.drop_table(&t.spec.table, DataLoss::Allow).await;
+        Ok(tables) => {
+            let gone = tables.drop_table(&t.spec.table, DataLoss::Allow).await;
             gone.map_err(|e| page.explain(&e))
         }
         Err(wrong) => Err(wrong),

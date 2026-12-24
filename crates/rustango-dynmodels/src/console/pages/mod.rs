@@ -35,6 +35,7 @@ pub(super) use rows::{about_rows, buttons};
 use super::rights::Person;
 use super::words::{explain, step_text};
 use super::{rights, Console, INSTALLED};
+use crate::hidden::Hidden;
 use crate::{
     DynIdent, DynModelError, DynModelSpec, DynSource, DynState, DynStep, DynTable, DynUpload,
     TableEditor,
@@ -120,6 +121,8 @@ struct Page {
     query: Vec<(String, String)>,
     /// Empty for a GET.
     posted: Vec<(String, String)>,
+    /// What [`Page::hidden`] found.
+    hidden: OnceLock<Hidden<'static>>,
 }
 
 /// The ready table a page changes.
@@ -183,6 +186,7 @@ impl Page {
             params,
             query,
             posted: Vec::new(),
+            hidden: OnceLock::new(),
         })
     }
 
@@ -257,13 +261,24 @@ impl Page {
             return Err(alert(&self.ctx, StatusCode::CONFLICT, why));
         }
         let stored = row.table_spec().map_err(|e| self.refused(&e))?;
-        let spec = self.console.specs.marked(stored.clone());
+        let spec = self.hidden().await?.mark(stored.clone());
         Ok(Table { row, spec, stored })
     }
 
-    /// The spec of `t` as a person may read it.
-    fn spec_of(&self, t: &DynTable) -> Result<DynModelSpec, DynModelError> {
-        Ok(self.console.specs.marked(t.table_spec()?))
+    /// What the options of the app hide in the tables of this tenant. It reads
+    /// them all when there is such an option.
+    async fn hidden(&self) -> Result<&Hidden<'static>, Response> {
+        if let Some(known) = self.hidden.get() {
+            return Ok(known);
+        }
+        let opts = self.console.specs.opts();
+        let rows = match opts.hide_any() {
+            true => self.rows().await?,
+            false => Vec::new(),
+        };
+        let specs = rows.iter().filter_map(|t| t.table_spec().ok());
+        let found = Hidden::new(opts, &specs.collect::<Vec<_>>());
+        Ok(self.hidden.get_or_init(|| found))
     }
 
     /// Whether a column may get one of `names`: not one the app hides in code.
@@ -290,10 +305,11 @@ impl Page {
         Err((StatusCode::CONFLICT, why))
     }
 
-    /// Whether what was posted was typed for `row` as it is now.
-    fn fresh(&self, row: &DynTable) -> Result<(), Wrong> {
+    /// The way to change `row`, when what was posted was typed for it as it is
+    /// now. The change asks again under its lock, as two forms may come at once.
+    fn fresh(&self, row: &DynTable) -> Result<TableEditor, Wrong> {
         if self.posted("version") == row.version.to_string() {
-            return Ok(());
+            return Ok(self.tables.clone().seen(row.version));
         }
         Err(self.explain(&DynModelError::Stale {
             table: row.name.clone(),
@@ -302,9 +318,7 @@ impl Page {
 
     /// Who gave a file may see its import, and a superuser.
     fn owns(&self, upload: &DynUpload) -> bool {
-        let who = self.who.as_ref();
-        let person = json!(Person::of(&self.parts));
-        who.is_none_or(|w| w.is_superuser) || upload.person == person
+        self.is_trusted() || upload.person == json!(Person::of(&self.parts))
     }
 
     /// Losing rows, or a column of them, needs the right to delete rows too.
@@ -316,7 +330,8 @@ impl Page {
     async fn targets(&self) -> Result<Vec<(String, DynModelSpec)>, Response> {
         let all = self.all().await?;
         let ready = all.iter().filter(|t| t.state == DynState::Ready);
-        let spec = |t: &DynTable| Some((self.label(t), self.spec_of(t).ok()?));
+        let hidden = self.hidden().await?;
+        let spec = |t: &DynTable| Some((self.label(t), hidden.mark(t.table_spec().ok()?)));
         // The rows of a summary table are other ones after each refresh.
         let kept = |(_, spec): &(String, DynModelSpec)| spec.source.is_none();
         Ok(ready.filter_map(spec).filter(kept).collect())
@@ -345,22 +360,53 @@ impl Page {
     /// The status and plain words for `e`; a table this user may not see
     /// stays without a name.
     fn explain(&self, e: &DynModelError) -> Wrong {
-        let DynModelError::StillUsed { what, by } = e else {
-            return explain(e);
-        };
-        let mut by: Vec<String> = by
-            .iter()
-            .map(|b| {
-                let kinds = ["table ", "view ", "summary table "];
-                match kinds.iter().find_map(|k| b.strip_prefix(k)) {
-                    Some(t) if !self.ctx.holds(t, "view") => "a table you may not see".to_owned(),
-                    _ => b.clone(),
-                }
-            })
-            .collect();
-        by.dedup();
-        let what = what.clone();
-        explain(&DynModelError::StillUsed { what, by })
+        use DynModelError as E;
+        let shown = |by: &String| self.may_name(by).unwrap_or_else(|| by.clone());
+        match e {
+            E::StillUsed { what, by } => {
+                let mut by: Vec<String> = by.iter().map(shown).collect();
+                by.dedup();
+                let what = what.clone();
+                explain(&E::StillUsed { what, by })
+            }
+            E::NameTaken { name, by } => {
+                let (name, by) = (name.clone(), shown(by));
+                explain(&E::NameTaken { name, by })
+            }
+            E::Breaks { table, by, why } => {
+                let (table, unseen) = (table.clone(), self.may_name(by));
+                // It names the columns of the other one.
+                let why = unseen
+                    .as_ref()
+                    .map_or_else(|| why.clone(), |_| String::new());
+                let by = unseen.unwrap_or_else(|| by.clone());
+                explain(&E::Breaks { table, by, why })
+            }
+            E::HiddenColumn { column, .. } if self.is_trusted() => {
+                let (status, why) = explain(e);
+                (status, format!("{why} The column is `{column}`."))
+            }
+            e => explain(e),
+        }
+    }
+
+    /// `None` when this user may know of `by`, such as "view ud_best", else
+    /// what to call it.
+    fn may_name(&self, by: &str) -> Option<String> {
+        let kinds = ["summary table", "table", "view"];
+        let (kind, name) = kinds.iter().find_map(|k| {
+            let name = by.strip_prefix(k)?.strip_prefix(' ')?;
+            Some((k, name))
+        })?;
+        (!self.ctx.holds(name, "view")).then(|| match *kind {
+            "view" => "a view you may not see".to_owned(),
+            _ => "a table you may not see".to_owned(),
+        })
+    }
+
+    /// A superuser, or whoever the app lets in without a login of its own.
+    fn is_trusted(&self) -> bool {
+        self.who.as_ref().is_none_or(|w| w.is_superuser)
     }
 
     fn refused(&self, e: &DynModelError) -> Response {

@@ -1,5 +1,8 @@
 <section class="card record-fields" aria-label="The question">
   <div class="card-head"><h2>The question</h2>{% if may_change and question.open %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/query">Change the question</a>{% endif %}</div>
+  {%- if question.hidden %}
+  <div class="alert alert-warning" role="alert"><p>{{ question.hidden }}</p></div>
+  {%- endif %}
   <dl>
     <dt>It reads</dt><dd>{% for t in question.tables %}{% if t %}<a href="{{ t.url }}">{{ t.label }}</a>{% else %}a table you may not see{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</dd>
     {% if question.open %}

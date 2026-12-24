@@ -728,3 +728,59 @@ async fn another_login_needs_two_grants_for_old_rows() {
         );
     }
 }
+
+/// What the options hide in a table is hidden in its old rows, which may keep
+/// it under an earlier name or a number.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[tokio::test]
+async fn options_reach_into_old_rows() {
+    use axum::http::Request;
+    let _g = live_lock().lock().await;
+    for p in places("options_reach_into_old_rows").await {
+        let (e, t, at) = (&p.editor, id("ud_staff"), p.label);
+        let ok = |x: DynModelError| -> DynModelError { panic!("{at}: {x}") };
+        let spec = table(
+            "ud_staff",
+            vec![text("name", 20), text("pay", 20), text("pin", 20)],
+        );
+        e.create(&spec, "").await.map_err(ok).unwrap();
+        e.keep_old_rows(&t).await.map_err(ok).unwrap();
+        e.rename_column(&t, &id("pay"), &id("salary"))
+            .await
+            .map_err(ok)
+            .unwrap();
+        // `pin` comes back in the place `pin_2`, which has no column after it.
+        let back = text("pin", 20).nullable();
+        let drop = async || e.drop_column(&t, &id("pin"), DataLoss::Allow).await;
+        drop().await.map_err(ok).unwrap();
+        e.add_column(&t, back).await.map_err(ok).unwrap();
+        let first = json!({"name": "open", "salary": "secret-1", "pin": "secret-2"});
+        put(e, "ud_staff", first).await;
+        let m = model(e, "ud_staff").await;
+        let new = row(json!({"name": "new"}));
+        m.update(1_i64, &new, e.pool()).await.unwrap();
+        drop().await.map_err(ok).unwrap();
+        assert_eq!(
+            kept(e, "ud_staff_old", &["pay", "pin_2"]).await,
+            [json!(["update", "secret-1", "secret-2"])],
+            "{at}"
+        );
+
+        let specs = crate::DynSpecs::new::<DynTable>("ud_")
+            .unwrap()
+            .options(crate::ReflectOptions::default().secret(&["salary", "pin"]))
+            .view(|v| Ok(v.public_reads()));
+        let api = crate::DynRouter::new(specs).access(crate::DynAccess::Public);
+        let api = api.router("/api", e.pool().clone());
+        let req = Request::get("/api/ud_staff_old");
+        let req = req.body(axum::body::Body::empty()).unwrap();
+        let res = tower::ServiceExt::oneshot(api, req).await.unwrap();
+        assert_eq!(res.status().as_u16(), 200, "{at}");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+        let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+        assert!(body.contains("open"), "{at}: {body}");
+        for word in ["secret", "pay", "pin"] {
+            assert!(!body.contains(word), "{at}: {body}");
+        }
+    }
+}

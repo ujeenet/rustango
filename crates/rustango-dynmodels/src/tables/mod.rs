@@ -68,7 +68,7 @@ const FINISH: &str = "finish it with `resume`, or take it back with `undo`";
 
 /// The most rows of a preview, and the longest it takes.
 const PREVIEW: i64 = 20;
-const PREVIEW_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const PREVIEW_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The first rows of a query, from [`TableEditor::preview`].
 #[derive(Debug, Clone)]
@@ -164,6 +164,8 @@ pub struct TableEditor {
     rules: TableRules,
     target: DdlTarget,
     who: String,
+    /// The version of the table that the caller showed to a person.
+    seen: Option<i64>,
 }
 
 impl TableEditor {
@@ -172,6 +174,7 @@ impl TableEditor {
             rules: rules.clone(),
             target,
             who: "code".to_owned(),
+            seen: None,
         }
     }
 
@@ -223,6 +226,14 @@ impl TableEditor {
     #[must_use]
     pub fn by(mut self, who: impl Into<String>) -> Self {
         self.who = who.into().chars().take(150).collect();
+        self
+    }
+
+    /// Change a table only while it has this version, asked under the lock of the
+    /// change: else [`DynModelError::Stale`].
+    #[cfg(feature = "console")]
+    pub(crate) fn seen(mut self, version: i64) -> Self {
+        self.seen = Some(version);
         self
     }
 

@@ -550,7 +550,7 @@ async fn a_slow_refresh_ends() {
         });
         had.await.unwrap();
         let limit = std::time::Duration::from_millis(500);
-        let slow = refresh::refresh_within(limit, "ud_totals", e.pool()).await;
+        let slow = refresh::refresh_within(limit, "ud_totals", e.pool(), refresh::Shown::All).await;
         refused!(slow, TooSlow, at);
         free.send(()).unwrap();
         other.await.unwrap();
@@ -656,6 +656,40 @@ async fn a_view_reads_a_summary_table() {
         hidden.columns[2].secret = true;
         let marked = e.apply(&old, &hidden, DataLoss::Allow).await;
         assert!(marked.is_err(), "{at}");
+    }
+}
+
+/// Another question makes the notes about the old rows wrong, but not the wish
+/// to follow each import.
+#[tokio::test]
+async fn a_new_question_keeps_when_to_refresh() {
+    let _g = live_lock().lock().await;
+    for p in places("a_new_question_keeps_when_to_refresh").await {
+        shop(&p).await;
+        let (e, at) = (&p.editor, p.label);
+        let sum = id("ud_totals");
+        let app = DynReader::app();
+        let few = DynQuerySpec::new(id("ud_orders")).count(id("n"));
+        e.create_summary(&sum, &few, "", &app).await.unwrap();
+        e.refresh(&sum).await.unwrap();
+        let wish = DynRefresh::objects().update().set("after_import", true);
+        assert_eq!(wish.execute(e.pool()).await.unwrap(), 1, "{at}");
+        // The same columns, and other ones.
+        let same = few.clone().only(cond("total > 5"));
+        for (q, rows) in [(&same, 1), (&by_customer(), 2)] {
+            e.change_query(&sum, q, &app)
+                .await
+                .unwrap_or_else(|x| panic!("{at}: {x}"));
+            assert!(e.last_refresh(&sum).await.unwrap().is_none(), "{at}");
+            let notes = DynRefresh::objects().fetch(e.pool()).await.unwrap();
+            assert!(notes.len() == 1 && notes[0].after_import, "{at}: {notes:?}");
+            assert!(notes[0].row_count.is_none(), "{at}: {notes:?}");
+            let done = e.refresh(&sum).await.unwrap();
+            assert_eq!((done.row_count, done.after_import), (Some(rows), true));
+        }
+        e.drop_table(&sum, DataLoss::Allow).await.unwrap();
+        let left = DynRefresh::objects().fetch(e.pool()).await.unwrap();
+        assert!(left.is_empty(), "{at}: {left:?}");
     }
 }
 

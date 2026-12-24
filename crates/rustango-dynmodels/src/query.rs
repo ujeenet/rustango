@@ -429,6 +429,17 @@ impl DynQuerySet {
         Ok((c.fields, key.filter(number).filter(|_| whole)))
     }
 
+    #[cfg(feature = "tables")]
+    pub(crate) fn table(&self) -> &'static str {
+        self.model.table()
+    }
+
+    /// Its rows come from the query of a view or a summary table.
+    #[cfg(feature = "tables")]
+    pub(crate) fn is_answer(&self) -> bool {
+        self.model.is_read_only()
+    }
+
     /// The rows a list of the admin shows.
     #[cfg(feature = "console")]
     pub(crate) fn shown(mut self, rows: rustango::__dynmodels::AdminRows) -> Self {
@@ -488,13 +499,29 @@ impl DynQuerySet {
     ) -> Result<Vec<DynRow>, DynModelError> {
         let run = self.model.on(exec)?;
         let c = self.compile_parts()?;
-        let rows = run
-            .rows(
-                &c.select,
-                &c.fields.iter().map(Picked::cell).collect::<Vec<_>>(),
-            )
-            .await?;
+        let cells: Vec<_> = c.fields.iter().map(Picked::cell).collect();
+        let rows = run.rows(&c.select, &cells).await?;
         rows.into_iter().map(DynRow::from_value).collect()
+    }
+
+    /// [`Self::fetch`], stopped by the database after `limit`. An open `atomic`
+    /// block refuses it.
+    #[cfg(feature = "console")]
+    pub(crate) async fn fetch_within(
+        self,
+        limit: std::time::Duration,
+        pool: &Pool,
+    ) -> Result<Vec<DynRow>, DynModelError> {
+        let (table, on) = (self.model.table(), pool.clone());
+        let read = move || async move {
+            let run = self.model.on(&on)?;
+            let c = self.compile_parts()?;
+            let cells: Vec<_> = c.fields.iter().map(Picked::cell).collect();
+            let rows = run.rows_within(c.select, &cells, limit).await?;
+            rows.into_iter().map(DynRow::from_value).collect()
+        };
+        let rows = seam::within(pool, limit, seam::Asks::Reads, read).await;
+        rows.map_err(|e| crate::tables::refresh::stopped(e, table, limit))
     }
 
     /// The first row by the queryset's order, else by primary key. With

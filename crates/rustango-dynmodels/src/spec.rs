@@ -234,6 +234,14 @@ pub struct DynOldRows {
     pub stopped: bool,
 }
 
+#[cfg(any(feature = "tables", feature = "admin", feature = "tenancy"))]
+impl DynOldRows {
+    /// The name of `column` there.
+    pub(crate) fn place<'a>(&'a self, column: &'a DynIdent) -> &'a DynIdent {
+        self.named.get(column).unwrap_or(column)
+    }
+}
+
 #[cfg(feature = "tables")]
 impl DynOldRows {
     pub(crate) fn new(table: DynIdent) -> Self {
@@ -242,11 +250,6 @@ impl DynOldRows {
             named: BTreeMap::new(),
             stopped: false,
         }
-    }
-
-    /// The name of `column` there.
-    pub(crate) fn place<'a>(&'a self, column: &'a DynIdent) -> &'a DynIdent {
-        self.named.get(column).unwrap_or(column)
     }
 
     /// Without the names of columns that are not in `columns`.
@@ -763,8 +766,14 @@ impl ReflectOptions {
         out
     }
 
+    /// They hide a column.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn hide_any(&self) -> bool {
+        !self.skip.is_empty() || self.secret.values().any(|hidden| *hidden)
+    }
+
     /// No page shows a column `name`: it is skipped, or marked as a secret.
-    #[cfg(feature = "console")]
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn hides(&self, name: &str) -> bool {
         self.skip.contains(name) || self.secret.get(name) == Some(&true)
     }

@@ -6,7 +6,12 @@ use rustango::core::ModelSchema;
 
 use super::super::uploads::{delimiter, IMPORTS, SPLITS};
 use super::*;
+use crate::tables::PREVIEW_TIME;
 use crate::{CsvExport, DynModel};
+
+/// The most rows of a file that is read in one go: a view shows no number to
+/// read it by in parts.
+const MOST: u32 = 100_000;
 
 /// The buttons above the rows of `table`.
 pub(in super::super) fn buttons(table: &AdminTable, ctx: &AdminViewCtx) -> Vec<AdminButton> {
@@ -137,10 +142,21 @@ impl Rows {
         let refused = |e: DynModelError| self.page.refused(&e);
         let mut parts = how
             .parts(self.model.objects().shown(rows))
-            .map_err(refused)?;
+            .map_err(refused)?
+            .at_most(MOST, PREVIEW_TIME);
         let pool = self.page.pool().clone();
         // Read before the answer begins: what is wrong gets a page.
-        let first = parts.next(&pool).await.map_err(refused)?;
+        let first = parts.next(&pool).await.map_err(|e| {
+            let why = match &e {
+                DynModelError::Limit { .. } => "The file would have more than 100,000 rows".into(),
+                DynModelError::TooSlow { seconds, .. } => {
+                    format!("The database needs more than {seconds} seconds for the file")
+                }
+                e => return self.page.refused(e),
+            };
+            let why = format!("{why}. Filter the list first, or make it a summary table.");
+            alert(&self.page.ctx, StatusCode::CONFLICT, &why)
+        })?;
         let name = format!(
             "{}-{}.csv",
             self.row.name,

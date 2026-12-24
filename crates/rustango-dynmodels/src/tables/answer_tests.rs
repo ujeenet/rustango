@@ -286,16 +286,30 @@ async fn a_slow_answer_ends_on_the_server() {
         quickly(start, "preview");
         ended(&p.ddl, soon, at).await;
         let start = Instant::now();
-        let done = refresh::refresh_within(limit, "ud_sum", e.pool()).await;
+        let done = refresh::refresh_within(limit, "ud_sum", e.pool(), refresh::Shown::All).await;
         refused!(done, TooSlow, at);
         quickly(start, "refresh");
         ended(&p.ddl, soon, at).await;
         assert_eq!(all(e, "ud_sum").await, [json!({"most": 131072})], "{at}");
 
+        // A page reads the rows of a view in one go, under the same limit.
+        #[cfg(feature = "console")]
+        {
+            let view = e.create_view(&id("ud_slow_view"), &slow, "", &app()).await;
+            view.unwrap_or_else(|x| panic!("{at}: {x}"));
+            let rows = model(e, "ud_slow_view").await.objects();
+            let start = Instant::now();
+            let file = crate::CsvExport::new().parts(rows).unwrap();
+            let read = file.at_most(10, limit).next(e.pool()).await;
+            refused!(read, TooSlow, at);
+            quickly(start, "export");
+            ended(&p.ddl, soon, at).await;
+        }
+
         // The caller goes away before the limit.
         let gone = Duration::from_millis(100);
         let limit = Duration::from_secs(1);
-        let left = refresh::refresh_within(limit, "ud_sum", e.pool());
+        let left = refresh::refresh_within(limit, "ud_sum", e.pool(), refresh::Shown::All);
         assert!(tokio::time::timeout(gone, left).await.is_err(), "{at}");
         let app = app();
         let left = e.preview_within(limit, &slow, &app);
@@ -593,6 +607,64 @@ async fn options_for_every_table_fit_an_answer() {
             let req = Request::get(uri).body(axum::body::Body::empty()).unwrap();
             let res = tower::ServiceExt::oneshot(app.clone(), req).await.unwrap();
             assert_eq!(res.status().as_u16(), 200, "{at}: {uri}");
+        }
+    }
+}
+
+/// What the options hide stays hidden behind the question of an answer made
+/// before, whatever its columns are called there.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[tokio::test]
+async fn options_reach_through_an_older_question() {
+    use axum::http::Request;
+    let _g = live_lock().lock().await;
+    for p in places("options_reach_through_an_older_question").await {
+        let (e, at) = (&p.editor, p.label);
+        let spec = table("ud_t", vec![text("a", 20), text("pin", 20)]);
+        e.create(&spec, "").await.unwrap();
+        insert(&p, "ud_t", json!({"a": "open", "pin": "hidden-pin"})).await;
+        let q = DynQuerySpec::new(id("ud_t"))
+            .show(id("a"), f("a"))
+            .show(id("code"), f("upper(pin)"));
+        e.create_summary(&id("ud_s"), &q, "", &app()).await.unwrap();
+        e.refresh(&id("ud_s")).await.unwrap();
+        let q = DynQuerySpec::new(id("ud_s"))
+            .show(id("id"), f("id"))
+            .show(id("a"), f("a"))
+            .show(id("again"), f("concat(code, '!')"))
+            .order_by(id("again"), false);
+        e.create_view(&id("ud_v"), &q, "", &app()).await.unwrap();
+        let opts = ReflectOptions::default().secret(&["pin"]);
+        let specs = crate::DynSpecs::new::<DynTable>("ud_")
+            .unwrap()
+            .options(opts)
+            .view(|v| Ok(v.public_reads()));
+        let api = crate::DynRouter::new(specs).access(crate::DynAccess::Public);
+        let api = api.router("/api", e.pool().clone());
+        for uri in ["/api/ud_t", "/api/ud_s", "/api/ud_v", "/api/ud_v/1"] {
+            let req = Request::get(uri).body(axum::body::Body::empty()).unwrap();
+            let res = tower::ServiceExt::oneshot(api.clone(), req).await.unwrap();
+            assert_eq!(res.status().as_u16(), 200, "{at}: {uri}");
+            let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+            let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+            assert!(body.contains("open"), "{at}: {uri}: {body}");
+            for word in ["hidden", "HIDDEN", "code", "again"] {
+                assert!(!body.contains(word), "{at}: {uri}: {body}");
+            }
+        }
+        // Asked by its name it is like a column that is not there.
+        for (table, column) in [("ud_s", "code"), ("ud_v", "again")] {
+            let mut answers = Vec::new();
+            for column in [column, "nothing"] {
+                let uri = format!("/api/{table}?{column}=x&ordering=-{column}");
+                let req = Request::get(&uri).body(axum::body::Body::empty()).unwrap();
+                let res = tower::ServiceExt::oneshot(api.clone(), req).await.unwrap();
+                let status = res.status();
+                let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+                let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+                answers.push((status, body.replace(column, "")));
+            }
+            assert_eq!(answers[0], answers[1], "{at}: {table}");
         }
     }
 }

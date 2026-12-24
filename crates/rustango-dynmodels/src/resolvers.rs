@@ -1,12 +1,15 @@
 //! The two resolvers: tables and columns listed in code, and tables a
 //! spec row declares under a required prefix. Neither serves any table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::request::Parts;
 
+use super::hidden::Hidden;
 use super::query::Unbound;
-use super::{DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynView, ReflectOptions};
+use super::{
+    DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynSource, DynView, ReflectOptions,
+};
 use rustango::__dynmodels::{self as seam, Cell};
 use rustango::sql::Pool;
 
@@ -306,8 +309,47 @@ impl DynSpecs {
         }
     }
 
+    /// What the options hide behind the question of `spec`. It costs a query for
+    /// each step from an answer to the answers it reads.
+    pub(crate) async fn hidden(
+        &self,
+        spec: &DynModelSpec,
+        pool: &Pool,
+    ) -> Result<Hidden<'_>, DynModelError> {
+        let mut known = vec![spec.clone()];
+        let mut at = 0;
+        while self.opts.hide_any() && at < known.len() {
+            let read = known[at..].iter().filter_map(|s| s.source.as_ref());
+            let read = read.flat_map(DynSource::tables);
+            let read: BTreeSet<_> = read.map(ToString::to_string).collect();
+            let is_new = |t: &&str| !known.iter().any(|s| s.table.as_str() == *t);
+            let read: Vec<&str> = read.iter().map(String::as_str).filter(is_new).collect();
+            at = known.len();
+            let more = self.rows_of(&read, pool).await?;
+            known.extend(more.into_iter().map(|r| r.spec));
+        }
+        Ok(Hidden::new(&self.opts, &known))
+    }
+
+    /// `spec` as it is served: an answer without what came from a hidden
+    /// column. `None` for a view with nothing left to show.
+    async fn shown(
+        &self,
+        spec: &DynModelSpec,
+        pool: &Pool,
+    ) -> Result<Option<DynModelSpec>, DynModelError> {
+        if spec.source.is_none() {
+            return Ok(Some(spec.clone()));
+        }
+        let shown = self.hidden(spec, pool).await?.mark(spec.clone());
+        let any = shown.columns.iter().any(|c| !c.is_hidden());
+        Ok(Some(shown).filter(|_| any))
+    }
+
     async fn view_of(&self, row: &SpecRow, pool: &Pool) -> Result<Option<DynView>, DynModelError> {
-        let spec = &row.spec;
+        let Some(spec) = &self.shown(&row.spec, pool).await? else {
+            return Ok(None);
+        };
         let model = match DynModel::from_spec(spec, self.options_of(spec), pool).await {
             Ok(model) => model,
             Err(e) => return Err(self.explain(row, e, pool).await),
@@ -338,7 +380,6 @@ impl DynSpecs {
 
     /// The served rows of `names`, in one query; one that cannot be read is
     /// left out.
-    #[cfg(feature = "console")]
     async fn rows_of(&self, names: &[&str], pool: &Pool) -> Result<Vec<SpecRow>, DynModelError> {
         use rustango::core::{Op, SqlValue};
         let names: Vec<&str> = names.iter().copied().filter(|n| self.may_name(n)).collect();
@@ -452,15 +493,6 @@ impl DynSpecs {
         &self.opts
     }
 
-    /// `spec` as a person may read it: a column the options hide is marked as
-    /// a secret one. Never store it, the options are code.
-    pub(crate) fn marked(&self, mut spec: DynModelSpec) -> DynModelSpec {
-        for c in &mut spec.columns {
-            c.secret |= self.opts.hides(c.name.as_str());
-        }
-        spec
-    }
-
     /// The model whose rows are the specs.
     pub(crate) fn lister(&self) -> &'static rustango::core::ModelSchema {
         self.model
@@ -475,6 +507,9 @@ impl DynSpecs {
         pool: &Pool,
     ) -> Result<Option<ForAdmin>, DynModelError> {
         let Some(row) = self.row(name, pool).await? else {
+            return Ok(None);
+        };
+        let Some(spec) = self.shown(&row.spec, pool).await? else {
             return Ok(None);
         };
         let mut others: Vec<&str> = row.spec.targets().filter(|to| *to != name).collect();
@@ -492,13 +527,13 @@ impl DynSpecs {
             Some((c.name.to_string(), to.to_owned(), key(to)?))
         });
         let links = links.collect();
-        let opts = self.options_of(&row.spec);
-        let model = DynModel::for_admin(&row.spec, opts, links, pool).await;
+        let opts = self.options_of(&spec);
+        let model = DynModel::for_admin(&spec, opts, links, pool).await;
         let model = match model {
             Ok(model) => model,
             Err(e) => match self.explain(&row, e, pool).await {
                 e if e.is_unknown_table() => return Ok(None),
-                e => return Err(without_secrets(&self.marked(row.spec), e)),
+                e => return Err(without_secrets(&Hidden::new(&self.opts, &[]).mark(spec), e)),
             },
         };
         let mut targets = Vec::new();

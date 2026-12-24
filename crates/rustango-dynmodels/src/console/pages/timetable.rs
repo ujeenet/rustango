@@ -92,6 +92,11 @@ fn words(s: &Schedule) -> Option<(&'static str, String, usize)> {
     }
 }
 
+/// Whether the form would show both alike.
+fn is_same(a: &Schedule, b: &Schedule) -> bool {
+    words(a).is_some_and(|of| Some(of) == words(b)) && a.zone == b.zone
+}
+
 /// What the form asks for; `None` for no timetable.
 fn posted(page: &Page) -> Option<Schedule> {
     let zone = match page.posted("zone") {
@@ -156,22 +161,25 @@ pub(super) async fn save(page: &Page, t: &DynTable) -> Result<(), Response> {
     let now = chrono::Utc::now();
     let run = async {
         let row = row_of(t, page.pool()).await?;
-        let id = row.as_ref().and_then(|r| r.id.get().copied());
-        match (posted(page), id) {
+        let old = row.as_ref().and_then(|r| Some((r, *r.id.get()?)));
+        match (posted(page), old) {
             // The form shows a time it cannot write as it is.
             _ if page.posted("every") == "own" => Ok(()),
             (None, None) => Ok(()),
-            (None, Some(id)) => schedules.delete(&home, id, now).await,
+            (None, Some((_, id))) => schedules.delete(&home, id, now).await,
             (Some(s), None) => schedules
                 .create(&home, draft(page, t, s), now)
                 .await
                 .map(drop),
-            (Some(s), Some(id)) => {
-                let same = row.as_ref().and_then(ScheduleRow::schedule);
-                if same.as_ref() == Some(&s) && row.is_some_and(|r| r.enabled) {
-                    return Ok(());
-                }
-                let new = draft(page, t, s);
+            (Some(s), Some((row, id))) => {
+                let s = match row.schedule() {
+                    Some(was) if is_same(&was, &s) => return Ok(()),
+                    // The form says nothing about the rest of it.
+                    Some(was) => s.spread(was.spread).catch_up(was.catch_up),
+                    None => s,
+                };
+                let mut new = draft(page, t, s);
+                new.enabled = row.enabled;
                 schedules.update(&home, id, new, now).await.map(drop)
             }
         }

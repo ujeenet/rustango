@@ -5,11 +5,11 @@ use rustango::__dynmodels::app_judges_rows;
 
 use super::super::form::{table_label, table_name};
 use super::super::question::{columns_of, links_of, Misfit, Pressed, Question, SHOWS};
-use super::super::words::{function_help, kind_of};
+use super::super::words::{function_help, kind_of, HIDDEN};
 use super::formula::{cell_text, CANNOT};
 use super::queue::Queue;
 use super::*;
-use crate::tables::refresh::{after_imports, began};
+use crate::tables::refresh::{after_imports, began, refresh_shown};
 use crate::{
     DynColumn, DynFunction, DynPreview, DynQuerySpec, DynReader, DynRefresh, DynSource,
     RefreshSummary,
@@ -59,8 +59,10 @@ impl Page {
             labels: Vec::new(),
             specs: Vec::new(),
         };
+        let hidden = self.hidden().await?;
         for t in self.all().await? {
-            let Ok(spec) = self.spec_of(&t) else { continue };
+            let Ok(spec) = t.table_spec() else { continue };
+            let spec = hidden.mark(spec);
             if t.state == DynState::Ready && !spec.is_view() && self.may_ask(&t.name) {
                 out.labels.push(self.label(&t));
                 out.specs.push(spec);
@@ -101,7 +103,11 @@ impl Page {
     /// columns.
     async fn question(&self) -> Result<(Table, &'static str, DynQuerySpec), Response> {
         let (t, source) = self.answer().await?;
-        if let Some(q) = source.query().filter(|q| self.may_ask_all(q)) {
+        let whole = t.stored.source.as_ref().and_then(DynSource::query);
+        let q = source
+            .query()
+            .filter(|_| whole.is_some_and(|w| self.may_ask_all(w)));
+        if let Some(q) = q {
             return Ok((t, keep_of(&source), q.clone()));
         }
         let why = "This question reads a table that you may not see, so you cannot change it. Ask \
@@ -112,7 +118,7 @@ impl Page {
     /// Fill the summary table `row`: by a worker, else in this request.
     pub(super) async fn start_refresh(&self, row: &DynTable) -> Result<(), Response> {
         let Some(queue) = Queue::of(self) else {
-            let done = self.tables.refresh(&stored(&row.name)).await;
+            let done = refresh_shown(&row.name, &self.console.specs, self.pool()).await;
             return done.map(drop).map_err(|e| self.refused(&e));
         };
         let (id, job) = (id_of(row), RefreshSummary::new(&*row.name));
@@ -241,7 +247,10 @@ pub(super) async fn change_form(page: Page) -> Answer {
     let sources = page.sources().await?;
     let mut form = Question::of(&query);
     keep.clone_into(&mut form.keep);
-    show(&page, &form, &sources, Some(&t.row), None, None).await
+    // What it read of a hidden column is left out, and said.
+    let less = t.stored.source != t.spec.source;
+    let less = less.then(|| Refused::Whole((StatusCode::OK, HIDDEN.to_owned())));
+    show(&page, &form, &sources, Some(&t.row), less, None).await
 }
 
 pub(super) async fn change(page: Page) -> Answer {
@@ -317,11 +326,8 @@ async fn save(
         let field = field.to_owned();
         Refused::Field(Misfit { field, why })
     };
-    let name = match was {
-        Some(t) => {
-            page.fresh(t)?;
-            stored(&t.name)
-        }
+    let (tables, name) = match was {
+        Some(t) => (page.fresh(t)?, stored(&t.name)),
         None => {
             table_label(&form.label).map_err(|why| at("label", why))?;
             let typed = if form.name.is_empty() {
@@ -330,12 +336,13 @@ async fn save(
                 &form.name
             };
             let name = table_name(page.console.rules.prefix(), typed);
-            name.map_err(|why| at("name", why))?
+            let name = name.map_err(|why| at("name", why))?;
+            (page.tables.clone(), name)
         }
     };
     let q = query_of(page, form, sources)?;
     let reader = page.reader(&q).await?;
-    let (tables, label) = (&page.tables, &form.label);
+    let label = &form.label;
     let saved = match (was, &*form.keep) {
         (Some(_), _) => tables.change_query(&name, &q, &reader).await,
         (None, "summary") => tables.create_summary(&name, &q, label, &reader).await,
@@ -355,6 +362,7 @@ pub(super) async fn refresh(page: Page) -> Answer {
 pub(super) async fn when(page: Page) -> Answer {
     let (t, _) = page.summary().await?;
     page.fresh(&t.row)
+        .map(drop)
         .map_err(|(status, why)| alert(&page.ctx, status, &why))?;
     #[cfg(feature = "schedules")]
     timetable::save(&page, &t.row).await?;
@@ -432,17 +440,20 @@ pub(super) async fn notes(page: &Page) -> Vec<DynRefresh> {
     })
 }
 
-/// The card about the question on the page of `row`; null for what has none.
+/// The card about the question on the page of `row`, whose spec is `stored` and
+/// for people `spec`; null for what has none.
 pub(super) async fn card(
     page: &Page,
     row: &DynTable,
-    spec: &DynModelSpec,
+    [stored, spec]: [&DynModelSpec; 2],
     all: &[DynTable],
 ) -> Value {
-    let with_query = spec.source.as_ref().and_then(|s| Some((s, s.query()?)));
-    let Some((source, q)) = with_query else {
+    let with_query = |s: &'_ DynModelSpec| s.source.as_ref().and_then(DynSource::query).cloned();
+    let (Some(source), Some(q), Some(shown)) = (&spec.source, with_query(stored), with_query(spec))
+    else {
         return Value::Null;
     };
+    let (q, shown) = (&q, &shown);
     // Who may not see a table learns nothing of its columns.
     let open = page.may_ask_all(q);
     let named = |t: &DynIdent| {
@@ -450,11 +461,11 @@ pub(super) async fn card(
         found.map(|r| json!({ "label": page.label(r), "url": page.url_of(r, "") }))
     };
     let mut out = json!({
-        "keep": keep_of(source), "open": open,
+        "keep": keep_of(source), "open": open, "hidden": (q != shown).then_some(HIDDEN),
         "tables": q.tables().map(named).collect::<Vec<_>>(),
     });
     if open {
-        let form = Question::of(q);
+        let form = Question::of(shown);
         let word = |show: &str| {
             SHOWS
                 .iter()
@@ -477,17 +488,19 @@ pub(super) async fn card(
         out["with_deleted"] = json!(form.deleted);
     }
     if !source.is_view() {
-        out["refresh"] = refresh_json(page, row, open).await;
+        // So can the name of a hidden column.
+        let told = open && (q == shown || page.is_trusted());
+        out["refresh"] = refresh_json(page, row, told).await;
     }
     out
 }
 
-async fn refresh_json(page: &Page, row: &DynTable, open: bool) -> Value {
+async fn refresh_json(page: &Page, row: &DynTable, told: bool) -> Value {
     let notes = notes(page).await;
     let note = notes.iter().find(|n| n.summary_id == id_of(row));
     let fill = Fill::of(note);
     // The database's words can quote a value of a table behind it.
-    let error = note.and_then(|n| n.error.as_ref()).filter(|_| open);
+    let error = note.and_then(|n| n.error.as_ref()).filter(|_| told);
     #[cfg(feature = "schedules")]
     let times = timetable::json(page, row).await;
     #[cfg(not(feature = "schedules"))]

@@ -415,7 +415,7 @@ async fn a_refused_table_leaves_nothing() {
         let named = DynIndex::new(id("ud_t"), vec![id("id")]);
         let why = e.create(&table("ud_w", vec![]).index(named), "").await;
         assert!(
-            refused!(why, InvalidSpec, at).contains("is used by"),
+            refused!(why, NameTaken, at).contains("is used by table ud_t"),
             "{at}"
         );
         assert_eq!(e.list().await.unwrap().len(), 1, "{at}");

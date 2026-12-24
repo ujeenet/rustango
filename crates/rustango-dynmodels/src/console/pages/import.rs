@@ -191,9 +191,13 @@ impl Rows {
     }
 
     /// The columns a file may go to. A link to a table this user may not open
-    /// is not one: the answer would tell which rows are there.
+    /// is not one: the answer would tell which rows are there. Nor is the one
+    /// that marks a row as deleted, for who may not delete.
     fn fields(&self) -> Vec<&'static FieldSchema> {
+        let mark = self.model.schema().soft_delete_column;
+        let mark = mark.filter(|_| !self.page.may_lose(&self.row.name));
         let closed = |f: &FieldSchema| match f.relation {
+            _ if mark == Some(f.column) => true,
             Some(Relation::Fk { to, .. } | Relation::O2O { to, .. }) => {
                 !self.page.ctx.holds(to, "view")
             }

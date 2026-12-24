@@ -24,8 +24,9 @@ pub(super) async fn show(page: Page) -> Answer {
         true => notes(&page).await,
         false => Vec::new(),
     };
+    let hidden = page.hidden().await?;
     for t in &all {
-        let spec = page.spec_of(t).ok();
+        let spec = t.table_spec().ok().map(|s| hidden.mark(s));
         let ready = t.state == DynState::Ready;
         let mut one = json!({
             "url": page.url_of(t, ""), "label": page.label(t), "name": t.name, "ready": ready,

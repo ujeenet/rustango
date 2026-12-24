@@ -159,6 +159,21 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         in_tenant_schema(self.schema, run).await
     }
 
+    /// [`Self::rows`], which MySQL and MariaDB stop after `limit`; the others
+    /// know it from [`within`].
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn rows_within(
+        self,
+        mut query: SelectQuery,
+        cells: &[Cell<'_>],
+        limit: std::time::Duration,
+    ) -> Result<Vec<Value>, ExecError> {
+        query.run_time_limit = Some(limit);
+        self.rows(&query, cells).await
+    }
+
     /// The first rows of a view's or a summary table's query, before it is saved.
     ///
     /// # Errors

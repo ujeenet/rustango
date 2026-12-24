@@ -66,13 +66,13 @@ async fn try_index(
         only.look_at_test(page, t, &some).await?;
         return Ok(None);
     }
-    page.fresh(&t.row)?;
+    let tables = page.fresh(&t.row)?;
     let taken = |name: &str| part_is_taken(name, &t.spec.table, rows);
     let mut index = form.index(&t.spec, &taken).map_err(unfit)?;
     if let Some(some) = some {
         index = index.only(some);
     }
-    let made = page.tables.add_index(&t.spec.table, index).await;
+    let made = tables.add_index(&t.spec.table, index).await;
     made.map(Some).map_err(|e| page.explain(&e))
 }
 
@@ -146,11 +146,11 @@ async fn try_rule(
         the.look_at_test(page, t, &condition).await?;
         return Ok(None);
     }
-    page.fresh(&t.row)?;
+    let tables = page.fresh(&t.row)?;
     let taken = |name: &str| part_is_taken(name, &t.spec.table, rows);
     let check = form.check(&t.spec, condition, &taken).map_err(unfit)?;
     let new = t.stored.clone().check(check);
-    let made = page.tables.apply(&t.stored, &new, DataLoss::Refuse).await;
+    let made = tables.apply(&t.stored, &new, DataLoss::Refuse).await;
     made.map(Some).map_err(|e| page.explain(&e))
 }
 

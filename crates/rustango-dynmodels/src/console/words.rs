@@ -186,6 +186,11 @@ fn plain(why: &str) -> String {
     format!("{}{}.", first.unwrap_or_default(), chars.as_str())
 }
 
+/// About a view or a summary table that is older than an option of the app.
+pub(super) const HIDDEN: &str =
+    "Its question reads a column that the app hides now. What came from it is not shown, and a \
+     summary table is not refreshed. Change the question.";
+
 /// The status and plain words for `e`. What the database said goes to the log only.
 pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
     use DynModelError as E;
@@ -214,6 +219,19 @@ pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
             "`{what}` is still used by: {}. Remove that first.",
             by.join(", ")
         )),
+        E::NameTaken { name, by } => conflict(format!(
+            "The name `{name}` is used by {by}. Choose another one."
+        )),
+        E::Breaks { by, why, .. } if why.is_empty() => {
+            conflict(format!("After this change, {by} could not read it."))
+        }
+        E::Breaks { by, why, .. } => {
+            conflict(format!("After this change, {by} could not read it: {why}."))
+        }
+        E::HiddenColumn { .. } => conflict(HIDDEN.to_owned()),
+        E::Refreshed { .. } => {
+            conflict("The table was refreshed while it was read. Read it again.".to_owned())
+        }
         E::Stale { .. } => conflict(
             "Someone else changed this table a moment ago. Look at it again, then repeat your \
              change."
