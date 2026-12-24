@@ -19,6 +19,7 @@ impl DynModel {
             fields,
             &self.pin,
             self.links.rules.clone(),
+            std::sync::Arc::new(self.clone()),
         );
         Ok(match self.read_only {
             true => set.read_only(),

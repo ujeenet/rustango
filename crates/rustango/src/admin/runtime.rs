@@ -211,6 +211,67 @@ pub(crate) async fn find(mut state: AppState, parts: &mut Parts) -> Result<AppSt
     Ok(state)
 }
 
+/// Run `delete` of rows of `table`; for a runtime table it also follows the
+/// links of that table, which are in the database only.
+pub(crate) async fn with_links(
+    state: &AppState,
+    table: &str,
+    delete: impl std::future::Future<Output = Result<Response, AdminError>>,
+) -> Result<Response, AdminError> {
+    let model = state.runtime.page(table).map(|p| p.model);
+    let model = model.filter(|m| m.soft_delete_column.is_none());
+    match (finder(state), model) {
+        (Some(finder), Some(model)) => {
+            let links = finder.links(model, &state.pool).await;
+            let links = links.map_err(|e| refused(table, e))?;
+            links.scope(delete).await
+        }
+        _ => delete.await,
+    }
+}
+
+/// What deleting `rows` of the runtime table `model` does to other tables,
+/// in words, for the page that asks first: "3 rows of Orders are deleted too".
+pub(crate) async fn goes_along(
+    state: &AppState,
+    model: &'static ModelSchema,
+    rows: crate::core::WhereExpr,
+) -> Result<Vec<String>, AdminError> {
+    use crate::orm::audit::cascade::{cascaded_rows, Cascaded};
+    if state.runtime.page(model.table).is_none() || model.soft_delete_column.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut tx = crate::sql::write_tx(&state.pool).await?;
+    let mut found: Vec<(&'static ModelSchema, Cascaded, i64)> = Vec::new();
+    for (child, reached, how) in cascaded_rows(&mut tx, model, rows).await? {
+        let count = crate::core::CountQuery::new(child, reached);
+        let n = crate::sql::count_rows_on(&mut *tx, &count).await?;
+        match found
+            .iter_mut()
+            .find(|(c, h, _)| c.table == child.table && *h == how)
+        {
+            Some((_, _, all)) => *all += n,
+            None => found.push((child, how, n)),
+        }
+    }
+    tx.commit().await?;
+    let named = |table: &str| {
+        let known = state.runtime.names.iter().find(|t| t.name == table);
+        known.map_or_else(|| table.to_owned(), |t| t.label.clone())
+    };
+    let say = |(child, how, n): (&'static ModelSchema, Cascaded, i64)| {
+        let rows = if n == 1 { "row" } else { "rows" };
+        let does = match (how, n) {
+            (Cascaded::Deleted, 1) => "is deleted too",
+            (Cascaded::Deleted, _) => "are deleted too",
+            (Cascaded::Set, 1) => "loses its link",
+            (Cascaded::Set, _) => "lose their link",
+        };
+        format!("{n} {rows} of {} {does}", named(child.table))
+    };
+    Ok(found.into_iter().filter(|f| f.2 > 0).map(say).collect())
+}
+
 /// Whether the page may show the rows its links point to: the list, one row
 /// and the forms do.
 fn shows_links(parts: &Parts) -> bool {

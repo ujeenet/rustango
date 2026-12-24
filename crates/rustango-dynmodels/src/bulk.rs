@@ -149,11 +149,17 @@ impl DynModel {
         by: Option<&[&'static str]>,
         pool: &Pool,
     ) -> Result<(), DynModelError> {
-        let by = by.zip(self.schema.soft_delete_column);
         let mut before = 0;
         for q in batches {
-            let Some((by, deleted)) = by else {
-                self.on(pool)?.insert_many(q).await?;
+            let same = match by {
+                Some(by) if self.schema.audit_track.is_some() => {
+                    let parts = q.rows.chunks(KEYS);
+                    parts.map(|rows| same_key(&q.columns, rows, by)).collect()
+                }
+                _ => Vec::new(),
+            };
+            let Some((by, deleted)) = by.zip(self.schema.soft_delete_column) else {
+                self.on(pool)?.insert_many(q, same).await?;
                 continue;
             };
             let mark = matches!(&q.on_conflict, Some(ConflictClause::DoUpdate { update_columns, .. })
@@ -165,7 +171,7 @@ impl DynModel {
                 self.refuse_deleted(&columns, &rows, by, before, pool)
                     .await?;
             }
-            self.on(pool)?.insert_many(q).await?;
+            self.on(pool)?.insert_many(q, same).await?;
             if !mark {
                 self.refuse_deleted(&columns, &rows, by, before, pool)
                     .await?;
@@ -211,26 +217,8 @@ impl DynModel {
     ) -> Result<bool, DynModelError> {
         let deleted = self.schema.soft_delete_column.expect("asked for one");
         let deleted = self.field_named(deleted)?;
-        let of = |row: &Vec<SqlValue>, c: &str| {
-            let at = columns.iter().position(|n| *n == c);
-            row[at.expect("a row has its key")].clone()
-        };
-        let keys = match by {
-            [one] => {
-                let values = rows.iter().map(|r| of(r, one)).collect();
-                Filter::new(one, Op::In, SqlValue::List(values)).into()
-            }
-            _ => WhereExpr::Or(
-                rows.iter()
-                    .map(|r| {
-                        let parts = by.iter().map(|c| Filter::new(c, Op::Eq, of(r, c)).into());
-                        WhereExpr::And(parts.collect())
-                    })
-                    .collect(),
-            ),
-        };
         let mut q = SelectQuery::new(self.schema);
-        q.where_clause = keys;
+        q.where_clause = same_key(columns, rows, by);
         q.projection = Some(vec![deleted.column]);
         let mut lock = LockMode::default();
         lock.silent_on_sqlite = true;
@@ -257,5 +245,27 @@ impl DynModel {
         })
         .await?;
         Ok(rows.len() as u64)
+    }
+}
+
+/// The stored rows with the same `by` as one of `rows`.
+fn same_key(columns: &[&'static str], rows: &[Vec<SqlValue>], by: &[&'static str]) -> WhereExpr {
+    let of = |row: &Vec<SqlValue>, c: &str| {
+        let at = columns.iter().position(|n| *n == c);
+        row[at.expect("a row has its key")].clone()
+    };
+    match by {
+        [one] => {
+            let values = rows.iter().map(|r| of(r, one)).collect();
+            Filter::new(one, Op::In, SqlValue::List(values)).into()
+        }
+        _ => WhereExpr::Or(
+            rows.iter()
+                .map(|r| {
+                    let parts = by.iter().map(|c| Filter::new(c, Op::Eq, of(r, c)).into());
+                    WhereExpr::And(parts.collect())
+                })
+                .collect(),
+        ),
     }
 }

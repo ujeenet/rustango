@@ -76,7 +76,9 @@ impl Rows {
         let refused = |e: DynModelError| page.refused(&e);
         let row = page.tables.get(table.table).await.map_err(refused)?;
         let specs = &page.console.specs;
-        let found = specs.for_admin(table.table, &|_| false, page.pool()).await;
+        let found = specs
+            .for_admin(table.table, &|_| false, (true, page.pool()))
+            .await;
         let found = found.map_err(refused)?;
         let gone = || page.gone("There is no such table. It may have been dropped.");
         let model = found.ok_or_else(gone)?.model;

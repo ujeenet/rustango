@@ -61,7 +61,7 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 - CSV: `CsvImport::new().columns(file)?` guesses columns, `.preview(&model, file, 20)?` checks, `.update_by(&["email"]).keep_good_rows().resume_as("upload-7").run(&model, file, pool).await?` imports (in a job too). `CsvExport::new().write(query, &mut out, pool).await?`.
 - `TableRules`: `max_tables(200)`, `max_changes_per_day(500)`. `history(name, limit)` tells who changed what.
 - Pages for people: feature `console`, once at start `Console::with_rules(rules)?.install()?`. They make, share, change and drop tables at `/admin/dyn_table`, type formulas, and export rows. For the CSV import also `.storage(disk)` and `.jobs(&queue).await` before `install`, in the workers too.
-- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)` with `.require_auth(..)`.
+- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)` with `.require_auth(..)`. Audit each row: `.options(ReflectOptions::default().audit_all())` on `DynSpecs` or `Console`.
 
 ## Errors
 

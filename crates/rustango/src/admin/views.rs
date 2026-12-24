@@ -3865,6 +3865,22 @@ pub(crate) async fn delete_submit(
     Path((table, pk_raw)): Path<(String, String)>,
     state: AppState,
 ) -> Result<Response, AdminError> {
+    let named = table.clone();
+    let delete = delete_row(parts, (table, pk_raw), state.clone());
+    #[cfg(feature = "_dynmodels")]
+    return super::runtime::with_links(&state, &named, delete).await;
+    #[cfg(not(feature = "_dynmodels"))]
+    {
+        let _ = (named, state);
+        delete.await
+    }
+}
+
+async fn delete_row(
+    parts: axum::http::request::Parts,
+    (table, pk_raw): (String, String),
+    state: AppState,
+) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
     // A grant write's grantor, with what an app source grants it, read before its tx.
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
@@ -4223,6 +4239,7 @@ fn confirm_delete(
     rows: &[serde_json::Value],
     pk_field: &'static FieldSchema,
     list: &ListQuery,
+    along: &[String],
 ) -> String {
     let selected: Vec<String> = rows
         .iter()
@@ -4233,6 +4250,7 @@ fn confirm_delete(
         "count": selected.len(),
         "selected": selected,
         "soft": model.soft_delete_column.is_some(),
+        "along": along,
         "list_url": list.url(),
         "list_query": list.suffix(),
     });
@@ -4257,6 +4275,23 @@ fn confirm_delete(
 pub(crate) async fn action_submit(
     parts: axum::http::request::Parts,
     Path(table): Path<String>,
+    state: AppState,
+    body: axum::body::Bytes,
+) -> Result<Response, AdminError> {
+    let named = table.clone();
+    let action = run_action(parts, table, state.clone(), body);
+    #[cfg(feature = "_dynmodels")]
+    return super::runtime::with_links(&state, &named, action).await;
+    #[cfg(not(feature = "_dynmodels"))]
+    {
+        let _ = (named, state);
+        action.await
+    }
+}
+
+async fn run_action(
+    parts: axum::http::request::Parts,
+    table: String,
     state: AppState,
     body: axum::body::Bytes,
 ) -> Result<Response, AdminError> {
@@ -4353,7 +4388,14 @@ pub(crate) async fn action_submit(
 
     let is_delete = matches!(write, BulkWrite::Delete);
     if is_delete && ask {
-        let html = confirm_delete(&state, model, &before_rows, pk_field, &list);
+        #[cfg(feature = "_dynmodels")]
+        let along = {
+            let keys = Filter::new(pk_field.column, Op::In, SqlValue::List(pk_values.clone()));
+            super::runtime::goes_along(&state, model, WhereExpr::Predicate(keys)).await?
+        };
+        #[cfg(not(feature = "_dynmodels"))]
+        let along: [String; 0] = [];
+        let html = confirm_delete(&state, model, &before_rows, pk_field, &list, &along);
         return Ok(Html(html).into_response());
     }
     let audit_op = match (is_delete, model.soft_delete_column) {

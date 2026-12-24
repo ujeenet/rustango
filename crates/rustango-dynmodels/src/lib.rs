@@ -19,6 +19,7 @@ mod expr;
 mod formula;
 mod ident;
 mod join;
+mod links;
 mod model;
 mod names;
 mod patch;

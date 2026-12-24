@@ -9,9 +9,9 @@ use serde_json::{Map, Value};
 use super::{DynModel, DynModelError, DynRow};
 use rustango::__dynmodels::JsonBody;
 use rustango::core::{
-    Assignment, DeleteQuery, FieldSchema, InsertQuery, SqlValue, UpdateQuery, WhereExpr,
+    Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, Op, SqlValue, UpdateQuery, WhereExpr,
 };
-use rustango::sql::{Pool, ReusableExecutor};
+use rustango::sql::{Pool, ReusableExecutor, SqlExecutor};
 
 /// A write. Boxed as `Send` here, for any executor: a caller's own future then
 /// needs no proof about the executor, and it can be spawned.
@@ -264,19 +264,43 @@ impl DynModel {
         Box::pin(async move {
             self.check_writable()?;
             self.on(exec.again())?;
+            let key = pk.clone();
             let where_clause = self.by_pk(pk)?;
             let n = match self.schema.soft_delete_column {
                 Some(col) => {
                     let stamp = Assignment::new(col, SqlValue::DateTime(chrono::Utc::now()));
                     let q = UpdateQuery::new(self.schema, vec![stamp], where_clause);
-                    self.on(exec.again())?.update(&q).await?
+                    let row = Filter::new(self.key()?.column, Op::Eq, key).into();
+                    self.on(exec.again())?.mark_deleted(&q, row).await?
                 }
                 None => {
                     let q = DeleteQuery::new(self.schema, where_clause);
-                    self.on(exec.again())?.delete(&q).await?
+                    self.remove(q, exec.again()).await?
                 }
             };
             Ok(n > 0)
         })
+    }
+
+    /// Run `query`. When a row it takes may be in the audit log, first find the
+    /// tables that link to this one.
+    pub(crate) async fn remove<'c, E: SqlExecutor<'c>>(
+        &self,
+        query: DeleteQuery,
+        exec: E,
+    ) -> Result<u64, DynModelError> {
+        let run = self.on(exec)?;
+        if !self.may_log() {
+            return Ok(run.delete(&query).await?);
+        }
+        let model = self.clone();
+        run.in_tx(move |tx| {
+            Box::pin(async move {
+                let links = model.row_links(tx).await?;
+                let delete = async { model.on(&mut *tx)?.delete(&query).await.map_err(Into::into) };
+                links.scope(delete).await
+            })
+        })
+        .await
     }
 }

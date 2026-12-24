@@ -24,6 +24,7 @@
         <input type="hidden" name="_list" value="{{ list_query }}">
         {% for pk in selected %}<input type="hidden" name="_selected" value="{{ pk }}">{% endfor %}
         <p>{% if count == 1 %}1 row{% else %}{{ count }} rows{% endif %} of {{ model.label_plural | default(value=model.name) }} will be deleted.{% if not soft %} This cannot be undone.{% endif %}</p>
+        {% if along %}<ul>{% for line in along %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
         <p class="action-row">
             <button type="submit" class="btn btn-danger-solid">Delete {{ count }} row{% if count != 1 %}s{% endif %}</button>
             <a class="btn btn-secondary" href="{{ list_url }}">Cancel</a>

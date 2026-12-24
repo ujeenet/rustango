@@ -1,5 +1,8 @@
 //! The four rights of a table made in the admin, and its audit entry.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use axum::http::request::Parts;
 use rustango::__dynmodels::held_now;
 use rustango::admin::{AdminSession, AdminViewCtx};
@@ -10,7 +13,8 @@ use rustango::sql::{atomic, ExecError, Pool};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::DynTable;
+use super::words::step_text;
+use crate::{DynChange, DynModelError, DynStep, DynTable};
 
 pub(super) const ACTIONS: [&str; 4] = ["view", "add", "change", "delete"];
 
@@ -264,8 +268,8 @@ impl Person {
     }
 }
 
-/// Write `op` on `row` to the audit log, with `what` was done, as the user of this request.
-pub(super) async fn record(row: &DynTable, op: AuditOp, what: &str, pool: &Pool) {
+/// The audit entry of `op` on `row`, with `what` was done, by the user of this request.
+pub(super) fn entry(row: &DynTable, op: AuditOp, what: &str) -> PendingEntry {
     let id = row.id.get().map(ToString::to_string).unwrap_or_default();
     let what = audit::snapshot_changes(&[
         ("change", json!(what)),
@@ -274,9 +278,30 @@ pub(super) async fn record(row: &DynTable, op: AuditOp, what: &str, pool: &Pool)
         ("version", json!(row.version)),
     ]);
     let source = audit::current_source();
-    let entry = PendingEntry::new(DynTable::SCHEMA.table, id, op, source, what);
-    // The table is changed already, so a lost entry can only be logged.
-    if let Err(e) = audit::emit_one(pool, &entry).await {
-        tracing::error!(target: "rustango::dynmodels", table = %row.name, error = %e, "audit entry");
+    PendingEntry::new(DynTable::SCHEMA.table, id, op, source, what)
+}
+
+/// Write a change of a table to the audit log, in the transaction that ends it.
+pub(super) fn changed<'a>(
+    row: &'a DynTable,
+    change: &'a DynChange,
+    steps: &'a [DynStep],
+    pool: &'a Pool,
+) -> Pin<Box<dyn Future<Output = Result<(), DynModelError>> + Send + 'a>> {
+    let op = match (&change.before, &change.after) {
+        (None, _) => AuditOp::Create,
+        (_, None) => AuditOp::Delete,
+        _ => AuditOp::Update,
+    };
+    let said: Vec<String> = told(steps).iter().map(step_text).collect();
+    let entry = entry(row, op, &said.join(", "));
+    Box::pin(async move { Ok(audit::emit_one(pool, &entry).await?) })
+}
+
+/// The steps people asked for: a rename changes more than its name.
+pub(super) fn told(steps: &[DynStep]) -> &[DynStep] {
+    match steps.first() {
+        Some(DynStep::RenameTable { .. } | DynStep::RenameColumn { .. }) => &steps[..1],
+        _ => steps,
     }
 }

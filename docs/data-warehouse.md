@@ -1322,6 +1322,13 @@ pub fn warehouse_api() -> Result<axum::Router, DynModelError> {
 A link is safe here too. Somebody may write orders but not see customers. Then they cannot put a new customer into an
 order: each number gets the same answer, so nobody can find out which customers there are.
 
+Deleting follows the links as well. A customer takes its orders along (`Cascade`)? Then the caller also needs
+`ud_orders.delete`. With `SetNull` it is `ud_orders.change`. Without it the answer is 403 and nothing is deleted. The
+admin asks for the same rights.
+
+Who changed which row? Say `DynSpecs::new::<DynTable>("ud_")?.options(ReflectOptions::default().audit_all())`, and each
+write over REST is in the [audit log](runtime-models.md#who-changed-what).
+
 Do not forget `.require_auth(..)`. It finds out who is calling. Without it nobody is signed in, so every answer is a
 refusal.
 

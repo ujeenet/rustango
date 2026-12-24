@@ -1099,6 +1099,7 @@ impl Run<'_> {
         let moved = (name != row.name).then_some(name);
         let on = pool.clone();
         let held = Held::on(&pool).await?;
+        let (log, steps) = (self.editor.log, p.steps);
         atomic(&pool, move |_tx| {
             Box::pin(async move {
                 let pool = &on;
@@ -1122,6 +1123,9 @@ impl Run<'_> {
                 }
                 let mut change = change;
                 change.insert(pool).await?;
+                if let Some(log) = log {
+                    log(&row, &change, &steps, pool).await?;
+                }
                 Ok::<_, DynModelError>(row)
             })
         })

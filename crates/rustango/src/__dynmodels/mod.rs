@@ -8,27 +8,32 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::core::{
     intern, is_framework_table, is_temp_table_name, AggregateQuery, BulkInsertQuery, CountQuery,
     DecimalSpec, DeleteQuery, FieldSchema, FieldType, GenericM2MEntry, InsertQuery, Model,
-    ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery,
+    ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
 use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding, FormError};
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::v2::typemap;
+use crate::orm::audit::{self, runtime};
 use crate::query::QuerySet;
 use crate::sql::executor::row_to_json::Cell as RowCell;
 use crate::sql::schema_alias::{self, in_tenant_schema};
-use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError, SqlExecutor};
+use crate::sql::{
+    DialectKind, ExecError, Pool, PoolId, PoolRef, PoolTx, SchemaAliasError, SqlExecutor,
+};
 
 #[cfg(feature = "admin")]
 mod admin;
 mod ddl;
 mod limit;
+mod links;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod web;
 #[cfg(feature = "admin")]
@@ -44,6 +49,7 @@ pub use ddl::{
     TableChange, ViewChange,
 };
 pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};
+pub use links::{alias_of, Below, FindLinks, LiveLinks, RowLinks};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -99,6 +105,39 @@ impl TenantPin {
         (exec.pool_addr() == Some(self.pool.addr())).then(|| Pinned {
             exec,
             schema: self.schema.clone(),
+        })
+    }
+
+    /// A model of `table`, which is where the table of `like` is; else as
+    /// [`TablePlace::model`]. It asks the database nothing.
+    ///
+    /// # Errors
+    /// [`BudgetSpent`].
+    pub fn model_beside(
+        &self,
+        like: &'static ModelSchema,
+        table: &str,
+        (interner, shape): (&Interner, &[u8]),
+        build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
+    ) -> Result<&'static ModelSchema, BudgetSpent> {
+        self.model_at((table, like.table_schema), (interner, shape), build)
+    }
+
+    fn model_at(
+        &self,
+        (table, named): (&str, Option<&str>),
+        (interner, shape): (&Interner, &[u8]),
+        build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
+    ) -> Result<&'static ModelSchema, BudgetSpent> {
+        let place = named.map(|n| format!("in {n}")).unwrap_or_default();
+        let key = intern::key(&[b"dyn", table.as_bytes(), place.as_bytes(), shape]);
+        interner.built(self.owner.as_deref(), key, |leak| {
+            let mut schema = build(leak);
+            // Hex only: it goes in a comment.
+            schema.shape = Some(leak.str(&crate::hex::hex_encode(&key[..6])));
+            schema.table = leak.str(table);
+            schema.table_schema = named.map(|n| leak.str(n));
+            schema
         })
     }
 }
@@ -210,7 +249,8 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         in_tenant_schema(self.schema, run).await
     }
 
-    /// Insert one row; returns its key.
+    /// Insert one row; returns its key. This and the other writes also write
+    /// the audit entries of a model with `audit_track`.
     ///
     /// # Errors
     /// [`ExecError`].
@@ -220,16 +260,38 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         pk: &'static FieldSchema,
     ) -> Result<SqlValue, ExecError> {
         query.returning = vec![pk.column];
+        if runtime::audits(query.model) {
+            let work = self.in_tx(move |tx| {
+                Box::pin(async move { audit::insert_tx_on(tx, &query, pk).await })
+            });
+            return work.await;
+        }
         let run = crate::sql::executor::insert_returning_on(query.clone(), self.exec);
         let returning = in_tenant_schema(self.schema, run).await?;
         crate::sql::inserted_pk(&query, &returning, pk)
     }
 
-    /// Insert many rows, in statements as large as the database takes.
+    /// Insert many rows, in statements as large as the database takes. When
+    /// `query` updates the rows that are there, `same` finds those, in parts.
     ///
     /// # Errors
     /// [`ExecError`].
-    pub async fn insert_many(self, query: BulkInsertQuery) -> Result<(), ExecError> {
+    pub async fn insert_many(
+        self,
+        query: BulkInsertQuery,
+        same: Vec<WhereExpr>,
+    ) -> Result<(), ExecError> {
+        if runtime::audits(query.model) {
+            let work = self.in_tx(move |tx| {
+                Box::pin(async move {
+                    match query.on_conflict {
+                        Some(_) => runtime::upsert(tx, query, &same).await,
+                        None => runtime::insert_many(tx, &query).await,
+                    }
+                })
+            });
+            return work.await;
+        }
         let run = crate::sql::executor::bulk_insert_owned_on(query, self.exec);
         in_tenant_schema(self.schema, run).await.map(drop)
     }
@@ -237,14 +299,65 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
     /// # Errors
     /// [`ExecError`].
     pub async fn update(self, query: &UpdateQuery) -> Result<u64, ExecError> {
+        if runtime::audits(query.model) {
+            let query = query.clone();
+            let work =
+                self.in_tx(move |tx| Box::pin(async move { runtime::update(tx, &query).await }));
+            return work.await;
+        }
         in_tenant_schema(self.schema, crate::sql::update_on(query, self.exec)).await
     }
 
     /// # Errors
     /// [`ExecError`].
     pub async fn delete(self, query: &DeleteQuery) -> Result<u64, ExecError> {
+        if runtime::audits(query.model) {
+            let query = query.clone();
+            let work =
+                self.in_tx(move |tx| Box::pin(async move { runtime::delete(tx, &query).await }));
+            return work.await;
+        }
         let run = crate::sql::executor::delete_on(query, self.exec);
         in_tenant_schema(self.schema, run).await
+    }
+
+    /// Mark rows as deleted by `stamp`; `rows` finds them after it too.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn mark_deleted(
+        self,
+        stamp: &UpdateQuery,
+        rows: WhereExpr,
+    ) -> Result<u64, ExecError> {
+        if !runtime::audits(stamp.model) {
+            return self.update(stamp).await;
+        }
+        let stamp = stamp.clone();
+        let work = self.in_tx(move |tx| {
+            Box::pin(async move {
+                let rows = (rows.clone(), rows);
+                audit::remove_rows_tx(tx, stamp.model, rows, Some(&stamp)).await
+            })
+        });
+        work.await
+    }
+
+    /// Run `work` in one transaction, or a savepoint of the open one.
+    ///
+    /// # Errors
+    /// Those of `work`.
+    pub async fn in_tx<T, X>(
+        self,
+        work: impl for<'t, 'p> FnOnce(&'t mut PoolTx<'p>) -> BoxFuture<'t, Result<T, X>>
+            + Send
+            + 'static,
+    ) -> Result<T, X>
+    where
+        T: Send + 'static,
+        X: From<ExecError> + Send + 'static,
+    {
+        in_tenant_schema(self.schema, self.exec.in_tx(Box::new(work))).await
     }
 }
 
@@ -335,21 +448,8 @@ impl TablePlace {
         shape: &[u8],
         build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
     ) -> Result<(&'static ModelSchema, TenantPin), BudgetSpent> {
-        let named = self.named.as_deref().map(|n| format!("in {n}"));
-        let key = intern::key(&[
-            b"dyn",
-            self.at.table.as_bytes(),
-            named.unwrap_or_default().as_bytes(),
-            shape,
-        ]);
-        let schema = interner.built(self.pin.owner.as_deref(), key, |leak| {
-            let mut schema = build(leak);
-            // Hex only: it goes in a comment.
-            schema.shape = Some(leak.str(&crate::hex::hex_encode(&key[..6])));
-            schema.table = leak.str(&self.at.table);
-            schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
-            schema
-        })?;
+        let at = (self.at.table.as_str(), self.named.as_deref());
+        let schema = self.pin.model_at(at, (interner, shape), build)?;
         Ok((schema, self.pin.clone()))
     }
 }

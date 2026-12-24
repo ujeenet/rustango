@@ -4,6 +4,8 @@ use super::super::form::{table_label, table_name, Asked, Form, KINDS};
 use super::super::words::{condition_text, default_text, kind_of, on_delete_text};
 use super::*;
 use crate::{DataLoss, DynColumn, ReflectOptions};
+use rustango::orm::audit;
+use rustango::sql::atomic;
 
 pub(super) async fn list(page: Page) -> Answer {
     let rows: Vec<Value> = page
@@ -233,9 +235,20 @@ async fn try_rename(page: &Page, t: &Table, label: &str, name: &str) -> Result<D
         let moved = page.tables.rename_table(&t.spec.table, &to).await;
         row = moved.map_err(|e| page.explain(&e))?;
     }
-    let set = page.tables.set_label(&to, label).await;
-    set.map_err(|e| page.explain(&e))?;
+    if label == row.label {
+        return Ok(row);
+    }
     label.clone_into(&mut row.label);
+    let said = format!("Called it {label}");
+    let entry = rights::entry(&row, AuditOp::Update, &said);
+    let (tables, name) = (page.tables.clone(), label.to_owned());
+    let set = atomic(page.pool(), move |_tx| {
+        Box::pin(async move {
+            tables.set_label(&to, &name).await?;
+            Ok::<_, DynModelError>(audit::emit_one(tables.pool(), &entry).await?)
+        })
+    });
+    set.await.map_err(|e| page.explain(&e))?;
     Ok(row)
 }
 

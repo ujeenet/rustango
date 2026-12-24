@@ -1439,6 +1439,107 @@ mod tenants {
         id
     }
 
+    /// A delete that takes or empties rows of other tables, over two links
+    /// too, needs the rights there; one that takes none needs no more.
+    async fn a_delete_needs_the_rights_behind_its_links<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    ) {
+        use rustango::auth::permissions::{set_user_perm, Grantor};
+        use rustango::orm::audit;
+        use rustango::testkit::two_tenants::Side;
+        let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+        for table in ["dyn_l_note", "dyn_l_line", "dyn_l_order"] {
+            drop_table(&ddl, table).await;
+        }
+        let first = [("id", "BIGINT PRIMARY KEY")];
+        let held = ["dyn_l_pa.view", "dyn_l_pa.delete"];
+        let id = table_and_user(tt, Side::A, "dyn_l_pa", &first, &held).await;
+        audit::ensure_table(&ddl).await.unwrap();
+        let q = |s: &str| ddl.dialect().quote_ident(s);
+        for (table, parent, does) in [
+            ("dyn_l_order", "dyn_l_pa", "CASCADE"),
+            ("dyn_l_line", "dyn_l_order", "CASCADE"),
+            ("dyn_l_note", "dyn_l_order", "SET NULL"),
+        ] {
+            let sql = format!(
+                "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {up} BIGINT NULL, \
+                 FOREIGN KEY ({up}) REFERENCES {} ({}) ON DELETE {does})",
+                q(table),
+                q("id"),
+                q(parent),
+                q("id"),
+                up = q("up")
+            );
+            exec(&ddl, &sql).await;
+        }
+        let pool = tt.pool(Side::A).await.unwrap();
+        let read = async |table: &str| {
+            let table = DynIdent::parse("table", table.to_owned()).unwrap();
+            DynModel::reflect(&table, &pool).await.unwrap()
+        };
+        let row = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let parents = read("dyn_l_pa").await;
+        for n in [1, 2, 3] {
+            let one = row(serde_json::json!({"id": n}));
+            parents.insert(&one, &pool).await.unwrap();
+        }
+        for table in ["dyn_l_order", "dyn_l_line", "dyn_l_note"] {
+            let one = row(serde_json::json!({"id": 1, "up": 1}));
+            read(table).await.insert(&one, &pool).await.unwrap();
+        }
+        let names = ["dyn_l_pa", "dyn_l_order", "dyn_l_line", "dyn_l_note"];
+        let all: Vec<(&str, &[&str])> = names.iter().map(|n| (*n, &["id"][..])).collect();
+        let logged = ReflectOptions::default().audit_all();
+        let tables = DynTables::allow(&all).unwrap().options(logged);
+        let app = tenant_app(tt, &DynRouter::new(tables));
+        let a = tt.org(Side::A);
+        let who = Some((id, a, false));
+        let gone = async |n: i64| {
+            let uri = format!("/api/dyn_l_pa/{n}");
+            as_user(&app, "DELETE", &uri, a, who, None).await
+        };
+        assert_eq!(
+            gone(2).await.0,
+            StatusCode::NO_CONTENT,
+            "nothing links to it"
+        );
+        for (right, table) in [
+            ("dyn_l_order.delete", "dyn_l_order"),
+            ("dyn_l_line.delete", "dyn_l_line"),
+            ("dyn_l_note.change", "dyn_l_note"),
+        ] {
+            let (status, body) = gone(1).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "without {right}: {body}");
+            let left = read(table).await.objects().count(&pool).await.unwrap();
+            assert_eq!(left, 1, "without {right}");
+            let id = rustango::auth::UserId::new(id);
+            let given = set_user_perm(Grantor::System, id, right, true, &pool);
+            given.await.unwrap();
+        }
+        let (status, body) = gone(1).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let mut log = Vec::new();
+        for table in names {
+            let of = audit::AuditFilter::default().with_entity_table(Some(table.to_owned()));
+            for e in audit::list(&pool, &of, 100, 0).await.unwrap() {
+                log.push((table, e.operation, e.entity_pk));
+            }
+        }
+        log.sort();
+        let one = |t, op: &str, k: &str| (t, op.to_owned(), k.to_owned());
+        let want = [
+            one("dyn_l_line", "delete", "1"),
+            one("dyn_l_note", "update", "1"),
+            one("dyn_l_order", "delete", "1"),
+            one("dyn_l_pa", "delete", "1"),
+            one("dyn_l_pa", "delete", "2"),
+        ];
+        assert_eq!(log, want);
+        for table in ["dyn_l_note", "dyn_l_line", "dyn_l_order", "dyn_l_pa"] {
+            drop_table(&ddl, table).await;
+        }
+    }
+
     /// Anonymous callers, callers without the action's codename and foreign
     /// tokens are refused before the resolver runs; the codenames are read
     /// once per request, shared by the router and the view.
@@ -1469,16 +1570,16 @@ mod tenants {
         };
         let app = tenant_app(tt, &DynRouter::new(counted(&n)));
         let user = Some((id, a, false));
+        let nobody = Some((none, a, false));
         for (method, uri, who, want) in [
             ("GET", "/api/dyn_ac", None, StatusCode::UNAUTHORIZED),
             ("GET", "/api/dyn_nope", None, StatusCode::UNAUTHORIZED),
-            ("GET", "/api/dyn_nope", user, StatusCode::FORBIDDEN),
-            (
-                "GET",
-                "/api/dyn_ac",
-                Some((none, a, false)),
-                StatusCode::FORBIDDEN,
-            ),
+            // Who may not view a table gets the answer of a missing one.
+            ("GET", "/api/dyn_nope", user, StatusCode::NOT_FOUND),
+            ("GET", "/api/dyn_ac", nobody, StatusCode::NOT_FOUND),
+            ("POST", "/api/dyn_ac", nobody, StatusCode::NOT_FOUND),
+            ("DELETE", "/api/dyn_ac/1", nobody, StatusCode::NOT_FOUND),
+            // Who may view it is told that the rest is not theirs.
             ("POST", "/api/dyn_ac", user, StatusCode::FORBIDDEN),
             ("DELETE", "/api/dyn_ac/1", user, StatusCode::FORBIDDEN),
             (
@@ -1848,6 +1949,7 @@ mod tenants {
         scenarios: [
             tenant_router_checks_the_callers_tenant,
             access_is_checked_before_resolving,
+            a_delete_needs_the_rights_behind_its_links,
             owned_by_scopes_rows_to_the_caller,
             one_table_name_in_two_tenants_never_crosses,
             aliases_resolve_per_tenant,

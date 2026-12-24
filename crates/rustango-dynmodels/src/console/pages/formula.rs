@@ -133,7 +133,7 @@ impl FormulaBox {
         let broke = |e: DynModelError| page.explain(&e);
         let pool = page.pool();
         let specs = &page.console.specs;
-        let found = specs.for_admin(&t.row.name, &|_| false, pool).await;
+        let found = specs.for_admin(&t.row.name, &|_| false, (true, pool)).await;
         let Some(ForAdmin { model, .. }) = found.map_err(broke)? else {
             return Err(page.explain(&DynModelError::NotFound {
                 table: t.row.name.clone(),

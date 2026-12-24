@@ -8,7 +8,7 @@ use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt as _;
 
-use super::{DdlTarget, RuleText, TenantPin};
+use super::{DdlTarget, FindLinks, RuleText, TenantPin};
 use crate::api::viewset::{PinnedRequest, RuntimePin, StaleSchema, ThrottleStore, ViewSet};
 use crate::auth::access::{check_codenames, Caller, Need, Outcome, RequestPerms};
 use crate::core::{JsonAs, ModelSchema};
@@ -146,11 +146,40 @@ impl RequestPin {
     /// The refusal for a caller without `need`; `None` lets them through.
     /// The view's own check reuses the codenames read here.
     pub async fn refusal(&self, parts: &mut Parts, need: CallerNeed<'_>) -> Option<Response> {
+        self.outcome(parts, need).await.refusal()
+    }
+
+    /// [`Self::refusal`] of `{table}.{action}`, which tells a signed-in caller
+    /// without `{table}.view` no more than that nothing is there.
+    pub async fn refusal_on(
+        &self,
+        parts: &mut Parts,
+        table: &str,
+        action: &str,
+    ) -> Option<Response> {
+        // A token of another tenant: the same answer for every table.
+        if let Err(refused) = self.caller(parts) {
+            return refused.refusal();
+        }
+        let name = format!("{table}.{action}");
+        let refused = self.outcome(parts, CallerNeed::Codename(&name)).await;
+        if !matches!(refused, Outcome::Forbidden) {
+            return refused.refusal();
+        }
+        let view = format!("{table}.view");
+        match self.outcome(parts, CallerNeed::Codename(&view)).await {
+            Outcome::Allow => refused.refusal(),
+            Outcome::Forbidden => Some(not_found()),
+            other => other.refusal(),
+        }
+    }
+
+    async fn outcome(&self, parts: &mut Parts, need: CallerNeed<'_>) -> Outcome {
         let caller = match self.caller(parts) {
             Ok(c) => c,
-            Err(refused) => return refused.refusal(),
+            Err(refused) => return refused,
         };
-        let outcome = match need {
+        match need {
             CallerNeed::SignedIn if caller.is_some() => Outcome::Allow,
             CallerNeed::SignedIn => Outcome::Unauthenticated,
             CallerNeed::Codename(name) => {
@@ -162,8 +191,7 @@ impl RequestPin {
                 let perms = RequestPerms::install(&mut parts.extensions);
                 check_codenames(need, caller.as_ref(), &self.0.pool, &perms).await
             }
-        };
-        outcome.refusal()
+        }
     }
 
     /// The caller may set no new value for these link columns: every key gets
@@ -198,19 +226,22 @@ impl Throttle {
 }
 
 /// A ViewSet over a runtime schema. It mounts only on the pin's pool, decodes
-/// strictly and refuses unknown body keys. `rules` are those of its table.
+/// strictly and refuses unknown body keys. `rules` are those of its table, and
+/// `links` finds what a delete of its rows also takes.
 #[must_use]
 pub fn viewset(
     schema: &'static ModelSchema,
     fields: &[&str],
     pin: &TenantPin,
     rules: Arc<[RuleText]>,
+    links: Arc<dyn FindLinks>,
 ) -> ViewSet {
     ViewSet::for_model(schema, fields)
         .pinned(RuntimePin {
             pool: pin.pool.clone(),
             schema: pin.schema.clone(),
             rules,
+            links,
         })
         .strict_bodies(true)
 }

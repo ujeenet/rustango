@@ -518,9 +518,8 @@ impl DynQuerySet {
     /// # Errors
     /// As [`Self::count`].
     pub async fn delete_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<u64, DynModelError> {
-        let run = self.model.on(exec)?;
-        let delete = self.compile_write()?;
-        Ok(run.delete(&delete).await?)
+        let model = self.model.clone();
+        model.remove(self.compile_write()?, exec).await
     }
 
     /// The rows a write touches, as a delete of them.

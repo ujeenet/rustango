@@ -1401,6 +1401,85 @@ pub(crate) async fn is_view(pool: &Pool, at: &TableRef) -> Result<bool, CatalogE
     Ok(!found.is_empty())
 }
 
+/// A foreign key whose `ON DELETE` takes or sets the child's rows. Of a key of
+/// several columns, the first.
+#[cfg(feature = "_dynmodels")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeleteLink {
+    pub(crate) child: String,
+    pub(crate) column: String,
+    pub(crate) parent: String,
+    pub(crate) key: String,
+    /// `SET NULL` or `SET DEFAULT`, not `CASCADE`.
+    pub(crate) sets: bool,
+}
+
+/// Every [`DeleteLink`] in `schema`, or in the connection's own, in one query.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn delete_links<'c, E: crate::sql::SqlExecutor<'c>>(
+    exec: E,
+    schema: Option<&str>,
+) -> Result<Vec<DeleteLink>, crate::sql::ExecError> {
+    let binds = schema.map(t).unwrap_or_default();
+    let own = |named: &'static str, current: &'static str| match schema {
+        Some(_) => named,
+        None => current,
+    };
+    let sql = match exec.dialect().kind() {
+        // A partition repeats the keys of its table.
+        DialectKind::Postgres => format!(
+            "SELECT c.relname::text, a.attname::text, p.relname::text, b.attname::text, \
+             (k.confdeltype <> 'c')::int::int8 FROM pg_constraint k \
+             JOIN pg_class c ON c.oid = k.conrelid JOIN pg_class p ON p.oid = k.confrelid \
+             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.conkey[1] \
+             JOIN pg_attribute b ON b.attrelid = p.oid AND b.attnum = k.confkey[1] \
+             WHERE k.contype = 'f' AND k.confdeltype IN ('c', 'n', 'd') AND k.conparentid = 0 \
+             AND c.relnamespace = {ns} AND p.relnamespace = c.relnamespace ORDER BY 1, 2",
+            ns = own("to_regnamespace($1)", "current_schema()::regnamespace")
+        ),
+        DialectKind::Mysql => format!(
+            "SELECT CAST(k.TABLE_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
+             CAST(k.REFERENCED_TABLE_NAME AS CHAR), CAST(k.REFERENCED_COLUMN_NAME AS CHAR), \
+             CAST(CASE WHEN r.DELETE_RULE = 'CASCADE' THEN 0 ELSE 1 END AS SIGNED) \
+             FROM information_schema.REFERENTIAL_CONSTRAINTS r \
+             JOIN information_schema.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA \
+             AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND k.TABLE_NAME = r.TABLE_NAME \
+             WHERE r.CONSTRAINT_SCHEMA = {db} AND k.ORDINAL_POSITION = 1 \
+             AND k.REFERENCED_TABLE_SCHEMA = k.TABLE_SCHEMA \
+             AND r.DELETE_RULE IN ('CASCADE', 'SET NULL', 'SET DEFAULT') ORDER BY 1, 2",
+            db = own("?", "DATABASE()")
+        ),
+        // It names a table in any case, and leaves out a key it takes as known.
+        DialectKind::Sqlite => "SELECT m.name, f.\"from\", p.name, \
+             COALESCE(f.\"to\", (SELECT i.name FROM pragma_table_info(p.name) i WHERE i.pk = 1)), \
+             CASE f.on_delete WHEN 'CASCADE' THEN 0 ELSE 1 END \
+             FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
+             JOIN sqlite_master p ON p.type = 'table' AND lower(p.name) = lower(f.\"table\") \
+             WHERE m.type = 'table' AND f.seq = 0 \
+             AND f.on_delete IN ('CASCADE', 'SET NULL', 'SET DEFAULT') ORDER BY 1, 2"
+            .to_owned(),
+        #[allow(unreachable_patterns)]
+        _ => return Ok(Vec::new()),
+    };
+    let binds = match exec.dialect().kind() {
+        DialectKind::Sqlite => Vec::new(),
+        _ => binds,
+    };
+    let rows: Vec<(String, String, String, String, i64)> =
+        crate::sql::raw_query_on(&sql, binds, exec).await?;
+    let link = |(child, column, parent, key, sets)| DeleteLink {
+        child,
+        column,
+        parent,
+        key,
+        sets: sets != 0,
+    };
+    Ok(rows.into_iter().map(link).collect())
+}
+
 /// What reads or points at a table, by name.
 #[cfg(feature = "_dynmodels")]
 #[derive(Debug, Default)]

@@ -84,6 +84,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A user linked to a shared "SSO only" provider can no longer sign in with a password in a build with `tenancy` and `sso` but without `admin-sso`. The rule was missing there.
 - The `next` address of a member sign-in on a path-prefix tenant must stay under that prefix, also after `..` is worked out, as in the tenant admin.
 - The tenant admin stores an upgraded password hash only after the second-factor code. Before, the password alone wrote it, which ended the user's other sessions.
+- Runtime models: deleting a row in the admin or over REST needs the rights on the rows of other tables that go along or lose their link, as for compiled models. Before, a `CASCADE` or `SET NULL` link changed them without asking.
 - `user_login_failed` is sent for each refused sign-in: with the reason `Locked` when a rate limit or the account lock refuses it, for a wrong authenticator code or a bad one-time code of an app sign-in, and for a sign-in that fails at the provider. A server that is busy or a database outage still sends nothing. If you count these signals, expect more of them.
 
 ### Added

@@ -6,6 +6,7 @@ use std::io::Read;
 use std::pin::Pin;
 
 use rustango::core::{Column as _, FieldSchema};
+use rustango::orm::audit::{self, PendingEntry};
 use rustango::sql::{atomic, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::Auto;
 use serde_json::{Map, Value};
@@ -336,6 +337,18 @@ impl CsvImport {
         file: R,
         pool: &Pool,
     ) -> Result<CsvReport, DynModelError> {
+        self.run_logged(model, file, None, pool).await
+    }
+
+    /// [`Self::run`], with one audit entry for the whole file, saved with its
+    /// last step.
+    pub(crate) async fn run_logged<R: Read + Send + 'static>(
+        &self,
+        model: &DynModel,
+        file: R,
+        log: Option<LogImport>,
+        pool: &Pool,
+    ) -> Result<CsvReport, DynModelError> {
         model.on(pool)?;
         let by: Vec<_> = self.by.iter().map(String::as_str).collect();
         let by = match by.is_empty() {
@@ -357,6 +370,7 @@ impl CsvImport {
             by,
             fields,
             name: self.resume_as.clone(),
+            log,
         };
         if self.keep_good {
             return run.all(sheet).await;
@@ -505,7 +519,11 @@ impl Progress {
     }
 }
 
+/// The audit entry of an import that ended.
+pub(crate) type LogImport = Box<dyn Fn(&CsvReport) -> PendingEntry + Send + Sync>;
+
 struct Run {
+    log: Option<LogImport>,
     model: DynModel,
     pool: Pool,
     by: Option<Vec<&'static str>>,
@@ -633,7 +651,8 @@ impl Run {
         }
         let mut done = at.clone();
         done.finished = true;
-        self.store(&at, &done, Vec::new()).await?;
+        let entry = self.log.as_ref().map(|log| log(&done.report));
+        self.store(&at, &done, (Vec::new(), entry)).await?;
         Ok(done.report)
     }
 
@@ -672,7 +691,7 @@ impl Run {
             let next = at.after(items);
             let good = items.iter().filter_map(|i| i.row.as_ref().ok());
             let queries = self.model.batches(good, self.by.as_deref())?;
-            match self.store(at, &next, queries).await {
+            match self.store(at, &next, (queries, None)).await {
                 Ok(()) => {
                     *at = next;
                     Ok(())
@@ -700,7 +719,7 @@ impl Run {
         &self,
         was: &Progress,
         next: &Progress,
-        queries: Vec<rustango::core::BulkInsertQuery>,
+        (queries, entry): (Vec<rustango::core::BulkInsertQuery>, Option<PendingEntry>),
     ) -> Result<(), DynModelError> {
         let step = next.id.clone().map(|id| {
             DynImport::objects()
@@ -714,7 +733,7 @@ impl Run {
                 .set("finished", next.finished)
                 .set("updated_at", chrono::Utc::now())
         });
-        if step.is_none() && queries.is_empty() {
+        if step.is_none() && queries.is_empty() && entry.is_none() {
             return Ok(());
         }
         let (model, on, busy) = (self.model.clone(), self.pool.clone(), self.busy());
@@ -726,7 +745,11 @@ impl Run {
                         return Err(busy);
                     }
                 }
-                model.save_batches(queries, by.as_deref(), &on).await
+                model.save_batches(queries, by.as_deref(), &on).await?;
+                match entry {
+                    Some(entry) => Ok(audit::emit_one(&on, &entry).await?),
+                    None => Ok(()),
+                }
             })
         })
         .await

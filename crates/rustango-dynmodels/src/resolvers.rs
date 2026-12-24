@@ -2,13 +2,15 @@
 //! spec row declares under a required prefix. Neither serves any table.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::http::request::Parts;
 
+use super::links::{Known, Models};
 use super::query::Unbound;
 use super::{DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynView, ReflectOptions};
 use rustango::__dynmodels::{self as seam, Cell};
-use rustango::sql::Pool;
+use rustango::sql::{Pool, SqlExecutor};
 
 /// Shapes each view before it is served: permissions, filters, owner.
 pub type ViewHook = fn(DynView) -> Result<DynView, DynModelError>;
@@ -25,6 +27,7 @@ enum Columns {
 #[derive(Clone, Debug)]
 pub struct DynTables {
     tables: BTreeMap<String, Columns>,
+    opts: ReflectOptions,
     hook: Option<ViewHook>,
 }
 
@@ -36,6 +39,7 @@ impl DynTables {
     pub fn allow(tables: &[(&str, &[&str])]) -> Result<Self, DynModelError> {
         let mut out = Self {
             tables: BTreeMap::new(),
+            opts: ReflectOptions::default(),
             hook: None,
         };
         for (table, cols) in tables {
@@ -62,11 +66,37 @@ impl DynTables {
         Ok(self)
     }
 
+    /// Options for every table here, so a column they name must be in each.
+    #[must_use]
+    pub fn options(mut self, opts: ReflectOptions) -> Self {
+        self.opts = opts;
+        self
+    }
+
     /// Shape every view this resolver builds.
     #[must_use]
     pub fn view(mut self, hook: ViewHook) -> Self {
         self.hook = Some(hook);
         self
+    }
+
+    pub(crate) fn audits(&self) -> bool {
+        self.opts.audit.columns().is_some()
+    }
+
+    /// The models of those of `names` that are listed here.
+    pub(crate) async fn models_of(
+        &self,
+        names: &[&str],
+        pool: &Pool,
+    ) -> Result<Models, DynModelError> {
+        let mut out = Models::new();
+        for name in names.iter().filter(|n| self.tables.contains_key(**n)) {
+            let table = DynIdent::parse("table", (*name).to_owned())?;
+            let model = DynModel::reflect_with(&table, self.opts.clone(), pool).await?;
+            out.insert((*name).to_owned(), model.schema());
+        }
+        Ok(out)
     }
 }
 
@@ -102,7 +132,8 @@ impl DynResolve for DynTables {
             return Ok(Some(view.clone()));
         }
         let table = DynIdent::parse("table", name.to_owned())?;
-        let model = DynModel::reflect(&table, pool).await?;
+        let mut model = DynModel::reflect_with(&table, self.opts.clone(), pool).await?;
+        model.known = Some(Known::Tables(Arc::new(self.clone())));
         let view = match cols {
             Columns::Listed(c) => {
                 let c: Vec<&str> = c.iter().map(String::as_str).collect();
@@ -229,11 +260,51 @@ impl DynSpecs {
         fields: impl IntoIterator<Item = &'static str>,
         pool: &Pool,
     ) -> Result<Vec<serde_json::Value>, DynModelError> {
+        let pin = seam::TenantPin::of(pool);
+        self.rows_on(query, fields, pin.on(pool).expect("a pool's own pin"))
+            .await
+    }
+
+    async fn rows_on<'c, E: SqlExecutor<'c>>(
+        &self,
+        query: rustango::query::QuerySet<Unbound>,
+        fields: impl IntoIterator<Item = &'static str>,
+        run: seam::Pinned<E>,
+    ) -> Result<Vec<serde_json::Value>, DynModelError> {
         let field = |f| self.model.field(f).expect("checked in `new`");
         let cells: Vec<_> = fields.into_iter().map(|f| Cell::of(field(f))).collect();
-        let pin = seam::TenantPin::of(pool);
-        let run = pin.on(pool).expect("a pool's own pin");
         Ok(run.rows(&query.compile()?, &cells).await?)
+    }
+
+    pub(crate) fn audits(&self) -> bool {
+        self.opts.audit.columns().is_some()
+    }
+
+    /// The models of those of `names` that a spec describes, for the rows a
+    /// delete of `parent` rows reaches; from their specs alone.
+    pub(crate) async fn models_of<'c, E: SqlExecutor<'c>>(
+        &self,
+        names: &[&str],
+        parent: &DynModel,
+        run: seam::Pinned<E>,
+    ) -> Result<Models, DynModelError> {
+        let at = (parent.schema, &parent.pin);
+        self.behind_links(names, at, run, false).await
+    }
+
+    async fn behind_links<'c, E: SqlExecutor<'c>>(
+        &self,
+        names: &[&str],
+        at: (&'static rustango::core::ModelSchema, &seam::TenantPin),
+        run: seam::Pinned<E>,
+        admin: bool,
+    ) -> Result<Models, DynModelError> {
+        let mut out = Models::new();
+        for row in self.rows_of(names, run).await? {
+            let model = DynModel::behind_a_link(&row.spec, &self.opts, at, admin)?;
+            out.insert(row.spec.table.to_string(), model);
+        }
+        Ok(out)
     }
 
     /// `name` starts with the prefix, in any case, and is an identifier.
@@ -297,10 +368,11 @@ impl DynSpecs {
             Some(_) => self.opts.clone().for_answer(spec),
             None => self.opts.clone(),
         };
-        let model = match DynModel::from_spec(spec, opts, pool).await {
+        let mut model = match DynModel::from_spec(spec, opts, pool).await {
             Ok(model) => model,
             Err(e) => return Err(self.explain(row, e, pool).await),
         };
+        model.known = Some(Known::Specs(Arc::new(self.clone())));
         // The rows of such a view have no address.
         if spec.is_view() && model.pk().is_none() {
             return Ok(None);
@@ -327,8 +399,11 @@ impl DynSpecs {
 
     /// The served rows of `names`, in one query; one that cannot be read is
     /// left out.
-    #[cfg(feature = "console")]
-    async fn rows_of(&self, names: &[&str], pool: &Pool) -> Result<Vec<SpecRow>, DynModelError> {
+    async fn rows_of<'c, E: SqlExecutor<'c>>(
+        &self,
+        names: &[&str],
+        run: seam::Pinned<E>,
+    ) -> Result<Vec<SpecRow>, DynModelError> {
         use rustango::core::{Op, SqlValue};
         let names: Vec<&str> = names.iter().copied().filter(|n| self.may_name(n)).collect();
         if names.is_empty() {
@@ -338,7 +413,7 @@ impl DynSpecs {
         let list = names.iter().map(|n| SqlValue::from((*n).to_owned()));
         let list = SqlValue::List(list.collect());
         let select = seam::queryset::<Unbound>(self.model).filter_op(n, Op::In, list);
-        let rows = self.rows(select, self.row_fields(), pool).await?;
+        let rows = self.rows_on(select, self.row_fields(), run).await?;
         let read = |row: &serde_json::Value| {
             let name = row[n].as_str().filter(|name| names.contains(name))?;
             self.read_row(name, row).ok()?
@@ -434,12 +509,13 @@ impl DynSpecs {
     }
 
     /// The table `name` for the admin, as its spec row and the table are now,
-    /// with the tables it links to that `linked` wants.
+    /// with the tables it links to that `linked` wants. `logs`: every write is
+    /// in the audit log, else as the options say.
     pub(crate) async fn for_admin(
         &self,
         name: &str,
         linked: &(dyn Fn(&str) -> bool + Send + Sync),
-        pool: &Pool,
+        (logs, pool): (bool, &Pool),
     ) -> Result<Option<ForAdmin>, DynModelError> {
         let Some(row) = self.row(name, pool).await? else {
             return Ok(None);
@@ -451,7 +527,10 @@ impl DynSpecs {
         let mut others: Vec<&str> = row.spec.targets().filter(|to| *to != name).collect();
         others.sort_unstable();
         others.dedup();
-        let others = self.rows_of(&others, pool).await?;
+        let run = seam::TenantPin::of(pool).on(pool);
+        let others = self
+            .rows_of(&others, run.expect("a pool's own pin"))
+            .await?;
         // A link names the key it stores, which only the target's spec tells.
         let key = |to: &str| {
             let mut all = std::iter::once(&row).chain(&others);
@@ -463,7 +542,7 @@ impl DynSpecs {
             Some((c.name.to_string(), to.to_owned(), key(to)?))
         });
         let links = links.collect();
-        let model = DynModel::for_admin(&row.spec, self.opts.clone(), links, pool).await;
+        let model = DynModel::for_admin(&row.spec, self.opts.clone(), links, (logs, pool)).await;
         let model = match model {
             Ok(model) => model,
             Err(e) => match self.explain(&row, e, pool).await {
@@ -489,6 +568,22 @@ impl DynSpecs {
             label: self.label_of(name, &row.label),
             linked: targets,
         }))
+    }
+
+    /// The links a delete of `table` rows follows in the admin, where every
+    /// change is in the audit log.
+    pub(crate) async fn admin_links(
+        &self,
+        table: &'static rustango::core::ModelSchema,
+        pool: &Pool,
+    ) -> Result<seam::RowLinks, DynModelError> {
+        let pin = seam::TenantPin::of(pool);
+        let run = || pin.on(pool).expect("a pool's own pin");
+        let below = run().links(table).await?.below(table.table);
+        let tables = below.tables();
+        let known = self.behind_links(&tables, (table, &pin), run(), true);
+        let known = known.await?;
+        super::links::joined(below, (table, &pin), &known)
     }
 
     /// `ud_spare_parts` with the prefix `ud_`: "Spare parts".

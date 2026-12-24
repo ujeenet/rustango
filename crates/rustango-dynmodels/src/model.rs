@@ -49,6 +49,9 @@ pub struct DynModel {
     pub(super) links: Arc<Links>,
     /// Its rows are the answer of a query, so nobody writes them.
     pub(super) read_only: bool,
+    /// Who knows the tables that link to it.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(super) known: Option<super::links::Known>,
 }
 
 /// What is known of its rows and those of other tables, beside the schema.
@@ -153,20 +156,20 @@ impl DynModel {
 
     /// [`Self::from_spec`] for the admin's pages: without the credential
     /// columns, so no page can show or write one. `links` are `(column, table
-    /// it links to, that table's key)`.
+    /// it links to, that table's key)`; `logs`: every write is in the audit log.
     #[cfg(feature = "console")]
     pub(crate) async fn for_admin(
         spec: &DynModelSpec,
         opts: ReflectOptions,
         links: Vec<(String, String, String)>,
-        pool: &Pool,
+        (logs, pool): (bool, &Pool),
     ) -> Result<Self, DynModelError> {
         guard_table(&spec.table)?;
         precheck(spec, &opts)?;
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
         let live = read(&place, &spec.table).await?;
         let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
-        shape.admin = Some(AdminShape { links });
+        shape.admin = Some(AdminShape { links, logs });
         let model = Self::built(&shape, &place, Links::of(&live), false)?;
         model.key()?;
         Ok(model.with_rules(&spec.checks))
@@ -180,14 +183,24 @@ impl DynModel {
         opts: &ReflectOptions,
         pool: &Pool,
     ) -> Result<Self, DynModelError> {
-        guard_table(&spec.table)?;
-        precheck(spec, opts)?;
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
-        let mut shape = view_shape(spec, opts);
-        let marked = || spec.soft_delete.as_ref().map(ToString::to_string);
-        shape.soft_delete = shape.soft_delete.or_else(marked);
-        shape.admin = Some(AdminShape { links: Vec::new() });
+        let mut shape = told_shape(spec, opts)?;
+        shape.admin = Some(AdminShape::target());
         Self::built(&shape, &place, Links::default(), true)
+    }
+
+    /// The table of `spec`, which is where the one of `like` is, for the rows a
+    /// delete reaches there; `admin`: as the admin sees it.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn behind_a_link(
+        spec: &DynModelSpec,
+        opts: &ReflectOptions,
+        (like, pin): (&'static ModelSchema, &TenantPin),
+        admin: bool,
+    ) -> Result<&'static ModelSchema, DynModelError> {
+        let mut shape = told_shape(spec, opts)?;
+        shape.admin = admin.then(AdminShape::target);
+        beside(&shape, like, pin)
     }
 
     fn built(
@@ -207,12 +220,18 @@ impl DynModel {
         let key = serde_json::to_vec(shape).expect("a shape always serialises");
         let (schema, pin) = place.model(&DYN, &key, |leak| shape.build(leak))?;
         let pk = schema.primary_key();
+        // The admin's own shape says nothing about what code asked for.
+        if shape.audit.is_some() && shape.admin.is_none() {
+            super::links::remember(schema, &pin);
+        }
         Ok(Self {
             schema,
             pk,
             pin,
             links: Arc::new(links),
             read_only,
+            #[cfg(any(feature = "admin", feature = "tenancy"))]
+            known: None,
         })
     }
 
@@ -416,12 +435,61 @@ async fn read(place: &TablePlace, table: &DynIdent) -> Result<LiveTable, DynMode
     })
 }
 
+/// A model of `shape`, where the table of `like` is.
+fn beside(
+    shape: &Shape,
+    like: &'static ModelSchema,
+    pin: &TenantPin,
+) -> Result<&'static ModelSchema, DynModelError> {
+    let key = serde_json::to_vec(shape).expect("a shape always serialises");
+    Ok(pin.model_beside(like, &shape.table, (&DYN, &key), |leak| shape.build(leak))?)
+}
+
+/// `table` with no column: enough to find rows by their links.
+pub(super) fn plain(
+    table: &str,
+    like: &'static ModelSchema,
+    pin: &TenantPin,
+) -> Result<&'static ModelSchema, DynModelError> {
+    let shape = Shape {
+        table: table.to_owned(),
+        soft_delete: None,
+        columns: Vec::new(),
+        audit: None,
+        admin: None,
+    };
+    beside(&shape, like, pin)
+}
+
+/// `name` for as long as the process lives, once.
+pub(super) fn lasting(name: &str) -> Result<&'static str, DynModelError> {
+    let build = |leak: &mut Leak<'_>| {
+        let name = leak.str(name);
+        ModelSchema::new(name, name)
+    };
+    Ok(DYN.model(&[b"name", name.as_bytes()], build)?.table)
+}
+
+/// The shape of `spec` from its own words.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+fn told_shape(spec: &DynModelSpec, opts: &ReflectOptions) -> Result<Shape, DynModelError> {
+    guard_table(&spec.table)?;
+    precheck(spec, opts)?;
+    let mut shape = view_shape(spec, opts);
+    let marked = || spec.soft_delete.as_ref().map(ToString::to_string);
+    shape.soft_delete = shape.soft_delete.or_else(marked);
+    Ok(shape)
+}
+
 /// What the interned schema is built from: hashing it whole keys every flag.
 #[derive(serde::Serialize)]
 struct Shape {
     table: String,
     soft_delete: Option<String>,
     columns: Vec<Col>,
+    /// The columns the audit log keeps, none for all; `None` when it is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audit: Option<Vec<String>>,
     /// Set for the admin's own shape of the table.
     #[serde(skip_serializing_if = "Option::is_none")]
     admin: Option<AdminShape>,
@@ -432,6 +500,19 @@ struct Shape {
 struct AdminShape {
     /// `(column, table it links to, that table's key)`.
     links: Vec<(String, String, String)>,
+    /// Every write is in the audit log, whatever the options say.
+    logs: bool,
+}
+
+impl AdminShape {
+    /// Of a table that a link leads to.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    fn target() -> Self {
+        Self {
+            links: Vec::new(),
+            logs: true,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -532,16 +613,21 @@ impl Shape {
         schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
         schema.scope = ModelScope::Tenant;
         schema.managed = false;
-        if self.admin.is_some() {
+        schema.audit_track = self.audit.as_ref().map(|columns| {
+            let columns = columns.iter().map(|c| leak.str(c)).collect();
+            leak.slice(columns)
+        });
+        if let Some(about) = &self.admin {
             self.dress_for_admin(&mut schema, leak);
+            if about.logs {
+                schema.audit_track = Some(&[]);
+            }
         }
         schema
     }
 
-    /// What the admin's pages read beside the columns. `audit_track` puts the
-    /// audit entry in the write's own transaction.
+    /// What the admin's pages read beside the columns.
     fn dress_for_admin(&self, schema: &mut ModelSchema, leak: &mut Leak<'_>) {
-        schema.audit_track = Some(&[]);
         let texts = || schema.fields.iter().filter(|f| f.ty == FieldType::String);
         // A row is called by its first short text; without one, by its key.
         schema.display = texts().find(|f| f.max_length.is_some()).map(|f| f.name);
@@ -564,7 +650,8 @@ impl Shape {
     /// soft-delete column.
     fn finish(self, kind: DialectKind, table: &str, keyed: bool) -> Result<Self, DynModelError> {
         let key = self.columns.iter().find(|c| c.primary_key);
-        if keyed && key.is_none() {
+        // An entry names its row by the key.
+        if (keyed || self.audit.is_some()) && key.is_none() {
             return Err(DynModelError::NoSinglePrimaryKey {
                 table: table.to_owned(),
             });
@@ -657,6 +744,7 @@ fn reflect_shape(
     Shape {
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
+        audit: opts.audit.columns(),
         columns,
         admin: None,
     }
@@ -713,6 +801,7 @@ fn view_shape(spec: &DynModelSpec, opts: &ReflectOptions) -> Shape {
     Shape {
         table: spec.table.to_string(),
         soft_delete: opts.soft_delete.clone(),
+        audit: opts.audit.columns(),
         columns: spec.columns.iter().filter(shown).map(col).collect(),
         admin: None,
     }
@@ -779,6 +868,7 @@ fn spec_shape(
     Shape {
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone().or_else(marked),
+        audit: opts.audit.columns(),
         columns,
         admin: None,
     }
@@ -794,6 +884,8 @@ pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
         pin: TenantPin::of(pool),
         links: Arc::default(),
         read_only: false,
+        #[cfg(any(feature = "admin", feature = "tenancy"))]
+        known: None,
     }
 }
 
