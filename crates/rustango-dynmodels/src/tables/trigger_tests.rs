@@ -741,7 +741,7 @@ async fn options_reach_into_old_rows() {
         let ok = |x: DynModelError| -> DynModelError { panic!("{at}: {x}") };
         let spec = table(
             "ud_staff",
-            vec![text("name", 20), text("pay", 20), text("pin", 20)],
+            vec![text("name", 20), text("pay", 20), text("grade", 20)],
         );
         e.create(&spec, "").await.map_err(ok).unwrap();
         e.keep_old_rows(&t).await.map_err(ok).unwrap();
@@ -749,26 +749,34 @@ async fn options_reach_into_old_rows() {
             .await
             .map_err(ok)
             .unwrap();
-        // `pin` comes back in the place `pin_2`, which has no column after it.
-        let back = text("pin", 20).nullable();
-        let drop = async || e.drop_column(&t, &id("pin"), DataLoss::Allow).await;
+        let first = json!({"name": "open", "salary": "secret-1", "grade": "secret-0"});
+        put(e, "ud_staff", first).await;
+        let new = async |v: Value| {
+            let m = model(e, "ud_staff").await;
+            m.update(1_i64, &row(v), e.pool()).await.unwrap();
+        };
+        new(json!({"name": "open 2"})).await;
+        // `grade` comes back in the place `grade_2`, which has no column after it.
+        let back = text("grade", 20).nullable();
+        let drop = async || e.drop_column(&t, &id("grade"), DataLoss::Allow).await;
         drop().await.map_err(ok).unwrap();
         e.add_column(&t, back).await.map_err(ok).unwrap();
-        let first = json!({"name": "open", "salary": "secret-1", "pin": "secret-2"});
-        put(e, "ud_staff", first).await;
-        let m = model(e, "ud_staff").await;
-        let new = row(json!({"name": "new"}));
-        m.update(1_i64, &new, e.pool()).await.unwrap();
+        new(json!({"grade": "secret-2"})).await;
+        new(json!({"name": "new"})).await;
         drop().await.map_err(ok).unwrap();
         assert_eq!(
-            kept(e, "ud_staff_old", &["pay", "pin_2"]).await,
-            [json!(["update", "secret-1", "secret-2"])],
+            kept(e, "ud_staff_old", &["pay", "grade", "grade_2"]).await,
+            [
+                json!(["update", "secret-1", "secret-0", null]),
+                json!(["update", "secret-1", null, null]),
+                json!(["update", "secret-1", null, "secret-2"]),
+            ],
             "{at}"
         );
 
         let specs = crate::DynSpecs::new::<DynTable>("ud_")
             .unwrap()
-            .options(crate::ReflectOptions::default().secret(&["salary", "pin"]))
+            .options(crate::ReflectOptions::default().secret(&["salary", "grade"]))
             .view(|v| Ok(v.public_reads()));
         let api = crate::DynRouter::new(specs).access(crate::DynAccess::Public);
         let api = api.router("/api", e.pool().clone());
@@ -779,7 +787,7 @@ async fn options_reach_into_old_rows() {
         let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
         let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
         assert!(body.contains("open"), "{at}: {body}");
-        for word in ["secret", "pay", "pin"] {
+        for word in ["secret", "pay", "grade"] {
             assert!(!body.contains(word), "{at}: {body}");
         }
     }

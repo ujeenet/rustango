@@ -1055,6 +1055,10 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         PoolConn::own_name(self)
     }
 
+    fn pool_addr(&self) -> Option<usize> {
+        Some(self.pool.addr())
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
