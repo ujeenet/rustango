@@ -208,7 +208,10 @@ impl ProvisionRequest {
             (TenantStorage::Schema(named), TakenName::Schema(_)) => named.is_none(),
             (
                 TenantStorage::Database(DatabaseSource::Server(_)),
-                TakenName::Database(_) | TakenName::DatabaseInProgress { .. } | TakenName::Login(_),
+                TakenName::Database(_)
+                | TakenName::DatabaseOf { .. }
+                | TakenName::DatabaseInProgress { .. }
+                | TakenName::Login(_),
             ) => self.database_name.is_none(),
             _ => false,
         }
@@ -3292,10 +3295,13 @@ pub(super) async fn reclaim_record(
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
     let server = &record.server_name;
     if let Some(org) = record.live_org(registry).await? {
-        return Err(TenancyError::Validation(format!(
-            "database `{name}` on server `{server}` belongs to tenant `{}`",
-            org.slug
-        )));
+        // As when a racing create made it since this run looked.
+        return Err(TakenName::DatabaseOf {
+            name: name.to_string(),
+            server: server.clone(),
+            tenant: org.slug,
+        }
+        .into());
     }
     let cutoff =
         chrono::Utc::now() - chrono::Duration::from_std(RECORD_IN_PROGRESS).unwrap_or_default();

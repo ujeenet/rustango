@@ -364,6 +364,17 @@ pub enum TakenName {
     /// The database is on the server.
     #[error("database `{0}` already exists — choose another slug or database name")]
     Database(String),
+    /// A tenant has the database.
+    #[error(
+        "database `{name}` on server `{server}` belongs to tenant `{tenant}` — choose another \
+         slug or database name"
+    )]
+    #[non_exhaustive]
+    DatabaseOf {
+        name: String,
+        server: String,
+        tenant: String,
+    },
     /// Another run is creating the database.
     #[error(
         "another run is creating database `{name}` on server `{server}`; try again in a few minutes"

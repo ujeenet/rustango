@@ -368,12 +368,12 @@ async fn a_stale_bare_admin_cookie_cannot_revoke(pool: &Pool) {
     assert_eq!(env.row().await.sessions_revoked_at, None);
 }
 
-/// A logout that cannot read the user is a 500, not a fake success.
+/// A logout while the database is away is a 503, not a fake success.
 async fn a_bare_admin_logout_that_cannot_read_fails(pool: &Pool) {
     let env = bare(pool).await;
     let cookie = env.login().await;
     pool.close().await;
-    assert_eq!(env.logout(&cookie).await, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(env.logout(&cookie).await, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// A login whose lookup fails is a 503 and never counts toward the lockout.
@@ -886,7 +886,7 @@ async fn a_stale_console_cookie_cannot_revoke(pool: &Pool) {
     assert_eq!(env.op_row(&op).await.sessions_revoked_at, None);
 }
 
-/// A console logout that cannot read the operator is a 500.
+/// A console logout while the registry is away is a 503.
 async fn a_console_logout_that_cannot_read_fails(pool: &Pool) {
     let env = tenancy(pool).await;
     let op = env.operator().await;
@@ -894,7 +894,7 @@ async fn a_console_logout_that_cannot_read_fails(pool: &Pool) {
     env.console_pool.close().await;
     assert_eq!(
         env.console_logout(&cookie).await,
-        StatusCode::INTERNAL_SERVER_ERROR
+        StatusCode::SERVICE_UNAVAILABLE
     );
 }
 
