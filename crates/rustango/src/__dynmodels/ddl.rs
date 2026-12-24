@@ -2,8 +2,10 @@
 //! it, is the crate's work. Here is only what needs the engine's private parts:
 //!
 //! - [`DdlTarget`]: opens the login that may change tables, and never hands it out.
-//! - [`DdlTarget::condition`], [`DdlTarget::literal`]: DDL takes no binds, so the
-//!   ORM's own writers put the values in the text.
+//! - [`DdlTarget::condition`], [`DdlTarget::expr`], [`DdlTarget::literal`]: DDL
+//!   takes no binds, so the ORM's own writers put the values in the text.
+//!   [`DdlTarget::query`] does it for a view, and [`ViewChange`] makes it.
+//!   [`column_slot`] keeps the names of a spec out of the static memory.
 //! - [`apply_change`]: the migrate lock, its wait limit and the tenant's schema.
 //! - [`Found`]: the live table and what uses it, from the engine's catalog reader.
 //! - `change_table` in the runner: the steps run as a migration's do.
@@ -13,10 +15,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::LiveTable;
+use super::{Cell, Interner, LiveTable};
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::{Org, StorageMode};
-use crate::core::{ModelSchema, SqlValue, WhereExpr};
+use crate::core::{AggregateQuery, Expr, FieldSchema, FieldType, ModelSchema, SqlValue, WhereExpr};
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::{LockScope, MigrateError, SchemaChange, SchemaSnapshot};
@@ -37,21 +39,38 @@ pub struct DdlTarget {
     tenant: Option<(Arc<dyn ErasedPools>, Arc<Org>)>,
 }
 
-/// What can be changed.
-pub enum ObjectChange {
-    Table(TableChange),
-}
-
-/// `changes` move one table from `before` to `after`.
+/// `changes` move one table from `before` to `after`; `views` are made again
+/// around them, or are the whole change.
 pub struct TableChange {
     pub before: SchemaSnapshot,
     pub after: SchemaSnapshot,
     pub changes: Vec<SchemaChange>,
+    pub views: Vec<ViewChange>,
 }
 
-/// A live table, and what in the database uses it.
+/// One view of a change. Either is safe to run twice.
+pub enum ViewChange {
+    /// Make it, or make it again with this query.
+    Make {
+        name: String,
+        query: StoredQuery,
+    },
+    Drop {
+        name: String,
+    },
+}
+
+/// The SQL of a view, which only [`DdlTarget::query`] writes, and its columns.
+pub struct StoredQuery {
+    sql: String,
+    columns: Vec<String>,
+}
+
+/// A live table or view, and what in the database uses it.
 pub struct Found {
+    /// Of a view only the name.
     pub table: LiveTable,
+    pub is_view: bool,
     pub views: Vec<String>,
     /// Tables with a foreign key to it.
     pub tables: Vec<String>,
@@ -165,16 +184,44 @@ impl DdlTarget {
         self.rows.dialect().kind()
     }
 
-    /// `expr` over `model`'s columns, for a check or a partial index.
+    /// `expr` over [`column_slot`]s of `columns`, for a check or a partial index.
     ///
     /// # Errors
     /// A value or an operator that DDL cannot carry here.
-    pub fn condition(
+    pub fn condition(&self, expr: &WhereExpr, columns: &[&str]) -> Result<String, String> {
+        crate::sql::inline_condition(self.rows.dialect(), expr, slots(0), columns)
+    }
+
+    /// `expr` over [`column_slot`]s of `columns`, for a generated column.
+    ///
+    /// # Errors
+    /// As [`Self::condition`].
+    pub fn expr(&self, expr: &Expr, columns: &[&str]) -> Result<String, String> {
+        crate::sql::inline_expr(self.rows.dialect(), expr, slots(0), columns)
+    }
+
+    /// `query` for a view, over the places of [`query_slot`] and [`table_slot`]:
+    /// `tables` are their names, each table's own first and then its columns.
+    /// `columns` name what the query gives, in its order.
+    ///
+    /// # Errors
+    /// As [`Self::condition`].
+    pub fn query(
         &self,
-        expr: &WhereExpr,
-        model: &'static ModelSchema,
-    ) -> Result<String, String> {
-        crate::sql::inline_condition(self.rows.dialect(), expr, model)
+        query: &AggregateQuery,
+        tables: &[Vec<&str>],
+        columns: Vec<String>,
+    ) -> Result<StoredQuery, String> {
+        let mut names = vec![""; TABLES * SLOTS + TABLES];
+        for (i, table) in tables.iter().enumerate().take(TABLES) {
+            let (own, columns) = table.split_first().ok_or("a table without a name")?;
+            names[TABLES * SLOTS + i] = own;
+            for (place, column) in columns.iter().enumerate().take(SLOTS) {
+                names[i * SLOTS + place] = column;
+            }
+        }
+        let sql = crate::sql::inline_query(self.rows.dialect(), query, &names)?;
+        Ok(StoredQuery { sql, columns })
     }
 
     /// `value` as a column default.
@@ -201,6 +248,83 @@ impl DdlTarget {
     }
 }
 
+/// The most columns a table in [`DdlTarget::expr`] has.
+const SLOTS: usize = 64;
+/// The most tables a query in [`DdlTarget::query`] reads.
+const TABLES: usize = 6;
+
+/// One model for each place of a table in a query, for every DDL: the ORM wants
+/// names that last, and those of each new spec would fill the memory.
+fn slots(table: usize) -> &'static ModelSchema {
+    static MODEL: Interner = Interner::new("dynmodels ddl", 8 << 20);
+    use FieldType as T;
+    let types = [
+        T::I16,
+        T::I32,
+        T::I64,
+        T::F32,
+        T::F64,
+        T::Bool,
+        T::String,
+        T::DateTime,
+        T::Date,
+        T::Time,
+        T::Uuid,
+        T::Json,
+        T::Binary,
+        T::Decimal,
+    ];
+    let model = MODEL.model(&[b"slots", &table.to_le_bytes()], |leak| {
+        let all = (0..SLOTS).flat_map(|i| types.iter().map(move |ty| (i, *ty)));
+        let fields = all.map(|(i, ty)| {
+            let name = leak.str(&slot_name(table * SLOTS + i, ty));
+            FieldSchema::new(name, name, ty)
+        });
+        let fields = fields.collect();
+        let name = format!("{}{}:", crate::sql::COLUMN_SLOT, TABLES * SLOTS + table);
+        let name = leak.str(&name);
+        let mut model = ModelSchema::new(name, name);
+        model.fields = leak.slice(fields);
+        model
+    });
+    model.unwrap_or_else(|_| unreachable!("one model of a fixed size"))
+}
+
+fn slot_name(place: usize, ty: FieldType) -> String {
+    format!("{}{place}:{ty:?}", crate::sql::COLUMN_SLOT)
+}
+
+/// What [`DdlTarget::expr`] writes as the name at `place` of its `columns`.
+#[must_use]
+pub fn column_slot(place: usize, ty: FieldType) -> Option<&'static str> {
+    query_slot(0, place, ty)
+}
+
+/// What [`DdlTarget::query`] writes as the column at `place` of its table
+/// number `table`; the first is the query's own.
+#[must_use]
+pub fn query_slot(table: usize, place: usize, ty: FieldType) -> Option<&'static str> {
+    Some(slot(table, place, ty)?.column)
+}
+
+/// The table number `table` of a query for [`DdlTarget::query`].
+#[must_use]
+pub fn table_slot(table: usize) -> Option<&'static ModelSchema> {
+    (table < TABLES).then(|| slots(table))
+}
+
+fn slot(table: usize, place: usize, ty: FieldType) -> Option<&'static FieldSchema> {
+    table_slot(table)?.field_by_column(&slot_name(table * SLOTS + place, ty))
+}
+
+/// The cell `key` of an answer, of type `ty`, which the query calls `label`:
+/// no model has it.
+#[must_use]
+pub fn answer_cell<'a>(label: &'a str, key: &'a str, ty: FieldType) -> Option<Cell<'a>> {
+    let field = slot(0, 0, ty)?;
+    Some(Cell { field, label, key })
+}
+
 /// The two halves of a change, both run under the migrate lock.
 pub trait Changer: Send {
     type Out: Send;
@@ -210,7 +334,7 @@ pub trait Changer: Send {
     fn decide(
         &mut self,
         live: Vec<Option<Found>>,
-    ) -> impl Future<Output = Result<ObjectChange, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<TableChange, Self::Error>> + Send;
 
     /// Record the end: the live tables after it, and why it failed if it did.
     /// Not called when [`Self::decide`] refused.
@@ -265,20 +389,66 @@ async fn locked<C: Changer>(
 ) -> Result<Result<C::Out, C::Error>, ChangeError> {
     let live = read(pool, schema, names).await?;
     let change = match by.decide(live).await {
-        Ok(ObjectChange::Table(change)) => change,
+        Ok(change) => change,
         Err(e) => return Ok(Err(e)),
     };
     let TableChange {
         before,
         after,
         changes,
+        views,
     } = change;
-    let ran = match changes.is_empty() {
+    let (first, last) = view_steps(pool, &views).await?;
+    let ran = match changes.is_empty() && first.is_empty() && last.is_empty() {
         true => Ok(()),
-        false => crate::migrate::change_table(pool, names[0], changes, &before, after).await,
+        false => {
+            crate::migrate::change_table(pool, names[0], first, changes, last, &before, after).await
+        }
     };
     let live = read(pool, schema, names).await?;
     Ok(by.done(live, ran.err().map(failed)).await)
+}
+
+/// What to run before and after the table's own changes. PostgreSQL changes no
+/// column a view reads, and all of it is one transaction there. The others keep
+/// the old view until the end, so a failed change does not lose it.
+async fn view_steps(
+    pool: &Pool,
+    views: &[ViewChange],
+) -> Result<(Vec<String>, Vec<String>), ChangeError> {
+    let d = pool.dialect();
+    let postgres = d.kind() == DialectKind::Postgres;
+    let mut invoker = false;
+    if postgres && !views.is_empty() {
+        let sql = "SELECT current_setting('server_version_num')";
+        let version: Vec<(String,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool)
+            .await
+            .map_err(|e| ChangeError::Failed(e.to_string()))?;
+        let version = version.first().and_then(|v| v.0.parse::<u32>().ok());
+        invoker = version.is_some_and(|v| v >= 150_000);
+    }
+    let (mut first, mut last) = (Vec::new(), Vec::new());
+    for v in views {
+        let name = match v {
+            ViewChange::Make { name, query } => {
+                last.extend(crate::sql::create_view(
+                    d,
+                    name,
+                    &query.columns,
+                    &query.sql,
+                    invoker,
+                ));
+                name
+            }
+            ViewChange::Drop { name } => name,
+        };
+        if postgres {
+            first.push(crate::sql::drop_view(d, name));
+        } else if matches!(v, ViewChange::Drop { .. }) {
+            last.push(crate::sql::drop_view(d, name));
+        }
+    }
+    Ok((first, last))
 }
 
 /// What each of `names` is now.
@@ -294,15 +464,37 @@ async fn read(
             table: (*name).to_owned(),
             schema: schema.map(str::to_owned),
         };
+        if catalog::is_view(pool, &at).await.map_err(error)? {
+            out.push(Some(Found {
+                table: LiveTable::named(name),
+                is_view: true,
+                views: Vec::new(),
+                tables: Vec::new(),
+            }));
+            continue;
+        }
         let used = catalog::used_by(pool, &at).await.map_err(error)?;
         let live = read_table(pool, at).await.map_err(error)?;
         out.push(live.map(|t| Found {
             table: LiveTable::of(pool.dialect().kind(), t),
+            is_view: false,
             views: used.views,
             tables: used.tables,
         }));
     }
     Ok(out)
+}
+
+/// The version of the database server.
+///
+/// # Errors
+/// The query failed.
+pub async fn server_version(pool: &Pool) -> Result<String, crate::sql::ExecError> {
+    let Some(sql) = pool.dialect().server_version_sql() else {
+        return Ok(String::new());
+    };
+    let rows: Vec<(String,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
+    Ok(rows.into_iter().next().map(|r| r.0).unwrap_or_default())
 }
 
 fn failed(e: MigrateError) -> ChangeError {
@@ -314,4 +506,16 @@ fn failed(e: MigrateError) -> ChangeError {
         }
         e => ChangeError::Failed(e.to_string()),
     }
+}
+
+/// The name a migration gives the relation of `column`.
+#[must_use]
+pub fn fk_constraint_name(table: &str, column: &str) -> String {
+    crate::migrate::ddl::fk_constraint_name(table, column)
+}
+
+/// The name a migration gives the unique constraint of `column`.
+#[must_use]
+pub fn unique_constraint_name(table: &str, column: &str) -> String {
+    crate::migrate::ddl::unique_constraint_name(table, column)
 }

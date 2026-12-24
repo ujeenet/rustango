@@ -1,9 +1,16 @@
+{% include "style.html" %}
+{% if now | length > 0 %}
+<section class="card list-card" aria-label="Now">
+  <div class="card-head"><h2>Running or failed</h2></div>
+  <ul class="card-body now-list">{% for n in now %}<li>{% if n.bad %}<span class="badge b-warning">Look at it</span>{% else %}<span class="badge b-neutral">Running</span>{% endif %} <a href="{{ n.url }}">{{ n.label }}</a>: {{ n.says }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 <section class="card list-card" aria-label="Tables">
   <div class="card-head">
-    <h2>Tables <span class="count-badge">{{ rows | length }}</span></h2>
-    {% if may_add %}<span class="action-row">{% if rows | length > 0 %}<a class="btn btn-secondary btn-sm" href="{{ base }}/new-link">Link two tables</a> {% endif %}<a class="btn btn-primary btn-sm" href="{{ base }}/new">New table</a></span>{% endif %}
+    <h2>Tables <span class="count-badge">{{ tables | length }}</span></h2>
+    {% if may_add %}<span class="action-row">{% if tables | length > 0 %}<a class="btn btn-secondary btn-sm" href="{{ base }}/new-link">Link two tables</a> {% endif %}<a class="btn btn-primary btn-sm" href="{{ base }}/new">New table</a></span>{% endif %}
   </div>
-  {% if rows | length == 0 %}
+  {% if tables | length == 0 %}
   <div class="empty">
     <h2>No tables yet</h2>
     <p>Make a table for anything you want to keep: customers, orders, parts. You choose its columns, then add rows.</p>
@@ -16,13 +23,13 @@
       <tr><th scope="col">Table</th><th scope="col">Name in the database</th><th scope="col">Columns</th><th scope="col">State</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
     </thead>
     <tbody>
-    {% for t in rows %}
+    {% for t in tables %}
       <tr>
-        <td data-label="Table"><a href="{{ base }}/{{ t.id }}">{{ t.label }}</a></td>
+        <td data-label="Table"><a href="{{ t.url }}">{{ t.label }}</a></td>
         <td data-label="Name in the database"><code>{{ t.name }}</code></td>
         <td data-label="Columns">{% if t.columns is number %}{{ t.columns }}{% else %}<span class="faint">Unknown</span>{% endif %}</td>
         <td data-label="State">{% if t.ready %}<span class="badge b-success">Ready</span>{% else %}<span class="badge b-warning">Not finished</span>{% endif %}</td>
-        <td class="col-actions">{% if t.rows_url %}<a class="btn-row-action" href="{{ t.rows_url }}">Rows</a>{% endif %} <a class="btn-row-action" href="{{ base }}/{{ t.id }}">Open</a></td>
+        <td class="col-actions">{% if t.rows_url %}<a class="btn-row-action" href="{{ t.rows_url }}">Rows</a>{% endif %} <a class="btn-row-action" href="{{ t.url }}">Open</a></td>
       </tr>
     {% endfor %}
     </tbody>
@@ -30,3 +37,79 @@
   </div>
   {% endif %}
 </section>
+{% if tables | length > 0 or views | length > 0 %}
+<section class="card list-card" aria-label="Views">
+  <div class="card-head">
+    <h2>Views <span class="count-badge">{{ views | length }}</span></h2>
+    {% if may_add %}<a class="btn btn-secondary btn-sm" href="{{ base }}/new-view">New view</a>{% endif %}
+  </div>
+  {% if views | length == 0 %}<p class="card-body faint">None yet. A view is a saved question, such as "what did each customer spend?". It looks like a table, and its answer is never old.</p>{% else %}
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">View</th><th scope="col">Name in the database</th><th scope="col">Columns</th><th scope="col">State</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    {% for t in views %}
+      <tr>
+        <td data-label="View"><a href="{{ t.url }}">{{ t.label }}</a></td>
+        <td data-label="Name in the database"><code>{{ t.name }}</code></td>
+        <td data-label="Columns">{% if t.columns is number %}{{ t.columns }}{% else %}<span class="faint">Unknown</span>{% endif %}</td>
+        <td data-label="State">{% if t.ready %}<span class="badge b-success">Ready</span>{% else %}<span class="badge b-warning">Not finished</span>{% endif %}</td>
+        <td class="col-actions">{% if t.rows_url %}<a class="btn-row-action" href="{{ t.rows_url }}">Rows</a>{% endif %} <a class="btn-row-action" href="{{ t.url }}">Open</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+<section class="card list-card" aria-label="Summary tables">
+  <div class="card-head">
+    <h2>Summary tables <span class="count-badge">{{ summaries | length }}</span></h2>
+    {% if may_add %}<a class="btn btn-secondary btn-sm" href="{{ base }}/new-view?keep=summary">New summary table</a>{% endif %}
+  </div>
+  {% if summaries | length == 0 %}<p class="card-body faint">None yet. A summary table keeps the answer of a question, so a large one is quick to read. You choose when it is refreshed.</p>{% else %}
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">Summary table</th><th scope="col">Name in the database</th><th scope="col">Refreshed</th><th scope="col">State</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    {% for t in summaries %}
+      <tr>
+        <td data-label="Summary table"><a href="{{ t.url }}">{{ t.label }}</a></td>
+        <td data-label="Name in the database"><code>{{ t.name }}</code></td>
+        <td data-label="Refreshed">{% if t.at %}{{ t.at }}{% else %}<span class="faint">Never</span>{% endif %}</td>
+        <td data-label="State">{% if not t.ready %}<span class="badge b-warning">Not finished</span>{% elif t.fill == "runs" %}<span class="badge b-neutral">Refreshing</span>{% elif t.fill == "failed" or t.fill == "lost" %}<span class="badge b-warning">Refresh failed</span>{% elif t.fill == "never" %}<span class="badge b-warning">Empty</span>{% else %}<span class="badge b-success">Ready</span>{% endif %}</td>
+        <td class="col-actions">{% if t.rows_url %}<a class="btn-row-action" href="{{ t.rows_url }}">Rows</a>{% endif %} <a class="btn-row-action" href="{{ t.url }}">Open</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+{% if imports | length > 0 %}
+<section class="card list-card" aria-label="Imports">
+  <div class="card-head"><h2>Newest imports <span class="count-badge">{{ imports | length }}</span></h2></div>
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">File</th><th scope="col">Table</th><th scope="col">Began</th><th scope="col">State</th></tr>
+    </thead>
+    <tbody>
+    {% for i in imports %}
+      <tr>
+        <td data-label="File"><a href="{{ i.url }}">{{ i.name }}</a></td>
+        <td data-label="Table">{{ i.table }}</td>
+        <td data-label="Began">{{ i.at }}</td>
+        <td data-label="State">{{ i.state }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}

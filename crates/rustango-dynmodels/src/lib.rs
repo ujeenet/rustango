@@ -10,13 +10,18 @@
 //! <https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md>
 
 mod aggregate;
+mod bulk;
 mod check;
 #[cfg(feature = "console")]
 mod console;
 mod error;
 mod expr;
+mod formula;
 mod ident;
+mod join;
 mod model;
+mod names;
+mod patch;
 mod plan;
 mod query;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -24,23 +29,27 @@ mod resolvers;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod router;
 mod row;
+mod saved;
 mod spec;
 #[cfg(feature = "tables")]
 mod tables;
+mod text;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod tuning;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod view;
 mod write;
 
-pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder};
+pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder, DynTotal};
 pub use check::MAX_COLUMNS;
 #[cfg(feature = "console")]
 pub use console::Console;
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
-pub use expr::{DynCondition, DynExpr, DynOp, DynValue};
+pub use expr::{DynCondition, DynExpr, DynMathOp, DynOp, DynValue, DynWhen};
+pub use formula::{DynFunction, DynResult};
 pub use ident::DynIdent;
 pub use model::DynModel;
+pub use patch::DynPatch;
 pub use plan::{plan, DynPlan, DynStep};
 pub use query::DynQuerySet;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -48,13 +57,18 @@ pub use resolvers::{DynSpecSource, DynSpecs, DynTables, ViewHook};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use router::{DynAccess, DynResolve, DynRouter, DynView};
 pub use row::DynRow;
+pub use saved::{DynJoin, DynOrder, DynOutput, DynQuerySpec, DynShown, DynSource};
 pub use spec::{
     DynCheck, DynColumn, DynDecimal, DynDefault, DynIndex, DynIndexColumn, DynIndexMethod,
     DynModelSpec, DynOnDelete, DynRef, DynType, ReflectOptions,
 };
+#[cfg(feature = "jobs")]
+pub use tables::RefreshSummary;
 #[cfg(feature = "tables")]
 pub use tables::{
-    sync_migrations, DataLoss, DynChange, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
+    refresh_summary, sync_migrations, CsvColumn, CsvExport, CsvImport, CsvPreview, CsvProblem,
+    CsvReport, CsvRow, DataLoss, DynChange, DynImport, DynPreview, DynReader, DynRefresh, DynState,
+    DynTable, DynUpload, DynUploadState, TableEditor, TableRules, MIGRATIONS,
 };
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;
@@ -63,6 +77,8 @@ pub use tuning::DynTuning;
 mod aggregate_tests;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod formula_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(all(test, any(feature = "admin", feature = "tenancy")))]

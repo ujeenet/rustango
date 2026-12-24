@@ -55,7 +55,7 @@ pub(super) struct Line {
     pub(super) target: String,
     /// One of [`ON_DELETE`]; the form of a whole table does not ask.
     pub(super) on_delete: String,
-    /// The only texts allowed, split by commas.
+    /// The only texts allowed, one on each line.
     pub(super) choices: String,
     pub(super) required: bool,
     pub(super) unique: bool,
@@ -63,7 +63,13 @@ pub(super) struct Line {
 
 impl Line {
     fn is_blank(&self) -> bool {
-        let texts = [&self.name, &self.size, &self.default, &self.target];
+        let texts = [
+            &self.name,
+            &self.size,
+            &self.default,
+            &self.target,
+            &self.choices,
+        ];
         texts.iter().all(|t| t.is_empty())
     }
 
@@ -89,7 +95,7 @@ impl Line {
             default: default_text(c),
             target: link.map(|r| r.table.to_string()).unwrap_or_default(),
             on_delete: link.map_or("", |r| on_delete_word(r.on_delete)).to_owned(),
-            choices: c.choices.join(", "),
+            choices: c.choices.join("\n"),
             required: !c.nullable,
             unique: c.unique,
         }
@@ -112,7 +118,7 @@ impl Line {
             "default" => self.default = text,
             "target" => self.target = text,
             "on_delete" => self.on_delete = text,
-            "choices" => self.choices = text,
+            "choices" => self.choices = text.replace("\r\n", "\n"),
             "required" => self.required = true,
             "unique" => self.unique = true,
             _ => {}
@@ -144,12 +150,16 @@ impl Line {
             c.unique = self.unique;
             return Ok(c);
         }
-        self.fill(was.clone(), Some(was))
+        self.fill(was.clone(), Some(&Self::of(was)))
     }
 
-    /// Size, default, choices and rules of a column that is no link.
-    fn fill(&self, mut c: DynColumn, was: Option<&DynColumn>) -> Result<DynColumn, String> {
+    /// Size, default, choices and rules of a column that is no link. What
+    /// reads as in the line `was` of the old column stays as it is.
+    fn fill(&self, mut c: DynColumn, was: Option<&Self>) -> Result<DynColumn, String> {
+        let same = |of: fn(&Self) -> &String| was.is_some_and(|w| of(w).trim() == of(self));
         match (c.ty, &*self.kind) {
+            (DynType::String, _) if same(|l| &l.size) && same(|l| &l.kind) => {}
+            (DynType::Decimal, _) if same(|l| &l.size) => {}
             (DynType::String, "long_text") if self.size.is_empty() => c.max_length = None,
             (DynType::String, "text") if self.size.is_empty() => c.max_length = Some(TEXT),
             (DynType::String, "text") => {
@@ -163,17 +173,18 @@ impl Line {
             _ if self.size.is_empty() => {}
             _ => return Err("only text and decimals have a length. Leave it empty.".to_owned()),
         }
-        let texts = self.choices.split([',', '\n']).map(str::trim);
-        c.choices = texts.filter(|t| !t.is_empty()).map(str::to_owned).collect();
+        if !same(|l| &l.choices) {
+            let texts = self.choices.lines().map(str::trim);
+            c.choices = texts.filter(|t| !t.is_empty()).map(str::to_owned).collect();
+        }
         if !c.choices.is_empty() && c.ty != DynType::String {
             return Err("only a text has choices. Leave them empty.".to_owned());
         }
         c.nullable = !self.required;
         c.unique = self.unique;
-        c.default = match was.filter(|w| default_text(w) == self.default) {
-            Some(w) => w.default.clone(),
-            None => self.default_of(&c)?,
-        };
+        if !same(|l| &l.default) {
+            c.default = self.default_of(&c)?;
+        }
         Ok(c)
     }
 
@@ -421,21 +432,8 @@ fn plain_name(text: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.to_owned())
 }
 
-/// A name for an index or a rule: it starts with the table's, as such names
-/// are shared by all tables of a database.
-fn part_name(spec: &DynModelSpec, words: &str) -> Result<DynIdent, String> {
-    let mut base = format!("{}_{words}", spec.table);
-    base.truncate(58);
-    let taken = |n: &str| spec.part_names().any(|p| p.as_str() == n);
-    let mut name = base.clone();
-    for n in 2.. {
-        if !taken(&name) {
-            break;
-        }
-        name = format!("{base}_{n}");
-    }
-    DynIdent::new(name).map_err(|_| "Choose a shorter name.".to_owned())
-}
+/// Whether another table of the database has this name for a part.
+pub(super) type Taken<'a> = &'a dyn Fn(&str) -> bool;
 
 /// The form of a new index: up to [`IndexForm::COLUMNS`] columns, in order.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -459,7 +457,7 @@ impl IndexForm {
         form
     }
 
-    pub(super) fn index(&self, spec: &DynModelSpec) -> Result<DynIndex, String> {
+    pub(super) fn index(&self, spec: &DynModelSpec, taken: Taken<'_>) -> Result<DynIndex, String> {
         let mut names = Vec::new();
         for c in self.columns.iter().filter(|c| !c.is_empty()) {
             let c = shown(spec, c)?;
@@ -471,9 +469,7 @@ impl IndexForm {
         if names.is_empty() {
             return Err("Choose at least one column.".to_owned());
         }
-        let words: Vec<&str> = names.iter().map(DynIdent::as_str).collect();
-        let name = part_name(spec, &format!("{}_idx", words.join("_")))?;
-        let index = DynIndex::new(name, names);
+        let index = DynIndex::on(spec, names, taken);
         Ok(if self.unique { index.unique() } else { index })
     }
 }
@@ -609,23 +605,35 @@ impl RuleForm {
         form
     }
 
-    pub(super) fn check(&self, spec: &DynModelSpec) -> Result<DynCheck, String> {
+    /// Nothing is chosen in the lists.
+    pub(super) fn is_blank(&self) -> bool {
+        self.tests.iter().all(Test::is_blank)
+    }
+
+    /// What the lists say.
+    pub(super) fn condition(&self, spec: &DynModelSpec) -> Result<DynCondition, String> {
+        let first = self.tests[0].condition(spec)?;
+        if self.tests[1].is_blank() {
+            return Ok(first);
+        }
+        let both = vec![first, self.tests[1].condition(spec)?];
+        Ok(match &*self.join {
+            "or" => DynCondition::Or(both),
+            _ => DynCondition::And(both),
+        })
+    }
+
+    pub(super) fn check(
+        &self,
+        spec: &DynModelSpec,
+        condition: DynCondition,
+        taken: Taken<'_>,
+    ) -> Result<DynCheck, String> {
         let words = plain_name(&self.name).ok_or(
             "Give the rule a name with the letters a to z, digits and spaces, such as \"Price is \
              not negative\".",
         )?;
-        let first = self.tests[0].condition(spec)?;
-        let condition = if self.tests[1].is_blank() {
-            first
-        } else {
-            let both = vec![first, self.tests[1].condition(spec)?];
-            if self.join == "or" {
-                DynCondition::Or(both)
-            } else {
-                DynCondition::And(both)
-            }
-        };
-        Ok(DynCheck::new(part_name(spec, &words)?, condition))
+        Ok(DynCheck::named(spec, &words, condition, taken))
     }
 }
 
@@ -636,6 +644,71 @@ mod tests {
     fn form(pairs: &[(&str, &str)]) -> (Form, Asked) {
         let own = |(k, v): &(&str, &str)| ((*k).to_owned(), (*v).to_owned());
         Form::read(&pairs.iter().map(own).collect::<Vec<_>>())
+    }
+
+    /// What the browser posts for the form of `c` when nobody touches it.
+    fn untouched(c: &DynColumn) -> Line {
+        let old = Line::of(c);
+        let mut pairs = vec![
+            ("kind", old.kind),
+            ("size", old.size),
+            ("default", old.default),
+            ("on_delete", old.on_delete),
+            ("choices", old.choices.replace('\n', "\r\n")),
+        ];
+        pairs.extend(old.required.then(|| ("required", "on".to_owned())));
+        pairs.extend(old.unique.then(|| ("unique", "on".to_owned())));
+        let own: Vec<_> = pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        Line::read(&own)
+    }
+
+    #[test]
+    fn a_form_nobody_touched_changes_nothing() {
+        let column = |ty| DynColumn::new(DynIdent::column("a").unwrap(), ty);
+        let text = || column(DynType::String).max_length(40);
+        let to = DynIdent::new("ud_customers").unwrap();
+        for c in [
+            text().choices(vec!["Paid, in part".to_owned(), "Paid".to_owned()]),
+            text().choices(vec!["two\nlines".to_owned()]).unique(),
+            text().default(" two spaces "),
+            column(DynType::String).nullable(),
+            column(DynType::Decimal),
+            column(DynType::Decimal).decimal(10, 3).nullable(),
+            column(DynType::I32).default(7_i64),
+            column(DynType::DateTime).default_now(),
+            column(DynType::I64).references(to, DynOnDelete::Cascade),
+        ] {
+            assert_eq!(untouched(&c).change(&c).unwrap(), c, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_has_one_choice_on_each_line() {
+        let line = |ty: &str| {
+            let typed = "Paid, in part\r\n\r\n Paid \r\n";
+            [
+                ("label", "Orders"),
+                ("c0_name", "Status"),
+                ("c0_kind", ty),
+                ("c0_choices", typed),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        };
+        let spec = |ty| Form::read(&line(ty)).0.spec("ud_", &[]);
+        assert_eq!(
+            spec("text").unwrap().columns[1].choices,
+            ["Paid, in part", "Paid"]
+        );
+        assert!(spec("number")
+            .unwrap_err()
+            .contains("only a text has choices"));
+        // A list alone is no empty line.
+        let (f, _) = form(&[
+            ("label", "Orders"),
+            ("c0_kind", "text"),
+            ("c0_choices", "a"),
+        ]);
+        assert!(f.spec("ud_", &[]).unwrap_err().contains("it has no name"));
     }
 
     /// The user's own case: a name and no column was saved, and no table was there.

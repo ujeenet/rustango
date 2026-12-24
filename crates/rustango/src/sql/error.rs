@@ -1,5 +1,7 @@
 //! SQL writer & executor errors.
 
+#[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+use crate::__dynmodels::RuleText;
 use crate::core::QueryError;
 
 /// Raised while lowering a `SelectQuery` to a parameterized statement.
@@ -596,7 +598,12 @@ pub(crate) enum Refusal {
     Check,
 }
 
-#[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
+#[cfg(any(
+    feature = "template_views",
+    feature = "admin",
+    feature = "tenancy",
+    all(feature = "_dynmodels", feature = "_axum")
+))]
 impl Refusal {
     /// A plain message for the refused write; never the driver's text.
     pub(crate) const fn message(self) -> &'static str {
@@ -665,7 +672,54 @@ fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
     }
 }
 
+/// The check in a SQLite (`CHECK constraint failed: x`), MySQL (`Check
+/// constraint 'x' is violated.`) or MariaDB (``CONSTRAINT `x` failed for …``) message.
+#[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+fn violated_check_in(msg: &str) -> Option<&str> {
+    if let Some(name) = msg.strip_prefix("CHECK constraint failed: ") {
+        return Some(name);
+    }
+    let (rest, end) = match msg.strip_prefix("Check constraint '") {
+        Some(rest) => (rest, '\''),
+        None => (msg.strip_prefix("CONSTRAINT `")?, '`'),
+    };
+    rest.split_once(end).map(|(name, _)| name)
+}
+
 impl ExecError {
+    /// The one of `rules` that refused the write.
+    #[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+    pub(crate) fn broken_rule<'r>(&self, rules: &'r [RuleText]) -> Option<&'r RuleText> {
+        if self.refusal() != Some(Refusal::Check) {
+            return None;
+        }
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return None;
+        };
+        let name = db
+            .constraint()
+            .or_else(|| violated_check_in(db.message()))?;
+        rules.iter().find(|r| r.name == name)
+    }
+
+    /// Why the values of a row were refused, for people; `None` for any other
+    /// error. `rules` are those of its table.
+    #[cfg(all(feature = "_dynmodels", feature = "_axum"))]
+    pub(crate) fn refused_values(&self, rules: &[RuleText]) -> Option<String> {
+        if !self.is_refused_value() {
+            return None;
+        }
+        if let Some(rule) = self.broken_rule(rules) {
+            return Some(rule.message());
+        }
+        let words = self.refusal().map(Refusal::message);
+        Some(
+            words
+                .unwrap_or("A value does not fit its column.")
+                .to_owned(),
+        )
+    }
+
     /// For derive-generated code; not public API.
     #[doc(hidden)]
     #[must_use]
@@ -804,7 +858,7 @@ impl ExecError {
 
     /// The table or a column is not what the model was read as: a missing
     /// table or column, or a cell that does not decode.
-    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn is_stale_schema(&self) -> bool {
         if self.is_row_decode()
             || matches!(
@@ -821,10 +875,11 @@ impl ExecError {
         matches!(
             db.code().as_deref(),
             Some("42P01" | "42703" | "42S02" | "42S22")
-        ) || (db.code().as_deref() == Some("1")
-            && ["no such table", "no such column"]
-                .iter()
-                .any(|m| db.message().starts_with(m)))
+        ) || (db.code().as_deref() == Some("0A000") && db.message().starts_with("cached plan"))
+            || (db.code().as_deref() == Some("1")
+                && ["no such table", "no such column"]
+                    .iter()
+                    .any(|m| db.message().starts_with(m)))
     }
 
     /// A deadlock the database broke by aborting this transaction:
@@ -852,7 +907,7 @@ impl ExecError {
     }
 
     /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
-    #[cfg(any(feature = "_axum", feature = "jobs-postgres"))]
+    #[cfg(any(feature = "_axum", feature = "_dynmodels", feature = "jobs-postgres"))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
     }
@@ -1201,16 +1256,22 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
 
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 tokio::task_local! {
-    static STALE_SCHEMA: std::cell::Cell<bool>;
+    /// The rules of the runtime model a request serves, and whether the model
+    /// is out of date.
+    static SERVED: (std::sync::Arc<[RuleText]>, std::cell::Cell<bool>);
 }
 
-/// Run `fut`, and say whether it met an error [`ExecError::is_stale_schema`].
+/// Run `fut`, which serves a runtime model with `rules`, and say whether it met an
+/// error [`ExecError::is_stale_schema`].
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
-pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, bool) {
-    STALE_SCHEMA
-        .scope(std::cell::Cell::new(false), async {
+pub(crate) async fn watch_stale<F: std::future::Future>(
+    rules: std::sync::Arc<[RuleText]>,
+    fut: F,
+) -> (F::Output, bool) {
+    SERVED
+        .scope((rules, std::cell::Cell::new(false)), async {
             let out = fut.await;
-            (out, STALE_SCHEMA.with(std::cell::Cell::get))
+            (out, SERVED.with(|(_, stale)| stale.get()))
         })
         .await
 }
@@ -1220,9 +1281,23 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 pub(crate) fn note_stale(e: &ExecError) {
     #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     if e.is_stale_schema() {
-        let _ = STALE_SCHEMA.try_with(|c| c.set(true));
+        let _ = SERVED.try_with(|(_, stale)| stale.set(true));
     }
     let _ = e;
+}
+
+/// [`ExecError::broken_rule`] of the runtime model [`watch_stale`] serves.
+#[cfg(feature = "_axum")]
+pub(crate) fn broken_rule_here(e: &ExecError) -> Option<String> {
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    return SERVED
+        .try_with(|(rules, _)| e.broken_rule(rules).map(RuleText::message))
+        .ok()?;
+    #[cfg(not(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy"))))]
+    {
+        let _ = e;
+        None
+    }
 }
 
 #[cfg(test)]

@@ -1,11 +1,13 @@
-//! Rules as data: the condition of a check or a partial index. No SQL text
-//! can be given; the ORM writes it.
+//! Formulas and rules as data: a calculated column, the condition of a check
+//! or of a partial index. No SQL text can be given; the ORM writes it.
 
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use rust_decimal::prelude::ToPrimitive as _;
 use rust_decimal::Decimal;
-use rustango::core::{ColumnFilter, Expr, FieldType, Filter, Op, SqlValue, WhereExpr};
+use rustango::core::{FieldType, Op, SqlValue};
 use uuid::Uuid;
 
+use super::formula::DynFunction;
 use super::DynIdent;
 
 /// A typed value in a spec.
@@ -79,6 +81,9 @@ impl DynValue {
             (Self::Bool(b), T::Bool) => SqlValue::Bool(*b),
             (Self::Text(s), T::String) => SqlValue::String(s.clone()),
             (Self::Decimal(d), T::Decimal) => SqlValue::Decimal(*d),
+            (Self::Decimal(d), T::F32 | T::F64) => {
+                return Self::Float(d.to_f64()?).as_type(ty);
+            }
             (Self::DateTime(t), T::DateTime) => SqlValue::DateTime(*t),
             (Self::Date(d), T::Date) => SqlValue::Date(*d),
             (Self::Time(t), T::Time) => SqlValue::Time(*t),
@@ -88,13 +93,57 @@ impl DynValue {
     }
 }
 
-/// One side of a comparison.
+/// A formula over the columns of one row. Written as text it is
+/// [`Self::parse`]; [`Display`](std::fmt::Display) gives the text back.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DynExpr {
     Column(DynIdent),
+    /// A column of a joined row, `customer.city`: only in a query.
+    Joined {
+        join: DynIdent,
+        column: DynIdent,
+    },
     Value(DynValue),
+    Math {
+        left: Box<DynExpr>,
+        op: DynMathOp,
+        right: Box<DynExpr>,
+    },
+    Call {
+        function: DynFunction,
+        args: Vec<DynExpr>,
+    },
+    /// The first branch whose condition is true, else `otherwise`, else empty.
+    Case {
+        when: Vec<DynWhen>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        otherwise: Option<Box<DynExpr>>,
+    },
+}
+
+/// One branch of [`DynExpr::Case`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DynWhen {
+    #[serde(rename = "if")]
+    pub condition: DynCondition,
+    pub then: DynExpr,
+}
+
+/// `/` gives a decimal with 10 places, and nothing for a zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynMathOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    /// What is left of a division of whole numbers.
+    Rem,
 }
 
 impl DynExpr {
@@ -108,7 +157,31 @@ impl DynExpr {
         Self::Value(value.into())
     }
 
-    /// `self <op> right`; `self` must be a column.
+    /// `self <op> right`, as `DynMathOp::Mul`.
+    #[must_use]
+    pub fn math(self, op: DynMathOp, right: Self) -> Self {
+        Self::Math {
+            left: Box::new(self),
+            op,
+            right: Box::new(right),
+        }
+    }
+
+    #[must_use]
+    pub fn call(function: DynFunction, args: Vec<Self>) -> Self {
+        Self::Call { function, args }
+    }
+
+    /// `then` when `condition` is true, else `otherwise`.
+    #[must_use]
+    pub fn case(condition: DynCondition, then: Self, otherwise: Self) -> Self {
+        Self::Case {
+            when: vec![DynWhen { condition, then }],
+            otherwise: Some(Box::new(otherwise)),
+        }
+    }
+
+    /// `self <op> right`.
     #[must_use]
     pub fn compare(self, op: DynOp, right: Self) -> DynCondition {
         DynCondition::Compare {
@@ -123,10 +196,87 @@ impl DynExpr {
         DynCondition::IsNull(self)
     }
 
-    fn named(&self) -> Option<&DynIdent> {
+    /// `column` of the row that the join `join` follows, in a [`crate::DynQuerySpec`].
+    #[must_use]
+    pub fn joined(join: DynIdent, column: DynIdent) -> Self {
+        Self::Joined { join, column }
+    }
+
+    /// Show `see` every column it names, with its join. All that asks what a
+    /// formula uses goes through here.
+    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
         match self {
-            Self::Column(c) => Some(c),
-            Self::Value(_) => None,
+            Self::Column(c) => see(None, c),
+            Self::Joined { join, column } => see(Some(join), column),
+            Self::Value(_) => {}
+            Self::Math { left, right, .. } => {
+                left.visit(see);
+                right.visit(see);
+            }
+            Self::Call { args, .. } => args.iter().for_each(|a| a.visit(see)),
+            Self::Case { when, otherwise } => {
+                for w in when {
+                    w.condition.visit(see);
+                    w.then.visit(see);
+                }
+                if let Some(e) = otherwise {
+                    e.visit(see);
+                }
+            }
+        }
+    }
+
+    /// [`Self::visit`], where `see` may write another name: the one rewrite of
+    /// a renamed column.
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
+        match self {
+            Self::Column(c) => see(None, c),
+            Self::Joined { join, column } => see(Some(join), column),
+            Self::Value(_) => {}
+            Self::Math { left, right, .. } => {
+                left.visit_mut(see);
+                right.visit_mut(see);
+            }
+            Self::Call { args, .. } => args.iter_mut().for_each(|a| a.visit_mut(see)),
+            Self::Case { when, otherwise } => {
+                for w in when {
+                    w.condition.visit_mut(see);
+                    w.then.visit_mut(see);
+                }
+                if let Some(e) = otherwise {
+                    e.visit_mut(see);
+                }
+            }
+        }
+    }
+
+    /// Every column of its own table it names.
+    #[must_use]
+    pub fn columns(&self) -> Vec<&DynIdent> {
+        let mut out = Vec::new();
+        self.visit(&mut |join, c| out.extend(join.is_none().then_some(c)));
+        out
+    }
+
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
+        self.visit_mut(&mut own_name(from, to));
+    }
+}
+
+/// Gets the join and the name of a column.
+type See<'s, 'e> = dyn FnMut(Option<&'e DynIdent>, &'e DynIdent) + 's;
+type SeeMut<'s> = dyn FnMut(Option<&DynIdent>, &mut DynIdent) + 's;
+
+#[cfg_attr(not(feature = "tables"), allow(dead_code))]
+fn own_name<'a>(
+    from: &'a DynIdent,
+    to: &'a DynIdent,
+) -> impl FnMut(Option<&DynIdent>, &mut DynIdent) + 'a {
+    move |join, c| {
+        if join.is_none() && c == from {
+            c.clone_from(to);
         }
     }
 }
@@ -145,7 +295,7 @@ pub enum DynOp {
 }
 
 impl DynOp {
-    const fn op(self) -> Op {
+    pub(crate) const fn op(self) -> Op {
         match self {
             Self::Eq => Op::Eq,
             Self::Ne => Op::Ne,
@@ -157,12 +307,11 @@ impl DynOp {
     }
 }
 
-/// A yes-or-no question about one row.
+/// A yes-or-no question about one row. [`Self::parse`] reads it from text.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DynCondition {
-    /// The left side is a column.
     Compare {
         left: DynExpr,
         op: DynOp,
@@ -174,114 +323,52 @@ pub enum DynCondition {
     Not(Box<DynCondition>),
 }
 
-/// More than any rule a person writes.
-const MAX_PARTS: usize = 100;
-const MAX_DEPTH: usize = 20;
-
-/// The lasting name and the type of a column, by its name.
-pub(crate) type ColumnOf<'a> = &'a dyn Fn(&str) -> Option<(&'static str, FieldType)>;
-
 impl DynCondition {
     #[must_use]
     pub fn negate(self) -> Self {
         Self::Not(Box::new(self))
     }
 
-    /// Every column it names. All that asks what a condition uses goes through here.
+    /// As [`DynExpr::visit`].
+    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
+        match self {
+            Self::Compare { left, right, .. } => {
+                left.visit(see);
+                right.visit(see);
+            }
+            Self::IsNull(e) => e.visit(see),
+            Self::And(xs) | Self::Or(xs) => xs.iter().for_each(|x| x.visit(see)),
+            Self::Not(x) => x.visit(see),
+        }
+    }
+
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
+        match self {
+            Self::Compare { left, right, .. } => {
+                left.visit_mut(see);
+                right.visit_mut(see);
+            }
+            Self::IsNull(e) => e.visit_mut(see),
+            Self::And(xs) | Self::Or(xs) => xs.iter_mut().for_each(|x| x.visit_mut(see)),
+            Self::Not(x) => x.visit_mut(see),
+        }
+    }
+
+    /// Every column of its own table it names.
     #[must_use]
     pub fn columns(&self) -> Vec<&DynIdent> {
-        match self {
-            Self::Compare { left, right, .. } => {
-                left.named().into_iter().chain(right.named()).collect()
-            }
-            Self::IsNull(e) => e.named().into_iter().collect(),
-            Self::And(xs) | Self::Or(xs) => xs.iter().flat_map(Self::columns).collect(),
-            Self::Not(x) => x.columns(),
-        }
+        let mut out = Vec::new();
+        self.visit(&mut |join, c| out.extend(join.is_none().then_some(c)));
+        out
     }
 
-    /// The one rewrite of a renamed column.
+    pub(crate) fn reads(&self, column: &str) -> bool {
+        self.columns().iter().any(|n| n.as_str() == column)
+    }
+
     #[cfg_attr(not(feature = "tables"), allow(dead_code))]
     pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
-        let one = |e: &mut DynExpr| {
-            if e.named() == Some(from) {
-                *e = DynExpr::Column(to.clone());
-            }
-        };
-        match self {
-            Self::Compare { left, right, .. } => {
-                one(left);
-                one(right);
-            }
-            Self::IsNull(e) => one(e),
-            Self::And(xs) | Self::Or(xs) => {
-                for x in xs {
-                    x.rename_column(from, to);
-                }
-            }
-            Self::Not(x) => x.rename_column(from, to),
-        }
-    }
-
-    /// As the ORM's own condition.
-    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
-    pub(crate) fn to_where(&self, column: ColumnOf<'_>) -> Result<WhereExpr, String> {
-        self.lower(column, 0, &mut 0)
-    }
-
-    fn lower(
-        &self,
-        column: ColumnOf<'_>,
-        depth: usize,
-        parts: &mut usize,
-    ) -> Result<WhereExpr, String> {
-        *parts += 1;
-        if *parts > MAX_PARTS || depth > MAX_DEPTH {
-            return Err("the condition is too long".to_owned());
-        }
-        let col = |e: &DynExpr| match e.named() {
-            Some(c) => {
-                column(c.as_str()).ok_or_else(|| format!("the condition names no column `{c}`"))
-            }
-            None => Err("the left side of a condition must be a column".to_owned()),
-        };
-        let mut all = |xs: &[Self]| -> Result<Vec<WhereExpr>, String> {
-            if xs.is_empty() {
-                return Err("an empty list of conditions".to_owned());
-            }
-            xs.iter()
-                .map(|x| x.lower(column, depth + 1, parts))
-                .collect()
-        };
-        Ok(match self {
-            Self::Compare { left, op, right } => {
-                let (name, ty) = col(left)?;
-                if matches!(ty, FieldType::Json | FieldType::Binary) {
-                    return Err(format!("`{name}` has a type that cannot be compared"));
-                }
-                match right {
-                    DynExpr::Column(_) => {
-                        let (other, right_ty) = col(right)?;
-                        if ty != right_ty {
-                            return Err(format!("`{name}` and `{other}` have different types"));
-                        }
-                        let right = Expr::Column(other);
-                        WhereExpr::ColumnCompare(ColumnFilter::new(name, op.op(), right))
-                    }
-                    DynExpr::Value(v) => {
-                        let v = v
-                            .as_type(ty)
-                            .ok_or_else(|| format!("the value does not fit `{name}`"))?;
-                        WhereExpr::Predicate(Filter::new(name, op.op(), v))
-                    }
-                }
-            }
-            Self::IsNull(e) => {
-                WhereExpr::Predicate(Filter::new(col(e)?.0, Op::IsNull, SqlValue::Bool(true)))
-            }
-            Self::And(xs) => WhereExpr::And(all(xs)?),
-            Self::Or(xs) => WhereExpr::Or(all(xs)?),
-            Self::Not(x) => WhereExpr::Not(Box::new(x.lower(column, depth + 1, parts)?)),
-        })
+        self.visit_mut(&mut own_name(from, to));
     }
 }

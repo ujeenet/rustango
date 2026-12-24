@@ -499,15 +499,15 @@ pub use write_on::{
 mod raw_rows;
 pub use raw_rows::{raw_query_rows, RawRow, RawRows};
 
-mod row_to_json;
+pub(crate) mod row_to_json;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use row_to_json::cells_as_json_strict_on;
 #[cfg(feature = "postgres")]
 pub use row_to_json::row_to_json;
 #[cfg(feature = "mysql")]
 pub use row_to_json::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use row_to_json::row_to_json_sqlite;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use row_to_json::rows_as_json_strict_on;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
 #[cfg(any(feature = "admin", feature = "template_views"))]

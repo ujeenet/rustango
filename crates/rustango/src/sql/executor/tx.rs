@@ -169,7 +169,7 @@ impl<'a> PoolTx<'a> {
     /// Compile with this transaction's schema names.
     pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
         let d = self.dialect();
-        if !crate::sql::schema_alias::schema_aliases_configured() {
+        if !crate::sql::schema_alias::names_matter() {
             return f(d);
         }
         crate::sql::schema_alias::render_in(Some(self.schema_names()), || f(d))
@@ -292,8 +292,32 @@ impl<'a> PoolTx<'a> {
         if let TxConn::Sqlite(tx) = &mut self.conn {
             if let Ok(mut h) = (**tx).lock_handle().await {
                 h.remove_rollback_hook();
+                #[cfg(feature = "_dynmodels")]
+                h.remove_progress_handler();
             }
         }
+    }
+
+    /// Interrupt SQLite's statements from `end` on, until `over`: the rollback
+    /// hook sets it, so the next user of a dropped connection is not stopped.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) async fn interrupt_sqlite_at(
+        &mut self,
+        end: std::time::Instant,
+        over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), sqlx::Error> {
+        #[cfg(feature = "sqlite")]
+        #[allow(irrefutable_let_patterns)]
+        if let TxConn::Sqlite(tx) = &mut self.conn {
+            let go_on = move || {
+                over.load(std::sync::atomic::Ordering::SeqCst) || std::time::Instant::now() < end
+            };
+            // Often enough for rows with a long text.
+            (**tx).lock_handle().await?.set_progress_handler(500, go_on);
+        }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = (end, over);
+        Ok(())
     }
 
     /// Return the dialect for this transaction's backend — same

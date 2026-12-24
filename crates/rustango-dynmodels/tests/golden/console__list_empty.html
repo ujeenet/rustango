@@ -1,0 +1,36 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+
+<section class="card list-card" aria-label="Tables">
+  <div class="card-head">
+    <h2>Tables <span class="count-badge">0</span></h2>
+    <span class="action-row"><a class="btn btn-primary btn-sm" href="/admin/dyn_table/new">New table</a></span>
+  </div>
+  
+  <div class="empty">
+    <h2>No tables yet</h2>
+    <p>Make a table for anything you want to keep: customers, orders, parts. You choose its columns, then add rows.</p>
+    <div class="actions"><a class="btn btn-primary" href="/admin/dyn_table/new">Make the first table</a></div>
+  </div>
+  
+</section>
+
+

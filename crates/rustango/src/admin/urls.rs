@@ -1067,6 +1067,11 @@ fn protected_routes(
         )
         .route("/{table}/{pk}/edit", get(views::edit_form))
         .route("/{table}/{pk}/delete", post(views::delete_submit));
+    #[cfg(feature = "_dynmodels")]
+    let routes = routes.route(
+        "/{table}/__data/{*page}",
+        axum::routing::any(super::runtime::data_page),
+    );
     // Extra routes a model registers for itself. Each inventory
     // entry is checked against the built-in routes, then mounted
     // on the same protected router.
@@ -1155,9 +1160,16 @@ pub(crate) async fn mark_admin_request(
     req.extensions_mut().insert(users);
     #[cfg(feature = "_dynmodels")]
     let tenant_schema = super::runtime::tenant_schema(&source, &req);
+    #[cfg(feature = "_dynmodels")]
+    let served = super::runtime::Served::default();
+    #[cfg(feature = "_dynmodels")]
+    req.extensions_mut().insert(served.clone());
     let run = super::access::REQUEST_USERS.scope(users, next.run(req));
     #[cfg(feature = "_dynmodels")]
-    let run = crate::sql::schema_alias::in_tenant_schema(tenant_schema, run);
+    return served
+        .check(crate::sql::schema_alias::in_tenant_schema(tenant_schema, run).await)
+        .await;
+    #[cfg(not(feature = "_dynmodels"))]
     run.await
 }
 
@@ -1251,6 +1263,35 @@ impl AppState {
             #[cfg(feature = "_dynmodels")]
             runtime: super::runtime::RuntimeTables::default(),
         }
+    }
+
+    /// What people call `model`: one row, and all of them.
+    pub(crate) fn labels(&self, model: &'static crate::core::ModelSchema) -> (String, String) {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return (label.to_owned(), label.to_owned());
+        }
+        let label = model.display_label().to_owned();
+        (label, model.display_label_plural().to_owned())
+    }
+
+    /// The name of `model` in an error.
+    pub(crate) fn name<'a>(&'a self, model: &'static crate::core::ModelSchema) -> &'a str {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return label;
+        }
+        model.name
+    }
+
+    /// `model` for a template: `label` and `label_plural` are for headings and
+    /// breadcrumbs, `table` for routing.
+    pub(crate) fn named(&self, model: &'static crate::core::ModelSchema) -> serde_json::Value {
+        let (label, label_plural) = self.labels(model);
+        serde_json::json!({
+            "name": self.name(model), "table": model.table, "label": label,
+            "label_plural": label_plural,
+        })
     }
 
     /// Fields this user may not write on `action`.
@@ -1375,7 +1416,7 @@ impl AppState {
     /// Why a write to `table` is refused: read-only for everyone, else the
     /// `{table}.{action}` a signed-in user lacks.
     pub(crate) fn write_refused(&self, table: &str, action: &'static str) -> AdminError {
-        if self.config.read_only(table) || !self.grant.is_scoped() {
+        if self.read_only(table) || !self.grant.is_scoped() {
             return AdminError::ReadOnly {
                 table: table.to_owned(),
             };
@@ -1386,10 +1427,20 @@ impl AppState {
         }
     }
 
+    /// Read-only for everyone: by the admin's settings, or a runtime table
+    /// whose rows come from a query.
+    pub(crate) fn read_only(&self, table: &str) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        if self.runtime.read_only(table) {
+            return true;
+        }
+        self.config.read_only(table)
+    }
+
     /// `true` when the table's edit and update routes are blocked: the
     /// read-only flags, else `{table}.change` not held.
     pub(crate) fn is_read_only(&self, table: &str) -> bool {
-        self.config.read_only(table) || !self.holds(table, "change")
+        self.read_only(table) || !self.holds(table, "change")
     }
 
     /// See [`Builder::count_cap`].
@@ -1411,7 +1462,7 @@ impl AppState {
 
     /// `true` when the user may create rows in `table`.
     pub(crate) fn can_add(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.holds(table, "add")
+        !self.read_only(table) && self.holds(table, "add")
     }
 
     /// Whether this request may use `perm` on the Jobs page: its codename,
@@ -1431,7 +1482,7 @@ impl AppState {
 
     /// `true` when the user may delete rows from `table`.
     pub(crate) fn can_delete(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.holds(table, "delete")
+        !self.read_only(table) && self.holds(table, "delete")
     }
 
     /// `true` when the user holds `{table}.<perm>`: `view`, `change`,

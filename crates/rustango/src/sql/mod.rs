@@ -107,8 +107,6 @@ pub(crate) use executor::{
 pub(crate) use writers::compile_insert_if_changed;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use writers::compile_insert_lock;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use writers::inline_condition;
 #[cfg(all(
     test,
     feature = "jobs-postgres",
@@ -118,6 +116,11 @@ pub(crate) use writers::inline_condition;
 pub(crate) use writers::queue::compile_value_rows;
 #[doc(hidden)]
 pub use writers::DeletePlan;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use writers::{
+    compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
+    inline_query, COLUMN_SLOT,
+};
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
@@ -146,12 +149,12 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
-#[cfg(feature = "_axum")]
-pub(crate) use error::note_stale;
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use error::watch_stale;
 #[cfg(feature = "admin")]
 pub(crate) use error::ViolatedKey;
+#[cfg(feature = "_axum")]
+pub(crate) use error::{broken_rule_here, note_stale};
 pub(crate) use error::{
     driver_message, from_driver, is_outage_driver, is_permission_denied, is_transient_driver,
     retry_error,
@@ -219,7 +222,7 @@ pub(crate) use executor::{commit_then, AfterCommit};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
 #[cfg(feature = "_dynmodels")]
-pub(crate) use executor::rows_as_json_strict_on;
+pub(crate) use executor::cells_as_json_strict_on;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
@@ -332,8 +335,6 @@ pub use mysql::MySql;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use pool::tenant_schema_of;
 #[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
 pub(crate) use pool::within;
 pub(crate) use pool::PoolId;
@@ -346,6 +347,8 @@ pub(crate) use pool::STEP_TIMEOUT;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
+#[cfg(feature = "_dynmodels")]
+pub(crate) use pool::{tenant_of, tenant_schema_of};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

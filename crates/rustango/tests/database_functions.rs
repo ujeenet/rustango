@@ -79,6 +79,9 @@ fn length_emits_length_fn() {
         .unwrap()
         .sql
         .contains(r#"= LENGTH("name")"#));
+    // `LENGTH` counts bytes there.
+    let my = MySql.compile_update(&q).unwrap().sql;
+    assert!(my.contains("= CHAR_LENGTH(`name`)"), "{my}");
 }
 
 #[test]

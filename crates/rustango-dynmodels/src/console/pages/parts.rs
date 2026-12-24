@@ -1,8 +1,11 @@
 //! Indexes, rules, and tables that link two others.
 
 use super::super::form::{table_label, table_name, IndexForm, RuleForm, TESTS};
+use super::formula::{For, FormulaBox};
 use super::*;
-use crate::DataLoss;
+use rustango::sql::DialectKind;
+
+use crate::{tables::part_is_taken, DataLoss};
 
 /// The columns a form offers: a secret one is not there.
 fn column_names(t: &Table) -> Vec<&DynIdent> {
@@ -11,34 +14,66 @@ fn column_names(t: &Table) -> Vec<&DynIdent> {
 }
 
 pub(super) async fn index_form(page: Page) -> Answer {
-    let t = page.table().await?;
-    show_index(&page, &t, &IndexForm::default(), None)
+    let t = page.object().await?;
+    let only = FormulaBox::new(For::Index, "");
+    show_index(&page, &t, &IndexForm::default(), &only, None)
 }
 
-fn show_index(page: &Page, t: &Table, form: &IndexForm, wrong: Option<Wrong>) -> Answer {
+fn show_index(
+    page: &Page,
+    t: &Table,
+    form: &IndexForm,
+    only: &FormulaBox,
+    wrong: Option<Wrong>,
+) -> Answer {
     let mut picked = form.columns.clone();
     picked.resize(IndexForm::COLUMNS, String::new());
-    let values = json!({ "picked": picked, "unique": form.unique, "columns": column_names(t) });
+    // MySQL and MariaDB have no index over some of the rows.
+    let some = page.pool().dialect().kind() != DialectKind::Mysql;
+    let values = json!({
+        "picked": picked, "unique": form.unique, "columns": column_names(t),
+        "box": some.then(|| only.json(page, t)),
+    });
     page.form("index.html", "New index", &t.row, values, wrong)
 }
 
 pub(super) async fn add_index(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let form = IndexForm::read(&page.posted);
-    let index = page
-        .fresh(&t.row)
-        .and_then(|()| form.index(&t.spec).map_err(unfit));
-    let made = match index {
-        Ok(i) => {
-            let made = page.tables.add_index(&t.spec.table, i).await;
-            made.map_err(|e| page.explain(&e))
-        }
-        Err(wrong) => Err(wrong),
-    };
-    match made {
-        Ok(row) => page.done(&row, AuditOp::Update).await,
-        Err(wrong) => show_index(&page, &t, &form, Some(wrong)),
+    let mut only = FormulaBox::posted(For::Index, &page);
+    let rows = page.rows().await?;
+    match try_index(&page, &t, &form, &mut only, &rows).await {
+        Ok(Some(row)) => page.done(&row, AuditOp::Update).await,
+        Ok(None) => show_index(&page, &t, &form, &only, None),
+        Err(wrong) => show_index(&page, &t, &form, &only, Some(wrong)),
     }
+}
+
+/// `None` when it only looked.
+async fn try_index(
+    page: &Page,
+    t: &Table,
+    form: &IndexForm,
+    only: &mut FormulaBox,
+    rows: &[DynTable],
+) -> Result<Option<DynTable>, Wrong> {
+    let some = match only.is_empty() {
+        true => None,
+        false => Some(only.test(page, t)?),
+    };
+    if page.only_looks() {
+        let some = some.ok_or_else(|| unfit("Write a formula first.".to_owned()))?;
+        only.look_at_test(page, t, &some).await?;
+        return Ok(None);
+    }
+    page.fresh(&t.row)?;
+    let taken = |name: &str| part_is_taken(name, &t.spec.table, rows);
+    let mut index = form.index(&t.spec, &taken).map_err(unfit)?;
+    if let Some(some) = some {
+        index = index.only(some);
+    }
+    let made = page.tables.add_index(&t.spec.table, index).await;
+    made.map(Some).map_err(|e| page.explain(&e))
 }
 
 /// The index or rule the URL names, unless it tells of a secret column.
@@ -53,7 +88,7 @@ fn part(page: &Page, t: &Table, kind: &str) -> Result<DynIdent, Response> {
 }
 
 pub(super) async fn drop_index(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let name = part(&page, &t, "index")?;
     let gone = page.tables.drop_index(&t.spec.table, &name).await;
     let row = gone.map_err(|e| page.refused(&e))?;
@@ -62,40 +97,69 @@ pub(super) async fn drop_index(page: Page) -> Answer {
 
 pub(super) async fn rule_form(page: Page) -> Answer {
     let t = page.table().await?;
-    show_rule(&page, &t, &RuleForm::default(), None)
+    let the = FormulaBox::new(For::Rule, "");
+    show_rule(&page, &t, &RuleForm::default(), &the, None)
 }
 
-fn show_rule(page: &Page, t: &Table, form: &RuleForm, wrong: Option<Wrong>) -> Answer {
-    let values = json!({ "f": form, "columns": column_names(t), "tests": TESTS });
+fn show_rule(
+    page: &Page,
+    t: &Table,
+    form: &RuleForm,
+    the: &FormulaBox,
+    wrong: Option<Wrong>,
+) -> Answer {
+    let values = json!({
+        "f": form, "columns": column_names(t), "tests": TESTS, "box": the.json(page, t),
+    });
     page.form("rule.html", "New rule", &t.row, values, wrong)
 }
 
 pub(super) async fn add_rule(page: Page) -> Answer {
     let t = page.table().await?;
     let form = RuleForm::read(&page.posted);
-    let check = page
-        .fresh(&t.row)
-        .and_then(|()| form.check(&t.spec).map_err(unfit));
-    let made = match check {
-        Ok(c) => {
-            let new = t.spec.clone().check(c);
-            let made = page.tables.apply(&t.spec, &new, DataLoss::Refuse).await;
-            made.map_err(|e| page.explain(&e))
-        }
-        Err(wrong) => Err(wrong),
-    };
-    match made {
-        Ok(row) => page.done(&row, AuditOp::Update).await,
-        Err(wrong) => show_rule(&page, &t, &form, Some(wrong)),
+    let mut the = FormulaBox::posted(For::Rule, &page);
+    let rows = page.rows().await?;
+    match try_rule(&page, &t, &form, &mut the, &rows).await {
+        Ok(Some(row)) => page.done(&row, AuditOp::Update).await,
+        Ok(None) => show_rule(&page, &t, &form, &the, None),
+        Err(wrong) => show_rule(&page, &t, &form, &the, Some(wrong)),
     }
+}
+
+/// `None` when it only looked.
+async fn try_rule(
+    page: &Page,
+    t: &Table,
+    form: &RuleForm,
+    the: &mut FormulaBox,
+    rows: &[DynTable],
+) -> Result<Option<DynTable>, Wrong> {
+    let condition = match the.is_empty() {
+        true => form.condition(&t.spec).map_err(unfit)?,
+        false if !form.is_blank() => {
+            let why = "Choose from the lists or write a formula, not both.";
+            return Err(unfit(why.to_owned()));
+        }
+        false => the.test(page, t)?,
+    };
+    if page.only_looks() {
+        the.look_at_test(page, t, &condition).await?;
+        return Ok(None);
+    }
+    page.fresh(&t.row)?;
+    let taken = |name: &str| part_is_taken(name, &t.spec.table, rows);
+    let check = form.check(&t.spec, condition, &taken).map_err(unfit)?;
+    let new = t.stored.clone().check(check);
+    let made = page.tables.apply(&t.stored, &new, DataLoss::Refuse).await;
+    made.map(Some).map_err(|e| page.explain(&e))
 }
 
 pub(super) async fn drop_rule(page: Page) -> Answer {
     let t = page.table().await?;
     let name = part(&page, &t, "check")?;
-    let mut new = t.spec.clone();
+    let mut new = t.stored.clone();
     new.checks.retain(|c| c.name != name);
-    let gone = page.tables.apply(&t.spec, &new, DataLoss::Refuse).await;
+    let gone = page.tables.apply(&t.stored, &new, DataLoss::Refuse).await;
     let row = gone.map_err(|e| page.refused(&e))?;
     page.done(&row, AuditOp::Update).await
 }
@@ -112,7 +176,7 @@ async fn show_link(page: &Page, wrong: Option<Wrong>) -> Answer {
         "targets": table::names(&targets), "error": error,
         "sharing": sharing::for_new(page).await, "choices": sharing::CHOICES,
     });
-    let crumbs = vec![AdminCrumb::new("Tables", page.url(""))];
+    let crumbs = vec![page.home()];
     page.draw("link.html", "Link two tables", crumbs, values, status)
 }
 

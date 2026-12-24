@@ -1,7 +1,8 @@
 //! What moves one spec to another, as steps.
 
 use super::check::invalid;
-use super::spec::{DynColumn, DynModelSpec};
+use super::formula::DynResult;
+use super::spec::{DynCheck, DynColumn, DynIndex, DynModelSpec};
 use super::{DynIdent, DynModelError, DynType};
 
 /// One step of a change. A rename is never guessed from a drop and an add.
@@ -32,6 +33,10 @@ pub enum DynStep {
     DropIndex(DynIdent),
     AddCheck(DynIdent),
     DropCheck(DynIdent),
+    /// Which column marks deleted rows, which no database holds.
+    ChangeSoftDelete,
+    /// The query of a view or a summary table.
+    ChangeQuery,
 }
 
 #[cfg(feature = "console")]
@@ -39,7 +44,11 @@ impl DynStep {
     /// The columns, indexes and checks it names.
     pub(crate) fn names(&self) -> Vec<&DynIdent> {
         match self {
-            Self::CreateTable | Self::DropTable | Self::RenameTable { .. } => Vec::new(),
+            Self::CreateTable
+            | Self::DropTable
+            | Self::RenameTable { .. }
+            | Self::ChangeSoftDelete
+            | Self::ChangeQuery => Vec::new(),
             Self::RenameColumn { from, to } => vec![from, to],
             Self::AddColumn(n)
             | Self::DropColumn(n)
@@ -76,6 +85,8 @@ impl std::fmt::Display for DynStep {
             Self::DropIndex(i) => write!(f, "drop index `{i}`"),
             Self::AddCheck(c) => write!(f, "add check `{c}`"),
             Self::DropCheck(c) => write!(f, "drop check `{c}`"),
+            Self::ChangeSoftDelete => f.write_str("change which column marks deleted rows"),
+            Self::ChangeQuery => f.write_str("change the query"),
         }
     }
 }
@@ -94,12 +105,23 @@ impl DynPlan {
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
+}
 
-    fn push(&mut self, step: DynStep, loses: bool) {
-        if loses {
-            self.losing.push(step.clone());
+impl DynStep {
+    /// Whether this step from `old` to `new` may lose data.
+    pub(crate) fn loses(&self, old: &DynModelSpec, new: &DynModelSpec) -> bool {
+        match self {
+            Self::DropTable => true,
+            // A calculated value can be calculated again.
+            Self::DropColumn(c) => old.column(c.as_str()).is_none_or(|c| c.generated.is_none()),
+            Self::ChangeType(c) => {
+                let [was, is] = [old, new].map(|s| s.column(c.as_str()));
+                was.zip(is)
+                    .and_then(|(was, is)| retype(was, is))
+                    .unwrap_or(true)
+            }
+            _ => false,
         }
-        self.steps.push(step);
     }
 }
 
@@ -136,6 +158,22 @@ fn retype(old: &DynColumn, new: &DynColumn) -> Option<bool> {
     })
 }
 
+/// Whether the calculated column `c` of both has to be made again: its formula
+/// or its type is new, or the type of a column it reads.
+fn rebuilt(c: &DynColumn, old: &DynModelSpec, new: &DynModelSpec) -> bool {
+    let was = old.column(c.name.as_str());
+    let (Some(formula), Some(was)) = (&c.generated, was.filter(|w| w.generated.is_some())) else {
+        return false;
+    };
+    let same = |name: &str| {
+        let holds = |s: &DynModelSpec| s.column(name).map(DynResult::of);
+        holds(old) == holds(new)
+    };
+    was.generated != c.generated
+        || !same(c.name.as_str())
+        || !formula.columns().iter().all(|n| same(n.as_str()))
+}
+
 /// The steps that move `old` to `new`, both of one table. A renamed column is
 /// a drop and an add here: rename it with its own call.
 ///
@@ -149,25 +187,58 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
             old.table
         ));
     }
-    let mut p = DynPlan::default();
+    if old.source != new.source {
+        return bad("a query is changed with its own call".to_owned());
+    }
+    let mut steps = Vec::new();
+    if old.soft_delete != new.soft_delete {
+        steps.push(DynStep::ChangeSoftDelete);
+    }
+    // No server changes a formula, or a column that one reads: the calculated
+    // column goes first and comes back last, with all that uses it.
+    let again: Vec<&DynColumn> = new
+        .columns
+        .iter()
+        .filter(|c| rebuilt(c, old, new))
+        .collect();
+    let touched = |reads: &dyn Fn(&str) -> bool| again.iter().any(|c| reads(c.name.as_str()));
+    let index = |i: &DynIndex| touched(&|c| i.reads(c));
+    let check = |k: &DynCheck| touched(&|c| k.condition.reads(c));
     for i in &old.indexes {
-        if !new.indexes.contains(i) {
-            p.push(DynStep::DropIndex(i.name.clone()), false);
+        if !new.indexes.contains(i) || index(i) {
+            steps.push(DynStep::DropIndex(i.name.clone()));
         }
     }
     for c in &old.checks {
-        if !new.checks.contains(c) {
-            p.push(DynStep::DropCheck(c.name.clone()), false);
+        if !new.checks.contains(c) || check(c) {
+            steps.push(DynStep::DropCheck(c.name.clone()));
+        }
+    }
+    for c in old.columns.iter().filter(|c| c.generated.is_some()) {
+        if new.column(c.name.as_str()).is_none() || again.iter().any(|a| a.name == c.name) {
+            steps.push(DynStep::DropColumn(c.name.clone()));
         }
     }
     for c in &new.columns {
         let Some(was) = old.column(c.name.as_str()) else {
+            if c.generated.is_some() {
+                continue;
+            }
             if c.primary_key {
                 return bad(format!("the key cannot become `{}`", c.name));
             }
-            p.push(DynStep::AddColumn(c.name.clone()), false);
+            steps.push(DynStep::AddColumn(c.name.clone()));
             continue;
         };
+        if was.generated.is_some() != c.generated.is_some() {
+            return bad(format!(
+                "`{}` cannot turn calculated or plain: drop the column and add it again",
+                c.name
+            ));
+        }
+        if c.generated.is_some() {
+            continue;
+        }
         let target = |c: &DynColumn| c.references.as_ref().map(|r| r.table.clone());
         if was.primary_key != c.primary_key
             || was.auto != c.auto
@@ -185,50 +256,60 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
             return bad(format!("`{}` is a secret and stays one", c.name));
         }
         if (was.ty, was.max_length, was.decimal) != (c.ty, c.max_length, c.decimal) {
-            let Some(loses) = retype(was, c) else {
+            if retype(was, c).is_none() {
                 return bad(format!(
                     "`{}` cannot turn from {:?} into {:?}: add a new column",
                     c.name, was.ty, c.ty
                 ));
-            };
+            }
             if c.references.is_some() || c.primary_key {
                 return bad(format!("`{}` is part of a relation or the key", c.name));
             }
-            p.push(DynStep::ChangeType(c.name.clone()), loses);
+            steps.push(DynStep::ChangeType(c.name.clone()));
         }
         if was.default != c.default {
-            p.push(DynStep::ChangeDefault(c.name.clone()), false);
+            steps.push(DynStep::ChangeDefault(c.name.clone()));
         }
         if was.nullable != c.nullable {
-            p.push(DynStep::ChangeNullable(c.name.clone()), false);
+            steps.push(DynStep::ChangeNullable(c.name.clone()));
         }
         if was.unique != c.unique {
-            p.push(DynStep::ChangeUnique(c.name.clone()), false);
+            steps.push(DynStep::ChangeUnique(c.name.clone()));
         }
         if was.references != c.references {
-            p.push(DynStep::ChangeOnDelete(c.name.clone()), false);
+            steps.push(DynStep::ChangeOnDelete(c.name.clone()));
         }
         if was.choices != c.choices || was.secret != c.secret {
-            p.push(DynStep::ChangeRules(c.name.clone()), false);
+            steps.push(DynStep::ChangeRules(c.name.clone()));
         }
     }
-    for c in &old.columns {
+    for c in old.columns.iter().filter(|c| c.generated.is_none()) {
         if new.column(c.name.as_str()).is_none() {
             if c.primary_key {
                 return bad(format!("the key `{}` cannot be dropped", c.name));
             }
-            p.push(DynStep::DropColumn(c.name.clone()), true);
+            steps.push(DynStep::DropColumn(c.name.clone()));
+        }
+    }
+    for c in new.columns.iter().filter(|c| c.generated.is_some()) {
+        if old.column(c.name.as_str()).is_none() || again.iter().any(|a| a.name == c.name) {
+            steps.push(DynStep::AddColumn(c.name.clone()));
         }
     }
     for i in &new.indexes {
-        if !old.indexes.contains(i) {
-            p.push(DynStep::AddIndex(i.name.clone()), false);
+        if !old.indexes.contains(i) || index(i) {
+            steps.push(DynStep::AddIndex(i.name.clone()));
         }
     }
     for c in &new.checks {
-        if !old.checks.contains(c) {
-            p.push(DynStep::AddCheck(c.name.clone()), false);
+        if !old.checks.contains(c) || check(c) {
+            steps.push(DynStep::AddCheck(c.name.clone()));
         }
     }
-    Ok(p)
+    let losing = steps
+        .iter()
+        .filter(|s| s.loses(old, new))
+        .cloned()
+        .collect();
+    Ok(DynPlan { steps, losing })
 }

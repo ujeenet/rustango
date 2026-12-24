@@ -17,7 +17,7 @@ use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::matrix::drop_table;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango_dynmodels::{DataLoss, DynChange, DynIdent, DynTable, DynType, TableEditor};
+use rustango_dynmodels::{DataLoss, DynIdent, DynType, TableEditor};
 use serde_json::{json, Value};
 
 const PARTS: &str = "ud_parts";
@@ -45,9 +45,7 @@ fn parts_b() -> &'static ModelSchema {
 /// Both tenants with their `ud_parts`, and `ud_only_b` in B.
 async fn stock<DB: TenantDb>(tt: &TwoTenants<DB>) {
     fixture::console();
-    tt.create_tables(&[DynTable::SCHEMA, DynChange::SCHEMA])
-        .await
-        .unwrap();
+    tt.create_tables(&fixture::own_tables()).await.unwrap();
     make(tt, Side::A, parts_a(), "Spare parts").await;
     make(tt, Side::B, parts_b(), "").await;
     let only = table(
@@ -581,7 +579,7 @@ async fn the_side_menu_has_the_tables_one_may_open<DB: TenantDb>(tt: &TwoTenants
             let link = format!("/{t}\"");
             nav.iter().any(|l| l.contains(&link) && l.ends_with(label))
         };
-        assert!(has("dyn_table", "Tables") && has("ud_parts", "Spare parts"));
+        assert!(has("dyn_table", "Warehouse") && has("ud_parts", "Spare parts"));
         assert!(has("ud_more", "More"), "{nav:?}");
         assert!(!has("ud_only_b", ""), "{nav:?}");
         let current: Vec<_> = nav.iter().filter(|l| l.contains("aria-current")).collect();
@@ -591,10 +589,10 @@ async fn the_side_menu_has_the_tables_one_may_open<DB: TenantDb>(tt: &TwoTenants
         // The way back to the page that lists them.
         let crumbs = page.split("aria-label=\"breadcrumb\"").nth(1).unwrap();
         let crumbs = crumbs.split("</nav>").next().unwrap();
-        let back = crumbs.contains("/dyn_table\">Tables</a>");
+        let back = crumbs.contains("/dyn_table\">Warehouse</a>");
         assert_eq!(back, marked == "ud_parts", "{uri}: {crumbs}");
     }
-    // Without the page "Tables": the one table, and no way to the others.
+    // Without the page "Warehouse": the one table, and no way to the others.
     let reader = person(tt, "reader", &["ud_parts.view"]).await;
     let page = reader.ok("/ud_parts").await;
     let nav = menu(&page);

@@ -1,6 +1,6 @@
 {% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
 {% if used_by | length > 0 or hidden > 0 %}
-<div class="alert alert-warning" role="alert"><div><p><strong>This table is still used, so it cannot be dropped.</strong> First drop the links to it:</p>
+<div class="alert alert-warning" role="alert"><div><p><strong>This {{ what }} is still used, so it cannot be dropped.</strong> First drop the links, or change the questions, that use it:</p>
 <ul>{% for t in used_by %}<li><a href="{{ t.url }}">{{ t.label }}</a></li>{% endfor %}{% if hidden > 0 %}<li>{{ hidden }} more that you may not see. Ask a superuser.</li>{% endif %}</ul></div></div>
 <p><a class="btn btn-secondary" href="{{ here }}">Back to {{ label }}</a></p>
 {% else %}
@@ -10,17 +10,18 @@
   <div class="card-body">
     <p>This takes away, for good:</p>
     <ul>
-      <li>the table {{ label }} (<code>{{ name }}</code>)</li>
-      <li>{% if rows is number %}{% if rows == 0 %}no rows: it is empty{% elif rows == 1 %}<strong>its 1 row</strong>{% else %}<strong>all {{ rows }} rows</strong>{% endif %}{% else %}<strong>all its rows</strong>{% endif %}</li>
+      <li>the {{ what }} {{ label }} (<code>{{ name }}</code>)</li>
+      {% if what == "table" %}      <li>{% if rows is number %}{% if rows == 0 %}no rows: it is empty{% elif rows == 1 %}<strong>its 1 row</strong>{% else %}<strong>all {{ rows }} rows</strong>{% endif %}{% else %}<strong>all its rows</strong>{% endif %}</li>{% endif %}
       <li>everyone's rights on it</li>
     </ul>
+    {% if what != "table" %}<p>The tables behind it keep all their rows.</p>{% endif %}
     <p>Nobody can bring them back from here. The history of changes stays.</p>
-    <p><label><input type="checkbox" name="sure" value="1" required> Yes, drop the table and its rows</label></p>
+    <p><label><input type="checkbox" name="sure" value="1" required> Yes, drop the {{ what }}{% if what == "table" %} and its rows{% endif %}</label></p>
   </div>
 </section>
 <div class="action-row form-submit-row">
   <a class="btn btn-ghost" href="{{ here }}">Cancel</a>
-  <button type="submit" class="btn btn-danger-solid">Drop the table</button>
+  <button type="submit" class="btn btn-danger-solid">Drop the {{ what }}</button>
 </div>
 </form>
 {% endif %}

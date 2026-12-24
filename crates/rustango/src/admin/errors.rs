@@ -74,6 +74,11 @@ pub enum AdminError {
         details: serde_json::Value,
     },
     Internal(String),
+    /// The table is being changed, or changed during the request. Renders as a
+    /// 503 with `Retry-After`.
+    TableChanging {
+        table: String,
+    },
     /// The database is busy or away. Renders as a 503 with `Retry-After`.
     Unavailable(crate::sql::ExecError),
 }
@@ -269,6 +274,13 @@ impl IntoResponse for AdminError {
                 &message,
                 ApiError::conflict(message.clone()).with_details(details),
             ),
+            Self::TableChanging { table } => {
+                let words = "This table is being changed right now. Try again in a moment.";
+                page_message(
+                    words,
+                    ApiError::unavailable(words, 1).with_details(json!({ "table": table })),
+                )
+            }
             Self::Unavailable(e) => ApiError::page_fault("admin", &e),
             Self::Internal(msg) => {
                 // Log the raw message for the operator and return a

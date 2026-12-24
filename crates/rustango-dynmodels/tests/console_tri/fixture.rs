@@ -3,13 +3,14 @@
 
 #![allow(dead_code)]
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
 use axum::Router;
 use rustango::core::{FieldSchema, FieldType, ModelSchema};
 use rustango::sql::Pool;
+use rustango::storage::InMemoryStorage;
 use rustango_dynmodels::{
     Console, DynColumn, DynIdent, DynModel, DynModelSpec, DynType, ReflectOptions, TableEditor,
     TableRules,
@@ -25,11 +26,50 @@ pub async fn make(tables: &TableEditor, shape: &ModelSchema, label: &str) {
     tables.create(&spec_of(shape), label).await.unwrap();
 }
 
+/// The tables an app with the console has.
+pub fn own_tables() -> Vec<&'static ModelSchema> {
+    use rustango::core::Model as _;
+    use rustango_dynmodels::{DynChange, DynImport, DynRefresh, DynTable, DynUpload};
+    let mut all = vec![
+        DynTable::SCHEMA,
+        DynChange::SCHEMA,
+        DynImport::SCHEMA,
+        DynUpload::SCHEMA,
+        DynRefresh::SCHEMA,
+    ];
+    #[cfg(feature = "schedules")]
+    {
+        use rustango_schedules::{ClockRow, ScheduleRow, ScheduleRun};
+        all.extend([ClockRow::SCHEMA, ScheduleRow::SCHEMA, ScheduleRun::SCHEMA]);
+    }
+    #[cfg(not(feature = "schedules"))]
+    let _ = &mut all;
+    all
+}
+
+/// Where the uploads of this process are.
+pub fn files() -> &'static Arc<InMemoryStorage> {
+    static FILES: OnceLock<Arc<InMemoryStorage>> = OnceLock::new();
+    FILES.get_or_init(Arc::default)
+}
+
+/// What a timetable of these tests may start.
+#[cfg(feature = "schedules")]
+pub fn schedules() -> rustango_schedules::Schedules {
+    rustango_schedules::Schedules::new().task::<rustango_dynmodels::RefreshSummary>()
+}
+
+/// The largest upload of the tests.
+pub const LARGEST: usize = 64 << 10;
+
 /// The console of this process, installed once.
 pub fn console() -> &'static Console {
     static CONSOLE: OnceLock<Console> = OnceLock::new();
     CONSOLE.get_or_init(|| {
         let console = Console::with_rules(rules()).unwrap();
+        let console = console.storage(files().clone()).max_upload(LARGEST);
+        #[cfg(feature = "schedules")]
+        let console = console.schedules(&schedules());
         console.clone().install().expect("the first one");
         console
     })
@@ -129,16 +169,41 @@ impl Site {
         site
     }
 
+    /// The same site with `value` in every request, as a server adds it.
+    #[must_use]
+    pub fn with<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.app = self.app.layer(axum::Extension(value));
+        self
+    }
+
     async fn send(&self, method: &str, uri: &str, body: &str) -> Page {
-        let req = Request::builder()
+        let form = "application/x-www-form-urlencoded";
+        let req = self.request(method, uri, form).header("x-csrf-token", "t");
+        self.answer(req.body(Body::from(body.to_owned())).unwrap())
+            .await
+    }
+
+    /// `file` as a browser without JavaScript sends it: `token` is in the form.
+    pub async fn upload(&self, uri: &str, token: &str, name: &str, file: &str) -> Page {
+        let body = format!(
+            "--sep\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{token}\r\n\
+             --sep\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+             Content-Type: text/csv\r\n\r\n{file}\r\n--sep--\r\n"
+        );
+        let req = self.request("POST", uri, "multipart/form-data; boundary=sep");
+        self.answer(req.body(Body::from(body)).unwrap()).await
+    }
+
+    fn request(&self, method: &str, uri: &str, kind: &str) -> axum::http::request::Builder {
+        Request::builder()
             .method(method)
             .uri(uri)
             .header("x-org", &self.org)
             .header(header::COOKIE, format!("rustango_csrf=t; {}", self.cookie))
-            .header("x-csrf-token", "t")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(body.to_owned()))
-            .unwrap();
+            .header(header::CONTENT_TYPE, kind)
+    }
+
+    async fn answer(&self, req: Request<Body>) -> Page {
         let r = self.app.clone().oneshot(req).await.unwrap();
         let location = r.headers().get(header::LOCATION);
         let location = location.map_or("", |l| l.to_str().unwrap()).to_owned();

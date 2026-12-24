@@ -336,7 +336,7 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
     fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
         let d = self.dialect();
-        if !crate::sql::schema_alias::schema_aliases_configured() {
+        if !crate::sql::schema_alias::names_matter() {
             return f(d);
         }
         crate::sql::schema_alias::render_in(self.schema_names(), || f(d))

@@ -1,30 +1,47 @@
 //! An admin where people make their own tables, with two logins to compare:
 //! `anna` may do everything, `bob` is in the role "Stock team". Their password
-//! is `try-the-console`. Open "Tables" in the side menu.
-//! `cargo run --example console --features sqlite,admin-staff`
+//! is `try-the-console`. Open "Warehouse" in the side menu.
+//! `cargo run --example console --features sqlite,admin-staff,schedules`
 
 pub mod common;
 
-use axum::Router;
+use std::sync::Arc;
+
+use axum::{Extension, Router};
 use rustango::admin::access::ConsoleAccess;
 use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
 use rustango::admin::{AdminSessionSecret, AdminUser};
+use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::Pool;
-use rustango_dynmodels::Console;
+use rustango::storage::InMemoryStorage;
+use rustango_dynmodels::{Console, RefreshSummary};
+use rustango_schedules::Schedules;
 
 const PASSWORD: &str = "try-the-console";
 
-/// The admin at `/admin`, with the page "Tables".
+/// The admin at `/admin`, with the page "Warehouse".
 pub async fn site(pool: &Pool) -> Result<Router, common::BoxError> {
-    // Once in a process: every table made here is named `ud_…`.
-    Console::new("ud_")?.install()?;
+    // Once in a process: every table made here is named `ud_…`. An uploaded
+    // file waits in memory here, so use a disk that all your servers share.
+    // The timetables of summary tables are schedules that may start one job.
+    let schedules = Schedules::new().task::<RefreshSummary>();
+    let console = Console::new("ud_")?
+        .storage(Arc::new(InMemoryStorage::default()))
+        .schedules(&schedules);
+    // Imports and refreshes run in this queue.
+    DatabaseJobQueue::ensure_table(pool).await?;
+    let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 1));
+    console.jobs(&*queue).await;
+    schedules.install(&*queue).await?;
+    queue.start().await;
+    console.install()?;
 
     let mut anna = AdminUser::new_with_password("anna", PASSWORD, true)?;
     anna.insert(pool).await?;
     let mut bob = AdminUser::new_with_password("bob", PASSWORD, false)?;
     bob.insert(pool).await?;
 
-    // Bob's role opens the admin and the page "Tables", and no table yet:
+    // Bob's role opens the admin and the page "Warehouse", and no table yet:
     // choose it under "Who may see and edit this" when you make one.
     let mut stock = AdminRole::new("Stock team", "Counts what is on the shelves");
     stock.insert(pool).await?;
@@ -39,7 +56,7 @@ pub async fn site(pool: &Pool) -> Result<Router, common::BoxError> {
         .with_session_auth(AdminSessionSecret::from_env_or_random())
         .console_access(ConsoleAccess::AccessAdmin)
         .build();
-    Ok(Router::new().nest("/admin", admin))
+    Ok(Router::new().nest("/admin", admin).layer(Extension(queue)))
 }
 
 #[tokio::main]

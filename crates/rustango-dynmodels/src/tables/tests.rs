@@ -12,23 +12,26 @@ use serde_json::{json, Map, Value};
 
 use super::*;
 use crate::{
-    DynCheck, DynExpr, DynIndexMethod, DynModel, DynOp, DynStep, DynType, DynValue, ReflectOptions,
+    DynCheck, DynCondition, DynExpr, DynIndexMethod, DynModel, DynOp, DynStep, DynType, DynValue,
+    ReflectOptions,
 };
 
 /// One place tables can be made in; `_keep` drops its database.
-struct Place {
-    label: &'static str,
-    editor: TableEditor,
+pub(super) struct Place {
+    pub(super) label: &'static str,
+    pub(super) editor: TableEditor,
     /// A neighbour on the same server: the other tenant, when there is one.
-    other: Option<TableEditor>,
+    pub(super) other: Option<TableEditor>,
+    /// The same database from another server, with connections of its own.
+    pub(super) server: Option<TableEditor>,
     /// For raw DDL in tests.
-    ddl: Pool,
+    pub(super) ddl: Pool,
     _keep: Box<dyn Any + Send>,
 }
 
 /// Raw DDL. SQLite runs a cached `ALTER TABLE` as it was first read, so each
 /// text is new.
-async fn raw(sql: &str, pool: &Pool) {
+pub(super) async fn raw(sql: &str, pool: &Pool) {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let sql = format!("{sql} /* {n} */");
@@ -46,10 +49,17 @@ async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Plac
     rustango::testkit::create_tables_for::<DynChange>(&pool)
         .await
         .unwrap();
+    rustango::testkit::create_tables_for::<DynImport>(&pool)
+        .await
+        .unwrap();
+    rustango::testkit::create_tables_for::<DynRefresh>(&pool)
+        .await
+        .unwrap();
     Place {
         label,
         editor: TableEditor::new(&rules(), &pool).unwrap(),
         other: None,
+        server: None,
         ddl: pool,
         _keep: keep,
     }
@@ -63,16 +73,35 @@ async fn tenant<DB: rustango::tenancy::TenantDb>(
     use rustango::core::Model as _;
     use rustango::testkit::two_tenants::Side;
     let tt = tt?;
-    tt.create_tables(&[DynTable::SCHEMA, DynChange::SCHEMA])
-        .await
-        .unwrap();
+    tt.create_tables(&[
+        DynTable::SCHEMA,
+        DynChange::SCHEMA,
+        DynImport::SCHEMA,
+        DynRefresh::SCHEMA,
+    ])
+    .await
+    .unwrap();
     let on = async |s| {
         TableEditor::for_tenant(&rules(), tt.pools(), tt.org(s))
             .await
             .unwrap()
     };
+    let again = DB::connect_registry(tt.registry_url()).await.unwrap();
+    let again = rustango::tenancy::TenantPools::new(again);
+    #[cfg(feature = "postgres")]
+    let again = {
+        use rustango::auth::signed_cookie::SessionSecret;
+        use rustango::testkit::two_tenants::ROLE_SECRET;
+        let secret = SessionSecret::from_bytes(ROLE_SECRET.to_vec());
+        again.login_secrets(rustango::tenancy::logins::LoginDeriver::new(secret, None))
+    };
+    let again = std::sync::Arc::new(again);
+    let server = TableEditor::for_tenant(&rules(), &again, tt.org(Side::A))
+        .await
+        .unwrap();
     Some(Place {
         label,
+        server: Some(server),
         editor: on(Side::A).await,
         other: Some(on(Side::B).await),
         ddl: tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap(),
@@ -80,7 +109,7 @@ async fn tenant<DB: rustango::tenancy::TenantDb>(
     })
 }
 
-async fn places(test: &str) -> Vec<Place> {
+pub(super) async fn places(test: &str) -> Vec<Place> {
     let mut out = Vec::new();
     out.push(own("sqlite", sqlite_file_pool().await, Box::new(())).await);
     #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -93,7 +122,10 @@ async fn places(test: &str) -> Vec<Place> {
         if let Some(url) = backend.admin_url(test) {
             let db = ScratchDb::create(&url, "tapi_dyn").await;
             let pool = Pool::connect(db.url()).await.unwrap();
-            out.push(own(label, pool, Box::new(db)).await);
+            let again = Pool::connect(db.url()).await.unwrap();
+            let mut place = own(label, pool, Box::new(db)).await;
+            place.server = Some(TableEditor::new(&rules(), &again).unwrap());
+            out.push(place);
         }
     }
     #[cfg(feature = "tenancy")]
@@ -128,19 +160,19 @@ async fn places(test: &str) -> Vec<Place> {
     out
 }
 
-fn id(name: &str) -> DynIdent {
+pub(super) fn id(name: &str) -> DynIdent {
     DynIdent::new(name).unwrap()
 }
 
-fn col(name: &str, ty: DynType) -> DynColumn {
+pub(super) fn col(name: &str, ty: DynType) -> DynColumn {
     DynColumn::new(id(name), ty)
 }
 
-fn text(name: &str, n: u32) -> DynColumn {
+pub(super) fn text(name: &str, n: u32) -> DynColumn {
     col(name, DynType::String).max_length(n)
 }
 
-fn table(name: &str, columns: Vec<DynColumn>) -> DynModelSpec {
+pub(super) fn table(name: &str, columns: Vec<DynColumn>) -> DynModelSpec {
     let mut all = vec![DynColumn::id(id("id"))];
     all.extend(columns);
     DynModelSpec::new(id(name), all)
@@ -150,11 +182,11 @@ fn c(name: &str) -> DynExpr {
     DynExpr::column(id(name))
 }
 
-fn row(v: Value) -> Map<String, Value> {
+pub(super) fn row(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }
 
-async fn model(e: &TableEditor, name: &str) -> DynModel {
+pub(super) async fn model(e: &TableEditor, name: &str) -> DynModel {
     e.model(name, ReflectOptions::default()).await.unwrap()
 }
 
@@ -176,6 +208,7 @@ macro_rules! refused {
         }
     };
 }
+pub(super) use refused;
 
 /// All types, defaults, a relation, a one-to-one, indexes and checks.
 #[tokio::test]
@@ -651,6 +684,157 @@ async fn a_rename_reaches_every_use() {
     }
 }
 
+/// Every kind of part a table can have, each with a made name but one.
+fn with_parts(name: &str) -> DynModelSpec {
+    let free = |_: &str| false;
+    let spec = table(
+        name,
+        vec![
+            col("n", DynType::I64).nullable(),
+            text("s", 9).unique(),
+            col("up", DynType::I64)
+                .nullable()
+                .references(id("ud_x"), DynOnDelete::Cascade),
+            col("one", DynType::I64)
+                .nullable()
+                .unique()
+                .references(id("ud_x"), DynOnDelete::Cascade),
+        ],
+    );
+    let on = |s: &DynModelSpec, c: &str| DynIndex::on(s, vec![id(c)], &free);
+    let index = on(&spec, "n");
+    let link = on(&spec, "up");
+    let spec = spec.index(index).index(link);
+    let positive = c("n").compare(DynOp::Gt, DynExpr::value(0));
+    let check = DynCheck::named(&spec, "is_positive", positive, &free);
+    spec.check(check)
+}
+
+fn names_of(spec: &DynModelSpec) -> Vec<String> {
+    spec.part_names().map(ToString::to_string).collect()
+}
+
+/// A new table may have the old name, and all the same parts.
+#[tokio::test]
+async fn made_names_follow_a_rename() {
+    let _g = live_lock().lock().await;
+    for p in places("made_names_follow_a_rename").await {
+        let (e, at) = (&p.editor, p.label);
+        let ok = |r: Result<DynTable, DynModelError>| r.unwrap_or_else(|x| panic!("{at}: {x:?}"));
+        let (a, z) = (id("ud_a"), id("ud_z"));
+        ok(e.create(&table("ud_x", vec![]), "").await);
+        ok(e.create(&with_parts("ud_a"), "").await);
+        // A developer's own name stays.
+        let mine = DynIndex::new(id("ud_mine"), vec![id("s"), id("n")]);
+        ok(e.add_index(&a, mine).await);
+        let one = row(json!({"n": 1, "s": "x"}));
+        model(e, "ud_a").await.insert(&one, e.pool()).await.unwrap();
+
+        ok(e.rename_table(&a, &z).await);
+        let named = names_of(&e.get("ud_z").await.unwrap().table_spec().unwrap());
+        for name in ["ud_z_n_idx", "ud_z_up_idx", "ud_z_is_positive", "ud_mine"] {
+            assert!(named.contains(&name.to_owned()), "{at}: {named:?}");
+        }
+        ok(e.create(&with_parts("ud_a"), "").await);
+
+        ok(e.rename_column(&z, &id("n"), &id("size")).await);
+        ok(e.rename_column(&z, &id("up"), &id("parent")).await);
+        ok(e.rename_column(&z, &id("s"), &id("word")).await);
+        ok(e.rename_column(&z, &id("one"), &id("only")).await);
+        let now = e.get("ud_z").await.unwrap().table_spec().unwrap();
+        let named = names_of(&now);
+        for name in ["ud_z_size_idx", "ud_z_parent_idx", "ud_mine"] {
+            assert!(named.contains(&name.to_owned()), "{at}: {named:?}");
+        }
+        // The old names of the columns are free for new ones.
+        for mut c in with_parts("ud_z").columns.into_iter().skip(1) {
+            c.nullable = true;
+            ok(e.add_column(&z, c).await);
+        }
+        for c in ["n", "up"] {
+            let index = DynIndex::on(&now, vec![id(c)], &|_| false);
+            ok(e.add_index(&z, index).await);
+        }
+
+        // What the parts do is still done, and the row is there.
+        let m = model(e, "ud_z").await;
+        for bad in [
+            json!({"size": -1, "word": "y"}),
+            json!({"size": 1, "word": "x"}),
+            json!({"size": 1, "word": "y", "parent": 99}),
+            json!({"size": 1, "word": "y", "only": 99}),
+        ] {
+            assert!(
+                m.insert(&row(bad.clone()), e.pool()).await.is_err(),
+                "{at}: {bad}"
+            );
+        }
+        assert_eq!(m.objects().count(e.pool()).await.unwrap(), 1, "{at}");
+    }
+}
+
+/// A rule is told by its name and formula, but not one over a column the
+/// reader may not see.
+#[tokio::test]
+async fn a_rule_over_a_hidden_column_is_not_told() {
+    let pool = sqlite_file_pool().await;
+    let p = own("sqlite", pool, Box::new(())).await;
+    p.editor.create(&table("ud_x", vec![]), "").await.unwrap();
+    p.editor.create(&with_parts("ud_a"), "").await.unwrap();
+    let rules = async |opts| {
+        let m = p.editor.model("ud_a", opts).await.unwrap();
+        let all = m.links.rules.iter();
+        all.map(|r| r.says.clone()).collect::<Vec<_>>()
+    };
+    let open = rules(ReflectOptions::default()).await;
+    assert_eq!(open, ["\"Is positive\" (n > 0)"]);
+    let hidden = rules(ReflectOptions::default().secret(&["n"])).await;
+    assert!(hidden.is_empty(), "{hidden:?}");
+}
+
+/// The names go on, or come back, with the rename.
+#[tokio::test]
+async fn made_names_after_a_crash() {
+    let _g = live_lock().lock().await;
+    for p in places("made_names_after_a_crash").await {
+        let (e, at) = (&p.editor, p.label);
+        e.create(&table("ud_x", vec![]), "").await.unwrap();
+        for (undo, ran) in [(false, false), (false, true), (true, false), (true, true)] {
+            let at = format!("{at}, undo {undo}, ran {ran}");
+            let (from, to) = (format!("ud_{undo}_{ran}"), format!("ud_to_{undo}_{ran}"));
+            let old = with_parts(&from);
+            e.create(&old, "").await.unwrap();
+            let new = with_parts(&to);
+            if ran {
+                let q = |s: &str| p.ddl.dialect().quote_ident(s);
+                let sql = format!("ALTER TABLE {} RENAME TO {}", q(&from), q(&to));
+                raw(&sql, &p.ddl).await;
+            }
+            let mut steps = vec![DynStep::RenameTable { to: id(&to) }];
+            for (was, is) in old.indexes.iter().zip(&new.indexes) {
+                steps.push(DynStep::AddIndex(is.name.clone()));
+                steps.push(DynStep::DropIndex(was.name.clone()));
+            }
+            for (was, is) in old.checks.iter().zip(&new.checks) {
+                steps.push(DynStep::AddCheck(is.name.clone()));
+                steps.push(DynStep::DropCheck(was.name.clone()));
+            }
+            crash(e, &from, Some(&old), Some(&new), steps).await;
+            let done = match undo {
+                true => e.undo(&id(&from)).await,
+                false => e.resume(&id(&from)).await,
+            };
+            let done = done.unwrap_or_else(|x| panic!("{at}: {x}"));
+            let want = if undo { &old } else { &new };
+            assert_eq!(&done.table_spec().unwrap(), want, "{at}");
+            // The other name has nothing left.
+            let free = if undo { &to } else { &from };
+            let made = e.create(&with_parts(free), "").await;
+            made.unwrap_or_else(|x| panic!("{at}: {x}"));
+        }
+    }
+}
+
 /// Nothing in use goes, and a name that came back starts a new version.
 #[tokio::test]
 async fn a_used_table_is_not_dropped() {
@@ -706,7 +890,7 @@ async fn a_used_table_is_not_dropped() {
 }
 
 /// Leave `name`'s row as a crash would: a change began, and did not end.
-async fn crash(
+pub(super) async fn crash(
     e: &TableEditor,
     name: &str,
     old: Option<&DynModelSpec>,
@@ -760,7 +944,8 @@ async fn a_half_done_change_is_finished_or_taken_back() {
             #[cfg(feature = "tenancy")]
             {
                 let specs = crate::DynSpecs::new::<DynTable>("ud_").unwrap();
-                assert!(specs.load(&name, e.pool()).await.unwrap().is_none(), "{at}");
+                let (spec, _) = specs.load(&name, e.pool()).await.unwrap().unwrap();
+                assert_eq!(spec, old, "{at}: the old shape");
             }
             let done = if undo {
                 e.undo(&t).await
@@ -1007,7 +1192,7 @@ async fn an_unknown_format_is_left_alone() {
         let (e, at) = (&p.editor, p.label);
         let t = id("ud_t");
         e.create(&table("ud_t", vec![]), "").await.unwrap();
-        for (kind, format) in [("table", 2), ("view", 1)] {
+        for (kind, format) in [("table", 2), ("function", 1)] {
             let mut r = e.get("ud_t").await.unwrap();
             r.kind = kind.to_owned();
             r.format = format;
@@ -1117,4 +1302,400 @@ async fn manage_verbs_leave_the_register_alone() {
     let (done, out) = run(&["dumpdata", "--model", "dyn.DynTable"]).await;
     done.unwrap();
     assert_eq!(out.trim(), "[]");
+}
+
+pub(super) fn f(text: &str) -> DynExpr {
+    DynExpr::parse(text).unwrap()
+}
+
+/// A sale with a price, a count and a time, and what is calculated from them.
+fn calculated(formulas: &[(&str, &str)]) -> DynModelSpec {
+    let plain = table(
+        "ud_calc",
+        vec![
+            col("price", DynType::Decimal).decimal(10, 2),
+            col("qty", DynType::I32),
+            text("name", 20),
+            text("note", 20).nullable(),
+            col("weight", DynType::F64).default(0.5),
+            col("sold_on", DynType::Date).nullable(),
+            col("sold_at", DynType::DateTime).nullable(),
+        ],
+    );
+    let add = |s: DynModelSpec, (name, formula): &(&str, &str)| s.calculated(id(name), f(formula));
+    formulas.iter().try_fold(plain, add).unwrap()
+}
+
+/// Every function gives the same value on every server.
+#[tokio::test]
+async fn formulas_give_the_same_values_everywhere() {
+    let _g = live_lock().lock().await;
+    let formulas = [
+        ("total", "price * qty", json!("59.97")),
+        ("each_one", "price / qty", json!("6.6633333333")),
+        ("short", "round(price / qty, 2)", json!("6.66")),
+        ("by_zero", "price / (qty - 3)", Value::Null),
+        ("taxed", "price * 1.075 + 1", json!("22.48925")),
+        (
+            "wide",
+            "qty * 1000000000 * 1000",
+            json!(3_000_000_000_000_i64),
+        ),
+        ("rest", "-qty % 2", json!(-1)),
+        ("no_rest", "qty % (qty - 3)", Value::Null),
+        ("heavy", "weight * qty", json!(1.5)),
+        ("rounded", "round(weight + 0.123, 2)", json!(0.62)),
+        ("size", "abs(-qty)", json!(3)),
+        (
+            "code",
+            "concat(upper(trim(name)), '-', qty)",
+            json!("ECLAIR É-3"),
+        ),
+        ("low", "lower(replace(name, 'É', 'é'))", json!(" eclair é ")),
+        ("start", "substr(name, 7, 3)", json!("r É")),
+        ("in_words", "concat(text(qty), ' x')", json!("3 x")),
+        ("said", "coalesce(note, 'it''s none')", json!("it's none")),
+        ("not_three", "nullif(qty, 3)", Value::Null),
+        (
+            "band",
+            "if(price * qty > 100, 'big', price * qty >= 59.97, 'mid', 'small')",
+            json!("mid"),
+        ),
+        (
+            "late",
+            "if(sold_on >= '2026-01-01' and note is null, true, false)",
+            json!(true),
+        ),
+        ("y", "year(sold_at)", json!(2025)),
+        ("q", "quarter(sold_at)", json!(4)),
+        ("m", "month(sold_at)", json!(12)),
+        ("w", "week(sold_on)", json!(1)),
+        ("wd", "weekday(sold_at)", json!(3)),
+        ("d", "day(sold_at)", json!(31)),
+        ("h", "hour(sold_at)", json!(23)),
+        ("mi", "minute(sold_at)", json!(30)),
+        ("on_day", "date(sold_at)", json!("2025-12-31")),
+        ("sow", "start_of_week(sold_at)", json!("2025-12-29")),
+        ("som", "start_of_month(sold_on)", json!("2026-01-01")),
+        ("soq", "start_of_quarter(sold_at)", json!("2025-10-01")),
+        ("soy", "start_of_year(sold_on)", json!("2026-01-01")),
+    ];
+    let named: Vec<_> = formulas.iter().map(|(n, t, _)| (*n, *t)).collect();
+    let spec = calculated(&named);
+    for p in places("formulas_give_the_same_values_everywhere").await {
+        let (e, at) = (&p.editor, p.label);
+        let made = e.create(&spec, "").await;
+        made.unwrap_or_else(|x| panic!("{at}: {x}"));
+        let calc = model(e, "ud_calc").await;
+        let sale = json!({
+            "price": "19.99", "qty": 3, "name": " eclair É ", "sold_on": "2026-01-02",
+            "sold_at": "2026-01-01T00:30:00+01:00",
+        });
+        let saved = calc.insert(&row(sale), e.pool()).await;
+        let saved = saved.unwrap_or_else(|x| panic!("{at}: {x}")).into_map();
+        for (name, formula, value) in &formulas {
+            assert_eq!(&saved[*name], value, "{at}: {formula}");
+        }
+        let least = "59.97".parse::<rust_decimal::Decimal>().unwrap();
+        let first = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let found = calc
+            .objects()
+            .filter("total__gte", least)
+            .filter("som", first);
+        assert_eq!(found.count(e.pool()).await.unwrap(), 1, "{at}");
+        // As a float, 19.90 * 3 is a little less than 59.70.
+        let sale = json!({"price": "19.90", "qty": 3, "name": "x", "sold_on": "2026-01-02",
+            "sold_at": "2026-01-01T00:30:00Z"});
+        calc.insert(&row(sale), e.pool()).await.unwrap();
+        let exact = "59.70".parse::<rust_decimal::Decimal>().unwrap();
+        let found = calc.objects().filter("total", exact);
+        assert_eq!(found.count(e.pool()).await.unwrap(), 1, "{at}");
+    }
+}
+
+/// A calculated column follows its row, is never written, and takes an index
+/// and a check; its formula and what it reads can change.
+#[tokio::test]
+async fn a_calculated_column_lives_with_its_table() {
+    let _g = live_lock().lock().await;
+    for p in places("a_calculated_column_lives_with_its_table").await {
+        let (e, at) = (&p.editor, p.label);
+        let spec = calculated(&[("total", "price * qty"), ("code", "concat(name, '-', qty)")])
+            .index(DynIndex::new(id("ud_calc_total"), vec![id("total")]))
+            .index(DynIndex::new(id("ud_calc_code"), vec![id("code")]).unique())
+            .check(DynCheck::new(
+                id("ud_calc_max"),
+                DynCondition::parse("total <= 1000 and price * qty >= 0").unwrap(),
+            ));
+        e.create(&spec, "")
+            .await
+            .unwrap_or_else(|x| panic!("{at}: {x}"));
+        let calc = model(e, "ud_calc").await;
+        let tea = json!({"price": "2.50", "qty": 4, "name": "tea"});
+        let saved = calc
+            .insert(&row(tea.clone()), e.pool())
+            .await
+            .unwrap()
+            .into_map();
+        assert_eq!(saved["total"], "10.00", "{at}");
+        assert!(
+            calc.insert(&row(tea), e.pool()).await.is_err(),
+            "{at}: the unique code"
+        );
+        let dear = json!({"price": "500", "qty": 4, "name": "gold"});
+        assert!(
+            calc.insert(&row(dear), e.pool()).await.is_err(),
+            "{at}: the check"
+        );
+        let key = saved["id"].as_i64().unwrap();
+        let written = calc
+            .update(key, &row(json!({"total": "1.00"})), e.pool())
+            .await;
+        refused!(written, UnknownField, at);
+        calc.update(key, &row(json!({"qty": 6})), e.pool())
+            .await
+            .unwrap();
+        let total = async |name: &str| {
+            let calc = model(e, "ud_calc").await;
+            calc.get(key, e.pool()).await.unwrap().unwrap().into_map()[name].clone()
+        };
+        assert_eq!(total("total").await, "15.00", "{at}");
+
+        // A rename goes into the formula.
+        let done = e
+            .rename_column(&id("ud_calc"), &id("price"), &id("cost"))
+            .await;
+        let spec = done
+            .unwrap_or_else(|x| panic!("{at}: {x}"))
+            .table_spec()
+            .unwrap();
+        assert_eq!(
+            spec.column("total").unwrap().generated,
+            Some(f("cost * qty")),
+            "{at}"
+        );
+        assert_eq!(total("total").await, "15.00", "{at}");
+
+        // A new formula with the same type, over rows that are there.
+        let mut new = spec.clone();
+        new.columns.retain(|c| c.name.as_str() != "weight");
+        let new = new
+            .calculated(id("total"), f("round(cost * 5, 2)"))
+            .unwrap();
+        let done = e.apply(&spec, &new, DataLoss::Allow).await;
+        done.unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(total("total").await, "12.50", "{at}");
+
+        // A type it reads changes: the caller says the new type first.
+        let mut wider = new.clone();
+        wider.columns[1].decimal = Some(crate::DynDecimal {
+            digits: 12,
+            places: 3,
+        });
+        let why = refused!(
+            e.apply(&new, &wider, DataLoss::Refuse).await,
+            InvalidSpec,
+            at
+        );
+        assert!(why.contains("call `recalculate`"), "{at}: {why}");
+        let wider = wider.recalculate().unwrap();
+        let plan = crate::plan(&new, &wider).unwrap();
+        assert!(plan.losing.is_empty(), "{at}: {:?}", plan.losing);
+        let done = e.apply(&new, &wider, DataLoss::Refuse).await;
+        done.unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(total("total").await, "12.50", "{at}");
+        let used = e
+            .drop_column(&id("ud_calc"), &id("cost"), DataLoss::Allow)
+            .await;
+        let why = refused!(used, StillUsed, at);
+        assert!(why.contains("calculated column total"), "{at}: {why}");
+
+        // A new formula the rows do not fit leaves the old one, or a half-done
+        // change that can go back.
+        let same_type = f("concat(substr(name, 1, 1), if(qty > 99, substr(name, 1, 20), 'a'), 5)");
+        let half = wider.clone().calculated(id("code"), same_type).unwrap();
+        assert_eq!(half.column("code").unwrap().max_length, Some(41));
+        let more = json!({"cost": "1", "qty": 2, "name": "tin"});
+        model(e, "ud_calc")
+            .await
+            .insert(&row(more), e.pool())
+            .await
+            .unwrap();
+        assert!(
+            e.apply(&wider, &half, DataLoss::Allow).await.is_err(),
+            "{at}: both `t`"
+        );
+        let now = e.get("ud_calc").await.unwrap();
+        if now.state == DynState::Ready {
+            assert_ne!(e.target.kind(), DialectKind::Mysql, "{at}");
+        } else {
+            assert_eq!(e.target.kind(), DialectKind::Mysql, "{at}");
+            refused!(e.resume(&id("ud_calc")).await, HalfDone, at);
+            e.undo(&id("ud_calc"))
+                .await
+                .unwrap_or_else(|x| panic!("{at}: {x}"));
+        }
+        assert_eq!(
+            e.get("ud_calc").await.unwrap().table_spec().unwrap(),
+            wider,
+            "{at}"
+        );
+        assert_eq!(total("code").await, "tea-6", "{at}");
+        // And both ways to say it at once.
+        let set = e
+            .set_formula(&id("ud_calc"), &id("code"), f("lower(name)"))
+            .await;
+        set.unwrap_or_else(|x| panic!("{at}: {x}"));
+        assert_eq!(total("code").await, "tea", "{at}");
+    }
+}
+
+/// A new formula and an index that fails: where each step stays, the table is
+/// not served with the old spec over the new formula.
+#[tokio::test]
+async fn a_new_formula_is_not_forgotten_when_a_later_step_fails() {
+    let _g = live_lock().lock().await;
+    for p in places("a_new_formula_is_not_forgotten_when_a_later_step_fails").await {
+        let (e, at) = (&p.editor, p.label);
+        let t = id("ud_t");
+        let old = table("ud_t", vec![col("a", DynType::I64)])
+            .calculated(id("times"), f("a * 2"))
+            .unwrap();
+        e.create(&old, "").await.unwrap();
+        let rows = [json!({"a": 21}), json!({"a": 21})].map(row);
+        let served = model(e, "ud_t").await;
+        served.insert_many(&rows, e.pool()).await.unwrap();
+        let new = old.clone().calculated(id("times"), f("a * 3")).unwrap();
+        let new = new.index(DynIndex::new(id("ud_t_a"), vec![id("a")]).unique());
+        let failed = e.apply(&old, &new, DataLoss::Allow).await;
+        if e.target.kind() == DialectKind::Mysql {
+            refused!(failed, HalfDone, at);
+            // It fails again, after steps of the first time.
+            refused!(e.resume(&t).await, HalfDone, at);
+            refused!(
+                e.model("ud_t", ReflectOptions::default()).await,
+                HalfDone,
+                at
+            );
+            e.undo(&t).await.unwrap();
+        } else {
+            refused!(failed, Ddl, at);
+        }
+        let now = e.get("ud_t").await.unwrap().table_spec().unwrap();
+        assert_eq!(now, old, "{at}");
+        let rows = model(e, "ud_t").await.objects().fetch(e.pool()).await;
+        assert_eq!(rows.unwrap()[0].get("times"), Some(&json!(42)), "{at}");
+    }
+}
+
+/// MySQL drops a formula to rename a column it reads: a crash after each step
+/// is finished or taken back.
+#[tokio::test]
+async fn a_rename_under_a_formula_goes_on_after_a_crash() {
+    let _g = live_lock().lock().await;
+    for p in places("a_rename_under_a_formula_goes_on_after_a_crash").await {
+        let (e, at) = (&p.editor, p.label);
+        // The others do it in one transaction.
+        let points = if e.target.kind() == DialectKind::Mysql {
+            3
+        } else {
+            1
+        };
+        for (undo, ran) in (0..points).flat_map(|n| [(false, n), (true, n)]) {
+            let at = format!("{at}, undo {undo}, {ran} ran");
+            let name = format!("ud_{undo}_{ran}");
+            let index = id(&format!("{name}_i"));
+            let old = table(&name, vec![col("a", DynType::I64)])
+                .calculated(id("twice"), f("a * 2"))
+                .unwrap()
+                .index(DynIndex::new(index, vec![id("twice")]));
+            e.create(&old, "").await.unwrap();
+            let one = row(json!({"a": 21}));
+            model(e, &name).await.insert(&one, e.pool()).await.unwrap();
+            let q = |s: &str| p.ddl.dialect().quote_ident(s);
+            if ran > 0 {
+                let sql = format!("ALTER TABLE {} DROP COLUMN {}", q(&name), q("twice"));
+                raw(&sql, &p.ddl).await;
+            }
+            if ran > 1 {
+                let sql = format!("ALTER TABLE {} RENAME COLUMN a TO b", q(&name));
+                raw(&sql, &p.ddl).await;
+            }
+            let mut new = old.clone();
+            new.columns[1].name = id("b");
+            let new = new.calculated(id("twice"), f("b * 2")).unwrap();
+            let (from, to) = (id("a"), id("b"));
+            let steps = vec![DynStep::RenameColumn { from, to }];
+            crash(e, &name, Some(&old), Some(&new), steps).await;
+            let done = match undo {
+                true => e.undo(&id(&name)).await,
+                false => e.resume(&id(&name)).await,
+            };
+            let done = done.unwrap_or_else(|x| panic!("{at}: {x}"));
+            let want = if undo { &old } else { &new };
+            assert_eq!(&done.table_spec().unwrap(), want, "{at}");
+            let rows = model(e, &name)
+                .await
+                .objects()
+                .fetch(e.pool())
+                .await
+                .unwrap();
+            assert_eq!(rows[0].get("twice"), Some(&json!(42)), "{at}");
+        }
+    }
+}
+
+/// What a formula may not read, and what a calculated column may not be.
+#[test]
+fn a_calculated_column_has_rules() {
+    let spec = calculated(&[("total", "price * qty")]);
+    let refused = |s: &DynModelSpec, kind| match s.validate(kind) {
+        Err(DynModelError::InvalidSpec { why, .. }) => why,
+        other => panic!("{other:?}"),
+    };
+    let pg = DialectKind::Postgres;
+    spec.validate(pg).unwrap();
+    for (formula, why) in [
+        ("total * 2", "`total` is another calculated column"),
+        ("id * 2", "`id` is the key, which has no number yet"),
+        ("concat(api_key, '')", "`api_key` is a secret column"),
+    ] {
+        let mut s = spec.clone();
+        s.columns.push(text("api_key", 9).nullable());
+        let s = s.calculated(id("more"), f(formula)).unwrap();
+        assert!(
+            refused(&s, pg).contains(why),
+            "{formula}: {}",
+            refused(&s, pg)
+        );
+    }
+    let total = spec.columns.len() - 1;
+    let with = |change: fn(&mut DynColumn)| {
+        let mut s = spec.clone();
+        change(&mut s.columns[total]);
+        refused(&s, pg)
+    };
+    assert!(with(|c| c.unique = true).contains("unique index"));
+    assert!(
+        with(|c| c.default = Some(crate::DynDefault::Value(DynValue::Int(1))))
+            .contains("no default")
+    );
+    assert!(with(|c| c.nullable = false).contains("must be nullable"));
+    assert!(with(|c| c.secret = true).contains("no secret"));
+    assert!(with(|c| c.ty = DynType::I64).contains("has digits"));
+    assert!(with(|c| c.decimal.as_mut().unwrap().digits = 9).contains("call `recalculate`"));
+
+    let shop = col("shop", DynType::I64).references(id("ud_s"), DynOnDelete::Cascade);
+    let s = table("ud_x", vec![shop])
+        .calculated(id("n"), f("shop + 1"))
+        .unwrap();
+    s.validate(pg).unwrap();
+    assert!(refused(&s, DialectKind::Mysql).contains("a relation that a delete changes"));
+    assert!(
+        spec.clone().calculated(id("price"), f("qty")).is_err(),
+        "a plain column"
+    );
+    let mut plain = spec.clone();
+    plain.columns[total].generated = None;
+    assert!(plan(&spec, &plain).is_err(), "not without a drop");
 }

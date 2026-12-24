@@ -1,0 +1,24 @@
+{% include "style.html" %}
+{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% if missing %}<div class="alert alert-warning" role="alert"><p>{{ missing }}</p></div>{% else %}
+<form method="post" action="{{ to }}" enctype="multipart/form-data" class="change-form">
+{{ csrf | safe }}
+<fieldset class="form-fieldset">
+  <legend>Import into {{ label }}</legend>
+  <p class="help-text empty-note">Choose a CSV file, such as one saved by a spreadsheet. Its first line has the names of the columns. Nothing is saved yet: you look at the rows first.</p>
+  <div class="form-grid">
+    <div class="field f-6"><div class="field-head"><label for="file">File</label></div><input type="file" id="file" name="file" required accept=".csv,.tsv,.txt,text/csv"><p class="help-text">At most {{ limit }}.</p></div>
+    <div class="field"><div class="action-row"><button type="submit" class="btn btn-primary">Upload</button> <a class="btn btn-ghost" href="{{ list }}">Cancel</a></div></div>
+  </div>
+</fieldset>
+</form>
+{% endif %}
+{% if recent | length > 0 %}
+<section class="card list-card" aria-label="Your last imports">
+  <div class="card-head"><h2>Your last imports</h2></div>
+  <div class="table-wrap"><table class="table list-table">
+  <thead><tr><th scope="col">File</th><th scope="col">When</th><th scope="col">State</th></tr></thead>
+  <tbody>{% for r in recent %}<tr><td data-label="File"><a href="{{ r.url }}">{{ r.name }}</a></td><td data-label="When">{{ r.at }}</td><td data-label="State">{{ r.state }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}

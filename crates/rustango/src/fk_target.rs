@@ -95,6 +95,23 @@ impl FkTarget {
         };
         rows.narrows().then_some(Self { field, rows })
     }
+
+    /// An FK of `owner` with no row in reach: a key that exists and one that
+    /// does not get the same answer. The target is never read.
+    pub(crate) fn closed(owner: &'static ModelSchema, field: &'static FieldSchema) -> Self {
+        let rows = TargetRows {
+            model: owner,
+            on: field,
+            // An empty `IN` matches no row.
+            scope: vec![WhereExpr::Predicate(Filter::new(
+                field.column,
+                Op::In,
+                SqlValue::List(Vec::new()),
+            ))],
+            gated: false,
+        };
+        Self { field, rows }
+    }
 }
 
 /// `expr` narrowed by `extra`. An empty `extra` returns `expr`

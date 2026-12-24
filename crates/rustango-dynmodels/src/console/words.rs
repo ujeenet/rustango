@@ -3,8 +3,8 @@
 use axum::http::StatusCode;
 
 use crate::{
-    DynColumn, DynCondition, DynDefault, DynExpr, DynModelError, DynOnDelete, DynOp, DynStep,
-    DynType, DynValue,
+    DynColumn, DynCondition, DynDefault, DynExpr, DynFunction, DynModelError, DynOnDelete, DynOp,
+    DynStep, DynType, DynValue,
 };
 
 /// A column's kind.
@@ -77,11 +77,12 @@ fn op_text(op: DynOp) -> &'static str {
     }
 }
 
+/// A value alone as people write it; a formula as the formula box takes it.
 fn side(e: &DynExpr) -> String {
     match e {
-        DynExpr::Column(c) => c.to_string(),
         DynExpr::Value(DynValue::Text(s)) => format!("\"{s}\""),
         DynExpr::Value(v) => value_text(v),
+        e => e.to_string(),
     }
 }
 
@@ -108,13 +109,49 @@ pub(super) fn condition_text(c: &DynCondition) -> String {
     }
 }
 
-/// One step of the history, such as "Added the column price".
-pub(super) fn step_text(step: &DynStep) -> String {
+/// How a function is written, and what it gives.
+pub(super) fn function_help(f: DynFunction) -> (&'static str, &'static str) {
+    use DynFunction as F;
+    match f {
+        F::Lower => ("lower(text)", "In small letters"),
+        F::Upper => ("upper(text)", "In capital letters"),
+        F::Trim => ("trim(text)", "Without spaces at both ends"),
+        F::Concat => ("concat(a, ' ', b)", "Texts and whole numbers in one text"),
+        F::Substr => ("substr(text, 1, 3)", "The first 3 letters"),
+        F::Replace => ("replace(text, 'a', 'b')", "Each a becomes b"),
+        F::Text => ("text(number)", "A whole number as text"),
+        F::Abs => ("abs(number)", "Without the minus"),
+        F::Round => ("round(number, 2)", "Rounded to 2 places"),
+        F::Coalesce => ("coalesce(a, b)", "The first one that is not empty"),
+        F::Nullif => ("nullif(a, b)", "Empty when both are the same, else a"),
+        F::Year => ("year(day)", "Such as 2026"),
+        F::Quarter => ("quarter(day)", "1 to 4"),
+        F::Month => ("month(day)", "1 to 12"),
+        F::Week => ("week(day)", "The week of the year, 1 to 53"),
+        F::Weekday => ("weekday(day)", "0 is Sunday"),
+        F::Day => ("day(day)", "1 to 31"),
+        F::Hour => ("hour(time)", "0 to 23"),
+        F::Minute => ("minute(time)", "0 to 59"),
+        F::Date => ("date(time)", "The day of a date and time"),
+        F::StartOfWeek => ("start_of_week(day)", "Its Monday"),
+        F::StartOfMonth => ("start_of_month(day)", "The first day of its month"),
+        F::StartOfQuarter => ("start_of_quarter(day)", "The first day of its quarter"),
+        F::Length => ("length(text)", "How many letters it has"),
+        F::Ceil => ("ceil(number)", "The next whole number up"),
+        F::Floor => ("floor(number)", "The next whole number down"),
+        F::Greatest => ("greatest(a, b)", "The largest one"),
+        F::Least => ("least(a, b)", "The smallest one"),
+        F::StartOfYear => ("start_of_year(day)", "The first of January"),
+    }
+}
+
+/// One step of the history of a `what`, such as "Added the column price".
+pub(super) fn step_text(step: &DynStep, what: &str) -> String {
     use DynStep as S;
     match step {
-        S::CreateTable => "Made the table".to_owned(),
-        S::DropTable => "Dropped the table".to_owned(),
-        S::RenameTable { to } => format!("Renamed the table to {to}"),
+        S::CreateTable => format!("Made the {what}"),
+        S::DropTable => format!("Dropped the {what}"),
+        S::RenameTable { to } => format!("Renamed the {what} to {to}"),
         S::AddColumn(c) => format!("Added the column {c}"),
         S::DropColumn(c) => format!("Dropped the column {c}"),
         S::RenameColumn { from, to } => format!("Renamed the column {from} to {to}"),
@@ -128,6 +165,8 @@ pub(super) fn step_text(step: &DynStep) -> String {
         S::DropIndex(i) => format!("Dropped the index {i}"),
         S::AddCheck(c) => format!("Added the rule {c}"),
         S::DropCheck(c) => format!("Dropped the rule {c}"),
+        S::ChangeSoftDelete => "Changed how rows are deleted".to_owned(),
+        S::ChangeQuery => "Changed the question".to_owned(),
     }
 }
 
@@ -139,7 +178,8 @@ fn plain(why: &str) -> String {
             "needs a default, or may not be required",
         )
         .replace("so it must be nullable", "so it may not be required")
-        .replace("needs lowercase letters", "has capital letters");
+        .replace("needs lowercase letters", "has capital letters")
+        .replace("its `having`", "the filter of the groups");
     let mut chars = why.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     format!("{}{}.", first.unwrap_or_default(), chars.as_str())
@@ -203,6 +243,19 @@ pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
                     .to_owned(),
             )
         }
+        E::TenantLimit { .. } => {
+            tracing::warn!(target: "rustango::dynmodels", error = %e, "table page");
+            conflict(
+                "You have changed your tables very often. They go on working, but no more changes \
+                 fit until the person who runs the server starts it again."
+                    .to_owned(),
+            )
+        }
+        E::TooSlow { seconds, .. } => wrong(format!(
+            "The answer took longer than {seconds} seconds, so the database stopped. Ask for fewer \
+             rows: add a filter, or take fewer links."
+        )),
+        E::Forbidden { why, .. } => (StatusCode::FORBIDDEN, plain(why)),
         E::UnknownFormat { .. } => conflict(
             "A newer version of the app made this table. This one cannot show it.".to_owned(),
         ),

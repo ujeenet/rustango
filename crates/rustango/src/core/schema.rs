@@ -1405,6 +1405,10 @@ pub struct ModelSchema {
     /// # fn main() {}
     /// ```
     pub table_schema: Option<&'static str>,
+    /// A short hash of a runtime model's columns, written beside its table: a
+    /// server with a statement prepared for the old column types must not use
+    /// it for the new ones.
+    pub(crate) shape: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     /// App label from `#[rustango(app = "blog")]`. When `None`,
@@ -1785,6 +1789,7 @@ impl ModelSchema {
             name,
             table,
             table_schema: None,
+            shape: None,
             fields: &[],
             display: None,
             app_label: None,
@@ -2409,7 +2414,8 @@ impl ModelSchema {
     }
 
     /// `order` plus each primary-key column it lacks, ascending, so rows
-    /// tied on the sort keys come back in the same order on every page.
+    /// tied on the sort keys come back in the same order on every page. A
+    /// model without a key has only its default order for that.
     #[must_use]
     #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
     pub(crate) fn with_pk_tiebreak(
@@ -2419,6 +2425,16 @@ impl ModelSchema {
         for pk in self.fields.iter().filter(|f| f.primary_key) {
             if !order.iter().any(|o| o.column_name() == Some(pk.column)) {
                 order.push(super::OrderItem::column(pk.column, false));
+            }
+        }
+        if self.primary_key().is_none() {
+            for (name, desc) in self.default_order {
+                let Some(f) = self.field(name).or_else(|| self.field_by_column(name)) else {
+                    continue;
+                };
+                if !order.iter().any(|o| o.column_name() == Some(f.column)) {
+                    order.push(super::OrderItem::column(f.column, *desc));
+                }
             }
         }
         order
@@ -3141,6 +3157,7 @@ impl ModelSchema {
             name,
             table,
             table_schema,
+            shape: None,
             fields,
             display,
             app_label,
@@ -3306,5 +3323,28 @@ mod tests {
     fn a_plain_schema_may_not_take_the_temp_prefix() {
         let table = std::hint::black_box("tmp_real");
         let _ = super::ModelSchema::new("Real", table);
+    }
+
+    /// Rows of a query's answer have no key, so its own order breaks a tie.
+    #[test]
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+    fn a_sort_ends_with_the_key_or_the_default_order() {
+        use super::{FieldSchema, FieldType, ModelSchema};
+        use crate::core::OrderItem;
+        let field = |name, pk| {
+            let mut f = FieldSchema::new(name, name, FieldType::I64);
+            f.primary_key = pk;
+            f
+        };
+        let order = |pk: bool| {
+            let mut model = ModelSchema::new("Sold", "sold");
+            model.fields = vec![field("id", pk), field("town", false), field("n", false)].leak();
+            model.default_order = &[("n", true), ("town", false), ("gone", false)];
+            let sorted = model.with_pk_tiebreak(vec![OrderItem::column("town", true)]);
+            let names = sorted.iter().map(|o| o.column_name().unwrap());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(order(true), ["town", "id"]);
+        assert_eq!(order(false), ["town", "n"]);
     }
 }

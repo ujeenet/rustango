@@ -14,6 +14,9 @@ pub async fn new_database() -> Result<(Pool, tempfile::TempDir), BoxError> {
     // The same as `manage dynmodels sync`, then `manage dbmigrate apply`.
     let dir = project.path().join("migrations");
     rustango_dynmodels::sync_migrations(&dir, &pool).await?;
+    // And `manage schedules sync`, for an app with timetables.
+    #[cfg(feature = "schedules")]
+    rustango_schedules::sync_migrations(&dir, &pool).await?;
     let apply = ["dbmigrate", "apply"].map(String::from);
     rustango::manage::migrate::run_with_writer(&pool, &dir, apply, &mut Vec::new()).await?;
     Ok((pool, project))

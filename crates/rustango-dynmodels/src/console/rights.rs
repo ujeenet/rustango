@@ -1,9 +1,13 @@
 //! The four rights of a table made in the admin, and its audit entry.
 
+use axum::http::request::Parts;
+use rustango::__dynmodels::held_now;
 use rustango::admin::{AdminSession, AdminViewCtx};
+use rustango::auth::object_permissions::Actor;
 use rustango::core::Model as _;
 use rustango::orm::audit::{self, AuditOp, PendingEntry};
 use rustango::sql::{atomic, ExecError, Pool};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::DynTable;
@@ -199,6 +203,64 @@ impl Grants {
             }
         }
         Ok(())
+    }
+}
+
+/// Who asked for work that a job does later, kept with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Person {
+    /// A user of this tenant.
+    User(i64),
+    /// A user of the admin's own login.
+    Admin(i64),
+    /// An operator in a tenant's admin. Its row is not in the tenant's
+    /// database, so only the page asked for its rights.
+    Operator(i64),
+    /// An admin without a login that this crate knows: the page let them in.
+    App,
+}
+
+impl Person {
+    pub(super) fn of(parts: &Parts) -> Self {
+        match Actor::of(parts) {
+            Actor::TenantUser {
+                id,
+                tenant: Some(_),
+                ..
+            } => Self::User(id),
+            Actor::AdminUser { id, .. } => Self::Admin(id),
+            Actor::Operator { id, .. } => Self::Operator(id),
+            _ => Self::App,
+        }
+    }
+
+    /// The first of `needed` this person does not hold any more.
+    ///
+    /// # Errors
+    /// The rights cannot be read; the reason is for the log.
+    pub(super) async fn lacks(
+        self,
+        needed: &[String],
+        pool: &Pool,
+    ) -> Result<Option<String>, String> {
+        // Nothing but the id counts.
+        let who = match self {
+            Self::User(id) => Actor::TenantUser {
+                id,
+                is_superuser: false,
+                tenant: None,
+            },
+            Self::Admin(id) => Actor::AdminUser {
+                id,
+                is_superuser: false,
+            },
+            Self::Operator(_) | Self::App => return Ok(None),
+        };
+        let Some(held) = held_now(&who, pool).await? else {
+            return Err("this build does not know the users of that kind".to_owned());
+        };
+        Ok(needed.iter().find(|c| !held.has(c)).cloned())
     }
 }
 

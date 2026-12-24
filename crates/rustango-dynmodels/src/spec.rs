@@ -3,7 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::check::invalid;
 use super::expr::{DynCondition, DynExpr, DynValue};
+use super::formula::DynResult;
+use super::names::{self, MadeOf};
+use super::saved::DynSource;
 use super::{DynIdent, DynModelError};
 use rustango::core::{FieldSchema, FieldType};
 
@@ -50,8 +54,8 @@ impl DynType {
     }
 }
 
-/// A table's declared shape. No schema, soft-delete or not-secret field:
-/// those are code decisions ([`ReflectOptions`]).
+/// A table's declared shape. No schema or not-secret field: those are code
+/// decisions ([`ReflectOptions`]).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -62,6 +66,13 @@ pub struct DynModelSpec {
     pub indexes: Vec<DynIndex>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<DynCheck>,
+    /// Rows with this empty date and time set are deleted: no read, view or
+    /// refresh sees them unless it asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_delete: Option<DynIdent>,
+    /// The query of a view or a summary table; a plain table has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DynSource>,
 }
 
 impl DynModelSpec {
@@ -72,7 +83,16 @@ impl DynModelSpec {
             columns,
             indexes: Vec::new(),
             checks: Vec::new(),
+            soft_delete: None,
+            source: None,
         }
+    }
+
+    /// Mark deleted rows in `column`, a nullable `DateTime`: a delete sets it.
+    #[must_use]
+    pub fn soft_delete(mut self, column: DynIdent) -> Self {
+        self.soft_delete = Some(column);
+        self
     }
 
     #[must_use]
@@ -87,10 +107,58 @@ impl DynModelSpec {
         self
     }
 
+    /// Add a calculated column with the type `formula` gives, or give the
+    /// calculated column `name` a new formula.
+    ///
+    /// # Errors
+    /// [`DynModelError::InvalidSpec`]: the formula does not fit the columns, or
+    /// `name` is a plain column.
+    pub fn calculated(mut self, name: DynIdent, formula: DynExpr) -> Result<Self, DynModelError> {
+        let is = formula.result(&self)?;
+        let at = self.columns.iter().position(|c| c.name == name);
+        let at = at.unwrap_or(self.columns.len());
+        if self.columns.get(at).is_some_and(|c| c.generated.is_none()) {
+            return Err(invalid(&self.table, format!("it has a column `{name}`")));
+        }
+        if at == self.columns.len() {
+            self.columns.push(DynColumn::new(name, is.ty));
+        }
+        self.columns[at].generated = Some(formula);
+        self.columns[at].take_result(is);
+        Ok(self)
+    }
+
+    /// Give every calculated column the type its formula has now, after a
+    /// change of the columns it reads.
+    ///
+    /// # Errors
+    /// [`DynModelError::InvalidSpec`]: a formula does not fit any more.
+    pub fn recalculate(mut self) -> Result<Self, DynModelError> {
+        for i in 0..self.columns.len() {
+            if let Some(formula) = &self.columns[i].generated {
+                let is = formula.result(&self)?;
+                self.columns[i].take_result(is);
+            }
+        }
+        Ok(self)
+    }
+
     /// The column named `name`.
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&DynColumn> {
         self.columns.iter().find(|c| c.name.as_str() == name)
+    }
+
+    /// It has rows of its own only as the answer of its query.
+    pub(crate) fn is_view(&self) -> bool {
+        self.source.as_ref().is_some_and(DynSource::is_view)
+    }
+
+    /// The tables its columns point to; one may be there twice.
+    #[cfg(feature = "console")]
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &str> {
+        let links = self.columns.iter().filter_map(|c| c.references.as_ref());
+        links.map(|r| r.table.as_str())
     }
 
     /// The first key column.
@@ -214,9 +282,28 @@ pub struct DynIndex {
     /// Columns kept in the index and not searched by; PostgreSQL only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<DynIdent>,
+    /// Set when its name was made, not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) made_of: Option<MadeOf>,
 }
 
 impl DynIndex {
+    /// An index with a made name, which a rename of the table or a column changes.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    pub(crate) fn on(
+        spec: &DynModelSpec,
+        columns: Vec<DynIdent>,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let taken = |n: &str| taken(n) || spec.part_names().any(|p| p.as_str() == n);
+        let name = names::made(&spec.table, &names::words_of(columns.iter()), &taken);
+        let made_of = Some(MadeOf::Columns);
+        Self {
+            made_of,
+            ..Self::new(name, columns)
+        }
+    }
+
     #[must_use]
     pub fn new(name: DynIdent, columns: Vec<DynIdent>) -> Self {
         let column = |name| DynIndexColumn { name, desc: false };
@@ -227,6 +314,7 @@ impl DynIndex {
             method: DynIndexMethod::Btree,
             only: None,
             include: Vec::new(),
+            made_of: None,
         }
     }
 
@@ -263,12 +351,44 @@ impl DynIndex {
 pub struct DynCheck {
     pub name: DynIdent,
     pub condition: DynCondition,
+    /// Set when its name was made, not chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) made_of: Option<MadeOf>,
 }
 
 impl DynCheck {
     #[must_use]
     pub fn new(name: DynIdent, condition: DynCondition) -> Self {
-        Self { name, condition }
+        Self {
+            name,
+            condition,
+            made_of: None,
+        }
+    }
+
+    /// The name a person gave it, when its own is made from that.
+    pub(crate) fn label(&self) -> Option<String> {
+        let Some(MadeOf::Words(words)) = &self.made_of else {
+            return None;
+        };
+        let words = words.replace('_', " ");
+        let (first, rest) = words.split_at(1);
+        Some(first.to_uppercase() + rest)
+    }
+
+    /// A check with a name made of `words`, which a rename of the table changes.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    pub(crate) fn named(
+        spec: &DynModelSpec,
+        words: &str,
+        condition: DynCondition,
+        taken: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let taken = |n: &str| taken(n) || spec.part_names().any(|p| p.as_str() == n);
+        Self {
+            made_of: Some(MadeOf::Words(words.to_owned())),
+            ..Self::new(names::made(&spec.table, words, &taken), condition)
+        }
     }
 }
 
@@ -312,7 +432,8 @@ pub struct DynColumn {
     /// The only texts a form or REST write may give a `String`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
-    /// Kept in the format; a table with one is refused for now.
+    /// The database calculates it from the other columns of the row; nobody
+    /// writes it. Made by [`DynModelSpec::calculated`], which sets the type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<DynExpr>,
 }
@@ -347,6 +468,14 @@ impl DynColumn {
     #[must_use]
     pub fn id(name: DynIdent) -> Self {
         Self::new(name, DynType::I64).primary_key().auto()
+    }
+
+    /// What a formula gives; empty when a part of it is.
+    pub(crate) fn take_result(&mut self, is: DynResult) {
+        self.ty = is.ty;
+        self.max_length = is.max_length;
+        self.decimal = is.decimal;
+        self.nullable = true;
     }
 
     #[must_use]
@@ -497,6 +626,37 @@ impl ReflectOptions {
     pub fn in_schema(mut self, logical: &str) -> Self {
         self.in_schema = Some(logical.to_owned());
         self
+    }
+
+    /// What these options say about the columns `spec` has. A column that
+    /// cannot mark a row as deleted is a plain one.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn fitting(mut self, spec: &DynModelSpec) -> Self {
+        let has = |c: &String| spec.column(c).is_some();
+        self.secret.retain(|c, _| has(c));
+        self.skip.retain(has);
+        self.read_only.retain(has);
+        self.ty.retain(|c, _| has(c));
+        let marks = |c: &DynColumn| c.nullable && c.ty == DynType::DateTime;
+        self.soft_delete = self
+            .soft_delete
+            .filter(|c| spec.column(c).is_some_and(marks));
+        self
+    }
+
+    /// [`Self::fitting`] for the answer of a query, which decided which rows
+    /// count.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn for_answer(self, spec: &DynModelSpec) -> Self {
+        let mut out = self.fitting(spec);
+        out.soft_delete = None;
+        out
+    }
+
+    /// No page shows a column `name`: it is skipped, or marked as a secret.
+    #[cfg(feature = "console")]
+    pub(crate) fn hides(&self, name: &str) -> bool {
+        self.skip.contains(name) || self.secret.get(name) == Some(&true)
     }
 
     /// Every column the options name.

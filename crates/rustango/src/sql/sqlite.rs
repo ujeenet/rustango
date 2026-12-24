@@ -927,6 +927,7 @@ mod tests {
         name: "demo",
         table: "demo",
         table_schema: None,
+        shape: None,
         fields: FIELDS,
         display: None,
         app_label: None,

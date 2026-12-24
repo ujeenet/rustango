@@ -184,6 +184,11 @@ mod pg {
     /// The table's oid as a subquery, and its binds: `$1` the table, `$2`
     /// its schema when placed (a schema that does not exist finds nothing).
     pub(super) fn oid(at: &TableRef) -> (String, Vec<SqlValue>) {
+        oid_of(at, "'r', 'p'")
+    }
+
+    /// The `pg_class` row of `at`, of one of these kinds.
+    pub(super) fn oid_of(at: &TableRef, kinds: &str) -> (String, Vec<SqlValue>) {
         let ns = if at.schema.is_some() {
             "to_regnamespace($2)"
         } else {
@@ -194,7 +199,7 @@ mod pg {
         (
             format!(
                 "(SELECT c.oid FROM pg_class c WHERE c.relname = $1 \
-                 AND c.relnamespace = {ns} AND c.relkind IN ('r', 'p'))"
+                 AND c.relnamespace = {ns} AND c.relkind IN ({kinds}))"
             ),
             binds,
         )
@@ -1360,6 +1365,40 @@ pub(crate) async fn triggers_on(pool: &Pool, at: &TableRef) -> Result<Vec<String
     );
     let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
     Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Whether the name at `at` is a view.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn is_view(pool: &Pool, at: &TableRef) -> Result<bool, CatalogError> {
+    let (sql, binds) = match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            let (oid, binds) = pg::oid_of(at, "'v'");
+            let sql = format!("SELECT relname::text FROM pg_class WHERE oid = {oid}");
+            (sql, binds)
+        }
+        DialectKind::Mysql => {
+            let (schema, mut binds) = match &at.schema {
+                Some(s) => ("?", vec![SqlValue::from(s.clone())]),
+                None => ("DATABASE()", Vec::new()),
+            };
+            binds.push(SqlValue::from(at.table.clone()));
+            let sql = format!(
+                "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.VIEWS \
+                 WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = ?"
+            );
+            (sql, binds)
+        }
+        _ => (
+            "SELECT name FROM sqlite_master WHERE type = 'view' AND lower(name) = lower(?)"
+                .to_owned(),
+            t(&at.table),
+        ),
+    };
+    let found: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
+    Ok(!found.is_empty())
 }
 
 /// What reads or points at a table, by name.

@@ -4,12 +4,22 @@
 .dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
 .form-grid + .card-body { padding-top: 0; }
 ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
 ul.card-body li + li { margin-top: var(--rg-s2); }
 p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
 </style>
 
 
-<div class="alert alert-warning" role="alert"><div><p><strong>The last change of this table is not finished.</strong> The database stopped in the middle, so its rows cannot be opened now.</p>
+<div class="alert alert-warning" role="alert"><div><p><strong>The last change of this table is not finished.</strong> The database stopped in the middle. Its rows are shown as they were before, while that still works.</p>
 <p>"Try again" does the rest. "Go back" brings back how it was; a column that was dropped comes back empty.</p>
 <form method="post" action="/admin/dyn_table/1/finish" class="action-row"><button type="submit" class="btn btn-primary btn-sm">Try again</button> <button type="submit" class="btn btn-secondary btn-sm" formaction="/admin/dyn_table/1/undo">Go back</button></form>
 </div></div>
@@ -17,13 +27,15 @@ p.card-body { margin: 0; }
 <div class="action-row">
   <a class="btn btn-primary btn-sm" href="/admin/ud_t/new">Add row</a>
   <a class="btn btn-secondary btn-sm" href="/admin/ud_t">See the rows</a>
+  <a class="btn btn-secondary btn-sm" href="/">Ask a question</a>
   <a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/rename">Rename</a>
   <a class="btn btn-danger btn-sm" href="/admin/dyn_table/1/drop">Drop the table…</a>
 </div>
 <div class="record-layout">
 <div class="record-main">
+  
   <section class="card list-card" aria-label="Columns">
-    <div class="card-head"><h2>Columns <span class="count-badge">3</span></h2><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-column">Add a column</a></div>
+    <div class="card-head"><h2>Columns <span class="count-badge">3</span></h2><div class="action-row"><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-formula">Calculate a column</a> <a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-column">Add a column</a></div></div>
     <div class="table-wrap">
     <table class="table list-table">
       <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Rules</th><th scope="col">Default</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr></thead>
@@ -62,7 +74,7 @@ p.card-body { margin: 0; }
   
   <fieldset class="form-fieldset">
     <legend>Who may see and edit this</legend>
-    <p class="help-text empty-note">Each role is a group of people. Superusers may always open the table.</p>
+    <p class="help-text empty-note">Each role is a group of people. Superusers may always open it.</p>
 
 <p class="help-text empty-note">Roles 1 to 2 of 5 are here, by name. Save before you turn the page. <a href="/admin/dyn_table/1?roles=1#sharing">Roles before these</a> <a href="/admin/dyn_table/1?roles=3#sharing">More roles</a></p>
 
@@ -119,7 +131,7 @@ p.card-body { margin: 0; }
   </section>
   
   <section class="card side-card">
-    <div class="card-head"><h2>Tables that link here</h2></div>
+    <div class="card-head"><h2>Used by</h2></div>
     <ul class="card-body"><li><a href="/admin/dyn_table/2">&lt;b&gt;</a></li></ul>
   </section>
   

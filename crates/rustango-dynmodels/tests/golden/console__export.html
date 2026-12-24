@@ -1,0 +1,32 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<form method="get" action="/admin/ud_t/__data/export.csv" class="change-form">
+<input type="hidden" name="q" value="&lt;b&gt;">
+<fieldset class="form-fieldset">
+  <legend>Export &lt;b&gt;</legend>
+  <p class="help-text empty-note">The file gets the rows of the list, on all its pages, with your search and filters: <strong>2</strong>. It is a CSV file. Excel, Numbers, Google Sheets and most programs can open it.</p>
+  <div class="form-grid">
+    <div class="field f-6"><div class="field-head"><label for="_split">Between two cells</label></div><select id="_split" name="_split"><option value="comma">Comma</option><option value="semicolon">Semicolon (Excel in many countries)</option><option value="tab">Tab</option></select></div>
+    <div class="field"><label><input type="checkbox" name="_raw" value="1"> The file is for a program, not for a spreadsheet</label><p class="help-text">A text such as <code>=1+1</code> runs as a formula in a spreadsheet. So it gets a <code>'</code> in front. Tick this to write every text as it is.</p></div>
+    <div class="field"><div class="action-row"><button type="submit" class="btn btn-primary">Download</button> <a class="btn btn-ghost" href="/admin/ud_t">Cancel</a></div></div>
+  </div>
+</fieldset>
+</form>

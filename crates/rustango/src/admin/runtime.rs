@@ -3,49 +3,81 @@
 
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts as _, RawPathParams};
+use axum::extract::{FromRequestParts as _, Path, RawPathParams, Request};
 use axum::http::request::Parts;
+use axum::response::Response;
 
 use super::app_heading::heading_of;
 use super::errors::AdminError;
+use super::frame::AdminViewCtx;
 use super::urls::{AppState, StateSource};
-use crate::__dynmodels::{admin_tables, AdminTableError, AdminTableName, AdminTables};
+use crate::__dynmodels::{
+    admin_tables, AdminButton, AdminTable, AdminTableError, AdminTableName, AdminTables,
+};
 use crate::core::{FieldSchema, ModelSchema, Relation};
 
 /// What the add-on found for one request; empty for a registered table.
 #[derive(Clone, Default)]
 pub(crate) struct RuntimeTables {
-    /// The table the request names, and the model that lists it.
-    page: Option<(&'static ModelSchema, &'static ModelSchema)>,
-    /// The tables its links point to: the user may view each.
-    linked: Vec<&'static ModelSchema>,
+    /// The table the request names, and the model that lists it. Its links
+    /// point to tables the user may view.
+    page: Option<(AdminTable, &'static ModelSchema)>,
     /// Every table of this database, for [`Self::codenames`] and the sidebar.
     names: Arc<[AdminTableName]>,
 }
 
 impl RuntimeTables {
     pub(crate) fn model(&self, table: &str) -> Option<&'static ModelSchema> {
-        let page = self.page.map(|(m, _)| m);
-        let mut all = page.into_iter().chain(self.linked.iter().copied());
-        all.find(|m| m.table == table)
+        let (page, _) = self.page.as_ref()?;
+        let mut all = std::iter::once(&page.model).chain(&page.linked);
+        all.find(|m| m.table == table).copied()
+    }
+
+    /// The table this page is about, when it is `table`.
+    fn page(&self, table: &str) -> Option<&AdminTable> {
+        let page = self.page.as_ref().map(|(page, _)| page);
+        page.filter(|p| p.model.table == table)
+    }
+
+    /// Whether nobody writes the rows of `table`.
+    pub(crate) fn read_only(&self, table: &str) -> bool {
+        self.page(table).is_some_and(|p| p.read_only)
+    }
+
+    /// The name people gave to `table`.
+    pub(crate) fn label(&self, table: &str) -> Option<&str> {
+        self.page(table).map(|p| p.label.as_str())
+    }
+
+    /// What the form of `model` says when `e` is one of its broken rules.
+    pub(crate) fn broken_rule(
+        &self,
+        model: &'static ModelSchema,
+        e: &crate::sql::ExecError,
+    ) -> Option<super::form_refusal::FormRefusal> {
+        let rule = e.broken_rule(&self.page(model.table)?.rules)?;
+        let columns: Vec<&str> = rule.columns.iter().map(String::as_str).collect();
+        let refusal = super::form_refusal::FormRefusal::at(model, &columns, rule.message());
+        Some(refusal)
     }
 
     /// The model that lists the page's table: its breadcrumb goes there.
     pub(crate) fn lister(&self) -> Option<&'static ModelSchema> {
-        self.page.map(|(_, lister)| lister)
+        self.page.as_ref().map(|(_, lister)| *lister)
     }
 
     /// The links of `model`, this page's runtime table, to a table the user
     /// may not view.
     pub(crate) fn hidden_links(&self, model: &ModelSchema, state: &AppState) -> Vec<&'static str> {
-        let Some((page, _)) = self.page.filter(|(m, _)| m.table == model.table) else {
+        let Some(page) = self.page(model.table) else {
             return Vec::new();
         };
         let hidden = |f: &&FieldSchema| match f.relation {
             Some(Relation::Fk { to, .. } | Relation::O2O { to, .. }) => !state.is_visible(to),
             _ => false,
         };
-        page.scalar_fields()
+        page.model
+            .scalar_fields()
             .filter(hidden)
             .map(|f| f.name)
             .collect()
@@ -152,29 +184,99 @@ pub(crate) async fn find(mut state: AppState, parts: &mut Parts) -> Result<AppSt
     if super::helpers::served_entry(table).is_some() || !state.is_visible(table) {
         return Ok(state);
     }
-    let found = finder.find(table, &state.pool).await;
-    let model = found.map_err(|e| refused(table, e))?;
-    let Some(model) = model.filter(|m| m.table == table) else {
+    let named = shows_links(parts);
+    let linked =
+        |to: &str| named && super::helpers::served_entry(to).is_none() && state.is_visible(to);
+    let found = finder.find(table, &linked, &state.pool).await;
+    let page = found.map_err(|e| refused(table, e))?;
+    let Some(page) = page.filter(|p| p.model.table == table) else {
         return Ok(state);
     };
-    state.runtime.page = Some((model, finder.listed_by()));
-    for f in model.scalar_fields() {
-        let Some(Relation::Fk { to, .. } | Relation::O2O { to, .. }) = f.relation else {
-            continue;
-        };
-        let known = super::helpers::served_entry(to).is_some() || state.runtime.model(to).is_some();
-        if known || !state.is_visible(to) {
-            continue;
-        }
-        // Without its target a link shows the plain key.
-        match finder.find(to, &state.pool).await {
-            Ok(found) => state.runtime.linked.extend(found),
-            Err(e) => {
-                tracing::warn!(target: "rustango::admin", error = ?e, table = to, "link target")
-            }
-        }
+    if let Some(served) = parts.extensions.get::<Served>() {
+        let _ = served.0.set((page.model, state.pool.clone()));
     }
+    state.runtime.page = Some((page, finder.listed_by()));
     Ok(state)
+}
+
+/// Whether the page may show the rows its links point to: the list, one row
+/// and the forms do.
+fn shows_links(parts: &Parts) -> bool {
+    let path = parts.extensions.get::<axum::extract::MatchedPath>();
+    let path = path.map_or("", axum::extract::MatchedPath::as_str);
+    let without = ["/__action", "/__autocomplete", "/delete"];
+    !path.contains("/__data/") && !without.iter().any(|end| path.ends_with(end))
+}
+
+/// `/{table}/__data/{page}`: an add-on's own page about a runtime table's rows.
+pub(crate) async fn data_page(
+    state: AppState,
+    Path((table, page)): Path<(String, String)>,
+    mut req: Request,
+) -> Result<Response, AdminError> {
+    let model = state.runtime.page(&table).map(|p| p.model);
+    let (Some(finder), Some(model)) = (finder(&state), model) else {
+        return Err(AdminError::TableNotFound { table });
+    };
+    let pool = state.pool.clone();
+    let ctx = AdminViewCtx::admitted(state, model.table, req.extensions());
+    req.extensions_mut().insert(ctx);
+    Ok(finder.page(model, page, pool, req).await)
+}
+
+/// The add-on's buttons above the list of `model`, as links; `query` is the
+/// list's own.
+pub(crate) fn buttons(
+    state: &AppState,
+    parts: &Parts,
+    model: &'static ModelSchema,
+    query: &str,
+) -> Vec<serde_json::Value> {
+    let Some(page) = state.runtime.page(model.table) else {
+        return Vec::new();
+    };
+    let ctx = AdminViewCtx::admitted(state.clone(), model.table, &parts.extensions);
+    let buttons = finder(state).map(|f| f.buttons(page, &ctx));
+    let link = |b: AdminButton| {
+        let query = query.trim_start_matches('&');
+        let query = match b.filtered && !query.is_empty() {
+            true => format!("?{query}"),
+            false => String::new(),
+        };
+        let path = format!("/{}/__data/{}{query}", model.table, b.page);
+        serde_json::json!({ "label": b.label, "url": ctx.url(&path) })
+    };
+    buttons.into_iter().flatten().map(link).collect()
+}
+
+/// The runtime table a request read, for [`Served::check`].
+#[derive(Clone, Default)]
+pub(crate) struct Served(
+    std::sync::Arc<std::sync::OnceLock<(&'static ModelSchema, crate::sql::Pool)>>,
+);
+
+impl Served {
+    /// `response`, or a 503 when it failed because its table changed under it.
+    pub(crate) async fn check(
+        self,
+        response: axum::response::Response,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+        let failed = response.status().is_server_error();
+        let (Some((was, pool)), Some(tables)) = (self.0.get().filter(|_| failed), admin_tables())
+        else {
+            return response;
+        };
+        let changed = match tables.find(was.table, &|_| false, pool).await {
+            Ok(now) => now.is_none_or(|now| !std::ptr::eq(now.model, *was)),
+            Err(e) => matches!(e, AdminTableError::Changing),
+        };
+        if !changed {
+            return response;
+        }
+        let table = was.table.to_owned();
+        AdminError::TableChanging { table }.into_response()
+    }
 }
 
 fn refused(table: &str, e: AdminTableError) -> AdminError {
@@ -182,6 +284,9 @@ fn refused(table: &str, e: AdminTableError) -> AdminError {
         AdminTableError::Shown(message) => AdminError::Conflict {
             message,
             details: serde_json::json!({ "table": table }),
+        },
+        AdminTableError::Changing => AdminError::TableChanging {
+            table: table.to_owned(),
         },
         AdminTableError::Logged(e) => AdminError::Internal(e),
     }

@@ -287,7 +287,7 @@ fn a_bucket_can_be_stored_in_a_date_column() {
         ),
         (
             MySql.compile_update(&q).unwrap().sql,
-            "DATE(DATE_FORMAT(`created_at`, '%Y-%m-01'))",
+            "(DATE(`created_at`) - INTERVAL (DAYOFMONTH(`created_at`) - 1) DAY)",
         ),
         (
             Sqlite.compile_update(&q).unwrap().sql,

@@ -34,35 +34,53 @@ fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), rustango::forms::Form
 
 impl DynModel {
     /// Columns a body may set: not read-only, generated, a credential or an auto key.
-    fn writable(f: &FieldSchema) -> bool {
+    pub(crate) fn writable(f: &FieldSchema) -> bool {
         f.editable && f.generated_as.is_none() && !f.is_credential() && !(f.primary_key && f.auto)
     }
 
     /// `values` as body members; a key that is no writable column is refused.
-    fn members(&self, values: &Map<String, Value>) -> Result<JsonBody, DynModelError> {
+    pub(crate) fn members(&self, values: &Map<String, Value>) -> Result<JsonBody, DynModelError> {
+        self.check_writable()?;
         let mut out = JsonBody::default();
         for (k, v) in values {
-            let field = self.schema.field(k);
-            match field {
-                Some(f) if f.is_credential() => {
-                    return Err(DynModelError::CredentialField {
-                        table: self.table().to_owned(),
-                        fields: vec![k.clone()],
-                    })
-                }
-                Some(f) if Self::writable(f) => {
-                    exact_decimal(f, v)?;
-                    out.set(f, v);
-                }
-                _ => {
-                    return Err(DynModelError::UnknownField {
-                        table: self.table().to_owned(),
-                        field: k.clone(),
-                    })
-                }
-            }
+            let f = self.settable(k)?;
+            exact_decimal(f, v)?;
+            out.set(f, v);
         }
         Ok(out)
+    }
+
+    /// The column `name`, when a caller may set it.
+    pub(crate) fn settable(&self, name: &str) -> Result<&'static FieldSchema, DynModelError> {
+        match self.schema.field(name) {
+            Some(f) if f.is_credential() => Err(DynModelError::CredentialField {
+                table: self.table().to_owned(),
+                fields: vec![name.to_owned()],
+            }),
+            Some(f) if Self::writable(f) => Ok(f),
+            _ => Err(DynModelError::UnknownField {
+                table: self.table().to_owned(),
+                field: name.to_owned(),
+            }),
+        }
+    }
+
+    fn set(&self, members: &JsonBody) -> Result<Vec<Assignment>, DynModelError> {
+        let mut set = Vec::new();
+        for f in self.columns() {
+            if let Some(v) = members.read(f)? {
+                set.push(Assignment::new(f.column, v));
+            }
+        }
+        Ok(set)
+    }
+
+    /// `patch` as the assignments of an update.
+    pub(crate) fn assignments(
+        &self,
+        patch: &Map<String, Value>,
+    ) -> Result<Vec<Assignment>, DynModelError> {
+        self.set(&self.members(patch)?)
     }
 
     /// `text`, as typed in a form or read from a CSV file, as the value that
@@ -75,7 +93,7 @@ impl DynModel {
     pub fn value_from_text(&self, column: &str, text: &str) -> Result<Value, DynModelError> {
         let field = self.field_named(column)?;
         let value = rustango::forms::parse_form_value(field, Some(text))?;
-        rustango::core::validate_value(self.schema.name, field, &value)?;
+        rustango::core::validate_value(self.table(), field, &value)?;
         Ok(match value {
             SqlValue::Null => Value::Null,
             SqlValue::I16(n) => n.into(),
@@ -142,6 +160,7 @@ impl DynModel {
         mut exec: E,
     ) -> Write<'a, DynRow> {
         Box::pin(async move {
+            self.check_writable()?;
             let key = self.key()?;
             self.on(exec.again())?;
             let members = self.members(values)?;
@@ -198,15 +217,11 @@ impl DynModel {
     ) -> Write<'a, Option<DynRow>> {
         let pk = pk.into();
         Box::pin(async move {
+            self.check_writable()?;
             let key = self.key()?;
             self.on(exec.again())?;
             let members = self.members(patch)?;
-            let mut set = Vec::with_capacity(patch.len());
-            for f in self.columns() {
-                if let Some(v) = members.read(f)? {
-                    set.push(Assignment::new(f.column, v));
-                }
-            }
+            let set = self.set(&members)?;
             let where_clause = self.by_pk(pk.clone())?;
             // A patch that moves the key reads the row back by its new one.
             let read_pk = members.read(key)?.unwrap_or(pk);
@@ -247,6 +262,7 @@ impl DynModel {
     ) -> Write<'a, bool> {
         let pk = pk.into();
         Box::pin(async move {
+            self.check_writable()?;
             self.on(exec.again())?;
             let where_clause = self.by_pk(pk)?;
             let n = match self.schema.soft_delete_column {

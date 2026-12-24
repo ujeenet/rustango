@@ -250,10 +250,8 @@ impl ApiError {
         if status.is_server_error() {
             return Self::logged(status, context, e);
         }
-        Self::from_status(
-            status,
-            crate::error::body::client_error_body(context, e, true),
-        )
+        let logged = crate::error::body::client_error_body(context, e, true);
+        Self::from_status(status, crate::sql::broken_rule_here(e).unwrap_or(logged))
     }
 
     /// The `503` for an error that carries a lost conflict or a database that

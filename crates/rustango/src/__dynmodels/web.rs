@@ -8,8 +8,8 @@ use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt as _;
 
-use super::{DdlTarget, TenantPin};
-use crate::api::viewset::{PinnedRequest, StaleSchema, ThrottleStore, ViewSet};
+use super::{DdlTarget, RuleText, TenantPin};
+use crate::api::viewset::{PinnedRequest, RuntimePin, StaleSchema, ThrottleStore, ViewSet};
 use crate::auth::access::{check_codenames, Caller, Need, Outcome, RequestPerms};
 use crate::core::{JsonAs, ModelSchema};
 use crate::sql::Pool;
@@ -45,6 +45,7 @@ impl RequestPin {
     pub fn fixed(pool: Pool) -> Self {
         Self(PinnedRequest {
             pool,
+            closed_links: Vec::new(),
             #[cfg(feature = "tenancy")]
             org: None,
         })
@@ -81,6 +82,7 @@ impl RequestPin {
         }
         Ok(Self(PinnedRequest {
             pool,
+            closed_links: Vec::new(),
             org: Some(org),
         }))
     }
@@ -164,6 +166,12 @@ impl RequestPin {
         outcome.refusal()
     }
 
+    /// The caller may set no new value for these link columns: every key gets
+    /// one answer, whether or not the other table has it.
+    pub fn close_links(&mut self, columns: Vec<String>) {
+        self.0.closed_links = columns;
+    }
+
     /// Run `router`, from [`mount`], on this request's pool and tenant. A
     /// view of another pool answers 500.
     pub async fn serve(self, router: Router, mut req: axum::extract::Request) -> WebAnswer {
@@ -190,11 +198,20 @@ impl Throttle {
 }
 
 /// A ViewSet over a runtime schema. It mounts only on the pin's pool, decodes
-/// strictly and refuses unknown body keys.
+/// strictly and refuses unknown body keys. `rules` are those of its table.
 #[must_use]
-pub fn viewset(schema: &'static ModelSchema, fields: &[&str], pin: &TenantPin) -> ViewSet {
+pub fn viewset(
+    schema: &'static ModelSchema,
+    fields: &[&str],
+    pin: &TenantPin,
+    rules: Arc<[RuleText]>,
+) -> ViewSet {
     ViewSet::for_model(schema, fields)
-        .pinned(pin.pool.clone(), pin.schema.clone())
+        .pinned(RuntimePin {
+            pool: pin.pool.clone(),
+            schema: pin.schema.clone(),
+            rules,
+        })
         .strict_bodies(true)
 }
 

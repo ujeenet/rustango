@@ -1,12 +1,14 @@
 //! Queries over a [`DynModel`]: the derived-model `QuerySet` run on the
 //! interned schema, rows decoded strictly into [`DynRow`]s.
 
+use super::formula::lower_condition;
+use super::join::{self, Joined, Place};
 use super::model::Refused;
-use super::{DynModel, DynModelError, DynRow};
+use super::{DynCondition, DynModel, DynModelError, DynPatch, DynRow};
 use rustango::__dynmodels as seam;
 use rustango::core::{
-    CountQuery, FieldSchema, FieldType, Model, ModelSchema, Op, SearchClause, SelectQuery,
-    SqlValue, WhereExpr,
+    CountQuery, DeleteQuery, FieldSchema, FieldType, JoinKind, Model, ModelSchema, Op,
+    SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
 use rustango::query::QuerySet;
 use rustango::sql::{DialectKind, Pool, SqlExecutor};
@@ -30,8 +32,11 @@ pub struct DynQuerySet {
     search: Option<(Vec<&'static str>, String)>,
     pub(super) secrets: bool,
     error: Option<Refused>,
-    /// Credential fields a filter, search or order named.
-    touched: Option<String>,
+    /// The table and the credential column a filter, search or order named.
+    touched: Option<(&'static str, String)>,
+    pub(super) joins: Vec<Joined>,
+    /// What a row holds; every plain column of the model by default.
+    columns: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for DynQuerySet {
@@ -51,6 +56,8 @@ impl DynQuerySet {
             secrets: false,
             error: None,
             touched: None,
+            joins: Vec::new(),
+            columns: None,
         }
     }
 
@@ -63,7 +70,9 @@ impl DynQuerySet {
         match r {
             Ok(v) => {
                 if let Some(f) = field(&v).filter(|f| f.is_credential()) {
-                    self.touched.get_or_insert_with(|| f.name.to_owned());
+                    let table = self.model.table();
+                    self.touched
+                        .get_or_insert_with(|| (table, f.name.to_owned()));
                 }
                 true
             }
@@ -74,9 +83,113 @@ impl DynQuerySet {
         }
     }
 
-    /// `filter("field__lookup", value)`, as on a derived queryset.
+    /// Follow the relation in `column` to `other`, whose columns are then
+    /// `customer.city` for a relation in `customer_id`. Rows without one are
+    /// left out. `column` may be one of a join before: `customer.region_id`.
+    #[must_use]
+    pub fn join(self, column: &str, other: &DynModel) -> Self {
+        self.follow(column, other, JoinKind::Inner)
+    }
+
+    /// [`Self::join`] that keeps the rows without one, with empty columns.
+    #[must_use]
+    pub fn left_join(self, column: &str, other: &DynModel) -> Self {
+        self.follow(column, other, JoinKind::Left)
+    }
+
+    fn follow(mut self, column: &str, other: &DynModel, kind: JoinKind) -> Self {
+        match Joined::follow(&self.model, &self.joins, column, other, kind) {
+            Ok(j) => {
+                self.qs = self.qs.join(j.sql());
+                self.joins.push(j);
+            }
+            Err(e) => {
+                self.error.get_or_insert(e);
+            }
+        }
+        self
+    }
+
+    /// Read only these columns, also of joined tables: `customer.city`.
+    #[must_use]
+    pub fn columns(mut self, names: &[&str]) -> Self {
+        self.columns = Some(names.iter().map(|&n| n.to_owned()).collect());
+        self
+    }
+
+    /// A lookup on a joined column, asked as a query of its own model asks it.
+    fn joined_test(&mut self, key: &str, value: SqlValue, negate: bool) -> Result<(), Refused> {
+        let (name, lookup) = key.rsplit_once('.').expect("a joined key");
+        let j = join::find(&self.joins, name).ok_or_else(|| join::unjoined(&self.model, name))?;
+        let field = j.model.check_lookup(lookup)?;
+        if let Some(f) = field.filter(|f| f.is_credential()) {
+            let table = j.model.table();
+            self.touched
+                .get_or_insert_with(|| (table, f.name.to_owned()));
+        }
+        let own = seam::queryset::<Unbound>(j.model.schema()).with_trashed();
+        let own = match negate {
+            false => own.filter(lookup, value),
+            true => own.exclude(lookup, value),
+        };
+        let test = own.compile().map_err(Refused::Query)?.where_clause;
+        let test = if negate {
+            j.lift_not(test)
+        } else {
+            j.lift(test)
+        };
+        let test = test.ok_or_else(|| Refused::NotFilterable {
+            field: key.to_owned(),
+        })?;
+        self.qs = self.qs.clone().where_raw(test);
+        Ok(())
+    }
+
+    fn joined(mut self, key: &str, value: SqlValue, negate: bool) -> Self {
+        if let Err(e) = self.joined_test(key, value, negate) {
+            self.error.get_or_insert(e);
+        }
+        self
+    }
+
+    fn order(mut self, field: &str, desc: bool) -> Self {
+        if field.contains('.') {
+            let found = join::place(&self.model, &self.joins, field);
+            let expr = found.and_then(|p| match p {
+                Place::Joined(j, f) => {
+                    j.model.check_plain(f.name)?;
+                    let touched = f
+                        .is_credential()
+                        .then(|| (j.model.table(), f.name.to_owned()));
+                    Ok((p.expr(), touched))
+                }
+                Place::Own(_) => unreachable!("a dotted name is a joined one"),
+            });
+            match expr {
+                Ok((expr, touched)) => {
+                    self.touched = self.touched.or(touched);
+                    self.qs = self.qs.order_by_expr(expr, desc);
+                }
+                Err(e) => {
+                    self.error.get_or_insert(e);
+                }
+            }
+        } else if self.check(self.model.check_plain(field), |f| Some(*f)) {
+            self.qs = match desc {
+                false => self.qs.order_by_asc(field),
+                true => self.qs.order_by_desc(field),
+            };
+        }
+        self
+    }
+
+    /// `filter("field__lookup", value)`, as on a derived queryset. A joined
+    /// column is `customer.city__lookup`.
     #[must_use]
     pub fn filter(mut self, key: &str, value: impl Into<SqlValue>) -> Self {
+        if key.contains('.') {
+            return self.joined(key, value.into(), false);
+        }
         if self.check(self.model.check_lookup(key), |f| *f) {
             self.qs = self.qs.filter(key, value);
         }
@@ -86,6 +199,9 @@ impl DynQuerySet {
     /// `NOT (filter(key, value))`.
     #[must_use]
     pub fn exclude(mut self, key: &str, value: impl Into<SqlValue>) -> Self {
+        if key.contains('.') {
+            return self.joined(key, value.into(), true);
+        }
         if self.check(self.model.check_lookup(key), |f| *f) {
             self.qs = self.qs.exclude(key, value);
         }
@@ -105,9 +221,41 @@ impl DynQuerySet {
     #[must_use]
     pub fn where_raw(mut self, expr: WhereExpr) -> Self {
         if let Some(name) = self.model.credential_in(&expr) {
-            self.touched.get_or_insert(name);
+            self.touched.get_or_insert((self.model.table(), name));
         }
         self.qs = self.qs.where_raw(expr);
+        self
+    }
+
+    /// Rows where `condition` is true: `DynCondition::parse("stock >= 3")?`. It
+    /// names columns of this table only; `filter` reaches a joined one.
+    #[must_use]
+    pub fn where_(mut self, condition: DynCondition) -> Self {
+        let of = |join: Option<&str>, name: &str| match join {
+            None => self.model.source_of(name),
+            Some(_) => None,
+        };
+        let lowered = lower_condition(&condition, &of);
+        for name in condition.columns() {
+            // A name of another table is refused above.
+            if let Ok(f) = self.model.field_of(name.as_str()) {
+                let kind = self.model.pin.kind();
+                let plain = match f.ty {
+                    FieldType::Uuid if not_filterable(kind, f.ty) => Err(Refused::NotFilterable {
+                        field: name.to_string(),
+                    }),
+                    _ => Ok(f),
+                };
+                self.check(plain, |f| Some(*f));
+            }
+        }
+        match lowered {
+            Ok(test) => self.qs = self.qs.where_raw(test),
+            Err(why) => {
+                let table = self.model.table().to_owned();
+                self.error.get_or_insert(Refused::Condition { table, why });
+            }
+        }
         self
     }
 
@@ -130,19 +278,13 @@ impl DynQuerySet {
     }
 
     #[must_use]
-    pub fn order_by_asc(mut self, field: &str) -> Self {
-        if self.check(self.model.check_plain(field), |f| Some(*f)) {
-            self.qs = self.qs.order_by_asc(field);
-        }
-        self
+    pub fn order_by_asc(self, field: &str) -> Self {
+        self.order(field, false)
     }
 
     #[must_use]
-    pub fn order_by_desc(mut self, field: &str) -> Self {
-        if self.check(self.model.check_plain(field), |f| Some(*f)) {
-            self.qs = self.qs.order_by_desc(field);
-        }
-        self
+    pub fn order_by_desc(self, field: &str) -> Self {
+        self.order(field, true)
     }
 
     #[must_use]
@@ -171,30 +313,119 @@ impl DynQuerySet {
     /// credential matched without [`Self::with_secrets`], or the compile
     /// error of a derived queryset.
     pub fn compile(self) -> Result<SelectQuery, DynModelError> {
-        let (select, _) = self.compile_parts()?;
-        Ok(select)
+        Ok(self.compile_parts()?.select)
     }
 
-    pub(super) fn compile_parts(self) -> Result<(SelectQuery, DynModel), DynModelError> {
-        if let Some(e) = self.error {
+    /// The first thing a builder refused.
+    fn refusal(&mut self) -> Result<(), DynModelError> {
+        if let Some(e) = self.error.take() {
             return Err(e.into());
         }
-        if let Some(field) = self.touched.filter(|_| !self.secrets) {
-            return Err(Refused::Credential {
-                table: self.model.table().to_owned(),
-                field,
-            }
-            .into());
+        if let Some((table, field)) = self.touched.take().filter(|_| !self.secrets) {
+            let table = table.to_owned();
+            return Err(Refused::Credential { table, field }.into());
         }
+        Ok(())
+    }
+
+    /// For totals, which choose columns of their own.
+    pub(super) fn columns_of_totals(mut self) -> Self {
+        self.columns = None;
+        self
+    }
+
+    /// What a row holds.
+    fn picked(&self) -> Result<Vec<Picked>, DynModelError> {
+        let Some(names) = &self.columns else {
+            return Ok(self
+                .model
+                .read_fields(self.secrets)
+                .map(Picked::own)
+                .collect());
+        };
+        if names.is_empty() {
+            let why = "`columns` needs at least one".to_owned();
+            let table = self.model.table().to_owned();
+            return Err(DynModelError::Join { table, why });
+        }
+        let mut out: Vec<Picked> = Vec::new();
+        for name in names {
+            let place = join::place(&self.model, &self.joins, name)?;
+            let field = place.field();
+            let (table, picked) = match place {
+                Place::Own(f) => (self.model.table(), Picked::own(f)),
+                Place::Joined(j, f) => {
+                    let picked = Picked {
+                        name: format!("{}.{}", j.name, f.name),
+                        label: j.label(f.column),
+                        field: f,
+                        of: Some(j.alias),
+                    };
+                    (j.model.table(), picked)
+                }
+            };
+            if field.is_credential() && !self.secrets {
+                let (table, field) = (table.to_owned(), field.name.to_owned());
+                return Err(Refused::Credential { table, field }.into());
+            }
+            if !out.iter().any(|p| p.name == picked.name) {
+                out.push(picked);
+            }
+        }
+        Ok(out)
+    }
+
+    /// What a row holds, and the key to read a large result by in parts: a
+    /// number, and nothing else decides the order or the count.
+    #[cfg(feature = "tables")]
+    pub(crate) fn pages(
+        self,
+    ) -> Result<(Vec<Picked>, Option<&'static FieldSchema>), DynModelError> {
+        let key = self.model.key().ok();
+        let c = self.compile_parts()?;
+        let whole =
+            c.select.order_by.is_empty() && c.select.limit.is_none() && c.select.offset.is_none();
+        let number = |f: &&FieldSchema| {
+            matches!(f.ty, FieldType::I16 | FieldType::I32 | FieldType::I64) && !f.is_credential()
+        };
+        Ok((c.fields, key.filter(number).filter(|_| whole)))
+    }
+
+    /// The rows a list of the admin shows.
+    #[cfg(feature = "console")]
+    pub(crate) fn shown(mut self, rows: rustango::__dynmodels::AdminRows) -> Self {
+        self.search = rows.search.map(|s| (s.columns, s.query));
+        self.where_raw(rows.only)
+    }
+
+    /// Read `field` too.
+    #[cfg(feature = "tables")]
+    pub(crate) fn also(mut self, field: &FieldSchema) -> Self {
+        if let Some(names) = &mut self.columns {
+            if !names.iter().any(|n| n == field.name) {
+                names.push(field.name.to_owned());
+            }
+        }
+        self
+    }
+
+    pub(super) fn compile_parts(mut self) -> Result<Compiled, DynModelError> {
+        self.refusal()?;
+        let fields = self.picked()?;
         let mut select = self.qs.compile()?;
         select.search = self.search.map(|(cols, q)| SearchClause::new(cols, q));
-        select.projection = Some(
-            self.model
-                .read_fields(self.secrets)
-                .map(|f| f.column)
-                .collect(),
-        );
-        Ok((select, self.model))
+        let own = fields.iter().filter(|p| p.of.is_none());
+        select.projection = Some(own.map(|p| p.field.column).collect());
+        for join in &mut select.joins {
+            let its = fields.iter().filter(|p| p.of == Some(join.alias));
+            join.project = its.map(|p| p.field.column).collect();
+        }
+        Ok(Compiled {
+            select,
+            fields,
+            model: self.model,
+            joins: self.joins,
+        })
     }
 
     /// Every matching row.
@@ -216,10 +447,13 @@ impl DynQuerySet {
         exec: E,
     ) -> Result<Vec<DynRow>, DynModelError> {
         let run = self.model.on(exec)?;
-        let secrets = self.secrets;
-        let (select, model) = self.compile_parts()?;
-        let fields: Vec<_> = model.read_fields(secrets).collect();
-        let rows = run.rows(&select, &fields).await?;
+        let c = self.compile_parts()?;
+        let rows = run
+            .rows(
+                &c.select,
+                &c.fields.iter().map(Picked::cell).collect::<Vec<_>>(),
+            )
+            .await?;
         rows.into_iter().map(DynRow::from_value).collect()
     }
 
@@ -254,7 +488,7 @@ impl DynQuerySet {
     /// As [`Self::count`].
     pub async fn count_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<i64, DynModelError> {
         let run = self.model.on(exec)?;
-        let (select, _) = self.compile_parts()?;
+        let select = self.compile()?;
         Ok(run.count(&CountQuery::from_select(select)).await?)
     }
 
@@ -268,7 +502,7 @@ impl DynQuerySet {
     /// As [`Self::count`].
     pub async fn exists_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<bool, DynModelError> {
         let run = self.model.on(exec)?;
-        let (select, _) = self.compile_parts()?;
+        let select = self.compile()?;
         Ok(run.count(&CountQuery::exists(select)).await? > 0)
     }
 
@@ -285,22 +519,104 @@ impl DynQuerySet {
     /// As [`Self::count`].
     pub async fn delete_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<u64, DynModelError> {
         let run = self.model.on(exec)?;
-        if let Some(e) = self.error {
-            return Err(e.into());
-        }
-        if let Some(field) = self.touched.filter(|_| !self.secrets) {
-            return Err(Refused::Credential {
-                table: self.model.table().to_owned(),
-                field,
-            }
-            .into());
-        }
+        let delete = self.compile_write()?;
+        Ok(run.delete(&delete).await?)
+    }
+
+    /// The rows a write touches, as a delete of them.
+    fn compile_write(mut self) -> Result<DeleteQuery, DynModelError> {
+        self.refusal()?;
+        self.model.check_writable()?;
         if self.search.is_some() {
             return Err(DynModelError::SearchOnDelete);
         }
-        let delete = self.qs.compile_delete()?;
-        Ok(run.delete(&delete).await?)
+        Ok(self.qs.compile_delete()?)
     }
+
+    /// Set the columns of `patch` in every matching row, in one statement;
+    /// returns how many matched, also those that change nothing. `patch` is a
+    /// JSON object of plain values, or `&[("stock", formula)]`.
+    ///
+    /// # Errors
+    /// As [`DynModel::update`] and [`Self::delete`], and
+    /// [`DynModelError::InvalidSpec`] for a formula that does not fit its column.
+    pub async fn update(self, patch: impl DynPatch, pool: &Pool) -> Result<u64, DynModelError> {
+        let query = self.compile_update(patch)?;
+        Self::run_update(query, pool).await
+    }
+
+    /// [`Self::update`] on an executor that knows its pool, such as the
+    /// transaction of your other models.
+    ///
+    /// # Errors
+    /// As [`Self::update`].
+    pub async fn update_on<'c, E: SqlExecutor<'c>>(
+        self,
+        patch: impl DynPatch,
+        exec: E,
+    ) -> Result<u64, DynModelError> {
+        let query = self.compile_update(patch)?;
+        Self::run_update(query, exec).await
+    }
+
+    async fn run_update<'c, E: SqlExecutor<'c>>(
+        (model, query): (DynModel, UpdateQuery),
+        exec: E,
+    ) -> Result<u64, DynModelError> {
+        let run = model.on(exec)?;
+        if query.set.is_empty() {
+            return Ok(0);
+        }
+        Ok(run.update(&query).await?)
+    }
+
+    /// The `UPDATE` that sets `patch` in the matching rows.
+    fn compile_update(
+        self,
+        patch: impl DynPatch,
+    ) -> Result<(DynModel, UpdateQuery), DynModelError> {
+        let model = self.model.clone();
+        let set = patch.assignments(&model)?;
+        let rows = self.compile_write()?.where_clause;
+        Ok((model.clone(), UpdateQuery::new(model.schema(), set, rows)))
+    }
+}
+
+/// One column of a row.
+pub(crate) struct Picked {
+    /// As the row calls it: `customer.city` for a joined one.
+    pub(crate) name: String,
+    label: String,
+    pub(crate) field: &'static FieldSchema,
+    /// The join it comes from.
+    of: Option<&'static str>,
+}
+
+impl Picked {
+    fn own(field: &'static FieldSchema) -> Self {
+        Self {
+            name: field.name.to_owned(),
+            label: field.column.to_owned(),
+            field,
+            of: None,
+        }
+    }
+
+    fn cell(&self) -> seam::Cell<'_> {
+        seam::Cell {
+            field: self.field,
+            label: &self.label,
+            key: &self.name,
+        }
+    }
+}
+
+/// A queryset ready to run.
+pub(super) struct Compiled {
+    pub(super) select: SelectQuery,
+    pub(super) fields: Vec<Picked>,
+    pub(super) model: DynModel,
+    pub(super) joins: Vec<Joined>,
 }
 
 /// Types a plain comparison or `ORDER BY` cannot use on `kind`.

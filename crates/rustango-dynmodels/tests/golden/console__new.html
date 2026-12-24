@@ -4,8 +4,18 @@
 .dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
 .form-grid + .card-body { padding-top: 0; }
 ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
 ul.card-body li + li { margin-top: var(--rg-s2); }
 p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
 </style>
 
 
@@ -17,6 +27,8 @@ p.card-body { margin: 0; }
 <button type="submit" name="_save" value="1" class="sr-only" tabindex="-1" aria-hidden="true">Create table</button>
 <style nonce="">
 @supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }
+.only-text textarea { min-height: 0; field-sizing: content; }
 </style>
 <div class="record-main">
 <fieldset class="form-fieldset">
@@ -35,6 +47,7 @@ p.card-body { margin: 0; }
     <div class="field f-2"><div class="field-head"><label for="c0_kind">Type</label></div><select id="c0_kind" name="c0_kind"><option value="text">Text</option><option value="long_text">Long text</option><option value="number">Whole number</option><option value="decimal" selected>Decimal number</option><option value="yes_no">Yes or no</option><option value="date">Date</option><option value="datetime">Date and time</option><option value="time">Time</option><option value="link">Link to a table</option></select></div>
     <div class="field f-2"><div class="field-head"><label for="c0_size">Length or digits</label></div><input type="text" id="c0_size" name="c0_size" maxlength="10" value="" placeholder="Text 200, decimal 12,2"></div>
     <div class="field f-2 only-link"><div class="field-head"><label for="c0_target">Links to</label></div><select id="c0_target" name="c0_target"><option value="">No other table yet</option></select></div>
+    <div class="field f-2 only-text"><div class="field-head"><label for="c0_choices">Only these texts</label></div><textarea id="c0_choices" name="c0_choices" rows="2" placeholder="Optional, one on each line"></textarea></div>
     <div class="field f-2"><div class="field-head"><label for="c0_default">Default</label></div><input type="text" id="c0_default" name="c0_default" maxlength="200" value="" placeholder="Used when a row leaves it empty"></div>
     <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c0_required"> Required</label> <label><input type="checkbox" name="c0_unique"> No two the same</label> <button type="submit" name="_remove" value="0" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 1">Remove</button></div></div>
   </div>
@@ -44,6 +57,7 @@ p.card-body { margin: 0; }
     <div class="field f-2"><div class="field-head"><label for="c1_kind">Type</label></div><select id="c1_kind" name="c1_kind"><option value="text">Text</option><option value="long_text">Long text</option><option value="number">Whole number</option><option value="decimal">Decimal number</option><option value="yes_no">Yes or no</option><option value="date">Date</option><option value="datetime">Date and time</option><option value="time">Time</option><option value="link">Link to a table</option></select></div>
     <div class="field f-2"><div class="field-head"><label for="c1_size">Length or digits</label></div><input type="text" id="c1_size" name="c1_size" maxlength="10" value="" placeholder="Text 200, decimal 12,2"></div>
     <div class="field f-2 only-link"><div class="field-head"><label for="c1_target">Links to</label></div><select id="c1_target" name="c1_target"><option value="">No other table yet</option></select></div>
+    <div class="field f-2 only-text"><div class="field-head"><label for="c1_choices">Only these texts</label></div><textarea id="c1_choices" name="c1_choices" rows="2" placeholder="Optional, one on each line"></textarea></div>
     <div class="field f-2"><div class="field-head"><label for="c1_default">Default</label></div><input type="text" id="c1_default" name="c1_default" maxlength="200" value="" placeholder="Used when a row leaves it empty"></div>
     <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c1_required"> Required</label> <label><input type="checkbox" name="c1_unique"> No two the same</label> <button type="submit" name="_remove" value="1" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 2">Remove</button></div></div>
   </div>
@@ -53,6 +67,7 @@ p.card-body { margin: 0; }
     <div class="field f-2"><div class="field-head"><label for="c2_kind">Type</label></div><select id="c2_kind" name="c2_kind"><option value="text">Text</option><option value="long_text">Long text</option><option value="number">Whole number</option><option value="decimal">Decimal number</option><option value="yes_no">Yes or no</option><option value="date">Date</option><option value="datetime">Date and time</option><option value="time">Time</option><option value="link">Link to a table</option></select></div>
     <div class="field f-2"><div class="field-head"><label for="c2_size">Length or digits</label></div><input type="text" id="c2_size" name="c2_size" maxlength="10" value="" placeholder="Text 200, decimal 12,2"></div>
     <div class="field f-2 only-link"><div class="field-head"><label for="c2_target">Links to</label></div><select id="c2_target" name="c2_target"><option value="">No other table yet</option></select></div>
+    <div class="field f-2 only-text"><div class="field-head"><label for="c2_choices">Only these texts</label></div><textarea id="c2_choices" name="c2_choices" rows="2" placeholder="Optional, one on each line"></textarea></div>
     <div class="field f-2"><div class="field-head"><label for="c2_default">Default</label></div><input type="text" id="c2_default" name="c2_default" maxlength="200" value="" placeholder="Used when a row leaves it empty"></div>
     <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c2_required"> Required</label> <label><input type="checkbox" name="c2_unique"> No two the same</label> <button type="submit" name="_remove" value="2" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 3">Remove</button></div></div>
   </div>
@@ -62,9 +77,9 @@ p.card-body { margin: 0; }
 
 <fieldset class="form-fieldset">
   <legend>Who may see and edit this</legend>
-  <p class="help-text empty-note">Each role is a group of people. Superusers may always open the table.</p>
+  <p class="help-text empty-note">Each role is a group of people. Superusers may always open it.</p>
 
-<p class="help-text empty-note">Roles 1 to 2 of 5 are here, by name. Choose for the others on the table's own page, once it is made.</p>
+<p class="help-text empty-note">Roles 1 to 2 of 5 are here, by name. Choose for the others on its own page, once it is made.</p>
 
 
 <div class="form-grid">

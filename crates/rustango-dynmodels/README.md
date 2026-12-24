@@ -13,7 +13,8 @@ same queries, the same writes and the same REST endpoints, and you write no SQL.
 - REST endpoints for one table, or for all tables a rule allows, each action behind its own permission
 - The rows in the admin's own pages, with rights and an audit log (feature `console`)
 - Each tenant sees only its own tables
-- Your users make and change their own tables, with relations, indexes, rules and a history (feature `tables`)
+- Your users make and change their own tables, with relations, indexes, rules, calculated columns and a history (feature `tables`)
+- Saved questions as views, and summary tables that a job refreshes (features `tables` and `jobs`)
 - PostgreSQL, MySQL, MariaDB and SQLite
 
 ## Start
@@ -74,15 +75,17 @@ async fn make(pool: &Pool) -> Result<(), DynModelError> {
 ```
 
 It also adds, renames and drops columns, asks before data is lost, and keeps a history. First run
-`manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own two tables.
+`manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own tables.
 
 Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
-`link_tables` and `change_table`.
+`link_tables`, `change_table`, `calculate`, `join_tables`, `import_csv` and `summary_table`.
 
 ## Let people make tables in the admin
 
 The feature `console` adds pages to the rustango admin. People make a table, share it with a role, add rows, link tables,
 and change or drop them later. They type no code and no JSON.
+They can also type a formula for a calculated column, and import and export CSV files. The import needs
+`Console::storage` and `Console::jobs`: see the guide.
 
 ```rust
 use rustango_dynmodels::{Console, DynModelError};
@@ -93,12 +96,12 @@ fn admin_pages() -> Result<(), DynModelError> {
 }
 ```
 
-Try it: `cargo run --example console --features sqlite,admin-staff`. Then open <http://127.0.0.1:8098/admin/dyn_table>.
+Try it: `cargo run --example console --features sqlite,admin-staff,schedules`. Then open <http://127.0.0.1:8098/admin/dyn_table>.
 
 ## More
 
 - [Build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md): tables, relations,
-  safe changes, and what each error means
+  views, summary tables, safe changes, and what each error means
 - [The guide](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): specs, permissions, tenants and every
   error
 - [Changelog](https://github.com/ujeenet/rustango/blob/main/crates/rustango-dynmodels/CHANGELOG.md)

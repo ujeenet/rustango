@@ -5636,6 +5636,7 @@ mod tests {
             name: "Post",
             table: "posts",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([
                 crate::core::FieldSchema {
                     name: "id",
@@ -5736,6 +5737,7 @@ mod tests {
             name: "Post",
             table: "posts",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([
                 crate::core::FieldSchema {
                     name: "id",
@@ -6248,6 +6250,7 @@ mod tests {
             name: "Audit",
             table: "audits",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "msg",
                 column: "msg",
@@ -6826,6 +6829,7 @@ mod tests {
             name: "Doc",
             table: "docs",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "id",
                 column: "id",
@@ -6902,6 +6906,7 @@ mod tests {
             name: "Slug",
             table: "slugs",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "slug",
                 column: "slug",

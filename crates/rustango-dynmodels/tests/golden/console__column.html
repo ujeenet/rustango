@@ -1,6 +1,7 @@
 
 <style nonce="">
 @supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }
 </style>
 
 <div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
@@ -25,7 +26,7 @@
     <div class="field f-3"><div class="field-head"><label for="default">Default</label><small>Optional</small></div><input type="text" id="default" name="default" maxlength="200" value=""><p class="help-text">The rows you have get it too. For a date and time, write <code>now</code> for the time of the insert.</p></div>
     
     
-    <div class="field"><div class="field-head"><label for="choices">Only these texts</label><small>Optional, for a text</small></div><input type="text" id="choices" name="choices" value="" placeholder="new, paid, sent"><p class="help-text">Split by commas. The form of a row then shows them as a list.</p></div>
+    <div class="field only-text"><div class="field-head"><label for="choices">Only these texts</label><small>Optional, for a text</small></div><textarea id="choices" name="choices" rows="4" placeholder="new"></textarea><p class="help-text">One on each line, such as new, paid and sent. The form of a row then shows them as a list.</p></div>
     
     <div class="field"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="required"> Required</label> <label><input type="checkbox" name="unique"> No two the same</label></div></div>
     
@@ -35,5 +36,6 @@
   </div>
 </fieldset>
 </form>
+
 
 </div>

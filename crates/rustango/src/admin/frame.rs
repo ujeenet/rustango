@@ -188,6 +188,11 @@ impl AdminViewCtx {
         }
     }
 
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn state(&self) -> &AppState {
+        &self.state
+    }
+
     /// Whether this is a tenant's admin, whose rows are that tenant's. Pass
     /// the context to [`TenantJobs::on`](crate::jobs::TenantJobs::on) for its queue.
     #[cfg(feature = "tenancy")]
@@ -200,7 +205,7 @@ impl AdminViewCtx {
     /// too: ask before a write that needs a codename of your own.
     #[must_use]
     pub fn read_only(&self, table: &str) -> bool {
-        self.state.config.read_only(table)
+        self.state.read_only(table)
     }
 
     /// Whether the user may read the audit log, its rows of this table at least.
