@@ -36,7 +36,8 @@ use super::rights::Person;
 use super::words::{explain, step_text};
 use super::{rights, Console, INSTALLED};
 use crate::{
-    DynIdent, DynModelError, DynModelSpec, DynState, DynStep, DynTable, DynUpload, TableEditor,
+    DynIdent, DynModelError, DynModelSpec, DynSource, DynState, DynStep, DynTable, DynUpload,
+    TableEditor,
 };
 
 const TABLE: &str = DynTable::SCHEMA.table;
@@ -238,10 +239,11 @@ impl Page {
     /// summary table come from its question.
     async fn table(&self) -> Result<Table, Response> {
         let t = self.object().await?;
-        if t.spec.source.is_none() {
-            return Ok(t);
-        }
-        let why = "Its columns come from its question. Change the question.";
+        let why = match &t.spec.source {
+            None => return Ok(t),
+            Some(DynSource::OldRows(_)) => "Its columns follow the table whose old rows it keeps.",
+            Some(_) => "Its columns come from its question. Change the question.",
+        };
         Err(alert(&self.ctx, StatusCode::CONFLICT, why))
     }
 

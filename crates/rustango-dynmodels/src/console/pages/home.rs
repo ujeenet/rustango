@@ -44,7 +44,7 @@ pub(super) async fn show(page: Page) -> Answer {
         let source = spec.as_ref().and_then(|s| s.source.as_ref());
         if !source.is_some_and(|s| matches!(s, DynSource::Summary(_))) {
             match source {
-                None => tables.push(one),
+                None | Some(DynSource::OldRows(_)) => tables.push(one),
                 Some(_) => views.push(one),
             }
             continue;

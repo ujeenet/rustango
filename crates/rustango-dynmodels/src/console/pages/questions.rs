@@ -87,18 +87,22 @@ impl Page {
     /// The view or summary table the URL names, and its question.
     async fn answer(&self) -> Result<(Table, DynSource), Response> {
         let t = self.object().await?;
-        match t.spec.source.clone() {
+        match t.spec.source.clone().filter(|s| s.query().is_some()) {
             Some(source) => Ok((t, source)),
             None => Err(self.gone("This table has no question.")),
         }
     }
 
+    fn may_ask_all(&self, query: &DynQuerySpec) -> bool {
+        query.tables().all(|t| self.may_ask(t.as_str()))
+    }
+
     /// The same, for who may see all tables of the question: it names their
     /// columns.
-    async fn question(&self) -> Result<(Table, DynSource), Response> {
+    async fn question(&self) -> Result<(Table, &'static str, DynQuerySpec), Response> {
         let (t, source) = self.answer().await?;
-        if source.query().tables().all(|t| self.may_ask(t.as_str())) {
-            return Ok((t, source));
+        if let Some(q) = source.query().filter(|q| self.may_ask_all(q)) {
+            return Ok((t, keep_of(&source), q.clone()));
         }
         let why = "This question reads a table that you may not see, so you cannot change it. Ask \
                    a superuser.";
@@ -233,19 +237,19 @@ pub(super) async fn create(page: Page) -> Answer {
 }
 
 pub(super) async fn change_form(page: Page) -> Answer {
-    let (t, source) = page.question().await?;
+    let (t, keep, query) = page.question().await?;
     let sources = page.sources().await?;
-    let mut form = Question::of(source.query());
-    keep_of(&source).clone_into(&mut form.keep);
+    let mut form = Question::of(&query);
+    keep.clone_into(&mut form.keep);
     show(&page, &form, &sources, Some(&t.row), None, None).await
 }
 
 pub(super) async fn change(page: Page) -> Answer {
-    let (t, source) = page.question().await?;
+    let (t, keep, query) = page.question().await?;
     let (mut form, pressed) = Question::read(&page.posted);
     // What the table is, no form changes.
-    keep_of(&source).clone_into(&mut form.keep);
-    source.query().from.as_str().clone_into(&mut form.from);
+    keep.clone_into(&mut form.keep);
+    query.from.as_str().clone_into(&mut form.from);
     posted(&page, form, pressed, Some(&t.row)).await
 }
 
@@ -428,19 +432,19 @@ pub(super) async fn notes(page: &Page) -> Vec<DynRefresh> {
     })
 }
 
-/// The card about the question on the page of `row`; null for a plain table.
+/// The card about the question on the page of `row`; null for what has none.
 pub(super) async fn card(
     page: &Page,
     row: &DynTable,
     spec: &DynModelSpec,
     all: &[DynTable],
 ) -> Value {
-    let Some(source) = &spec.source else {
+    let with_query = spec.source.as_ref().and_then(|s| Some((s, s.query()?)));
+    let Some((source, q)) = with_query else {
         return Value::Null;
     };
-    let q = source.query();
     // Who may not see a table learns nothing of its columns.
-    let open = q.tables().all(|t| page.may_ask(t.as_str()));
+    let open = page.may_ask_all(q);
     let named = |t: &DynIdent| {
         let found = all.iter().find(|r| r.name == t.as_str());
         found.map(|r| json!({ "label": page.label(r), "url": page.url_of(r, "") }))

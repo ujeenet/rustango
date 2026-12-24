@@ -332,6 +332,37 @@ rustango::inventory::submit! {
     ObjectPermission::new("ud_ruled", "view", |_, _| false)
 }
 
+/// A table of old rows is a table that its people only read: its page has no
+/// question and offers no change of a column.
+async fn old_rows_are_shown_and_only_read<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let w = world(tt).await;
+    let keeps = w.tables.keep_old_rows(&name("ud_customers")).await;
+    keeps.unwrap();
+    let cy = add(&w.pool, "ud_customers", &json!({ "name": "Cy" })).await;
+    let model = fixture::live(&w.pool, "ud_customers").await;
+    let new = json!({ "id": cy, "name": "Cyd" });
+    let new = [new.as_object().unwrap().clone()];
+    assert_eq!(model.update_many(&new, &w.pool).await.unwrap(), 1);
+
+    let site = Site::open(tt, Side::A);
+    let old = rustango_dynmodels::DynTable::objects()
+        .where_(rustango_dynmodels::DynTable::name.eq("ud_customers_old"))
+        .fetch(&w.pool);
+    let at = format!("/dyn_table/{}", old.await.unwrap()[0].id.get().unwrap());
+    let list = site.ok("/dyn_table").await;
+    assert!(list.contains(&at), "{list}");
+    let page = site.ok(&at).await;
+    assert!(page.contains("table of old rows"), "{page}");
+    assert!(!page.contains("new-column"), "{page}");
+    assert!(site.ok("/ud_customers_old").await.contains(">Cy<"));
+    assert!(site.get("/ud_customers_old/new").await.status >= 400);
+    for (path, status) in [("query", 404), ("new-column", 409)] {
+        let refused = site.get(&format!("{at}/{path}")).await;
+        assert_eq!(refused.status, status, "{path}: {}", refused.body);
+    }
+    site.ok(&format!("{at}/drop")).await;
+}
+
 /// A person asks only what they may see, at each of the ways to ask.
 async fn nobody_asks_a_table_they_may_not_see<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let w = world(tt).await;
@@ -664,6 +695,7 @@ rustango::two_tenants_test! {
     scenarios: [
         a_question_is_typed_looked_at_and_saved,
         an_answer_is_only_read,
+        old_rows_are_shown_and_only_read,
         nobody_asks_a_table_they_may_not_see,
         a_summary_is_refreshed,
         the_start_page_tells_what_runs,
@@ -675,6 +707,7 @@ rustango::two_tenants_test! {
     scenarios: [
         a_question_is_typed_looked_at_and_saved,
         an_answer_is_only_read,
+        old_rows_are_shown_and_only_read,
         nobody_asks_a_table_they_may_not_see,
         a_summary_is_refreshed,
         the_start_page_tells_what_runs,

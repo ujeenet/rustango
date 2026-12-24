@@ -486,11 +486,14 @@ struct AdminShape {
 /// give each page of its list other rows, so every column is in it then.
 #[cfg(feature = "console")]
 fn answer_order(spec: &DynModelSpec) -> Vec<(String, bool)> {
-    let Some(source) = &spec.source else {
+    let Some(query) = spec.source.as_ref().and_then(|s| s.query()) else {
         return Vec::new();
     };
-    let order = source.query().order.iter();
-    let mut out: Vec<_> = order.map(|o| (o.name.to_string(), o.desc)).collect();
+    let mut out: Vec<_> = query
+        .order
+        .iter()
+        .map(|o| (o.name.to_string(), o.desc))
+        .collect();
     if spec.key().is_none() {
         for c in &spec.columns {
             let known = out.iter().any(|(name, _)| name == c.name.as_str());

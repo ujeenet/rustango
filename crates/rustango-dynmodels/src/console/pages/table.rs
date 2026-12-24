@@ -3,7 +3,7 @@
 use super::super::form::{table_label, table_name, Asked, Form, KINDS};
 use super::super::words::{condition_text, default_text, kind_of, on_delete_text};
 use super::*;
-use crate::{DataLoss, DynColumn, ReflectOptions};
+use crate::{DataLoss, DynColumn, DynQuerySpec, ReflectOptions};
 
 /// The columns a table's page lists and the list counts, the key too.
 pub(super) fn shown_columns(spec: &DynModelSpec) -> impl Iterator<Item = &DynColumn> {
@@ -140,7 +140,7 @@ pub(super) async fn detail(page: Page) -> Answer {
             .then(|| page.ctx.url(&format!("/{}{path}", row.name)))
     };
     let question = questions::card(&page, &row, &spec, &all).await;
-    let plain = question.is_null();
+    let plain = spec.source.is_none();
     // The roles and who is in them are for those who may change that.
     let sharing = match page.ctx.holds(TABLE, "change") {
         true => sharing::of(&page, &row).await,
@@ -151,7 +151,7 @@ pub(super) async fn detail(page: Page) -> Answer {
         "version": row.version, "indexes": indexes, "checks": checks, "used_by": used_by,
         "history": history::of(&page, &row).await,
         "may_change": may("change"),
-        "may_drop": may("delete") && (!plain || page.may_lose(&row.name)),
+        "may_drop": may("delete") && (!has_own_rows(&row) || page.may_lose(&row.name)),
         "plain": plain, "what": what_is(&row.kind), "question": question,
         "ask_url": (ready && !spec.is_view() && page.ctx.holds(TABLE, "add"))
             .then(|| page.url(&format!("/new-view?from={}", row.name))),
@@ -182,7 +182,11 @@ fn pointing_here<'t>(row: &'t DynTable, all: &'t [DynTable]) -> impl Iterator<It
     all.iter().filter(move |t| {
         t.name != row.name
             && t.table_spec().is_ok_and(|s| {
-                let mut read = s.source.iter().flat_map(|s| s.query().tables());
+                let mut read = s
+                    .source
+                    .iter()
+                    .filter_map(DynSource::query)
+                    .flat_map(DynQuerySpec::tables);
                 s.columns.iter().any(|c| points(c, &row.name))
                     || read.any(|t| t.as_str() == row.name)
             })
@@ -263,13 +267,14 @@ pub(super) fn what_is(kind: &str) -> &'static str {
     match kind {
         "view" => "view",
         "summary" => "summary table",
+        "old_rows" => "table of old rows",
         _ => "table",
     }
 }
 
 /// Whether a drop of `t` takes rows that nobody can make again.
 fn has_own_rows(t: &DynTable) -> bool {
-    what_is(&t.kind) == "table"
+    !matches!(&*t.kind, "view" | "summary")
 }
 
 /// Who may drop a table may delete its rows.
