@@ -36,16 +36,14 @@ use rustango::auth::principal::AuthenticatedUser;
 use rustango::core::tenant::Org;
 use rustango::core::Model as _;
 use rustango::http::api_errors::ApiError;
-use rustango::jobs::{
-    DatabaseJobQueue, Dispatch, JobQueue as _, JobSink as _, QueueName, TenantJobs,
-};
+use rustango::jobs::{Dispatch, JobSink as _, QueueName, TenantJobs};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
-use rustango::tenancy::extractors::{SessionUser, Tenant, TenantContext};
+use rustango::tenancy::extractors::{SessionUser, Tenant, TenantContext, TenantRejection};
 use rustango::tenancy::TenancyError;
 use rustango::RustangoError;
 
@@ -297,6 +295,11 @@ async fn may_change_orders(
 /// The status a framework error stands for: `server_error` is always a 500.
 fn fail(e: impl Into<RustangoError>) -> Response {
     e.into().into_response()
+}
+
+/// The same for a tenant's pool, as the `Tenant` extractor answers it.
+fn tenant_fail(e: TenancyError) -> Response {
+    TenantRejection::from(e).into_response()
 }
 
 fn probe_routes() -> Router<AppState> {
@@ -732,7 +735,7 @@ async fn registry_tenant(
         .await
         .map_err(fail)?
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no tenant `{slug}`")).into_response())?;
-    let pool = ctx.pools.scoped_pool(&org).await.map_err(fail)?;
+    let pool = ctx.pools.scoped_pool(&org).await.map_err(tenant_fail)?;
     Ok((org, pool))
 }
 
@@ -769,7 +772,7 @@ async fn soak_tenant_dispatch(
     let (org, _) = registry_tenant(&st, &ctx, &slug).await?;
     jobs.for_org(&org, &ctx.pools)
         .await
-        .map_err(fail)?
+        .map_err(tenant_fail)?
         .dispatch(&jobs::FatalProbe {
             tenant: slug,
             order_id: 0,
