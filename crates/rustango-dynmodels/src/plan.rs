@@ -33,6 +33,8 @@ pub enum DynStep {
     DropIndex(DynIdent),
     AddCheck(DynIdent),
     DropCheck(DynIdent),
+    /// The query of a view or a summary table.
+    ChangeQuery,
 }
 
 impl std::fmt::Display for DynStep {
@@ -54,6 +56,7 @@ impl std::fmt::Display for DynStep {
             Self::DropIndex(i) => write!(f, "drop index `{i}`"),
             Self::AddCheck(c) => write!(f, "add check `{c}`"),
             Self::DropCheck(c) => write!(f, "drop check `{c}`"),
+            Self::ChangeQuery => f.write_str("change the query"),
         }
     }
 }
@@ -142,6 +145,9 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
             "it is not `{}`: rename a table with its own call",
             old.table
         ));
+    }
+    if old.source != new.source {
+        return bad("a query is changed with its own call".to_owned());
     }
     let mut p = DynPlan::default();
     // No server changes a formula, or a column that one reads: the calculated

@@ -1,6 +1,7 @@
 //! Make and change tables at runtime, with their specs and history kept in
 //! the tenant's own database.
 
+mod ask;
 mod change;
 mod command;
 #[cfg(all(test, feature = "sqlite"))]
@@ -13,26 +14,48 @@ mod export;
 mod import;
 mod lower;
 mod models;
+mod refresh;
 mod sheet;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod view_tests;
 
-use rustango::__dynmodels::DdlTarget;
+use rustango::__dynmodels::{DdlTarget, TablePlace};
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 
 use crate::check::invalid;
 use crate::spec::{DynColumn, DynIndex, DynModelSpec, DynOnDelete};
-use crate::{plan, DynExpr, DynIdent, DynModel, DynModelError, DynPlan, ReflectOptions};
+use crate::{
+    plan, DynExpr, DynIdent, DynModel, DynModelError, DynPlan, DynQuerySpec, DynRow, DynSource,
+    ReflectOptions,
+};
 use change::Ask;
 
 pub use command::{sync_migrations, MIGRATIONS};
 pub use export::CsvExport;
 pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
-pub use models::{DynChange, DynImport, DynState, DynTable};
+pub use models::{DynChange, DynImport, DynRefresh, DynState, DynTable};
+pub use refresh::refresh_summary;
+#[cfg(feature = "jobs")]
+pub use refresh::RefreshSummary;
 
 /// What to do about a half-done change.
 const FINISH: &str = "finish it with `resume`, or take it back with `undo`";
+
+/// The most rows of a preview, and the longest it takes.
+const PREVIEW: i64 = 20;
+const PREVIEW_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The first rows of a query, from [`TableEditor::preview`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct DynPreview {
+    /// What a table with this answer would hold.
+    pub columns: Vec<DynColumn>,
+    pub rows: Vec<DynRow>,
+}
 
 /// Which tables may be made, and how many.
 #[derive(Debug, Clone)]
@@ -237,7 +260,7 @@ impl TableEditor {
     /// The query failed.
     pub async fn history(&self, name: &str, limit: i64) -> Result<Vec<DynChange>, DynModelError> {
         let rows = DynChange::objects()
-            .where_(DynChange::kind.eq(models::TABLE.to_owned()))
+            .where_(DynChange::kind.is_in(models::KINDS.map(str::to_owned)))
             .where_(DynChange::name.eq(name.to_owned()));
         let rows = rows.order_by(&[("id", true)]).limit(limit);
         Ok(rows.fetch(self.pool()).await?)
@@ -334,9 +357,20 @@ impl TableEditor {
         new: &DynModelSpec,
         loss: DataLoss,
     ) -> Result<DynTable, DynModelError> {
+        self.change(old, new, loss, None).await
+    }
+
+    async fn change(
+        &self,
+        old: &DynModelSpec,
+        new: &DynModelSpec,
+        loss: DataLoss,
+        repair: Option<&DynIdent>,
+    ) -> Result<DynTable, DynModelError> {
         let ask = Ask::Apply {
             old: Box::new(old.clone()),
             new: Box::new(new.clone()),
+            repair: repair.cloned(),
         };
         self.run(&old.table, ask, loss).await
     }
@@ -394,7 +428,8 @@ impl TableEditor {
     }
 
     /// Add the calculated column `column`, or give it a new formula. The
-    /// database fills it in for every row that is there.
+    /// database fills it in for every row that is there. It also repairs a
+    /// formula that [`Self::check`] finds changed.
     ///
     /// # Errors
     /// As [`DynModelSpec::calculated`] and [`Self::apply`].
@@ -404,11 +439,167 @@ impl TableEditor {
         column: &DynIdent,
         formula: DynExpr,
     ) -> Result<DynTable, DynModelError> {
-        self.edit(table, DataLoss::Refuse, |s| {
-            *s = s.clone().calculated(column.clone(), formula)?;
-            Ok(())
-        })
-        .await
+        let old = self.get(table.as_str()).await?.table_spec()?;
+        let new = old.clone().calculated(column.clone(), formula)?;
+        self.change(&old, &new, DataLoss::Refuse, Some(column))
+            .await
+    }
+
+    /// Make a view: `query` as a table to read, asked anew on each read.
+    /// People need the right to read it, not one for each table behind it.
+    ///
+    /// # Errors
+    /// [`DynModelError::InvalidSpec`] when the query does not fit the tables,
+    /// else as [`Self::create`].
+    pub async fn create_view(
+        &self,
+        name: &DynIdent,
+        query: &DynQuerySpec,
+        label: &str,
+    ) -> Result<DynTable, DynModelError> {
+        self.create_from(name, DynSource::View(query.clone()), label)
+            .await
+    }
+
+    /// Make a summary table: a table with an `id` that keeps the answer of
+    /// `query`. It is empty until its first [`Self::refresh`].
+    ///
+    /// # Errors
+    /// As [`Self::create_view`].
+    pub async fn create_summary(
+        &self,
+        name: &DynIdent,
+        query: &DynQuerySpec,
+        label: &str,
+    ) -> Result<DynTable, DynModelError> {
+        self.create_from(name, DynSource::Summary(query.clone()), label)
+            .await
+    }
+
+    async fn create_from(
+        &self,
+        name: &DynIdent,
+        source: DynSource,
+        label: &str,
+    ) -> Result<DynTable, DynModelError> {
+        let label = label.chars().take(200).collect();
+        let ask = Ask::CreateFrom { source, label };
+        self.run(name, ask, DataLoss::Refuse).await
+    }
+
+    /// Give a view or a summary table another query. A summary table with other
+    /// columns than before is empty until its next [`Self::refresh`].
+    ///
+    /// # Errors
+    /// As [`Self::create_view`]; [`DynModelError::StillUsed`] while a view reads
+    /// a column that goes.
+    pub async fn change_query(
+        &self,
+        name: &DynIdent,
+        query: &DynQuerySpec,
+    ) -> Result<DynTable, DynModelError> {
+        let ask = Ask::ChangeQuery(query.clone());
+        self.run(name, ask, DataLoss::Refuse).await
+    }
+
+    /// What `query` gives, at most 20 rows of it. Nothing is saved.
+    ///
+    /// # Errors
+    /// [`DynModelError::InvalidSpec`] when the query does not fit the tables,
+    /// [`DynModelError::TooSlow`] after 10 seconds, else the database's own.
+    pub async fn preview(&self, query: &DynQuerySpec) -> Result<DynPreview, DynModelError> {
+        let bad = |why: String| invalid(&query.from, why);
+        let known = change::specs_in(&self.list().await?);
+        let specs = ask::specs_of(query, |t| known.get(t.as_str())).map_err(bad)?;
+        let models = refresh::models_of(&specs, self.pool()).await?;
+        let names = ask::Names::Models(&models);
+        let mut asked = ask::ask(query, &specs, names, self.target.kind()).map_err(bad)?;
+        let most = asked.query.limit.map_or(PREVIEW, |n| n.min(PREVIEW));
+        asked.query.limit = Some(most);
+        let cells = asked.outputs.iter().map(|c| {
+            let cell = rustango::__dynmodels::answer_cell(c.name.as_str(), c.ty.field_type());
+            cell.expect("every type of a column has one")
+        });
+        let cells: Vec<_> = cells.collect();
+        let answer = models[0].on(self.pool())?.answer(&asked.query, &cells);
+        let rows = tokio::time::timeout(PREVIEW_TIME, answer).await;
+        let rows = rows.map_err(|_| DynModelError::TooSlow {
+            table: query.from.to_string(),
+            seconds: PREVIEW_TIME.as_secs(),
+        })??;
+        drop(cells);
+        let columns = asked.outputs;
+        let rows = rows.into_iter().map(|mut row| {
+            // SQLite and a computed value keep no trailing zeros.
+            for c in &columns {
+                let (Some(d), Some(serde_json::Value::String(text))) =
+                    (c.decimal, row.get_mut(c.name.as_str()))
+                else {
+                    continue;
+                };
+                if let Ok(mut n) = text.parse::<rust_decimal::Decimal>() {
+                    n.rescale(d.places);
+                    *text = n.to_string();
+                }
+            }
+            DynRow::from_value(row)
+        });
+        let rows = rows.collect::<Result<_, _>>()?;
+        Ok(DynPreview { columns, rows })
+    }
+
+    /// Fill a summary table now, as [`refresh_summary`] does in a job.
+    ///
+    /// # Errors
+    /// As [`refresh_summary`].
+    pub async fn refresh(&self, name: &DynIdent) -> Result<DynRefresh, DynModelError> {
+        refresh_summary(name.as_str(), self.pool()).await
+    }
+
+    /// When the summary table was filled, and why the last try failed; `None`
+    /// before its first refresh.
+    ///
+    /// # Errors
+    /// As [`Self::get`].
+    pub async fn last_refresh(&self, name: &DynIdent) -> Result<Option<DynRefresh>, DynModelError> {
+        let id = self.get(name.as_str()).await?.id.get().copied();
+        let mine = DynRefresh::summary_id.eq(id.unwrap_or_default());
+        let rows = DynRefresh::objects().where_(mine).fetch(self.pool());
+        Ok(rows.await?.into_iter().next())
+    }
+
+    /// Whether the table is still what its spec says, down to the formulas of
+    /// its calculated columns.
+    ///
+    /// # Errors
+    /// [`DynModelError::Drifted`] when someone changed it outside,
+    /// [`DynModelError::HalfDone`], else as [`Self::get`].
+    pub async fn check(&self, name: &DynIdent) -> Result<(), DynModelError> {
+        let row = self.get(name.as_str()).await?;
+        let spec = refresh::ready(&row)?;
+        let drifted = |why: String| DynModelError::Drifted {
+            table: name.to_string(),
+            why,
+        };
+        if spec.is_view() {
+            // Reading one row shows whether it still works.
+            let view = DynModel::from_spec(&spec, ReflectOptions::default(), self.pool()).await?;
+            let read = view.objects().limit(1).fetch(self.pool()).await;
+            return read.map(drop).map_err(|e| drifted(e.to_string()));
+        }
+        let place = TablePlace::of(name.as_str(), None, self.pool())?;
+        let live = place.read().await?;
+        let live = live.ok_or_else(|| drifted("the table is not there".to_owned()))?;
+        if let Some(why) = lower::difference(&live, &spec, self.target.kind()) {
+            return Err(drifted(why));
+        }
+        match change::changed_formulas(&row, &live, self.pool())
+            .await?
+            .first()
+        {
+            Some(c) => Err(drifted(format!("the formula of `{c}` is another one"))),
+            None => Ok(()),
+        }
     }
 
     /// Drop a column and its data.
@@ -499,7 +690,7 @@ impl TableEditor {
             .await
     }
 
-    /// Drop the table and its rows. Its history stays.
+    /// Drop the table and its rows, or the view. Its history stays.
     ///
     /// # Errors
     /// As [`Self::apply`]; [`DynModelError::StillUsed`] while a table points to

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::check::invalid;
 use super::expr::{DynCondition, DynExpr, DynValue};
 use super::formula::DynResult;
+use super::saved::DynSource;
 use super::{DynIdent, DynModelError};
 use rustango::core::{FieldSchema, FieldType};
 
@@ -64,6 +65,9 @@ pub struct DynModelSpec {
     pub indexes: Vec<DynIndex>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<DynCheck>,
+    /// The query of a view or a summary table; a plain table has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DynSource>,
 }
 
 impl DynModelSpec {
@@ -74,6 +78,7 @@ impl DynModelSpec {
             columns,
             indexes: Vec::new(),
             checks: Vec::new(),
+            source: None,
         }
     }
 
@@ -129,6 +134,11 @@ impl DynModelSpec {
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&DynColumn> {
         self.columns.iter().find(|c| c.name.as_str() == name)
+    }
+
+    /// It has rows of its own only as the answer of its query.
+    pub(crate) fn is_view(&self) -> bool {
+        self.source.as_ref().is_some_and(DynSource::is_view)
     }
 
     /// The first key column.
@@ -389,7 +399,7 @@ impl DynColumn {
     }
 
     /// What a formula gives; empty when a part of it is.
-    fn take_result(&mut self, is: DynResult) {
+    pub(crate) fn take_result(&mut self, is: DynResult) {
         self.ty = is.ty;
         self.max_length = is.max_length;
         self.decimal = is.decimal;

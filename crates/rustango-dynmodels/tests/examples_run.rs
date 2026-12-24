@@ -15,6 +15,8 @@ mod import_csv;
 mod join_tables;
 #[path = "../examples/link_tables.rs"]
 mod link_tables;
+#[path = "../examples/summary_table.rs"]
+mod summary_table;
 
 #[test]
 fn calculate_runs() {
@@ -39,6 +41,11 @@ fn join_tables_runs() {
 #[test]
 fn link_tables_runs() {
     link_tables::main().unwrap();
+}
+
+#[test]
+fn summary_table_runs() {
+    summary_table::main().unwrap();
 }
 
 #[test]

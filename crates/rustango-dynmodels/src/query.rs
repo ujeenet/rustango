@@ -486,6 +486,7 @@ impl DynQuerySet {
     /// The rows a write touches, as a delete of them.
     fn compile_write(mut self) -> Result<DeleteQuery, DynModelError> {
         self.refusal()?;
+        self.model.check_writable()?;
         if self.search.is_some() {
             return Err(DynModelError::SearchOnDelete);
         }

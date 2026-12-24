@@ -64,7 +64,8 @@ JSON, with no struct and no SQL.
 rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
 ```
 
-With its feature `tables` your users also make and change such tables themselves, with relations, indexes and a history:
+With its feature `tables` your users also make and change such tables themselves, with relations, indexes,
+views, summary tables and a history:
 [Build a data warehouse](data-warehouse.md).
 
 Follow the guide: [Runtime models](runtime-models.md). **Do you know the columns when you write the code?** You need no

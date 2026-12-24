@@ -40,6 +40,7 @@ impl DynModel {
 
     /// `values` as body members; a key that is no writable column is refused.
     pub(crate) fn members(&self, values: &Map<String, Value>) -> Result<JsonBody, DynModelError> {
+        self.check_writable()?;
         let mut out = JsonBody::default();
         for (k, v) in values {
             let field = self.schema.field(k);
@@ -160,6 +161,7 @@ impl DynModel {
         mut exec: E,
     ) -> Write<'a, DynRow> {
         Box::pin(async move {
+            self.check_writable()?;
             let key = self.key()?;
             self.on(exec.again())?;
             let members = self.members(values)?;
@@ -216,6 +218,7 @@ impl DynModel {
     ) -> Write<'a, Option<DynRow>> {
         let pk = pk.into();
         Box::pin(async move {
+            self.check_writable()?;
             let key = self.key()?;
             self.on(exec.again())?;
             let members = self.members(patch)?;
@@ -260,6 +263,7 @@ impl DynModel {
     ) -> Write<'a, bool> {
         let pk = pk.into();
         Box::pin(async move {
+            self.check_writable()?;
             self.on(exec.again())?;
             let where_clause = self.by_pk(pk)?;
             let n = match self.schema.soft_delete_column {

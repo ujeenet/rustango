@@ -314,6 +314,8 @@ impl DynModelSpec {
         }
         match self.columns.iter().filter(|c| c.primary_key).count() {
             1 => {}
+            // A view has one only when its rows are those of one table.
+            0 if self.is_view() => {}
             0 => return Err("no column is the key: mark one, such as `id`".to_owned()),
             _ => return Err("more than one column is the key: mark only one".to_owned()),
         }
@@ -321,6 +323,11 @@ impl DynModelSpec {
         for c in &self.columns {
             if !names.insert(&c.name) {
                 return Err(format!("column `{}` is named twice", c.name));
+            }
+            // The table a view reads was checked for its own columns.
+            if self.is_view() {
+                lowercase(&c.name)?;
+                continue;
             }
             c.check(kind)?;
             // Constraint names are `<table>_<column>_fkey`, and 63 bytes at most.
@@ -337,6 +344,9 @@ impl DynModelSpec {
                     c.name
                 ));
             }
+        }
+        if self.is_view() && self.part_names().next().is_some() {
+            return Err("a view has no indexes or checks".to_owned());
         }
         let mut names = BTreeSet::from([&self.table]);
         let taken = |n: &DynIdent| {
@@ -371,7 +381,7 @@ impl DynModelSpec {
             .iter()
             .filter_map(|i| Some((&i.name, i.only.as_ref()?)));
         for (name, condition) in conditions.chain(only) {
-            lower_condition(condition, &|n| self.source(n))
+            lower_condition(condition, &|j, n| self.source(j, n))
                 .map_err(|why| format!("`{name}`: {why}"))?;
             if condition
                 .columns()

@@ -29,7 +29,7 @@ enum Token {
 
 /// Longer signs first.
 const SIGNS: &[&str] = &[
-    "<=", ">=", "<>", "!=", "=", "<", ">", "+", "-", "*", "/", "%", "(", ")", ",",
+    "<=", ">=", "<>", "!=", "=", "<", ">", "+", "-", "*", "/", "%", "(", ")", ",", ".",
 ];
 
 type Parsed<T> = Result<T, DynModelError>;
@@ -339,7 +339,7 @@ impl Parser {
                 return number(at, &n);
             }
             Token::Text(s) => DynExpr::value(s),
-            Token::Column(c) => column(at, &c)?,
+            Token::Column(c) => return self.column(at, &c),
             Token::Word(w) => {
                 let lower = w.to_ascii_lowercase();
                 let called = matches!(self.tokens[self.next + 1].1, Token::Sign("("));
@@ -353,12 +353,27 @@ impl Parser {
                     word if WORDS.contains(&word) => {
                         return self.unexpected("a column or a value");
                     }
-                    _ => column(at, &w)?,
+                    _ => return self.column(at, &w),
                 }
             }
         };
         self.advance();
         Ok(Piece::Value(e))
+    }
+
+    /// `city`, or `customer.city` of a joined row.
+    fn column(&mut self, at: usize, name: &str) -> Parsed<Piece> {
+        self.next += 1;
+        let first = ident(at, name)?;
+        if self.sign(&["."]).is_none() {
+            return Ok(Piece::Value(DynExpr::Column(first)));
+        }
+        let at = self.at();
+        let (Token::Word(name) | Token::Column(name)) = self.peek().clone() else {
+            return self.unexpected("a column");
+        };
+        self.next += 1;
+        Ok(Piece::Value(DynExpr::joined(first, ident(at, &name)?)))
     }
 
     fn called(&mut self, at: usize, name: &str) -> Parsed<Piece> {
@@ -426,10 +441,20 @@ impl Parser {
     }
 }
 
-fn column(at: usize, name: &str) -> Parsed<DynExpr> {
-    match DynIdent::column(name) {
-        Ok(name) => Ok(DynExpr::Column(name)),
-        Err(_) => fail(at, format!("`{name}` is no name of a column")),
+fn ident(at: usize, name: &str) -> Parsed<DynIdent> {
+    DynIdent::column(name).or_else(|_| fail(at, format!("`{name}` is no name of a column")))
+}
+
+/// A name as [`DynExpr::parse`] reads it, in backticks when it is a word.
+struct Named<'a>(&'a DynIdent);
+
+impl Display for Named<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if WORDS.contains(&self.0.as_str().to_ascii_lowercase().as_str()) {
+            write!(f, "`{}`", self.0)
+        } else {
+            write!(f, "{}", self.0)
+        }
     }
 }
 
@@ -452,7 +477,7 @@ fn number(at: usize, text: &str) -> Parsed<Piece> {
 impl DynExpr {
     /// A formula from text: `round(price * qty, 2)`.
     ///
-    /// Columns by name; `'text'`; `+ - * / %`; the functions of
+    /// Columns by name, in a query also `customer.city`; `'text'`; `+ - * / %`; the functions of
     /// [`DynFunction`]; `if(paid = true, total, 0)`.
     ///
     /// # Errors
@@ -549,10 +574,8 @@ fn listed(f: &mut Formatter<'_>, items: &[&dyn Display]) -> fmt::Result {
 impl Display for DynExpr {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Column(c) if WORDS.contains(&c.as_str().to_ascii_lowercase().as_str()) => {
-                write!(f, "`{c}`")
-            }
-            Self::Column(c) => write!(f, "{c}"),
+            Self::Column(c) => write!(f, "{}", Named(c)),
+            Self::Joined { join, column } => write!(f, "{}.{}", Named(join), Named(column)),
             Self::Value(v) => write!(f, "{v}"),
             Self::Math { left, op, right } => {
                 let sign = match op {

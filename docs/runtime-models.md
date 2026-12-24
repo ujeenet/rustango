@@ -705,7 +705,8 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `Cursor` | A column a view cannot page by with a cursor. |
 | `Undecided` | A view with an action that has no codename and is not public. |
 | `SearchOnDelete` | `delete` on a query set that uses `search`. |
-| `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
+| `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl`, `TooSlow` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
+| `ReadOnly` | A write to a view or a summary table: its rows come from a query. |
 | `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |
 
 Over REST, a refused or unknown table is the same 404 as a path nothing

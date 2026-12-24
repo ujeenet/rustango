@@ -8,9 +8,9 @@ use super::model::Refused;
 use super::DynModel;
 
 /// More than a person can read, and each costs the database.
-const MAX_JOINS: usize = 5;
+pub(crate) const MAX_JOINS: usize = 5;
 /// The names in the SQL, which no caller chooses.
-const ALIASES: [&str; MAX_JOINS] = ["j1", "j2", "j3", "j4", "j5"];
+pub(crate) const ALIASES: [&str; MAX_JOINS] = ["j1", "j2", "j3", "j4", "j5"];
 
 /// One followed relation.
 #[derive(Clone)]

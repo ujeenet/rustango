@@ -79,7 +79,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `bucket(x, DateKind::Month)`: date buckets for day, week, month, quarter and year, in UTC or a fixed offset, with the first day of the week you name. `.dates()` takes weeks and quarters too.
 - `.group_by_expr("month", expr)` groups by an expression and returns its value.
 - `decimal_div(a, b)`: a decimal division with 10 places, the same on every database, and `NULL` for a zero divisor.
-- `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks, calculated columns and a history. Queries follow relations, and many rows are written in one call. CSV files are imported and exported. New guide: `docs/data-warehouse.md`.
+- `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks, calculated columns and a history. Queries follow relations, and many rows are written in one call. CSV files are imported and exported. Saved questions are views, and summary tables keep an answer that a job refreshes. New guide: `docs/data-warehouse.md`.
 - `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
@@ -108,7 +108,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
-- `flush`, `dumpdata` and `loaddata` leave the two tables of `rustango-dynmodels` alone, because their rows describe tables that exist.
+- `flush`, `dumpdata` and `loaddata` leave the tables of `rustango-dynmodels` alone, because their rows describe tables that exist.
+- `funcs::ceil` and `funcs::floor` work on SQLite. The bundled SQLite has no such functions, so a query with one failed.
 - On MariaDB a nullable column without a default is read as having none. It was read as the text `NULL` where runtime models compare a table with its spec.
 - A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
 - A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.

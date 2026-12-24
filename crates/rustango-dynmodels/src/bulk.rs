@@ -43,6 +43,7 @@ impl DynModel {
         by: &[&str],
         pool: &Pool,
     ) -> Result<u64, DynModelError> {
+        self.check_writable()?;
         let by = self.unique_key(by)?;
         self.write_many(rows, Some(by), pool).await
     }
@@ -238,6 +239,7 @@ impl DynModel {
         by: Option<Vec<&'static str>>,
         pool: &Pool,
     ) -> Result<u64, DynModelError> {
+        self.check_writable()?;
         self.on(pool)?;
         let batches = self.batches(rows, by.as_deref())?;
         if batches.is_empty() {

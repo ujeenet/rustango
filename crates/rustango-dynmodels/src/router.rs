@@ -715,12 +715,13 @@ impl From<DynModelError> for ApiError {
             DynModelError::InternLimit { .. }
             | DynModelError::UnknownFormat { .. }
             | DynModelError::HalfDone { .. }
+            | DynModelError::TooSlow { .. }
             | DynModelError::Busy { .. } => Self::logged(StatusCode::SERVICE_UNAVAILABLE, LOG, e),
             // Fixed text: the field list is the server's, and the table name is not the client's to learn.
             DynModelError::UnknownField { .. } => Self::bad_request("unknown field"),
-            DynModelError::Form(_) | DynModelError::NotFilterable { .. } => {
-                Self::bad_request(e.to_string())
-            }
+            DynModelError::Form(_)
+            | DynModelError::NotFilterable { .. }
+            | DynModelError::ReadOnly { .. } => Self::bad_request(e.to_string()),
             // Without the table name.
             DynModelError::Totals { why, .. } => Self::bad_request(why.to_string()),
             other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, other),

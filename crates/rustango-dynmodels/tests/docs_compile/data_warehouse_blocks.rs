@@ -201,6 +201,83 @@ mod b_9e0eaf82 {
     }
 }
 
+// use rustango_dynmodels::{DynExpr, DynIdent, DynJoin, DynModelError, DynQuerySpec, DynTotal};
+mod b_c8133779 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynExpr, DynIdent, DynJoin, DynModelError, DynQuerySpec, DynTotal};
+
+    /// What each customer spent, the most first.
+    pub fn spent_by_customer() -> Result<DynQuerySpec, DynModelError> {
+        let customer = DynJoin::new(
+            DynIdent::new("customer")?,       // what the formulas call it
+            DynIdent::column("customer_id")?, // the relation to follow
+            DynIdent::new("ud_customers")?,
+        );
+        Ok(DynQuerySpec::new(DynIdent::new("ud_orders")?)
+            .join(customer)
+            .show(DynIdent::column("name")?, DynExpr::parse("customer.name")?)
+            .count(DynIdent::column("orders")?)
+            .total(DynIdent::column("spent")?, DynTotal::Sum, DynExpr::parse("total")?)
+            .order_by(DynIdent::column("spent")?, true))
+    }
+}
+
+// use rustango_dynmodels::{DynIdent, DynModelError, DynPreview, DynQuerySpec, DynTable, TableEditor};
+mod b_d66647ca {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynIdent, DynModelError, DynPreview, DynQuerySpec, DynTable, TableEditor};
+
+    /// The columns and the first 20 rows. Nothing is saved.
+    pub async fn look(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynPreview, DynModelError> {
+        tables.preview(q).await
+    }
+
+    pub async fn save(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynTable, DynModelError> {
+        tables.create_view(&DynIdent::new("ud_best_customers")?, q, "Best customers").await
+    }
+}
+
+// use rustango_dynmodels::{DynIdent, DynModelError, DynQuerySpec, DynRefresh, TableEditor};
+mod b_39efbea9 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynIdent, DynModelError, DynQuerySpec, DynRefresh, TableEditor};
+
+    pub async fn keep(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynRefresh, DynModelError> {
+        let name = DynIdent::new("ud_spent")?;
+        tables.create_summary(&name, q, "Spent by customer").await?;
+        // It is empty until the first refresh.
+        tables.refresh(&name).await
+    }
+}
+
+// use rustango::jobs::{JobError, JobRegistry, JobSink};
+mod b_47e36fc4 {
+    use crate::prelude::*;
+    use rustango::jobs::{JobError, JobRegistry, JobSink};
+    use rustango_dynmodels::RefreshSummary;
+
+    pub async fn refresh_later<Q: JobRegistry + JobSink>(queue: &Q) -> Result<(), JobError> {
+        queue.register::<RefreshSummary>().await;
+        queue.dispatch(&RefreshSummary::new("ud_spent")).await
+    }
+}
+
+// use rustango_dynmodels::{DataLoss, DynExpr, DynIdent, DynModelError, DynQuerySpec, TableEditor};
+mod b_4019b000 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DataLoss, DynExpr, DynIdent, DynModelError, DynQuerySpec, TableEditor};
+
+    pub async fn change_the_view(tables: &TableEditor) -> Result<(), DynModelError> {
+        let view = DynIdent::new("ud_best_customers")?;
+        let orders = DynIdent::new("ud_orders")?;
+        let q = DynQuerySpec::new(orders).count(DynIdent::column("orders")?);
+        tables.change_query(&view, &q).await?;
+        // It holds no rows, so there is nothing to lose.
+        tables.drop_table(&view, DataLoss::Refuse).await?;
+        Ok(())
+    }
+}
+
 // use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
 mod b_c838ae20 {
     use crate::prelude::*;

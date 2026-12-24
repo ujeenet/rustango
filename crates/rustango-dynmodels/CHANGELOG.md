@@ -22,6 +22,13 @@ The first version as a crate of its own. It needs rustango 0.99.
   to open in a spreadsheet. The new table `dyn_import` keeps how far an import is.
 - `DynModel::insert_many`, `upsert_many` by a unique key, and `DynQuerySet::update` write many rows in one call. An
   `upsert_many` never writes to a soft-deleted row: it answers `DynModelError::Deleted`.
+- Views and summary tables: `TableEditor::create_view` and `create_summary` make them from a `DynQuerySpec`, a question as
+  data with joins, formulas, totals, filters, order and limit. `preview` shows its first rows and `change_query` changes it.
+  They follow a renamed table or column, and what they read is not dropped (`StillUsed`).
+- `TableEditor::refresh`, `refresh_summary` and the job `RefreshSummary` (feature `jobs`) fill a summary table. Readers see
+  the old rows until the new ones are all there, a failed refresh keeps them, and `last_refresh` tells its age and error.
+- `length`, `ceil`, `floor`, `greatest` and `least` in formulas, the same on every database.
+- `TableEditor::check` tells whether a table is still what its spec says, also its formulas. `set_formula` repairs one.
 - `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
 - `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
   and `checks`. A spec saved before still reads.

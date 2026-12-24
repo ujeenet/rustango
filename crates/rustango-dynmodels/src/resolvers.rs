@@ -137,7 +137,8 @@ pub trait DynSpecSource: rustango::core::Model {
 type Servable =
     fn(&str, &serde_json::Map<String, serde_json::Value>) -> Result<bool, DynModelError>;
 
-/// Serves tables a spec row declares; every name needs the prefix.
+/// Serves tables a spec row declares; every name needs the prefix. A view is
+/// served only with a key; it and a summary table take no writes.
 #[derive(Clone, Debug)]
 pub struct DynSpecs {
     prefix: String,
@@ -267,6 +268,10 @@ impl DynResolve for DynSpecs {
             return Ok(Some(view.clone()));
         }
         let model = DynModel::from_spec(&spec, self.opts.clone(), pool).await?;
+        // The rows of such a view have no address.
+        if spec.is_view() && model.pk().is_none() {
+            return Ok(None);
+        }
         let view = DynView::new(&model, &visible(&model))?.with_version(version);
         hooked(view, self.hook).map(Some)
     }

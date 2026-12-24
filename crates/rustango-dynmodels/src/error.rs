@@ -93,6 +93,14 @@ pub enum DynModelError {
     #[error("row {row}: {why}")]
     #[non_exhaustive]
     Row { row: usize, why: Box<DynModelError> },
+    /// The rows of a view or a summary table come from its query.
+    #[error("`{table}` is made from a query: change the rows of the tables it reads")]
+    #[non_exhaustive]
+    ReadOnly { table: String },
+    /// A refresh or a preview was stopped; nothing changed.
+    #[error("the query of `{table}` took longer than {seconds} seconds")]
+    #[non_exhaustive]
+    TooSlow { table: String, seconds: u64 },
     /// Rows cannot be matched by these columns.
     #[error("`{table}`: {why}")]
     #[non_exhaustive]

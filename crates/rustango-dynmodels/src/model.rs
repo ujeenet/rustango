@@ -3,7 +3,7 @@
 
 use super::ident::guard_table;
 use super::query::not_filterable;
-use super::spec::{DynModelSpec, ReflectOptions};
+use super::spec::{DynColumn, DynModelSpec, ReflectOptions};
 use super::DynQuerySet;
 use super::{DynIdent, DynModelError, SpecMismatchKind};
 use std::sync::Arc;
@@ -39,6 +39,8 @@ pub struct DynModel {
     pub(super) pk: Option<&'static FieldSchema>,
     pub(super) pin: TenantPin,
     pub(super) links: Arc<Links>,
+    /// Its rows are the answer of a query, so nobody writes them.
+    pub(super) read_only: bool,
 }
 
 /// What the live table says about its rows and those of other tables.
@@ -109,7 +111,7 @@ impl DynModel {
         let place = TablePlace::of(table.as_str(), opts.in_schema.as_deref(), pool)?;
         let live = read(&place, table).await?;
         let shape = reflect_shape(place.kind(), &live, &opts)?;
-        Self::interned(&shape, &place, &live)
+        Self::built(&shape, &place, Links::of(&live), false)
     }
 
     /// The spec's columns, each checked against the live table.
@@ -124,15 +126,24 @@ impl DynModel {
         guard_table(&spec.table)?;
         precheck(spec, &opts)?;
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
+        if spec.is_view() {
+            // No catalog keeps the types of a view as its spec does.
+            let shape = view_shape(spec, &opts).finish(place.kind(), spec.table.as_str(), false)?;
+            return Self::built(&shape, &place, Links::default(), true);
+        }
         let live = read(&place, &spec.table).await?;
-        let shape = spec_shape(place.kind(), &live, spec, &opts)?;
-        Self::interned(&shape, &place, &live)
+        let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
+        if spec.source.is_some() {
+            shape.columns.iter_mut().for_each(|c| c.editable = false);
+        }
+        Self::built(&shape, &place, Links::of(&live), spec.source.is_some())
     }
 
-    fn interned(
+    fn built(
         shape: &Shape,
         place: &TablePlace,
-        live: &LiveTable,
+        links: Links,
+        read_only: bool,
     ) -> Result<Self, DynModelError> {
         // A shared schema serves reads only.
         if let Some(logical) = place.shared() {
@@ -147,12 +158,12 @@ impl DynModel {
             .model(&DYN, &key, |leak| shape.build(leak))
             .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
         let pk = schema.primary_key();
-        let links = Arc::new(Links::of(live));
         Ok(Self {
             schema,
             pk,
             pin,
-            links,
+            links: Arc::new(links),
+            read_only,
         })
     }
 
@@ -177,6 +188,22 @@ impl DynModel {
         self.pk.ok_or_else(|| DynModelError::NoSinglePrimaryKey {
             table: self.table().to_owned(),
         })
+    }
+
+    /// Its rows come from a query: a view, or a summary table.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Refuse a write of rows that come from a query.
+    pub(crate) fn check_writable(&self) -> Result<(), DynModelError> {
+        if self.read_only {
+            return Err(DynModelError::ReadOnly {
+                table: self.table().to_owned(),
+            });
+        }
+        Ok(())
     }
 
     pub fn columns(&self) -> impl Iterator<Item = &'static FieldSchema> {
@@ -521,12 +548,45 @@ fn precheck(spec: &DynModelSpec, opts: &ReflectOptions) -> Result<(), DynModelEr
             });
         }
     }
-    if spec.columns.iter().filter(|c| c.primary_key).count() != 1 {
+    let keys = spec.columns.iter().filter(|c| c.primary_key).count();
+    if keys != 1 && !(spec.is_view() && keys == 0) {
         return Err(DynModelError::NoSinglePrimaryKey {
             table: table.to_owned(),
         });
     }
     check_named(table, opts, |n| seen.contains(n))
+}
+
+/// The columns of a view, as its spec has them: nothing writes them.
+fn view_shape(spec: &DynModelSpec, opts: &ReflectOptions) -> Shape {
+    let shown = |c: &&DynColumn| !opts.skip.contains(c.name.as_str());
+    let col = |c: &DynColumn| {
+        let name = c.name.to_string();
+        let field_type = opts.ty.get(&name).copied().unwrap_or(c.ty.field_type());
+        let hidden = c.secret.then_some(true);
+        Col {
+            ty: format!("{field_type:?}"),
+            field_type,
+            nullable: c.nullable,
+            primary_key: c.primary_key,
+            max_length: c.max_length,
+            decimal: c.decimal.map(|d| (d.digits, d.places)),
+            choices: Vec::new(),
+            default: None,
+            auto: false,
+            unique: false,
+            generated: None,
+            editable: false,
+            case_insensitive: false,
+            secret: hidden.or_else(|| opts.secret.get(&name).copied()),
+            column: name,
+        }
+    };
+    Shape {
+        table: spec.table.to_string(),
+        soft_delete: opts.soft_delete.clone(),
+        columns: spec.columns.iter().filter(shown).map(col).collect(),
+    }
 }
 
 fn spec_shape(
@@ -602,6 +662,7 @@ pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
         pk: schema.primary_key(),
         pin: TenantPin::of(pool),
         links: Arc::default(),
+        read_only: false,
     }
 }
 
