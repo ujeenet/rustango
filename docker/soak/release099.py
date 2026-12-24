@@ -363,7 +363,7 @@ async def judge_ledger(client, live, load, slow, events, since):
     for name, base in live.items():
         hosts = sorted({h for n, h in [*load.confirmed, *slow] if n == name}, key=str)
         hosts = hosts or [None]
-        bad, orders, slow_n, lost, dead_n = [], 0, 0, 0, 0
+        bad, orders, slow_n, lost, dead_n, unseen = [], 0, 0, 0, 0, 0
         for host in hosts:
             who = host.split(".")[0] if host else "all"
             ids = load.confirmed.get((name, host), [])
@@ -409,7 +409,12 @@ async def judge_ledger(client, live, load, slow, events, since):
             for i in range(0, len(mine), 500):
                 part = mine[i:i + 500]
                 runs = await soak(client, base, host, "jobs/runs", {"ids": part})
-                gone = [j for j in part if runs.get(j, {}).get("outcome") != "ok"]
+                # An id ends in the time it was queued, in microseconds. No
+                # row at all is right only while the history rested.
+                gone = [j for j in part if runs.get(j, {}).get("outcome") != "ok" and not (
+                    j not in runs
+                    and any(a - 10 <= int(j.split("-")[1]) / 1e6 <= b for a, b in rests))]
+                unseen += sum(j not in runs for j in part) - sum(j not in runs for j in gone)
                 if gone:
                     bad.append(f"{who}: {len(gone)} slow jobs did not end well: {gone[:3]}")
         if not orders:
@@ -420,7 +425,8 @@ async def judge_ledger(client, live, load, slow, events, since):
                        "FAIL" if bad else "PASS",
                        "; ".join(bad[:6]) if bad else
                        f"{orders} orders and {slow_n} slow jobs over {len(hosts)} queues, "
-                       f"{dead_n} dead as planned, {lost} runs lost with their worker", name)
+                       f"{dead_n} dead as planned, {lost} runs lost with their worker, "
+                       f"{unseen} without a history row in an outage", name)
         kills = [e for e in events if e["id"].startswith("kill-worker") and name in e["instances"]]
         if kills:
             REPORT.add("a killed worker's running jobs are taken over", LEDGER,

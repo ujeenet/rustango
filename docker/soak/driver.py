@@ -1149,10 +1149,19 @@ async def check_body_limit(client, name, base, headers=None):
         return (f"POST {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Content-Type: application/json\r\n"
                 "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
 
-    st, body = await raw_status(base, post("/api/v1/payments"), chunked)
+    async def send_big(path):
+        # The client may lose an early answer to its own broken pipe: no
+        # status at all is asked again, a wrong one never.
+        for _ in range(3):
+            st, body = await raw_status(base, post(path), chunked)
+            if st is not None:
+                break
+        return st, body
+
+    st, body = await send_big("/api/v1/payments")
     REPORT.add("chunked body over max_body_bytes is 413", "#1673",
                verdict(st == 413), f"payment (Json extractor): {st} {body[:80]}", name)
-    st, body = await raw_status(base, post("/api/v1/products"), chunked)
+    st, body = await send_big("/api/v1/products")
     REPORT.add("chunked body over max_body_bytes is 413 on a ViewSet", "#1673",
                verdict(st == 413), f"{st} {body[:100]}", name)
     q, body = await raw_status(base, f"QUERY /api/v1/products HTTP/1.1\r\nHost: {host}\r\n{auth}"
