@@ -344,7 +344,8 @@ pub enum NamingError {
 }
 
 /// The name a new tenant could not have. What has it may belong to a create
-/// that still runs, so no text says to drop it.
+/// that still runs, so no text says to drop it. A login is the exception: a
+/// create makes the database first, so a login without one belongs to no run.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum TakenName {
@@ -382,7 +383,11 @@ pub enum TakenName {
     #[non_exhaustive]
     DatabaseInProgress { name: String, server: String },
     /// The login is on the server.
-    #[error("login `{0}` already exists — choose another slug or database name")]
+    #[error(
+        "login `{0}` already exists — choose another slug or database name. A tenant database \
+         dropped by hand leaves its login behind; when nothing uses the login, drop it to have \
+         the name again"
+    )]
     Login(String),
 }
 

@@ -21,6 +21,7 @@ use crate::sql::logins::{
 use crate::sql::server::{mysql_global_privileges, DbIdent, LoginScope, Rights, ServerHost};
 use crate::sql::{Collation, DatabaseName, ExecError, Login, LoginName, LoginPassword, Pool};
 
+use super::error::TakenName;
 use super::TenancyError;
 use crate::sql::sqlx;
 
@@ -28,9 +29,9 @@ use crate::sql::sqlx;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TenantDbError {
-    #[error("database `{0}` already exists — choose another slug or database name")]
+    #[error("{}", TakenName::Database(.0.to_string()))]
     DatabaseExists(DatabaseName),
-    #[error("login `{0}` already exists — choose another slug or database name")]
+    #[error("{}", TakenName::Login(.0.to_string()))]
     LoginExists(LoginName),
     /// Open sessions, or a lock another session held past the wait.
     #[error("database `{0}` is in use: another session holds it open or locked, so it was not dropped — end that session and drop again")]
@@ -86,10 +87,8 @@ impl From<TenantDbError> for TenancyError {
                 what: format!("database `{db}`"),
             },
             TenantDbError::Connect(d) => Self::Validation(d.summary()),
-            TenantDbError::DatabaseExists(db) => {
-                super::error::TakenName::Database(db.to_string()).into()
-            }
-            TenantDbError::LoginExists(l) => super::error::TakenName::Login(l.to_string()).into(),
+            TenantDbError::DatabaseExists(db) => TakenName::Database(db.to_string()).into(),
+            TenantDbError::LoginExists(l) => TakenName::Login(l.to_string()).into(),
             // The causes carry driver text: logged, not shown.
             TenantDbError::RollbackFailed {
                 cause,
