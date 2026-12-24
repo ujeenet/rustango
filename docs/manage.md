@@ -1421,7 +1421,7 @@ reaches other running pods.
 
 ### `migrate-tenant-storage`
 
-Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`.
+Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`. It checks for them first, while the tenant is still online.
 
 ```bash
 cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_URL" --dry-run
