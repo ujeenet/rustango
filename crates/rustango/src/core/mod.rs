@@ -10,9 +10,9 @@
 pub mod aggregates;
 pub mod case;
 pub(crate) mod column;
+mod date_bucket;
 #[cfg(feature = "email")]
 pub(crate) mod email_address;
-mod date_bucket;
 mod error;
 mod expr;
 mod field_type;
@@ -51,11 +51,12 @@ pub use field_type::{ArrayElem, FieldType, RangeElem};
 pub use identity::{AgentId, UserId};
 pub(crate) use query::{aggregate_field, check_value_type};
 pub use query::{
-    escape_like, AggFunc, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery, BulkUpdateQuery,
-    ColumnFilter, CompoundBranch, ConflictClause, CountQuery, CtFilter, DeleteQuery, DerivedSource,
-    DistinctMode, Filter, GroupExpr, InsertQuery, InsertSelectQuery, Join, JoinKind, LockMode, NullsOrder, Op,
-    OrderClause, OrderItem, RelAggKind, RelCorrelation, SearchClause, SelectQuery, SetOp,
-    SubqueryJoin, UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CLAUSE,
+    escape_like, AggFunc, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery,
+    BulkUpdateQuery, ColumnFilter, CompoundBranch, ConflictClause, CountQuery, CtFilter,
+    DeleteQuery, DerivedSource, DistinctMode, Filter, GroupExpr, InsertQuery, InsertSelectQuery,
+    Join, JoinKind, LockMode, NullsOrder, Op, OrderClause, OrderItem, RelAggKind, RelCorrelation,
+    SearchClause, SelectQuery, SetOp, SubqueryJoin, UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR,
+    LIKE_ESCAPE_CLAUSE,
 };
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use queue::{ClaimQuery, RowChange};
