@@ -43,7 +43,7 @@ The password of all four is `password`. It is in `.env`, for this local demo onl
 
 ## What to click
 
-1. Sign in as `admin` and open **Tables**, then **New table**. Give it a name and some columns, such as a text and a
+1. Sign in as `admin` and open **Warehouse**, then **New table**. Give it a name and some columns, such as a text and a
    date. Then add rows. Now look at another tenant: your table is not there. All three have a table **Orders**, each with
    other columns.
 2. Make a second table with a column of the type "Link to a table". When you add a row, you pick the other row from a

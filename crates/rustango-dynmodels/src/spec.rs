@@ -711,7 +711,7 @@ impl Audit {
 
 impl ReflectOptions {
     /// Write every insert, update and delete of a row to the
-    /// [audit log](rustango::audit), with the values of these columns, in the
+    /// [audit log](rustango::orm::audit), with the values of these columns, in the
     /// transaction of the write. Of a secret it says only that it is set.
     /// It is off by default.
     ///
