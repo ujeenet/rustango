@@ -35,6 +35,8 @@ x-app-env: &app-env
   RUSTANGO_SESSION_SECRET: "${RUSTANGO_SESSION_SECRET:?generate one with openssl rand -base64 32}"
   # Encrypts SSO client secrets at rest (`EncryptedString`).
   RUSTANGO_SECRET_KEY: "${RUSTANGO_SECRET_KEY:?generate one with openssl rand -base64 32}"
+  # Derives the login of each Postgres schema tenant and of each new tenant.
+  RUSTANGO_TENANT_ROLE_SECRET: "${RUSTANGO_TENANT_ROLE_SECRET:?openssl rand -base64 32}"
   # The service-token key `/_soak/service-token` verifies with (#1538).
   SOAK_SERVICE_TOKEN_SECRET: "${SOAK_SERVICE_TOKEN_SECRET:?generate one with openssl rand -base64 32}"
   RUSTANGO_BIND: 0.0.0.0:8080
@@ -44,6 +46,10 @@ x-app-env: &app-env
   TRUSTED_PROXIES: "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
   # Unlocks the `/_soak/*` probes that write rows or dial out.
   SOAK_PROBES: "1"
+  # Lets a tenant's own SSO provider name the test one, on a private address.
+  RUSTANGO_TENANT_OUTBOUND_ALLOW: idp
+  # The console's shared providers are the operator's own URLs: their own list.
+  RUSTANGO_OUTBOUND_ALLOW: idp
   SOAK_IDP_ISSUER: http://idp:9000
   RUSTANGO_ENV: prod
   # A soak legitimately saturates pools; 5s turns that into spurious
@@ -73,6 +79,9 @@ x-app-env: &app-env
   # eviction, which used to fail every tenant past the cap (#1527, #1528).
   TENANT_POOL_CACHE_MAX: "8"
   TENANT_POOL_SCOPED_CACHE_MAX: "8"
+  # Load over 20 tenants with room for 8 rebuilds pools all the time, more
+  # than the default 600 a minute.
+  TENANT_POOL_BUILDS_PER_MINUTE: "0"
   # Unlocks `POST /_soak/tenants/{slug}/active`, which is the only way
   # to make a tenant *stop* being active — and therefore the only way to
   # observe a deactivated tenant's workers stopping. Off by default in the
@@ -80,6 +89,11 @@ x-app-env: &app-env
   # because a harness finds it convenient.
   SOAK_ALLOW_TENANT_MUTATION: "1"
   SOAK_FAIL_RATIO_PCT: "${SOAK_FAIL_RATIO_PCT:-2}"
+  # Jobs at once per process: far fewer than tenants, so they must share.
+  SOAK_JOB_WORKERS: "4"
+  # A killed worker's jobs are taken over after this, not after 5 minutes.
+  # The framework raises it to the acquire timeout plus three heartbeats.
+  SOAK_RECLAIM_SECS: "45"
   # INFO is the default and tells the story: what each instance is,
   # every order queued and every job completed.
   #
@@ -152,9 +166,9 @@ services:
     ports: ["${SOAK_MY_PORT:-3406}:3306"]
     volumes:
       - my-data:/var/lib/mysql
-      # Every MySQL tenant is database-mode (schema mode is
-      # Postgres-only), and rustango does not create tenant databases —
-      # so all twenty are created here, plus the SaaS registry.
+      # Every MySQL tenant is database-mode (schema mode is Postgres-only)
+      # and the fixed twenty bring their own database, so they are created
+      # here, plus the SaaS registry.
       - ./initdb/my.sql:/docker-entrypoint-initdb.d/10-soak.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u rustango -prustango"]
@@ -171,34 +185,32 @@ services:
       timeout: 2s
       retries: 20
 
+  # MinIO's own images need a login now; CI uses this archive too.
   minio:
-    image: quay.io/minio/minio:latest
-    # A normal service, not the `docker run` step CI uses — that
-    # workaround exists because GitHub Actions `services:` has no
-    # `command:` field. Compose does.
-    command: ["server", "/data", "--console-address", ":9001"]
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     environment:
       MINIO_ROOT_USER: rustango
       MINIO_ROOT_PASSWORD: rustango123
+      MINIO_DEFAULT_BUCKETS: commerce-media
     ports: ["${SOAK_MINIO_PORT:-9100}:9000", "${SOAK_MINIO_CONSOLE_PORT:-9101}:9001"]
-    volumes: [minio-data:/data]
+    volumes: [minio-data:/bitnami/minio/data]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
       interval: 3s
       timeout: 3s
       retries: 20
 
-  minio-init:
-    # The server image ships `mc`; quay.io/minio/mc now needs a login.
-    image: quay.io/minio/minio:latest
-    restart: "no"
+  # What the chaos script pauses to take the MySQL registry alone away
+  # (tenant URLs name `my` itself), and the collector that never answers.
+  registry-my:
+    image: rustango-soak/driver:latest
+    entrypoint: ["python", "-u", "/driver/tcp_proxy.py", "3306=my:3306"]
     depends_on:
-      minio: {condition: service_healthy}
-    entrypoint:
-      - sh
-      - -c
-      - mc alias set m http://minio:9000 rustango rustango123 &&
-        mc mb --ignore-existing m/commerce-media
+      my: {condition: service_healthy}
+
+  otel-hang:
+    image: rustango-soak/driver:latest
+    entrypoint: ["python", "-u", "/driver/tcp_proxy.py", "4318=hang"]
 
   # ------------------------------------------------------------ bootstrap
   #
@@ -217,6 +229,7 @@ services:
       args:
         APP: platform_commerce
         FEATURES: postgres,mysql,sqlite
+        JOBS: "${SOAK_BUILD_JOBS:-}"
     restart: "no"
     depends_on:
       pg: {condition: service_healthy}
@@ -255,6 +268,7 @@ services:
       args:
         APP: platform_commerce_saas
         FEATURES: postgres
+        JOBS: "${SOAK_BUILD_JOBS:-}"
     restart: "no"
     depends_on:
       pg: {condition: service_healthy}
@@ -264,7 +278,6 @@ services:
       RUSTANGO_APEX_DOMAIN: soak.localhost
       SOAK_TENANTS: "${SOAK_TENANTS:-20}"
       SOAK_TENANT_MODE: schema
-      SOAK_ADMIN_URL: postgres://rustango:rustango@pg:5432/postgres
     entrypoint: ["/bin/sh", "/soak/bootstrap.sh", "saas"]
     volumes: ["./bootstrap.sh:/soak/bootstrap.sh:ro"]
 
@@ -277,6 +290,7 @@ services:
       args:
         APP: platform_commerce_saas
         FEATURES: mysql
+        JOBS: "${SOAK_BUILD_JOBS:-}"
     depends_on:
       my: {condition: service_healthy}
     environment:
@@ -287,7 +301,8 @@ services:
       # `--mode schema` is Postgres-only: MySQL has no `SET
       # search_path`, and a MySQL "schema" is a database.
       SOAK_TENANT_MODE: database
-      SOAK_ADMIN_URL: mysql://root:rustango@my:3306/mysql
+      # The admin login of the saved server that new tenants are made on.
+      SOAK_DB_ADMIN_PASSWORD: rustango
 
   bootstrap-saas-sq:
     <<: *bootstrap-saas
@@ -298,6 +313,7 @@ services:
       args:
         APP: platform_commerce_saas
         FEATURES: sqlite
+        JOBS: "${SOAK_BUILD_JOBS:-}"
     depends_on: {}
     environment:
       <<: *app-env
@@ -323,7 +339,7 @@ services:
       DATABASE_URL: postgres://rustango:rustango@pg:5432/commerce
     ports: ["${SOAK_SINGLE_PG_PORT:-18081}:8080"]
 
-  web-single-my:
+  web-single-my: &web-single-my
     <<: *app-common
     image: rustango-soak/commerce:all
     depends_on:
@@ -356,18 +372,18 @@ services:
     volumes: [sq-single:/data]
     ports: ["${SOAK_SINGLE_SQ_PORT:-18083}:8080"]
 
-  web-saas-pg:
+  web-saas-pg: &web-saas-pg
     <<: *app-common
     image: rustango-soak/saas:postgres
     depends_on:
       bootstrap-saas-pg: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
-    environment:
+    environment: &saas-pg-env
       <<: *app-env
       RUSTANGO_CACHE_NAMESPACE: saas-pg
       # #1700: the tenancy server refuses any other Host with a 400. The
       # service name stays listed for probes from inside the network.
-      RUSTANGO__SECURITY__ALLOWED_HOSTS: '[".soak.localhost", "shop-t19.example.test", "storefront-t20.example.test", "shared.example.test", "web-saas-pg"]'
+      RUSTANGO__SECURITY__ALLOWED_HOSTS: '[".soak.localhost", "shop-t19.example.test", "storefront-t20.example.test", "shared.example.test", "web-saas-pg", "web-saas-pg-b"]'
       DATABASE_URL: postgres://rustango:rustango@pg:5432/commerce_saas_pg
       RUSTANGO_APEX_DOMAIN: soak.localhost
     ports: ["${SOAK_SAAS_PG_PORT:-18084}:8080"]
@@ -378,13 +394,15 @@ services:
     depends_on:
       bootstrap-saas-my: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
+      registry-my: {condition: service_started}
     environment:
       <<: *app-env
       RUSTANGO_CACHE_NAMESPACE: saas-my
       # #1700: the tenancy server refuses any other Host with a 400. The
       # service name stays listed for probes from inside the network.
       RUSTANGO__SECURITY__ALLOWED_HOSTS: '[".soak.localhost", "shop-t19.example.test", "storefront-t20.example.test", "shared.example.test", "web-saas-my"]'
-      DATABASE_URL: mysql://rustango:rustango@my:3306/commerce_saas_my
+      # The registry only: a paused proxy leaves the tenants' databases up.
+      DATABASE_URL: mysql://rustango:rustango@registry-my:3306/commerce_saas_my
       RUSTANGO_APEX_DOMAIN: soak.localhost
     ports: ["${SOAK_SAAS_MY_PORT:-18085}:8080"]
 
@@ -405,12 +423,31 @@ services:
     volumes: [sq-saas:/data]
     ports: ["${SOAK_SAAS_SQ_PORT:-18086}:8080"]
 
+  # Second web processes, for the rolling restart. The PostgreSQL one also
+  # sends telemetry, to a collector that never answers, so the same load on
+  # its twin shows what that costs.
+  web-single-my-b:
+    <<: *web-single-my
+    ports: []
+
+  web-saas-pg-b:
+    <<: *web-saas-pg
+    ports: []
+    environment:
+      <<: *saas-pg-env
+      OTEL_SERVICE_NAME: soak-saas
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-hang:4318
+      OTEL_LOGS_EXPORTER: otlp
+
   # --------------------------------------------------------------- worker
   #
   # Postgres and MySQL only. The SQLite instances set
   # SOAK_INLINE_WORKERS=1 instead, for the reason on `web-single-sq`.
+  #
+  # Two per single-database queue, so two processes carry the schedules'
+  # clock. The SaaS ones share each tenant's jobs with the web processes.
 
-  worker-single-pg:
+  worker-single-pg: &worker-single-pg
     <<: *app-common
     image: rustango-soak/commerce:all
     command: ["worker"]
@@ -426,7 +463,7 @@ services:
       <<: *app-env
       DATABASE_URL: postgres://rustango:rustango@pg:5432/commerce
 
-  worker-single-my:
+  worker-single-my: &worker-single-my
     <<: *app-common
     image: rustango-soak/commerce:all
     command: ["worker"]
@@ -441,6 +478,31 @@ services:
     environment:
       <<: *app-env
       DATABASE_URL: mysql://rustango:rustango@my:3306/commerce
+
+  worker-single-pg-b:
+    <<: *worker-single-pg
+
+  worker-single-my-b:
+    <<: *worker-single-my
+
+  worker-saas-pg:
+    <<: *worker-single-pg
+    image: rustango-soak/saas:postgres
+    depends_on:
+      bootstrap-saas-pg: {condition: service_completed_successfully}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://rustango:rustango@pg:5432/commerce_saas_pg
+
+  worker-saas-my:
+    <<: *worker-single-my
+    image: rustango-soak/saas:mysql
+    depends_on:
+      bootstrap-saas-my: {condition: service_completed_successfully}
+      registry-my: {condition: service_started}
+    environment:
+      <<: *app-env
+      DATABASE_URL: mysql://rustango:rustango@registry-my:3306/commerce_saas_my
 
   # ---------------------------------------------------------------- edge
   #
@@ -524,8 +586,12 @@ services:
     environment:
       SOAK_DURATION_SECS: "${SOAK_DURATION_SECS:-1800}"
       SOAK_CONCURRENCY: "${SOAK_CONCURRENCY:-24}"
+      SOAK_INSTANCES: "${SOAK_INSTANCES:-}"
+      # 1 when chaos.py runs beside it: the load then waits for its steps.
+      SOAK_CHAOS: "${SOAK_CHAOS:-0}"
       SOAK_TENANTS: "${SOAK_TENANTS:-20}"
-      SOAK_FAIL_RATIO_PCT: "${SOAK_FAIL_RATIO_PCT:-10}"
+      # The apps' own default: the dead letters are computed from it.
+      SOAK_FAIL_RATIO_PCT: "${SOAK_FAIL_RATIO_PCT:-2}"
       SOAK_APEX: soak.localhost
       # To forge service tokens with and without `exp` (#1538).
       SOAK_SERVICE_TOKEN_SECRET: "${SOAK_SERVICE_TOKEN_SECRET:?generate one with openssl rand -base64 32}"

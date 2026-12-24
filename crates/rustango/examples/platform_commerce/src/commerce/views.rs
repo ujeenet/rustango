@@ -3,6 +3,7 @@
 use axum::extract::State;
 use axum::response::Html;
 use rustango::sql::FetcherPool as _;
+use rustango::RustangoError;
 
 use super::models::Product;
 use super::urls::AppState;
@@ -20,14 +21,14 @@ use super::urls::AppState;
 /// went unnoticed while it was false: for several commits this app
 /// carried the `cache-redis` feature, ran a Redis container, and cached
 /// nothing at all.
-pub async fn storefront(State(st): State<AppState>) -> Html<String> {
+pub async fn storefront(State(st): State<AppState>) -> Result<Html<String>, RustangoError> {
     let products = Product::objects()
         .filter("active", true)
         .order_by(&[("sku", false)])
         .limit(50)
         .fetch(&st.pool)
-        .await
-        .unwrap_or_default();
+        // Not an empty page: the cache would keep it for every visitor.
+        .await?;
 
     tracing::debug!(products = products.len(), "rendering storefront");
     let mut body =
@@ -36,7 +37,7 @@ pub async fn storefront(State(st): State<AppState>) -> Html<String> {
         body.push_str(&product_item(p));
     }
     body.push_str("</ul>\n");
-    Html(body)
+    Ok(Html(body))
 }
 
 /// One `<li>` of the listing, with the text fields HTML-escaped.

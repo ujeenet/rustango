@@ -29,6 +29,8 @@
 FROM public.ecr.aws/docker/library/rust:1.94-bookworm AS builder
 ARG APP=platform_commerce
 ARG FEATURES=postgres,mysql,sqlite
+# Empty means one job per CPU; lower it on a small Docker machine.
+ARG JOBS=
 WORKDIR /src
 COPY . .
 WORKDIR /src/crates/rustango/examples/${APP}
@@ -43,7 +45,7 @@ ENV CARGO_INCREMENTAL=0
 RUN --mount=type=cache,id=rustango-soak-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=rustango-soak-target,target=/build,sharing=locked \
     CARGO_TARGET_DIR=/build \
-    cargo build --locked --release \
+    cargo build --locked --release ${JOBS:+-j "$JOBS"} \
       --no-default-features --features "${FEATURES}" \
  && mkdir -p /out \
  && cp /build/release/${APP} /out/app \

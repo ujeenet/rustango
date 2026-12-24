@@ -25,25 +25,29 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::Json;
+use axum::response::{IntoResponse as _, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::api::viewset::ViewSet;
+use rustango::auth::permissions::has_perm;
 use rustango::auth::principal::AuthenticatedUser;
 use rustango::core::tenant::Org;
 use rustango::core::Model as _;
-use rustango::jobs::{DatabaseJobQueue, JobQueue as _, JobSink as _, TenantJobs};
+use rustango::http::api_errors::ApiError;
+use rustango::jobs::{Dispatch, JobSink as _, QueueName, TenantJobs};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
-use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
-use rustango::tenancy::extractors::{SessionUser, Tenant, TenantContext};
+use rustango::tenancy::extractors::{SessionUser, Tenant, TenantContext, TenantRejection};
+use rustango::tenancy::TenancyError;
+use rustango::RustangoError;
 
-use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
+use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation, SlowProbe};
+use super::ledger;
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
 use super::probes::{self, ProbeResult};
 use super::serializers::{CustomerSerializer, OrderSerializer, ProductSerializer};
@@ -82,13 +86,31 @@ pub fn api(
     let auth = jwt_auth();
     Router::new()
         .merge(rest_api(&auth).with_state(()))
-        .merge(promotion_pages())
+        .merge(promotion_pages(&auth))
         .merge(order_actions(&auth))
         .merge(payments(&auth, cache.clone()))
         .merge(account())
         .merge(storefront(cache))
         .route("/_soak/info", get(soak_info))
         .route("/_soak/jobs", get(soak_jobs))
+        .route(
+            "/_soak/jobs/ledger",
+            get(
+                |t: Tenant<crate::Db>, Query(q): Query<ledger::Since>| async move {
+                    ledger::ledger(t.pool(), q).await
+                },
+            ),
+        )
+        .route("/_soak/jobs/verify", post(verify_orders))
+        .route(
+            "/_soak/jobs/runs",
+            post(
+                |t: Tenant<crate::Db>, Json(b): Json<ledger::Ids>| async move {
+                    ledger::last_runs(t.pool(), b).await
+                },
+            ),
+        )
+        .route("/_soak/jobs/slow", post(slow_jobs))
         .route("/_soak/tenants/{slug}/active", post(soak_set_tenant_active))
         .route(
             "/_soak/tenants/{slug}/jobs",
@@ -98,7 +120,6 @@ pub fn api(
         .with_state(state)
         // Login, refresh, logout and `me` over JWT, on every tenant.
         .merge(auth.router())
-        .real_ip(real_ip_layer())
 }
 
 /// One `JwtAuth` for the process: a second one would keep its own
@@ -170,9 +191,9 @@ fn gift_cards() -> Router {
 const PROMO_FIELDS: &[&str] = &["code", "label", "amount_cents", "visible"];
 
 /// Server-rendered promotion pages. They apply the global scope like
-/// the API, need the model's codenames like it, and every POST
+/// the API, need its Bearer token and codenames, and every POST
 /// needs the CSRF token.
-fn promotion_pages() -> Router<AppState> {
+fn promotion_pages(auth: &JwtAuth) -> Router<AppState> {
     let tera = views::promotion_templates();
     let s = Promotion::SCHEMA;
     Router::new()
@@ -205,6 +226,10 @@ fn promotion_pages() -> Router<AppState> {
                 .success_url("/promos")
                 .tenant_router("/promos", tera),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
         .with_state(())
 }
 
@@ -243,26 +268,36 @@ async fn payment(
     t: Tenant<crate::Db>,
     Extension(user): Extension<AuthenticatedUser>,
     body: Json<serde_json::Value>,
-) -> Result<axum::response::Response, (StatusCode, String)> {
+) -> Result<Response, Response> {
     may_change_orders(&t, &user).await?;
-    probes::payment(body).await
+    Ok(probes::payment(body).await.into_response())
 }
 
-/// 403 unless `user` holds the order change codename on this tenant.
+/// 403 unless `user` holds the order change codename on this tenant, and 503
+/// when a retry can help.
 async fn may_change_orders(
     t: &Tenant<crate::Db>,
     user: &AuthenticatedUser,
-) -> Result<(), (StatusCode, String)> {
+) -> Result<(), Response> {
     let codename = rustango::auth::permissions::codename_for::<Order>("change");
-    let uid = user.id();
-    let allowed = rustango::auth::permissions::has_perm(uid, &codename, t.pool())
-        .await
-        .map_err(rustango::server_error)?;
-    if allowed {
-        Ok(())
-    } else {
-        Err((StatusCode::FORBIDDEN, format!("needs `{codename}`")))
-    }
+    let refused = match has_perm(user.id(), &codename, t.pool()).await {
+        Ok(true) => return Ok(()),
+        Ok(false) => ApiError::forbidden(format!("needs `{codename}`")),
+        // The framework maps a database error: 503 when it is away.
+        Err(TenancyError::Exec(e)) => return Err(fail(e)),
+        Err(e) => ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "commerce::urls", e),
+    };
+    Err(refused.into_response())
+}
+
+/// The status a framework error stands for: `server_error` is always a 500.
+fn fail(e: impl Into<RustangoError>) -> Response {
+    e.into().into_response()
+}
+
+/// The same for a tenant's pool, as the `Tenant` extractor answers it.
+fn tenant_fail(e: TenancyError) -> Response {
+    TenantRejection::from(e).into_response()
 }
 
 fn probe_routes() -> Router<AppState> {
@@ -330,9 +365,19 @@ async fn whoami(t: Tenant<crate::Db>, user: SessionUser) -> Json<serde_json::Val
     }))
 }
 
+/// Whether `sso-user` may enter the admin.
+#[derive(serde::Deserialize)]
+struct SsoSeed {
+    #[serde(default)]
+    access: bool,
+}
+
 /// SSO providers against the soak's fake IdP, and emails on the three
 /// SSO users `bootstrap.sh` created. Idempotent.
-async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
+async fn sso_seed(t: Tenant<crate::Db>, Query(q): Query<SsoSeed>) -> ProbeResult {
+    use rustango::auth::permissions::{
+        clear_user_perm, set_user_perm, Grantor, UserId, ACCESS_ADMIN_CODENAME,
+    };
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
     use rustango::sql::FetcherPool as _;
@@ -372,18 +417,29 @@ async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
         u.email = Some(format!("{name}@{}.example.test", t.org.slug));
         u.save(pool).await.map_err(|e| err(&e))?;
         let id = u.id.get().copied().unwrap_or_default();
-        if name == "sso-staff" {
-            // Staff: holds permissions, including on the link table itself.
-            for code in [
+        let uid = UserId::new(id);
+        // Email never links an account with rights, so `sso-user` starts with
+        // none and gets access after the link.
+        if name == "sso-user" && !q.access {
+            clear_user_perm(Grantor::System, uid, ACCESS_ADMIN_CODENAME, pool)
+                .await
+                .map_err(|e| err(&e))?;
+        }
+        // Staff may also work on the link table.
+        let codes: &[&str] = match name {
+            "sso-user" if q.access => &[ACCESS_ADMIN_CODENAME],
+            "sso-staff" => &[
+                ACCESS_ADMIN_CODENAME,
                 "rustango_sso_links.add",
                 "rustango_sso_links.change",
                 "rustango_sso_links.view",
-            ] {
-                let uid = rustango::auth::permissions::UserId::new(id);
-                rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, uid, code, true, pool)
-                    .await
-                    .map_err(|e| err(&e))?;
-            }
+            ],
+            _ => &[],
+        };
+        for code in codes {
+            set_user_perm(Grantor::System, uid, code, true, pool)
+                .await
+                .map_err(|e| err(&e))?;
         }
         users.insert(
             name.into(),
@@ -397,21 +453,15 @@ async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
 
 /// The proxies whose `X-Forwarded-For` this deployment believes, from
 /// `TRUSTED_PROXIES` (comma-separated CIDRs). Unset trusts none.
-fn real_ip_layer() -> rustango::middleware::real_ip::RealIpLayer {
-    let nets: Vec<String> = std::env::var("TRUSTED_PROXIES")
+#[must_use]
+pub fn trusted_proxies() -> Vec<String> {
+    std::env::var("TRUSTED_PROXIES")
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .collect();
-    let layer = rustango::middleware::real_ip::RealIpLayer::default();
-    if nets.is_empty() {
-        return layer;
-    }
-    layer
-        .trust_proxies(nets)
-        .expect("TRUSTED_PROXIES holds valid CIDRs")
+        .collect()
 }
 
 /// The one cached route, and the one place tenancy makes page caching
@@ -576,7 +626,7 @@ async fn confirm_order(
     t: Tenant<crate::Db>,
     Extension(user): Extension<AuthenticatedUser>,
     Path(id): Path<i64>,
-) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+) -> Result<Response, Response> {
     may_change_orders(&t, &user).await?;
     let slug = t.org.slug.clone();
     let queue = jobs.on(&t);
@@ -587,7 +637,7 @@ async fn confirm_order(
             order_id: id,
         })
         .await
-        .map_err(rustango::server_error)?;
+        .map_err(fail)?;
     queue
         .dispatch(&FlakyPaymentCapture {
             tenant: slug.clone(),
@@ -595,7 +645,7 @@ async fn confirm_order(
             fail_ratio_pct: st.fail_ratio_pct,
         })
         .await
-        .map_err(rustango::server_error)?;
+        .map_err(fail)?;
     if id % 50 == 0 {
         queue
             .dispatch(&jobs::FatalProbe {
@@ -603,13 +653,48 @@ async fn confirm_order(
                 order_id: id,
             })
             .await
-            .map_err(rustango::server_error)?;
+            .map_err(fail)?;
     }
     tracing::info!(order = id, tenant = %slug, "order queued for fulfilment");
     Ok((
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "order_id": id, "tenant": slug, "queued": true })),
-    ))
+    )
+        .into_response())
+}
+
+async fn verify_orders(
+    State(st): State<AppState>,
+    t: Tenant<crate::Db>,
+    Json(b): Json<ledger::Confirmed>,
+) -> Result<Json<serde_json::Value>, RustangoError> {
+    ledger::verify(t.pool(), &t.org.slug, st.fail_ratio_pct, b).await
+}
+
+/// Queue slow jobs and answer their ids, so a killed worker holds some.
+/// `{"queue": "bulk"}` sends them to the slow queue.
+async fn slow_jobs(
+    Extension(jobs): Extension<TenantJobs>,
+    t: Tenant<crate::Db>,
+    Json(b): Json<ledger::Slow>,
+) -> Result<Response, RustangoError> {
+    if let Err(refused) = probes::gate() {
+        return Ok(refused.into_response());
+    }
+    let mut queue = jobs.on(&t);
+    if let Some(name) = b.queue {
+        queue = queue.queue(QueueName::new(name)?);
+    }
+    let mut ids = Vec::new();
+    for _ in 0..b.count {
+        let job = SlowProbe {
+            tenant: t.org.slug.clone(),
+            millis: b.millis,
+        };
+        let queued = queue.enqueue(&job, Dispatch::now()).await?;
+        ids.push(queued.id().as_str().to_owned());
+    }
+    Ok(Json(serde_json::json!({ "ids": ids })).into_response())
 }
 
 /// Which tenant did this request actually reach?
@@ -637,19 +722,12 @@ async fn soak_info(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<ser
     }))
 }
 
-async fn soak_jobs(t: Tenant<crate::Db>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
+async fn soak_jobs(t: Tenant<crate::Db>) -> Result<Json<serde_json::Value>, RustangoError> {
+    Ok(Json(serde_json::json!({
         "tenant": t.org.slug,
-        "pending": pending_on(t.pool()).await,
+        "pending": ledger::waiting(t.pool()).await?,
         "registered": jobs::registered_job_names(),
-    }))
-}
-
-/// Jobs waiting in one tenant's table. A queue with no workers only reads.
-async fn pending_on(pool: &rustango::sql::Pool) -> usize {
-    DatabaseJobQueue::with_workers(pool.clone(), 0)
-        .pending_count()
-        .await
+    })))
 }
 
 /// The tenant `slug` from the registry, active or not, and its pool.
@@ -657,18 +735,14 @@ async fn registry_tenant(
     st: &AppState,
     ctx: &TenantContext<crate::Db>,
     slug: &str,
-) -> Result<(Org, rustango::sql::Pool), (StatusCode, String)> {
+) -> Result<(Org, rustango::sql::Pool), Response> {
     let org = Org::objects()
         .filter("slug", slug.to_owned())
         .first(&st.registry)
         .await
-        .map_err(rustango::server_error)?
-        .ok_or((StatusCode::NOT_FOUND, format!("no tenant `{slug}`")))?;
-    let pool = ctx
-        .pools
-        .scoped_pool(&org)
-        .await
-        .map_err(rustango::server_error)?;
+        .map_err(fail)?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no tenant `{slug}`")).into_response())?;
+    let pool = ctx.pools.scoped_pool(&org).await.map_err(tenant_fail)?;
     Ok((org, pool))
 }
 
@@ -678,10 +752,11 @@ async fn soak_tenant_pending(
     State(st): State<AppState>,
     Extension(ctx): Extension<Arc<TenantContext<crate::Db>>>,
     Path(slug): Path<String>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, Response> {
     let (_, pool) = registry_tenant(&st, &ctx, &slug).await?;
+    let pending = ledger::waiting(&pool).await.map_err(fail)?;
     Ok(Json(
-        serde_json::json!({ "tenant": slug, "pending": pending_on(&pool).await }),
+        serde_json::json!({ "tenant": slug, "pending": pending }),
     ))
 }
 
@@ -693,23 +768,24 @@ async fn soak_tenant_dispatch(
     Extension(ctx): Extension<Arc<TenantContext<crate::Db>>>,
     Extension(jobs): Extension<TenantJobs>,
     Path(slug): Path<String>,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<StatusCode, Response> {
     if std::env::var("SOAK_ALLOW_TENANT_MUTATION").as_deref() != Ok("1") {
         return Err((
             StatusCode::FORBIDDEN,
-            "set SOAK_ALLOW_TENANT_MUTATION=1 to enable this endpoint".to_owned(),
-        ));
+            "set SOAK_ALLOW_TENANT_MUTATION=1 to enable this endpoint",
+        )
+            .into_response());
     }
     let (org, _) = registry_tenant(&st, &ctx, &slug).await?;
     jobs.for_org(&org, &ctx.pools)
         .await
-        .map_err(rustango::server_error)?
+        .map_err(tenant_fail)?
         .dispatch(&jobs::FatalProbe {
             tenant: slug,
             order_id: 0,
         })
         .await
-        .map_err(rustango::server_error)?;
+        .map_err(fail)?;
     Ok(StatusCode::ACCEPTED)
 }
 

@@ -8,9 +8,11 @@ Two jobs, kept separate on purpose:
     that cannot run reports NOT-COVERED with a reason; it never reports
     PASS. "The request didn't error" is not a pass.
 
-  * **load** — sustained concurrent traffic across every instance, to
-    put the assertions under contention rather than running them on an
-    idle server.
+  * **load** — sustained concurrent traffic across every instance and
+    tenant, to put the assertions under contention rather than running
+    them on an idle server. release099.py checks the tenant workers and
+    the tenant lifecycle inside it, and chaos.py on the host breaks
+    things while it runs.
 
 Four verdicts, and the difference between them is the point:
 
@@ -39,6 +41,8 @@ import time
 from dataclasses import dataclass, field, asdict
 
 import httpx
+
+import analysis
 
 APEX = os.environ.get("SOAK_APEX", "soak.localhost")
 DURATION = int(os.environ.get("SOAK_DURATION_SECS", "1800"))
@@ -72,6 +76,13 @@ SAAS = {
     "saas-my": "http://web-saas-my:8080",
     "saas-sq": "http://web-saas-sq:8080",
 }
+# Instances with a second web process on the same database: the load spreads
+# over both, as behind a load balancer.
+SECOND = {
+    "single-my": "http://web-single-my-b:8080",
+    "saas-pg": "http://web-saas-pg-b:8080",
+}
+WITH_CHAOS = os.environ.get("SOAK_CHAOS") == "1"
 # Run against a subset, e.g. `SOAK_INSTANCES=single-sq,saas-sq,saas-pg-edge`.
 ONLY = {n for n in os.environ.get("SOAK_INSTANCES", "").split(",") if n}
 if ONLY:
@@ -100,6 +111,9 @@ class Report:
     checks: list[Check] = field(default_factory=list)
     requests: dict = field(default_factory=dict)
     jobs: dict = field(default_factory=dict)
+    latency: dict = field(default_factory=dict)
+    minutes: dict = field(default_factory=dict)
+    chaos: list = field(default_factory=list)
     started: float = field(default_factory=time.time)
     # What #1610's log scan in finalize.py looks for.
     redaction: dict = field(default_factory=dict)
@@ -344,14 +358,14 @@ async def check_bulk_atomic(client, name, base, headers=None):
         REPORT.add("bulk create leaves zero rows on rollback", issue, "FAIL",
                    f"rejected with {r.status_code} but {n} row(s) committed", name)
 
-    # #1193 — a 400 from the database, with the driver text kept out.
-    problem = envelope_problem(r) if r.status_code == 400 else f"status {r.status_code}"
+    # #1193 — a 409 for the taken key, with the driver text kept out.
+    problem = envelope_problem(r) if r.status_code == 409 else f"status {r.status_code}"
     leaked = [w for w in DRIVER_WORDS if w in r.text.lower()]
     if problem or leaked:
-        REPORT.add("constraint error is a 400 envelope without driver text", "#1193",
+        REPORT.add("duplicate key is a 409 envelope without driver text", "#1193",
                    "FAIL", problem or f"body names {leaked}: {r.text[:200]}", name)
     else:
-        REPORT.add("constraint error is a 400 envelope without driver text", "#1193",
+        REPORT.add("duplicate key is a 409 envelope without driver text", "#1193",
                    "PASS", r.json().get("message", ""), name)
 
 
@@ -860,8 +874,8 @@ async def check_supervisor_retires(client, name, base):
     workers stopped; the last proves the job could run at all, so a
     broken dispatch cannot pass as a stopped worker.
 
-    Run last, on a tenant the other checks do not touch -- t01/t02 carry
-    the isolation checks and t19/t20 the custom hostnames.
+    Run under load, on a tenant the load and the other checks do not touch
+    -- t01/t02 carry the isolation checks and t19/t20 the custom hostnames.
     """
     victim = f"t{TENANTS - 2:02d}"
     observer = {"Host": tenant_host(1)}
@@ -1135,10 +1149,19 @@ async def check_body_limit(client, name, base, headers=None):
         return (f"POST {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Content-Type: application/json\r\n"
                 "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
 
-    st, body = await raw_status(base, post("/api/v1/payments"), chunked)
+    async def send_big(path):
+        # The client may lose an early answer to its own broken pipe: no
+        # status at all is asked again, a wrong one never.
+        for _ in range(3):
+            st, body = await raw_status(base, post(path), chunked)
+            if st is not None:
+                break
+        return st, body
+
+    st, body = await send_big("/api/v1/payments")
     REPORT.add("chunked body over max_body_bytes is 413", "#1673",
                verdict(st == 413), f"payment (Json extractor): {st} {body[:80]}", name)
-    st, body = await raw_status(base, post("/api/v1/products"), chunked)
+    st, body = await send_big("/api/v1/products")
     REPORT.add("chunked body over max_body_bytes is 413 on a ViewSet", "#1673",
                verdict(st == 413), f"{st} {body[:100]}", name)
     q, body = await raw_status(base, f"QUERY /api/v1/products HTTP/1.1\r\nHost: {host}\r\n{auth}"
@@ -1675,6 +1698,14 @@ API_USER = ("soakapi", pw("soakapi"))
 NOPERMS_USER = ("noperms", pw("noperms"))
 
 
+class SignInFailed(Exception):
+    """The API sign-in answered this status."""
+
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
+
+
 class ApiTokens:
     """One access token per (instance, tenant host), signed in once.
 
@@ -1688,7 +1719,8 @@ class ApiTokens:
         self._tokens: dict = {}
         self._locks: dict = {}
 
-    async def headers(self, client, base, host, extra=None) -> dict:
+    async def headers(self, client, base, host, extra=None, strict=False) -> dict:
+        """`strict` raises instead of answering headers without a token."""
         extra = extra or {}
         key = (base, host)
         async with self._locks.setdefault(key, asyncio.Lock()):
@@ -1696,6 +1728,8 @@ class ApiTokens:
             if t is None or time.time() - t["at"] > self.REFRESH_AFTER:
                 t = await self._renew(client, base, host, extra, t)
                 self._tokens[key] = t
+        if strict and not t["access"]:
+            raise SignInFailed(t["failed"])
         h = {"Host": host, **extra}
         if t["access"]:
             h["Authorization"] = f"Bearer {t['access']}"
@@ -1708,11 +1742,15 @@ class ApiTokens:
                                   headers={"Host": host, **extra},
                                   json={"refresh": old["refresh"]})
         if r is None or r.status_code != 200:
-            r = await jwt_login(client, base, host, *API_USER, extra=extra)
+            # An address of its own: twenty tenants signing in from one would
+            # meet the per-address limit.
+            r = await jwt_login(client, base, host, *API_USER, ip=fresh_ip(), extra=extra)
         if r.status_code != 200:
-            # Sent anonymous, the API answers 401 and the check says so.
-            print(f"  API sign-in on {host} failed: {r.status_code} {r.text[:120]}")
-            return {"access": None, "refresh": None, "at": time.time()}
+            # Sent anonymous, the API answers 401 and the check says so. `at`
+            # makes the next request sign in again.
+            if r.status_code < 500:
+                print(f"  API sign-in on {host} failed: {r.status_code} {r.text[:120]}")
+            return {"access": None, "refresh": None, "at": 0, "failed": r.status_code}
         pair = r.json()
         return {"access": secret(pair["access"]), "refresh": secret(pair["refresh"]),
                 "at": time.time()}
@@ -2454,7 +2492,9 @@ async def sso_attempt(client, base, provider, sub, email, verified=True):
     host = tenant_host(3)
     begin = await client.get(f"{base}/__login/sso/{provider}", headers={"Host": host})
     loc = begin.headers.get("location", "")
-    flow = set_cookie_value(begin, "rustango_admin_sso_flow")
+    # `Secure` at `/` takes the prefix, and only that name is read back.
+    flow_cookie = "__Host-rustango_admin_sso_flow"
+    flow = set_cookie_value(begin, flow_cookie)
     if "/authorize" not in loc or not flow:
         return None, f"begin {begin.status_code} {loc[:120]}"
     from urllib.parse import parse_qs, urlencode, urlparse
@@ -2465,7 +2505,7 @@ async def sso_attempt(client, base, provider, sub, email, verified=True):
     bq = {k: v[0] for k, v in parse_qs(back.query).items()}
     secret(bq.get("code"))
     cb = await client.get(f"{base}{back.path}?{back.query}", headers={
-        "Host": host, "Cookie": f"rustango_admin_sso_flow={flow}"})
+        "Host": host, "Cookie": f"{flow_cookie}={flow}"})
     return cb, ""
 
 
@@ -2485,21 +2525,28 @@ async def check_sso(client, name, base):
             return "no handshake", None
         return cb.headers.get("location", ""), set_cookie_value(cb, SESSION_COOKIE)
 
+    # The last column: signed in, linked but not let in yet, or refused.
+    IN, NO_ACCESS, NO = "sso-user", "sso_error=no_access", "sso_error="
     cases = [
         ("email match without opt-in is refused", "idp-strict", f"s-{tag}-a", mail["sso-user"],
-         True, False),
+         True, NO),
         ("email match with opt-in links a normal user", "idp-link", f"s-{tag}-b",
-         mail["sso-user"], True, True),
+         mail["sso-user"], True, NO_ACCESS),
         ("a linked subject signs in whatever the email says", "idp-link", f"s-{tag}-b",
-         mail["sso-other"], True, True),
+         mail["sso-other"], True, IN),
         ("email linking never reaches a superuser", "idp-link", f"s-{tag}-c", mail["sso-super"],
-         True, False),
+         True, NO),
         ("email linking never reaches a staff user", "idp-link", f"s-{tag}-d", mail["sso-staff"],
-         True, False),
+         True, NO),
         ("an unverified email never links", "idp-link", f"s-{tag}-e", mail["sso-other"],
-         False, False),
+         False, NO),
     ]
-    for label, prov, sub, email, verified, should in cases:
+    for label, prov, sub, email, verified, want in cases:
+        if want is IN:
+            # Email never links an account with rights, so an admin gives
+            # access after the link.
+            await client.post(f"{base}/_soak/sso/seed?access=true",
+                              headers={"Host": tenant_host(3)})
         cb, why = await sso_attempt(client, base, prov, sub, email, verified)
         loc, session = outcome(cb)
         secret(session)
@@ -2508,7 +2555,9 @@ async def check_sso(client, name, base):
             w = await client.get(f"{base}/_soak/whoami", headers={
                 "Host": tenant_host(3), "Cookie": f"{SESSION_COOKIE}={session}"})
             who = w.json().get("user")
-        ok = (who == "sso-user") if should else (session is None and "sso_error=" in loc)
+        ok = who == "sso-user" if want is IN else session is None and want in loc
+        if want is NO:
+            ok = ok and NO_ACCESS not in loc  # that would mean: linked
         REPORT.add(label, issue, verdict(ok),
                    why or f"-> {loc[:80]}, signed in as {who}", name)
 
@@ -2603,7 +2652,7 @@ def report_uncoverable_058():
     REPORT.add("intcomma(i64::MIN) does not panic", "#1663", "NOT-COVERED",
                "in-process text helper; no page renders it")
     REPORT.add("the console provisioning and admin table-missing pages escape `'`", "#1663",
-               "NOT-COVERED", "provisioning is not mounted, and the table-missing page only "
+               "NOT-COVERED", "no tenant here gets a name with a quote, and the table-missing page only "
                "ever shows a model's table name, which has no quote")
     REPORT.add("distributed locks keep their own cache namespace", "#1674", "NOT-COVERED",
                "neither app takes a distributed lock")
@@ -2668,91 +2717,219 @@ async def run_058_saas(client, name, base):
 
 
 @dataclass
-class Counters:
-    ok: int = 0
-    err: int = 0
-    by_status: dict = field(default_factory=dict)
-    confirmed: int = 0
+class Clock:
+    """When the load ends; moved back while chaos.py still has steps."""
+    until: float
 
-    def record(self, status):
-        self.by_status[str(status)] = self.by_status.get(str(status), 0) + 1
-        if 200 <= status < 400:
+
+class Load:
+    """What the load saw: each error with its time, each latency."""
+
+    def __init__(self):
+        self.ok = 0
+        self.confirmed: dict = {}    # (instance, host) -> order ids with a 202
+        self.errors: list = []       # (instance, group, status, start, end)
+        self.good: dict = {}         # instance -> times of good answers
+        self.latency: dict = {}      # (instance, peer, group) -> [(start, ms)]
+        self.minutes: dict = {}      # minute -> {status: count}
+        self.began = time.time()
+
+    def add(self, instance, peer, group, status, start):
+        end = time.time()
+        minute = self.minutes.setdefault(int((end - self.began) // 60), {})
+        minute[str(status)] = minute.get(str(status), 0) + 1
+        if isinstance(status, int) and status < 400:
             self.ok += 1
+            self.good.setdefault(instance, []).append(end)
+            self.latency.setdefault((instance, peer, group), []).append(
+                (start, (end - start) * 1000))
         else:
-            self.err += 1
+            self.errors.append((instance, group, str(status), start, end))
 
 
-async def load_worker(client, counters: Counters, targets, until, rng):
-    """Sustained mixed traffic until the deadline."""
-    while time.time() < until:
-        name, base, host = rng.choice(targets)
-        try:
-            # The SaaS API signs in; the single app and `/shop` take none.
-            headers = await TOKENS.headers(client, base, host) if host else None
-            roll = rng.random()
-            if roll < 0.35:
-                r = await client.get(f"{base}/api/v1/products", headers=headers,
-                                     params={"limit": 25})
-            elif roll < 0.5:
-                r = await client.get(f"{base}/shop/products", headers=no_token(headers))
-            elif roll < 0.7:
-                r = await client.post(f"{base}/api/v1/products", headers=headers, json={
-                    "sku": f"LOAD-{RUN_ID}-{rng.getrandbits(32):x}", "name": "Load item",
-                    "blurb": None, "price_cents": rng.randint(100, 9999),
-                    "active": True})
-            elif roll < 0.85:
-                r = await client.get(f"{base}/api/v1/orders", headers=headers)
+def net_error(e) -> str:
+    """`connect`: never sent. `timeout`: no answer. `cut`: lost on the way."""
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return "connect"
+    if isinstance(e, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(e, httpx.TransportError):
+        return "cut"
+    return type(e).__name__
+
+
+class Target:
+    """One instance as a load balancer sees it: its web processes, and the
+    tenants to ask for."""
+    HOT = 3
+
+    def __init__(self, name, bases, hosts):
+        self.name, self.bases, self.hosts = name, bases, hosts
+
+    def pick_host(self, rng):
+        """Three hot tenants take most of it, the others keep the pools turning."""
+        if not self.hosts:
+            return None
+        return rng.choice(self.hosts[:self.HOT] if rng.random() < 0.6 else self.hosts)
+
+    async def send(self, client, load, rng, host, group, method, path, **kw):
+        """One request, recorded. A process that refuses the connection, or
+        cuts a GET, costs a try on the other one, as a load balancer does.
+
+        A cut create goes to the other one too: a process that stops closes
+        idle connections, and a request may just be on its way. Each create
+        has a unique key, so a 409 then says the first one ran and its
+        answer got `lost`, which nothing excuses."""
+        first = rng.randrange(len(self.bases))
+        order = [(first + i) % len(self.bases) for i in range(len(self.bases))]
+        create = method == "POST" and group.endswith(" create")
+        cut = False
+        for n, peer in enumerate(order):
+            base, start = self.bases[peer], time.time()
+            try:
+                # The SaaS API signs in; the single app and `/shop` take none.
+                if host and group != "storefront":
+                    headers = await TOKENS.headers(client, base, host, strict=True)
+                else:
+                    headers = {"Host": host} if host else None
+                r = await client.request(method, f"{base}{path}", headers=headers,
+                                         timeout=35, **kw)
+            except SignInFailed as e:
+                load.add(self.name, peer, "sign-in", e.status, start)
+                return None
+            except httpx.HTTPError as e:
+                why = net_error(e)
+                again = why == "connect" or (why == "cut" and (method == "GET" or create))
+                if again and n + 1 < len(order):
+                    if why == "cut" and create:
+                        cut = True
+                        await asyncio.sleep(1)
+                    continue
+                load.add(self.name, peer, group, why, start)
+                return None
+            if cut and r.status_code == 409:
+                load.add(self.name, peer, group, "lost", start)
+                return None
+            load.add(self.name, peer, group, r.status_code, start)
+            return r
+
+
+async def load_worker(client, load: Load, targets, clock: Clock, rng):
+    """Sustained mixed traffic until the clock runs out."""
+    def nonce():
+        return f"{RUN_ID}-{rng.getrandbits(40):x}"
+
+    while time.time() < clock.until:
+        target = rng.choice(targets)
+        host = target.pick_host(rng)
+
+        async def send(group, method, path, **kw):
+            return await target.send(client, load, rng, host, group, method, path, **kw)
+
+        errors = len(load.errors)
+        roll = rng.random()
+        if roll < 0.35:
+            await send("products list", "GET", "/api/v1/products", params={"limit": 25})
+        elif roll < 0.5:
+            await send("storefront", "GET", "/shop/products")
+        elif roll < 0.7:
+            await send("product create", "POST", "/api/v1/products", json={
+                "sku": f"LOAD-{nonce()}", "name": "Load item", "blurb": None,
+                "price_cents": rng.randint(100, 9999), "active": True})
+        elif roll < 0.85:
+            await send("orders list", "GET", "/api/v1/orders")
+        else:
+            # Order + confirm: this is what dispatches jobs.
+            cu = await send("customer create", "POST", "/api/v1/customers", json={
+                "contact_email": f"load-{nonce()}@example.test",
+                "full_name": "Load buyer", "loyalty_tier": "bronze"})
+            if cu is None or cu.status_code not in (200, 201):
+                continue
+            order = {"customer_id": cu.json().get("id"), "status": "pending",
+                     "total_cents": rng.randint(100, 50000), "note": None}
+            # Half the writes through the serializer, half through the raw
+            # ViewSet. The two bodies differ because that is the point: the
+            # serializer publishes `reference` as `ref_code` and
+            # `assigned_picker_id` as `picker_id`.
+            if rng.random() < 0.5:
+                o = await send("order create", "POST", "/api/v1/orders", json={
+                    **order, "ref_code": f"LOAD-{nonce()}", "picker_id": None})
             else:
-                # Order + confirm: this is what dispatches jobs.
-                cu = await client.post(f"{base}/api/v1/customers", headers=headers, json={
-                    "contact_email": f"load-{RUN_ID}-{rng.getrandbits(32):x}@example.test",
-                    "full_name": "Load buyer", "loyalty_tier": "bronze"})
-                if cu.status_code not in (200, 201):
-                    counters.record(cu.status_code)
-                    continue
-                # Half the writes through the serializer, half through
-                # the raw ViewSet. Every order used to go through
-                # `orders-raw`, so the serializer write path — the newest
-                # surface on this branch, and the one #1454 made possible
-                # at all — never saw a single request under load.
-                #
-                # The two bodies differ because that is the point: the
-                # serializer publishes `reference` as `ref_code` and
-                # `assigned_picker_id` as `picker_id`.
-                if rng.random() < 0.5:
-                    o = await client.post(f"{base}/api/v1/orders", headers=headers, json={
-                        "ref_code": f"LOAD-{RUN_ID}-{rng.getrandbits(32):x}",
-                        "customer_id": cu.json().get("id"),
-                        "picker_id": None,
-                        "status": "pending", "total_cents": rng.randint(100, 50000),
-                        "note": None})
-                else:
-                    o = await client.post(f"{base}/api/v1/orders-raw", headers=headers, json={
-                        "reference": f"LOAD-{RUN_ID}-{rng.getrandbits(32):x}",
-                        "customer_id": cu.json().get("id"),
-                        "status": "pending", "total_cents": rng.randint(100, 50000),
-                        "note": None})
-                counters.record(o.status_code)
-                if o.status_code in (200, 201):
-                    oid = o.json().get("id")
-                    r = await client.post(f"{base}/api/v1/orders/{oid}/confirm",
-                                          headers=headers)
-                    if r.status_code == 202:
-                        counters.confirmed += 1
-                else:
-                    continue
-            counters.record(r.status_code)
-        except Exception:
-            counters.err += 1
+                o = await send("order create", "POST", "/api/v1/orders-raw", json={
+                    **order, "reference": f"LOAD-{nonce()}"})
+            if o is None or o.status_code not in (200, 201):
+                continue
+            oid = o.json().get("id")
+            r = await send("order confirm", "POST", f"/api/v1/orders/{oid}/confirm")
+            if r is not None and r.status_code == 202:
+                load.confirmed.setdefault((target.name, host), []).append(oid)
+        # An instance that is away answers at once: do not spin on it.
+        if len(load.errors) > errors:
+            await asyncio.sleep(0.2)
+
+
+async def wait_for_chaos(clock: Clock, planned: float):
+    """Keep the load up until chaos.py is done and things have settled."""
+    from release099 import chaos
+    while time.time() < clock.until:
+        if chaos()["done"]:
+            clock.until = max(planned, time.time() + 30)
+            return
+        clock.until = max(planned, min(planned + 1800, time.time() + 60))
+        await asyncio.sleep(3)
+
+
+def judge_load(load: Load, events):
+    """The error rows of the load phase, without what a chaos step explains."""
+    outside, inside = analysis.split_errors(load.errors, events)
+    total = load.ok + len(load.errors)
+    excused = sum(map(len, inside.values()))
+    # The load phase sends only well-formed requests, so its own error rate
+    # is a signal. 5xx is held at zero separately: a 4xx under load can be
+    # a legitimate collision, a 5xx never is.
+    fives = [e for e in outside if e[2].startswith("5")]
+    note = f" ({excused} errors during chaos steps are judged there)" if excused else ""
+    REPORT.add("no server errors under load", "—", "FAIL" if fives else "PASS",
+               f"{len(fives)} 5xx response(s): {analysis.by_status(fives)}" if fives
+               else f"0 of {total} responses were 5xx{note}")
+    lost = [e for e in outside if not e[2].isdigit()]
+    REPORT.add("no request is cut or left without an answer", "—", "FAIL" if lost else "PASS",
+               f"{len(lost)}: {analysis.by_status(lost)}" if lost else "")
+    fours = [e for e in outside if e[2].startswith("4")]
+    rate = (len(fours) / total * 100) if total else 0.0
+    if total < 100:
+        REPORT.add("load error rate is sane", "—", "NOT-COVERED",
+                   f"only {total} request(s) — too few to judge")
+    else:
+        REPORT.add("load error rate is sane", "—", "PASS" if rate <= 5.0 else "FAIL",
+                   f"{rate:.1f}% 4xx ({len(fours)} of {total}) {analysis.by_status(fours)}")
+    groups: dict = {}
+    for (_, _, group), rows in load.latency.items():
+        groups.setdefault(group, []).extend(ms for _, ms in rows)
+    REPORT.latency = {g: analysis.percentiles(v) for g, v in sorted(groups.items())}
+    REPORT.minutes = load.minutes
+    REPORT.chaos = events
+    took = time.time() - load.began
+    by: dict = {}
+    for m in load.minutes.values():
+        for status, n in m.items():
+            by[status] = by.get(status, 0) + n
+    REPORT.requests = {"ok": load.ok, "err": len(load.errors), "by_status": by,
+                       "per_second": round(total / took, 1),
+                       "orders_confirmed": sum(map(len, load.confirmed.values()))}
+    print(f"  {load.ok} ok, {len(load.errors)} error, {REPORT.requests['per_second']}/s, "
+          f"{REPORT.requests['orders_confirmed']} orders confirmed")
 
 
 # ------------------------------------------------------------------ main
 
 
 async def main():
+    import release099
     os.makedirs(RESULTS, exist_ok=True)
+    release099.forget_last_run()
     rng = random.Random(20260914)
-    limits = httpx.Limits(max_connections=CONCURRENCY * 2,
+    limits = httpx.Limits(max_connections=CONCURRENCY * 2 + 40,
                           max_keepalive_connections=CONCURRENCY)
     async with httpx.AsyncClient(timeout=30, limits=limits) as client:
         print("\n== waiting for instances ==")
@@ -2861,9 +3038,21 @@ async def main():
         if lock_timer is not None:
             await lock_timer
 
-        targets = [(n, b, None) for n, b in live_single.items()]
-        targets += [(n, b, tenant_host(rng.randint(1, TENANTS)))
-                    for n, b in live_saas.items() for _ in range(3)]
+        both = {**live_single, **live_saas}
+        peers = {}
+        for name, base in both.items():
+            peers[name] = [base]
+            second = SECOND.get(name)
+            hdr = {"Host": tenant_host(1)} if name in live_saas else None
+            if second and await wait_ready(client, name, second, headers=hdr):
+                peers[name].append(second)
+            elif second:
+                REPORT.add("second web process reachable", "—", "FAIL", "never became ready", name)
+        # One tenant is switched off during the load; no request may miss it.
+        hosts = [tenant_host(i) for i in range(1, TENANTS + 1) if i != release099.VICTIM]
+        rng.shuffle(hosts)
+        targets = [Target(n, peers[n], None) for n in live_single]
+        targets += [Target(n, peers[n], hosts) for n in live_saas for _ in range(3)]
         if not targets:
             print("\nno live instances — nothing to drive")
             REPORT.requests = {"ok": 0, "err": 0}
@@ -2871,54 +3060,31 @@ async def main():
             return 1
 
         print(f"\n== load: {CONCURRENCY} workers for {DURATION}s across "
-              f"{len(targets)} target(s) ==")
-        counters = Counters()
-        until = time.time() + DURATION
-        await asyncio.gather(*[
-            load_worker(client, counters, targets, until, random.Random(rng.getrandbits(32)))
+              f"{len(both)} instance(s) ==")
+        load, slow = Load(), {}
+        clock = Clock(until=time.time() + DURATION)
+        since = time.time()
+        release099.set_phase("load")
+
+        async def calm_then_chaos():
+            await release099.calm_checks(client, live_saas, peers)
+            release099.set_phase("chaos")
+
+        extra = [calm_then_chaos()]
+        if WITH_CHAOS:
+            extra.append(wait_for_chaos(clock, clock.until))
+        extra += [release099.slow_job_loop(
+                      client, n, b, hosts[-5:] if n in live_saas else [None], clock, slow)
+                  for n, b in both.items()]
+        await asyncio.gather(*extra, *[
+            load_worker(client, load, targets, clock, random.Random(rng.getrandbits(32)))
             for _ in range(CONCURRENCY)
         ])
-        REPORT.requests = {"ok": counters.ok, "err": counters.err,
-                           "by_status": counters.by_status,
-                           "orders_confirmed": counters.confirmed}
-
-        # The load phase sends only well-formed requests, so its own
-        # error rate is a signal and nothing was reading it. A fixed RNG
-        # seed against a persistent database had 80% of customer POSTs
-        # and 29% of product POSTs coming back 400 on duplicate keys,
-        # across four runs, and the report showed the number without
-        # anyone having to agree it was acceptable.
-        #
-        # 5xx is held at zero separately: a 4xx under load can be a
-        # legitimate collision, a 5xx never is.
-        total = counters.ok + counters.err
-        by = counters.by_status
-        server_errors = sum(v for k, v in by.items() if 500 <= int(k) < 600)
-        if server_errors:
-            REPORT.add("no server errors under load", "—", "FAIL",
-                       f"{server_errors} 5xx response(s): "
-                       f"{ {k: v for k, v in by.items() if 500 <= int(k) < 600} }")
-        else:
-            REPORT.add("no server errors under load", "—", "PASS",
-                       f"0 of {total} responses were 5xx")
-
-        rate = (counters.err / total * 100) if total else 0.0
-        if total < 100:
-            REPORT.add("load error rate is sane", "—", "NOT-COVERED",
-                       f"only {total} request(s) — too few to judge")
-        elif rate <= 5.0:
-            REPORT.add("load error rate is sane", "—", "PASS",
-                       f"{rate:.1f}% 4xx ({counters.err} of {total})")
-        else:
-            worst = sorted(((v, k) for k, v in by.items() if int(k) >= 400),
-                           reverse=True)[:3]
-            REPORT.add("load error rate is sane", "—", "FAIL",
-                       f"{rate:.1f}% of load requests failed ({counters.err} of "
-                       f"{total}); the load phase sends only well-formed requests, "
-                       f"so this is the app or the fixture, not the traffic. "
-                       f"Top statuses: {[(k, v) for v, k in worst]}")
-        print(f"  {counters.ok} ok, {counters.err} error, "
-              f"{counters.confirmed} orders confirmed")
+        release099.set_phase("drain")
+        events = [e for e in release099.chaos()["events"] if e["end"]]
+        judge_load(load, events)
+        release099.judge_steps(load, events)
+        release099.judge_telemetry(load, events)
 
         for name, base in live_saas.items():
             await check_every_tenant_answers(client, name, base, saas_info.get(name))
@@ -2944,11 +3110,11 @@ async def main():
                 REPORT.add("job queue drained", "—", "FAIL",
                            f"{pending} still pending after 60s", name)
 
-        # Last, because it deactivates a tenant: anything after it would
-        # be running against a fleet in a state the rest did not expect.
-        print("\n== supervisor teardown ==")
-        for name, base in live_saas.items():
-            await check_supervisor_retires(client, name, base)
+        print("\n== the job ledger and the schedules ==")
+        await guarded(release099.judge_ledger, client, both, load, slow, events, since,
+                      name="fleet")
+        await guarded(release099.judge_schedules, client, live_single, events, since,
+                      name="fleet")
 
     return write_report()
 
@@ -2958,6 +3124,9 @@ def write_report():
         "checks": [asdict(c) for c in REPORT.checks],
         "requests": REPORT.requests,
         "jobs": REPORT.jobs,
+        "latency_ms": REPORT.latency,
+        "by_minute": REPORT.minutes,
+        "chaos": REPORT.chaos,
         "redaction": REPORT.redaction,
         "run_id": RUN_ID,
         "duration_secs": round(time.time() - REPORT.started, 1),
@@ -2996,4 +3165,6 @@ def write_report():
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    # Under its own name, so release099.py shares this REPORT and TOKENS.
+    import driver
+    sys.exit(asyncio.run(driver.main()))

@@ -2,7 +2,8 @@
 
 A Docker fleet that runs the two `platform_commerce*` examples across
 all three dialects, under sustained load, and asserts one named check
-per behaviour change since 0.57.0.
+per behaviour change it covers: 0.58 to 0.61, and 0.99.0. The releases in
+between have no checks of their own here.
 
 It exists because every fix in the 0.57.x train was verified **in
 isolation**, by a test written for that one issue. Nothing had run them
@@ -13,6 +14,7 @@ together, under load, against real infrastructure.
 ```bash
 export RUSTANGO_SESSION_SECRET="$(openssl rand -base64 32)"
 export RUSTANGO_SECRET_KEY="$(openssl rand -base64 32)"        # SSO secrets at rest
+export RUSTANGO_TENANT_ROLE_SECRET="$(openssl rand -base64 32)" # tenant database logins
 export SOAK_SERVICE_TOKEN_SECRET="$(openssl rand -base64 32)"  # #1538 probe
 
 # ~25 min of image builds the first time; the BuildKit cache is shared
@@ -20,7 +22,10 @@ export SOAK_SERVICE_TOKEN_SECRET="$(openssl rand -base64 32)"  # #1538 probe
 docker compose -f docker/soak/docker-compose.yml build
 
 docker compose -f docker/soak/docker-compose.yml up -d
-docker compose -f docker/soak/docker-compose.yml --profile driver up driver
+export SOAK_CHAOS=1            # the driver waits for the chaos script
+docker compose -f docker/soak/docker-compose.yml --profile driver up driver &
+python3 docker/soak/chaos.py   # breaks things during the load, samples memory
+wait
 
 # Log scan (#1610), ERROR lines, bootstrap exits, Playwright merge:
 python3 docker/soak/finalize.py --out /tmp/soak-report
@@ -28,7 +33,7 @@ python3 docker/soak/finalize.py --out /tmp/soak-report
 
 `finalize.py` merges `playwright.json` from the browser agent if it finds
 one (`--playwright PATH`, `docker/soak/soak-results/`, or the
-`soak-results` volume), and prints one table: every 0.58.0 fix, its
+`soak-results` volume), and prints one table: every covered change, its
 checks, and the verdict per instance. A fix with no check row prints as
 `MISSING` and fails the run.
 
@@ -36,13 +41,48 @@ checks, and the verdict per instance. A fix with no check row prints as
 profile so bringing the stack up does not start a 30-minute run.
 
 Knobs: `SOAK_DURATION_SECS` (1800), `SOAK_CONCURRENCY` (24),
-`SOAK_TENANTS` (20), `SOAK_FAIL_RATIO_PCT` (2). Every published port
+`SOAK_TENANTS` (20), `SOAK_FAIL_RATIO_PCT` (2), `SOAK_CHAOS` (0),
+`SOAK_BUILD_JOBS` (cargo's `-j` in the image builds). With little memory,
+set `COMPOSE_PARALLEL_LIMIT=1` for the build. Every published port
 takes an override (`SOAK_PG_PORT`, `SOAK_MY_PORT`, `SOAK_REDIS_PORT`,
 `SOAK_MINIO_PORT`, `SOAK_MINIO_CONSOLE_PORT`, `SOAK_IDP_PORT`,
 `SOAK_SINGLE_{PG,MY,SQ}_PORT`, `SOAK_SAAS_{PG,MY,SQ}_PORT`), e.g.
 `SOAK_MY_PORT=3506` when the root compose holds 3406. `SOAK_INSTANCES=single-sq,saas-sq`
 runs the driver against a subset (the edge instances are
 `saas-pg-edge` and `single-pg-edge`).
+
+## Chaos, second processes and growth
+
+`chaos.py` runs on the host, needs only Python, and touches only this
+project's containers. It waits for the load phase, runs its steps one after
+another, and records the start and end of each one:
+
+| step | what happens |
+|---|---|
+| `kill-worker-pg`, `kill-worker-my` | `docker kill` a worker while it holds jobs, then start it |
+| `crash-web-pg`, `crash-web-saas-my` | `docker kill` a web process, then start it |
+| `rolling-saas-pg`, `rolling-single-my` | restart the two web processes one after the other |
+| `pause-pg`, `pause-my` | the database hangs for 15 seconds |
+| `pause-registry-my` | only the tenant registry hangs (`registry-my` is a TCP proxy in front of it) |
+| `restart-pg`, `restart-redis` | the server restarts |
+
+`--steps a,b` picks some, `--steps none` only takes the samples, `--gap`
+sets the seconds between two steps. The driver judges every request by the
+step it fell into: in an outage 503 and 504 are right, 500 never is.
+Without `SOAK_CHAOS=1` the chaos checks are NOT-COVERED.
+
+`web-*-b` and `worker-*-b` are second processes on the same database.
+
+After the load the driver compares three records of the jobs: the orders it
+confirmed, the queue tables, and the run history.
+
+Every few seconds `chaos.py` samples memory, open files and database
+connections. `finalize.py` prints start, peak and end, and fails a process
+that keeps growing after the first five minutes. A run shorter than that
+reports growth as NOT-COVERED.
+
+`python3 docker/soak/test_analysis.py` tests the arithmetic behind these
+verdicts, without a fleet.
 
 ## Reading the log
 
@@ -62,6 +102,9 @@ retry (`attempts=1`).
 
 `ERROR` is reserved for a failure nobody asked for. If the log has one,
 that is the finding.
+
+Lines inside a chaos step on the part it broke are expected; `finalize.py`
+leaves them out of the ERROR check.
 
 That split is deliberate. At a 10% injection rate and ERROR severity the
 fleet produced **6308 ERROR lines in five minutes** — every one an
@@ -91,7 +134,7 @@ that a check which cannot run must never report a pass.
 picks its dialect at run time from `DATABASE_URL`, so one image covers
 the matrix.
 
-`platform_commerce_saas` cannot. X`sqlx::Postgres` whenever the `postgres` feature is on
+`platform_commerce_saas` cannot. It uses `sqlx::Postgres` whenever the `postgres` feature is on
 (`tenancy/pools.rs`), so a tenancy build's *registry* dialect is fixed
 at compile time — hence one SaaS image per dialect, each built with
 exactly one backend feature. That is a real property of the framework,
@@ -101,7 +144,8 @@ not a packaging choice.
 
 **Connections.** `TENANT_POOL_*` sizes each tenant pool (6) and caps
 the cache at 8, below the 20 tenants on purpose so the run forces pool
-eviction (#1527). `max_connections=600` on `pg` and
+eviction (#1527). That rebuilds more pools than the default 600 a minute, so
+`TENANT_POOL_BUILDS_PER_MINUTE: "0"` lifts that limit. `max_connections=600` on `pg` and
 `--max-connections=1200` on `my` stay well above the draw, so an
 exhaustion failure is the app's, not this file's.
 
@@ -110,12 +154,10 @@ is 10s, `PgJobQueue::shutdown` gives each in-flight job a hard-coded 5s,
 and `Cli::on_shutdown` runs *after* the server drains. Ten seconds
 reliably SIGKILLs mid-drain and loses exactly the jobs being counted.
 
-**Tenant databases.** rustango does not create them — `provision.rs`
-says "database-mode tenants bring their own database", and preflight
-creates and drops a table to prove migrations can run, so a missing
-database fails provisioning outright. `bootstrap.sh` pre-creates the
-MySQL ones with a single wildcard grant. Postgres schema mode and
-SQLite's `?mode=rwc` need nothing.
+**Tenant databases.** The 20 fixed tenants bring their own: `initdb/my.sql`
+creates the MySQL ones. The tenants the driver makes during the run go
+through the console's New tenant page, which creates the database on the
+saved server `main` (MySQL, SQLite) or a schema (Postgres).
 
 **Resolver convergence.** Sleep, do not poll. Negative results are
 cached for 30s, so probing a tenant host too early poisons the cache and
@@ -158,7 +200,7 @@ Shifted, because this stack is meant to run *alongside* the repo-root
 | idp (fake OIDC + webhook sink) | 19000 | 9000 |
 
 `web-saas-pg-edge` and `web-single-pg-edge` publish nothing: they are
-second processes on the Postgres databases with the settings a shared
+extra processes on the Postgres databases with the settings a shared
 instance cannot carry (HTTPS redirect, access log off, 1 ms hash wait,
 20 s lock, admin global login limit 30). Only the driver talks to them.
 
@@ -244,10 +286,7 @@ The browser reaches `tNN.soak.localhost`, `soak.localhost` and
 `single.localhost` through `--host-resolver-rules`. `*.localhost` is a
 secure context, so the fleet's `Secure` cookies work over plain HTTP.
 
-Fixtures: the tenant admin cannot create users (its create form drops
-the read-only `password_hash`), so `t01` needs `pw-csrf`, `pw-sso-super`
-(superusers) and `pw-lock`, `pw-chg`, `pw-sso-user`, `pw-sso-staff`,
-`pw-shared`, each with password `soak-<name>-pw`. The suite changes
+Fixtures: `bootstrap.sh` makes the `pw-*` users on `t01`. The suite changes
 passwords back when it is done. The bare admin makes its own users. A
 lock lasts 15 minutes, so a rerun inside that reports the lock check
 NOT-COVERED.

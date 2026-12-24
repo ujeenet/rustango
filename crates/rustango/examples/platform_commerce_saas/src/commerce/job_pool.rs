@@ -5,10 +5,19 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use rustango::jobs::{JobCtx, JobError, TenantJobs};
+use rustango::jobs::{JobCtx, JobError, QueueLimits, QueueName, RunHistory, TenantJobs};
 use rustango::sql::Pool;
 
 use super::jobs;
+
+/// The queue for slow work, apart from the one without a name.
+///
+/// # Panics
+/// Never: the name is valid.
+#[must_use]
+pub fn bulk() -> QueueName {
+    QueueName::new("bulk").expect("a valid queue name")
+}
 
 /// The tenant workers, with every job type and the dead-letter log.
 ///
@@ -16,8 +25,15 @@ use super::jobs;
 /// Another process's dispatch is found within `idle_poll_max`; the
 /// server's own dispatches wake their tenant at once.
 pub async fn tenant_jobs() -> TenantJobs {
+    let at_most = |n| NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN);
+    let workers = jobs::workers();
     let tj = TenantJobs::new()
-        .per_tenant(NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN))
+        .workers(at_most(workers))
+        .per_tenant(at_most(2))
+        // One slow job per tenant, on half of the workers.
+        .queue(QueueLimits::new(bulk()).workers(at_most(workers / 2)))
+        .reclaim_stuck_after(jobs::reclaim_after())
+        .run_history(RunHistory::new())
         .idle_poll_max(Duration::from_secs(5));
     jobs::register_all(&tj).await;
     tj.on_dead_letter(|dl| async move {

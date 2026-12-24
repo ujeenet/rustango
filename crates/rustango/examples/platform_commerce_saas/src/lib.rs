@@ -48,5 +48,9 @@ pub fn pool_config_from_env() -> rustango::tenancy::TenantPoolsConfig {
     if let Some(n) = var("TENANT_POOL_SCOPED_CACHE_MAX") {
         cfg.max_cached_scoped_pools = n as usize;
     }
+    // `0` lifts the limit.
+    if let Some(n) = var("TENANT_POOL_BUILDS_PER_MINUTE") {
+        cfg.max_pool_builds_per_minute = n;
+    }
     cfg
 }
