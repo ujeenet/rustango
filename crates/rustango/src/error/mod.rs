@@ -525,11 +525,6 @@ mod into_response {
         }
     }
 
-    /// A server fault: logged, and its text withheld from the body.
-    fn server_fault(err: &RustangoError) -> ApiError {
-        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "RustangoError", err)
-    }
-
     /// A failed database call: 503 when it can work later, else 409 or 500.
     fn database_fault(e: &crate::sql::ExecError) -> ApiError {
         ApiError::database("RustangoError", e, StatusCode::INTERNAL_SERVER_ERROR)
@@ -562,7 +557,7 @@ mod into_response {
             RustangoError::Job(crate::jobs::JobError::Store(e)) => database_fault(&e),
             #[cfg(feature = "auth_flows")]
             RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(_)) => {
-                server_fault(&err)
+                ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "RustangoError", &err)
             }
             #[cfg(feature = "passwords")]
             RustangoError::Password(crate::auth::passwords::PasswordError::Busy) => {

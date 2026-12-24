@@ -271,6 +271,7 @@ impl ApiError {
     }
 
     /// A failure the client did not cause: [`Self::try_later`], else a logged `500`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn fault<E>(context: &str, e: &E) -> Self
     where
         E: crate::sql::RetryError + std::fmt::Display,
@@ -279,7 +280,8 @@ impl ApiError {
             .unwrap_or_else(|| Self::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e))
     }
 
-    /// [`Self::fault`] for a page: its `500` is plain text.
+    /// The same for a page: its `500` is plain text.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
     pub(crate) fn page_fault<E>(context: &str, e: &E) -> Response
     where
         E: crate::sql::RetryError + std::fmt::Display,

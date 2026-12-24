@@ -112,6 +112,12 @@ impl IntoResponseParts for KeepBody {
 /// Give a framework JSON error a [`Message`], so a browser that loads it as
 /// a page sees an error page. For routes that serve pages, not for an API.
 /// A response with its own words, or that is no JSON error, stays as it is.
+#[cfg(any(
+    feature = "admin",
+    feature = "template_views",
+    feature = "tenancy",
+    feature = "_http_layers"
+))]
 pub(crate) fn with_page_words(mut res: Response) -> Response {
     let json = res
         .headers()
