@@ -100,6 +100,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **MariaDB keeps dates before 1970 and after January 2038.** A `DateTime<Utc>` outside that range was saved as NULL without an error, and a filter with one found nothing. MySQL, PostgreSQL and SQLite were not affected. Rows saved before this release stay NULL: check nullable date-time columns that can hold such dates.
 - **Tenant job workers start every job they find.** One look at a tenant started only one job, so a short job waited for a long one to end when another process had sent both, also in another queue or with a free place (`per_tenant`).
 - A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
 - A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.

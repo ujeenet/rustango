@@ -1998,6 +1998,29 @@ async fn calls_after_a_set_operation(pool: &Pool) {
     assert_eq!(docs.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 3]);
 }
 
+/// Dates a MySQL `TIMESTAMP` cannot hold are stored, and found again: MariaDB
+/// made them NULL.
+async fn dates_outside_1970_to_2038_are_kept(pool: &Pool) {
+    let days =
+        [1905, 1969, 2024, 2039, 2150].map(|y| Utc.with_ymd_and_hms(y, 7, 3, 4, 5, 6).unwrap());
+    for (id, at) in (1..).zip(days) {
+        let ev = Ev {
+            id,
+            at: Some(at),
+            d: None,
+        };
+        ev.insert(pool).await.expect("insert");
+        let found = Ev::objects().where_(Ev::at.eq(Some(at))).fetch(pool).await;
+        let found: Vec<_> = found.expect("fetch").iter().map(|e| (e.id, e.at)).collect();
+        assert_eq!(found, [(id, Some(at))]);
+    }
+    let late = Ev::objects()
+        .where_(Ev::at.gt(Some(days[2])))
+        .count(pool)
+        .await;
+    assert_eq!(late.expect("count"), 2);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -2020,6 +2043,7 @@ tri_dialect_test! {
         page_past_the_end_keeps_its_total,
         date_buckets_are_utc,
         date_buckets_skip_nulls,
+        dates_outside_1970_to_2038_are_kept,
         window_columns_beside_a_join,
         like_lookups_match_case,
         concat_with_null_is_null,

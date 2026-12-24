@@ -168,7 +168,9 @@ pub(crate) fn bind_my<'q, Q: Bind<'q, sqlx::MySql>>(
             SqlValue::F64(v) => q.push(v),
             SqlValue::Bool(v) => q.push(v),
             SqlValue::String(v) => q.push(v),
-            SqlValue::DateTime(v) => q.push(v),
+            // As DATETIME: sqlx sends a `DateTime<Utc>` as TIMESTAMP, which
+            // ends in 2038, and MariaDB stores NULL for any date outside it.
+            SqlValue::DateTime(v) => q.push(v.naive_utc()),
             SqlValue::Date(v) => q.push(v),
             SqlValue::Time(v) => q.push(v),
             // The column is CHAR(36); sqlx would send `Uuid` as 16 raw bytes.
