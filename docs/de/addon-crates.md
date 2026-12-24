@@ -50,7 +50,7 @@ zehn Servern.
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin-staff"] }
 ```
 
 Folge der Anleitung: [Zeitpläne](schedules.md). **Soll ein Job nur einmal laufen**, jetzt oder morgen? Dafür brauchst du

@@ -13,7 +13,7 @@ This runs work again and again: every few minutes in the process, or at cron tim
 `scheduler` (in `batteries`). The crate:
 
 ```toml
-rustango-schedules = { version = "0.1", features = ["postgres", "admin"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin"] }
 ```
 
 ## Example

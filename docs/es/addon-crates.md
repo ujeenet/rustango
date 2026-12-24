@@ -49,7 +49,7 @@ empieza una sola vez, también con diez servidores.
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin-staff"] }
 ```
 
 Sigue la guía: [Horarios](schedules.md). **¿Necesitas un trabajo una sola vez**, ahora o mañana? No necesitas ningún

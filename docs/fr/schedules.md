@@ -81,7 +81,7 @@ Les planifications ont besoin de la file de tâches en base de données (`Databa
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["sqlite", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["sqlite", "admin-staff"] }
 ```
 
 Choisissez la base de données de votre application et les pages voulues :

@@ -16,7 +16,7 @@ it next to rustango and name the same database:
 
 ```toml
 [dependencies]
-rustango = { version = "0.98", features = ["batteries", "postgres"] }
+rustango = { version = "0.99", features = ["batteries", "postgres"] }
 rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
 ```
 

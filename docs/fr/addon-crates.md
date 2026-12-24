@@ -50,7 +50,7 @@ exécution démarre une seule fois, même avec dix serveurs.
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin-staff"] }
 ```
 
 Suivez le guide : [Planifications](schedules.md). **Une tâche à lancer une seule fois**, maintenant ou demain ? Aucun

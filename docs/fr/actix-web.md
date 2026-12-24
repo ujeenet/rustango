@@ -90,7 +90,7 @@ edition = "2021"
 
 [dependencies]
 # Pick one or more: "postgres", "mysql", "sqlite". "cache" gives DatabaseCache.
-rustango = { version = "0.98", default-features = false, features = ["postgres", "cache"] }
+rustango = { version = "0.99", default-features = false, features = ["postgres", "cache"] }
 actix-web = { version = "4", default-features = false, features = ["macros", "cookies"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

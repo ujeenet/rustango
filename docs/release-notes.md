@@ -25,7 +25,7 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
-### 0.99.0 (unreleased)
+### 0.99.0 (2026-12-24)
 
 This is the last release that may break your code before 1.0. API errors become clear and the same everywhere, you can trace slow requests, and runtime models move to their own crate. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0990) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.0)
 

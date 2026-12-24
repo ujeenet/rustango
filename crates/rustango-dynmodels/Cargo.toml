@@ -29,7 +29,7 @@ admin = ["rustango/admin", "dep:async-trait", "dep:axum"]
 tenancy = ["rustango/tenancy", "dep:async-trait", "dep:axum"]
 
 [dependencies]
-rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["_dynmodels"] }
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["_dynmodels"] }
 async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 chrono = { workspace = true }
@@ -39,7 +39,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["testkit"] }
 rust_decimal = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -47,7 +47,7 @@ jobs may run. People change the times in the admin, without a new release. Each 
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin-staff"] }
 ```
 
 Follow the guide: [Schedules](schedules.md). **Do you need a job only once**, now or tomorrow? You need no add-on: see

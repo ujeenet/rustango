@@ -5,7 +5,9 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [Unreleased]
 
-The first version, 0.1.0. It needs rustango 0.99.
+## [0.1.0] — 2026-12-24
+
+The first version. It needs rustango 0.99.
 
 ### Added
 

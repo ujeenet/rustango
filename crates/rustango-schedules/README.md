@@ -15,7 +15,7 @@ Your code says **what** may run. The stored rows say **when**. However many serv
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["sqlite", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["sqlite", "admin-staff"] }
 ```
 
 Choose your database: `postgres`, `mysql` or `sqlite`. Other features: `admin` (the pages), `admin-staff` (the pages, with

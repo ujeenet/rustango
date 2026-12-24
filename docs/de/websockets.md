@@ -306,7 +306,7 @@ Abonnent, und ein Client, der weiter als `capacity` zurückfällt, erhält ein
 
 ```toml
 # Cargo.toml — both are in `batteries`, not in the default set.
-rustango = { version = "0.98", features = ["sse", "websocket"] }
+rustango = { version = "0.99", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — der `EventBus`-Broadcast-Bus (keine zusätzlichen Abhängigkeiten).

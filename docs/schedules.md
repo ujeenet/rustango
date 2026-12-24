@@ -79,7 +79,7 @@ Schedules need the job queue that lives in the database (`DatabaseJobQueue`). Th
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["sqlite", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["sqlite", "admin-staff"] }
 ```
 
 Pick the database your app uses, and the pages you want:

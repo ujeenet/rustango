@@ -37,7 +37,7 @@ Das ist fast immer das, was du willst, und genau deshalb ist der Installationsbe
 Wissen solltest du es, wenn du bewusst ein älteres Release willst — um zu einem Projekt zu passen, das bereits darauf läuft, oder um einen Fehlerbericht zu reproduzieren. Pinne den Generator, nicht das Projekt:
 
 ```sh
-cargo install cargo-rustango --version 0.98.0
+cargo install cargo-rustango --version 0.99.0
 ```
 
 Welchen du hast, prüfst du mit `cargo rustango --version`. Später aktualisieren ist derselbe Befehl mit `--force`, und das wirkt sich nur auf Projekte aus, die du danach generierst — der Pin eines bestehenden Projekts ist eine Zeile in dessen eigener `Cargo.toml`, die du selbst änderst.
@@ -171,7 +171,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.98", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.99", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

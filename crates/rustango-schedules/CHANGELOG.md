@@ -5,6 +5,10 @@ All notable changes to `rustango-schedules`. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-24
+
+It needs rustango 0.99.
+
 ### Fixed
 
 - A run whose job the database fails to store, for example on a lock timeout, is tried again by the next clock. Before, it was recorded as "Task missing" and skipped (needs rustango 0.99).

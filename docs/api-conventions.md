@@ -423,7 +423,7 @@ into one list, means anyone opting in has to know all thirty-eight.
 To trim a binary that doesn't need everything, opt out of the defaults and list only what you use:
 
 ```toml
-rustango = { version = "0.98", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.99", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

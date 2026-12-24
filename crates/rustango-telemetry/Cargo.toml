@@ -33,7 +33,7 @@ email = ["rustango/email"]
 login = ["rustango/signals"]
 
 [dependencies]
-rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["config", "http-client", "manage"] }
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["config", "http-client", "manage"] }
 axum = { workspace = true, features = ["matched-path"] }
 bytes = { version = "1", optional = true }
 chrono = { workspace = true, optional = true }
@@ -59,7 +59,7 @@ flate2 = "1"
 log = "0.4"
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
 prost = "0.14"
-rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["jobs-postgres", "testkit"] }
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["jobs-postgres", "testkit"] }
 serde_json = { workspace = true }
 stats_alloc = "0.1"
 tempfile = "3"
