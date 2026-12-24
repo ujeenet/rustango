@@ -32,6 +32,16 @@ pub enum SqlError {
     #[non_exhaustive]
     TypedJsonPath { reason: &'static str },
 
+    /// A total or group key whose arithmetic gives another result per backend.
+    #[error("total or group key: {reason}")]
+    #[non_exhaustive]
+    Arithmetic { reason: &'static str },
+
+    /// A [`bucket`](crate::core::funcs::bucket) over something it cannot cut.
+    #[error("date bucket: {reason}")]
+    #[non_exhaustive]
+    DateBucket { reason: &'static str },
+
     /// `Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`.
     #[error("`Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`")]
     JsonOpRequiresJson,
@@ -1208,11 +1218,10 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 /// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
 #[cfg(feature = "_axum")]
 pub(crate) fn note_stale(e: &ExecError) {
-    #[cfg(feature = "_dynmodels")]
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     if e.is_stale_schema() {
         let _ = STALE_SCHEMA.try_with(|c| c.set(true));
     }
-    #[cfg(not(feature = "_dynmodels"))]
     let _ = e;
 }
 

@@ -286,6 +286,8 @@ async fn each_codename_opens_its_routes(pool: &Pool) {
     }
     // The last one of the code's own cannot go; one made by hand can.
     let (cookie, _) = login(&app, pool, Some(&["view", "delete"])).await;
+    let page = send(&app, "GET", "/sched_schedule", "", &cookie).await.body;
+    assert!(page.contains(">Schedules</h3>"), "the menu heading: {page}");
     let r = send(&app, "POST", &one("/delete"), "", &cookie).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert!(r.body.contains("switch it off"), "{}", r.body);

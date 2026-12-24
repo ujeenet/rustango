@@ -183,7 +183,7 @@ mod pg {
 
     /// The table's oid as a subquery, and its binds: `$1` the table, `$2`
     /// its schema when placed (a schema that does not exist finds nothing).
-    fn oid(at: &TableRef) -> (String, Vec<SqlValue>) {
+    pub(super) fn oid(at: &TableRef) -> (String, Vec<SqlValue>) {
         let ns = if at.schema.is_some() {
             "to_regnamespace($2)"
         } else {
@@ -433,7 +433,8 @@ mod my {
         };
         // MariaDB has no functional indexes nor unenforced checks, so no
         // `STATISTICS.EXPRESSION` / `TABLE_CONSTRAINTS.ENFORCED` (v1 FK repair reads here).
-        let (expression, enforced) = if crate::sql::mysql::is_mariadb(&version) {
+        let mariadb = crate::sql::mysql::is_mariadb(&version);
+        let (expression, enforced) = if mariadb {
             ("NULL", "1")
         } else {
             (
@@ -492,9 +493,14 @@ mod my {
                             raw_type
                         },
                         nullable: nullable.eq_ignore_ascii_case("YES"),
-                        default: default
-                            .filter(|_| generated.is_none())
-                            .map(|d| norm::mysql_catalog_default_sql(&d, &data_type, &extra)),
+                        default: default.filter(|_| generated.is_none()).and_then(|d| {
+                            if mariadb {
+                                return crate::migrate::inspectdb::mariadb_default_sql(
+                                    &d, &data_type,
+                                );
+                            }
+                            Some(norm::mysql_catalog_default_sql(&d, &data_type, &extra))
+                        }),
                         generated,
                         comment: Some(comment).filter(|c| !c.is_empty()),
                         auto: up.contains("AUTO_INCREMENT"),
@@ -1354,4 +1360,101 @@ pub(crate) async fn triggers_on(pool: &Pool, at: &TableRef) -> Result<Vec<String
     );
     let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
     Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// What reads or points at a table, by name.
+#[cfg(feature = "_dynmodels")]
+#[derive(Debug, Default)]
+pub(crate) struct UsedBy {
+    pub(crate) views: Vec<String>,
+    /// Other tables with a foreign key to it.
+    pub(crate) tables: Vec<String>,
+}
+
+/// The views and tables that use the table at `at`, in its own schema or
+/// database (PG: in any schema).
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn used_by(pool: &Pool, at: &TableRef) -> Result<UsedBy, CatalogError> {
+    let names = |rows: Vec<(String,)>| rows.into_iter().map(|r| r.0).collect();
+    Ok(match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            let (oid, binds) = pg::oid(at);
+            let views = format!(
+                "SELECT DISTINCT v.relname::text FROM pg_depend d \
+                 JOIN pg_rewrite r ON r.oid = d.objid JOIN pg_class v ON v.oid = r.ev_class \
+                 WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass \
+                 AND d.refobjid = {oid} AND v.oid <> d.refobjid ORDER BY 1"
+            );
+            let tables = format!(
+                "SELECT DISTINCT c.relname::text FROM pg_constraint k \
+                 JOIN pg_class c ON c.oid = k.conrelid \
+                 WHERE k.contype = 'f' AND k.confrelid = {oid} AND k.conrelid <> k.confrelid ORDER BY 1"
+            );
+            UsedBy {
+                views: names(raw_query_pool(&views, binds.clone(), pool).await?),
+                tables: names(raw_query_pool(&tables, binds, pool).await?),
+            }
+        }
+        DialectKind::Mysql => {
+            let (schema, mut binds) = match &at.schema {
+                Some(s) => ("?", vec![SqlValue::from(s.clone())]),
+                None => ("DATABASE()", Vec::new()),
+            };
+            let views = format!(
+                "SELECT CAST(TABLE_NAME AS CHAR), CAST(VIEW_DEFINITION AS CHAR) \
+                 FROM information_schema.VIEWS WHERE TABLE_SCHEMA = {schema} ORDER BY 1"
+            );
+            let views: Vec<(String, Option<String>)> =
+                raw_query_pool(&views, binds.clone(), pool).await?;
+            // The server stores every name in a view quoted.
+            let quoted = format!("`{}`", at.table.to_lowercase());
+            let reads =
+                |sql: Option<String>| sql.is_some_and(|sql| sql.to_lowercase().contains(&quoted));
+            let tables = format!(
+                "SELECT DISTINCT CAST(TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE REFERENCED_TABLE_SCHEMA = {schema} AND REFERENCED_TABLE_NAME = ? \
+                 AND TABLE_NAME <> REFERENCED_TABLE_NAME ORDER BY 1"
+            );
+            binds.push(SqlValue::from(at.table.clone()));
+            UsedBy {
+                views: views
+                    .into_iter()
+                    .filter_map(|(name, sql)| reads(sql).then_some(name))
+                    .collect(),
+                tables: names(raw_query_pool(&tables, binds, pool).await?),
+            }
+        }
+        DialectKind::Sqlite => {
+            let views: Vec<(String, String)> = raw_query_pool(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY 1",
+                Vec::new(),
+                pool,
+            )
+            .await?;
+            let reads = |sql: &str| match norm::tokenize(DialectKind::Sqlite, sql) {
+                Ok(toks) => toks
+                    .iter()
+                    .filter_map(|t| ident(&t.tok))
+                    .any(|n| n.eq_ignore_ascii_case(&at.table)),
+                // A view it cannot read counts as one that uses the table.
+                Err(_) => true,
+            };
+            let tables = "SELECT DISTINCT m.name FROM sqlite_master m, \
+                          pragma_foreign_key_list(m.name) f WHERE m.type = 'table' \
+                          AND lower(f.\"table\") = lower(?) AND lower(m.name) <> lower(f.\"table\") \
+                          ORDER BY 1";
+            UsedBy {
+                views: views
+                    .into_iter()
+                    .filter_map(|(name, sql)| reads(&sql).then_some(name))
+                    .collect(),
+                tables: names(raw_query_pool(tables, t(&at.table), pool).await?),
+            }
+        }
+        #[allow(unreachable_patterns)]
+        other => return Err(CatalogError(format!("no catalog reader for {other:?}"))),
+    })
 }

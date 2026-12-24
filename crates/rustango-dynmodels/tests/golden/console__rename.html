@@ -1,0 +1,17 @@
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+<form method="post" action="/admin/dyn_table/1/rename" class="change-form">
+<input type="hidden" name="version" value="1">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Names</legend>
+  <div class="form-grid">
+    <div class="field f-3"><div class="field-head"><label for="label">Name</label></div><input type="text" id="label" name="label" maxlength="200" required value="&lt;b&gt;"><p class="help-text">The name people see. Nothing else changes with it.</p></div>
+    <div class="field f-3"><div class="field-head"><label for="name">Name in the database</label></div><input type="text" id="name" name="name" maxlength="60" value="&lt;b&gt;" autocapitalize="off" spellcheck="false"><p class="help-text">A new name also changes the address of the rows. Links, reports and code that use the old one stop working.</p></div>
+  </div>
+</fieldset>
+</div>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="/admin/dyn_table/1">Cancel</a>
+  <button type="submit" class="btn btn-primary">Rename</button>
+</div>
+</form>

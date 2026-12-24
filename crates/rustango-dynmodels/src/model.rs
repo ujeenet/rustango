@@ -9,11 +9,23 @@ use super::{DynIdent, DynModelError, SpecMismatchKind};
 use rustango::__dynmodels::{
     self as seam, Interner, Leak, LiveColumn, LiveTable, MappedType, Pinned, TablePlace, TenantPin,
 };
-use rustango::core::{FieldSchema, FieldType, ModelSchema, ModelScope};
+use rustango::core::{AdminConfig, FieldSchema, FieldType, ModelSchema, ModelScope, Relation};
 use rustango::sql::{DialectKind, Pool, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
 static DYN: Interner = Interner::new("dynmodels", 16 << 20);
+
+/// Room for one more shape of `columns` columns, asked before a table is made
+/// that nobody could then read.
+#[cfg(feature = "tables")]
+pub(crate) fn room_for(columns: usize) -> Result<(), DynModelError> {
+    // A field, its names and its default.
+    let bytes = (columns + 1) * (std::mem::size_of::<FieldSchema>() + 256);
+    if DYN.has_room(bytes) {
+        return Ok(());
+    }
+    Err(DynModelError::InternLimit { bytes: 16 << 20 })
+}
 
 /// A model for a table known only at runtime, bound to the pool it was read from.
 ///
@@ -78,6 +90,26 @@ impl DynModel {
         Self::interned(&shape, &place)
     }
 
+    /// [`Self::from_spec`] for the admin's pages: named `label`, without the
+    /// credential columns, so no page can show or write one.
+    #[cfg(feature = "console")]
+    pub(crate) async fn for_admin(
+        spec: &DynModelSpec,
+        opts: ReflectOptions,
+        about: AdminShape,
+        pool: &Pool,
+    ) -> Result<Self, DynModelError> {
+        guard_table(&spec.table)?;
+        precheck(spec, &opts)?;
+        let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
+        let live = read(&place, &spec.table).await?;
+        let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
+        shape.admin = Some(about);
+        let model = Self::interned(&shape, &place)?;
+        model.key()?;
+        Ok(model)
+    }
+
     fn interned(shape: &Shape, place: &TablePlace) -> Result<Self, DynModelError> {
         // A shared schema serves reads only.
         if let Some(logical) = place.shared() {
@@ -89,7 +121,7 @@ impl DynModel {
         }
         let key = serde_json::to_vec(shape).expect("a shape always serialises");
         let (schema, pin) = place
-            .model(&DYN, &key, |id, leak| shape.build(id, leak))
+            .model(&DYN, &key, |_, leak| shape.build(leak))
             .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
         let pk = schema.primary_key();
         Ok(Self { schema, pk, pin })
@@ -249,6 +281,17 @@ struct Shape {
     table: String,
     soft_delete: Option<String>,
     columns: Vec<Col>,
+    /// Set for the admin's own shape of the table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admin: Option<AdminShape>,
+}
+
+/// What the admin's own shape of a table adds.
+#[derive(serde::Serialize)]
+pub(crate) struct AdminShape {
+    pub(crate) label: String,
+    /// `(column, table it links to, that table's key)`.
+    pub(crate) links: Vec<(String, String, String)>,
 }
 
 #[derive(serde::Serialize)]
@@ -330,17 +373,55 @@ impl Col {
 }
 
 impl Shape {
-    /// `id` tells this shape from another one of the same table.
-    fn build(&self, id: &str, leak: &mut Leak<'_>) -> ModelSchema {
-        let fields: Vec<FieldSchema> = self.columns.iter().map(|c| c.field(leak)).collect();
-        let name = leak.str(&format!("__dyn:{}@{id}", self.table));
+    /// Named as its table: an error a person reads names the model.
+    fn build(&self, leak: &mut Leak<'_>) -> ModelSchema {
+        let mut fields: Vec<FieldSchema> = self.columns.iter().map(|c| c.field(leak)).collect();
+        // No admin page can show or write a column its model does not have.
+        if let Some(about) = &self.admin {
+            fields.retain(|f| !f.is_credential());
+            for (column, to, on) in &about.links {
+                if let Some(f) = fields.iter_mut().find(|f| f.column == column) {
+                    f.relation = Some(Relation::fk(leak.str(to), leak.str(on)));
+                }
+            }
+        }
+        let name = leak.str(&self.table);
         // The table's own name and schema are set by `TablePlace::model`.
         let mut schema = ModelSchema::new(name, name);
         schema.fields = leak.slice(fields);
         schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
         schema.scope = ModelScope::Tenant;
         schema.managed = false;
+        if let Some(about) = &self.admin {
+            self.dress_for_admin(&mut schema, about, leak);
+        }
         schema
+    }
+
+    /// What the admin's pages read beside the columns. `audit_track` puts the
+    /// audit entry in the write's own transaction.
+    fn dress_for_admin(&self, schema: &mut ModelSchema, about: &AdminShape, leak: &mut Leak<'_>) {
+        let label = leak.str(&about.label);
+        schema.name = label;
+        schema.verbose_name = Some(label);
+        schema.verbose_name_plural = Some(label);
+        schema.audit_track = Some(&[]);
+        let texts = || schema.fields.iter().filter(|f| f.ty == FieldType::String);
+        // A row is called by its first short text; without one, by its key.
+        schema.display = texts().find(|f| f.max_length.is_some()).map(|f| f.name);
+        // One line for a short text: the admin's own limit is for prose.
+        let lines = texts().filter(|f| f.max_length.is_some_and(|n| n <= 255));
+        let lines: Vec<_> = lines
+            .filter(|f| f.choices.is_none())
+            .map(|f| (f.name, "text"))
+            .collect();
+        let mut config = AdminConfig::DEFAULT;
+        config.formfield_overrides = leak.slice(lines);
+        config.actions = match self.soft_delete {
+            Some(_) => &["delete_selected", "restore_selected"],
+            None => &["delete_selected"],
+        };
+        schema.admin = leak.slice(vec![config]).first();
     }
 
     /// One key column a lookup can match when `keyed`, and a writable
@@ -441,6 +522,7 @@ fn reflect_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
+        admin: None,
     }
     .finish(kind, &live.name, keyed)
 }
@@ -514,6 +596,9 @@ fn spec_shape(
                 _ => col.max_length = Some(n).filter(|_| ty == FieldType::String),
             }
         }
+        if ty == FieldType::String && !sc.choices.is_empty() {
+            col.choices.clone_from(&sc.choices);
+        }
         // Add-only: data may hide a column, only code may un-hide one.
         if sc.secret {
             col.secret = Some(true);
@@ -524,6 +609,7 @@ fn spec_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
+        admin: None,
     }
     .finish(kind, &live.name, true)
 }

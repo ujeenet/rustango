@@ -34,6 +34,8 @@ What is new, and who needs it:
 - **Clear API errors.** A missing row is a 404, a duplicate a 409, and a busy or broken database a 503 with `Retry-After`. Every code is in the enum `ErrorCode`. The text of a server error goes to the log, never to the client. A browser gets an HTML error page. *For every API.* Guide: [Errors](api-conventions.md#errors).
 - **See where the time goes.** The new crate `rustango-telemetry` sends a trace for each request, job and query to tools such as Jaeger or Prometheus. It works with many pods and one server alike. *For finding slow pages.* Guide: [Telemetry](telemetry.md).
 - **Runtime models in their own crate.** Tables your users define at run time now live in `rustango-dynmodels`, with totals and groups. *For apps where users build their own tables.* Guide: [Runtime models](runtime-models.md#totals-and-groups).
+- **Let users build their own tables.** `TableEditor` makes real tables while the app runs: columns, relations, indexes and rules. It asks before data is lost, and it writes down who changed what. The feature `console` gives people admin pages for all of it, so they need no code. *For a data warehouse, or for "custom objects".* Guide: [Build a data warehouse](data-warehouse.md).
+- **Reports in one query.** Add up a formula such as price times quantity, and group by week, month or quarter, on any database. *For dashboards and sales reports.* Guide: [Totals over a formula](orm.md#totals-over-a-formula) and [Sales per month](orm.md#sales-per-month-date-buckets).
 - **The database address in parts.** Set `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, or `[database]` keys, in place of one long URL. *For Kubernetes and secret stores.* Guide: [Where the database is](database-tuning.md#where-the-database-is).
 - **Admin lists sort by a click** on a column header, and forms show a foreign key as a list to pick from. Guide: [The list view](admin.md#the-list-view).
 - **Shared ViewSet limits.** A throttle counts per signed-in user and is shared by all servers when you have a shared cache. Guide: [Permissions and throttling](viewsets.md#permissions-and-throttling).
@@ -46,6 +48,7 @@ What is new, and who needs it:
 What can break:
 
 - **Cookies are `Secure`** unless `RUSTANGO_ENV` is `dev` or `test`. Set it on your laptop. Guide: [Secure cookies](security.md#secure-cookies).
+- **`trunc_month` and friends are now `bucket`,** and give a date on every database.
 - **Runtime models moved.** Add the crate `rustango-dynmodels` and change `rustango::dynmodel` paths.
 - **`DB_HOST` and friends win over `DATABASE_URL`** when all of them are set.
 - **Use `rustango::env::load_dotenv()`** in place of `dotenvy::dotenv()`.

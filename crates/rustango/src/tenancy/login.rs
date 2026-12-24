@@ -108,7 +108,7 @@ pub async fn email_gaps(pool: &crate::sql::Pool) -> Result<EmailGaps, crate::sql
     use crate::core::aggregates::count_all;
     use crate::core::funcs::{lower, trim};
     use crate::core::{
-        AggregateExpr, AggregateQuery, Expr, Filter, Model as _, Op, SqlValue, WhereExpr,
+        AggregateExpr, AggregateQuery, Expr, Filter, GroupExpr, Model as _, Op, SqlValue, WhereExpr,
     };
     use crate::sql::fetch_aggregate_pool;
     let email = || trim(Expr::Column("email"));
@@ -128,7 +128,7 @@ pub async fn email_gaps(pool: &crate::sql::Pool) -> Result<EmailGaps, crate::sql
     // One row per email two or more users share, ignoring case and spaces.
     let mut q = AggregateQuery::new(User::SCHEMA, vec![("n".into(), count_all().into())]);
     q.where_clause = WhereExpr::Not(Box::new(blank));
-    q.group_by_exprs = vec![lower(email())];
+    q.group_by_exprs = vec![GroupExpr::hidden(lower(email()))];
     q.having = Some(WhereExpr::ExprCompare {
         lhs: Expr::Aggregate(Box::new(AggregateExpr::Count(None))),
         op: Op::Gt,

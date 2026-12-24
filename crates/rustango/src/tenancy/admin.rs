@@ -548,7 +548,7 @@ fn forbidden(msg: impl Into<String>) -> Response {
 async fn handle_request<DB: TenantDb>(
     req: Request<Body>,
     admin_router: Router,
-    pools: &TenantPools<DB>,
+    pools: &Arc<TenantPools<DB>>,
     registry_url: &str,
     resolver: &dyn OrgResolver,
     show_only: &Option<Vec<String>>,
@@ -1033,6 +1033,8 @@ async fn handle_request<DB: TenantDb>(
     if let Some(sess) = &admin_session {
         parts.extensions.insert(sess.clone());
     }
+    #[cfg(feature = "_dynmodels")]
+    crate::__dynmodels::DdlTarget::offer(&mut parts.extensions, pools, &org, &pool);
     parts.extensions.insert(admin_state);
     parts.extensions.insert(grant);
     // Hooks bind the session, and an impersonation, to this tenant.
@@ -2738,7 +2740,7 @@ mod resolver_error_tests {
         let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
-        let pools = TenantPools::<sqlx::Sqlite>::new(registry);
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
         let req = Request::builder().uri("/").body(Body::empty()).unwrap();
         let resp = handle_request(

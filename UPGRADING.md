@@ -155,6 +155,19 @@ untouched.
 
 ## 0.99.0
 
+- **`trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are gone: use `bucket`.** It gives a real date (`chrono::NaiveDate`) on every database. PostgreSQL gave a timestamp before, and MySQL and SQLite gave text, so a column you store it in should now be a `DATE`. `trunc_with_tz` stays.
+
+  | Before | After |
+  |---|---|
+  | `trunc_year(F("at"))` | `bucket(F("at"), DateKind::Year)` |
+  | `trunc_month(F("at"))` | `bucket(F("at"), DateKind::Month)` |
+  | `trunc_day(F("at"))`, `trunc_date(F("at"))` | `bucket(F("at"), DateKind::Day)` |
+
+  Import `rustango::core::funcs::bucket` and `rustango::core::DateKind`. Where an `Expr` is expected exactly, add `.into()`. `bucket` refuses a source that is not a known date or time: wrap it in `cast(…, FieldType::DateTime)`. The `ScalarFn` variants `TruncYear`, `TruncMonth` and `TruncDay` are gone too.
+- **`AggregateExpr` has one form for a total.** `AggregateExpr::Sum("price")`, `Count(None)` and the others still build one, so most code does not change. They are functions now, so a `match` or `matches!` on them does not compile: match `AggregateExpr::Agg { func: AggFunc::Sum, arg, .. }`, or `CountAll` for `COUNT(*)`; or compare with `==`.
+- **`AggregateQuery::group_by_exprs` holds `GroupExpr`.** Only for code that builds the query by hand: wrap each expression in `GroupExpr::hidden(expr)`, or `GroupExpr::named("key", expr)` to return its value.
+- **SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`**, as on PostgreSQL and MySQL. It was a `SqlValue::Decimal`, only in the rows of `.fetch()`.
+- **MySQL: `/` between two integers is a whole number in more places**, as on the other databases: also when one side is a `cast` to an integer, `length` or `extract_*`. Use `decimal_div` for the fraction.
 - **Reset passwords that were typed in an admin inline row.** This matters only if you registered an inline whose child is a user table with a password field, such as a custom user model. Such a row stored the password as typed, so that user could not sign in: set a new password on the user's own page, and replace the old one wherever else it is used. The audit log never held it.
 - **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
 - **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.

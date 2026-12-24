@@ -42,7 +42,7 @@ pub(crate) mod executor;
 mod foreign_key;
 mod geometry;
 mod hstore;
-mod literal;
+pub(crate) mod literal;
 pub mod m2m;
 #[cfg(feature = "tenancy")]
 pub(crate) mod tenant_conn;
@@ -107,6 +107,8 @@ pub(crate) use executor::{
 pub(crate) use writers::compile_insert_if_changed;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use writers::compile_insert_lock;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use writers::inline_condition;
 #[cfg(all(
     test,
     feature = "jobs-postgres",

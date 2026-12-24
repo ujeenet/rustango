@@ -1208,11 +1208,25 @@ pub(crate) fn sized_type_noop(
 pub(crate) struct At<'a> {
     schema: Option<&'a str>,
     placed: Option<&'a super::places::Placed>,
+    /// A dropped table takes nothing along: no `CASCADE`.
+    bare_drops: bool,
 }
 
 impl<'a> At<'a> {
     pub(crate) fn new(schema: Option<&'a str>, placed: Option<&'a super::places::Placed>) -> Self {
-        Self { schema, placed }
+        Self {
+            schema,
+            placed,
+            bare_drops: false,
+        }
+    }
+
+    /// The same places, where a table drop fails when something uses the table.
+    pub(crate) fn bare_drops(self, on: bool) -> Self {
+        Self {
+            bare_drops: on,
+            ..self
+        }
     }
 
     /// In `schema`, with no placed table.
@@ -1233,7 +1247,7 @@ impl<'a> At<'a> {
 
     /// The same places with no run schema: a name the backend resolves itself.
     pub(crate) fn placed_only(self) -> Self {
-        Self::new(None, self.placed)
+        Self::new(None, self.placed).bare_drops(self.bare_drops)
     }
 
     /// `table` in the run's schema, unless placed elsewhere or a shared
@@ -1778,7 +1792,7 @@ fn render_changes_split_inner(
                 // CASCADE is Postgres-only — MySQL's parser rejects the
                 // keyword and SQLite has no equivalent. (Mirrors the gate in
                 // `ddl::drop_table_sql_with_dialect` / `drop_all`.)
-                let cascade = if dialect.kind() == DialectKind::Postgres {
+                let cascade = if dialect.kind() == DialectKind::Postgres && !at.bare_drops {
                     " CASCADE"
                 } else {
                     ""

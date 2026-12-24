@@ -577,7 +577,7 @@ fn every_lib_module_with_a_mysql_arm_is_selected_in_the_ci_job() {
 }
 
 /// The runtime-model tests live in their crate's `src/`, so the job selects the
-/// whole package. The MariaDB row's exclusion (`- package(..)`) does not count.
+/// whole package.
 #[test]
 fn the_runtime_model_crate_runs_in_the_mysql_job() {
     let filter = "| package(=rustango-dynmodels)";

@@ -66,15 +66,17 @@ pub(crate) fn locked_for(
 }
 
 /// Fields a write leaves out: `readonly_fields`, plus the superuser-only
-/// ones for a non-superuser.
+/// ones for a non-superuser, and links to a table they may not view.
 pub(crate) struct LockedFields {
     pub(crate) readonly: &'static [&'static str],
     pub(crate) superuser_only: Vec<&'static str>,
+    /// Links to a runtime table the user may not view.
+    pub(crate) hidden_links: Vec<&'static str>,
 }
 
 impl LockedFields {
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.readonly.contains(&name) || self.superuser_only.contains(&name)
+        self.all().any(|n| n == name)
     }
 
     pub(crate) fn all(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -82,6 +84,7 @@ impl LockedFields {
             .iter()
             .copied()
             .chain(self.superuser_only.iter().copied())
+            .chain(self.hidden_links.iter().copied())
     }
 }
 

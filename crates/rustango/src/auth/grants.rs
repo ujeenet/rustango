@@ -77,6 +77,8 @@ pub(crate) fn model_codenames(s: &crate::core::ModelSchema) -> Vec<(String, Stri
 
 #[cfg(feature = "tenancy")]
 mod source;
+#[cfg(all(feature = "tenancy", feature = "_dynmodels"))]
+pub(crate) use source::has_app_source;
 #[cfg(feature = "tenancy")]
 pub use source::{
     set_grant_source, GrantQuery, GrantSource, GrantSourceError, PermissionSource,

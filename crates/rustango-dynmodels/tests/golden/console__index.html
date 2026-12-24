@@ -1,0 +1,20 @@
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+<form method="post" action="/admin/dyn_table/1/new-index" class="change-form">
+<input type="hidden" name="version" value="1">
+<fieldset class="form-fieldset">
+  <legend>Index</legend>
+  <p class="help-text empty-note">An index is like the index of a book: the database finds rows by these columns without reading all of them. Make one for columns you often search or sort by.</p>
+  <div class="form-grid">
+    
+    <div class="field f-3"><div class="field-head"><label for="column1">Column 1</label></div><select id="column1" name="column"><option value="">None</option><option value="city">city</option></select></div>
+    
+    <div class="field f-3"><div class="field-head"><label for="column2">Column 2</label><small>Optional</small></div><select id="column2" name="column"><option value="">None</option><option value="city">city</option></select></div>
+    
+    <div class="field"><label><input type="checkbox" name="unique"> No two rows may have the same values in all of these columns</label></div>
+  </div>
+</fieldset>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="/admin/dyn_table/1">Cancel</a>
+  <button type="submit" class="btn btn-primary">Add the index</button>
+</div>
+</form>

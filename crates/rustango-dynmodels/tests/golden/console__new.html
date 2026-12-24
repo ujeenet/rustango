@@ -1,0 +1,86 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+</style>
+
+
+<div class="error error-summary" role="alert"><div><strong>The table was not made.</strong> No &lt;b&gt;.</div></div>
+
+<form method="post" action="/admin/dyn_table/new" class="change-form" id="table-form">
+
+
+<button type="submit" name="_save" value="1" class="sr-only" tabindex="-1" aria-hidden="true">Create table</button>
+<style nonce="">
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
+</style>
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Table</legend>
+  <div class="form-grid">
+    <div class="field f-3"><div class="field-head"><label for="label">Name</label></div><input type="text" id="label" name="label" maxlength="200" required value=""><p class="help-text">Such as Customers.</p></div>
+    <div class="field f-3"><div class="field-head"><label for="name">Name in the database</label><small>Optional</small></div><input type="text" id="name" name="name" maxlength="60" value="" autocapitalize="off" spellcheck="false"><p class="help-text">Leave it empty to make it from the name. It starts with <code>ud_</code>.</p></div>
+  </div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Columns</legend>
+  <p class="help-text empty-note">One line is one column. The table gets its key, <code>id</code>, by itself. An empty line is left out.</p>
+  
+  <div class="form-grid dyn-line" role="group" aria-label="Column 1">
+    <div class="field f-2"><div class="field-head"><label for="c0_name">Column 1</label></div><input type="text" id="c0_name" name="c0_name" maxlength="60" value="" placeholder="Name"></div>
+    <div class="field f-2"><div class="field-head"><label for="c0_kind">Type</label></div><select id="c0_kind" name="c0_kind"><option value="text">Text</option><option value="long_text">Long text</option><option value="number">Whole number</option><option value="decimal" selected>Decimal number</option><option value="yes_no">Yes or no</option><option value="date">Date</option><option value="datetime">Date and time</option><option value="time">Time</option><option value="link">Link to a table</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c0_size">Length or digits</label></div><input type="text" id="c0_size" name="c0_size" maxlength="10" value="" placeholder="Text 200, decimal 12,2"></div>
+    <div class="field f-2 only-link"><div class="field-head"><label for="c0_target">Links to</label></div><select id="c0_target" name="c0_target"><option value="">No other table yet</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c0_default">Default</label></div><input type="text" id="c0_default" name="c0_default" maxlength="200" value="" placeholder="Used when a row leaves it empty"></div>
+    <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c0_required"> Required</label> <label><input type="checkbox" name="c0_unique"> No two the same</label> <button type="submit" name="_remove" value="0" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 1">Remove</button></div></div>
+  </div>
+  
+  <div class="form-grid dyn-line" role="group" aria-label="Column 2">
+    <div class="field f-2"><div class="field-head"><label for="c1_name">Column 2</label></div><input type="text" id="c1_name" name="c1_name" maxlength="60" value="" placeholder="Name"></div>
+    <div class="field f-2"><div class="field-head"><label for="c1_kind">Type</label></div><select id="c1_kind" name="c1_kind"><option value="text">Text</option><option value="long_text">Long text</option><option value="number">Whole number</option><option value="decimal">Decimal number</option><option value="yes_no">Yes or no</option><option value="date">Date</option><option value="datetime">Date and time</option><option value="time">Time</option><option value="link">Link to a table</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c1_size">Length or digits</label></div><input type="text" id="c1_size" name="c1_size" maxlength="10" value="" placeholder="Text 200, decimal 12,2"></div>
+    <div class="field f-2 only-link"><div class="field-head"><label for="c1_target">Links to</label></div><select id="c1_target" name="c1_target"><option value="">No other table yet</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c1_default">Default</label></div><input type="text" id="c1_default" name="c1_default" maxlength="200" value="" placeholder="Used when a row leaves it empty"></div>
+    <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c1_required"> Required</label> <label><input type="checkbox" name="c1_unique"> No two the same</label> <button type="submit" name="_remove" value="1" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 2">Remove</button></div></div>
+  </div>
+  
+  <div class="form-grid dyn-line" role="group" aria-label="Column 3">
+    <div class="field f-2"><div class="field-head"><label for="c2_name">Column 3</label></div><input type="text" id="c2_name" name="c2_name" maxlength="60" value="" placeholder="Name"></div>
+    <div class="field f-2"><div class="field-head"><label for="c2_kind">Type</label></div><select id="c2_kind" name="c2_kind"><option value="text">Text</option><option value="long_text">Long text</option><option value="number">Whole number</option><option value="decimal">Decimal number</option><option value="yes_no">Yes or no</option><option value="date">Date</option><option value="datetime">Date and time</option><option value="time">Time</option><option value="link">Link to a table</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c2_size">Length or digits</label></div><input type="text" id="c2_size" name="c2_size" maxlength="10" value="" placeholder="Text 200, decimal 12,2"></div>
+    <div class="field f-2 only-link"><div class="field-head"><label for="c2_target">Links to</label></div><select id="c2_target" name="c2_target"><option value="">No other table yet</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c2_default">Default</label></div><input type="text" id="c2_default" name="c2_default" maxlength="200" value="" placeholder="Used when a row leaves it empty"></div>
+    <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c2_required"> Required</label> <label><input type="checkbox" name="c2_unique"> No two the same</label> <button type="submit" name="_remove" value="2" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 3">Remove</button></div></div>
+  </div>
+  
+  <div class="card-body"><button type="submit" name="_add_line" value="1" class="btn btn-secondary btn-sm" formnovalidate>Add a column</button></div>
+</fieldset>
+
+<fieldset class="form-fieldset">
+  <legend>Who may see and edit this</legend>
+  <p class="help-text empty-note">Each role is a group of people. Superusers may always open the table.</p>
+
+<p class="help-text empty-note">Roles 1 to 2 of 5 are here, by name. Choose for the others on the table's own page, once it is made.</p>
+
+
+<div class="form-grid">
+
+  <div class="field f-3"><div class="field-head"><label for="role_1">&lt;b&gt;</label></div><select id="role_1" name="role_1"><option value="none">No access</option><option value="view" selected>See the rows</option><option value="edit">See, add and change rows</option><option value="all">See, add, change and delete rows</option></select></div>
+
+  <div class="field f-3"><div class="field-head"><label for="role_2">Mine</label><small>Your own role: ask a superuser</small></div><select id="role_2" name="role_2" disabled><option value="keep" selected>Leave as it is: add</option><option value="none">No access</option><option value="view">See the rows</option><option value="edit">See, add and change rows</option><option value="all">See, add, change and delete rows</option></select></div>
+
+</div>
+
+
+</fieldset>
+
+</div>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="/admin/dyn_table">Cancel</a>
+  <button type="submit" name="_save" value="1" class="btn btn-primary">Create table</button>
+</div>
+</form>

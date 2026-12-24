@@ -5400,7 +5400,7 @@ async fn atomic_mysql(
     before: &SchemaSnapshot,
     after: &SchemaSnapshot,
     at: At<'_>,
-    ledger: LedgerWrite<'_>,
+    ledger: Option<LedgerWrite<'_>>,
 ) -> Result<(), MigrateError> {
     // Refused before any DDL commits.
     if let Some(Operation::Callback(c)) = ops.iter().find(|op| matches!(op, Operation::Callback(_)))
@@ -5530,7 +5530,7 @@ async fn atomic_mysql(
         dropped.restored();
     }
     match ledger {
-        LedgerWrite::Insert(ledger) => {
+        Some(LedgerWrite::Insert(ledger)) => {
             crate::sql::audited::query(ledger_insert_sql(&crate::sql::MySql, ledger))
                 .bind(name)
                 .bind(chrono::Utc::now())
@@ -5538,13 +5538,14 @@ async fn atomic_mysql(
                 .await
                 .map_err(|e| stuck!(e))?
         }
-        LedgerWrite::Delete(ledger) => {
+        Some(LedgerWrite::Delete(ledger)) => {
             crate::sql::audited::query(format!("DELETE FROM {ledger} WHERE name = ?"))
                 .bind(name)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| stuck!(e))?
         }
+        None => return tx.commit().await.map_err(|e| stuck!(e)),
     };
     tx.commit().await.map_err(|e| stuck!(e))?;
     Ok(())
@@ -5625,7 +5626,7 @@ async fn atomic_sqlite(
     name: &str,
     ops: &[Operation],
     after: &SchemaSnapshot,
-    ledger: LedgerWrite<'_>,
+    ledger: Option<LedgerWrite<'_>>,
 ) -> Result<(), MigrateError> {
     // Refused before any range commits.
     if let Some(Operation::Callback(c)) = ops.iter().find(|op| matches!(op, Operation::Callback(_)))
@@ -5640,7 +5641,7 @@ async fn atomic_sqlite(
     let mut ddl_applied = 0usize;
     for (i, (range, rebuilds)) in segments.iter().enumerate() {
         let last = i + 1 == segments.len();
-        let ledger = last.then_some(ledger);
+        let ledger = ledger.filter(|_| last);
         let ran = atomic_sqlite_segment(
             sq,
             name,
@@ -5930,6 +5931,9 @@ async fn run_step_pool(
 /// `Executor<Database = sqlx::MySql>` can't share a single generic
 /// function without a Database-erased shim trait that doesn't ship
 /// in sqlx.
+///
+/// No `ledger`: the change of one runtime table, which no file records and
+/// whose drops take nothing along.
 async fn apply_atomic_pool(
     pool: &crate::sql::Pool,
     mig: &Migration,
@@ -5938,7 +5942,7 @@ async fn apply_atomic_pool(
         allow(unused_variables)
     )]
     before: &SchemaSnapshot,
-    ledger: &str,
+    ledger: Option<&str>,
     #[cfg_attr(
         not(any(feature = "postgres", feature = "mysql")),
         allow(unused_variables)
@@ -5955,7 +5959,7 @@ async fn apply_atomic_pool(
         not(any(feature = "postgres", feature = "mysql")),
         allow(unused_variables)
     )]
-    let at = At::new(schema.as_deref(), placed);
+    let at = At::new(schema.as_deref(), placed).bare_drops(ledger.is_none());
     #[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
     let dialect = pool.dialect();
     match pool {
@@ -6002,11 +6006,13 @@ async fn apply_atomic_pool(
                 for stmt in deferred_fks.into_iter().chain(moved) {
                     crate::sql::audited::query(stmt).execute(&mut *tx).await?;
                 }
-                crate::sql::audited::query(ledger_insert_sql(&crate::sql::Postgres, ledger))
-                    .bind(&mig.name)
-                    .bind(chrono::Utc::now())
-                    .execute(&mut *tx)
-                    .await?;
+                if let Some(ledger) = ledger {
+                    crate::sql::audited::query(ledger_insert_sql(&crate::sql::Postgres, ledger))
+                        .bind(&mig.name)
+                        .bind(chrono::Utc::now())
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 tx.commit().await?;
                 Ok(())
             }
@@ -6031,7 +6037,7 @@ async fn apply_atomic_pool(
                 before,
                 &mig.snapshot,
                 at,
-                LedgerWrite::Insert(ledger),
+                ledger.map(LedgerWrite::Insert),
             )
             .await?;
         }
@@ -6042,12 +6048,39 @@ async fn apply_atomic_pool(
                 &mig.name,
                 &mig.forward,
                 &mig.snapshot,
-                LedgerWrite::Insert(ledger),
+                ledger.map(LedgerWrite::Insert),
             )
             .await?;
         }
     }
     Ok(())
+}
+
+/// Run `changes` of one runtime table, which move `before` to `after`, as one
+/// atomic migration that no ledger records. The caller holds the lock.
+///
+/// # Errors
+/// As a migration; [`MigrateError::PartiallyApplied`] once MySQL committed a step.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn change_table(
+    pool: &crate::sql::Pool,
+    table: &str,
+    changes: Vec<super::SchemaChange>,
+    before: &SchemaSnapshot,
+    after: SchemaSnapshot,
+) -> Result<(), MigrateError> {
+    let mig = Migration {
+        name: table.to_owned(),
+        created_at: String::new(),
+        prev: None,
+        atomic: true,
+        scope: file::MigrationScope::Tenant,
+        replaces: Vec::new(),
+        merges: Vec::new(),
+        snapshot: after,
+        forward: changes.into_iter().map(Operation::Schema).collect(),
+    };
+    apply_atomic_pool(pool, &mig, before, None, None).await
 }
 
 /// Apply one migration without a transaction (the file's `atomic`
@@ -6628,7 +6661,7 @@ async fn apply_one_pool(
 ) -> Result<(), MigrateError> {
     refuse_duplicate_keys(pool, mig, At::new(None, placed)).await?;
     let ran = if mig.atomic {
-        apply_atomic_pool(pool, mig, before, ledger, placed).await
+        apply_atomic_pool(pool, mig, before, Some(ledger), placed).await
     } else {
         apply_nonatomic_pool(pool, mig, before, ledger, placed).await
     };
@@ -7048,7 +7081,7 @@ async fn unapply_atomic_pool(
                 &target.snapshot,
                 snapshot,
                 at,
-                LedgerWrite::Delete(ledger),
+                Some(LedgerWrite::Delete(ledger)),
             )
             .await?;
         }
@@ -7059,7 +7092,7 @@ async fn unapply_atomic_pool(
                 &target.name,
                 inverted,
                 snapshot,
-                LedgerWrite::Delete(ledger),
+                Some(LedgerWrite::Delete(ledger)),
             )
             .await?;
         }

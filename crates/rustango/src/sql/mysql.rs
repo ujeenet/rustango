@@ -22,7 +22,8 @@ use super::writers::{
     write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
-use crate::query::{DateKind, DateTimeKind};
+use crate::core::{DateKind, WeekStart};
+use crate::query::DateTimeKind;
 
 /// The insert id a skipped `DoNothing` insert reports. No auto-increment
 /// column reaches it: a signed BIGINT stops at 2^63 - 1.
@@ -291,10 +292,23 @@ impl Dialect for MySql {
         "RAND"
     }
 
-    fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
+    fn date_bucket_sql(&self, kind: DateKind, col: &str, offset_secs: i32) -> String {
+        let col = match offset_secs {
+            0 => col.to_owned(),
+            n => format!("({col} + INTERVAL {n} SECOND)"),
+        };
         match kind {
             DateKind::Year => format!("DATE(DATE_FORMAT({col}, '%Y-01-01'))"),
+            DateKind::Quarter => {
+                format!("(MAKEDATE(YEAR({col}), 1) + INTERVAL (QUARTER({col}) - 1) QUARTER)")
+            }
             DateKind::Month => format!("DATE(DATE_FORMAT({col}, '%Y-%m-01'))"),
+            DateKind::Week(WeekStart::Monday) => {
+                format!("(DATE({col}) - INTERVAL WEEKDAY({col}) DAY)")
+            }
+            DateKind::Week(WeekStart::Sunday) => {
+                format!("(DATE({col}) - INTERVAL (DAYOFWEEK({col}) - 1) DAY)")
+            }
             DateKind::Day => format!("DATE({col})"),
         }
     }
@@ -1646,8 +1660,7 @@ fn write_mysql_bulk_update(
             " UNION ALL SELECT "
         });
         for (i, val) in row.enumerate() {
-            b.params.push(val);
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(val);
             let sep = if i > 0 { ", " } else { "" };
             my.push_str(sep);
             my.push_str(&p);
