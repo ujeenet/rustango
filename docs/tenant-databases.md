@@ -418,6 +418,9 @@ Only the name is needed. rustango makes the rest:
 
 A slug you give yourself still works, everywhere.
 
+The name can have 255 characters. A longer one is refused before anything is
+made.
+
 Console: **Organizations → New tenant**. Type the name. The slug shows under
 it; **Advanced** lets you type your own. **Test connection** shows the slug,
 the database name, the server and the host the create would use. A double

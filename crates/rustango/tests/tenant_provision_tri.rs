@@ -3295,6 +3295,43 @@ async fn a_panic_closes_the_purge_run(pool: &Pool) {
     assert!(env.org(&a).await.is_none());
 }
 
+/// A display name its column cannot hold is refused before anything is
+/// made; one that just fits, counted in characters, is stored whole.
+async fn a_too_long_display_name_makes_nothing(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "a_too_long_display_name_makes_nothing")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("longname");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    let named = |chars: usize| {
+        let mut req = ProvisionRequest::on_server(&a, "main");
+        req.display_name = Some("é".repeat(chars));
+        req
+    };
+    let err = env
+        .provision(&env.dir("good"), &named(256))
+        .await
+        .expect_err("256 characters");
+    assert!(err.to_string().contains("255 characters"), "{err}");
+    let trail = env.trail().await;
+    assert!(!trail.contains("rollback"), "something was made: {trail}");
+    assert!(env.nothing_left(&a).await);
+
+    env.provision(&env.dir("good"), &named(255))
+        .await
+        .expect("255 characters fit");
+    let org = env.org(&a).await.expect("row");
+    assert_eq!(org.display_name.chars().count(), 255);
+    env.clean(&[&a]).await;
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -3340,5 +3377,6 @@ tri_dialect_test! {
         a_resumed_first_admin_is_a_rerun,
         a_purge_outlives_its_client,
         a_panic_closes_the_purge_run,
+        a_too_long_display_name_makes_nothing,
     ],
 }
