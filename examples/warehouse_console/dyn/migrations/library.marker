@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "crate": "rustango-dynmodels",
+  "version": "0.1.0",
+  "app": "dyn",
+  "tables": {
+    "dyn_change": "0001_initial",
+    "dyn_table": "0001_initial"
+  },
+  "files": [
+    {
+      "id": "0001_initial",
+      "checksum": "fc1cef193e42e7abc0f04ad4b3644087d8137be843219c591d1a8f6f9298689e"
+    }
+  ]
+}

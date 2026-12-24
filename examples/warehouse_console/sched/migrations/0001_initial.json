@@ -1,0 +1,184 @@
+{
+  "app": "sched",
+  "engine": 2,
+  "format": 1,
+  "id": "0001_initial",
+  "operations": [
+    {
+      "op": "adopt_table",
+      "table": {
+        "fields": [
+          {
+            "column": "epoch",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          }
+        ],
+        "name": "sched_clock",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "key"
+          ],
+          "constraint": true,
+          "name": "sched_schedule_key_key",
+          "unique": true
+        },
+        {
+          "columns": [
+            "next_run_at"
+          ],
+          "name": "sched_schedule_next_run_at_idx"
+        }
+      ],
+      "op": "adopt_table",
+      "table": {
+        "fields": [
+          {
+            "column": "catch_up",
+            "nullable": false,
+            "ty": "bool"
+          },
+          {
+            "column": "created_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "cron",
+            "max_length": 200,
+            "nullable": true,
+            "ty": "string"
+          },
+          {
+            "column": "edited",
+            "nullable": false,
+            "ty": "bool"
+          },
+          {
+            "column": "enabled",
+            "nullable": false,
+            "ty": "bool"
+          },
+          {
+            "column": "every_secs",
+            "nullable": true,
+            "ty": "i64"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "key",
+            "max_length": 100,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "kind",
+            "max_length": 16,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "last_due_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "column": "last_error",
+            "nullable": true,
+            "ty": "string"
+          },
+          {
+            "column": "last_job_id",
+            "max_length": 64,
+            "nullable": true,
+            "ty": "string"
+          },
+          {
+            "column": "last_outcome",
+            "max_length": 16,
+            "nullable": true,
+            "ty": "string"
+          },
+          {
+            "column": "last_started_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "column": "name",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "next_run_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "column": "payload",
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "run_count",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "seeded",
+            "nullable": false,
+            "ty": "bool"
+          },
+          {
+            "column": "spread_secs",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "task",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "updated_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "zone",
+            "max_length": 64,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "sched_schedule",
+        "scope": "tenant"
+      },
+      "v": 1
+    }
+  ],
+  "parents": [],
+  "target": "tenant"
+}

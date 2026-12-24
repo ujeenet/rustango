@@ -837,6 +837,7 @@ jobs:
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
           - examples/telemetry_demo/Cargo.toml
+          - examples/warehouse_console/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -871,6 +872,7 @@ jobs:
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
           - examples/telemetry_demo/Cargo.toml
+          - examples/warehouse_console/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -948,6 +950,11 @@ jobs:
         if: matrix.backend == 'postgres'
         working-directory: examples/telemetry_demo
         run: cargo check --locked --all-targets
+      # PostgreSQL only: two of its tenants are in schema mode.
+      - name: warehouse_console
+        if: matrix.backend == 'postgres'
+        working-directory: examples/warehouse_console
+        run: cargo test --locked
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce
         # `--lib --bins`, not `--bins`. Every test in these examples lives
