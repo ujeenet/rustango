@@ -1,0 +1,157 @@
+//! The two stored models: an object's spec, and what changed when.
+
+use chrono::{DateTime, Utc};
+use rustango::{Auto, Model, TextEnum};
+use serde_json::Value;
+
+use crate::{DynModelError, DynModelSpec};
+
+/// The one format this version writes and reads.
+pub(crate) const FORMAT: i32 = 1;
+/// The one kind of object this version knows.
+pub(crate) const TABLE: &str = "table";
+
+/// Where an object stands.
+#[derive(TextEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynState {
+    /// The table exists, as its spec says.
+    Ready,
+    /// A change began and did not end; the table is not served.
+    Pending,
+    /// The table is gone; the row keeps its version number.
+    Dropped,
+}
+
+/// One object made at runtime.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "dyn_table",
+    app = "dyn",
+    display = "name",
+    verbose_name = "table",
+    verbose_name_plural = "Tables",
+    access = "own_pages",
+    permissions
+)]
+#[non_exhaustive]
+pub struct DynTable {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 63, unique)]
+    pub name: String,
+    /// `table`; a text, so a newer version's kind still reads.
+    #[rustango(max_length = 16)]
+    pub kind: String,
+    /// The format of [`Self::spec`], read before it.
+    pub format: i32,
+    #[rustango(max_length = 200)]
+    pub label: String,
+    #[rustango(text_enum, max_length = 16)]
+    pub state: DynState,
+    /// Counts every finished change, also past a drop.
+    pub version: i64,
+    /// A [`DynModelSpec`].
+    pub spec: Value,
+    /// For a kind made from a query; a table has none.
+    pub query: Option<Value>,
+    /// The change that began, until it ends.
+    pub pending: Option<Value>,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+    #[rustango(auto_now)]
+    pub updated_at: Auto<DateTime<Utc>>,
+}
+
+impl DynTable {
+    /// A row for `name` with no table yet.
+    pub(crate) fn blank(name: &str) -> Self {
+        Self {
+            id: Auto::default(),
+            name: name.to_owned(),
+            kind: TABLE.to_owned(),
+            format: FORMAT,
+            label: String::new(),
+            state: DynState::Dropped,
+            version: 0,
+            spec: Value::Object(serde_json::Map::new()),
+            query: None,
+            pending: None,
+            created_at: Auto::default(),
+            updated_at: Auto::default(),
+        }
+    }
+
+    /// Its spec.
+    ///
+    /// # Errors
+    /// [`DynModelError::UnknownFormat`] for a row a newer version wrote.
+    pub fn table_spec(&self) -> Result<DynModelSpec, DynModelError> {
+        known(&self.name, &self.kind, i64::from(self.format))?;
+        serde_json::from_value(self.spec.clone()).map_err(|_| DynModelError::UnknownFormat {
+            table: self.name.clone(),
+        })
+    }
+}
+
+/// The one test of a stored kind and format, made before the spec is read.
+fn known(table: &str, kind: &str, format: i64) -> Result<(), DynModelError> {
+    if kind == TABLE && format == i64::from(FORMAT) {
+        return Ok(());
+    }
+    Err(DynModelError::UnknownFormat {
+        table: table.to_owned(),
+    })
+}
+
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+impl crate::DynSpecSource for DynTable {
+    const GATE_FIELDS: &'static [&'static str] = &["state", "kind", "format"];
+
+    /// Only a ready table is served, and none of an unknown format.
+    fn servable(name: &str, row: &serde_json::Map<String, Value>) -> Result<bool, DynModelError> {
+        use rustango::core::TextEnum as _;
+        let text = |f: &str| row.get(f).and_then(Value::as_str).unwrap_or_default();
+        if text("state") == DynState::Dropped.as_str() {
+            return Ok(false);
+        }
+        let format = row.get("format").and_then(Value::as_i64);
+        known(name, text("kind"), format.unwrap_or_default())?;
+        Ok(text("state") == DynState::Ready.as_str())
+    }
+}
+
+/// One finished change of one object.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "dyn_change",
+    app = "dyn",
+    access = "never",
+    index("kind, name, id")
+)]
+#[non_exhaustive]
+pub struct DynChange {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 16)]
+    pub kind: String,
+    /// The object's name after the change.
+    #[rustango(max_length = 63)]
+    pub name: String,
+    /// Who asked, as the caller named them.
+    #[rustango(max_length = 150)]
+    pub who: String,
+    #[rustango(index)]
+    pub at: DateTime<Utc>,
+    /// The spec before it; `None` for a new object.
+    pub before: Option<Value>,
+    /// The spec after it; `None` for a dropped one.
+    pub after: Option<Value>,
+    /// What ran, as a list of [`crate::DynStep`].
+    pub steps: Value,
+}
+
+// Their rows stay when `flush` empties the app: the live tables do too.
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_table"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_change"));

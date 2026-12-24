@@ -65,6 +65,32 @@ impl DynModel {
         Ok(out)
     }
 
+    /// `text`, as typed in a form or read from a CSV file, as the value that
+    /// [`Self::insert`] and [`Self::update`] take for `column`. An empty text
+    /// is `null` in a nullable column.
+    ///
+    /// # Errors
+    /// [`DynModelError::UnknownField`], and [`DynModelError::Form`] or
+    /// [`DynModelError::Query`] when the text does not fit the column.
+    pub fn value_from_text(&self, column: &str, text: &str) -> Result<Value, DynModelError> {
+        let field = self.field_named(column)?;
+        let value = rustango::forms::parse_form_value(field, Some(text))?;
+        rustango::core::validate_value(self.schema.name, field, &value)?;
+        Ok(match value {
+            SqlValue::Null => Value::Null,
+            SqlValue::I16(n) => n.into(),
+            SqlValue::I32(n) => n.into(),
+            SqlValue::I64(n) => n.into(),
+            SqlValue::F32(n) => n.into(),
+            SqlValue::F64(n) => n.into(),
+            SqlValue::Bool(b) => b.into(),
+            SqlValue::Json(v) => v,
+            SqlValue::String(s) => s.into(),
+            // Dates, times, decimals and UUIDs travel as the text they came in.
+            _ => text.trim().into(),
+        })
+    }
+
     /// `pk = value` on a live row, type-checked as a filter is.
     fn by_pk(&self, pk: SqlValue) -> Result<WhereExpr, DynModelError> {
         Ok(self

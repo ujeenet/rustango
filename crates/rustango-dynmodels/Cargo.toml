@@ -32,20 +32,40 @@ console = ["admin"]
 # Staff logins for that admin.
 admin-staff = ["console", "rustango/admin-staff"]
 
+# `TableEditor`: make and change tables, with its two stored models.
+tables = ["rustango/manage"]
+
 [dependencies]
 rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["_dynmodels"] }
 async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 chrono = { workspace = true }
+rust_decimal = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["testkit"] }
-rust_decimal = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tower = { workspace = true, features = ["util"] }
-uuid = { workspace = true }
+
+# Writes the crate's own migrations.
+[[example]]
+name = "manage"
+required-features = ["tables"]
+
+[[example]]
+name = "create_table"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "link_tables"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "change_table"
+required-features = ["sqlite", "tables"]

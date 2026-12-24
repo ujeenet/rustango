@@ -123,7 +123,24 @@ pub trait DynSpecSource: rustango::core::Model {
     /// A text field with the name people read, for the admin's pages. `None`
     /// or an empty text: the table's name without its prefix.
     const LABEL_FIELD: Option<&'static str> = None;
+
+    /// More fields [`Self::servable`] reads, as JSON.
+    const GATE_FIELDS: &'static [&'static str] = &[];
+
+    /// Whether the row of `name` is served; asked before its spec is read.
+    ///
+    /// # Errors
+    /// The row cannot be served now, such as one of an unknown format.
+    fn servable(
+        _name: &str,
+        _row: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<bool, DynModelError> {
+        Ok(true)
+    }
 }
+
+type Servable =
+    fn(&str, &serde_json::Map<String, serde_json::Value>) -> Result<bool, DynModelError>;
 
 /// Serves tables a spec row declares; every name needs the prefix.
 #[derive(Clone, Debug)]
@@ -132,6 +149,7 @@ pub struct DynSpecs {
     model: &'static rustango::core::ModelSchema,
     fields: [&'static str; 3],
     label: Option<&'static str>,
+    gate: (&'static [&'static str], Servable),
     opts: ReflectOptions,
     hook: Option<ViewHook>,
 }
@@ -150,20 +168,22 @@ impl DynSpecs {
             });
         }
         DynIdent::parse("prefix", prefix.to_owned())?;
-        let named = [S::NAME_FIELD, S::SPEC_FIELD, S::VERSION_FIELD];
-        for f in named.into_iter().chain(S::LABEL_FIELD) {
+        let own = [S::NAME_FIELD, S::SPEC_FIELD, S::VERSION_FIELD];
+        let more = S::GATE_FIELDS.iter().copied().chain(S::LABEL_FIELD);
+        for f in own.into_iter().chain(more) {
             if S::SCHEMA.field(f).is_none() {
                 return Err(DynModelError::UnknownField {
                     table: S::SCHEMA.table.to_owned(),
-                    field: f.to_owned(),
+                    field: (*f).to_owned(),
                 });
             }
         }
         Ok(Self {
             prefix: prefix.to_owned(),
             model: S::SCHEMA,
-            fields: named,
+            fields: own,
             label: S::LABEL_FIELD,
+            gate: (S::GATE_FIELDS, S::servable),
             opts: ReflectOptions::default(),
             hook: None,
         })
@@ -204,8 +224,22 @@ impl DynSpecs {
             && DynIdent::parse("table", name.to_owned()).is_ok()
     }
 
-    /// The row of the table `name`; `None` too for a row of another spelling.
-    async fn load(&self, name: &str, pool: &Pool) -> Result<Option<SpecRow>, DynModelError> {
+    /// The stored spec of the table `name` and its version, for code outside a
+    /// request; `None` for a name without the prefix or a table not served now.
+    ///
+    /// # Errors
+    /// The row cannot be read, or holds no spec of this table.
+    pub async fn load(
+        &self,
+        name: &str,
+        pool: &Pool,
+    ) -> Result<Option<(DynModelSpec, i64)>, DynModelError> {
+        let row = self.row(name, pool).await?;
+        Ok(row.map(|r| (r.spec, r.version)))
+    }
+
+    /// The served row of the table `name`; `None` too for a row of another spelling.
+    async fn row(&self, name: &str, pool: &Pool) -> Result<Option<SpecRow>, DynModelError> {
         if !self.may_name(name) {
             return Ok(None);
         }
@@ -213,11 +247,17 @@ impl DynSpecs {
         let select = seam::queryset::<Unbound>(self.model)
             .filter(n, name)
             .limit(1);
-        let fields = [s, v].into_iter().chain(self.label);
+        let gate = self.gate.0.iter().copied();
+        let fields = [s, v].into_iter().chain(gate).chain(self.label);
         let rows = self.rows(select, fields, pool).await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };
+        if let Some(row) = row.as_object() {
+            if !(self.gate.1)(name, row)? {
+                return Ok(None);
+            }
+        }
         let bad = |why: String| DynModelError::SpecMismatch {
             column: name.to_owned(),
             why: super::SpecMismatchKind::Spec(why),
@@ -265,7 +305,7 @@ impl DynSpecs {
         name: &str,
         pool: &Pool,
     ) -> Result<Option<DynModel>, DynModelError> {
-        let Some(row) = self.load(name, pool).await? else {
+        let Some(row) = self.row(name, pool).await? else {
             return Ok(None);
         };
         let label = match row.label.trim() {
@@ -291,16 +331,18 @@ impl DynSpecs {
         }
     }
 
-    /// Every table a spec row names, sorted.
+    /// Every served table, sorted; a row that cannot be served is left out.
     pub(crate) async fn names(&self, pool: &Pool) -> Result<Vec<String>, DynModelError> {
         let [n, ..] = self.fields;
         let all = seam::queryset::<Unbound>(self.model).order_by(&[(n, false)]);
-        let rows = self.rows(all, [n], pool).await?;
-        let names = rows.iter().filter_map(|r| r[n].as_str());
-        Ok(names
-            .filter(|n| self.may_name(n))
-            .map(str::to_owned)
-            .collect())
+        let fields = std::iter::once(n).chain(self.gate.0.iter().copied());
+        let rows = self.rows(all, fields, pool).await?;
+        let served = |r: &serde_json::Value| {
+            let name = r[n].as_str().filter(|n| self.may_name(n))?;
+            let ok = matches!((self.gate.1)(name, r.as_object()?), Ok(true));
+            ok.then(|| name.to_owned())
+        };
+        Ok(rows.iter().filter_map(served).collect())
     }
 }
 
@@ -313,7 +355,7 @@ impl DynResolve for DynSpecs {
         pool: &Pool,
         cached: Option<&DynView>,
     ) -> Result<Option<DynView>, DynModelError> {
-        let Some(SpecRow { spec, version, .. }) = self.load(name, pool).await? else {
+        let Some(SpecRow { spec, version, .. }) = self.row(name, pool).await? else {
             return Ok(None);
         };
         if let Some(view) = cached.filter(|c| c.version() == version) {

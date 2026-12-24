@@ -97,6 +97,60 @@ pub enum DynModelError {
     #[cfg(feature = "console")]
     #[error("a console is installed already; one process has one")]
     ConsoleInstalled,
+    /// A spec that no table can have; nothing ran.
+    #[error("table `{table}`: {why}")]
+    #[non_exhaustive]
+    InvalidSpec { table: String, why: String },
+    /// The table's name does not start with the prefix of runtime tables.
+    #[error("`{table}`: a table made at runtime is named `{prefix}…`")]
+    #[non_exhaustive]
+    Prefix { table: String, prefix: String },
+    /// No login here may change tables: no tenant is known, or it is the
+    /// registry's pool, or a schema tenant's own.
+    #[error("cannot change tables here: {why}")]
+    #[non_exhaustive]
+    NoTarget { why: String },
+    /// A table, view or index with this name is there.
+    #[error("`{table}` exists")]
+    #[non_exhaustive]
+    Exists { table: String },
+    /// A migration or another change runs, or the table is in use.
+    #[error("`{table}` is busy: try again")]
+    #[non_exhaustive]
+    Busy { table: String },
+    /// The limit of tables, or of changes per day, is reached.
+    #[error("the limit of {limit} {what} is reached")]
+    #[non_exhaustive]
+    Limit { what: &'static str, limit: u64 },
+    /// The change ran in part, on a server that keeps each step. Not served
+    /// until it is finished with `resume` or taken back with `undo`.
+    #[error("the last change of `{table}` is not finished: {why}")]
+    #[non_exhaustive]
+    HalfDone { table: String, why: String },
+    /// These steps may lose data, and the caller did not allow it.
+    #[error("`{table}` may lose data: {}", steps.join(", "))]
+    #[non_exhaustive]
+    WouldLoseData { table: String, steps: Vec<String> },
+    /// Something still uses the table or the column; nothing ran.
+    #[error("`{what}` is used by {}", by.join(", "))]
+    #[non_exhaustive]
+    StillUsed { what: String, by: Vec<String> },
+    /// The live table is not what its stored spec says; nothing ran.
+    #[error("`{table}` was changed outside: {why}")]
+    #[non_exhaustive]
+    Drifted { table: String, why: String },
+    /// The stored spec changed since the caller read it.
+    #[error("`{table}` changed since you read it")]
+    #[non_exhaustive]
+    Stale { table: String },
+    /// A newer version of this crate wrote the row; this one leaves it alone.
+    #[error("`{table}` is stored in a format this version does not know")]
+    #[non_exhaustive]
+    UnknownFormat { table: String },
+    /// The database refused the change; nothing stays of it.
+    #[error("`{table}` was not changed: {why}")]
+    #[non_exhaustive]
+    Ddl { table: String, why: String },
     /// Building the query failed.
     #[error(transparent)]
     Query(#[from] rustango::core::QueryError),

@@ -111,6 +111,12 @@ impl<'a> MountedTenantContext<'a> {
         })
     }
 
+    /// The tenant pools behind it.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn pools(self) -> Arc<dyn crate::tenancy::pools_handle::ErasedPools> {
+        each!(self, |c| c.pools.clone())
+    }
+
     /// `org`'s data pool from this context: the request's stored pool when
     /// `org` is the dispatched org, so every lookup in a request agrees.
     pub(crate) async fn pool_for(self, ext: &Extensions, org: &Org) -> Result<Pool, TenancyError> {

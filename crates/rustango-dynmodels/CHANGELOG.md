@@ -12,6 +12,15 @@ The first version as a crate of its own. It needs rustango 0.99.
 - `Console` (feature `console`) serves the rows of runtime tables in the admin's own pages, with the usual codenames,
   the audit log and one sidebar entry. Secret columns are on no page. `DynSpecSource::LABEL_FIELD` names a table for
   people, and `Console::sync_permissions` lists its codenames for a tenant. The feature `admin-staff` adds staff logins.
+- The feature `tables`: `TableEditor` makes and changes real tables while the app runs, with columns, relations, link
+  tables, indexes and checks. A change that may lose data is refused without `DataLoss::Allow`. Each change is in a history,
+  and a change that stopped half way on MySQL or MariaDB can go on (`resume`) or go back (`undo`).
+- `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
+- `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
+  and `checks`. A spec saved before still reads.
+- `DynModelSpec::validate` checks a spec without a database, and `plan` gives the steps between two specs.
+- `DynModel::value_from_text` reads a text from a form or a CSV file as the column's type.
+- `DynSpecs::load` is public. A `DynSpecSource` may say which rows are served (`servable`).
 - Totals and groups: `DynQuerySet::values(&[..])` or `aggregate()`, then `annotate` with a function of `aggregates`
   (`count_all`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`), `having`, `order_by`, `limit` and `offset`. The
   value types are the same on every database, and a total that does not fit is an error. Rust only, no REST endpoint.

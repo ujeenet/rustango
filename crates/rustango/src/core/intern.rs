@@ -87,6 +87,12 @@ impl Interner {
         self.used.load(Ordering::Relaxed)
     }
 
+    /// Whether `bytes` more still fit under the cap.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn has_room(&self, bytes: usize) -> bool {
+        self.used().saturating_add(bytes) <= self.cap.load(Ordering::Relaxed)
+    }
+
     /// The schema under `key`, built once. Check and add run under one
     /// lock; a full interner refuses new keys before `build` runs.
     pub(crate) fn get_or_build<E>(

@@ -26,12 +26,14 @@ use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError
 
 #[cfg(feature = "admin")]
 mod admin;
+mod ddl;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod web;
 #[cfg(feature = "admin")]
 pub(crate) use admin::admin_tables;
 #[cfg(feature = "admin")]
 pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTables};
+pub use ddl::{apply_change, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -232,8 +234,8 @@ impl TablePlace {
             .filter(|n| self.alias && schema_alias::refuse_shared_write(n).is_err())
     }
 
-    /// The model `build` gives for `shape`, built once per shape. The table
-    /// and its schema are set here.
+    /// The model `build` gives for `shape`, built once per shape. `build` gets
+    /// a short id of the shape; the table and its schema are set here.
     ///
     /// # Errors
     /// [`BudgetSpent`] for a new shape past the interner's cap.
@@ -241,7 +243,7 @@ impl TablePlace {
         &self,
         interner: &Interner,
         shape: &[u8],
-        build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
+        build: impl FnOnce(&str, &mut Leak<'_>) -> ModelSchema,
     ) -> Result<(&'static ModelSchema, TenantPin), BudgetSpent> {
         let named = self.named.as_deref().map(|n| format!("in {n}"));
         let key = intern::key(&[
@@ -251,7 +253,7 @@ impl TablePlace {
             shape,
         ]);
         let schema = interner.0.get_or_build(key, |leak| {
-            let mut schema = build(&mut Leak(leak));
+            let mut schema = build(&crate::hex::hex_encode(&key[..6]), &mut Leak(leak));
             schema.table = leak.str(&self.at.table);
             schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
             Ok::<_, std::convert::Infallible>(schema)
@@ -289,6 +291,12 @@ impl Interner {
         self.0.used()
     }
 
+    /// Whether `bytes` more still fit under the cap.
+    #[must_use]
+    pub fn has_room(&self, bytes: usize) -> bool {
+        self.0.has_room(bytes)
+    }
+
     /// Set the cap for a test; returns the old one.
     #[cfg(feature = "testkit")]
     pub fn set_cap(&self, cap: usize) -> usize {
@@ -313,6 +321,25 @@ impl Leak<'_> {
 pub struct LiveTable {
     pub name: String,
     pub columns: Vec<LiveColumn>,
+    pub indexes: Vec<LiveIndex>,
+    pub fks: Vec<LiveFk>,
+    /// The names of its CHECK constraints.
+    pub checks: Vec<String>,
+}
+
+/// One live index, the ones of the key and of constraints included.
+pub struct LiveIndex {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+}
+
+/// One live foreign key.
+pub struct LiveFk {
+    pub columns: Vec<String>,
+    pub to: String,
+    /// `CASCADE`, `SET NULL`, `NO ACTION` and so on.
+    pub on_delete: String,
 }
 
 /// One live column.
@@ -381,9 +408,28 @@ impl LiveTable {
             kind,
             facts: c.facts,
         });
+        let columns = columns.collect();
+        let indexes = indexes.into_iter().filter(|ix| ix.valid);
         Self {
             name: t.name,
-            columns: columns.collect(),
+            columns,
+            indexes: indexes
+                .map(|ix| LiveIndex {
+                    name: ix.name,
+                    columns: ix.columns,
+                    unique: ix.unique,
+                })
+                .collect(),
+            fks: t
+                .fks
+                .into_iter()
+                .map(|fk| LiveFk {
+                    columns: fk.columns,
+                    to: fk.ref_table,
+                    on_delete: fk.on_delete,
+                })
+                .collect(),
+            checks: t.checks.into_iter().filter_map(|c| c.name).collect(),
         }
     }
 }
@@ -412,6 +458,24 @@ pub fn is_reserved_table(table: &str) -> bool {
         .into_iter()
         .map(|g| g.through);
     plain.chain(generic).any(|t| t.eq_ignore_ascii_case(table))
+}
+
+/// A column named `name` holds a credential, unless its field says no.
+#[must_use]
+pub fn is_credential_name(name: &str) -> bool {
+    crate::secret_keys::is_credential_column_name(name)
+}
+
+/// A model's table whose rows say which runtime tables exist. `flush`,
+/// `dumpdata` and `loaddata` leave it out: they do not move those tables.
+pub struct RegisterOfTables(pub &'static str);
+
+inventory::collect!(RegisterOfTables);
+
+pub(crate) fn is_register(table: &str) -> bool {
+    inventory::iter::<RegisterOfTables>
+        .into_iter()
+        .any(|r| r.0 == table)
 }
 
 /// A queryset over a runtime schema; `T` is only a marker.

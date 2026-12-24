@@ -5,13 +5,19 @@
 //! a byte cap; the ORM then runs on them as on derived models.
 //!
 //! Guide: <https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md>
+//!
+//! The feature `tables` adds `TableEditor`, which makes and changes such tables:
+//! <https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md>
 
 mod aggregate;
+mod check;
 #[cfg(feature = "console")]
 mod console;
 mod error;
+mod expr;
 mod ident;
 mod model;
+mod plan;
 mod query;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod resolvers;
@@ -19,6 +25,8 @@ mod resolvers;
 mod router;
 mod row;
 mod spec;
+#[cfg(feature = "tables")]
+mod tables;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod tuning;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -26,18 +34,28 @@ mod view;
 mod write;
 
 pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder};
+pub use check::MAX_COLUMNS;
 #[cfg(feature = "console")]
 pub use console::Console;
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
+pub use expr::{DynCondition, DynExpr, DynOp, DynValue};
 pub use ident::DynIdent;
 pub use model::DynModel;
+pub use plan::{plan, DynPlan, DynStep};
 pub use query::DynQuerySet;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use resolvers::{DynSpecSource, DynSpecs, DynTables, ViewHook};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use router::{DynAccess, DynResolve, DynRouter, DynView};
 pub use row::DynRow;
-pub use spec::{DynColumn, DynModelSpec, DynType, ReflectOptions};
+pub use spec::{
+    DynCheck, DynColumn, DynDecimal, DynDefault, DynIndex, DynIndexColumn, DynIndexMethod,
+    DynModelSpec, DynOnDelete, DynRef, DynType, ReflectOptions,
+};
+#[cfg(feature = "tables")]
+pub use tables::{
+    sync_migrations, DataLoss, DynChange, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
+};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;
 
@@ -52,7 +70,7 @@ mod router_tests;
 #[cfg(test)]
 mod tests;
 
-/// Runs the examples of the README and of the agent card.
+/// Runs the examples of the README and of the agent cards.
 #[cfg(all(
     doctest,
     feature = "sqlite",
@@ -63,4 +81,7 @@ mod examples {
     struct Readme;
     #[doc = include_str!("../../rustango/agents/dynamic-models.md")]
     struct AgentCard;
+    #[cfg(feature = "tables")]
+    #[doc = include_str!("../../rustango/agents/runtime-tables.md")]
+    struct TablesCard;
 }

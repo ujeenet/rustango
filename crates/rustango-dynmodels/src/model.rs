@@ -15,6 +15,18 @@ use rustango::sql::{DialectKind, Pool, SqlExecutor};
 /// Every runtime schema in the process; identical shapes share one.
 static DYN: Interner = Interner::new("dynmodels", 16 << 20);
 
+/// Room for one more shape of `columns` columns, asked before a table is made
+/// that nobody could then read.
+#[cfg(feature = "tables")]
+pub(crate) fn room_for(columns: usize) -> Result<(), DynModelError> {
+    // A field, its names and its default.
+    let bytes = (columns + 1) * (std::mem::size_of::<FieldSchema>() + 256);
+    if DYN.has_room(bytes) {
+        return Ok(());
+    }
+    Err(DynModelError::InternLimit { bytes: 16 << 20 })
+}
+
 /// A model for a table known only at runtime, bound to the pool it was read from.
 ///
 /// A table with a composite key or none is query-only: [`Self::objects`] works,
@@ -109,7 +121,7 @@ impl DynModel {
         }
         let key = serde_json::to_vec(shape).expect("a shape always serialises");
         let (schema, pin) = place
-            .model(&DYN, &key, |leak| shape.build(leak))
+            .model(&DYN, &key, |_, leak| shape.build(leak))
             .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
         let pk = schema.primary_key();
         Ok(Self { schema, pk, pin })
@@ -567,6 +579,9 @@ fn spec_shape(
                 }
                 _ => col.max_length = Some(n).filter(|_| ty == FieldType::String),
             }
+        }
+        if ty == FieldType::String && !sc.choices.is_empty() {
+            col.choices.clone_from(&sc.choices);
         }
         // Add-only: data may hide a column, only code may un-hide one.
         if sc.secret {

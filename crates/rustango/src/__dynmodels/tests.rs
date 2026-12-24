@@ -7,10 +7,14 @@ use super::*;
 const NAMES: &[&str] = &[
     "enum AdminTableError",
     "enum CallerNeed",
+    "enum ChangeError",
+    "enum ObjectChange",
     "enum RequestRefused",
+    "fn apply_change",
     "fn check_cursor_field",
     "fn check_json_path",
     "fn install_admin_tables",
+    "fn is_credential_name",
     "fn is_lookup",
     "fn is_reserved_table",
     "fn mount",
@@ -22,19 +26,26 @@ const NAMES: &[&str] = &[
     "fn viewset",
     "struct BudgetSpent",
     "struct CatalogError",
+    "struct DdlTarget",
+    "struct Found",
     "struct Interner",
     "struct JsonBody",
     "struct Leak",
     "struct LiveColumn",
+    "struct LiveFk",
+    "struct LiveIndex",
     "struct LiveTable",
     "struct MappedType",
     "struct Pinned",
+    "struct RegisterOfTables",
     "struct RequestPin",
+    "struct TableChange",
     "struct TablePlace",
     "struct TenantPin",
     "struct Throttle",
     "struct WebAnswer",
     "trait AdminTables",
+    "trait Changer",
     "type AdminFound",
 ];
 
@@ -54,7 +65,12 @@ fn public_items(src: &str) -> impl Iterator<Item = String> + '_ {
 #[test]
 fn the_seam_has_these_names_and_no_other() {
     let root = include_str!("mod.rs");
-    let files = [root, include_str!("web.rs"), include_str!("admin.rs")];
+    let files = [
+        root,
+        include_str!("web.rs"),
+        include_str!("admin.rs"),
+        include_str!("ddl.rs"),
+    ];
     let mut found: Vec<String> = files.into_iter().flat_map(public_items).collect();
     found.sort();
     assert_eq!(found, NAMES);
@@ -62,7 +78,9 @@ fn the_seam_has_these_names_and_no_other() {
     let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
     assert!(
         uses.iter()
-            .all(|u| u.starts_with("pub use web::") || u.starts_with("pub use admin::")),
+            .all(|u| ["web", "admin", "ddl"]
+                .iter()
+                .any(|m| u.starts_with(&format!("pub use {m}::")))),
         "{uses:?}"
     );
 }
@@ -113,7 +131,7 @@ async fn a_schema_tenants_statements_name_its_schema() {
         let pool = tt.pool(side).await.unwrap();
         let place = TablePlace::of("dyn_seam", None, &pool).unwrap();
         let (schema, pin) = place
-            .model(&OWN, b"", |leak| {
+            .model(&OWN, b"", |_, leak| {
                 let mut key = FieldSchema::new("id", "id", FieldType::I64);
                 key.primary_key = true;
                 let mut schema = ModelSchema::new("Seam", "ignored");

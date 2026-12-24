@@ -131,7 +131,7 @@ pub mod org_edit;
 pub mod org_host;
 pub(crate) mod password;
 mod pools;
-mod pools_handle;
+pub(crate) mod pools_handle;
 pub use logins::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.

@@ -19,6 +19,9 @@ pub(crate) trait ErasedPools: Send + Sync {
     /// The active tenants, and the registry rows that could not be read.
     fn active(&self) -> Boxed<'_, (Vec<Org>, Vec<BadOrgRow>)>;
     fn background<'a>(&'a self, org: &'a Org) -> Boxed<'a, BackgroundPool>;
+    /// As [`TenantPools::ddl_pool`].
+    #[cfg(feature = "_dynmodels")]
+    fn ddl<'a>(&'a self, org: &'a Org) -> Boxed<'a, Pool>;
     /// The org named `slug` and its pool for manage verbs.
     fn resolve<'a>(&'a self, slug: &'a str) -> Boxed<'a, (Org, Pool)>;
     fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;
@@ -31,6 +34,11 @@ impl<DB: TenantDb> ErasedPools for TenantPools<DB> {
 
     fn background<'a>(&'a self, org: &'a Org) -> Boxed<'a, BackgroundPool> {
         Box::pin(self.background_pool(org))
+    }
+
+    #[cfg(feature = "_dynmodels")]
+    fn ddl<'a>(&'a self, org: &'a Org) -> Boxed<'a, Pool> {
+        Box::pin(self.ddl_pool(org))
     }
 
     fn resolve<'a>(&'a self, slug: &'a str) -> Boxed<'a, (Org, Pool)> {

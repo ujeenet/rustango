@@ -8,7 +8,7 @@ use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt as _;
 
-use super::TenantPin;
+use super::{DdlTarget, TenantPin};
 use crate::api::viewset::{PinnedRequest, StaleSchema, ThrottleStore, ViewSet};
 use crate::auth::access::{check_codenames, Caller, Need, Outcome, RequestPerms};
 use crate::core::{JsonAs, ModelSchema};
@@ -104,6 +104,22 @@ impl RequestPin {
     #[must_use]
     pub fn pool(&self) -> &Pool {
         &self.0.pool
+    }
+
+    /// Where this request may change tables: its tenant, or the pool fixed
+    /// at mount.
+    ///
+    /// # Errors
+    /// The request has no tenant context, or the pool names no tenant.
+    pub fn ddl_target(&self, parts: &Parts) -> Result<DdlTarget, String> {
+        #[cfg(feature = "tenancy")]
+        if let Some(org) = &self.0.org {
+            let mounted = crate::tenancy::extractors::MountedTenantContext::of(&parts.extensions)
+                .ok_or("the request has no tenant context")?;
+            return DdlTarget::of_tenant(mounted.pools(), org, self.0.pool.clone());
+        }
+        let _ = parts;
+        DdlTarget::own(&self.0.pool)
     }
 
     /// The tenant's slug, when the request has a tenant.
