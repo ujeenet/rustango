@@ -26,6 +26,7 @@ use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::Pool;
 
+use super::form_once;
 use super::provision::{self, ProvisionRequest, TenantProvisioner};
 use super::provision_store as store;
 
@@ -222,6 +223,11 @@ fn form_body(
         .push(text(&ctx.url(&format!("/{TABLE}/provision"))))
         .push(html("\">"))
         .push(ctx.csrf_input())
+        .push(html("<input type=\"hidden\" name=\""))
+        .push(html(form_once::FIELD))
+        .push(html("\" value=\""))
+        .push(text(&form_once::token()))
+        .push(html("\">"))
         .push(html(
             "<p><label for=\"name\">Name</label><br>\
              <input type=\"text\" id=\"name\" name=\"name\" required autofocus maxlength=\"255\" \
@@ -309,9 +315,22 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
         }
     }
     let by = requested_by();
-    let (run, mut outcome) = match p.provision(&request, by.as_deref(), None).await {
+    let registry = p.registry();
+    let key = form_once::key(&form, "name");
+    match form_once::earlier(&registry, key.as_deref()).await {
+        Ok(None) => {}
+        Ok(Some(run_id)) => return already_sent(&ctx, run_id),
+        Err(e) => {
+            tracing::warn!(target: "rustango::tenancy::admin", error = %e, "tenant create failed");
+            return again("Could not read the run history. Try again.");
+        }
+    }
+    let (run, mut outcome) = match p.provision(&request, by.as_deref(), key.as_deref()).await {
         Ok(done) => done,
         Err(e) => {
+            if let Some(run_id) = form_once::twin(&registry, key.as_deref()).await {
+                return already_sent(&ctx, run_id);
+            }
             let msg = e.user_facing().unwrap_or_else(|| {
                 tracing::warn!(target: "rustango::tenancy::admin", error = %e, "tenant create failed");
                 "Could not create the tenant. The run history has the details.".to_owned()
@@ -320,7 +339,6 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
         }
     };
     let run_id = run.id.get().copied().unwrap_or_default();
-    let registry = p.registry();
     let mut body = html("<p>Tenant <code>")
         .push(text(&outcome.slug))
         .push(html("</code> is ready.</p>"));
@@ -354,6 +372,16 @@ async fn new_submit(_pool: Pool, req: Request<Body>) -> Response {
         super::first_admin::guard_link_page(resp.headers_mut());
     }
     resp
+}
+
+/// The answer to a second send of one form.
+fn already_sent(ctx: &AdminViewCtx, run_id: i64) -> Response {
+    let body = html(
+        "<p>This form was already sent. Its first run makes the tenant; no second one was made. \
+         For a first admin's link you did not see, run <code>manage set-password-link</code>.</p>",
+    )
+    .push(run_link(ctx, run_id));
+    ctx.render(AdminPage::new("Form already sent", body).with_crumbs(crumbs(ctx)))
 }
 
 fn first_admin_note(admin: &super::first_admin::CreatedAdmin, hours: u64) -> AdminHtml {

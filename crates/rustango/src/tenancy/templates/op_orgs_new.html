@@ -21,6 +21,7 @@ connection check passes.</p>
 
 <form method="post" action="{{ console_prefix }}/orgs/new" class="edit-form">
   {{ csrf_input | default(value='') | safe }}
+  <input type="hidden" name="form_token" value="{{ form_token }}">
   <fieldset class="section">
     <legend>Identity</legend>
     <table>
@@ -283,7 +284,7 @@ connection check passes.</p>
   {% endif %}
 
   <p class="form-actions">
-    <button type="submit" class="btn btn-primary">Create tenant</button>
+    <button type="submit" id="create-tenant" class="btn btn-primary">Create tenant</button>
     <a href="{{ console_prefix }}/orgs" class="btn-link">Cancel</a>
   </p>
 </form>
@@ -357,6 +358,12 @@ connection check passes.</p>
     applyMode();
     applySlug();
   })();
+
+  // One click only: the first answer may hold a link shown once.
+  const create = document.getElementById("create-tenant");
+  create.form.addEventListener("submit", () => { create.disabled = true; });
+  // Back shows the page as it was left.
+  window.addEventListener("pageshow", () => { create.disabled = false; });
 
   // Posts just the URL to the probe endpoint and shows the result in
   // place, so an operator can check a URL without losing

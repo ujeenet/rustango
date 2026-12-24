@@ -420,7 +420,8 @@ A slug you give yourself still works, everywhere.
 
 Console: **Organizations → New tenant**. Type the name. The slug shows under
 it; **Advanced** lets you type your own. **Test connection** shows the slug,
-the database name, the server and the host the create would use.
+the database name, the server and the host the create would use. A double
+click makes one tenant: the second send shows the first one's run.
 
 CLI:
 

@@ -42,6 +42,7 @@ use crate::core::tenant::{BackendKind, StorageMode};
 use crate::sql::connect_diagnosis::redact;
 use crate::tenancy::auth;
 use crate::tenancy::first_admin::{FirstAdmin, Handover};
+use crate::tenancy::form_once;
 use crate::tenancy::preflight::{self, Preflight};
 use crate::tenancy::provision::{self, DatabaseSource, ProvisionRequest, TenantStorage};
 use crate::tenancy::provision_store::{self as store, RunState};
@@ -85,6 +86,7 @@ async fn render_form(
     let prefill: HashMap<&String, &String> =
         form.iter().filter(|(k, _)| *k != "database_url").collect();
     ctx.insert("prefill", &prefill);
+    ctx.insert("form_token", &form_once::token());
     ctx.insert("error", &error);
     ctx.insert("resume_run", &resume_run);
     ctx.insert("key_warning", &super::db_servers::key_warning());
@@ -352,6 +354,13 @@ pub(super) async fn org_new_submit(
         .expect("provisioning routes are only mounted when a provisioner is supplied");
 
     let registry_url = provisioner.registry_url();
+    // Before the slug: a second click would else get the next free one.
+    let key = form_once::key(&form, "display_name");
+    match form_once::earlier(&state.registry, key.as_deref()).await {
+        Ok(None) => {}
+        Ok(Some(run_id)) => return Redirect::to(&format!("provision/{run_id}")).into_response(),
+        Err(e) => return super::server_error("operator_console", &e),
+    }
     let filled = match with_slug(&state.registry, &form).await {
         Ok(f) => f,
         Err(msg) => return render_form(&state, &op, &form, Some(&msg), None).await,
@@ -375,8 +384,13 @@ pub(super) async fn org_new_submit(
     // just submitted. The stream view is for *re*-connecting, not for
     // escaping this wait.
     let outcome = provisioner
-        .provision(&request, Some(&op.username), None)
+        .provision(&request, Some(&op.username), key.as_deref())
         .await;
+    if outcome.is_err() {
+        if let Some(run_id) = form_once::twin(&state.registry, key.as_deref()).await {
+            return Redirect::to(&format!("provision/{run_id}")).into_response();
+        }
+    }
     let mut extra = serde_json::Map::new();
     // A failure can come after the Org row lands, so it is audited too.
     let verb = match &outcome {

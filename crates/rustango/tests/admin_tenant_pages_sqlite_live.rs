@@ -166,6 +166,32 @@ async fn the_admin_creates_reruns_and_purges_a_tenant() {
     assert!(org(&b, "acme-admin").await.is_none(), "purged");
 }
 
+/// A double click makes one tenant; another name in the same page, after
+/// Back, makes another.
+#[tokio::test]
+async fn one_form_sent_twice_makes_one_tenant() {
+    let b = boot(Arc::default()).await;
+    let new = "/rustango_orgs/provision";
+    let (first, second) = tokio::join!(
+        post(&b, ALL, new, "name=Twice+Sent&form_token=t1"),
+        post(&b, ALL, new, "name=Twice+Sent&form_token=t1"),
+    );
+    let (third, html) = post(&b, ALL, new, "name=Twice+Sent&form_token=t1").await;
+    assert_eq!(
+        (first.0, second.0, third),
+        (StatusCode::OK, StatusCode::OK, StatusCode::OK)
+    );
+    assert!(html.contains("already sent"), "{html}");
+    assert!(org(&b, "twice-sent").await.is_some());
+    assert!(org(&b, "twice-sent-2").await.is_none(), "a second tenant");
+
+    post(&b, ALL, new, "name=Other&form_token=t1").await;
+    assert!(org(&b, "other").await.is_some());
+    // A new page: the same name is a second tenant, as asked.
+    post(&b, ALL, new, "name=Twice+Sent&form_token=t2").await;
+    assert!(org(&b, "twice-sent-2").await.is_some());
+}
+
 /// The steps of a stopped purge leave out the media list it keeps for the
 /// next one.
 #[cfg(feature = "media")]

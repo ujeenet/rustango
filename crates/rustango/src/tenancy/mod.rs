@@ -88,6 +88,7 @@ pub mod decommission;
 mod error;
 /// A new tenant's first admin and their set-password link.
 pub mod first_admin;
+mod form_once;
 pub mod impersonation_handoff;
 pub mod jwt_lifecycle;
 pub mod login;
