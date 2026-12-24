@@ -177,6 +177,12 @@ pub(crate) fn of(cx: &Context) -> Option<Arc<Request>> {
 /// of rustango's wait when some callers are trusted.
 const WAITING: usize = 200;
 
+/// The name of a page the router's fallback served. Its path stays home.
+const FALLBACK: &str = "(fallback)";
+
+/// On the span of an address nobody serves: it does not leave.
+pub(crate) const UNSERVED: &str = "rustango.unserved";
+
 pub(crate) struct Request {
     rules: Arc<Rules>,
     started: SystemTime,
@@ -197,6 +203,9 @@ struct State {
     claimed: bool,
     /// The route is the app's, not a page of rustango.
     own: bool,
+    /// The router's fallback has it: a page, or an address nobody serves.
+    /// The answer tells; until then its queries wait.
+    unsure: bool,
     route: Option<String>,
     tenant: TenantLabel,
     status: Option<u16>,
@@ -228,6 +237,7 @@ impl Request {
                 context: Context::new().with_value(Current(this.clone())),
                 claimed: false,
                 own: false,
+                unsure: false,
                 route: None,
                 tenant: TenantLabel {
                     slug: String::new(),
@@ -278,10 +288,14 @@ impl Request {
         if std::mem::replace(&mut state.claimed, true) {
             return None;
         }
-        // An address nobody serves has no span: it is a scanner's more often than not.
         if let Some(route) = route {
             state.route = Some(route.to_owned());
             state.own = true;
+        } else if state.route.is_none() {
+            state.route = Some(FALLBACK.to_owned());
+            state.unsure = true;
+            self.open_span(&mut state, caller);
+            return Some(state.context.clone());
         }
         if state.context.has_active_span() {
             // The app's own route under a prefix of rustango.
@@ -319,6 +333,12 @@ impl Request {
     pub(crate) fn is_undecided(&self) -> bool {
         let state = self.state();
         !state.claimed && !state.done
+    }
+
+    /// `cx` is in the span of this request, and that one may not leave.
+    pub(crate) fn is_unsure(&self, cx: &Context) -> bool {
+        let state = self.state();
+        state.unsure && state.context.span().span_context() == cx.span().span_context()
     }
 
     pub(crate) fn keep(&self, query: Finished) {
@@ -417,6 +437,16 @@ impl Request {
         if !state.claimed && !state.context.has_active_span() {
             // A page of rustango's own, after all.
             self.open_span(&mut state, Caller::Nobody);
+        }
+        // An address nobody serves is a scanner's more often than not. It is
+        // counted without a route, and it stays unsure: its queries go nowhere.
+        if state.unsure && state.status == Some(404) {
+            state.route = None;
+            state.waiting.clear();
+            let unserved = KeyValue::new(UNSERVED, true);
+            state.context.span().set_attribute(unserved);
+        } else if std::mem::take(&mut state.unsure) {
+            state.own = true;
         }
         let took = match (state.status, state.cut) {
             (None, Some((cut, _))) => cut,
