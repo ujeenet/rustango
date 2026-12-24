@@ -260,11 +260,13 @@ async def check_lifecycle(client, name, bases):
 
         # Two pages with one name, sent at once: two tenants, two slugs.
         pages = [await op.new_form(), await op.new_form()]
-        runs = await asyncio.gather(*(op.create(p, title + " twin") for p in pages))
-        twins = [await op.finish(r) for r in runs]
+        runs = await asyncio.gather(*(op.create(p, title + " twin") for p in pages),
+                                    return_exceptions=True)
+        refused = [str(r) for r in runs if isinstance(r, Exception)]
+        twins = [await op.finish(r) for r in runs if not isinstance(r, Exception)]
         made += twins
         REPORT.add("one name sent twice at once makes two tenants", LIFECYCLE,
-                   verdict(len(set(twins)) == 2), f"{twins}", name)
+                   verdict(len(set(twins)) == 2), "; ".join([f"{twins}", *refused])[:300], name)
 
         counts = {s: await rows_after_seed(client, bases, s) for s in [first, *twins]}
         bad = {s: c for s, c in counts.items() if c != want}

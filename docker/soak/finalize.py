@@ -169,7 +169,7 @@ def scan_logs(checks, logs, secrets, redaction):
 
 
 # The time the apps' log lines begin with, after an optional colour code.
-LOG_TIME = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z")
+LOG_TIME = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z")
 
 
 def explained(svc, line, events):
@@ -177,7 +177,7 @@ def explained(svc, line, events):
     m = LOG_TIME.search(line)
     if not m:
         return False
-    at = datetime.fromisoformat(m[1] + "+00:00").timestamp()
+    at = datetime.fromisoformat(m[1] + "+00:00").timestamp() + float(m[2] or 0)
     name = re.sub(r"^(web|worker)-|-(b|edge)$", "", svc)
     # A worker's own step counts too: its pool drains with the kill.
     return any(name in e["instances"] and e["kind"] != "rolling"

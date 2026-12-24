@@ -2483,7 +2483,9 @@ async def sso_attempt(client, base, provider, sub, email, verified=True):
     host = tenant_host(3)
     begin = await client.get(f"{base}/__login/sso/{provider}", headers={"Host": host})
     loc = begin.headers.get("location", "")
-    flow = set_cookie_value(begin, "rustango_admin_sso_flow")
+    # `Secure` at `/` takes the prefix, and only that name is read back.
+    flow_cookie = "__Host-rustango_admin_sso_flow"
+    flow = set_cookie_value(begin, flow_cookie)
     if "/authorize" not in loc or not flow:
         return None, f"begin {begin.status_code} {loc[:120]}"
     from urllib.parse import parse_qs, urlencode, urlparse
@@ -2494,7 +2496,7 @@ async def sso_attempt(client, base, provider, sub, email, verified=True):
     bq = {k: v[0] for k, v in parse_qs(back.query).items()}
     secret(bq.get("code"))
     cb = await client.get(f"{base}{back.path}?{back.query}", headers={
-        "Host": host, "Cookie": f"rustango_admin_sso_flow={flow}"})
+        "Host": host, "Cookie": f"{flow_cookie}={flow}"})
     return cb, ""
 
 
@@ -2754,9 +2756,16 @@ class Target:
 
     async def send(self, client, load, rng, host, group, method, path, **kw):
         """One request, recorded. A process that refuses the connection, or
-        cuts a GET, costs a try on the other one, as a load balancer does."""
+        cuts a GET, costs a try on the other one, as a load balancer does.
+
+        A cut create goes to the other one too: a process that stops closes
+        idle connections, and a request may just be on its way. Each create
+        has a unique key, so a 409 then says the first one ran and its
+        answer got `lost`, which nothing excuses."""
         first = rng.randrange(len(self.bases))
         order = [(first + i) % len(self.bases) for i in range(len(self.bases))]
+        create = method == "POST" and group.endswith(" create")
+        cut = False
         for n, peer in enumerate(order):
             base, start = self.bases[peer], time.time()
             try:
@@ -2772,10 +2781,16 @@ class Target:
                 return None
             except httpx.HTTPError as e:
                 why = net_error(e)
-                again = why == "connect" or (why == "cut" and method == "GET")
+                again = why == "connect" or (why == "cut" and (method == "GET" or create))
                 if again and n + 1 < len(order):
+                    if why == "cut" and create:
+                        cut = True
+                        await asyncio.sleep(1)
                     continue
                 load.add(self.name, peer, group, why, start)
+                return None
+            if cut and r.status_code == 409:
+                load.add(self.name, peer, group, "lost", start)
                 return None
             load.add(self.name, peer, group, r.status_code, start)
             return r
