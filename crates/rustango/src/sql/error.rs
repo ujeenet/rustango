@@ -1,6 +1,6 @@
 //! SQL writer & executor errors.
 
-#[cfg(feature = "_dynmodels")]
+#[cfg(all(feature = "_dynmodels", feature = "_axum"))]
 use crate::__dynmodels::RuleText;
 use crate::core::QueryError;
 
@@ -674,7 +674,7 @@ fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
 
 /// The check in a SQLite (`CHECK constraint failed: x`), MySQL (`Check
 /// constraint 'x' is violated.`) or MariaDB (``CONSTRAINT `x` failed for …``) message.
-#[cfg(feature = "_dynmodels")]
+#[cfg(all(feature = "_dynmodels", feature = "_axum"))]
 fn violated_check_in(msg: &str) -> Option<&str> {
     if let Some(name) = msg.strip_prefix("CHECK constraint failed: ") {
         return Some(name);
@@ -688,7 +688,7 @@ fn violated_check_in(msg: &str) -> Option<&str> {
 
 impl ExecError {
     /// The one of `rules` that refused the write.
-    #[cfg(feature = "_dynmodels")]
+    #[cfg(all(feature = "_dynmodels", feature = "_axum"))]
     pub(crate) fn broken_rule<'r>(&self, rules: &'r [RuleText]) -> Option<&'r RuleText> {
         if self.refusal() != Some(Refusal::Check) {
             return None;
