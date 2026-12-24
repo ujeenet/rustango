@@ -4,14 +4,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Added
-
-- A runtime table's form and REST API tell which rule a row breaks, by the rule's name and formula. Other tables get the general answer, as before.
-
-### Changed
-
-- The admin's form says "Your changes were not saved." above its errors.
-
 ## [0.99.0] — 2026-12-24
 
 ### Breaking changes
@@ -39,6 +31,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- The admin's form says "Your changes were not saved." above its errors.
 - API errors say what happened: a missing row is a 404, a duplicate a 409, and a lost conflict or an outage a 503 with `Retry-After`, in handlers, ViewSets, media and tenant lookups. A timeout has the code `gateway_timeout`. See the table in UPGRADING.md.
 - The text of a 5xx `ApiError` goes to the log and never to the client, also on a router without an error format.
 - A page load in a browser that ends in a 4xx or 5xx gets an HTML error page by default, in `server::Builder`, `AppBuilder` and `Cli`. API clients, `fetch`, htmx, `HEAD` and an app's own HTML errors do not change. `[errors] enabled = false` or `.error_pages(None)` turns it off. See UPGRADING.md.
@@ -84,6 +77,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- A runtime table's form and REST API tell which rule a row breaks, by the rule's name and formula. Other tables get the general answer, as before.
 - The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. A view or a summary table is a list to read there, with sort, filters and export. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
 - Totals over a formula: `sum(Sale::price.f() * Sale::qty)`, also with a joined column. Whole numbers are 64 bits wide on every database, and past that an error; a `Decimal` stays exact. Mixing a `Decimal` with a float is refused.
 - `bucket(x, DateKind::Month)`: date buckets for day, week, month, quarter and year, in UTC or a fixed offset, with the first day of the week you name. `.dates()` takes weeks and quarters too.
