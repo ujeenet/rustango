@@ -409,7 +409,12 @@ async fn a_code_sign_in_upgrades_a_weak_hash(pool: &Pool) {
         let user = site.user().await;
         let (secret, _) = site.enrol(&user).await;
         let id = *user.id.get().unwrap();
-        let mut weak = User::objects().filter("id", id).fetch(&site.db).await.unwrap().remove(0);
+        let mut weak = User::objects()
+            .filter("id", id)
+            .fetch(&site.db)
+            .await
+            .unwrap()
+            .remove(0);
         weak.password_hash = WEAK.into();
         weak.save(&site.db).await.unwrap();
         let stored = || async {
@@ -425,8 +430,13 @@ async fn a_code_sign_in_upgrades_a_weak_hash(pool: &Pool) {
         assert_eq!(stored().await, WEAK, "the password alone wrote the hash");
         let ok = site.code(&site.host, &pending, &code(&secret, 1)).await;
         let session = ok.session.expect("the code signs in");
-        assert!(!needs_rehash(&stored().await), "the weak hash is still stored");
-        let page = site.send(&site.host, "GET", "/__admin/", String::new(), &session).await;
+        assert!(
+            !needs_rehash(&stored().await),
+            "the weak hash is still stored"
+        );
+        let page = site
+            .send(&site.host, "GET", "/__admin/", String::new(), &session)
+            .await;
         assert_eq!(page.status, StatusCode::OK, "the session fits the new hash");
     }
 }

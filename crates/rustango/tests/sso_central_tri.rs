@@ -455,7 +455,10 @@ async fn a_redeem_needs_the_totp_code<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let (status, body) = answer(send(&app, redeem(None)).await).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("totp_required"), "{body}");
-    assert!(failed.take().is_empty(), "the question for a code is no failure");
+    assert!(
+        failed.take().is_empty(),
+        "the question for a code is no failure"
+    );
     let (status, body) = answer(send(&app, redeem(Some("000000".into()))).await).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("totp_invalid"), "{body}");

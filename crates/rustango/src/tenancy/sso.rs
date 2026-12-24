@@ -1261,9 +1261,9 @@ async fn handoff_session(
 
 /// The door of an SSO sign-in to `org`.
 pub(super) fn login_door(
-    org: &Org,
+    org: &crate::core::tenant::Org,
     source: &'static str,
-    parts: &Parts,
+    parts: &axum::http::request::Parts,
 ) -> crate::auth::login_throttle::LoginDoor {
     crate::auth::login_throttle::LoginDoor {
         source,

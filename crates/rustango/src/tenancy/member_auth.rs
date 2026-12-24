@@ -1452,6 +1452,7 @@ mod tests {
         let mut user = crate::testkit::user();
         user.insert(&pool).await.unwrap();
         let org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::Set(1);
             o.path_prefix = Some("/acme".into());
         });
         let path_of = |cookie: &str| {

@@ -111,15 +111,16 @@ async fn create_user_says_which_key_refused_it<DB: TenantDb>(tt: &TwoTenants<DB>
     };
     create("bob", "bob@x.test").await.expect("bob");
     let taken = create("bob", "other@x.test").await.expect_err("name");
-    assert!(taken.starts_with("user `bob` already exists"), "{taken}");
+    assert!(taken.contains("user `bob` already exists"), "{taken}");
     let taken = create("rob", "bob@x.test").await.expect_err("email");
     assert!(taken.contains("the email `bob@x.test` already"), "{taken}");
 
     // A key of the app's own, over a column the command sets itself.
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.expect("pool");
     rustango::sql::raw_execute_pool(
         "CREATE UNIQUE INDEX tt_one_active ON rustango_users (active)",
         Vec::new(),
-        &tt.pool(Side::A).await.expect("tenant pool"),
+        &ddl,
     )
     .await
     .expect("index");

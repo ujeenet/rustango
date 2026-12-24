@@ -450,14 +450,17 @@ mod tests {
         use crate::testkit::create_tables_for;
         std::env::set_var("RUSTANGO_SECRET_KEY", "sso-lifecycle-test-key");
         let (dir, pools) = (tempfile::tempdir().unwrap(), ["tenant", "registry"]);
-        let [tenant, registry] = pools.map(|name| {
-            format!("sqlite://{}?mode=rwc", dir.path().join(name).display())
-        });
+        let [tenant, registry] =
+            pools.map(|name| format!("sqlite://{}?mode=rwc", dir.path().join(name).display()));
         let tenant = Pool::connect(&tenant).await.unwrap();
         let registry = Pool::connect(&registry).await.unwrap();
-        create_tables_for::<crate::auth::User>(&tenant).await.unwrap();
+        create_tables_for::<crate::auth::User>(&tenant)
+            .await
+            .unwrap();
         create_tables_for::<SsoLink>(&tenant).await.unwrap();
-        create_tables_for::<SharedSsoProvider>(&registry).await.unwrap();
+        create_tables_for::<SharedSsoProvider>(&registry)
+            .await
+            .unwrap();
         let mut user = crate::testkit::user();
         user.insert(&tenant).await.unwrap();
         let mut shared = SharedSsoProvider::new("corp", "oidc", "cid", "s3cret");

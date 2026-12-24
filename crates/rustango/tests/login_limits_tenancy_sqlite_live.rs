@@ -495,7 +495,9 @@ async fn a_locked_sign_in_is_reported() {
         .unwrap();
     let bare_admin = rustango::admin::Builder::new(admins)
         .admin_prefix("")
-        .with_session_auth(rustango::tenancy::session::SessionSecret::from_bytes(vec![7; 32]))
+        .with_session_auth(rustango::tenancy::session::SessionSecret::from_bytes(
+            vec![7; 32],
+        ))
         .build();
     let bare_login = |name: String| {
         let req = Request::builder()
@@ -504,7 +506,9 @@ async fn a_locked_sign_in_is_reported() {
             .header(header::COOKIE, "rustango_csrf=t")
             .header("x-csrf-token", "t")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(format!("username={name}&password=wrong&_csrf=t")))
+            .body(Body::from(format!(
+                "username={name}&password=wrong&_csrf=t"
+            )))
             .unwrap();
         let app = &bare_admin;
         async move { send(app, &next_ip(), req).await }
@@ -514,7 +518,9 @@ async fn a_locked_sign_in_is_reported() {
     let (to, mine) = (seen.clone(), [name.clone(), bare.clone()]);
     let id = sig::connect_user_login_failed(move |c| {
         if c.attempted_username.is_some_and(|u| mine.contains(&u)) {
-            to.lock().unwrap().push(format!("{}:{:?}:{:?}", c.source, c.reason, c.tenant));
+            to.lock()
+                .unwrap()
+                .push(format!("{}:{:?}:{:?}", c.source, c.reason, c.tenant));
         }
         async {}
     });
@@ -533,7 +539,11 @@ async fn a_locked_sign_in_is_reported() {
         assert!(is_429(&r), "{}", r.status());
     }
     sig::disconnect_user_login_failed(id);
-    let tenant = seen.lock().unwrap()[1].rsplit_once(':').unwrap().1.to_owned();
+    let tenant = seen.lock().unwrap()[1]
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .to_owned();
     assert!(tenant.starts_with("Some("), "{tenant}");
     assert_eq!(
         *seen.lock().unwrap(),
