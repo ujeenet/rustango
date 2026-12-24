@@ -18,6 +18,8 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Four words first](#four-words-first)
 - [When to use it, and when not](#when-to-use-it-and-when-not)
 - [Set it up](#set-it-up)
+- [In the admin: click a table together](#in-the-admin-click-a-table-together)
+- [Who sees what](#who-sees-what)
 - [Make a table](#make-a-table)
 - [Link two tables](#link-two-tables)
 - [Many to many](#many-to-many)
@@ -90,9 +92,137 @@ pub fn editor(pool: &Pool, user: &str) -> Result<TableEditor, DynModelError> {
 > **Check the user first.** The editor does not ask who is calling. Making tables is for people you trust, so test their
 > rights before you call it.
 
-## Make a table
+## In the admin: click a table together
 
-<!-- screenshot: the "New table" form, light and dark -->
+Your users do not write code. They open the admin and press buttons. The part that draws these pages is called the
+**console**. Turn it on with the feature `console`:
+
+```toml
+rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "console"] }
+```
+
+Then install it once, before the server starts:
+
+```rust
+use rustango_dynmodels::{Console, DynModelError};
+
+pub fn turn_the_pages_on() -> Result<(), DynModelError> {
+    // Every table made on these pages is named `ud_…`.
+    Console::new("ud_")?.install()
+}
+```
+
+Use `Console::with_rules(table_rules()?)` to give it your own limits. That is all. Now the admin has the page **Tables**,
+under the heading **Data** in the side menu.
+
+### Make a table and add a row
+
+1. Open **Tables** and press **New table**.
+2. Give it a name, such as Parts.
+3. Fill in one line for each column: a name and a type. You do not make the key, the table gets its `id` by itself.
+4. For a link to another table, choose the type "Link to a table". Then choose the table.
+5. Look at **Who may see and edit this**. Nobody else sees the table until you say so.
+6. Press **Create table**.
+
+[![The New table form with three columns and the choice who may see the table](img/warehouse-new-light.png)](img/warehouse-new-light.png)
+
+The admin also has a dark mode:
+
+[![The same form in dark mode](img/warehouse-new-dark.png)](img/warehouse-new-dark.png)
+
+The page of your new table opens. It is a real table now. Press **Add row**, fill in the form and press **Save**. Did you
+make a link? Then the form shows a list with the rows of the other table, by name. You never type a number.
+
+[![The page of a table: columns, who may see it, indexes, rules and history](img/warehouse-table-light.png)](img/warehouse-table-light.png)
+
+[![The page of a table in dark mode](img/warehouse-table-dark.png)](img/warehouse-table-dark.png)
+
+### Change it later
+
+Everything is on the page of the table:
+
+| You want to | Press | Good to know |
+|---|---|---|
+| Add a column | **Add a column** | Are there rows already? Then a required column needs a default. |
+| Change or rename a column | **Change** in its line | A shorter text can cut data. The page asks you first. |
+| Drop a column | **Change**, then **Drop the column…** | Its data goes from every row. |
+| Find rows faster | **Add an index** | Choose the columns you search by. |
+| Keep wrong rows out | **Add a rule** | Such as: `price` is at least 0. |
+| Give the table another name | **Rename** | The rows, the rights and the history come along. |
+| Say who may open it | **Who may see and edit this** | One choice for each role. |
+| Drop the table | **Drop the table…** | You see what goes: the rows, the rights. A table that is still used stays. |
+| See who did what | Look at **History** | The newest change is at the top. |
+
+On the page **Tables** there is one more button, **Link two tables**. Use it for [many to many](#many-to-many).
+
+**"Not finished"?** The database stopped in the middle of a change. Open the table and press **Try again**. Or press
+**Go back**, and the table is as it was before.
+
+**"Someone else changed this table"?** A colleague was faster. Look at the table again, then repeat your change. Nothing
+of theirs is lost.
+
+### A login for the pages
+
+These are the rights a person needs. Give them to a role, on the [permission pages](auth-backends.md#permissions-require_perm):
+
+| Right | What it opens |
+|---|---|
+| `dyn_table.view` | The page **Tables**. It lists only the tables this person may see. |
+| `dyn_table.add` | **New table**. Who makes a table gets all four rights on it. |
+| `dyn_table.change` | Columns, indexes, rules, names, and who may see the table. |
+| `dyn_table.delete` | **Drop the table…**, together with `ud_parts.delete`. |
+| `ud_parts.view`, `.add`, `.change`, `.delete` | The rows of the table `ud_parts`. |
+
+The choice **Who may see and edit this** writes the last line for you. You can only share what you may do yourself. Later
+changes for a role you are in are made by a superuser, so nobody gives rights to themselves.
+
+**Tables made by your code** are on the page too. Their rights must be put on the permission pages once:
+
+```rust
+use rustango::sql::Pool;
+use rustango::tenancy::TenancyError;
+use rustango_dynmodels::Console;
+
+/// After your code made tables, with the pool of the tenant. Safe to repeat.
+pub async fn list_the_rights(console: &Console, pool: &Pool) -> Result<(), TenancyError> {
+    console.sync_permissions(pool).await
+}
+```
+
+**A column with a secret**, such as a password, is on none of these pages. Nobody can see it or write it there.
+
+### Try it
+
+This program starts an admin on your computer, with a new, empty database:
+
+```bash
+cd crates/rustango-dynmodels
+cargo run --example console --features sqlite,admin-staff
+```
+
+Open <http://127.0.0.1:8098/admin/dyn_table> and sign in as `anna`. She may do everything. Make a table and give the role
+"Stock team" the choice "See the rows". Then sign in as `bob` in a private window: he is in that role. The password of
+both is `try-the-console`.
+
+## Who sees what
+
+Think of an app with three customers: acme, globex and initech. Each is a [tenant](tenancy.md). At acme somebody makes the
+table Parts, and shares it with the role "Stock team" as "See the rows".
+
+| Who | The page Tables | The rows of Parts |
+|---|---|---|
+| The person who made it, at acme | Sees Parts | Sees, adds, changes and deletes them |
+| A superuser of acme | Sees every table of acme | Everything |
+| The Stock team of acme | Sees Parts | Only looks |
+| Others at acme | Parts is not on the list | "Not found", as if there were no such table |
+| Everybody at globex and initech | Not there | Not there. They may make their own Parts, with other columns |
+
+[![The same page for a person in the Stock team: no button to change or drop](img/warehouse-reader-light.png)](img/warehouse-reader-light.png)
+
+A link respects this too. Orders may link to Parts, and somebody may see Orders but not Parts. Then the list shows the
+plain number, and not the name of the part.
+
+## Make a table
 
 A table needs a name, a key and some columns. The **key** is the column that tells two rows apart. `DynColumn::id` gives
 you the usual one: a number that the database counts up.
@@ -283,8 +413,6 @@ An index can also be `unique()`. PostgreSQL has more: `method(DynIndexMethod::Gi
 
 ## Change a table safely
 
-<!-- screenshot: the table page with its columns, light and dark -->
-
 Tables change, and the rows in them should live through it. Each change has its own call:
 
 | You want to | Call |
@@ -391,14 +519,23 @@ a job can fill the tables of such a tenant, but not change them. A tenant with i
 new one is there within seconds:
 
 ```rust
+use std::sync::Arc;
+
+use rustango::tenancy::auth_backends::{ApiKeyBackend, AuthBackend, ModelBackend};
+use rustango::tenancy::RouterAuthExt;
 use rustango_dynmodels::{DynModelError, DynRouter, DynSpecs, DynTable};
 
 pub fn warehouse_api() -> Result<axum::Router, DynModelError> {
+    // Who is calling? A name and password, or an API key.
+    let logins: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
     // GET /api/tables/ud_customers, with the permission `ud_customers.view`.
     let specs = DynSpecs::new::<DynTable>("ud_")?;
-    Ok(DynRouter::new(specs).tenant_router("/api/tables"))
+    Ok(DynRouter::new(specs).tenant_router("/api/tables").require_auth(logins))
 }
 ```
+
+Do not forget `.require_auth(..)`. It finds out who is calling. Without it nobody is signed in, so every answer is a
+refusal.
 
 A table whose last change is not finished answers 503 until you finish it.
 
@@ -510,6 +647,7 @@ cd crates/rustango-dynmodels
 cargo run --example create_table --features sqlite,tables
 cargo run --example link_tables --features sqlite,tables
 cargo run --example change_table --features sqlite,tables
+cargo run --example console --features sqlite,admin-staff
 ```
 
 [Read their code](https://github.com/ujeenet/rustango/tree/main/crates/rustango-dynmodels/examples).

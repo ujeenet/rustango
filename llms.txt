@@ -72,7 +72,7 @@ Good to know before you write code:
 - [Models](https://github.com/ujeenet/rustango/blob/main/docs/models.md): fields, keys, relations, indexes, every attribute
 - [ORM cookbook](https://github.com/ujeenet/rustango/blob/main/docs/orm.md): queries, joins, aggregates, bulk writes, JSON, soft delete, audit, raw SQL
 - [Runtime models (dynamic models)](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): tables known only at run time; the crate `rustango-dynmodels`
-- [Build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md): tables your users make and change while the app runs; the feature `tables` of `rustango-dynmodels`
+- [Build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md): tables your users make and change while the app runs, in code or on admin pages; the features `tables` and `console` of `rustango-dynmodels`
 - [Transactions](https://github.com/ujeenet/rustango/blob/main/docs/transactions.md): `atomic`, retry, isolation, hooks after commit
 - [Migrations engine v2](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md): `dbmigrate make`, `apply`, `down`
 - [Migration operations](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-operations.md): every operation in a file

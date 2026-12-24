@@ -73,4 +73,4 @@ required-features = ["sqlite", "tables"]
 
 [[example]]
 name = "console"
-required-features = ["sqlite", "console"]
+required-features = ["sqlite", "admin-staff"]
