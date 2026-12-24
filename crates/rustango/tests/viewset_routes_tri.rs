@@ -1052,7 +1052,12 @@ async fn two_bulk_deletes_share_keys(pool: &Pool) {
     let mut got = [a.0, b.0];
     got.sort_unstable();
     assert_eq!(got, [204, 404], "{a:?} {b:?}");
-    assert_eq!(card_ids(pool).await, [2, 4, 5, 7]);
+    let left: &[i64] = if a.0 == 204 {
+        &[2, 4, 5, 7]
+    } else {
+        &[1, 2, 4, 5, 7]
+    };
+    assert_eq!(card_ids(pool).await, left);
 }
 
 tri_dialect_test! {

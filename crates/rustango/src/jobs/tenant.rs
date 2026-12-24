@@ -1304,6 +1304,8 @@ struct Supervisor<DB: TenantDb> {
     probe_freed: mpsc::UnboundedSender<ProbeFreed>,
     probe_freed_rx: Option<mpsc::UnboundedReceiver<ProbeFreed>>,
     tenants: HashMap<i64, TenantState>,
+    /// Woken before the org list named them: probed at once when it does.
+    early: std::collections::HashSet<i64>,
     /// Slots of tenants that left while their turns still run: a tenant
     /// back before they end takes them again, so it never runs more.
     retired: HashMap<i64, Arc<Seats>>,
@@ -1358,6 +1360,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             probe_freed_rx: Some(probe_freed_rx),
             config,
             tenants: HashMap::new(),
+            early: std::collections::HashSet::new(),
             retired: HashMap::new(),
             stopping: tokio::task::JoinSet::new(),
             heap: BinaryHeap::new(),
@@ -1455,6 +1458,8 @@ impl<DB: TenantDb> Supervisor<DB> {
                 return;
             }
             t.backoff = Duration::ZERO;
+        } else {
+            self.early.insert(org_id);
         }
         self.schedule(org_id, Instant::now());
     }
@@ -1779,6 +1784,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                     }
                     self.listed = orgs;
                     self.apply_list();
+                    self.early.clear();
                 }
                 Err(error) => {
                     tracing::warn!(target: "rustango::jobs::tenant", error = %error, "reading the org list failed; tenants unchanged");
@@ -1846,7 +1852,8 @@ impl<DB: TenantDb> Supervisor<DB> {
             };
             self.tenants.insert(slug.org_id, state);
             // Spread the first probes after a start; a later tenant at once.
-            let wait = if first && self.started.elapsed() < spread {
+            let woken = self.early.contains(&slug.org_id);
+            let wait = if first && !woken && self.started.elapsed() < spread {
                 spread.mul_f64(unit_random())
             } else {
                 Duration::ZERO
@@ -2530,6 +2537,38 @@ mod tests {
             PROBES - 2,
             "a wake during the probe was lost"
         );
+    }
+
+    /// A job dispatched before the first org list is read is looked for as
+    /// soon as the list names its tenant, not somewhere in the start spread.
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    #[tokio::test]
+    async fn a_wake_before_the_org_list_is_kept() {
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let pools = Arc::new(TenantPools::new(registry));
+        let jobs = TenantJobs::new();
+        let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());
+        sup.wake(7);
+        let read = |orgs| RegistryRead {
+            orgs: Some(orgs),
+            ..RegistryRead::default()
+        };
+        sup.on_registry_read(read(Err("the registry is down".into())));
+        let orgs = (1..=20)
+            .map(|id| {
+                crate::testkit::org_with(|o| {
+                    o.id = crate::sql::Auto::Set(id);
+                    o.slug = format!("t{id}");
+                })
+            })
+            .collect();
+        sup.on_registry_read(read(Ok((orgs, Vec::new()))));
+        let now = Instant::now();
+        assert!(sup.tenants[&7].next.unwrap() <= now, "the wake was lost");
+        let later = sup.tenants.values().filter(|t| t.next.unwrap() > now);
+        assert!(later.count() > 0, "the others are spread");
     }
 
     /// A turn that panics outside the handler still reports its end, with
