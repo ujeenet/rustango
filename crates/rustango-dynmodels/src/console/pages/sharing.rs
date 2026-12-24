@@ -85,6 +85,7 @@ impl Store {
 }
 
 /// Runs `$body` with the four models of `$store`.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 macro_rules! with_models {
     ($store:expr, |$role:ident, $right:ident, $member:ident| $body:expr) => {
         match $store {
@@ -249,6 +250,10 @@ async fn write(page: &Page, table: &str, made_now: bool) -> Result<(), Wrong> {
 }
 
 /// One right given to a role, or taken.
+#[cfg_attr(
+    not(any(feature = "tenancy", feature = "admin-staff")),
+    allow(dead_code)
+)]
 struct Change<'r> {
     role: &'r Role,
     codename: String,
