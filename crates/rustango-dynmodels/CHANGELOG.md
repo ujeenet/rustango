@@ -9,9 +9,10 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Added
 
-- `Console` (feature `console`) serves the rows of runtime tables in the admin's own pages, with the usual codenames,
-  the audit log and one sidebar entry. Secret columns are on no page. `DynSpecSource::LABEL_FIELD` names a table for
-  people, and `Console::sync_permissions` lists its codenames for a tenant. The feature `admin-staff` adds staff logins.
+- `Console` (feature `console`): people make tables on the admin page "Tables", with typed columns and links to other
+  tables, and work with the rows in the admin's own pages. The maker gets the new table's four codenames. Each write is in
+  the audit log, and secret columns are on no page. `Console::sync_permissions` lists the codenames of tables made in code.
+  The feature `admin-staff` adds staff logins.
 - The feature `tables`: `TableEditor` makes and changes real tables while the app runs, with columns, relations, link
   tables, indexes and checks. A change that may lose data is refused without `DataLoss::Allow`. Each change is in a history,
   and a change that stopped half way on MySQL or MariaDB can go on (`resume`) or go back (`undo`).

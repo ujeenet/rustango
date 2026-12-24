@@ -1,36 +1,57 @@
-//! Runtime tables in the admin's own pages: the list, the form, save, delete,
-//! bulk delete and the audit log are the admin's, not copies.
+//! Runtime tables in the admin: pages that make a table, and its rows in the
+//! admin's own list, form, save, delete and audit log.
+
+mod form;
+mod pages;
+mod rights;
+
+use std::sync::OnceLock;
 
 use rustango::__dynmodels::{install_admin_tables, AdminFound, AdminTableError, AdminTables};
 use rustango::core::ModelSchema;
 use rustango::sql::Pool;
 
-use super::{DynModelError, DynSpecs};
+use super::{DynModelError, DynSpecs, DynTable, TableRules};
 
-/// Serves the tables of [`DynSpecs`] in the admin, each at
-/// `<admin>/{table}`, to users who hold `{table}.view` and the like.
+/// The console of this process, once [`Console::install`] ran.
+static INSTALLED: OnceLock<Console> = OnceLock::new();
+
+/// People make tables in the admin, on the page "Tables", and work with the
+/// rows at `<admin>/{table}`.
 ///
-/// Credential columns are not on any page and are never written. The sidebar
-/// has one entry for all tables: the model that holds the specs.
-/// [`DynSpecs::view`] shapes the REST views only.
+/// `dyn_table.view` and `dyn_table.add` open the pages; `{table}.view` and the
+/// like open the rows. Credential columns are on no page and are never written.
 ///
 /// ```no_run
-/// # use rustango_dynmodels::{Console, DynModelError, DynSpecSource, DynSpecs};
-/// # fn start<TableSpec: DynSpecSource>() -> Result<(), DynModelError> {
+/// # use rustango_dynmodels::{Console, DynModelError};
+/// # fn start() -> Result<(), DynModelError> {
 /// // Once, before the server starts.
-/// Console::new(DynSpecs::new::<TableSpec>("ud_")?).install()?;
+/// Console::new("ud_")?.install()?;
 /// # Ok(())
 /// # }
 /// ```
 #[derive(Clone, Debug)]
 pub struct Console {
     specs: DynSpecs,
+    rules: TableRules,
 }
 
 impl Console {
-    #[must_use]
-    pub fn new(specs: DynSpecs) -> Self {
-        Self { specs }
+    /// Every table made here gets a name that starts with `prefix`.
+    ///
+    /// # Errors
+    /// As [`TableRules::new`].
+    pub fn new(prefix: &str) -> Result<Self, DynModelError> {
+        Self::with_rules(TableRules::new(prefix)?)
+    }
+
+    /// [`Self::new`] with your own limits.
+    ///
+    /// # Errors
+    /// As [`DynSpecs::new`].
+    pub fn with_rules(rules: TableRules) -> Result<Self, DynModelError> {
+        let specs = DynSpecs::new::<DynTable>(rules.prefix())?;
+        Ok(Self { specs, rules })
     }
 
     /// Turn the pages on in every admin of this process.
@@ -38,7 +59,7 @@ impl Console {
     /// # Errors
     /// [`DynModelError::ConsoleInstalled`] when one is installed already.
     pub fn install(self) -> Result<(), DynModelError> {
-        if install_admin_tables(self) {
+        if INSTALLED.set(self.clone()).is_ok() && install_admin_tables(self) {
             Ok(())
         } else {
             Err(DynModelError::ConsoleInstalled)
@@ -46,8 +67,8 @@ impl Console {
     }
 
     /// List the codenames of every runtime table in `rustango_permissions` on
-    /// `pool`, as `migrate` does for models. Safe to repeat; call it after a
-    /// table is made.
+    /// `pool`, as `migrate` does for models. The pages do it for the tables made
+    /// there; call it for those your code makes. Safe to repeat.
     ///
     /// # Errors
     /// Reading the specs or writing a row failed.
@@ -56,15 +77,10 @@ impl Console {
         &self,
         pool: &Pool,
     ) -> Result<(), rustango::tenancy::TenancyError> {
-        use rustango::auth::permissions::seed_reserved_codename;
         use rustango::tenancy::TenancyError;
         let names = self.specs.names(pool).await;
         for table in names.map_err(|e| TenancyError::Validation(e.to_string()))? {
-            for action in ["add", "change", "delete", "view"] {
-                let codename = format!("{table}.{action}");
-                let label = format!("Can {action} {table}");
-                seed_reserved_codename(pool, &table, &codename, &label).await?;
-            }
+            rights::list(&table, pool).await?;
         }
         Ok(())
     }

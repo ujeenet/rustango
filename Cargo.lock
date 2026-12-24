@@ -2418,6 +2418,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tera",
  "thiserror",
  "tokio",
  "tower",

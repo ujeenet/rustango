@@ -321,30 +321,14 @@ mod b_a17e5da3 {
     }
 }
 
-// use rustango_dynmodels::{Console, DynSpecSource, DynSpecs};
-mod b_d7d05fe2 {
+// use rustango_dynmodels::{Console, DynModelError};
+mod b_e3a641c5 {
     use crate::prelude::*;
-    use rustango_dynmodels::{Console, DynSpecSource, DynSpecs};
-
-    /// Your own model. Each row describes one customer table.
-    #[derive(Model, Debug, Clone)]
-    #[rustango(table = "my_tables", verbose_name_plural = "Tables")]
-    pub struct MyTable {
-        #[rustango(primary_key)]
-        pub id: Auto<i64>,
-        #[rustango(max_length = 63, unique)]
-        pub name: String,             // "ud_parts"
-        #[rustango(max_length = 63)]
-        pub label: String,            // "Spare parts", the name people read
-        pub spec: serde_json::Value,
-        pub version: i64,
-    }
-    impl DynSpecSource for MyTable {
-        const LABEL_FIELD: Option<&'static str> = Some("label");
-    }
+    use rustango_dynmodels::{Console, DynModelError};
 
     /// Call it once, before the server starts.
-    pub fn admin_pages() -> Result<(), rustango_dynmodels::DynModelError> {
-        Console::new(DynSpecs::new::<MyTable>("ud_")?).install()
+    pub fn admin_pages() -> Result<(), DynModelError> {
+        // Every table made here gets a name that starts with `ud_`.
+        Console::new("ud_")?.install()
     }
 }

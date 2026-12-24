@@ -6,15 +6,16 @@
 #[path = "console_tri/fixture.rs"]
 mod fixture;
 
-use fixture::{column, key, table, Site, TableSpec};
+use fixture::{column, key, table, Site};
 use rustango::admin::access::ConsoleAccess;
-use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
+use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserPermission, AdminUserRole};
 use rustango::admin::AdminUser;
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::FieldType;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::tri_dialect_test;
+use rustango_dynmodels::{DynChange, DynTable, TableEditor};
 
 const PASSWORD: &str = "runtime-staff-password-1";
 
@@ -23,19 +24,17 @@ async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool).await.unwrap();
     rustango::orm::audit::ensure_table(pool).await.unwrap();
-    fresh_table::<TableSpec>(pool).await;
+    for name in ["ud_parts", "ud_bolts"] {
+        drop_table(pool, name).await;
+    }
+    fresh_table::<DynTable>(pool).await;
+    fresh_table::<DynChange>(pool).await;
     let parts = table(
         "ud_parts",
         vec![key(), column("sku", FieldType::String, Some(40))],
     );
-    drop_table(pool, parts.table).await;
-    rustango::testkit::create_tables(pool, &[parts])
-        .await
-        .unwrap();
-    TableSpec::of(parts, "Spare parts")
-        .insert(pool)
-        .await
-        .unwrap();
+    let tables = TableEditor::new(&fixture::rules(), pool).unwrap();
+    fixture::make(&tables, parts, "Spare parts").await;
 }
 
 fn unique(prefix: &str) -> String {
@@ -112,10 +111,30 @@ async fn an_unknown_table_is_not_granted(pool: &Pool) {
     assert!(held.unwrap().is_empty());
 }
 
+/// A staff user who makes a table holds its four rights, and no more.
+async fn staff_who_make_a_table_may_use_it(pool: &Pool) {
+    let maker = user(pool, "maker", false).await;
+    let uid = *maker.id.get().unwrap();
+    for codename in ["auth.access_admin", "dyn_table.view", "dyn_table.add"] {
+        AdminUserPermission::new(uid, codename, true)
+            .insert(pool)
+            .await
+            .unwrap();
+    }
+    let site = signed_in(pool, &maker).await;
+    let body = "label=Bolts&c0_name=Size&c0_kind=number";
+    let made = site.post("/dyn_table/new", body).await;
+    assert_eq!(made.status, 303, "{}", made.body);
+    site.post("/ud_bolts", "size=8").await.saved();
+    assert!(site.ok("/ud_bolts").await.contains('8'));
+    assert_eq!(site.get("/ud_parts").await.status, 404);
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
         a_role_is_granted_a_runtime_table,
         an_unknown_table_is_not_granted,
+        staff_who_make_a_table_may_use_it,
     ],
 );

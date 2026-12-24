@@ -1,5 +1,5 @@
-//! What the console suites share: the model that holds the specs, runtime
-//! tables built from code, and a browser's view of one admin.
+//! What the console suites share: runtime tables built from code, and a
+//! browser's view of one admin.
 
 #![allow(dead_code)]
 
@@ -9,53 +9,27 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
 use axum::Router;
 use rustango::core::{FieldSchema, FieldType, ModelSchema};
-use rustango::sql::{Auto, Pool};
-use rustango::Model;
+use rustango::sql::Pool;
 use rustango_dynmodels::{
-    Console, DynColumn, DynIdent, DynModel, DynModelSpec, DynSpecSource, DynSpecs, DynType,
-    ReflectOptions,
+    Console, DynColumn, DynIdent, DynModel, DynModelSpec, DynType, ReflectOptions, TableEditor,
+    TableRules,
 };
 use tower::ServiceExt as _;
 
-/// The app's table of tables.
-#[derive(Model, Debug, Clone)]
-#[rustango(
-    table = "radm_table_spec",
-    display = "name",
-    verbose_name_plural = "Tables"
-)]
-pub struct TableSpec {
-    #[rustango(primary_key)]
-    pub id: Auto<i64>,
-    #[rustango(max_length = 63, unique)]
-    pub name: String,
-    #[rustango(max_length = 63)]
-    pub label: String,
-    pub spec: serde_json::Value,
-    pub version: i64,
+pub fn rules() -> TableRules {
+    TableRules::new("ud_").unwrap()
 }
 
-impl DynSpecSource for TableSpec {
-    const LABEL_FIELD: Option<&'static str> = Some("label");
-}
-
-impl TableSpec {
-    pub fn of(shape: &ModelSchema, label: &str) -> Self {
-        Self {
-            id: Auto::default(),
-            name: shape.table.to_owned(),
-            label: label.to_owned(),
-            spec: spec_of(shape),
-            version: 1,
-        }
-    }
+/// `shape` made as the console makes it, with its row in `dyn_table`.
+pub async fn make(tables: &TableEditor, shape: &ModelSchema, label: &str) {
+    tables.create(&spec_of(shape), label).await.unwrap();
 }
 
 /// The console of this process, installed once.
 pub fn console() -> &'static Console {
     static CONSOLE: OnceLock<Console> = OnceLock::new();
     CONSOLE.get_or_init(|| {
-        let console = Console::new(DynSpecs::new::<TableSpec>("ud_").unwrap());
+        let console = Console::with_rules(rules()).unwrap();
         console.clone().install().expect("the first one");
         console
     })
@@ -82,7 +56,7 @@ pub fn table(name: &'static str, fields: Vec<FieldSchema>) -> &'static ModelSche
 }
 
 /// `shape` as its owner writes it; `shelf_mark` is a secret only the spec tells.
-pub fn spec_of(shape: &ModelSchema) -> serde_json::Value {
+pub fn spec_of(shape: &ModelSchema) -> DynModelSpec {
     let columns = shape.fields.iter().map(|f| {
         let ty = match f.ty {
             FieldType::I64 => DynType::I64,
@@ -94,11 +68,13 @@ pub fn spec_of(shape: &ModelSchema) -> serde_json::Value {
         c.nullable = f.nullable;
         c.primary_key = f.primary_key;
         c.max_length = f.max_length;
+        c.auto = f.auto;
+        c.unique = f.unique;
         c.secret = f.column == "shelf_mark";
         c
     });
     let name = DynIdent::new(shape.table.to_owned()).unwrap();
-    serde_json::to_value(DynModelSpec::new(name, columns.collect())).unwrap()
+    DynModelSpec::new(name, columns.collect())
 }
 
 /// `table` as its database has it, every column readable and writable.
@@ -123,7 +99,7 @@ pub struct Site {
 pub struct Page {
     pub status: u16,
     pub body: String,
-    location: String,
+    pub location: String,
     /// `name=value` of a session cookie it set.
     session: String,
 }

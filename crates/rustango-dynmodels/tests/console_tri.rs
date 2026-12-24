@@ -6,15 +6,15 @@
 #[path = "console_tri/fixture.rs"]
 mod fixture;
 
-use fixture::{column, key, live, spec_of, table, Site, TableSpec};
+use fixture::{column, key, live, spec_of, table, Site};
 use rustango::auth::permissions::{set_user_perm, Grantor, Permission};
-use rustango::core::{FieldType, ModelSchema};
+use rustango::core::{FieldType, Model as _, ModelSchema};
 use rustango::orm::audit::{self, AuditFilter, AuditLog};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::matrix::drop_table;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango_dynmodels::DynType;
+use rustango_dynmodels::{DataLoss, DynChange, DynIdent, DynTable, DynType, TableEditor};
 use serde_json::{json, Value};
 
 const PARTS: &str = "ud_parts";
@@ -42,7 +42,9 @@ fn parts_b() -> &'static ModelSchema {
 /// Both tenants with their `ud_parts`, and `ud_only_b` in B.
 async fn stock<DB: TenantDb>(tt: &TwoTenants<DB>) {
     fixture::console();
-    tt.create_tables(&[TableSpec::SCHEMA]).await.unwrap();
+    tt.create_tables(&[DynTable::SCHEMA, DynChange::SCHEMA])
+        .await
+        .unwrap();
     make(tt, Side::A, parts_a(), "Spare parts").await;
     make(tt, Side::B, parts_b(), "").await;
     let only = table(
@@ -52,39 +54,21 @@ async fn stock<DB: TenantDb>(tt: &TwoTenants<DB>) {
     make(tt, Side::B, only, "Only B").await;
 }
 
-use rustango::core::Model as _;
-
-/// The table and its spec row.
-async fn make<DB: TenantDb>(
-    tt: &TwoTenants<DB>,
-    side: Side,
-    shape: &'static ModelSchema,
-    label: &str,
-) {
-    let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
-    rustango::testkit::create_tables(&ddl, &[shape])
-        .await
-        .unwrap();
-    let mut row = TableSpec::of(shape, label);
-    row.insert(&tt.pool(side).await.unwrap()).await.unwrap();
+async fn editor<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side) -> TableEditor {
+    let tables = TableEditor::for_tenant(&fixture::rules(), tt.pools(), tt.org(side)).await;
+    tables.unwrap()
 }
 
-/// The table made again as `shape`, its spec row changed to match.
-async fn remake<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side, shape: &'static ModelSchema) {
-    let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
-    drop_table(&ddl, shape.table).await;
-    rustango::testkit::create_tables(&ddl, &[shape])
-        .await
-        .unwrap();
-    let pool = tt.pool(side).await.unwrap();
-    let rows = TableSpec::objects()
-        .filter("name", shape.table)
-        .fetch(&pool)
-        .await;
-    let mut row = rows.unwrap().remove(0);
-    row.spec = spec_of(shape);
-    row.version += 1;
-    row.save(&pool).await.unwrap();
+async fn make<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side, shape: &ModelSchema, label: &str) {
+    fixture::make(&editor(tt, side).await, shape, label).await;
+}
+
+/// The table made again as `shape`.
+async fn remake<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side, shape: &ModelSchema) {
+    let tables = editor(tt, side).await;
+    let name = DynIdent::new(shape.table).unwrap();
+    tables.drop_table(&name, DataLoss::Allow).await.unwrap();
+    fixture::make(&tables, shape, "Spare parts").await;
 }
 
 async fn add(pool: &Pool, table: &str, row: Value) {
@@ -570,14 +554,14 @@ async fn secret_columns_are_never_shown_or_written<DB: TenantDb>(tt: &TwoTenants
 async fn the_sidebar_has_one_entry_for_all_tables<DB: TenantDb>(tt: &TwoTenants<DB>) {
     stock(tt).await;
     let a = Site::open(tt, Side::A);
-    for uri in ["/ud_parts", "/ud_parts/new", "/radm_table_spec"] {
+    for uri in ["/ud_parts", "/ud_parts/new", "/dyn_table"] {
         let page = a.ok(uri).await;
         let nav: Vec<&str> = page
             .split("<a class=\"nav-item\"")
             .skip(1)
             .filter_map(|link| link.split("</a>").next())
             .collect();
-        let entry = nav.iter().find(|l| l.contains("/radm_table_spec\""));
+        let entry = nav.iter().find(|l| l.contains("/dyn_table\""));
         let entry = entry.unwrap_or_else(|| panic!("no entry on {uri}: {nav:?}"));
         assert!(entry.ends_with("Tables"), "{entry}");
         assert!(
@@ -593,8 +577,8 @@ async fn the_sidebar_has_one_entry_for_all_tables<DB: TenantDb>(tt: &TwoTenants<
 /// `show_only` lists tables by name, so it hides runtime ones it leaves out.
 async fn show_only_hides_a_table_it_does_not_name<DB: TenantDb>(tt: &TwoTenants<DB>) {
     stock(tt).await;
-    let hidden = Site::showing(tt, Side::A, &["radm_table_spec"]);
-    hidden.ok("/radm_table_spec").await;
+    let hidden = Site::showing(tt, Side::A, &["dyn_table"]);
+    hidden.ok("/dyn_table").await;
     assert_eq!(hidden.get("/ud_parts").await.status, 404);
     Site::showing(tt, Side::A, &["ud_parts"])
         .ok("/ud_parts")
@@ -637,10 +621,160 @@ async fn permissions_are_listed_per_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
 }
 
+const NEW_TABLE: &str = "label=Spare+wheels&c0_name=Size&c0_kind=number&c0_required=on\
+    &c1_name=Made+by&c1_kind=text&c1_size=40&c2_name=&c2_kind=text&_save=1";
+
+/// A user of tenant A with these codenames and the right to open the admin.
+async fn person<DB: TenantDb>(tt: &TwoTenants<DB>, name: &str, codenames: &[&str]) -> Site {
+    let user = tt
+        .seed_users(Side::A, &[name], "some-password-1")
+        .await
+        .unwrap()
+        .remove(0);
+    let pool = tt.pool(Side::A).await.unwrap();
+    let id = user.user_id().unwrap();
+    for codename in ["auth.access_admin"].iter().chain(codenames) {
+        set_user_perm(Grantor::System, id, codename, true, &pool)
+            .await
+            .unwrap();
+    }
+    Site::login(tt, Side::A, &user)
+}
+
+/// "Created" means it: the maker opens the table at once and adds a row,
+/// and nobody else may.
+async fn a_person_makes_a_table_and_adds_a_row<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    stock(tt).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let maker = person(tt, "maker", &["dyn_table.view", "dyn_table.add"]).await;
+    let other = person(tt, "other", &["dyn_table.view"]).await;
+
+    assert!(maker.ok("/dyn_table").await.contains("/dyn_table/new"));
+    let form = maker.ok("/dyn_table/new").await;
+    assert!(form.contains(r#"name="c0_name""#), "{form}");
+    // A button adds a line and keeps what was typed; nothing is made yet.
+    let typed = NEW_TABLE.replace("&_save=1", "&_add_line=1");
+    let more = maker.post("/dyn_table/new", &typed).await;
+    assert_eq!(more.status, 200);
+    assert!(
+        more.body.contains(r#"name="c3_name""#) && more.body.contains("Spare wheels"),
+        "{}",
+        more.body
+    );
+    assert_eq!(maker.get("/ud_spare_wheels").await.status, 404);
+
+    let made = maker.post("/dyn_table/new", NEW_TABLE).await;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let shown = maker.ok(&made.location).await;
+    assert!(
+        shown.contains("Spare wheels") && shown.contains(r#"href="/admin/ud_spare_wheels/new""#),
+        "{shown}"
+    );
+    maker
+        .post("/ud_spare_wheels", "size=17&made_by=Ada")
+        .await
+        .saved();
+    let row = &rows(&pool, "ud_spare_wheels").await[0];
+    assert_eq!((&row["size"], &row["made_by"]), (&json!(17), &json!("Ada")));
+    let id = &row["id"];
+    for uri in [
+        format!("/ud_spare_wheels/{id}"),
+        format!("/ud_spare_wheels/{id}/delete"),
+    ] {
+        let sent = maker.post(&uri, "size=18&made_by=Ada").await;
+        assert_eq!(sent.status, 303, "{uri}: {}", sent.body);
+    }
+
+    // Seen on the list, its rows closed, and no way to make one.
+    let list = other.ok("/dyn_table").await;
+    assert!(list.contains("Spare wheels"), "{list}");
+    assert!(!list.contains("/dyn_table/new") && !list.contains(r#"href="/admin/ud_spare_wheels""#));
+    let page = other.ok(&made.location).await;
+    assert!(!page.contains("/ud_spare_wheels/new"), "{page}");
+    assert_eq!(other.get("/ud_spare_wheels").await.status, 404);
+    assert_eq!(other.get("/dyn_table/new").await.status, 403);
+    assert_eq!(other.post("/dyn_table/new", NEW_TABLE).await.status, 403);
+    let b = Site::open(tt, Side::B);
+    assert!(!b.ok("/dyn_table").await.contains("Spare wheels"));
+
+    let log = audited(&pool, "dyn_table").await;
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0].0, "create");
+    let history = editor(tt, Side::A)
+        .await
+        .history("ud_spare_wheels", 5)
+        .await;
+    assert_eq!(history.unwrap()[0].who, "maker");
+}
+
+/// What the form refuses leaves no table and no row that says there is one.
+async fn a_refused_table_leaves_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    stock(tt).await;
+    let a = Site::open(tt, Side::A);
+    let before = editor(tt, Side::A).await.list().await.unwrap().len();
+    for (body, words) in [
+        ("label=table1&_save=1", "has no columns"),
+        (
+            "label=table1&c0_name=&c0_kind=text&c1_name=&c1_kind=text&_save=1",
+            "has no columns",
+        ),
+        (
+            "label=&c0_name=typed_one&c0_kind=text",
+            "Give the table a name",
+        ),
+        ("label=parts&c0_name=typed_one&c0_kind=text", "is taken"),
+        (
+            "label=table1&c0_name=typed_one&c0_kind=link",
+            "choose the table",
+        ),
+        (
+            "label=table1&c0_name=typed_one&c0_kind=text&c0_size=99999",
+            "wrong length",
+        ),
+    ] {
+        let page = a.post("/dyn_table/new", body).await;
+        assert!(page.status == 422 || page.status == 409, "{}", page.status);
+        assert!(
+            page.body.contains("The table was not made.") && page.body.contains(words),
+            "{words}: {}",
+            page.body
+        );
+        if body.contains("typed_one") {
+            assert!(page.body.contains(r#"value="typed_one""#), "{}", page.body);
+        }
+    }
+    let after = editor(tt, Side::A).await.list().await.unwrap().len();
+    assert_eq!(after, before);
+    assert_eq!(a.get("/ud_table1").await.status, 404);
+}
+
+/// A link offers the ready tables, and the row's form picks from its rows.
+async fn a_new_table_links_to_another<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    stock(tt).await;
+    let a = Site::open(tt, Side::A);
+    let form = a.ok("/dyn_table/new").await;
+    assert!(
+        form.contains(r#"<option value="ud_parts">Spare parts"#),
+        "{form}"
+    );
+    a.post("/ud_parts", "sku=one&qty=5").await.saved();
+    let body = "label=Orders&c0_name=Part&c0_kind=link&c0_target=ud_parts&c0_required=on";
+    let made = a.post("/dyn_table/new", body).await;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let page = a.ok(&made.location).await;
+    assert!(
+        page.contains("Link to <a href=\"/admin/dyn_table/"),
+        "{page}"
+    );
+    a.post("/ud_orders", "part=1").await.saved();
+    let bad = a.post("/ud_orders", "part=999").await;
+    assert_ne!(bad.status, 303, "{}", bad.body);
+}
+
 /// The spec's own types, so a new one is not left out by the fixture.
 #[test]
 fn the_fixture_marks_its_secret_column() {
-    let spec = spec_of(parts_a());
+    let spec = serde_json::to_value(spec_of(parts_a())).unwrap();
     let columns = spec["columns"].as_array().unwrap();
     let mark = columns.iter().find(|c| c["name"] == "shelf_mark").unwrap();
     assert_eq!(mark["secret"], json!(true));
@@ -664,5 +798,8 @@ rustango::two_tenants_test! {
         show_only_hides_a_table_it_does_not_name,
         the_audit_filter_names_runtime_tables,
         permissions_are_listed_per_tenant,
+        a_person_makes_a_table_and_adds_a_row,
+        a_refused_table_leaves_nothing,
+        a_new_table_links_to_another,
     ],
 }

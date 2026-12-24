@@ -575,48 +575,36 @@ with the reason in the log. Everything you can set is in
 
 ## Pages in the admin
 
-People can see and edit the rows of a runtime table in the [admin](admin.md), in
-the same pages as any model: a list with search, sorting and pages, a form,
-delete and bulk delete. Turn on the feature `console` of `rustango-dynmodels`,
-and keep a spec row for each table, as in the `DynSpecs` example above:
+People can make tables in the [admin](admin.md), and work with their rows in the
+same pages as any model: a list with search, sorting and pages, a form, delete and
+bulk delete. Turn on the feature `console` of `rustango-dynmodels`, and
+[make its two own tables](data-warehouse.md#set-it-up). Then one call turns it on:
 
 ```rust
-use rustango_dynmodels::{Console, DynSpecSource, DynSpecs};
-
-/// Your own model. Each row describes one customer table.
-#[derive(Model, Debug, Clone)]
-#[rustango(table = "my_tables", verbose_name_plural = "Tables")]
-pub struct MyTable {
-    #[rustango(primary_key)]
-    pub id: Auto<i64>,
-    #[rustango(max_length = 63, unique)]
-    pub name: String,             // "ud_parts"
-    #[rustango(max_length = 63)]
-    pub label: String,            // "Spare parts", the name people read
-    pub spec: serde_json::Value,
-    pub version: i64,
-}
-impl DynSpecSource for MyTable {
-    const LABEL_FIELD: Option<&'static str> = Some("label");
-}
+use rustango_dynmodels::{Console, DynModelError};
 
 /// Call it once, before the server starts.
-pub fn admin_pages() -> Result<(), rustango_dynmodels::DynModelError> {
-    Console::new(DynSpecs::new::<MyTable>("ud_")?).install()
+pub fn admin_pages() -> Result<(), DynModelError> {
+    // Every table made here gets a name that starts with `ud_`.
+    Console::new("ud_")?.install()
 }
 ```
 
-The rows of `ud_parts` are now at `/admin/ud_parts`.
+The sidebar now has the entry **Tables**. Click **New table**, name it, fill in one
+line for each column, and press **Create table**. The page of the new table has the
+button **Add row**. Its rows are at `/admin/ud_parts`.
 
-- **Rights** are the four codenames of the table above. Without `ud_parts.view`
-  the page is a 404. In a tenant app, `console.sync_permissions(&pool)` puts the
-  codenames of all tables on the tenant's list of permissions. Call it after you
-  make a table. In an admin with `admin-staff` (a feature of this crate too) the
-  permission form lists them by itself.
-- **One sidebar entry** for all tables: your spec model, here "Tables". Who may
-  not view that model does not see the entry, but can still open a table by its link.
-- **The name on the page** is `LABEL_FIELD`. Without it, `ud_spare_parts` becomes
-  "Spare parts".
+- **Who may make a table**: a user with `dyn_table.view` and `dyn_table.add`. That user
+  gets the four rights of the new table at once. Nobody else has them yet: a superuser
+  gives them on the usual permission pages.
+- **Rights on the rows** are the four codenames of the table above. Without `ud_parts.view`
+  the page is a 404. A table that your code makes with `TableEditor` works here too. Then
+  `console.sync_permissions(&pool)` puts its codenames on the tenant's list of permissions.
+  In an admin with `admin-staff` (a feature of this crate too) the permission form lists
+  them by itself.
+- **Your own limits**: `Console::with_rules(TableRules::new("ud_")?.max_tables(50))`.
+- **The name on the page** is the one a person typed. Without one, `ud_spare_parts`
+  becomes "Spare parts".
 - **Every change is in the [audit log](admin.md#audit-trail)**, saved in the same
   transaction: if the entry cannot be written, the change is undone.
 - **Secret columns** are on no page, and a form that names one by hand does not
@@ -742,7 +730,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 `NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names, and set
 `LABEL_FIELD` (default `None`) to the text field with the name people read.
 
-**`Console`** (feature `console`): `new(DynSpecs)`, `install()` (once per
+**`Console`** (feature `console`): `new(prefix)`, `with_rules(TableRules)`, `install()` (once per
 process), and `sync_permissions(&pool)` (feature `tenancy`), which lists the four
 codenames of every table in `rustango_permissions`. You may call it again.
 

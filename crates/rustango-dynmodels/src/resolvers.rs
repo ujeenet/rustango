@@ -321,7 +321,7 @@ impl DynSpecs {
     }
 
     /// `ud_spare_parts` with the prefix `ud_`: "Spare parts".
-    fn caption(&self, name: &str) -> String {
+    pub(crate) fn caption(&self, name: &str) -> String {
         let words = name[self.prefix.len()..].replace('_', " ");
         let words = words.trim();
         let mut chars = words.chars();

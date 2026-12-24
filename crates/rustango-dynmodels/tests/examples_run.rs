@@ -5,6 +5,9 @@
 
 #[path = "../examples/change_table.rs"]
 mod change_table;
+#[cfg(feature = "console")]
+#[path = "../examples/console.rs"]
+mod console;
 #[path = "../examples/create_table.rs"]
 mod create_table;
 #[path = "../examples/link_tables.rs"]
@@ -23,4 +26,22 @@ fn link_tables_runs() {
 #[test]
 fn change_table_runs() {
     change_table::main().unwrap();
+}
+
+/// The console's site is up, and its login guards the page "Tables".
+#[cfg(feature = "console")]
+#[tokio::test]
+async fn console_serves_its_admin() {
+    use tower::ServiceExt as _;
+    let (pool, _folder) = console::common::new_database().await.unwrap();
+    let site = console::site(&pool).await.unwrap();
+    let get = |uri: &str| {
+        axum::http::Request::get(uri)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let login = site.clone().oneshot(get("/admin/login")).await.unwrap();
+    assert_eq!(login.status(), 200);
+    let tables = site.oneshot(get("/admin/dyn_table")).await.unwrap();
+    assert_eq!(tables.status(), 303);
 }
