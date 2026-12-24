@@ -102,6 +102,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Tenant workers start a job for a free queue within 250 ms when another queue of the tenant, or a limit key, is full. Before, a job dispatched in that state waited up to 5 s.
 - A registry database that does not answer no longer slows tenant jobs down. The workers read the org list beside the jobs. Before, every tenant's jobs waited up to 10 s each while the registry hung.
+- Many tenants on one database server that hangs no longer hold up the jobs of tenants on other servers. Slow and failing tenants are checked on slots of their own. Before, a healthy tenant's job could wait half a minute or more.
 - Rows an MCP tool changes are in the audit log under the agent (`mcp:agent:<id>`). Before, they were logged as `system`.
 - An empty nullable field with the `color` or `range` widget stays empty when the admin form is saved. Browsers send black or the middle value for it, and the admin stored that. The input now has a "No value" box, on the form and in inline rows, which also clears a value.
 - A refused admin form says what is wrong in plain words, such as "Rating must be a whole number.", and marks that input, in inline rows too. Before, it showed the Rust type and the parser's error. The save bar now sits flush at the end of the page.

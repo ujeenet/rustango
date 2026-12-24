@@ -1427,7 +1427,8 @@ default, that is about 3 reads a second in total.
   its rights, is logged with the fix, `ensure-tenant-roles --tenant <slug>`.
   Workers never set up a role themselves.
 - A tenant that fails to connect backs off from 1 s to 5 minutes. Each step
-  takes 5 s at most, so one broken tenant never holds up the others.
+  takes 5 s at most. A tenant that is slow or failing is checked on slots of
+  its own, so a hung database server never holds up the tenants on the others.
 - To remove a tenant: deactivate it, wait 10 s (30 s with the fingerprint poll
   off) plus `shutdown_grace`, then purge its storage. Workers never create a
   tenant's storage again.

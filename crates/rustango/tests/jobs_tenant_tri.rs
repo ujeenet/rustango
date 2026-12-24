@@ -1527,6 +1527,54 @@ async fn jobs_run_on_while_the_registry_hangs<DB: TenantDb>(tt: &TwoTenants<DB>,
     );
 }
 
+/// Many tenants on a server that takes connections and never answers: the
+/// jobs of a healthy tenant still start at once.
+// SQLite has no server to hang; schema tenants share the registry's.
+async fn silent_tenants_hold_no_other_tenant<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row == Row::Sqlite || row.schema() {
+        return;
+    }
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let accepting = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok(conn) = silent.accept().await {
+            open.push(conn);
+        }
+    });
+    let url = tt.org(Side::A).database_url.clone().unwrap();
+    let (login, rest) = url.rsplit_once('@').unwrap();
+    let (_, db) = rest.split_once('/').unwrap();
+    for n in 0..24 {
+        let mut org = tt.org(Side::A).clone();
+        // Past the kit's own ids, which a sequence would run into.
+        org.id = rustango::sql::Auto::Set(100_000 + n);
+        org.slug = format!("silent{n}");
+        org.host_pattern = None;
+        org.database_url = Some(format!("{login}@127.0.0.1:{port}/{db}"));
+        org.insert(&tt.registry()).await.expect("insert org");
+    }
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut slowest = Duration::ZERO;
+    for n in 0..12 {
+        let (tag, sent) = (format!("m{n}"), Instant::now());
+        q.dispatch(&mark(&tag)).await.unwrap();
+        assert!(wait_until(Duration::from_secs(60), || !ran(&tag).is_empty()).await);
+        slowest = slowest.max(sent.elapsed());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    workers.shutdown().await;
+    accepting.abort();
+    assert!(
+        slowest < Duration::from_secs(2),
+        "a job waited {slowest:?} for tenants that do not answer"
+    );
+}
+
 /// A tenant login with no rights on the job tables is `denied`, on every
 /// backend, never `not_migrated`: MySQL hides such a table from the catalog.
 // SQLite has no logins; PG schema tenants without roles run as the owner.
@@ -2473,6 +2521,7 @@ rows! {
     waiting_turn_never_sets_up_a_role: "0",
     shutdown_is_not_held_by_a_slow_registry: "0",
     jobs_run_on_while_the_registry_hangs: "1",
+    silent_tenants_hold_no_other_tenant: "0",
     login_without_job_rights_is_denied: "0",
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",
