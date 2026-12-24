@@ -100,6 +100,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Two tenants created with the same name at the same moment both succeed.** The second gets the next slug, with its own host, schema or database and login. When you chose the slug, schema or database name yourself, the second create is refused with the new `TenancyError::Taken`. It no longer suggests dropping what may belong to another create, and it never cleans up the other one's things.
+- **A second-factor code is no longer counted as wrong when the database fails.** The sign-in and account pages, the JWT login and SSO answer 503 with `Retry-After`. The try does not count against the lockout and the code stays good. The same goes for a password whose SSO rules cannot be read, also over HTTP Basic.
+- A password reset answers 503 with `Retry-After`, not 500, while the database is away or busy, and the set-password page does too. The link stays good. `AuthFlowError::Database` holds a `DatabaseFault` that tells the two apart.
+- An operator who is impersonating a tenant gets a 503, not the login page, when the store of ended sessions cannot be read. The session goes on afterwards.
+- A process that ends because `RUSTANGO_TENANT_ROLE_SECRET` is missing says so and how to make one. Before, a `main` that returns the error printed only `Login(Secret(Missing))`.
+- Requests no longer use up the tenant pool builds of the job workers. With the default `max_pool_builds_per_minute`, workers and sweeps have 600 a minute of their own. A limit you set stays one total for both.
 - **Tenant job workers start every job they find.** One look at a tenant started only one job, so a short job waited for a long one to end when another process had sent both, also in another queue or with a free place (`per_tenant`).
 - A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
 - A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.

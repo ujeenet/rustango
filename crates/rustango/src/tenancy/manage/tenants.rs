@@ -50,7 +50,7 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
     // and the summary after them.
     let progress = CreateTenantProgress {
         out: std::sync::Mutex::new(w),
-        slug: request.slug.clone(),
+        slug: std::sync::Mutex::new(request.slug.clone()),
         mode: request.mode(),
         database: std::sync::Mutex::new(None),
     };
@@ -125,7 +125,7 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
 /// why writing here does not violate the must-not-block contract.
 struct CreateTenantProgress<'w, W> {
     out: std::sync::Mutex<&'w mut W>,
-    slug: String,
+    slug: std::sync::Mutex<String>,
     mode: StorageMode,
     /// The new database's name, once the run picks it.
     database: std::sync::Mutex<Option<String>>,
@@ -141,6 +141,7 @@ impl<W: Write + Send> provision::ProvisionObserver for CreateTenantProgress<'_, 
     fn on_event(&self, event: provision::ProvisionEvent) {
         use provision::{ProvisionEvent as E, ProvisionStep as S, StepStatus};
 
+        let slug = self.slug.lock().map(|s| s.clone()).unwrap_or_default();
         let Ok(mut out) = self.out.lock() else {
             return;
         };
@@ -152,10 +153,17 @@ impl<W: Write + Send> provision::ProvisionObserver for CreateTenantProgress<'_, 
                 }
                 Ok(())
             }
+            E::SlugChanged { slug: next } => {
+                let done = writeln!(out, "slug `{slug}` was just taken; using `{next}`");
+                if let Ok(mut s) = self.slug.lock() {
+                    *s = next;
+                }
+                done
+            }
             E::Registered { org_id } => writeln!(
                 out,
                 "created tenant `{}` (id {org_id}, mode {})",
-                self.slug, self.mode
+                slug, self.mode
             ),
             E::Step {
                 step: S::Migrate,
@@ -174,7 +182,7 @@ impl<W: Write + Send> provision::ProvisionObserver for CreateTenantProgress<'_, 
                     .lock()
                     .ok()
                     .and_then(|d| d.clone())
-                    .unwrap_or_else(|| self.slug.clone());
+                    .unwrap_or(slug);
                 writeln!(out, "created database `{name}`")
             }
             E::App {

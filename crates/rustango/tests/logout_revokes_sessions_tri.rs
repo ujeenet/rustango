@@ -784,6 +784,35 @@ async fn an_impersonation_logout_keeps_the_operator_signed_in(pool: &Pool) {
     );
 }
 
+/// While the store of ended sessions fails, an impersonation is refused with
+/// "try again", and goes on when the store is back.
+async fn a_failing_store_does_not_end_an_impersonation(pool: &Pool) {
+    let env = tenancy(pool).await;
+    let op_cookie = env.console_login(&env.operator().await).await;
+    let imp = set_cookie(
+        &env.redeem(&env.handoff(&op_cookie).await).await,
+        tenant_console::COOKIE_NAME,
+    );
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        let registry = env.registry.clone();
+        async move {
+            rustango::sql::raw_execute_pool(&sql, vec![], &registry)
+                .await
+                .expect("rename");
+        }
+    };
+    rename("rustango_used_jti", "used_jti_away").await;
+    let res = env
+        .admin_req("GET", "/__change-password", String::new(), &imp)
+        .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(res.headers().contains_key(header::RETRY_AFTER));
+    assert!(!res.headers().contains_key(header::SET_COOKIE));
+    rename("used_jti_away", "rustango_used_jti").await;
+    assert_eq!(env.tenant_status(&imp).await, StatusCode::OK);
+}
+
 /// A handoff minted before the operator logged out is refused.
 async fn a_handoff_from_before_the_operator_logout_is_refused(pool: &Pool) {
     let env = tenancy(pool).await;
@@ -1065,6 +1094,7 @@ tri_dialect_test! {
         a_stale_tenant_admin_cookie_cannot_revoke,
         a_tenant_page_during_an_outage_is_a_503,
         an_impersonation_logout_keeps_the_operator_signed_in,
+        a_failing_store_does_not_end_an_impersonation,
         a_handoff_from_before_the_operator_logout_is_refused,
         an_impersonation_session_carries_the_handoff_mint_time,
         a_console_login_lands_after_the_cutoff,

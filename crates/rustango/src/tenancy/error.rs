@@ -88,6 +88,11 @@ pub enum TenancyError {
     #[error("tenancy validation: {0}")]
     Naming(#[from] NamingError),
 
+    /// A new tenant's name is another's: a tenant, a run or something on the
+    /// server has it.
+    #[error("tenancy validation: {0}")]
+    Taken(#[from] TakenName),
+
     /// I/O failure when writing user-facing output through the
     /// `manage` runner's writer (broken pipe etc.).
     #[error(transparent)]
@@ -290,6 +295,7 @@ impl TenancyError {
             | Self::InUse { .. }
             | Self::SchemaAlias(_)
             | Self::Naming(_)
+            | Self::Taken(_)
             | Self::SiblingRights { .. } => {
                 let text = self.to_string();
                 Some(
@@ -335,6 +341,38 @@ pub enum NamingError {
         "no saved database server for the tenant's database: save one, or name a database URL"
     )]
     NoServer,
+}
+
+/// The name a new tenant could not have. What has it may belong to a create
+/// that still runs, so no text says to drop it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TakenName {
+    /// Another tenant has the slug.
+    #[error("tenant slug `{0}` already exists")]
+    Slug(String),
+    /// Another run is creating the slug's tenant.
+    #[error("{why}")]
+    #[non_exhaustive]
+    SlugInProgress { slug: String, why: String },
+    /// The schema is there.
+    #[error(
+        "schema `{0}` already exists — choose another schema name; it may belong to another \
+         tenant or to a create that is still running"
+    )]
+    Schema(String),
+    /// The database is on the server.
+    #[error("database `{0}` already exists — choose another slug or database name")]
+    Database(String),
+    /// Another run is creating the database.
+    #[error(
+        "another run is creating database `{name}` on server `{server}`; try again in a few minutes"
+    )]
+    #[non_exhaustive]
+    DatabaseInProgress { name: String, server: String },
+    /// The login is on the server.
+    #[error("login `{0}` already exists — choose another slug or database name")]
+    Login(String),
 }
 
 impl From<crate::core::tenant::BadOrgRow> for TenancyError {

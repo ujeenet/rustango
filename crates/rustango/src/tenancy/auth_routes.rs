@@ -812,7 +812,9 @@ async fn login_in(
     // Its extra reads are not timing-hidden; the caller knew the password.
     let registry = crate::tenancy::middleware::session_keys(&extensions).map(|k| k.registry);
     let ok = ok
-        && crate::tenancy::auth::password_login_allowed(t.pool(), registry.as_ref(), &user).await;
+        && crate::tenancy::auth::password_login_allowed(t.pool(), registry.as_ref(), &user)
+            .await
+            .map_err(outage)?;
     if !ok {
         attempt.failed().await;
         send_user_login_failed(fire_failed(AuthFailureReason::InvalidCredentials)).await;
@@ -831,7 +833,7 @@ async fn login_in(
                 {
                     Ok(attempt) => attempt,
                     Err(refused) => {
-                        if refused == CodeRefusal::Invalid {
+                        if matches!(refused, CodeRefusal::Invalid) {
                             send_user_login_failed(fire_failed(
                                 AuthFailureReason::InvalidCredentials,
                             ))
@@ -890,12 +892,14 @@ async fn login_in(
 
 /// Why a JWT sign-in's second factor did not pass.
 #[cfg(feature = "totp")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum CodeRefusal {
     /// No code was sent.
     Required,
     /// Wrong, or already used.
     Invalid,
+    /// The database could not say; nothing was counted.
+    Unchecked(crate::sql::ExecError),
 }
 
 #[cfg(feature = "totp")]
@@ -908,6 +912,7 @@ impl CodeRefusal {
                 ErrorCode::TotpInvalid,
                 "the two-factor code is wrong or was already used",
             ),
+            Self::Unchecked(e) => return outage(e),
         };
         ApiError::from_code(code, text).into_response()
     }
@@ -928,10 +933,12 @@ async fn owed_code(
         attempt.prompted().await;
         return Err(CodeRefusal::Required);
     }
-    if crate::tenancy::user_totp::redeem(pool, owner, device, code)
+    let redeem = crate::tenancy::user_totp::redeem(pool, owner, device, code);
+    let (attempt, right) = attempt
+        .check_code(code, redeem)
         .await
-        .unwrap_or(false)
-    {
+        .map_err(CodeRefusal::Unchecked)?;
+    if right {
         return Ok(attempt);
     }
     attempt

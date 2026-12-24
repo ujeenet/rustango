@@ -62,7 +62,7 @@ use crate::core::Column as _;
 use crate::migrate::file::Migration;
 use crate::sql::{Auto, FetcherPool};
 
-use super::error::TenancyError;
+use super::error::{TakenName, TenancyError};
 use super::migrate as tenant_migrate;
 use super::pools::TenantPools;
 use super::preflight;
@@ -109,6 +109,9 @@ pub struct ProvisionRequest {
     /// [`TenantPools::tenant_database_name`](super::TenantPools::tenant_database_name)),
     /// else the slug.
     pub database_name: Option<String>,
+    /// Set when the slug was made from the display name, so a lost race
+    /// makes the next one.
+    pub(crate) picked: Option<super::provision_hooks::PickedSlug>,
 }
 
 with_setters!(ProvisionRequest {
@@ -187,6 +190,42 @@ impl ProvisionRequest {
             preflight: preflight::Preflight::default(),
             first_admin: None,
             database_name: None,
+            picked: None,
+        }
+    }
+
+    /// Whether another slug gets past `taken`: this one was made from a name
+    /// and gave the taken name. A database that exists is the caller's
+    /// choice, so its tenant is never tried under another slug.
+    fn repick_helps(&self, taken: &TakenName) -> bool {
+        let made = self
+            .picked
+            .as_ref()
+            .is_some_and(|p| p.slug() == self.slug && p.tries_left());
+        made && match (&self.storage, taken) {
+            (TenantStorage::Database(DatabaseSource::Url(_)), _) => false,
+            (_, TakenName::Slug(_) | TakenName::SlugInProgress { .. }) => true,
+            (TenantStorage::Schema(named), TakenName::Schema(_)) => named.is_none(),
+            (
+                TenantStorage::Database(DatabaseSource::Server(_)),
+                TakenName::Database(_) | TakenName::DatabaseInProgress { .. } | TakenName::Login(_),
+            ) => self.database_name.is_none(),
+            _ => false,
+        }
+    }
+
+    /// This request under its next slug, when `e` says another create took
+    /// the one it made. `Err` gives `e` back.
+    async fn after_taken(
+        &self,
+        registry: &crate::sql::Pool,
+        e: TenancyError,
+    ) -> Result<Self, TenancyError> {
+        match (&e, &self.picked) {
+            (TenancyError::Taken(taken), Some(picked)) if self.repick_helps(taken) => {
+                picked.clone().again(registry, self).await
+            }
+            _ => Err(e),
         }
     }
 
@@ -331,6 +370,9 @@ pub enum ProvisionEvent {
     App { step: String, status: StepStatus },
     /// The name the new database on a saved server gets, before it is made.
     DatabaseNamed { name: String },
+    /// Another create took the slug made from the name; the run goes on
+    /// with this one.
+    SlugChanged { slug: String },
 }
 
 /// Receives [`ProvisionEvent`]s as a run progresses.
@@ -398,6 +440,8 @@ pub(super) struct Reporter<'a> {
     /// Pick up a tenant a failed run left inactive, instead of refusing
     /// its slug (#1883).
     resume: bool,
+    /// The request being tried: a name it may still replace is no failure.
+    trying: Option<ProvisionRequest>,
 }
 
 struct RunStore<'a> {
@@ -440,7 +484,24 @@ impl<'a> Reporter<'a> {
             observer,
             store: None,
             resume: false,
+            trying: None,
         }
+    }
+
+    /// Go on with `request`, whose slug replaces a taken one.
+    async fn renamed(&mut self, request: &ProvisionRequest) {
+        if let Some(store) = &mut self.store {
+            store.slug = request.slug.clone();
+            if let Err(e) =
+                super::provision_store::rename_run(store.registry, store.run_id, &request.slug)
+                    .await
+            {
+                tracing::warn!(target: "rustango::tenancy::provision", error = %e, "could not record the run's new slug");
+            }
+        }
+        self.notify(ProvisionEvent::SlugChanged {
+            slug: request.slug.clone(),
+        });
     }
 
     /// Also persist to `run_id` in the registry.
@@ -560,6 +621,17 @@ impl Reporter<'_> {
     /// explanation — which is the state the whole event stream exists
     /// to prevent.
     async fn fail<T>(&self, at: ProvisionStep, e: TenancyError) -> Result<T, TenancyError> {
+        if let (TenancyError::Taken(taken), Some(request)) = (&e, &self.trying) {
+            if request.repick_helps(taken) {
+                let text = RunText::repicked(taken);
+                self.write(at.as_str(), "skipped", &text).await;
+                self.notify(ProvisionEvent::Step {
+                    step: at,
+                    status: StepStatus::Skipped(text.to_string()),
+                });
+                return Err(e);
+            }
+        }
         // Refusals too, so the server log always holds the reason.
         tracing::warn!(
             target: "rustango::tenancy::provision",
@@ -719,9 +791,28 @@ pub async fn provision_tenant<DB: TenantDb>(
     request: &ProvisionRequest,
     observer: Option<&dyn ProvisionObserver>,
 ) -> Result<ProvisionOutcome, TenancyError> {
-    let rep = Reporter::new(observer);
+    let mut rep = Reporter::new(observer);
     let request = complete_request(&pools.registry_pool(), request).await?;
-    provision_reported(pools, registry_url, dir, &request, &rep).await
+    provision_repicking(pools, registry_url, dir, request, &mut rep).await
+}
+
+/// [`provision_reported`], again under the next slug while another create
+/// takes the one made from the tenant's name.
+async fn provision_repicking<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    dir: &Path,
+    mut request: ProvisionRequest,
+    rep: &mut Reporter<'_>,
+) -> Result<ProvisionOutcome, TenancyError> {
+    loop {
+        rep.trying = Some(request.clone());
+        match provision_reported(pools, registry_url, dir, &request, rep).await {
+            Err(e) => request = request.after_taken(&pools.registry_pool(), e).await?,
+            done => return done,
+        }
+        rep.renamed(&request).await;
+    }
 }
 
 /// [`provision_tenant`], with the run persisted to
@@ -788,7 +879,9 @@ pub async fn complete_request(
             .filter(|n| !n.is_empty())
             .ok_or(super::error::NamingError::NoName)?;
         let host = super::provision_hooks::HostFrom::of(&out.host_pattern, &out.path_prefix);
-        out.slug = super::provision_hooks::free_slug(registry, name, host).await?;
+        let picked = super::provision_hooks::PickedSlug::first(registry, name, host).await?;
+        out.slug = picked.slug().to_owned();
+        out.picked = Some(picked);
     }
     if out.server() == Some("") {
         out.storage = match default_server(registry).await? {
@@ -875,21 +968,27 @@ async fn recorded<DB: TenantDb>(
     } = by;
 
     let registry = pools.registry_pool();
-    let completed = complete_request(&registry, request).await?;
-    let request = &completed;
+    let mut completed = complete_request(&registry, request).await?;
     // A taken slug leaves no failed run behind. A lookup error falls
     // through, so Validate records it; Validate also checks again.
     // Resuming, an inactive row goes on to Validate, which decides.
-    let taken = Org::objects()
-        .where_(Org::slug.eq(request.slug.clone()))
-        .first(&registry)
-        .await;
-    if matches!(&taken, Ok(Some(org)) if !resume || org.active) {
-        return Err(TenancyError::Validation(format!(
-            "tenant slug `{}` already exists",
-            request.slug
-        )));
+    loop {
+        let taken = Org::objects()
+            .where_(Org::slug.eq(completed.slug.clone()))
+            .first(&registry)
+            .await;
+        if !matches!(&taken, Ok(Some(org)) if !resume || org.active) {
+            break;
+        }
+        let e = TakenName::Slug(completed.slug.clone()).into();
+        completed = completed.after_taken(&registry, e).await?;
+        if let Some(observer) = observer {
+            observer.on_event(ProvisionEvent::SlugChanged {
+                slug: completed.slug.clone(),
+            });
+        }
     }
+    let request = &completed;
     let run = store::open_run(
         &registry,
         &request.slug,
@@ -967,7 +1066,7 @@ async fn in_run<DB: TenantDb>(
     let registry = pools.registry_pool();
     let mut rep = Reporter::new(observer).persisting(&registry, run_id, &request.slug);
     rep.resume = resume;
-    let result = provision_reported(pools, registry_url, dir, request, &rep).await;
+    let result = provision_repicking(pools, registry_url, dir, request.clone(), &mut rep).await;
 
     // Close the run whatever happened, error paths included. A run
     // stuck at `running` is the ambiguity this table removes.
@@ -1001,11 +1100,29 @@ async fn refuse_unless_resumable(
     } else {
         None
     };
-    Err(TenancyError::Validation(match creator {
+    let slug = request.slug.clone();
+    Err(match creator {
         Some(UnfinishedCreator::Failed(_)) => return Ok(()),
-        Some(UnfinishedCreator::Running(why)) => why,
-        None => format!("tenant slug `{}` already exists", request.slug),
-    }))
+        Some(UnfinishedCreator::Running(why)) => TakenName::SlugInProgress { slug, why },
+        None => TakenName::Slug(slug),
+    }
+    .into())
+}
+
+/// The slug as [`TakenName::Slug`] when a tenant has it by now, else `e`.
+pub(crate) async fn slug_or(
+    registry: &crate::sql::Pool,
+    slug: &str,
+    e: TenancyError,
+) -> TenancyError {
+    let org = Org::objects()
+        .where_(Org::slug.eq(slug.to_owned()))
+        .first(registry)
+        .await;
+    match org {
+        Ok(Some(_)) => TakenName::Slug(slug.to_owned()).into(),
+        _ => e,
+    }
 }
 
 async fn provision_reported<DB: TenantDb>(
@@ -1030,7 +1147,9 @@ async fn provision_reported<DB: TenantDb>(
         Err(e) => return rep.fail(ProvisionStep::Validate, e.into()).await,
     };
     if let Some(org) = existing.into_iter().next() {
-        if let Err(e) = refuse_unless_resumable(&registry, &org, request, rep.resume).await {
+        // A slug just made from a name is never a resume: the tenant is another's.
+        let resume = rep.resume && request.picked.is_none();
+        if let Err(e) = refuse_unless_resumable(&registry, &org, request, resume).await {
             return rep.fail(ProvisionStep::Validate, e).await;
         }
         if let Err(e) = resumed_on_registry(pools, registry_url, &org).await {
@@ -1051,7 +1170,11 @@ async fn provision_reported<DB: TenantDb>(
     let (named, redraw) = named_on_server(pools.provision_hooks(), request);
     let checked = match checked_request(&registry, pools.secrets(), registry_url, &named).await {
         Ok(r) => r,
-        Err(e) => return rep.fail(ProvisionStep::Validate, e).await,
+        Err(e) => {
+            // A racing create's row may be what clashed.
+            let e = slug_or(&registry, &request.slug, e).await;
+            return rep.fail(ProvisionStep::Validate, e).await;
+        }
     };
     let request = &checked.request;
 
@@ -2756,11 +2879,7 @@ pub(crate) async fn provision_schema<DB: TenantDb>(
             }
             return Ok(());
         }
-        Err(TenancyError::Validation(format!(
-            "schema `{schema}` already exists — choose another schema name, or, if a \
-             failed create left it empty, run `{}`",
-            schema.drop_sql(super::SchemaDrop::Restrict)
-        )))
+        Err(TakenName::Schema(schema.to_string()).into())
     }
     #[cfg(not(feature = "postgres"))]
     {
@@ -2900,10 +3019,7 @@ pub(crate) async fn dry_run(
         .first(registry)
         .await?;
     if taken.is_some() {
-        return Err(TenancyError::Validation(format!(
-            "tenant slug `{}` already exists",
-            request.slug
-        )));
+        return Err(TakenName::Slug(request.slug.clone()).into());
     }
     let checked = checked_request(registry, secrets, registry_url, request).await?;
     let Some(server) = checked.server() else {
@@ -2992,6 +3108,10 @@ async fn collation_for(
 /// `e`, with what the rollback did added. A cause that is not
 /// operator-facing is logged and replaced, so the leftovers always show.
 pub(super) fn with_undone(e: TenancyError, undone: &RolledBack) -> TenancyError {
+    // Nothing of this run is left, so it may go on under another slug.
+    if matches!(e, TenancyError::Taken(_)) && undone.dropped && undone.siblings_left.is_empty() {
+        return e;
+    }
     match e.refusal() {
         Some(m) => TenancyError::Validation(format!("{m} So {}.", undone.describe())),
         None => {
@@ -3105,8 +3225,9 @@ async fn reclaim(
         let bad = |e: crate::sql::InvalidName| TenancyError::Validation(e.to_string());
         let old = crate::sql::DatabaseName::new(record.database_name.clone()).map_err(bad)?;
         let same = record.server_name == server.name;
+        let own_name = same && old == *name;
         let done = if same {
-            reclaim_record(admin, server, record, urls).await?
+            reclaim_record(admin, server, record, urls).await
         } else {
             let other = super::db_server::get(registry, &record.server_name).await?;
             let admin = other
@@ -3114,10 +3235,21 @@ async fn reclaim(
                 .await?;
             let done = reclaim_record(&admin, &other, record, urls).await;
             admin.close().await;
-            done?
+            done
+        };
+        let done = match done {
+            // Another name for the same slug: its run has the slug.
+            Err(e @ TenancyError::Taken(_)) if !own_name => {
+                return Err(TakenName::SlugInProgress {
+                    slug: slug.to_owned(),
+                    why: e.refusal().unwrap_or_default(),
+                }
+                .into())
+            }
+            done => done?,
         };
         // Only the name this run is about to take blocks it.
-        let done = if same && old == *name {
+        let done = if own_name {
             done.or_refuse(name)?
         } else {
             done
@@ -3166,10 +3298,11 @@ pub(super) async fn reclaim_record(
     let cutoff =
         chrono::Utc::now() - chrono::Duration::from_std(RECORD_IN_PROGRESS).unwrap_or_default();
     if record.org_id.is_none() && record.created_at.get().is_some_and(|t| *t > cutoff) {
-        return Err(TenancyError::Validation(format!(
-            "another run is creating database `{name}` on server `{server}`; try again in a few \
-             minutes"
-        )));
+        return Err(TakenName::DatabaseInProgress {
+            name: name.to_string(),
+            server: server.clone(),
+        }
+        .into());
     }
     if !record.created {
         // The run stopped around its `CREATE`: it may be someone else's.
@@ -3341,11 +3474,11 @@ impl ServerDatabase {
         };
         if let Err(e) = record.insert(registry).await {
             let e = if e.is_unique_violation() {
-                TenancyError::Validation(format!(
-                    "another run is creating database `{name}` on server `{}`; try again in a few \
-                     minutes",
-                    server.name
-                ))
+                TakenName::DatabaseInProgress {
+                    name: name.to_string(),
+                    server: server.name.clone(),
+                }
+                .into()
             } else {
                 e.into()
             };
@@ -4148,11 +4281,18 @@ fn with_default_host(
     request: &ProvisionRequest,
     apex: Option<String>,
 ) -> std::borrow::Cow<'_, ProvisionRequest> {
-    match (&request.host_pattern, default_host_pattern(request, apex)) {
-        (None, Some(host)) => std::borrow::Cow::Owned(ProvisionRequest {
-            host_pattern: Some(host),
-            ..request.clone()
-        }),
+    match (
+        &request.host_pattern,
+        default_host_pattern(request, apex.clone()),
+    ) {
+        (None, Some(host)) => {
+            let mut out = request.clone();
+            out.host_pattern = Some(host);
+            if let (Some(picked), Some(apex)) = (&mut out.picked, apex) {
+                picked.host_on(apex);
+            }
+            std::borrow::Cow::Owned(out)
+        }
         _ => std::borrow::Cow::Borrowed(request),
     }
 }

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::core::SqlValue;
 use crate::query::QuerySet;
-use crate::sql::Pool;
+use crate::sql::{sqlx, ExecError, Pool};
 
 use super::link::{LinkSource, SsoLink};
 use super::policy::Lifecycle;
@@ -38,55 +38,72 @@ pub async fn password_login_allowed(
     registry: Option<&Pool>,
     user: &crate::auth::User,
 ) -> bool {
-    let settings = match super::policy::TenantSettings::load(pool).await {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::error!(target: "rustango::sso", "tenant SSO settings unreadable, only superusers use a password: {e}");
-            return user.is_superuser;
-        }
-    };
-    if !settings.password_allowed(user.is_superuser) {
-        return false;
-    }
-    if user.is_superuser {
-        return true;
-    }
-    let Some(&user_id) = user.id.get() else {
-        return false;
-    };
-    // A sign-up waiting for approval stays out whatever `active` says.
-    match super::policy::signup::is_pending(pool, user_id).await {
-        Ok(false) => {}
-        Ok(true) => return false,
-        Err(e) => {
-            tracing::error!(target: "rustango::sso", user_id, "pending sign-ups unreadable, password refused: {e}");
-            return false;
-        }
-    }
-    let sources = [LinkSource::Tenant, LinkSource::Shared];
-    match sso_only(pool, registry, user_id, &sources).await {
-        Ok(only) => !only,
-        Err(e) => {
-            tracing::error!(target: "rustango::sso", user_id, "SSO rules unreadable, password refused: {e}");
-            false
-        }
-    }
+    // Already logged by `unread`.
+    password_rules(pool, registry, user).await.unwrap_or(false)
 }
 
-/// [`password_login_allowed`] for a bare-admin user: a non-superuser linked
+/// [`password_login_allowed`], with rules that cannot be read as an error: a
+/// login answers "try again" for it and counts no failure.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn password_rules(
+    pool: &Pool,
+    registry: Option<&Pool>,
+    user: &crate::auth::User,
+) -> Result<bool, ExecError> {
+    let settings = match super::policy::TenantSettings::load(pool).await {
+        Ok(s) => s,
+        Err(e) if user.is_superuser => {
+            tracing::error!(target: "rustango::sso", "tenant SSO settings unreadable, only superusers use a password: {e}");
+            return Ok(true);
+        }
+        Err(e) => return Err(unread("tenant SSO settings", &e)),
+    };
+    if !settings.password_allowed(user.is_superuser) {
+        return Ok(false);
+    }
+    if user.is_superuser {
+        return Ok(true);
+    }
+    let Some(&user_id) = user.id.get() else {
+        return Ok(false);
+    };
+    // A sign-up waiting for approval stays out whatever `active` says.
+    if super::policy::signup::is_pending(pool, user_id)
+        .await
+        .map_err(|e| unread("pending sign-ups", &e))?
+    {
+        return Ok(false);
+    }
+    let sources = [LinkSource::Tenant, LinkSource::Shared];
+    let only = sso_only(pool, registry, user_id, &sources)
+        .await
+        .map_err(|e| unread("SSO rules", &e))?;
+    Ok(!only)
+}
+
+/// [`password_rules`] for a bare-admin user: a non-superuser linked
 /// through an `sso_only` provider is refused.
 #[cfg(feature = "admin")]
-pub(crate) async fn admin_password_allowed(pool: &Pool, user_id: i64, superuser: bool) -> bool {
+pub(crate) async fn admin_password_rules(
+    pool: &Pool,
+    user_id: i64,
+    superuser: bool,
+) -> Result<bool, ExecError> {
     if superuser {
-        return true;
+        return Ok(true);
     }
-    match sso_only(pool, None, user_id, &[LinkSource::Admin]).await {
-        Ok(only) => !only,
-        Err(e) => {
-            tracing::error!(target: "rustango::sso", user_id, "SSO rules unreadable, password refused: {e}");
-            false
-        }
-    }
+    let only = sso_only(pool, None, user_id, &[LinkSource::Admin])
+        .await
+        .map_err(|e| unread("SSO rules", &e))?;
+    Ok(!only)
+}
+
+/// Rules that could not be read, as an outage: the caller answers `503`.
+fn unread(what: &str, e: &dyn std::fmt::Display) -> ExecError {
+    tracing::error!(target: "rustango::sso", "{what} unreadable, password refused: {e}");
+    ExecError::Driver(sqlx::Error::Io(std::io::Error::other(format!(
+        "{what} unreadable: {e}"
+    ))))
 }
 
 /// `(source, provider id)` of each of `user_id`'s links. A missing table holds none.
@@ -204,6 +221,13 @@ async fn sso_only(
     for (source, id) in links_of(pool, user_id).await? {
         if !sources.iter().any(|s| s.as_str() == source) {
             continue;
+        }
+        // Without the registry a shared provider's rule is unknown: refuse.
+        if cfg!(all(feature = "tenancy", feature = "admin-sso"))
+            && registry.is_none()
+            && source == LinkSource::Shared.as_str()
+        {
+            return Ok(true);
         }
         if provider_rules(pool, registry, &source, id)
             .await?

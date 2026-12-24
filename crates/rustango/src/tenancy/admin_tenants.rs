@@ -24,6 +24,7 @@ use axum::response::{IntoResponse as _, Response};
 use crate::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
 use crate::core::tenant::Org;
 use crate::core::Column as _;
+use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
 
 use super::form_once;
@@ -150,8 +151,7 @@ async fn scoped_org(
     );
     let row = crate::sql::select_one_row_as_json(&query, &fields, pool)
         .await
-        .ok()
-        .flatten()
+        .map_err(|e| ApiError::page_fault("admin tenants: reading the org", &e))?
         .filter(|row| is_allowed(TABLE, "view", parts, Some(row)))
         .ok_or_else(not_found)?;
     if !is_allowed(TABLE, action, parts, Some(&row)) {
@@ -161,8 +161,7 @@ async fn scoped_org(
         .where_(Org::id.eq(id))
         .first(pool)
         .await
-        .ok()
-        .flatten()
+        .map_err(|e| ApiError::page_fault("admin tenants: reading the org", &e))?
         .ok_or_else(not_found)
 }
 

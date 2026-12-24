@@ -149,6 +149,37 @@ async fn a_link_without_an_issue_time_is_refused(pool: &Pool) {
     assert_eq!(hash(pool, id).await, "OLD-HASH");
 }
 
+/// A database that is away is told apart from a bug, and the link stays good.
+async fn an_outage_keeps_the_link(pool: &Pool) {
+    let id = user(pool, None).await;
+    let url = link(pool, id);
+    let own = match pool.dialect().name() {
+        "postgres" => std::env::var("DATABASE_URL").unwrap(),
+        "mysql" => std::env::var("MYSQL_TEST_URL").unwrap(),
+        _ => "sqlite::memory:".to_owned(),
+    };
+    let away = Pool::connect(&own).await.expect("a pool of its own");
+    away.close().await;
+    let reset = |pool: Pool| {
+        let url = url.clone();
+        async move {
+            confirm_password_reset(
+                LinkTarget::audience(SingleDb::new(&pool), "app"),
+                &url,
+                &secrets::password("brand-new-strong-password-7!"),
+                SECRET,
+            )
+            .await
+        }
+    };
+    let res = reset(away).await;
+    let Err(AuthFlowError::Database(fault)) = res else {
+        panic!("{res:?}");
+    };
+    assert!(fault.is_try_later(), "{fault}");
+    assert_eq!(reset(pool.clone()).await, Ok(id));
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -157,5 +188,6 @@ tri_dialect_test! {
         a_link_issued_after_the_last_change_works,
         a_link_asked_for_just_after_a_change_works,
         a_link_without_an_issue_time_is_refused,
+        an_outage_keeps_the_link,
     ],
 }

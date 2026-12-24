@@ -349,6 +349,22 @@ pub async fn open_run(
     Ok(run)
 }
 
+/// Put `slug` on an open run whose first one another create took.
+pub(crate) async fn rename_run(
+    registry: &Pool,
+    run_id: i64,
+    slug: &str,
+) -> Result<(), TenancyError> {
+    use crate::sql::UpdaterPool as _;
+    ProvisioningRun::objects()
+        .where_(ProvisioningRun::id.eq(run_id))
+        .update()
+        .set("slug", slug.to_owned())
+        .execute(registry)
+        .await?;
+    Ok(())
+}
+
 /// Text an operator may read in a run log: the `message` of an event or
 /// a run's `error` (#2212).
 ///
@@ -362,6 +378,12 @@ impl RunText {
     #[must_use]
     pub fn fixed(text: &'static str) -> Self {
         Self(text.to_owned())
+    }
+
+    /// A name another create took, and that this run goes on without it.
+    #[must_use]
+    pub(crate) fn repicked(taken: &super::error::TakenName) -> Self {
+        Self(format!("{taken}. Trying another slug"))
     }
 
     /// `what` about a database and its login. Validated names only, so
