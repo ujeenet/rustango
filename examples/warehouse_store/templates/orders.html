@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}My orders{% endblock %}
+{% block main %}
+<h1>My orders</h1>
+{% if orders %}
+<ul class="lines">
+  {% for o in orders %}
+  <li><div class="what"><a href="/orders/{{ o.id }}">Order {{ o.id }}</a><span>{{ o.day }}</span></div>
+  <span class="status">{{ o.status }}</span><strong>{{ o.total }} EUR</strong></li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">You have not bought anything yet. <a href="/">Look at our products</a></p>
+{% endif %}
+{% include "pages.html" %}
+{% endblock %}

@@ -838,6 +838,7 @@ jobs:
           - examples/showcase/Cargo.toml
           - examples/telemetry_demo/Cargo.toml
           - examples/warehouse_console/Cargo.toml
+          - examples/warehouse_store/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -873,6 +874,7 @@ jobs:
           - examples/showcase/Cargo.toml
           - examples/telemetry_demo/Cargo.toml
           - examples/warehouse_console/Cargo.toml
+          - examples/warehouse_store/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -954,6 +956,10 @@ jobs:
       - name: warehouse_console
         if: matrix.backend == 'postgres'
         working-directory: examples/warehouse_console
+        run: cargo test --locked
+      - name: warehouse_store
+        if: matrix.backend == 'postgres'
+        working-directory: examples/warehouse_store
         run: cargo test --locked
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce

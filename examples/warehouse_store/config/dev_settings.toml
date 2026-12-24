@@ -1,0 +1,28 @@
+# warehouse_store — local development tier
+# Loaded when RUSTANGO_ENV=dev (the default when unset).
+
+[database]
+# Matches docker-compose.yml and .env.example. Host is `localhost`, not
+# the compose service name: this tier runs the app on the host against
+# the container.
+driver = "postgres"
+host = "localhost"
+port = 5432
+user = "rustango"
+password = "rustango"
+name = "whs_registry"
+
+[server]
+bind = "127.0.0.1:8100"
+
+[security]
+# Drop strict headers in dev so http<->https rebinds don't lock the
+# browser into HSTS.
+headers_preset    = "dev"
+hsts_max_age_secs = 0
+# Plain-HTTP dev server: a `Secure` login cookie would be dropped.
+secure_cookies    = false
+
+[brand]
+# Make the dev tier visually distinguishable from prod (shown as a badge).
+tagline = "dev"

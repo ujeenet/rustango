@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Sign up{% endblock %}
+{% block main %}
+<form class="card narrow" action="/account/signup" method="post">
+  <h1>Sign up</h1>
+  {{ csrf_input | safe }}
+  <input type="hidden" name="next" value="{{ next }}">
+  {% if errors.form %}<p class="wrong" role="alert">{{ errors.form }}</p>{% endif %}
+  <label>User name <input name="username" value="{{ username | default(value="") }}" maxlength="30" autocomplete="username" autocapitalize="none" required></label>
+  {% if errors.username %}<p class="wrong">{{ errors.username }}</p>{% endif %}
+  <label>Email <input type="email" name="email" value="{{ email | default(value="") }}" maxlength="254" autocomplete="email" required></label>
+  {% if errors.email %}<p class="wrong">{{ errors.email }}</p>{% endif %}
+  <label>Password <input type="password" name="password" autocomplete="new-password" required></label>
+  {% if errors.password %}<p class="wrong">{{ errors.password }}</p>{% endif %}
+  <button class="main">Sign up</button>
+  <p>Have an account? <a href="/account/login{{ "" | querystring(next=next) | safe }}">Log in</a></p>
+</form>
+{% endblock %}

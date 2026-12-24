@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}Shop{% endblock %} - {{ shop_name }}</title>
+<link rel="stylesheet" href="/static/shop.css">
+</head>
+<body>
+<a class="skip" href="#main">Go to the content</a>
+<header>
+  <div class="bar">
+    <a class="brand" href="/">{{ shop_name }}</a>
+    <form class="search" action="/" method="get" role="search">
+      <input type="search" name="q" value="{{ q | default(value="") }}" maxlength="100" placeholder="Search products" aria-label="Search products">
+      <button>Search</button>
+    </form>
+    <nav aria-label="Your shop">
+      {% if user_name %}
+      <a href="/orders">My orders</a>
+      <form action="/account/logout" method="post">{{ csrf_input | safe }}<button class="plain" title="Logged in as {{ user_name }}">Log out</button></form>
+      {% else %}
+      <a href="/account/login{{ "" | querystring(next=here) | safe }}">Log in</a>
+      <a href="/account/signup{{ "" | querystring(next=here) | safe }}">Sign up</a>
+      {% endif %}
+      <a class="cart" href="/cart">Cart{% if pieces_in_cart > 0 %} <b>{{ pieces_in_cart }}</b>{% endif %}</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+{% for message in messages %}
+<p class="note {{ message.level }}" role="status">{{ message.body }}</p>
+{% endfor %}
+{% block main %}{% endblock %}
+</main>
+<footer><p>{{ shop_name }}. This is a demo: nothing is sold here, and no money moves.</p></footer>
+</body>
+</html>

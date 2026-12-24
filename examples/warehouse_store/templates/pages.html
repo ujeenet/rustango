@@ -1,0 +1,7 @@
+{% if last_page > 1 %}
+<nav class="pages" aria-label="Pages">
+  {% if page > 1 %}<a rel="prev" href="{{ query | querystring(page=page - 1) | safe }}">Back</a>{% endif %}
+  <span>Page {{ page }} of {{ last_page }}</span>
+  {% if page < last_page %}<a rel="next" href="{{ query | querystring(page=page + 1) | safe }}">Next</a>{% endif %}
+</nav>
+{% endif %}

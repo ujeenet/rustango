@@ -21,6 +21,7 @@ updates:
       - /examples/showcase
       - /examples/telemetry_demo
       - /examples/warehouse_console
+      - /examples/warehouse_store
       - /crates/rustango/examples/admin_demo
       - /crates/rustango/examples/auth_demo
       - /crates/rustango/examples/cookbook_blog

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Checkout{% endblock %}
+{% block main %}
+<h1>Checkout</h1>
+{% if errors.form or errors.key or errors.seen_total %}<p class="note error" role="alert">{{ errors.form | default(value="Please send this page again.") }}</p>{% endif %}
+<div class="two">
+<form class="card" action="/checkout" method="post">
+  {{ csrf_input | safe }}
+  <input type="hidden" name="key" value="{{ key }}">
+  <input type="hidden" name="seen_total" value="{{ cart.total }}">
+  <h2>Where do we send it?</h2>
+  <label>Name <input name="name" value="{{ form.name | default(value="") }}" maxlength="100" autocomplete="name" required></label>
+  {% if errors.name %}<p class="wrong">{{ errors.name }}</p>{% endif %}
+  <label>Street and number <input name="address" value="{{ form.address | default(value="") }}" maxlength="200" autocomplete="street-address" required></label>
+  {% if errors.address %}<p class="wrong">{{ errors.address }}</p>{% endif %}
+  <label>City <input name="city" value="{{ form.city | default(value="") }}" maxlength="100" autocomplete="address-level2" required></label>
+  {% if errors.city %}<p class="wrong">{{ errors.city }}</p>{% endif %}
+  <h2>Payment</h2>
+  <p class="test"><strong>Test payment.</strong> No card, no bank, no money. The order counts as paid.</p>
+  <button class="main">Buy for {{ cart.total }} EUR (test)</button>
+</form>
+<section class="card">
+  <h2>What you buy</h2>
+  <table>
+    {% for line in cart.lines %}<tr><td>{{ line.quantity }} x {{ line.product.name }}</td><td>{{ line.total }} EUR</td></tr>{% endfor %}
+    <tr class="sum"><td>Total</td><td>{{ cart.total }} EUR</td></tr>
+  </table>
+  <p><a href="/cart">Change the cart</a></p>
+</section>
+</div>
+{% endblock %}

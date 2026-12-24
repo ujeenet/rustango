@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Cart{% endblock %}
+{% block main %}
+<h1>Your cart</h1>
+{% if cart.lines %}
+<ul class="lines">
+  {% for line in cart.lines %}
+  <li>
+    <div class="what">
+      {% if line.product %}
+      <a href="/product/{{ line.product_id }}">{{ line.product.name }}</a>
+      <span>{{ line.product.price }} EUR each</span>
+      {% if line.short %}<p class="wrong">{% if line.product.stock == 0 %}Sold out. Please remove it.{% else %}Only {{ line.product.stock }} left. Please take fewer.{% endif %}</p>{% endif %}
+      {% else %}
+      <p class="wrong">We no longer sell this product. Please remove it.</p>
+      {% endif %}
+    </div>
+    <form action="/cart/update" method="post">
+      {{ csrf_input | safe }}
+      <input type="hidden" name="product" value="{{ line.product_id }}">
+      {% if line.product %}
+      <input type="number" name="quantity" value="{{ line.quantity }}" min="1" max="{{ max_pieces }}" aria-label="How many">
+      <button>Change</button>
+      {% endif %}
+    </form>
+    <form action="/cart/update" method="post">
+      {{ csrf_input | safe }}
+      <input type="hidden" name="product" value="{{ line.product_id }}">
+      <input type="hidden" name="quantity" value="0">
+      <button class="plain">Remove</button>
+    </form>
+    <strong>{{ line.total }} EUR</strong>
+  </li>
+  {% endfor %}
+</ul>
+<p class="total">Total <strong>{{ cart.total }} EUR</strong></p>
+{% if cart.ready %}<p class="go"><a class="button" href="/checkout">Go to checkout</a></p>{% endif %}
+{% else %}
+<p class="empty">There is nothing in it. <a href="/">Look at our products</a></p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,467 @@
+{
+  "app": "project",
+  "engine": 2,
+  "format": 1,
+  "id": "0001_changes",
+  "operations": [
+    {
+      "columns": [
+        {
+          "name": "id",
+          "ty": "i64",
+          "unique": true
+        }
+      ],
+      "op": "extern_table",
+      "owner": "system",
+      "table": "rustango_users",
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "token"
+          ],
+          "constraint": true,
+          "name": "shop_cart_token_key",
+          "unique": true
+        },
+        {
+          "columns": [
+            "user"
+          ],
+          "constraint": true,
+          "name": "shop_cart_user_key",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "checkout_key",
+            "max_length": 43,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "token",
+            "max_length": 43,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "updated_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "user",
+            "fk": {
+              "name": "shop_cart_user_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "rustango_users"
+            },
+            "nullable": true,
+            "ty": "i64"
+          }
+        ],
+        "name": "shop_cart",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "checks": [
+        {
+          "column": "quantity",
+          "max": 99,
+          "min": 1,
+          "name": "shop_cart_line_quantity_check"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "cart",
+            "product"
+          ],
+          "name": "shop_cart_line_cart_product_idx",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "cart",
+            "fk": {
+              "name": "shop_cart_line_cart_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "shop_cart"
+            },
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "product",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "quantity",
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "shop_cart_line",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "day"
+          ],
+          "constraint": true,
+          "name": "shop_daily_sales_day_key",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "built_at",
+            "nullable": false,
+            "ty": "datetime"
+          },
+          {
+            "column": "day",
+            "nullable": false,
+            "ty": "date"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "items",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "orders",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "revenue",
+            "nullable": false,
+            "ty": "decimal(16,2)"
+          }
+        ],
+        "name": "shop_daily_sales",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "checked_at",
+            "nullable": false,
+            "ty": "datetime"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "product_name",
+            "max_length": 255,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "stock",
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "shop_low_stock",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "checkout_key"
+          ],
+          "constraint": true,
+          "name": "shop_order_checkout_key_key",
+          "unique": true
+        },
+        {
+          "columns": [
+            "user"
+          ],
+          "name": "shop_order_user_idx"
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "address",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "checkout_key",
+            "max_length": 43,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "city",
+            "max_length": 100,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "confirmed_at",
+            "nullable": true,
+            "ty": "datetime"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "name",
+            "max_length": 100,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "placed_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "status",
+            "default": "'placed'",
+            "max_length": 16,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "total",
+            "nullable": false,
+            "ty": "decimal(14,2)"
+          },
+          {
+            "column": "user",
+            "fk": {
+              "name": "shop_order_user_fkey",
+              "on": "id",
+              "on_delete": "restrict",
+              "to": "rustango_users"
+            },
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "shop_order",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "order"
+          ],
+          "name": "shop_order_line_order_idx"
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "line_total",
+            "nullable": false,
+            "ty": "decimal(14,2)"
+          },
+          {
+            "column": "order",
+            "fk": {
+              "name": "shop_order_line_order_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "shop_order"
+            },
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "product",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "product_name",
+            "max_length": 255,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "quantity",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "unit_price",
+            "nullable": false,
+            "ty": "decimal(12,2)"
+          }
+        ],
+        "name": "shop_order_line",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "checks": [
+        {
+          "column": "stars",
+          "max": 5,
+          "min": 1,
+          "name": "shop_review_stars_check"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "product"
+          ],
+          "name": "shop_review_product_idx"
+        },
+        {
+          "columns": [
+            "product",
+            "user"
+          ],
+          "name": "shop_review_product_user_idx",
+          "unique": true
+        },
+        {
+          "columns": [
+            "user"
+          ],
+          "name": "shop_review_user_idx"
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "author",
+            "max_length": 60,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "body",
+            "max_length": 1000,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "created_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "product",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "stars",
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "user",
+            "fk": {
+              "name": "shop_review_user_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "rustango_users"
+            },
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "shop_review",
+        "scope": "tenant"
+      },
+      "v": 1
+    }
+  ],
+  "parents": [],
+  "target": "tenant"
+}

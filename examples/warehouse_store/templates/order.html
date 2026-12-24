@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Order {{ order.id }}{% endblock %}
+{% block main %}
+<p class="where"><a href="/orders">My orders</a></p>
+<h1>Order {{ order.id }}</h1>
+<p>{{ order.day }}. <span class="status">{{ order.status }}</span></p>
+<div class="two">
+<section class="card"><h2>What you bought</h2>
+<table>
+  {% for l in lines %}<tr><td>{{ l[1] }} x {{ l[0] }}<br><small>{{ l[2] }} EUR each</small></td><td>{{ l[3] }} EUR</td></tr>{% endfor %}
+  <tr class="sum"><td>Total</td><td>{{ order.total }} EUR</td></tr>
+</table></section>
+<section class="card"><h2>Where it goes</h2><address>{{ order.name }}<br>{{ order.address }}<br>{{ order.city }}</address>
+<p class="test"><strong>Test payment.</strong> No money has moved.</p></section>
+</div>
+{% endblock %}

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Products{% endblock %}
+{% block main %}
+<h1>{% if q %}Results for "{{ q }}"{% else %}Products{% endif %}</h1>
+<form class="filters" action="/" method="get">
+  {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+  <label>Category
+    <select name="category">
+      <option value="">All</option>
+      {% for c in categories %}<option value="{{ c[0] }}"{% if category and category == c[0] %} selected{% endif %}>{{ c[1] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Sort by
+    <select name="sort">
+      {% for s in sorts %}<option value="{{ s[0] }}"{% if sort == s[0] %} selected{% endif %}>{{ s[1] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button>Show</button>
+  <span class="count">{{ count }} {% if count == 1 %}product{% else %}products{% endif %}</span>
+</form>
+{% if products %}
+<ul class="shelf">
+  {% for p in products %}
+  <li>
+    <a href="/product/{{ p.id }}">
+      <span class="picture" aria-hidden="true">{{ p.name | truncate(length=1, end="") }}</span>
+      <span class="name">{{ p.name }}</span>
+      <span class="price">{{ p.price }} EUR</span>
+      <span class="stock">{% if p.stock == 0 %}Sold out{% elif p.stock < 5 %}Only {{ p.stock }} left{% else %}In stock{% endif %}</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">Nothing found. <a href="/">Show all products</a></p>
+{% endif %}
+{% include "pages.html" %}
+{% endblock %}

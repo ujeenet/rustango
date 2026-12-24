@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }}{% endblock %}
+{% block main %}
+<p class="where"><a href="/">Products</a>{% if category %} / <a href="/?category={{ category[0] }}">{{ category[1] }}</a>{% endif %}</p>
+<article class="product">
+  <span class="picture" aria-hidden="true">{{ product.name | truncate(length=1, end="") }}</span>
+  <div>
+    <h1>{{ product.name }}</h1>
+    {% if average %}<p class="stars">{{ average }} of 5 stars</p>{% endif %}
+    <p class="price">{{ product.price }} EUR</p>
+    <p class="stock">{% if product.stock == 0 %}Sold out{% elif product.stock < 5 %}Only {{ product.stock }} left{% else %}In stock{% endif %}</p>
+    {% if product.description %}<p>{{ product.description }}</p>{% endif %}
+    {% if product.extras %}
+    <dl>{% for e in product.extras %}<dt>{{ e.name }}</dt><dd>{{ e.value }}</dd>{% endfor %}</dl>
+    {% endif %}
+    {% if product.stock > 0 %}
+    <form class="add" action="/cart/add" method="post">
+      {{ csrf_input | safe }}
+      <input type="hidden" name="product" value="{{ product.id }}">
+      <label>How many <input type="number" name="quantity" value="1" min="1" max="99" required></label>
+      <button class="main">Put in cart</button>
+    </form>
+    {% endif %}
+    {% if bought_before %}<p class="hint">People have bought this before.</p>{% endif %}
+  </div>
+</article>
+<section>
+  <h2>Reviews</h2>
+  {% for r in reviews %}
+  <blockquote>
+    <p class="stars">{{ r.stars }} of 5 stars</p>
+    <p class="words">{{ r.body }}</p>
+    <footer>{{ r.author }}, {{ r.day }}</footer>
+  </blockquote>
+  {% else %}<p class="empty">No reviews yet.</p>{% endfor %}
+  {% if user_name %}
+  <h3>Your review</h3>
+  <form class="card" action="/product/{{ product.id }}/review" method="post">
+    {{ csrf_input | safe }}
+    {% if errors.form %}<p class="wrong">{{ errors.form }}</p>{% endif %}
+    <label>Name to show <input name="author" value="{{ form.author | default(value=user_name) }}" maxlength="60" required></label>
+    {% if errors.author %}<p class="wrong">{{ errors.author }}</p>{% endif %}
+    <label>Stars
+      <select name="stars">{% for n in [5, 4, 3, 2, 1] %}<option>{{ n }}</option>{% endfor %}</select>
+    </label>
+    {% if errors.stars %}<p class="wrong">{{ errors.stars }}</p>{% endif %}
+    <label>What do you think? <textarea name="body" rows="4" maxlength="1000" required>{{ form.body | default(value="") }}</textarea></label>
+    {% if errors.body %}<p class="wrong">{{ errors.body }}</p>{% endif %}
+    <button>Send</button>
+  </form>
+  {% else %}
+  <p><a href="/account/login?next=/product/{{ product.id }}">Log in</a> to write a review.</p>
+  {% endif %}
+</section>
+{% endblock %}
