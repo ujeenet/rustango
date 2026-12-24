@@ -171,7 +171,7 @@ impl Changer for Run<'_> {
             });
         }
         if !resuming && row.as_ref().is_some_and(|r| r.pending.is_some()) {
-            return Err(self.half_done("finish it with `resume`, or take it back with `undo`"));
+            return Err(self.half_done(super::FINISH));
         }
         let label = match &ask {
             Ask::Create { label, .. } => Some(label.clone()),
@@ -264,7 +264,7 @@ impl Changer for Run<'_> {
             _ => false,
         };
         if unchanged {
-            self.release(row).await?;
+            self.release(row, &pending).await?;
             return Err(match failed {
                 Some(e) => self.ddl_error(e),
                 None => self.ddl_error(ChangeError::Failed(why)),
@@ -615,8 +615,21 @@ impl Run<'_> {
     }
 
     /// Nothing ran: the row is as before.
-    async fn release(&self, row: DynTable) -> Result<(), DynModelError> {
+    async fn release(&self, row: DynTable, pending: &Pending) -> Result<(), DynModelError> {
         match &self.was {
+            // A half-done change of which nothing ran is over.
+            Some(was) if was.pending.is_some() => {
+                let mut was = was.clone();
+                was.pending = None;
+                was.state = match &pending.old {
+                    Some(old) => {
+                        was.spec = json(old);
+                        DynState::Ready
+                    }
+                    None => DynState::Dropped,
+                };
+                store(&mut was, self.pool()).await
+            }
             Some(was) => store(&mut was.clone(), self.pool()).await,
             None => {
                 row.delete(self.pool()).await?;

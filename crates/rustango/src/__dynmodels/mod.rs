@@ -460,6 +460,18 @@ pub fn is_credential_name(name: &str) -> bool {
     crate::secret_keys::is_credential_column_name(name)
 }
 
+/// A model's table whose rows say which runtime tables exist. `flush`,
+/// `dumpdata` and `loaddata` leave it out: they do not move those tables.
+pub struct RegisterOfTables(pub &'static str);
+
+inventory::collect!(RegisterOfTables);
+
+pub(crate) fn is_register(table: &str) -> bool {
+    inventory::iter::<RegisterOfTables>
+        .into_iter()
+        .any(|r| r.0 == table)
+}
+
 /// A queryset over a runtime schema; `T` is only a marker.
 #[must_use]
 pub fn queryset<T: Model>(schema: &'static ModelSchema) -> QuerySet<T> {

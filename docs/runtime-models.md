@@ -194,8 +194,12 @@ is the live key (or a unique NOT NULL column). `secret: true` hides a
 column; a spec cannot un-hide one. Live columns the spec does not list are
 left out.
 
-A spec does not create the table. You run that `CREATE TABLE` yourself. Pass
-every name through `DynIdent` first, so a customer cannot put SQL into it:
+A spec does not create the table by itself. The editor does that, and also
+changes the table later and keeps a history: see
+[Build a data warehouse](data-warehouse.md). It needs the feature `tables`.
+
+Do you want to run the `CREATE TABLE` yourself? Then pass every name through
+`DynIdent` first, so a customer cannot put SQL into it:
 
 ```rust
 use rustango_dynmodels::DynIdent;
@@ -579,7 +583,7 @@ with the reason in the log. Everything you can set is in
   their own model: never keep one `DynModel` for all tenants. `DynRouter` does
   this for you.
 
-**Limits.** A runtime model has no migrations, no admin pages, no signals, no
+**Limits.** A runtime model has no migrations, no signals, no
 audit trail and no OpenAPI entry. It does not take database views or
 relation spans (`author__name`), `select_related` or `prefetch_related`. A
 foreign key is served as its id. An update of many rows at once is not there
@@ -589,7 +593,8 @@ have no REST endpoint.
 ## Reference
 
 **Features** of `rustango-dynmodels`: `postgres`, `mysql`, `sqlite` (name your
-database), `admin` and `tenancy`. `DynRouter`, `DynView`, `DynTables`,
+database), `admin`, `tenancy` and `tables`. `TableEditor`, `TableRules`,
+`DynTable` and `DynChange` need `tables`. `DynRouter`, `DynView`, `DynTables`,
 `DynSpecs` and `DynModel::viewset` need `admin` or `tenancy`;
 `DynRouter::tenant_router` and `DynView::owned_by` need `tenancy`.
 
@@ -609,7 +614,12 @@ tenant data):
 **Spec types** (`DynType`, written in snake case in JSON): `i16`, `i32`,
 `i64`, `f32`, `f64`, `bool`, `string`, `date_time`, `date`, `time`, `uuid`,
 `json`, `decimal`, `binary`. A `DynColumn` has `nullable`, `primary_key`,
-`max_length` and `secret`.
+`max_length` and `secret`. For a table the editor makes it also has `auto`,
+`unique`, `default`, `decimal`, `references` and `choices`; the spec then also
+has `indexes` and `checks`. All of these may be left out.
+
+SQLite keeps no length of a text. So a model from a spec checks the length
+there, and a model from `reflect` does not.
 
 **`DynQuerySet`**: `filter`, `exclude`, `filter_op`, `where_raw`, `search`,
 `order_by_asc`, `order_by_desc`, `limit`, `offset`, `with_secrets`, then
@@ -692,6 +702,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `Cursor` | A column a view cannot page by with a cursor. |
 | `Undecided` | A view with an action that has no codename and is not public. |
 | `SearchOnDelete` | `delete` on a query set that uses `search`. |
+| `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
 | `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |
 
 Over REST, a refused or unknown table is the same 404 as a path nothing

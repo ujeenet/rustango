@@ -1,0 +1,26 @@
+//! The examples do what they say: each runs, with its asserts.
+
+#![cfg(all(feature = "sqlite", feature = "tables"))]
+#![allow(clippy::duplicate_mod)] // Each brings its own `common`.
+
+#[path = "../examples/change_table.rs"]
+mod change_table;
+#[path = "../examples/create_table.rs"]
+mod create_table;
+#[path = "../examples/link_tables.rs"]
+mod link_tables;
+
+#[test]
+fn create_table_runs() {
+    create_table::main().unwrap();
+}
+
+#[test]
+fn link_tables_runs() {
+    link_tables::main().unwrap();
+}
+
+#[test]
+fn change_table_runs() {
+    change_table::main().unwrap();
+}

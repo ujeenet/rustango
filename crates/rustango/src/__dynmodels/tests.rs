@@ -35,6 +35,7 @@ const NAMES: &[&str] = &[
     "struct LiveTable",
     "struct MappedType",
     "struct Pinned",
+    "struct RegisterOfTables",
     "struct RequestPin",
     "struct TableChange",
     "struct TablePlace",

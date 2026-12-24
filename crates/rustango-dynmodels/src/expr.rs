@@ -40,6 +40,25 @@ from! {
 }
 
 impl DynValue {
+    /// `None` for a type no rule holds, such as JSON.
+    pub(crate) fn of(value: SqlValue) -> Option<Self> {
+        Some(match value {
+            SqlValue::I16(n) => Self::Int(n.into()),
+            SqlValue::I32(n) => Self::Int(n.into()),
+            SqlValue::I64(n) => Self::Int(n),
+            SqlValue::F32(n) => Self::Float(n.into()),
+            SqlValue::F64(n) => Self::Float(n),
+            SqlValue::Bool(b) => Self::Bool(b),
+            SqlValue::String(s) => Self::Text(s),
+            SqlValue::Decimal(d) => Self::Decimal(d),
+            SqlValue::DateTime(t) => Self::DateTime(t),
+            SqlValue::Date(d) => Self::Date(d),
+            SqlValue::Time(t) => Self::Time(t),
+            SqlValue::Uuid(u) => Self::Uuid(u),
+            _ => return None,
+        })
+    }
+
     /// As a column of type `ty` holds it; `None` when it cannot.
     #[must_use]
     pub fn as_type(&self, ty: FieldType) -> Option<SqlValue> {

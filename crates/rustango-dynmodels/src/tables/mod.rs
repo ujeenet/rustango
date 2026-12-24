@@ -14,11 +14,14 @@ use rustango::sql::{FetcherPool as _, Pool};
 
 use crate::check::invalid;
 use crate::spec::{DynColumn, DynIndex, DynModelSpec, DynOnDelete};
-use crate::{plan, DynIdent, DynModelError, DynPlan};
+use crate::{plan, DynIdent, DynModel, DynModelError, DynPlan, ReflectOptions};
 use change::Ask;
 
 pub use command::{sync_migrations, MIGRATIONS};
 pub use models::{DynChange, DynState, DynTable};
+
+/// What to do about a half-done change.
+const FINISH: &str = "finish it with `resume`, or take it back with `undo`";
 
 /// Which tables may be made, and how many.
 #[derive(Debug, Clone)]
@@ -194,6 +197,27 @@ impl TableEditor {
         row.ok_or_else(|| DynModelError::NotFound {
             table: name.to_owned(),
         })
+    }
+
+    /// The model of the table named `name`, to read and write its rows. Get
+    /// a new one after a change of the table.
+    ///
+    /// # Errors
+    /// As [`Self::get`]; [`DynModelError::HalfDone`] while a change is not
+    /// finished, else as [`DynModel::from_spec`].
+    pub async fn model(
+        &self,
+        name: &str,
+        options: ReflectOptions,
+    ) -> Result<DynModel, DynModelError> {
+        let row = self.get(name).await?;
+        if row.state != DynState::Ready {
+            return Err(DynModelError::HalfDone {
+                table: row.name,
+                why: FINISH.to_owned(),
+            });
+        }
+        DynModel::from_spec(&row.table_spec()?, options, self.pool()).await
     }
 
     /// What was changed, the newest first; at most `limit` entries.

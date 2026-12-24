@@ -59,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Options
 
 - `ReflectOptions`: `.secret(..)` (never shown, filtered or written), `.read_only(..)`, `.soft_delete("deleted_at")`.
-- No table yet? Create it yourself (`raw_execute_pool`, names through `DynIdent`), then describe it with a `DynModelSpec` and `DynModel::from_spec`. rustango does not create the table: see the guide.
+- No table yet? `TableEditor` makes it from a `DynModelSpec`: see [runtime tables](runtime-tables.md).
 - `DynView::customize(|t| t.page_size(50).cursor_pagination_desc("id"))`: pages, order, throttles, write routes and row filters of a table behind a `DynRouter`.
 - Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
 - Totals: `values(&[..])` (per group) or `aggregate()` (one row), then `annotate`, `having`, `order_by`, `limit`, `fetch`. Rust only, no REST.
@@ -73,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Reflect after the migrations ran. A model does not see a later `ALTER TABLE`: reflect again.
 - Writes over HTTP need permission codenames and the crate's `tenancy` feature; without them only a read-only router builds.
 - In a multi-tenant app pass the tenant's pool, and reflect per tenant if their tables differ.
-- No signals, no admin pages and no relations.
+- No signals, and a relation is served as its id.
 
 ## Full guide
 

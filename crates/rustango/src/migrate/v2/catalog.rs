@@ -433,7 +433,8 @@ mod my {
         };
         // MariaDB has no functional indexes nor unenforced checks, so no
         // `STATISTICS.EXPRESSION` / `TABLE_CONSTRAINTS.ENFORCED` (v1 FK repair reads here).
-        let (expression, enforced) = if crate::sql::mysql::is_mariadb(&version) {
+        let mariadb = crate::sql::mysql::is_mariadb(&version);
+        let (expression, enforced) = if mariadb {
             ("NULL", "1")
         } else {
             (
@@ -492,9 +493,14 @@ mod my {
                             raw_type
                         },
                         nullable: nullable.eq_ignore_ascii_case("YES"),
-                        default: default
-                            .filter(|_| generated.is_none())
-                            .map(|d| norm::mysql_catalog_default_sql(&d, &data_type, &extra)),
+                        default: default.filter(|_| generated.is_none()).and_then(|d| {
+                            if mariadb {
+                                return crate::migrate::inspectdb::mariadb_default_sql(
+                                    &d, &data_type,
+                                );
+                            }
+                            Some(norm::mysql_catalog_default_sql(&d, &data_type, &extra))
+                        }),
                         generated,
                         comment: Some(comment).filter(|c| !c.is_empty()),
                         auto: up.contains("AUTO_INCREMENT"),

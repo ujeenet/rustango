@@ -11,7 +11,9 @@ use rustango::testkit::matrix::{Backend, ScratchDb};
 use serde_json::{json, Map, Value};
 
 use super::*;
-use crate::{DynCheck, DynExpr, DynIndexMethod, DynModel, DynOp, DynStep, DynType, ReflectOptions};
+use crate::{
+    DynCheck, DynExpr, DynIndexMethod, DynModel, DynOp, DynStep, DynType, DynValue, ReflectOptions,
+};
 
 /// One place tables can be made in; `_keep` drops its database.
 struct Place {
@@ -22,6 +24,15 @@ struct Place {
     /// For raw DDL in tests.
     ddl: Pool,
     _keep: Box<dyn Any + Send>,
+}
+
+/// Raw DDL. SQLite runs a cached `ALTER TABLE` as it was first read, so each
+/// text is new.
+async fn raw(sql: &str, pool: &Pool) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let sql = format!("{sql} /* {n} */");
+    raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
 }
 
 fn rules() -> TableRules {
@@ -112,7 +123,8 @@ async fn places(test: &str) -> Vec<Place> {
             out.extend(tenant("pg schema tenant", pg).await);
         }
     }
-    let _ = test;
+    let labels: Vec<_> = out.iter().map(|p| p.label).collect();
+    println!("{test} on {labels:?}");
     out
 }
 
@@ -143,10 +155,7 @@ fn row(v: Value) -> Map<String, Value> {
 }
 
 async fn model(e: &TableEditor, name: &str) -> DynModel {
-    let spec = e.get(name).await.unwrap().table_spec().unwrap();
-    DynModel::from_spec(&spec, ReflectOptions::default(), e.pool())
-        .await
-        .unwrap()
+    e.model(name, ReflectOptions::default()).await.unwrap()
 }
 
 async fn live(e: &TableEditor, name: &str) -> bool {
@@ -338,7 +347,7 @@ async fn a_refused_table_leaves_nothing() {
         // The database's own refusal, after the row was claimed.
         let q = |s: &str| p.ddl.dialect().quote_ident(s);
         let sql = format!("CREATE VIEW {} AS SELECT 1 AS {}", q("ud_v"), q("x"));
-        raw_execute_pool(&sql, Vec::new(), &p.ddl).await.unwrap();
+        raw(&sql, &p.ddl).await;
         let taken = e.create(&table("ud_v", vec![]), "").await;
         assert!(
             matches!(
@@ -356,7 +365,7 @@ async fn a_refused_table_leaves_nothing() {
             q("ud_u"),
             q("id")
         );
-        raw_execute_pool(&sql, Vec::new(), &p.ddl).await.unwrap();
+        raw(&sql, &p.ddl).await;
         refused!(e.create(&table("ud_u", vec![]), "").await, Exists, at);
         assert_eq!(e.list().await.unwrap().len(), 1, "{at}");
     }
@@ -501,6 +510,16 @@ async fn a_table_changes_step_by_step() {
             at
         );
 
+        // The same step again, on pooled connections that saw the column before.
+        for _ in 0..4 {
+            let again = col("again", DynType::I64).nullable();
+            ok(e.add_column(&t, again).await);
+            let m = model(e, "ud_t").await;
+            let read = || async { m.objects().fetch(e.pool()).await.unwrap() };
+            tokio::join!(read(), read(), read(), read(), read());
+            ok(e.drop_column(&t, &id("again"), DataLoss::Allow).await);
+        }
+
         let m = model(e, "ud_t").await;
         let rows = m
             .objects()
@@ -521,7 +540,7 @@ async fn a_table_changes_step_by_step() {
         assert_eq!(history[0].after, Some(now.spec), "{at}");
         assert_eq!(
             history[0].steps,
-            json!([DynStep::DropColumn(id("u"))]),
+            json!([DynStep::DropColumn(id("again"))]),
             "{at}"
         );
         assert_eq!(history.last().unwrap().before, None);
@@ -645,7 +664,7 @@ async fn a_used_table_is_not_dropped() {
             q("n"),
             q("ud_a")
         );
-        raw_execute_pool(&sql, Vec::new(), &p.ddl).await.unwrap();
+        raw(&sql, &p.ddl).await;
         let why = refused!(e.drop_table(&a, DataLoss::Allow).await, StillUsed, at);
         assert!(why.contains("my_v"), "{why}");
         refused!(
@@ -656,7 +675,7 @@ async fn a_used_table_is_not_dropped() {
         assert!(e.get("ud_a").await.unwrap().pending.is_none(), "{at}");
         // A table changed by hand is left alone.
         let sql = format!("ALTER TABLE {} ADD COLUMN {} INTEGER", q("ud_b"), q("hand"));
-        raw_execute_pool(&sql, Vec::new(), &p.ddl).await.unwrap();
+        raw(&sql, &p.ddl).await;
         refused!(
             e.add_column(&b, col("x", DynType::I64).nullable()).await,
             Drifted,
@@ -672,91 +691,158 @@ async fn a_used_table_is_not_dropped() {
     }
 }
 
+/// Leave `name`'s row as a crash would: a change began, and did not end.
+async fn crash(
+    e: &TableEditor,
+    name: &str,
+    old: Option<&DynModelSpec>,
+    new: Option<&DynModelSpec>,
+    steps: Vec<DynStep>,
+) {
+    let rows = DynTable::objects().where_(DynTable::name.eq(name.to_owned()));
+    let mut row = rows.fetch(e.pool()).await.unwrap().remove(0);
+    row.state = DynState::Pending;
+    row.pending = Some(json!({"who": "x", "old": old, "new": new, "steps": steps}));
+    row.save(e.pool()).await.unwrap();
+}
+
 /// A crash at each point: before the DDL, between two steps, after it.
 #[tokio::test]
 async fn a_half_done_change_is_finished_or_taken_back() {
     let _g = live_lock().lock().await;
     for p in places("a_half_done_change_is_finished_or_taken_back").await {
         let (e, at) = (&p.editor, p.label);
-        let t = id("ud_t");
         let q = |s: &str| p.ddl.dialect().quote_ident(s);
-        let old = table("ud_t", vec![text("a", 9)]);
-        let mut new = old
-            .clone()
-            .index(DynIndex::new(id("ud_t_b"), vec![id("b")]));
-        new.columns.push(col("b", DynType::I64).nullable());
-        let begun = |steps: Vec<DynStep>,
-                     old: Option<&DynModelSpec>,
-                     new: Option<&DynModelSpec>| {
-            json!({"who": "x", "old": old, "new": new, "steps": steps})
-        };
-        let crash = async |pending: &Value| {
-            let mut r = DynTable::objects().where_(DynTable::name.eq("ud_t".to_owned()));
-            r = r.limit(1);
-            let mut r = r.fetch(e.pool()).await.unwrap().remove(0);
-            r.state = DynState::Pending;
-            r.pending = Some(pending.clone());
-            r.save(e.pool()).await.unwrap();
-        };
-        let steps = plan(&old, &new).unwrap().steps;
-        let pending = begun(steps, Some(&old), Some(&new));
-        for undo in [false, true] {
-            for ran in 0..=2 {
-                let at = format!("{at}, undo {undo}, {ran} ran");
-                e.create(&old, "")
-                    .await
-                    .unwrap_or_else(|x| panic!("{at}: {x}"));
-                if ran > 0 {
-                    let sql = format!("ALTER TABLE {} ADD COLUMN {} BIGINT", q("ud_t"), q("b"));
-                    raw_execute_pool(&sql, Vec::new(), &p.ddl).await.unwrap();
-                }
-                if ran > 1 {
-                    let sql = format!("CREATE INDEX {} ON {} ({})", q("ud_t_b"), q("ud_t"), q("b"));
-                    raw_execute_pool(&sql, Vec::new(), &p.ddl).await.unwrap();
-                }
-                crash(&pending).await;
-                refused!(
-                    e.add_column(&t, col("c", DynType::I64).nullable()).await,
-                    HalfDone,
-                    at
-                );
-                let done = if undo {
-                    e.undo(&t).await
-                } else {
-                    e.resume(&t).await
-                };
-                let done = done.unwrap_or_else(|x| panic!("{at}: {x:?}"));
-                let want = if undo { &old } else { &new };
-                assert_eq!(&done.table_spec().unwrap(), want, "{at}");
-                assert_eq!(done.state, DynState::Ready);
-                model(e, "ud_t").await;
-                refused!(e.resume(&t).await, InvalidSpec, at);
-                e.drop_table(&t, DataLoss::Allow).await.unwrap();
+        for (undo, ran) in [
+            (false, 0),
+            (false, 1),
+            (false, 2),
+            (true, 0),
+            (true, 1),
+            (true, 2),
+        ] {
+            let at = format!("{at}, undo {undo}, {ran} ran");
+            // Its own name: a pooled SQLite connection remembers columns.
+            let name = format!("ud_{undo}_{ran}");
+            let (t, index) = (id(&name), format!("{name}_b"));
+            let old = table(&name, vec![text("a", 9)]);
+            let mut new = old.clone().index(DynIndex::new(id(&index), vec![id("b")]));
+            new.columns.push(col("b", DynType::I64).nullable());
+            e.create(&old, "").await.unwrap();
+            if ran > 0 {
+                let sql = format!("ALTER TABLE {} ADD COLUMN {} BIGINT", q(&name), q("b"));
+                raw(&sql, &p.ddl).await;
             }
+            if ran > 1 {
+                let sql = format!("CREATE INDEX {} ON {} ({})", q(&index), q(&name), q("b"));
+                raw(&sql, &p.ddl).await;
+            }
+            let steps = plan(&old, &new).unwrap().steps;
+            crash(e, &name, Some(&old), Some(&new), steps).await;
+            let more = e.add_column(&t, col("c", DynType::I64).nullable()).await;
+            refused!(more, HalfDone, at);
+            let served = e.model(&name, ReflectOptions::default()).await;
+            refused!(served, HalfDone, at);
+            #[cfg(feature = "tenancy")]
+            {
+                let specs = crate::DynSpecs::new::<DynTable>("ud_").unwrap();
+                assert!(specs.load(&name, e.pool()).await.unwrap().is_none(), "{at}");
+            }
+            let done = if undo {
+                e.undo(&t).await
+            } else {
+                e.resume(&t).await
+            };
+            let done = done.unwrap_or_else(|x| panic!("{at}: {x:?}"));
+            let want = if undo { &old } else { &new };
+            assert_eq!(&done.table_spec().unwrap(), want, "{at}");
+            assert_eq!(done.state, DynState::Ready, "{at}");
+            model(e, &name).await;
+            refused!(e.resume(&t).await, InvalidSpec, at);
         }
-        // A crash after the DROP, and in the middle of a rename.
-        e.create(&old, "").await.unwrap();
-        raw_execute_pool(&format!("DROP TABLE {}", q("ud_t")), Vec::new(), &p.ddl)
-            .await
-            .unwrap();
-        crash(&begun(vec![DynStep::DropTable], Some(&old), None)).await;
-        assert_eq!(e.resume(&t).await.unwrap().state, DynState::Dropped, "{at}");
-        e.create(&old, "").await.unwrap();
-        let sql = format!("ALTER TABLE {} RENAME TO {}", q("ud_t"), q("ud_z"));
-        raw_execute_pool(&sql, Vec::new(), &p.ddl).await.unwrap();
-        let mut moved = old.clone();
-        moved.table = id("ud_z");
-        let step = DynStep::RenameTable { to: id("ud_z") };
-        crash(&begun(vec![step], Some(&old), Some(&moved))).await;
-        assert_eq!(
-            e.undo(&t)
-                .await
-                .unwrap_or_else(|x| panic!("{at}: {x:?}"))
-                .name,
-            "ud_t",
+        // After a CREATE nobody recorded, after a DROP, and in the middle of a rename.
+        let made = table("ud_made", vec![]);
+        e.create(&made, "").await.unwrap();
+        crash(e, "ud_made", None, Some(&made), vec![DynStep::CreateTable]).await;
+        let gone = e.undo(&id("ud_made")).await.unwrap();
+        assert!(
+            gone.state == DynState::Dropped && !live(e, "ud_made").await,
             "{at}"
         );
-        assert!(live(e, "ud_t").await && !live(e, "ud_z").await, "{at}");
+        let old = table("ud_gone", vec![]);
+        e.create(&old, "").await.unwrap();
+        raw(&format!("DROP TABLE {}", q("ud_gone")), &p.ddl).await;
+        crash(e, "ud_gone", Some(&old), None, vec![DynStep::DropTable]).await;
+        let gone = e.resume(&id("ud_gone")).await.unwrap();
+        assert_eq!(gone.state, DynState::Dropped, "{at}");
+        for (undo, from, to) in [(true, "ud_x", "ud_x2"), (false, "ud_y", "ud_y2")] {
+            let old = table(from, vec![text("a", 9)]);
+            e.create(&old, "").await.unwrap();
+            let sql = format!("ALTER TABLE {} RENAME TO {}", q(from), q(to));
+            raw(&sql, &p.ddl).await;
+            let mut new = old.clone();
+            new.table = id(to);
+            let step = vec![DynStep::RenameTable { to: id(to) }];
+            crash(e, from, Some(&old), Some(&new), step).await;
+            let done = if undo {
+                e.undo(&id(from)).await
+            } else {
+                e.resume(&id(from)).await
+            };
+            let done = done.unwrap_or_else(|x| panic!("{at}: {x:?}"));
+            assert_eq!(done.name, if undo { from } else { to }, "{at}");
+            assert!(live(e, &done.name).await, "{at}");
+            assert_eq!(live(e, from).await, undo, "{at}");
+        }
+    }
+}
+
+/// A column goes with its index and check in one change, and a trigger that
+/// still reads a column loses nothing.
+#[tokio::test]
+async fn a_column_goes_with_what_reads_it() {
+    let _g = live_lock().lock().await;
+    for p in places("a_column_goes_with_what_reads_it").await {
+        let (e, at) = (&p.editor, p.label);
+        let old = table("ud_t", vec![col("a", DynType::I64), col("b", DynType::I64)])
+            .index(DynIndex::new(id("ud_t_i"), vec![id("a"), id("b")]))
+            .check(DynCheck::new(
+                id("ud_t_c"),
+                c("a").compare(DynOp::Lt, c("b")),
+            ));
+        e.create(&old, "").await.unwrap();
+        let m = model(e, "ud_t").await;
+        m.insert(&row(json!({"a": 1, "b": 2})), e.pool())
+            .await
+            .unwrap();
+        assert!(
+            m.insert(&row(json!({"a": 2, "b": 1})), e.pool())
+                .await
+                .is_err(),
+            "{at}"
+        );
+        let new = table("ud_t", vec![col("a", DynType::I64)]);
+        let done = e.apply(&old, &new, DataLoss::Allow).await;
+        done.unwrap_or_else(|x| panic!("{at}: {x:?}"));
+        let rows = model(e, "ud_t")
+            .await
+            .objects()
+            .fetch(e.pool())
+            .await
+            .unwrap();
+        assert_eq!(rows[0].get("a"), Some(&json!(1)), "{at}");
+        if e.target.kind() == DialectKind::Sqlite {
+            let sql = "CREATE TRIGGER ud_t_trg AFTER INSERT ON ud_t BEGIN \
+                       UPDATE ud_t SET a = NEW.a + 1 WHERE id = NEW.id; END";
+            raw(sql, &p.ddl).await;
+            let gone = e.drop_column(&id("ud_t"), &id("a"), DataLoss::Allow).await;
+            println!("{at}: {gone:?}");
+            let spec = e.get("ud_t").await.unwrap();
+            assert!(spec.pending.is_none(), "{at}: {spec:?}");
+            let after = model(e, "ud_t").await;
+            let kept = after.field_named("a").is_ok();
+            assert_eq!(kept, gone.is_err(), "{at}: the row says what the table is");
+        }
     }
 }
 
@@ -935,4 +1021,71 @@ fn a_prefix_must_be_the_runtime_tables_own() {
     ] {
         assert!(TableRules::new(bad).is_err(), "{bad}");
     }
+}
+
+/// One reader for form and CSV text, for rows and for defaults.
+#[tokio::test]
+async fn text_becomes_a_typed_value() {
+    let pool = sqlite_file_pool().await;
+    let p = own("sqlite", pool.clone(), Box::new(())).await;
+    let n = col("n", DynType::I32);
+    assert_eq!(n.value_from_text("42").unwrap(), DynValue::Int(42));
+    assert!(n.value_from_text("x").is_err());
+    let price = col("price", DynType::Decimal).decimal(8, 2).nullable();
+    let columns = vec![
+        n,
+        price,
+        text("s", 5),
+        col("yes", DynType::Bool),
+        col("day", DynType::Date),
+    ];
+    p.editor.create(&table("ud_t", columns), "").await.unwrap();
+    let m = model(&p.editor, "ud_t").await;
+    let mut row = Map::new();
+    let csv = [
+        ("n", "7"),
+        ("price", "1.50"),
+        ("s", " a "),
+        ("yes", "on"),
+        ("day", "2026-01-02"),
+    ];
+    for (k, v) in csv {
+        row.insert(k.to_owned(), m.value_from_text(k, v).unwrap());
+    }
+    let got = m.insert(&row, &pool).await.unwrap().into_map();
+    assert_eq!(
+        (&got["n"], &got["s"], &got["yes"]),
+        (&json!(7), &json!(" a "), &json!(true))
+    );
+    assert_eq!(
+        (&got["price"], &got["day"]),
+        (&json!("1.50"), &json!("2026-01-02"))
+    );
+    assert_eq!(m.value_from_text("price", "").unwrap(), Value::Null);
+    assert!(m.value_from_text("n", "3.5").is_err());
+    assert!(
+        m.value_from_text("s", "too long").is_err(),
+        "also on SQLite, which keeps no length"
+    );
+}
+
+/// `flush`, `dumpdata` and `loaddata` do not touch the register of tables.
+#[tokio::test]
+async fn manage_verbs_leave_the_register_alone() {
+    let pool = sqlite_file_pool().await;
+    let p = own("sqlite", pool.clone(), Box::new(())).await;
+    p.editor.create(&table("ud_t", vec![]), "").await.unwrap();
+    let run = async |args: &[&str]| {
+        let args = args.iter().map(|a| (*a).to_owned());
+        let mut out = Vec::new();
+        let dir = std::path::Path::new("migrations");
+        let done = rustango::manage::migrate::run_with_writer(&pool, dir, args, &mut out).await;
+        (done, String::from_utf8(out).unwrap())
+    };
+    let (_, out) = run(&["flush", "--app", "dyn", "--yes"]).await;
+    assert!(out.contains("no tables match"), "{out}");
+    assert_eq!(p.editor.list().await.unwrap().len(), 1);
+    let (done, out) = run(&["dumpdata", "--model", "dyn.DynTable"]).await;
+    done.unwrap();
+    assert_eq!(out.trim(), "[]");
 }

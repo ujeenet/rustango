@@ -53,3 +53,15 @@ tower = { workspace = true, features = ["util"] }
 [[example]]
 name = "manage"
 required-features = ["tables"]
+
+[[example]]
+name = "create_table"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "link_tables"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "change_table"
+required-features = ["sqlite", "tables"]

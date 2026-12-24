@@ -12,7 +12,8 @@ same queries, the same writes and the same REST endpoints, and you write no SQL.
 - Password and token columns are hidden, and never filtered on or written
 - REST endpoints for one table, or for all tables a rule allows, each action behind its own permission
 - Each tenant sees only its own tables
-- PostgreSQL, MySQL and SQLite
+- Your users make and change their own tables, with relations, indexes, rules and a history (feature `tables`)
+- PostgreSQL, MySQL, MariaDB and SQLite
 
 ## Start
 
@@ -51,8 +52,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Make a table
+
+Turn on the feature `tables`. Then `TableEditor` makes the table for you:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynModelSpec, DynType, TableEditor, TableRules};
+
+async fn make(pool: &Pool) -> Result<(), DynModelError> {
+    let id = DynColumn::id(DynIdent::column("id")?);
+    let name = DynColumn::new(DynIdent::column("name")?, DynType::String).max_length(100);
+    let spec = DynModelSpec::new(DynIdent::new("ud_customers")?, vec![id, name]);
+
+    // Every table a user makes is named `ud_…`.
+    let tables = TableEditor::new(&TableRules::new("ud_")?, pool)?.by("anna");
+    tables.create(&spec, "Customers").await?;
+    Ok(())
+}
+```
+
+It also adds, renames and drops columns, asks before data is lost, and keeps a history. First run
+`manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own two tables.
+
+Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
+`link_tables` and `change_table`.
+
 ## More
 
+- [Build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md): tables, relations,
+  safe changes, and what each error means
 - [The guide](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): specs, permissions, tenants and every
   error
 - [Changelog](https://github.com/ujeenet/rustango/blob/main/crates/rustango-dynmodels/CHANGELOG.md)

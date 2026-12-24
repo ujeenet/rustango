@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::expr::{DynCondition, DynExpr, DynValue};
-use super::DynIdent;
-use rustango::core::FieldType;
+use super::{DynIdent, DynModelError};
+use rustango::core::{FieldSchema, FieldType};
 
 /// The portable field types a spec may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -378,6 +378,22 @@ impl DynColumn {
     pub fn decimal(mut self, digits: u32, places: u32) -> Self {
         self.decimal = Some(DynDecimal { digits, places });
         self
+    }
+
+    /// `text`, as typed in a form, as a value of this column's type, for
+    /// [`Self::default`] or a condition.
+    ///
+    /// # Errors
+    /// [`DynModelError::Form`] or [`DynModelError::Query`] when the text does
+    /// not fit the type.
+    pub fn value_from_text(&self, text: &str) -> Result<DynValue, DynModelError> {
+        let mut field = FieldSchema::new("value", "value", self.ty.field_type());
+        field.max_length = self.max_length;
+        let value = rustango::forms::parse_form_value(&field, Some(text))?;
+        rustango::core::validate_value("spec", &field, &value)?;
+        DynValue::of(value).ok_or(DynModelError::NotFilterable {
+            field: self.name.to_string(),
+        })
     }
 
     /// Point to the key of `table`; the column needs that key's type.

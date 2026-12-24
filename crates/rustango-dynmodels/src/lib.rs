@@ -5,6 +5,9 @@
 //! a byte cap; the ORM then runs on them as on derived models.
 //!
 //! Guide: <https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md>
+//!
+//! The feature `tables` adds `TableEditor`, which makes and changes such tables:
+//! <https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md>
 
 mod aggregate;
 mod check;
@@ -63,7 +66,7 @@ mod router_tests;
 #[cfg(test)]
 mod tests;
 
-/// Runs the examples of the README and of the agent card.
+/// Runs the examples of the README and of the agent cards.
 #[cfg(all(
     doctest,
     feature = "sqlite",
@@ -74,4 +77,7 @@ mod examples {
     struct Readme;
     #[doc = include_str!("../../rustango/agents/dynamic-models.md")]
     struct AgentCard;
+    #[cfg(feature = "tables")]
+    #[doc = include_str!("../../rustango/agents/runtime-tables.md")]
+    struct TablesCard;
 }

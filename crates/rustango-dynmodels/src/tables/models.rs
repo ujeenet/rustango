@@ -151,3 +151,7 @@ pub struct DynChange {
     /// What ran, as a list of [`crate::DynStep`].
     pub steps: Value,
 }
+
+// Their rows stay when `flush` empties the app: the live tables do too.
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_table"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_change"));
