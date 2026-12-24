@@ -287,7 +287,7 @@ untouched.
   - Media: a row that is not there is `MediaError::NotFound { what, id }`, not `MediaError::Other("... not found")`.
   - `TenantRejection` has the new variant `Unavailable`. `Internal` now means a wrong setup only.
 - **Scripts that read the output of `about`:** the line `DATABASE_URL:` is now `database:`.
-- **`rustango-schedules` must be 0.2.** Version 0.1 works only with rustango 0.98. Write `rustango-schedules = { version = "0.2", ... }` and keep your features; your code and your tables stay the same.
+- **`rustango-schedules` must be 0.2.** Version 0.1 works only with rustango 0.98. Change its version in `Cargo.toml` and keep your features; your code and your tables stay the same.
 - **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
 
   1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:
