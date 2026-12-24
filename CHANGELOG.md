@@ -191,6 +191,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A new project no longer holds references to rustango's own issues in its `docker-compose.yml` and `config/prod_settings.toml`.
 - `cargo rustango new --rustango-path ../rustango/crates/rustango` writes a relative path into `Cargo.toml`. Before, it wrote an absolute one, which breaks on another machine.
 - `TenantPools::ddl_pool(org)` always returns a pool of its own. Before, a PostgreSQL or MySQL tenant with its own database got the pool its requests share, so closing it broke them until the next restart. See UPGRADING.md.
+- A file upload form passes the CSRF check with `{{ csrf_input | safe }}`, without JavaScript, when the token comes before the file. Before, it always got a 403. The check reads at most the first 64 KiB and never holds the file in memory.
 
 ## [0.98.0] — 2026-12-21
 

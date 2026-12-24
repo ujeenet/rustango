@@ -1156,8 +1156,7 @@ fn render(state: &ConsoleState, template: &str, ctx: &Context) -> Response<Body>
     if !ctx.contains_key("login_facts") {
         ctx.insert("login_facts", &Vec::<serde_json::Value>::new());
     }
-    // `csrf_token` is for scripts that send `X-CSRF-Token` (fetch, and
-    // the multipart branding form, whose body the layer cannot read).
+    // `csrf_token` is for scripts that send `X-CSRF-Token`.
     if let Some(token) = crate::admin::session::current_csrf_token() {
         ctx.insert("csrf_input", &crate::forms::csrf::csrf_input_html(&token));
         ctx.insert("csrf_token", &token);

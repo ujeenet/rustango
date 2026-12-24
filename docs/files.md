@@ -308,7 +308,7 @@ pub async fn upload_avatar(
 turns it on, so this builds as is. Add `"multipart"` to the `axum` features in
 your `Cargo.toml` too, so your code names what it uses.
 
-**CSRF and uploads.** With the `csrf` layer on, a multipart upload form needs the token in the `X-CSRF-Token` header: `{{ csrf_input | safe }}` alone is refused with `403`, because `_csrf` is read only from urlencoded bodies. Read the `rustango_csrf` cookie in JavaScript and send it with `fetch`, or set `hx-headers` with HTMX. See [Security](security.md#protecting-against-csrf).
+**CSRF and uploads.** With the `csrf` layer on, put `{{ csrf_input | safe }}` in the upload form, **before** the file input. No JavaScript is needed. The layer reads only the first 64 KiB to find the token, so a token after a big file is refused with `403`. See [Security](security.md#protecting-against-csrf).
 
 ### 3. Create the storage and mount the route
 

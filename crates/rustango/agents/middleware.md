@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Order matters: `real_ip` comes after `rate_limit` in the code, so it runs before it.
 - Each layer needs its `...RouterExt` trait in scope.
 - CSRF is for cookie logins. Leave it off for an API with bearer tokens.
-- `CsrfLayer` in a form needs `{{ csrf_input | safe }}`; a file upload sends the token in the `X-CSRF-Token` header.
+- `CsrfLayer` in a form needs `{{ csrf_input | safe }}`; in an upload form it comes before the file input.
 
 ## Full guide
 
