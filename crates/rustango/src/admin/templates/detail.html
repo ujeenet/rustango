@@ -44,9 +44,7 @@
         <dl>
             {% for cell in cells %}
                 <dt>{{ cell.label }}</dt>
-                <dd>
-                    {{ cell.value | safe }}
-                </dd>
+                <dd>{{ cell.value | safe }}</dd>
             {% endfor %}
         </dl>
     </section>
