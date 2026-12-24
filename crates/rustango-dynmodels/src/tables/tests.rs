@@ -17,9 +17,9 @@ use crate::{
 };
 
 /// One place tables can be made in; `_keep` drops its database.
-struct Place {
-    label: &'static str,
-    editor: TableEditor,
+pub(super) struct Place {
+    pub(super) label: &'static str,
+    pub(super) editor: TableEditor,
     /// A neighbour on the same server: the other tenant, when there is one.
     other: Option<TableEditor>,
     /// For raw DDL in tests.
@@ -81,7 +81,7 @@ async fn tenant<DB: rustango::tenancy::TenantDb>(
     })
 }
 
-async fn places(test: &str) -> Vec<Place> {
+pub(super) async fn places(test: &str) -> Vec<Place> {
     let mut out = Vec::new();
     out.push(own("sqlite", sqlite_file_pool().await, Box::new(())).await);
     #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -129,19 +129,19 @@ async fn places(test: &str) -> Vec<Place> {
     out
 }
 
-fn id(name: &str) -> DynIdent {
+pub(super) fn id(name: &str) -> DynIdent {
     DynIdent::new(name).unwrap()
 }
 
-fn col(name: &str, ty: DynType) -> DynColumn {
+pub(super) fn col(name: &str, ty: DynType) -> DynColumn {
     DynColumn::new(id(name), ty)
 }
 
-fn text(name: &str, n: u32) -> DynColumn {
+pub(super) fn text(name: &str, n: u32) -> DynColumn {
     col(name, DynType::String).max_length(n)
 }
 
-fn table(name: &str, columns: Vec<DynColumn>) -> DynModelSpec {
+pub(super) fn table(name: &str, columns: Vec<DynColumn>) -> DynModelSpec {
     let mut all = vec![DynColumn::id(id("id"))];
     all.extend(columns);
     DynModelSpec::new(id(name), all)
@@ -151,11 +151,11 @@ fn c(name: &str) -> DynExpr {
     DynExpr::column(id(name))
 }
 
-fn row(v: Value) -> Map<String, Value> {
+pub(super) fn row(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }
 
-async fn model(e: &TableEditor, name: &str) -> DynModel {
+pub(super) async fn model(e: &TableEditor, name: &str) -> DynModel {
     e.model(name, ReflectOptions::default()).await.unwrap()
 }
 
@@ -177,6 +177,7 @@ macro_rules! refused {
         }
     };
 }
+pub(super) use refused;
 
 /// All types, defaults, a relation, a one-to-one, indexes and checks.
 #[tokio::test]
@@ -1120,7 +1121,7 @@ async fn manage_verbs_leave_the_register_alone() {
     assert_eq!(out.trim(), "[]");
 }
 
-fn f(text: &str) -> DynExpr {
+pub(super) fn f(text: &str) -> DynExpr {
     DynExpr::parse(text).unwrap()
 }
 

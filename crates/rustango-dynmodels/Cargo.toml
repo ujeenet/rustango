@@ -67,5 +67,9 @@ name = "change_table"
 required-features = ["sqlite", "tables"]
 
 [[example]]
+name = "join_tables"
+required-features = ["sqlite", "tables"]
+
+[[example]]
 name = "calculate"
 required-features = ["sqlite", "tables"]

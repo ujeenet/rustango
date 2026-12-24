@@ -15,6 +15,9 @@ The first version as a crate of its own. It needs rustango 0.99.
 - Calculated columns: `DynModelSpec::calculated` and `TableEditor::set_formula`. `DynExpr::parse` and
   `DynCondition::parse` read a text such as `round(price * qty, 2)`, and `Display` writes it back. The formula knows its
   type (`DynExpr::result`).
+- Joins: `DynQuerySet::join` and `left_join` follow a foreign key. Its columns are filtered, sorted, grouped by and read
+  as `customer.city`, and `columns` picks what a row holds.
+- `DynModel::insert_many`, `upsert_many` by a unique key, and `DynQuerySet::update` write many rows in one call.
 - `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
 - `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
   and `checks`. A spec saved before still reads.

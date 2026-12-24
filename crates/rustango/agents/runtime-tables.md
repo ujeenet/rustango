@@ -54,6 +54,8 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 - Changes: `create`, `create_link` (many to many), `add_column`, `change_column`, `rename_column`, `drop_column`, `add_index`, `drop_index`, `rename_table`, `drop_table`, `set_formula`; several at once with `plan` and `apply(&old, &new, loss)`.
 - Columns: `.nullable()`, `.unique()`, `.default(..)`, `.default_now()`, `.decimal(12, 2)`, `.choices(..)`, `.references(..)`. Rules of a row: `DynCheck`.
 - Calculated: `spec.calculated(name, DynExpr::parse("price * qty")?)?`. `+ - * / %`, `if(cond, a, b)`, `coalesce`, `round`, `concat`, `year`, `start_of_month` and more: `DynFunction::ALL`. Conditions: `DynCondition::parse("price > 0")`.
+- Joins: `orders.objects().join("customer_id", &customers).columns(&["id", "customer.name"]).filter("customer.city", "Rome")`; `left_join` keeps rows without one. Also in `values(&["customer.name"])`.
+- Many rows: `insert_many(&rows, pool)`, `upsert_many(&rows, &["email"], pool)`, `objects().filter(..).update(&patch, pool)`.
 - `TableRules`: `max_tables(200)`, `max_changes_per_day(500)`. `history(name, limit)` tells who changed what.
 - REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)`.
 

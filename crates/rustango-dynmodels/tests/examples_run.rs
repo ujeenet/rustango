@@ -9,6 +9,8 @@ mod calculate;
 mod change_table;
 #[path = "../examples/create_table.rs"]
 mod create_table;
+#[path = "../examples/join_tables.rs"]
+mod join_tables;
 #[path = "../examples/link_tables.rs"]
 mod link_tables;
 
@@ -20,6 +22,11 @@ fn calculate_runs() {
 #[test]
 fn create_table_runs() {
     create_table::main().unwrap();
+}
+
+#[test]
+fn join_tables_runs() {
+    join_tables::main().unwrap();
 }
 
 #[test]

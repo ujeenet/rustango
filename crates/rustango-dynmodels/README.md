@@ -76,7 +76,7 @@ It also adds, renames and drops columns, asks before data is lost, and keeps a h
 `manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own two tables.
 
 Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
-`link_tables`, `change_table` and `calculate`.
+`link_tables`, `change_table`, `calculate` and `join_tables`.
 
 ## More
 

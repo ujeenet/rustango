@@ -13,10 +13,13 @@ mod common;
 include!("docs_compile/data_warehouse_blocks.rs");
 
 use b_0f924b2f as history;
+use b_44b73bcf as many;
 use b_502f94ae as indexes;
+use b_7a8cd38d as duplicates;
 /// The page's fences, by hash: editing one changes its line here.
 use b_84f962d0 as calculate;
 use b_877acab4 as half_done;
+use b_9e0eaf82 as join;
 use b_a06f003a as rows;
 use b_a3fe83f4 as link;
 use b_aa34c674 as csv;
@@ -25,6 +28,7 @@ use b_b53ceb00 as setup;
 use b_bcf83ce5 as relation;
 use b_c5b3e6fb as change;
 use b_c65ee6aa as api;
+use b_c838ae20 as top;
 use b_d0e7303b as create;
 
 use rustango_dynmodels::{DynState, ReflectOptions};
@@ -87,6 +91,19 @@ async fn the_story_runs() {
         "no such customer"
     );
 
+    let named = join::orders_with_names(&tables).await.unwrap();
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].get("customer.name"), Some(&json!("Ada")));
+    let top = top::top_ten(&tables).await.unwrap();
+    assert_eq!((top.len(), &top[0]["customer.name"]), (1, &"Ada".into()));
+    assert_eq!(many::names_by_email(&tables).await.unwrap(), 2);
+    assert_eq!(model.objects().count(&pool).await.unwrap(), 4);
+    let ada = model.objects().filter("email", "ada@example.com");
+    let ada = ada.first(&pool).await.unwrap().unwrap();
+    assert_eq!(ada.get("name"), Some(&json!("Ada L.")));
+    let twice = duplicates::duplicates(&model, "city", &pool).await.unwrap();
+    assert_eq!((twice.len(), &twice[0]["times"]), (1, &2_i64.into()));
+
     change::change_customers(&tables).await.unwrap();
     let story = history::story(&tables).await.unwrap();
     assert_eq!(story.len(), 4);
@@ -128,6 +145,9 @@ fn the_page_explains_every_error_of_a_change() {
         "NoTarget",
         "UnknownFormat",
         "NotFound",
+        "Join",
+        "NotUnique",
+        "Row",
     ] {
         assert!(page.contains(&format!("| `{error}` |")), "{error}");
     }

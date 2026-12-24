@@ -34,12 +34,12 @@ fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), rustango::forms::Form
 
 impl DynModel {
     /// Columns a body may set: not read-only, generated, a credential or an auto key.
-    fn writable(f: &FieldSchema) -> bool {
+    pub(crate) fn writable(f: &FieldSchema) -> bool {
         f.editable && f.generated_as.is_none() && !f.is_credential() && !(f.primary_key && f.auto)
     }
 
     /// `values` as body members; a key that is no writable column is refused.
-    fn members(&self, values: &Map<String, Value>) -> Result<JsonBody, DynModelError> {
+    pub(crate) fn members(&self, values: &Map<String, Value>) -> Result<JsonBody, DynModelError> {
         let mut out = JsonBody::default();
         for (k, v) in values {
             let field = self.schema.field(k);
@@ -63,6 +63,24 @@ impl DynModel {
             }
         }
         Ok(out)
+    }
+
+    fn set(&self, members: &JsonBody) -> Result<Vec<Assignment>, DynModelError> {
+        let mut set = Vec::new();
+        for f in self.columns() {
+            if let Some(v) = members.read(f)? {
+                set.push(Assignment::new(f.column, v));
+            }
+        }
+        Ok(set)
+    }
+
+    /// `patch` as the assignments of an update.
+    pub(crate) fn assignments(
+        &self,
+        patch: &Map<String, Value>,
+    ) -> Result<Vec<Assignment>, DynModelError> {
+        self.set(&self.members(patch)?)
     }
 
     /// `text`, as typed in a form or read from a CSV file, as the value that
@@ -201,12 +219,7 @@ impl DynModel {
             let key = self.key()?;
             self.on(exec.again())?;
             let members = self.members(patch)?;
-            let mut set = Vec::with_capacity(patch.len());
-            for f in self.columns() {
-                if let Some(v) = members.read(f)? {
-                    set.push(Assignment::new(f.column, v));
-                }
-            }
+            let set = self.set(&members)?;
             let where_clause = self.by_pk(pk.clone())?;
             // A patch that moves the key reads the row back by its new one.
             let read_pk = members.read(key)?.unwrap_or(pk);

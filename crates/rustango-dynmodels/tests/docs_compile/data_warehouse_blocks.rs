@@ -181,6 +181,93 @@ mod b_ac2441bb {
     }
 }
 
+// use rustango_dynmodels::{DynModelError, DynRow, ReflectOptions, TableEditor};
+mod b_9e0eaf82 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynModelError, DynRow, ReflectOptions, TableEditor};
+
+    pub async fn orders_with_names(tables: &TableEditor) -> Result<Vec<DynRow>, DynModelError> {
+        let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+        let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+        orders
+            .objects()
+            .join("customer_id", &customers)
+            // The relation is `customer_id`, so the customer is called `customer`.
+            .columns(&["id", "total", "customer.name"])
+            .filter("customer.email__contains", "@example.com")
+            .order_by_asc("customer.name")
+            .fetch(tables.pool())
+            .await
+    }
+}
+
+// use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
+mod b_c838ae20 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
+    use rustango::core::SqlValue;
+    use std::collections::HashMap;
+
+    pub async fn top_ten(
+        tables: &TableEditor,
+    ) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+        let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+        let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+        orders
+            .objects()
+            .join("customer_id", &customers)
+            .values(&["customer_id", "customer.name"])
+            .annotate("spent", aggregates::sum("total"))
+            // `true` is "the largest first". The number decides between equals.
+            .order_by(&[("spent", true), ("customer_id", false)])
+            .limit(10)
+            .fetch(tables.pool())
+            .await
+    }
+}
+
+// use rustango_dynmodels::{aggregates, DynModel, DynModelError};
+mod b_7a8cd38d {
+    use crate::prelude::*;
+    use rustango_dynmodels::{aggregates, DynModel, DynModelError};
+    use rustango::core::{Op, SqlValue};
+    use rustango::sql::Pool;
+    use std::collections::HashMap;
+
+    pub async fn duplicates(
+        model: &DynModel,
+        column: &str,
+        pool: &Pool,
+    ) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+        model
+            .objects()
+            .values(&[column])
+            .annotate("times", aggregates::count_all())
+            .having("times", Op::Gt, 1_i64)
+            .order_by(&[("times", true), (column, false)])
+            .fetch(pool)
+            .await
+    }
+}
+
+// use rustango_dynmodels::{DynModelError, ReflectOptions, TableEditor};
+mod b_44b73bcf {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynModelError, ReflectOptions, TableEditor};
+    use serde_json::{json, Map, Value};
+
+    pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> {
+        let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+        let rows: Vec<Map<String, Value>> = [("Ada L.", "ada@example.com"), ("Alan", "alan@example.com")]
+            .into_iter()
+            .map(|(name, email)| json!({"name": name, "email": email}))
+            .filter_map(|row| row.as_object().cloned())
+            .collect();
+        // `email` is unique, so it can tell who is who.
+        customers.upsert_many(&rows, &["email"], tables.pool()).await
+    }
+}
+
 // use rustango_dynmodels::{DataLoss, DynColumn, DynIdent, DynModelError, DynType, TableEditor};
 mod b_c5b3e6fb {
     use crate::prelude::*;

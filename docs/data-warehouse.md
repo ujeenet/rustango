@@ -23,6 +23,8 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Many to many](#many-to-many)
 - [Indexes and rules](#indexes-and-rules)
 - [Calculate](#calculate)
+- [Join two tables](#join-two-tables)
+- [Recipes](#recipes)
 - [Change a table safely](#change-a-table-safely)
 - [Who changed what](#who-changed-what)
 - [Several tenants](#several-tenants)
@@ -375,6 +377,130 @@ text. `name + 1` says "it calculates with text: join texts with `concat(a, b)`".
 - You may filter, sort and total by a calculated column, and give it an index. For "no two rows alike" use a unique
   index, as `unique()` is for plain columns.
 
+## Join two tables
+
+An order holds the number of its customer. A person wants the name. A **join** follows the relation and brings the
+columns of the other table into the row:
+
+```rust
+use rustango_dynmodels::{DynModelError, DynRow, ReflectOptions, TableEditor};
+
+pub async fn orders_with_names(tables: &TableEditor) -> Result<Vec<DynRow>, DynModelError> {
+    let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+    let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+    orders
+        .objects()
+        .join("customer_id", &customers)
+        // The relation is `customer_id`, so the customer is called `customer`.
+        .columns(&["id", "total", "customer.name"])
+        .filter("customer.email__contains", "@example.com")
+        .order_by_asc("customer.name")
+        .fetch(tables.pool())
+        .await
+}
+```
+
+Each row has the keys `id`, `total` and `customer.name`.
+
+- **`join` or `left_join`?** `join` leaves out an order without a customer. `left_join` keeps it, and its
+  `customer.name` is empty.
+- **The name of the other table** is the relation's column without `_id`. A relation in a column `shop` is `shop.name`.
+- **One more step?** Join from the joined table: `.join("customer.region_id", &regions)`, then `customer.region.name`. A
+  query takes 5 joins.
+- **`columns`** picks what you read. Without it a row has the columns of the first table only, as always.
+- A deleted row of a table with soft delete is not joined. A secret column is neither read nor searched.
+- You can join only along a relation, and only tables of one database.
+
+A row has one customer, but a customer has many orders. So start from the table with the relation, the orders.
+
+## Recipes
+
+### The top ten
+
+Which customers bought the most? Group the orders by the customer, add up, and take the first ten:
+
+```rust
+use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
+use rustango::core::SqlValue;
+use std::collections::HashMap;
+
+pub async fn top_ten(
+    tables: &TableEditor,
+) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+    let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+    let orders = tables.model("ud_orders", ReflectOptions::default()).await?;
+    orders
+        .objects()
+        .join("customer_id", &customers)
+        .values(&["customer_id", "customer.name"])
+        .annotate("spent", aggregates::sum("total"))
+        // `true` is "the largest first". The number decides between equals.
+        .order_by(&[("spent", true), ("customer_id", false)])
+        .limit(10)
+        .fetch(tables.pool())
+        .await
+}
+```
+
+Group by the number too, not only by the name. There may be two customers called Ada.
+
+### Find duplicates
+
+Somebody typed the same product twice. Group by the column that should be different in every row, and keep the groups
+with more than one:
+
+```rust
+use rustango_dynmodels::{aggregates, DynModel, DynModelError};
+use rustango::core::{Op, SqlValue};
+use rustango::sql::Pool;
+use std::collections::HashMap;
+
+pub async fn duplicates(
+    model: &DynModel,
+    column: &str,
+    pool: &Pool,
+) -> Result<Vec<HashMap<String, SqlValue>>, DynModelError> {
+    model
+        .objects()
+        .values(&[column])
+        .annotate("times", aggregates::count_all())
+        .having("times", Op::Gt, 1_i64)
+        .order_by(&[("times", true), (column, false)])
+        .fetch(pool)
+        .await
+}
+```
+
+No rows? Then add a unique index, and it stays that way.
+
+### Many rows at once
+
+One call for a thousand rows is much faster than a thousand calls. `insert_many` writes all rows or none. `upsert_many`
+looks at a key first: is the row there, it is updated; is it not, it is inserted:
+
+```rust
+use rustango_dynmodels::{DynModelError, ReflectOptions, TableEditor};
+use serde_json::{json, Map, Value};
+
+pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> {
+    let customers = tables.model("ud_customers", ReflectOptions::default()).await?;
+    let rows: Vec<Map<String, Value>> = [("Ada L.", "ada@example.com"), ("Alan", "alan@example.com")]
+        .into_iter()
+        .map(|(name, email)| json!({"name": name, "email": email}))
+        .filter_map(|row| row.as_object().cloned())
+        .collect();
+    // `email` is unique, so it can tell who is who.
+    customers.upsert_many(&rows, &["email"], tables.pool()).await
+}
+```
+
+- The key is one unique column, or all columns of one unique index. Without one you get `NotUnique`.
+- Only the columns you name are changed. The same key twice in one call? The last row wins.
+- MySQL and MariaDB look at every unique index of the table, not only at yours. With a second one the editor refuses,
+  because the database could change the wrong row.
+- One change for many rows: `objects().filter("status", "open").update(&patch, pool)`.
+- A wrong row gives `Row` with its number, and nothing is written.
+
 ## Change a table safely
 
 <!-- screenshot: the table page with its columns, light and dark -->
@@ -515,6 +641,9 @@ can show it.
 | `NoTarget` | This login may not change tables. | See [Several tenants](#several-tenants). |
 | `UnknownFormat` | A newer version of the crate wrote this row. | Update the app on this server. |
 | `NotFound` | There is no such table. | Look at `list()`. |
+| `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
+| `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
+| `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
 
 ### A half-done change
 
@@ -605,6 +734,7 @@ cargo run --example create_table --features sqlite,tables
 cargo run --example link_tables --features sqlite,tables
 cargo run --example change_table --features sqlite,tables
 cargo run --example calculate --features sqlite,tables
+cargo run --example join_tables --features sqlite,tables
 ```
 
 [Read their code](https://github.com/ujeenet/rustango/tree/main/crates/rustango-dynmodels/examples).

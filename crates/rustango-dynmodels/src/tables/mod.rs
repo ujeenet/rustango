@@ -3,6 +3,8 @@
 
 mod change;
 mod command;
+#[cfg(all(test, feature = "sqlite"))]
+mod data_tests;
 mod lower;
 mod models;
 #[cfg(all(test, feature = "sqlite"))]

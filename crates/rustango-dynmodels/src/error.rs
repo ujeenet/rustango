@@ -89,6 +89,18 @@ pub enum DynModelError {
     /// `search` narrows reads only.
     #[error("a delete cannot use `search`; filter instead")]
     SearchOnDelete,
+    /// One row of many is wrong; none was written.
+    #[error("row {row}: {why}")]
+    #[non_exhaustive]
+    Row { row: usize, why: Box<DynModelError> },
+    /// Rows cannot be matched by these columns.
+    #[error("`{table}`: {why}")]
+    #[non_exhaustive]
+    NotUnique { table: String, why: String },
+    /// A join that follows no relation, or a name of one that is not joined.
+    #[error("a query of `{table}`: {why}")]
+    #[non_exhaustive]
+    Join { table: String, why: String },
     /// Totals with a wrong alias, group, order key or `having`.
     #[error("totals of `{table}`: {why}")]
     #[non_exhaustive]

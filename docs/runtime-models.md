@@ -262,6 +262,9 @@ async fn work(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
 - Writes take JSON values as typed (`""` stays an empty string). Read-only,
   generated, credential and auto key columns are never written; naming one
   is an error. Send a fractional decimal as a string (`"12.50"`).
+- `insert_many`, `upsert_many` and `objects().filter(…).update(&patch, pool)`
+  write [many rows at once](data-warehouse.md#many-rows-at-once).
+- `join` and `left_join` read [columns of a related table](data-warehouse.md#join-two-tables).
 - Soft-deleted rows are hidden. Only `DynModel::delete(pk)` (and the REST
   DELETE) stamps the column; `DynQuerySet::delete` removes the matching rows
   for real, even on a soft-delete model.

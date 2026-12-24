@@ -10,11 +10,13 @@
 //! <https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md>
 
 mod aggregate;
+mod bulk;
 mod check;
 mod error;
 mod expr;
 mod formula;
 mod ident;
+mod join;
 mod model;
 mod plan;
 mod query;
