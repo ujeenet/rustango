@@ -22,6 +22,8 @@ pub(super) struct Place {
     pub(super) editor: TableEditor,
     /// A neighbour on the same server: the other tenant, when there is one.
     other: Option<TableEditor>,
+    /// The same database from another server, with connections of its own.
+    pub(super) server: Option<TableEditor>,
     /// For raw DDL in tests.
     ddl: Pool,
     _keep: Box<dyn Any + Send>,
@@ -54,6 +56,7 @@ async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Plac
         label,
         editor: TableEditor::new(&rules(), &pool).unwrap(),
         other: None,
+        server: None,
         ddl: pool,
         _keep: keep,
     }
@@ -75,8 +78,22 @@ async fn tenant<DB: rustango::tenancy::TenantDb>(
             .await
             .unwrap()
     };
+    let again = DB::connect_registry(tt.registry_url()).await.unwrap();
+    let again = rustango::tenancy::TenantPools::new(again);
+    #[cfg(feature = "postgres")]
+    let again = {
+        use rustango::auth::signed_cookie::SessionSecret;
+        use rustango::testkit::two_tenants::ROLE_SECRET;
+        let secret = SessionSecret::from_bytes(ROLE_SECRET.to_vec());
+        again.login_secrets(rustango::tenancy::logins::LoginDeriver::new(secret, None))
+    };
+    let again = std::sync::Arc::new(again);
+    let server = TableEditor::for_tenant(&rules(), &again, tt.org(Side::A))
+        .await
+        .unwrap();
     Some(Place {
         label,
+        server: Some(server),
         editor: on(Side::A).await,
         other: Some(on(Side::B).await),
         ddl: tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap(),
@@ -97,7 +114,10 @@ pub(super) async fn places(test: &str) -> Vec<Place> {
         if let Some(url) = backend.admin_url(test) {
             let db = ScratchDb::create(&url, "tapi_dyn").await;
             let pool = Pool::connect(db.url()).await.unwrap();
-            out.push(own(label, pool, Box::new(db)).await);
+            let again = Pool::connect(db.url()).await.unwrap();
+            let mut place = own(label, pool, Box::new(db)).await;
+            place.server = Some(TableEditor::new(&rules(), &again).unwrap());
+            out.push(place);
         }
     }
     #[cfg(feature = "tenancy")]

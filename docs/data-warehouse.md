@@ -847,6 +847,8 @@ What each database cannot do:
 - One tenant has at most 200 tables and makes at most 500 changes in 24 hours. `TableRules` changes both.
 - Every new shape of a table takes a little memory in each server until it restarts. The limit of changes keeps that
   small.
+- In the log of the database you see a comment such as `/*3f9a0c12de45*/` after the name of a table. It names the shape of
+  the table, so a server never uses a statement that it prepared for an older shape.
 - A column can become longer, or a bigger number. It cannot turn from text into a number: add a new column for that.
 - The key of a table does not change, and a relation does not move to another table.
 - Not there yet: indexes that sort down (`desc`) and `gist` indexes. The spec has a place for them, and the editor

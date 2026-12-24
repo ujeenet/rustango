@@ -144,7 +144,7 @@ impl DynModel {
         }
         let key = serde_json::to_vec(shape).expect("a shape always serialises");
         let (schema, pin) = place
-            .model(&DYN, &key, |id, leak| shape.build(id, leak))
+            .model(&DYN, &key, |leak| shape.build(leak))
             .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
         let pk = schema.primary_key();
         let links = Arc::new(Links::of(live));
@@ -395,12 +395,10 @@ impl Col {
 }
 
 impl Shape {
-    /// `id` tells this shape from another one of the same table.
-    fn build(&self, id: &str, leak: &mut Leak<'_>) -> ModelSchema {
+    fn build(&self, leak: &mut Leak<'_>) -> ModelSchema {
         let fields: Vec<FieldSchema> = self.columns.iter().map(|c| c.field(leak)).collect();
-        let name = leak.str(&format!("__dyn:{}@{id}", self.table));
-        // The table's own name and schema are set by `TablePlace::model`.
-        let mut schema = ModelSchema::new(name, name);
+        // `TablePlace::model` sets its names.
+        let mut schema = ModelSchema::new("", "");
         schema.fields = leak.slice(fields);
         schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
         schema.scope = ModelScope::Tenant;

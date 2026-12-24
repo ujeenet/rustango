@@ -392,6 +392,18 @@ impl<'d> Sql<'d> {
     fn write_model_table(&mut self, model: &'static ModelSchema, alias: Option<&str>) {
         let schema = self.schema_of(model);
         self.write_table_in(schema, model.table, alias);
+        self.write_shape(model);
+    }
+
+    /// See [`super::schema_alias::runtime_shape`].
+    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_variables))]
+    fn write_shape(&mut self, model: &'static ModelSchema) {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(shape) = super::schema_alias::runtime_shape(model) {
+            self.sql.push_str(" /*");
+            self.sql.push_str(shape);
+            self.sql.push_str("*/");
+        }
     }
 
     /// `model`'s table as an INSERT, UPDATE or DELETE target: every write
@@ -404,6 +416,7 @@ impl<'d> Sql<'d> {
             }
         }
         self.write_in(schema, model.table);
+        self.write_shape(model);
     }
 
     /// The one place a model's table name is resolved: a temp table is

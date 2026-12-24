@@ -16,6 +16,7 @@ const NAMES: &[&str] = &[
     "fn is_credential_name",
     "fn is_lookup",
     "fn is_reserved_table",
+    "fn leaked_bytes",
     "fn mount",
     "fn not_found",
     "fn ordered_or_by_pk",
@@ -115,7 +116,7 @@ async fn ddl_names_its_columns_and_has_an_end() {
     let quarter = |e| funcs::bucket(e, DateKind::Quarter).into();
     let two = (0..2).fold(day.clone(), |e, _| quarter(e));
     assert!(ddl.expr(&two, &["a", "b"]).is_ok());
-    let many = (0..40).fold(day, |e, _| quarter(e));
+    let many = (0..14).fold(day, |e, _| quarter(e));
     let why = ddl.expr(&many, &["a", "b"]).unwrap_err();
     assert!(why.contains("too long"), "{why}");
 }
@@ -153,11 +154,10 @@ async fn a_schema_tenants_statements_name_its_schema() {
         let pool = tt.pool(side).await.unwrap();
         let place = TablePlace::of("dyn_seam", None, &pool).unwrap();
         let (schema, pin) = place
-            .model(&OWN, b"", |id, leak| {
-                let name = leak.str(id);
+            .model(&OWN, b"", |leak| {
                 let mut key = FieldSchema::new("id", "id", FieldType::I64);
                 key.primary_key = true;
-                let mut schema = ModelSchema::new(name, "ignored");
+                let mut schema = ModelSchema::new("ignored", "ignored");
                 schema.fields = leak.slice(vec![key]);
                 schema
             })
