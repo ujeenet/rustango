@@ -911,6 +911,20 @@ mod tests {
         assert_eq!(hooks.into_iter().count(), 1);
     }
 
+    /// A write of `org_id` alone claims the stored host for the new tenant;
+    /// one that changes nothing claims nothing.
+    #[cfg(feature = "admin")]
+    #[test]
+    fn moving_a_host_to_another_tenant_claims_the_stored_name() {
+        let before = serde_json::json!({"org_id": 1, "hostname": "shop.example.com"});
+        let of = |org: i64| {
+            let mut values = [("org_id", crate::core::SqlValue::I64(org))];
+            AdminClaims::of("rustango_org_hosts", &mut values, Some(&before)).unwrap()
+        };
+        assert!(matches!(of(2), AdminClaims::HostAfter(h) if h == "shop.example.com"));
+        assert!(matches!(of(1), AdminClaims::Nothing));
+    }
+
     #[test]
     fn accepts_a_bare_hostname_and_lowercases_it() {
         assert_eq!(normalize_hostname("Example.COM").unwrap(), "example.com");

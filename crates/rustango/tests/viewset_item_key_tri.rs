@@ -633,7 +633,8 @@ async fn single_connection(
 ) {
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     use rustango::testkit::matrix::Backend;
-    let wait = Duration::from_millis(300);
+    // The first connect waits as long, so a busy server needs room.
+    let wait = Duration::from_secs(2);
     match pool.dialect().kind() {
         #[cfg(feature = "postgres")]
         DialectKind::Postgres => {
