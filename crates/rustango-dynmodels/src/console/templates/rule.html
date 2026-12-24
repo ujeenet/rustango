@@ -11,7 +11,7 @@
 </fieldset>
 {% for t in f.tests %}{% if loop.first %}{% set k = "a" %}{% else %}{% set k = "b" %}{% endif %}
 <fieldset class="form-fieldset">
-  <legend>{% if loop.first %}Every row must have{% else %}And or or: a second part{% endif %}</legend>
+  <legend>{% if loop.first %}Every row must have{% else %}A second part, if you need one{% endif %}</legend>
   <div class="form-grid">
     {% if not loop.first %}
     <div class="field"><div class="field-head"><label for="join">How the two parts work together</label><small>Optional</small></div><select id="join" name="join"><option value="and"{% if f.join != "or" %} selected{% endif %}>Both must be true</option><option value="or"{% if f.join == "or" %} selected{% endif %}>One of them is enough</option></select></div>

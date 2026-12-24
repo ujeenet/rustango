@@ -24,7 +24,7 @@
     <div class="field f-3"><div class="field-head"><label for="size">Length or digits</label><small>Text and decimals</small></div><input type="text" id="size" name="size" maxlength="10" value="{{ l.size }}" placeholder="Text 200, decimal 12,2"></div>
     {% endif %}
     {% if is_text or not is_link %}
-    <div class="field f-3"><div class="field-head"><label for="default">Default</label><small>Optional</small></div><input type="text" id="default" name="default" maxlength="200" value="{{ l.default }}"><p class="help-text">{% if column %}New rows get it when the form leaves the column out. Old rows stay as they are.{% else %}The rows you have get it too. For a date and time, write <code>now</code> for the time of the insert.{% endif %}</p></div>
+    <div class="field f-3"><div class="field-head"><label for="default">Default</label><small>Optional</small></div><input type="text" id="default" name="default" maxlength="200" value="{{ l.default }}"><p class="help-text">{% if column %}For new rows. The rows you have stay as they are.{% else %}The rows you have get it too. For a date and time, write <code>now</code> for the time of the insert.{% endif %}</p></div>
     {% endif %}
     {% if is_text %}
     <div class="field"><div class="field-head"><label for="choices">Only these texts</label><small>Optional, for a text</small></div><input type="text" id="choices" name="choices" value="{{ l.choices }}" placeholder="new, paid, sent"><p class="help-text">Split by commas. The form of a row then shows them as a list.</p></div>
@@ -33,12 +33,9 @@
     {% if lossy %}
     <div class="field"><label><input type="checkbox" name="lose" value="1"> I know that data may be lost</label></div>
     {% endif %}
+    <div class="field"><div class="action-row"><button type="submit" class="btn btn-primary">{% if column %}Save the column{% else %}Add the column{% endif %}</button> <a class="btn btn-ghost" href="{{ here }}">Cancel</a></div></div>
   </div>
 </fieldset>
-<div class="action-row form-submit-row savebar">
-  <a class="btn btn-ghost" href="{{ here }}">Cancel</a>
-  <button type="submit" class="btn btn-primary">{% if column %}Save the column{% else %}Add the column{% endif %}</button>
-</div>
 </form>
 {% if column %}
 <form method="post" action="{{ here }}/column/{{ column }}/rename" class="change-form">

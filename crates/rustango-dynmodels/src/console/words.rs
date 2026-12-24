@@ -80,7 +80,8 @@ fn op_text(op: DynOp) -> &'static str {
 fn side(e: &DynExpr) -> String {
     match e {
         DynExpr::Column(c) => c.to_string(),
-        DynExpr::Value(v) => format!("\"{}\"", value_text(v)),
+        DynExpr::Value(DynValue::Text(s)) => format!("\"{s}\""),
+        DynExpr::Value(v) => value_text(v),
     }
 }
 

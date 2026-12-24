@@ -357,8 +357,7 @@ async fn indexes_rules_and_links_are_made<DB: TenantDb>(tt: &TwoTenants<DB>) {
     change(&maker, &at, "new-rule", rule).await.saved();
     let page = maker.ok(&at).await;
     assert!(
-        page.contains("paid is at most price and price is at least &quot;0&quot;")
-            || page.contains("paid is at most price and price is at least \"0\""),
+        page.contains("paid is at most price and price is at least 0"),
         "{page}"
     );
     let broken = maker.post("/ud_orders", "code=b&price=5&paid=9").await;

@@ -8,12 +8,12 @@
   {% if add_url %}<a class="btn btn-primary btn-sm" href="{{ add_url }}">Add row</a>{% endif %}
   {% if rows_url %}<a class="btn btn-secondary btn-sm" href="{{ rows_url }}">See the rows</a>{% endif %}
   {% if may_change %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/rename">Rename</a>{% endif %}
-  {% if may_drop %}<a class="btn btn-danger btn-sm ml-auto" href="{{ base }}/{{ id }}/drop">Drop the table…</a>{% endif %}
+  {% if may_drop %}<a class="btn btn-danger btn-sm" href="{{ base }}/{{ id }}/drop">Drop the table…</a>{% endif %}
 </div>
 <div class="record-layout">
 <div class="record-main">
   <section class="card list-card" aria-label="Columns">
-    <div class="card-head"><h2>Columns <span class="count-badge">{{ columns | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm ml-auto" href="{{ base }}/{{ id }}/new-column">Add a column</a>{% endif %}</div>
+    <div class="card-head"><h2>Columns <span class="count-badge">{{ columns | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/new-column">Add a column</a>{% endif %}</div>
     <div class="table-wrap">
     <table class="table list-table">
       <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Rules</th><th scope="col">Default</th>{% if may_change %}<th class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
@@ -43,7 +43,7 @@
   {% endif %}
   {% if indexes | length > 0 or may_change %}
   <section class="card list-card" aria-label="Indexes">
-    <div class="card-head"><h2>Indexes <span class="count-badge">{{ indexes | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm ml-auto" href="{{ base }}/{{ id }}/new-index">Add an index</a>{% endif %}</div>
+    <div class="card-head"><h2>Indexes <span class="count-badge">{{ indexes | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/new-index">Add an index</a>{% endif %}</div>
     {% if indexes | length == 0 %}<p class="card-body faint">None. An index makes searching and sorting by a column fast.</p>{% else %}
     <div class="table-wrap"><table class="table list-table">
       <thead><tr><th scope="col">Columns</th><th scope="col">Rules</th>{% if may_change %}<th class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
@@ -57,7 +57,7 @@
   {% endif %}
   {% if checks | length > 0 or may_change %}
   <section class="card list-card" aria-label="Rules">
-    <div class="card-head"><h2>Rules <span class="count-badge">{{ checks | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm ml-auto" href="{{ base }}/{{ id }}/new-rule">Add a rule</a>{% endif %}</div>
+    <div class="card-head"><h2>Rules <span class="count-badge">{{ checks | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/new-rule">Add a rule</a>{% endif %}</div>
     {% if checks | length == 0 %}<p class="card-body faint">None. A rule keeps wrong rows out, such as a price below zero.</p>{% else %}
     <div class="table-wrap"><table class="table list-table">
       <thead><tr><th scope="col">Every row must have</th><th scope="col">Name</th>{% if may_change %}<th class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
@@ -84,9 +84,9 @@
     <ul class="card-body">{% for t in used_by %}<li><a href="{{ t.url }}">{{ t.label }}</a></li>{% endfor %}</ul>
   </section>
   {% endif %}
-  <section class="card side-card audit-trail" aria-label="History">
-    <h2>History</h2>
-    {% if history | length == 0 %}<p class="faint">Nothing yet.</p>{% else %}<ol>{% for h in history %}<li>{{ h.said | join(sep=", ") }}<small>{{ h.who }}, {{ h.at }}</small></li>{% endfor %}</ol>{% endif %}
+  <section class="card side-card" aria-label="History">
+    <div class="card-head"><h2>History</h2></div>
+    {% if history | length == 0 %}<p class="card-body faint">Nothing yet.</p>{% else %}<ul class="card-body">{% for h in history %}<li>{{ h.said | join(sep=", ") }}<br><small class="faint">{{ h.who }}, {{ h.at }}</small></li>{% endfor %}</ul>{% endif %}
   </section>
 </aside>
 </div>
