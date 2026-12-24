@@ -7,8 +7,8 @@
 //! gets the same value type back.
 
 use rustango::core::funcs::{
-    bucket, extract_day, extract_hour, extract_minute, extract_month, extract_quarter, extract_second,
-    extract_week, extract_weekday, extract_year, now,
+    bucket, extract_day, extract_hour, extract_minute, extract_month, extract_quarter,
+    extract_second, extract_week, extract_weekday, extract_year, now,
 };
 use rustango::core::{
     Assignment, DateKind, Expr, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr, F,
