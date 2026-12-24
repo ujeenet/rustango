@@ -342,7 +342,7 @@ impl EndedRun {
 
 /// The longest a write waits for the history: its table may be locked by a
 /// maintenance command. MySQL counts lock waits in whole seconds.
-const HISTORY_LIMIT: Duration = Duration::from_secs(1);
+pub(super) const HISTORY_LIMIT: Duration = Duration::from_secs(1);
 /// How long a database's history rests after such a wait.
 const HISTORY_PAUSE: Duration = Duration::from_secs(60);
 

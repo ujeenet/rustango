@@ -58,8 +58,9 @@ const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
 const CLEAN_UPS: usize = 2;
 /// Most time one clean-up holds its tenant's turn.
 const CLEAN_UP_TIME: Duration = Duration::from_secs(1);
-/// How long past the grace aborted jobs' rows may take to go back.
-const RELEASE_BOUND: Duration = Duration::from_millis(500);
+/// How long past the grace aborted jobs' rows may take to go back: what the
+/// history may take, and half a second to hand them back without it.
+const RELEASE_BOUND: Duration = pg::RELEASE_HISTORY.saturating_add(Duration::from_millis(500));
 /// First wait between list reads that tenant faults ask for; it doubles.
 const FAULT_RELIST_FIRST: Duration = Duration::from_secs(1);
 /// Backoff bounds of a tenant whose due jobs wait on a full limit.

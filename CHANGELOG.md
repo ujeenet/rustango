@@ -118,6 +118,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A process that ends because `RUSTANGO_TENANT_ROLE_SECRET` is missing says so and how to make one. Before, a `main` that returns the error printed only `Login(Secret(Missing))`.
 - Requests no longer use up the tenant pool builds of the job workers. With the default `max_pool_builds_per_minute`, workers and sweeps have 600 a minute of their own. A limit you set stays one total for both.
 - The admin's detail page keeps the line breaks of a long text.
+- A run that a stop cuts off is recorded as `lost` also when the database needs up to a second for the row. Before, the row was missing after 0.2 seconds. On MySQL and MariaDB a locked history table no longer keeps such a job of a tenant waiting for the next reclaim. A shutdown takes at most two seconds more than `shutdown_grace`, before half a second.
+- The error for a login name that is taken says that a tenant database dropped by hand leaves its login behind, and when that login may be dropped.
 - **MariaDB keeps dates before 1970 and after January 2038.** A `DateTime<Utc>` outside that range was saved as NULL without an error, and a filter with one found nothing. MySQL, PostgreSQL and SQLite were not affected. Rows saved before this release stay NULL: check nullable date-time columns that can hold such dates.
 - The admin's bulk menu lists only the actions this user may run, by the rule that runs them. "Delete selected" was offered without the right to delete, and hidden from users who may delete but not change.
 - `flush`, `dumpdata` and `loaddata` leave the two tables of `rustango-dynmodels` alone, because their rows describe tables that exist.

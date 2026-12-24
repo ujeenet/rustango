@@ -128,7 +128,7 @@ use tokio::sync::{Mutex, Notify};
 use super::run_list::{self, JobRun, RunFilter, RunPage, RunSummary};
 use super::runs::{
     clear_start, end_run, runs_here, EndedRun, OpenRun, Retention, RunHistory, RunOutcome, Stamp,
-    RUNS,
+    HISTORY_LIMIT, RUNS,
 };
 use super::sealed::{Aad, Stored};
 use super::tables::{
@@ -1190,12 +1190,13 @@ impl JobQueue for PgJobQueue {
             sweeper.abort();
         }
         let aborted = run.stop(self.shutdown_grace).await;
-        // Hand the aborted jobs back now rather than at the next reclaim.
-        let release = async {
-            for n in aborted {
-                release_worker_rows(&self.pool, &self.worker(n), None).await;
-            }
-        };
+        // Hand the aborted jobs back now rather than at the next reclaim. All
+        // at once, so a slow history costs one wait, not one per worker.
+        let aborted: Vec<Worker> = aborted.into_iter().map(|n| self.worker(n)).collect();
+        let release = aborted
+            .iter()
+            .map(|worker| release_worker_rows(&self.pool, worker, None));
+        let release = futures_util::future::join_all(release);
         if tokio::time::timeout(STEP_TIMEOUT, release).await.is_err() {
             tracing::warn!(target: "rustango::jobs::pg", "handing aborted jobs back timed out; a reclaim frees them");
         }
@@ -3028,7 +3029,10 @@ fn unlock(start: Option<Assignment>) -> Vec<Assignment> {
 }
 
 /// Most time the history may take of a stop: past it the rows go back alone.
-const RELEASE_HISTORY: Duration = Duration::from_millis(200);
+/// More than a locked history gets, so the server ends that wait and keeps no
+/// lock on the job's row.
+pub(super) const RELEASE_HISTORY: Duration =
+    HISTORY_LIMIT.saturating_add(Duration::from_millis(500));
 
 /// Unlock every row `worker` still holds; a run the history records ends as lost.
 pub(crate) async fn release_worker_rows(pool: &Pool, worker: &Worker, tenant: Option<&str>) {

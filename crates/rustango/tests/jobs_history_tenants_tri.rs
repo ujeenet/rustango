@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "jobs-postgres"))]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rustango::core::SqlValue;
@@ -22,15 +23,41 @@ use serde::{Deserialize, Serialize};
 const DAY: Duration = Duration::from_secs(86_400);
 
 #[derive(Serialize, Deserialize)]
-struct Work {
-    ms: u64,
-}
+struct Work;
 
 impl Job for Work {
     const NAME: &'static str = "history_tenants:work";
     async fn run(&self) -> Result<(), JobError> {
-        tokio::time::sleep(Duration::from_millis(self.ms)).await;
         Ok(())
+    }
+}
+
+/// Goes on until its worker is stopped.
+#[derive(Serialize, Deserialize)]
+struct Endless;
+
+/// How many [`Endless`] jobs began.
+static BEGUN: AtomicUsize = AtomicUsize::new(0);
+
+impl Job for Endless {
+    const NAME: &'static str = "history_tenants:endless";
+    async fn run(&self) -> Result<(), JobError> {
+        BEGUN.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+/// Give tenant A an [`Endless`] job and wait until it runs. Its claim in the
+/// database is not enough: a job that was only picked when the stop comes goes
+/// back, with no run to record.
+async fn start_endless<DB: TenantDb>(jobs: &TenantJobs, tt: &TwoTenants<DB>) {
+    let before = BEGUN.load(Ordering::SeqCst);
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&Endless).await.unwrap();
+    let started = Instant::now();
+    while BEGUN.load(Ordering::SeqCst) == before {
+        assert!(started.elapsed() < Duration::from_secs(20), "it never ran");
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -43,6 +70,7 @@ async fn recording() -> TenantJobs {
         .run_history(RunHistory::new())
         .clean_up_pace([ms(10), ms(100), ms(500), ms(50)]);
     jobs.register::<Work>().await;
+    jobs.register::<Endless>().await;
     jobs
 }
 
@@ -106,7 +134,7 @@ async fn each_tenant_has_its_own_history<DB: TenantDb>(tt: &TwoTenants<DB>) {
     for (side, n) in [(Side::A, 3), (Side::B, 1)] {
         let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
         for _ in 0..n {
-            with_tenant_source(user(), slug.clone(), q.dispatch(&Work { ms: 1 }))
+            with_tenant_source(user(), slug.clone(), q.dispatch(&Work))
                 .await
                 .unwrap();
         }
@@ -125,14 +153,79 @@ async fn a_stopped_tenant_run_is_lost<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let a = tt.pool(Side::A).await.unwrap();
     let jobs = recording().await;
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
-    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
-    q.dispatch(&Work { ms: 60_000 }).await.unwrap();
-    wait_count(&a, "rustango_jobs WHERE started_at IS NOT NULL", 1).await;
+    start_endless(&jobs, tt).await;
     workers.shutdown().await;
     let got = runs(&a).await;
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].0, "lost");
     wait_count(&a, "rustango_jobs WHERE locked_by IS NULL", 1).await;
+}
+
+/// Another session holds the tenant's history: the job a stop cut off is back
+/// when the stop ends, not only at the next reclaim.
+async fn a_locked_history_keeps_no_stopped_job<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let a = tt.pool(Side::A).await.unwrap();
+    let jobs = recording().await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    start_endless(&jobs, tt).await;
+    let lock = lock_runs(tt, &a).await;
+    workers.shutdown().await;
+    let back = count(&a, "rustango_jobs WHERE locked_by IS NULL").await;
+    drop(lock);
+    // SQLite has no lock on one table, so its run is recorded.
+    let lost = i64::from(matches!(
+        a.dialect().kind(),
+        rustango::sql::DialectKind::Sqlite
+    ));
+    assert_eq!(back, 1, "the job waits for a reclaim");
+    assert_eq!(count(&a, "rustango_job_runs").await, lost);
+}
+
+/// The history of tenant A, locked until this is dropped: its connection is
+/// closed then, and never goes back to a pool.
+#[allow(dead_code)]
+enum Held {
+    #[cfg(feature = "postgres")]
+    Pg(rustango::sql::sqlx::PgConnection),
+    #[cfg(feature = "mysql")]
+    My(rustango::sql::sqlx::MySqlConnection),
+    Nothing,
+}
+
+#[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
+async fn lock_runs<DB: TenantDb>(tt: &TwoTenants<DB>, a: &Pool) -> Held {
+    use rustango::sql::sqlx;
+    #[cfg(feature = "postgres")]
+    if let (Some(schema), Pool::Postgres(pg)) = (&tt.org(Side::A).schema_name, tt.registry()) {
+        return lock_pg(&pg, &format!("\"{schema}\".rustango_job_runs")).await;
+    }
+    match a {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(pg) => lock_pg(pg, "rustango_job_runs").await,
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(my) => {
+            let mut conn = my.acquire().await.unwrap().detach();
+            // As text: MySQL cannot prepare it.
+            sqlx::raw_sql("LOCK TABLES rustango_job_runs WRITE")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            Held::My(conn)
+        }
+        _ => Held::Nothing,
+    }
+}
+
+#[cfg(feature = "postgres")]
+async fn lock_pg(pg: &rustango::sql::PgPool, table: &str) -> Held {
+    use rustango::sql::sqlx;
+    let mut conn = pg.acquire().await.unwrap().detach();
+    let lock = format!("BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(lock))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    Held::Pg(conn)
 }
 
 /// A schema tenant without the table, next to one in `public`: its jobs run,
@@ -154,7 +247,7 @@ async fn a_missing_table_never_means_the_shared_one<DB: TenantDb>(tt: &TwoTenant
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
     let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
     for _ in 0..3 {
-        q.dispatch(&Work { ms: 1 }).await.unwrap();
+        q.dispatch(&Work).await.unwrap();
     }
     wait_count(&a, "rustango_jobs", 0).await;
     tokio::time::sleep(Duration::from_millis(600)).await;
@@ -174,7 +267,7 @@ async fn a_missing_table_never_means_the_shared_one<DB: TenantDb>(tt: &TwoTenant
         matches!(read, Err(JobError::TableMissing { .. })),
         "{read:?}"
     );
-    let gone = q.enqueue(&Work { ms: 1 }, Dispatch::now()).await.unwrap();
+    let gone = q.enqueue(&Work, Dispatch::now()).await.unwrap();
     let states = DatabaseJobQueue::states(&a, &[gone.id().clone()]).await;
     assert_eq!(states.unwrap().len(), 1);
 }
@@ -251,6 +344,7 @@ macro_rules! rows {
 rows! {
     each_tenant_has_its_own_history,
     a_stopped_tenant_run_is_lost,
+    a_locked_history_keeps_no_stopped_job,
     a_missing_table_never_means_the_shared_one,
     old_runs_of_active_tenants_go,
 }

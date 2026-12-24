@@ -1458,8 +1458,9 @@ default, that is about 3 reads a second in total.
   is probed. Workers write nothing to the registry.
 - Probes run on 4 slots of their own, apart from `workers`, so a tenant that
   does not answer never holds a job's slot.
-- A shutdown takes at most `shutdown_grace`, plus half a second to hand the
-  aborted jobs back.
+- A shutdown takes at most `shutdown_grace`, plus two seconds to hand the
+  aborted jobs back and write their `lost` rows. A healthy database needs a few
+  milliseconds for that.
 
 ### Named queues
 
