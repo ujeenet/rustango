@@ -306,7 +306,7 @@ async fn fk_refusal_marks_the_key_it_names(pool: &Pool) {
     let (status, body) = post(pool, "/wrerr_pair", &form).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_no_driver_text(&body);
-    let named = !matches!(pool.dialect().name(), "sqlite");
+    let named = pool.dialect().kind() != rustango::sql::DialectKind::Sqlite;
     assert_eq!(body.contains(r#"id="second_id-error""#), named, "{body}");
     assert!(!body.contains(r#"id="first_id-error""#), "{body}");
 }

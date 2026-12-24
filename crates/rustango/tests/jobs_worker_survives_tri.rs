@@ -1199,7 +1199,10 @@ async fn a_claim_without_an_answer_is_given_back(pool: &Pool) {
     near.register::<Once>().await;
     let once = token(pool, "unanswered_claim");
     // MySQL sends the row before its commit: there the commit's answer goes.
-    link.lose_the_claim_of(&once, pool.dialect().name() == "mysql");
+    link.lose_the_claim_of(
+        &once,
+        pool.dialect().kind() == rustango::sql::DialectKind::Mysql,
+    );
     near.dispatch(&Once {
         token: once.clone(),
     })
