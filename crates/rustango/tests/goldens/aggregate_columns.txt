@@ -1,0 +1,63 @@
+postgres: COUNT(*) AS "t"
+mysql: COUNT(*) AS `t`
+sqlite: COUNT(*) AS "t"
+postgres: COUNT("qty") AS "t"
+mysql: COUNT(`qty`) AS `t`
+sqlite: COUNT("qty") AS "t"
+postgres: COUNT(DISTINCT "qty") AS "t"
+mysql: COUNT(DISTINCT `qty`) AS `t`
+sqlite: COUNT(DISTINCT "qty") AS "t"
+postgres: SUM("qty")::bigint AS "t"
+mysql: (ROUND(SUM(`qty`)) DIV 1) AS `t`
+sqlite: CAST(SUM("qty") AS INTEGER) AS "t"
+postgres: SUM("price")::double precision AS "t"
+mysql: CAST(SUM(`price`) AS DOUBLE) AS `t`
+sqlite: CAST(SUM("price") AS REAL) AS "t"
+postgres: SUM("cost") AS "t"
+mysql: SUM(`cost`) AS `t`
+sqlite: SUM("cost") AS "t"
+postgres: AVG("qty")::double precision AS "t"
+mysql: CAST(AVG(`qty`) AS DOUBLE) AS `t`
+sqlite: CAST(AVG("qty") AS REAL) AS "t"
+postgres: MAX("qty") AS "t"
+mysql: MAX(`qty`) AS `t`
+sqlite: MAX("qty") AS "t"
+postgres: MIN("cost") AS "t"
+mysql: MIN(`cost`) AS `t`
+sqlite: MIN("cost") AS "t"
+postgres: any_value("qty") AS "t"
+mysql: /*!80000 ANY_VALUE(`qty`) */ /*M! MIN(`qty`) */ AS `t`
+sqlite: min("qty") AS "t"
+postgres: STDDEV_SAMP("price")::double precision AS "t"
+mysql: CAST(STDDEV_SAMP(`price`) AS DOUBLE) AS `t`
+sqlite: aggregate `STDDEV_SAMP` is not supported by the `sqlite` dialect
+postgres: STDDEV_POP("price")::double precision AS "t"
+mysql: CAST(STDDEV_POP(`price`) AS DOUBLE) AS `t`
+sqlite: aggregate `STDDEV_POP` is not supported by the `sqlite` dialect
+postgres: VAR_SAMP("price")::double precision AS "t"
+mysql: CAST(VAR_SAMP(`price`) AS DOUBLE) AS `t`
+sqlite: aggregate `VAR_SAMP` is not supported by the `sqlite` dialect
+postgres: VAR_POP("price")::double precision AS "t"
+mysql: CAST(VAR_POP(`price`) AS DOUBLE) AS `t`
+sqlite: aggregate `VAR_POP` is not supported by the `sqlite` dialect
+postgres: COUNT(*) FILTER (WHERE "live" = $1) AS "t"
+mysql: COUNT(CASE WHEN `live` = ? THEN 1 END) AS `t`
+sqlite: COUNT(*) FILTER (WHERE "live" = ?) AS "t"
+postgres: COUNT(DISTINCT "qty") FILTER (WHERE "live" = $1) AS "t"
+mysql: COUNT(DISTINCT CASE WHEN `live` = ? THEN `qty` END) AS `t`
+sqlite: COUNT(DISTINCT "qty") FILTER (WHERE "live" = ?) AS "t"
+postgres: COALESCE((SUM("qty") FILTER (WHERE "live" = $1))::bigint, $2) AS "t"
+mysql: COALESCE((ROUND(SUM(CASE WHEN `live` = ? THEN `qty` END)) DIV 1), ?) AS `t`
+sqlite: COALESCE(CAST((SUM("qty") FILTER (WHERE "live" = ?)) AS INTEGER), ?) AS "t"
+postgres: (AVG("cost") FILTER (WHERE "live" = $1))::double precision AS "t"
+mysql: CAST(AVG(CASE WHEN `live` = ? THEN `cost` END) AS DOUBLE) AS `t`
+sqlite: CAST((AVG("cost") FILTER (WHERE "live" = ?)) AS REAL) AS "t"
+postgres: any_value("qty") FILTER (WHERE "live" = $1) AS "t"
+mysql: MIN(CASE WHEN `live` = ? THEN `qty` END) AS `t`
+sqlite: min("qty") FILTER (WHERE "live" = ?) AS "t"
+postgres: COALESCE(MAX("price"), $1) AS "t"
+mysql: COALESCE(MAX(`price`), ?) AS `t`
+sqlite: COALESCE(MAX("price"), ?) AS "t"
+postgres: SELECT "live", (SUM("qty") FILTER (WHERE "price" > $1))::bigint AS "n" FROM "agg_golden" GROUP BY "live" HAVING (SUM("qty") FILTER (WHERE "price" > $2))::bigint > $3 ORDER BY (SUM("qty") FILTER (WHERE "price" > $4))::bigint DESC, "live"
+mysql: SELECT `live`, (ROUND(SUM(CASE WHEN `price` > ? THEN `qty` END)) DIV 1) AS `n` FROM `agg_golden` GROUP BY `live` HAVING (ROUND(SUM(CASE WHEN `price` > ? THEN `qty` END)) DIV 1) > ? ORDER BY (ROUND(SUM(CASE WHEN `price` > ? THEN `qty` END)) DIV 1) DESC, `live`
+sqlite: SELECT "live", CAST((SUM("qty") FILTER (WHERE "price" > ?)) AS INTEGER) AS "n" FROM "agg_golden" GROUP BY "live" HAVING CAST((SUM("qty") FILTER (WHERE "price" > ?)) AS INTEGER) > ? ORDER BY CAST((SUM("qty") FILTER (WHERE "price" > ?)) AS INTEGER) DESC, "live"

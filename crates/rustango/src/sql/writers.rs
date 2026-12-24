@@ -14,9 +14,9 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use crate::core::{
-    AggregateExpr, AggregateQuery, BulkInsertQuery, BulkUpdateQuery, CountQuery, DeleteQuery,
-    Filter, InsertQuery, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, UpdateQuery,
-    WhereExpr, LIKE_ESCAPE_CLAUSE,
+    AggFunc, AggregateExpr, AggregateQuery, BulkInsertQuery, BulkUpdateQuery, CountQuery,
+    DeleteQuery, Filter, InsertQuery, ModelSchema, Op, SearchClause, SelectQuery, SqlValue,
+    UpdateQuery, WhereExpr, LIKE_ESCAPE_CLAUSE,
 };
 
 use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
@@ -95,6 +95,8 @@ pub(super) struct Sql<'d> {
     /// `(table, keys)` of the longest `IN` list bound one key per bind; past
     /// the bind cap, `finish` refuses it rather than leave it to the driver.
     in_list: Option<(&'static str, usize)>,
+    /// See [`GroupKeys`]; `None` outside HAVING and ORDER BY.
+    group_keys: Option<GroupKeys>,
     /// Binds spent on short `IN` lists; see [`Dialect::short_in_list`].
     short_in: usize,
     /// Set for DDL, which takes no binds: values go inline, and this holds
@@ -163,6 +165,13 @@ pub(super) struct DerivedJoins {
     aliases: Vec<&'static str>,
 }
 
+/// The projected group expressions of the query whose HAVING and ORDER BY is
+/// being written, each with its text there and its place in the select list.
+pub(super) struct GroupKeys {
+    depth: usize,
+    keys: Vec<(crate::core::Expr, String, usize)>,
+}
+
 /// The text buffer's first size: most statements fit, so it rarely regrows.
 const SQL_CAPACITY: usize = 512;
 
@@ -176,6 +185,7 @@ impl<'d> Sql<'d> {
             qualifier: None,
             aggregate_allowed: false,
             derived_joins: None,
+            group_keys: None,
             join_types: Vec::new(),
             total: None,
             child_count: None,
@@ -205,6 +215,7 @@ impl<'d> Sql<'d> {
             qualifier: None,
             aggregate_allowed: false,
             derived_joins: None,
+            group_keys: None,
             join_types: Vec::new(),
             total: None,
             child_count: None,
@@ -2227,20 +2238,61 @@ fn write_aggregate_inner(
     b.sql.push_str("SELECT ");
     let has_joins = !query.joins.is_empty();
     let derived = query.source.is_some();
+    // Outside the derived table its joins are plain columns.
+    let hidden = query.source.as_deref().map(|src| DerivedJoins {
+        depth: b.scope_stack.len(),
+        table: scope.name,
+        aliases: src.joins.iter().map(|j| j.alias).collect(),
+    });
+    let prev_derived = std::mem::replace(&mut b.derived_joins, hidden);
+    let r = write_aggregate_body(b, query, scope, has_joins, derived);
+    b.derived_joins = prev_derived;
+    r
+}
 
-    for (i, col) in query.group_by.iter().enumerate() {
-        if i > 0 {
+fn write_aggregate_body(
+    b: &mut Sql<'_>,
+    query: &AggregateQuery,
+    scope: Scope,
+    has_joins: bool,
+    derived: bool,
+) -> Result<(), SqlError> {
+    let mut items = 0;
+    let mut keys = GroupKeys {
+        depth: b.scope_stack.len(),
+        keys: Vec::new(),
+    };
+    let mut comma = |b: &mut Sql<'_>| {
+        if items > 0 {
             b.sql.push_str(", ");
         }
+        items += 1;
+        items
+    };
+
+    for col in &query.group_by {
+        comma(b);
         write_agg_group_col(b, col, scope, has_joins, derived, /*project=*/ true);
     }
     // A joined table may share a column name, so base columns name their table.
     let q = has_joins.then_some(Qualifier::Base(scope.name));
     b.with_qualifier(q, |b| {
-        for (i, (alias, expr)) in query.aggregates.iter().enumerate() {
-            if !query.group_by.is_empty() || i > 0 {
-                b.sql.push_str(", ");
-            }
+        for g in &query.group_by_exprs {
+            let Some(alias) = &g.alias else { continue };
+            let position = comma(b);
+            let start = b.sql.len();
+            write_number_arg(b, &g.expr)?;
+            // PostgreSQL knows no alias in HAVING; the same `$n` keeps it the same key.
+            let text = match b.d.kind() {
+                DialectKind::Postgres => b.sql[start..].to_owned(),
+                _ => b.d.quote_ident(alias),
+            };
+            keys.keys.push((g.expr.clone(), text, position));
+            b.sql.push_str(" AS ");
+            b.write_ident(alias);
+        }
+        for (alias, expr) in &query.aggregates {
+            comma(b);
             write_aggregate_expr(b, expr, query.model)?;
             b.sql.push_str(" AS ");
             b.write_ident(alias.as_ref());
@@ -2263,27 +2315,26 @@ fn write_aggregate_inner(
             write_agg_group_col(b, col, scope, has_joins, derived, /*project=*/ false);
         }
         b.with_qualifier(q, |b| {
-            for (i, expr) in query.group_by_exprs.iter().enumerate() {
+            let mut named = keys.keys.iter();
+            for (i, g) in query.group_by_exprs.iter().enumerate() {
                 if i > 0 || !query.group_by.is_empty() {
                     b.sql.push_str(", ");
                 }
-                write_expr(b, expr, None)?;
+                match g.alias.as_ref().and_then(|_| named.next()) {
+                    // By position: a repeated bind would be another value to the server.
+                    Some((_, _, position)) => {
+                        let _ = write!(b.sql, "{position}");
+                    }
+                    None => write_expr(b, &g.expr, None)?,
+                }
             }
             Ok::<_, SqlError>(())
         })?;
     }
 
-    // HAVING and ORDER BY see the derived table, not its joins.
-    let prev_derived = b.derived_joins.take();
-    if let Some(src) = query.source.as_deref() {
-        b.derived_joins = Some(DerivedJoins {
-            depth: b.scope_stack.len(),
-            table: scope.name,
-            aliases: src.joins.iter().map(|j| j.alias).collect(),
-        });
-    }
+    let prev = b.group_keys.replace(keys);
     let r = b.with_qualifier(q, |b| write_aggregate_tail(b, query));
-    b.derived_joins = prev_derived;
+    b.group_keys = prev;
     r
 }
 
@@ -2318,25 +2369,21 @@ enum AggCast {
     Float,
 }
 
-/// The cast a flat aggregate needs, or `None` when the decoder
-/// already handles its type. Count, Max and Min return i64
-/// everywhere. `SUM` follows its column, the current scope's or a joined one.
-fn aggregate_cast_kind(b: &Sql<'_>, expr: &AggregateExpr) -> Option<AggCast> {
-    match expr {
-        AggregateExpr::Sum(col) => {
-            let depth = b.scope_stack.len();
-            let joins = b.join_types.iter().filter(move |(d, _, _)| *d == depth);
-            let field = b.scope_model().and_then(|m| {
-                crate::core::aggregate_field(m, joins.map(|(_, a, m)| (*a, *m)), col)
-            });
-            sum_cast(field.map(|f| f.ty))
-        }
-        AggregateExpr::Avg(_)
-        | AggregateExpr::StdDev(_)
-        | AggregateExpr::StdDevPop(_)
-        | AggregateExpr::Variance(_)
-        | AggregateExpr::VariancePop(_) => Some(AggCast::Float),
-        _ => None,
+/// The cast an aggregate needs, or `None` when the decoder already handles its
+/// type. Count, Max and Min return i64 everywhere; `SUM` follows its argument.
+fn aggregate_cast_kind(
+    b: &Sql<'_>,
+    func: AggFunc,
+    arg: Option<&crate::core::Expr>,
+) -> Option<AggCast> {
+    match func {
+        AggFunc::Sum => sum_cast(arg.and_then(|a| expr_type(b, a))),
+        AggFunc::Avg
+        | AggFunc::StdDev
+        | AggFunc::StdDevPop
+        | AggFunc::Variance
+        | AggFunc::VariancePop => Some(AggCast::Float),
+        AggFunc::Count | AggFunc::Max | AggFunc::Min | AggFunc::AnyValue => None,
     }
 }
 
@@ -2417,61 +2464,203 @@ fn any_value_call(b: &Sql<'_>, arg: &str, kind: AnyValueArg) -> String {
     }
 }
 
-/// Build the bare aggregate call for a flat variant, with no cast.
-/// It returns the string instead of writing it, so the caller can put
-/// it inside a `FILTER` clause and then apply [`apply_agg_cast`].
-fn format_bare_aggregate(b: &Sql<'_>, expr: &AggregateExpr) -> Result<String, SqlError> {
-    let col_sql = |col: &str| render_qualified_col(b, col);
-    Ok(match expr {
-        AggregateExpr::Count(None) => "COUNT(*)".into(),
-        AggregateExpr::Count(Some(col)) => format!("COUNT({})", col_sql(col)),
-        AggregateExpr::CountDistinct(col) => {
-            format!("COUNT(DISTINCT {})", col_sql(col))
+/// `<func>([DISTINCT ]<arg>)`, or `COUNT(*)` with no `arg`, cast for the
+/// decoder. `filter` keeps only the rows that match. The argument and the filter
+/// are written in place, so their binds keep the order of the text.
+fn write_total(
+    b: &mut Sql<'_>,
+    func: AggFunc,
+    distinct: bool,
+    arg: Option<&crate::core::Expr>,
+    filter: Option<(&WhereExpr, &'static ModelSchema)>,
+) -> Result<(), SqlError> {
+    let name = match func {
+        AggFunc::Count => "COUNT",
+        AggFunc::Sum => "SUM",
+        AggFunc::Avg => "AVG",
+        AggFunc::Max => "MAX",
+        AggFunc::Min => "MIN",
+        // Spelled by `any_value_call`.
+        AggFunc::AnyValue => "",
+        AggFunc::StdDev => "STDDEV_SAMP",
+        AggFunc::StdDevPop => "STDDEV_POP",
+        AggFunc::Variance => "VAR_SAMP",
+        AggFunc::VariancePop => "VAR_POP",
+    };
+    let spread = matches!(
+        func,
+        AggFunc::StdDev | AggFunc::StdDevPop | AggFunc::Variance | AggFunc::VariancePop
+    );
+    if spread && b.d.kind() == DialectKind::Sqlite {
+        return Err(SqlError::AggregateNotSupportedInDialect {
+            aggregate: name,
+            dialect: b.d.name(),
+        });
+    }
+    let start = b.sql.len();
+    // MySQL has no FILTER keyword: a rejected row gives the total a NULL.
+    let case = filter.filter(|_| b.d.kind() == DialectKind::Mysql);
+    if let Some((filter, _)) = case {
+        b.sql.push_str("CASE WHEN ");
+        write_where_expr(b, filter, None)?;
+        b.sql.push_str(" THEN ");
+    }
+    match arg {
+        Some(arg) => write_total_arg(b, func, arg)?,
+        None => b.sql.push(if case.is_some() { '1' } else { '*' }),
+    }
+    if case.is_some() {
+        b.sql.push_str(" END");
+    }
+    let inner = b.sql.split_off(start);
+    let call = match func {
+        AggFunc::AnyValue if case.is_some() => any_value_call(b, &inner, AnyValueArg::FilterCase),
+        AggFunc::AnyValue => any_value_call(b, &inner, AnyValueArg::Column),
+        _ => format!("{name}({}{inner})", if distinct { "DISTINCT " } else { "" }),
+    };
+    b.sql.push_str(&call);
+    // The cast goes around the whole `(<call> FILTER (…))`: on PG,
+    // `SUM(x)::bigint FILTER (…)` is a parse error.
+    let native = filter.filter(|_| case.is_none());
+    if let Some((filter, model)) = native {
+        b.sql.push_str(" FILTER (WHERE ");
+        write_where_expr(b, filter, Some(model))?;
+        b.sql.push(')');
+    }
+    if let Some(kind) = aggregate_cast_kind(b, func, arg) {
+        let written = b.sql.split_off(start);
+        let written = match native {
+            Some(_) => format!("({written})"),
+            None => written,
+        };
+        b.sql.push_str(&apply_agg_cast(b.d, kind, &written));
+    }
+    Ok(())
+}
+
+/// The argument of a total. An aggregate or a group key's alias means nothing
+/// inside one, also in HAVING.
+fn write_total_arg(
+    b: &mut Sql<'_>,
+    func: AggFunc,
+    arg: &crate::core::Expr,
+) -> Result<(), SqlError> {
+    let allowed = std::mem::replace(&mut b.aggregate_allowed, false);
+    let keys = b.group_keys.take();
+    let r = match func {
+        AggFunc::Count => write_expr(b, arg, None),
+        _ => write_number_arg(b, arg),
+    };
+    b.group_keys = keys;
+    b.aggregate_allowed = allowed;
+    r
+}
+
+/// Write a total's argument or a group key. Integer arithmetic is 64 bits wide
+/// on every backend and fails past that; a sum that would lose digits is refused.
+fn write_number_arg(b: &mut Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlError> {
+    use crate::core::Expr;
+    if matches!(expr, Expr::Column(_) | Expr::AliasedColumn { .. }) {
+        return write_expr(b, expr, None);
+    }
+    check_arithmetic(b, expr)?;
+    let int = expr_type(b, expr).is_some_and(is_int) && has_arithmetic(expr);
+    match b.d.kind() {
+        DialectKind::Postgres => {
+            let wide = widen_ints(b, expr);
+            write_expr(b, &wide, None)
         }
-        AggregateExpr::Sum(col) => format!("SUM({})", col_sql(col)),
-        AggregateExpr::Avg(col) => format!("AVG({})", col_sql(col)),
-        AggregateExpr::Max(col) => format!("MAX({})", col_sql(col)),
-        AggregateExpr::Min(col) => format!("MIN({})", col_sql(col)),
-        AggregateExpr::AnyValue(col) => any_value_call(b, &col_sql(col), AnyValueArg::Column),
-        AggregateExpr::StdDev(col)
-        | AggregateExpr::StdDevPop(col)
-        | AggregateExpr::Variance(col)
-        | AggregateExpr::VariancePop(col) => {
-            if b.d.kind() == DialectKind::Sqlite {
-                return Err(SqlError::AggregateNotSupportedInDialect {
-                    aggregate: stddev_variance_name(expr),
-                    dialect: b.d.name(),
-                });
+        // SQLite turns an overflow into a float: `abs` of the smallest integer
+        // is its own "integer overflow" error.
+        DialectKind::Sqlite if int => {
+            b.sql.push_str("CASE typeof(");
+            write_expr(b, expr, None)?;
+            b.sql
+                .push_str(") WHEN 'real' THEN abs(-9223372036854775807 - 1) ELSE ");
+            write_expr(b, expr, None)?;
+            b.sql.push_str(" END");
+            Ok(())
+        }
+        DialectKind::Sqlite | DialectKind::Mysql => write_expr(b, expr, None),
+    }
+}
+
+fn is_int(ty: crate::core::FieldType) -> bool {
+    use crate::core::FieldType as T;
+    matches!(ty, T::I16 | T::I32 | T::I64)
+}
+
+fn has_arithmetic(expr: &crate::core::Expr) -> bool {
+    matches!(expr, crate::core::Expr::BinOp { .. })
+        || expr.value_parts().into_iter().any(has_arithmetic)
+}
+
+/// Refuse arithmetic whose result depends on the backend: a decimal with a
+/// float loses digits, and SQLite divides whole decimals as integers.
+fn check_arithmetic(b: &Sql<'_>, expr: &crate::core::Expr) -> Result<(), SqlError> {
+    use crate::core::{BinOp, Expr, FieldType as T};
+    if let Expr::BinOp { left, op, right } = expr {
+        let types = [expr_type(b, left), expr_type(b, right)];
+        let decimal = types.contains(&Some(T::Decimal));
+        if decimal && (types.contains(&Some(T::F32)) || types.contains(&Some(T::F64))) {
+            return Err(SqlError::Arithmetic {
+                reason: "a decimal and a float in one formula; `cast` one of them",
+            });
+        }
+        if decimal && matches!(op, BinOp::Div) {
+            return Err(SqlError::Arithmetic {
+                reason: "`/` on a decimal; use `decimal_div`",
+            });
+        }
+    }
+    let mut parts = expr.value_parts().into_iter();
+    parts.try_for_each(|e| check_arithmetic(b, e))
+}
+
+/// `expr` with its small integers as BIGINT: PostgreSQL multiplies two
+/// `INTEGER`s in 32 bits.
+fn widen_ints(b: &Sql<'_>, expr: &crate::core::Expr) -> crate::core::Expr {
+    use crate::core::{BinOp, Expr, FieldType as T, ScalarFn as F};
+    let wide = |e: &Expr| widen_ints(b, e);
+    match expr {
+        Expr::Literal(SqlValue::I16(n)) => Expr::Literal(SqlValue::I64(i64::from(*n))),
+        Expr::Literal(SqlValue::I32(n)) => Expr::Literal(SqlValue::I64(i64::from(*n))),
+        Expr::BinOp { left, op, right }
+            if matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+            ) =>
+        {
+            Expr::BinOp {
+                left: Box::new(wide(left)),
+                op: *op,
+                right: Box::new(wide(right)),
             }
-            format!("{}({})", stddev_variance_name(expr), col_sql(col))
         }
-        // The arms below are not flat aggregates. Each has its own
-        // arm in `write_aggregate_expr`, and reaching this helper
-        // means one was wrapped in `Filtered` or `Coalesced`, which
-        // is not supported.
-        AggregateExpr::Filtered { .. } | AggregateExpr::Coalesced { .. } => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "wrapper at format_bare_aggregate site",
-            });
+        Expr::Case { branches, default } => Expr::Case {
+            branches: branches
+                .iter()
+                .map(|b| crate::core::CaseBranch::new(b.condition.clone(), wide(&b.then)))
+                .collect(),
+            default: default.as_deref().map(|d| Box::new(wide(d))),
+        },
+        Expr::Function { kind, args }
+            if matches!(
+                kind,
+                F::Abs | F::NullIf | F::Coalesce | F::Greatest | F::Least
+            ) =>
+        {
+            Expr::Function {
+                kind: *kind,
+                args: args.iter().map(wide).collect(),
+            }
         }
-        AggregateExpr::Window(_) => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "Window at format_bare_aggregate site",
-            });
-        }
-        AggregateExpr::ArrayAgg { .. }
-        | AggregateExpr::StringAgg { .. }
-        | AggregateExpr::JsonbAgg { .. } => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "PG-aggregate at format_bare_aggregate site",
-            });
-        }
-        AggregateExpr::RelatedAggregate(_) => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "RelatedAggregate at format_bare_aggregate site",
-            });
-        }
-    })
+        _ if matches!(expr_type(b, expr), Some(T::I16 | T::I32)) => Expr::Cast {
+            expr: Box::new(expr.clone()),
+            ty: T::I64,
+        },
+        _ => expr.clone(),
+    }
 }
 
 /// Emit one aggregate expression, recursing through the `Filtered`
@@ -2501,45 +2690,41 @@ fn write_aggregate_expr(
             Ok(())
         }
         AggregateExpr::Filtered { inner, filter } => {
-            if matches!(inner.as_ref(), AggregateExpr::Filtered { .. }) {
-                return Err(SqlError::NestedAggregateWrapper {
-                    wrapper: "Filtered",
-                });
-            }
-            if matches!(inner.as_ref(), AggregateExpr::Coalesced { .. }) {
-                return Err(SqlError::NestedAggregateWrapper {
-                    wrapper: "Filtered(Coalesced)",
-                });
-            }
-            // FILTER on a window function is not supported. PG allows
-            // it for aggregate-window functions but not ranking ones,
-            // and the writer does not know the per-function rule.
-            if matches!(inner.as_ref(), AggregateExpr::Window(_)) {
-                return Err(SqlError::NestedAggregateWrapper {
+            let filter = Some((filter, model));
+            match inner.as_ref() {
+                AggregateExpr::CountAll => write_total(b, AggFunc::Count, false, None, filter),
+                AggregateExpr::Agg {
+                    func,
+                    arg,
+                    distinct,
+                } => write_total(b, *func, *distinct, Some(arg), filter),
+                // PG allows FILTER for an aggregate over a window but not for
+                // a ranking one, and the writer does not know which it has.
+                AggregateExpr::Window(_) => Err(SqlError::NestedAggregateWrapper {
                     wrapper: "Filtered(Window)",
-                });
+                }),
+                AggregateExpr::ArrayAgg { .. }
+                | AggregateExpr::StringAgg { .. }
+                | AggregateExpr::JsonbAgg { .. } => Err(SqlError::NestedAggregateWrapper {
+                    wrapper: "Filtered(PG-aggregate)",
+                }),
+                AggregateExpr::RelatedAggregate(_) => Err(SqlError::NestedAggregateWrapper {
+                    wrapper: "Filtered(RelatedAggregate)",
+                }),
+                AggregateExpr::Filtered { .. } => Err(SqlError::NestedAggregateWrapper {
+                    wrapper: "Filtered",
+                }),
+                AggregateExpr::Coalesced { .. } => Err(SqlError::NestedAggregateWrapper {
+                    wrapper: "Filtered(Coalesced)",
+                }),
             }
-            // MySQL has no FILTER keyword; use CASE WHEN.
-            if b.d.kind() == DialectKind::Mysql {
-                return write_aggregate_as_case_when(b, inner, filter);
-            }
-            // PG and SQLite 3.30+ have FILTER. The cast goes around
-            // the whole `(<bare> FILTER (…))`: on PG,
-            // `SUM(x)::bigint FILTER (…)` is a parse error.
-            let bare = format_bare_aggregate(b, inner)?;
-            let prior = b.sql.len();
-            b.sql.push_str(&bare);
-            b.sql.push_str(" FILTER (WHERE ");
-            write_where_expr(b, filter, Some(model))?;
-            b.sql.push(')');
-            if let Some(kind) = aggregate_cast_kind(b, inner) {
-                let emitted = b.sql[prior..].to_string();
-                b.sql.truncate(prior);
-                let wrapped = apply_agg_cast(b.d, kind, &format!("({emitted})"));
-                b.sql.push_str(&wrapped);
-            }
-            Ok(())
         }
+        AggregateExpr::CountAll => write_total(b, AggFunc::Count, false, None, None),
+        AggregateExpr::Agg {
+            func,
+            arg,
+            distinct,
+        } => write_total(b, *func, *distinct, Some(arg), None),
         AggregateExpr::Window(w) => write_window_expr(b, w),
         AggregateExpr::ArrayAgg { column, distinct } => {
             if b.d.kind() != DialectKind::Postgres {
@@ -2648,108 +2833,18 @@ fn write_aggregate_expr(
         // correlation resolves the same on every dialect. Any cast
         // is applied inside the subquery.
         AggregateExpr::RelatedAggregate(e) => write_expr(b, e, None),
-        _ => write_aggregate_kind(b, expr),
     }
-}
-
-/// Emit a flat aggregate: [`format_bare_aggregate`] plus the cast
-/// the decoder needs, if any.
-fn write_aggregate_kind(b: &mut Sql<'_>, expr: &AggregateExpr) -> Result<(), SqlError> {
-    let bare = format_bare_aggregate(b, expr)?;
-    let out = match aggregate_cast_kind(b, expr) {
-        Some(kind) => apply_agg_cast(b.d, kind, &bare),
-        None => bare,
-    };
-    b.sql.push_str(&out);
-    Ok(())
-}
-
-/// MySQL stand-in for `<inner> FILTER (WHERE p)`, written as
-/// `<agg>(CASE WHEN p THEN <arg> END)`. `COUNT(*)` uses `THEN 1`,
-/// every other aggregate uses `THEN <col>`; `AnyValue` becomes `MIN`.
-fn write_aggregate_as_case_when(
-    b: &mut Sql<'_>,
-    inner: &AggregateExpr,
-    filter: &WhereExpr,
-) -> Result<(), SqlError> {
-    let (agg_kw, case_then, distinct_prefix) = match inner {
-        AggregateExpr::Count(None) => ("COUNT", None, ""),
-        AggregateExpr::Count(Some(col)) => ("COUNT", Some(*col), ""),
-        AggregateExpr::CountDistinct(col) => ("COUNT", Some(*col), "DISTINCT "),
-        AggregateExpr::Sum(col) => ("SUM", Some(*col), ""),
-        AggregateExpr::Avg(col) => ("AVG", Some(*col), ""),
-        AggregateExpr::Max(col) => ("MAX", Some(*col), ""),
-        AggregateExpr::Min(col) => ("MIN", Some(*col), ""),
-        // Wrapped by `any_value_call` below.
-        AggregateExpr::AnyValue(col) => ("", Some(*col), ""),
-        AggregateExpr::StdDev(col)
-        | AggregateExpr::StdDevPop(col)
-        | AggregateExpr::Variance(col)
-        | AggregateExpr::VariancePop(col) => (stddev_variance_name(inner), Some(*col), ""),
-        AggregateExpr::Filtered { .. } | AggregateExpr::Coalesced { .. } => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "wrapper inside Filtered fallback",
-            });
-        }
-        // None of these can go through the CASE WHEN rewrite.
-        AggregateExpr::Window(_) => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "Filtered(Window)",
-            });
-        }
-        AggregateExpr::ArrayAgg { .. }
-        | AggregateExpr::StringAgg { .. }
-        | AggregateExpr::JsonbAgg { .. } => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "Filtered(PG-aggregate)",
-            });
-        }
-        AggregateExpr::RelatedAggregate(_) => {
-            return Err(SqlError::NestedAggregateWrapper {
-                wrapper: "Filtered(RelatedAggregate)",
-            });
-        }
-    };
-    // Write the CASE in place so its binds keep their text order, then
-    // lift it out to wrap it in the aggregate call and cast.
-    let prior = b.sql.len();
-    b.sql.push_str("CASE WHEN ");
-    write_where_expr(b, filter, None)?;
-    b.sql.push_str(" THEN ");
-    match case_then {
-        Some(col) => b.write_scope_col(col),
-        None => b.sql.push('1'),
-    }
-    b.sql.push_str(" END");
-    let case = b.sql[prior..].to_string();
-    b.sql.truncate(prior);
-    let call = match inner {
-        AggregateExpr::AnyValue(_) => any_value_call(b, &case, AnyValueArg::FilterCase),
-        _ => format!("{agg_kw}({distinct_prefix}{case})"),
-    };
-    let out = match aggregate_cast_kind(b, inner) {
-        Some(kind) => apply_agg_cast(b.d, kind, &call),
-        None => call,
-    };
-    b.sql.push_str(&out);
-    Ok(())
 }
 
 /// The column an aggregate refers to, looking through wrappers.
 /// `None` when there is none, as for `COUNT(*)`.
 fn aggregate_column(expr: &AggregateExpr) -> Option<&'static str> {
     match expr {
-        AggregateExpr::Count(c) => *c,
-        AggregateExpr::CountDistinct(c)
-        | AggregateExpr::Sum(c)
-        | AggregateExpr::Avg(c)
-        | AggregateExpr::Max(c)
-        | AggregateExpr::Min(c)
-        | AggregateExpr::AnyValue(c)
-        | AggregateExpr::StdDev(c)
-        | AggregateExpr::StdDevPop(c)
-        | AggregateExpr::Variance(c)
-        | AggregateExpr::VariancePop(c) => Some(c),
+        AggregateExpr::CountAll => None,
+        AggregateExpr::Agg { arg, .. } => match **arg {
+            crate::core::Expr::Column(c) => Some(c),
+            _ => None,
+        },
         AggregateExpr::ArrayAgg { column, .. }
         | AggregateExpr::StringAgg { column, .. }
         | AggregateExpr::JsonbAgg { column } => Some(column),
@@ -2763,16 +2858,6 @@ fn aggregate_column(expr: &AggregateExpr) -> Option<&'static str> {
         // The column is on the child table inside the subquery, so
         // there is no outer column to report.
         AggregateExpr::RelatedAggregate(_) => None,
-    }
-}
-
-fn stddev_variance_name(expr: &AggregateExpr) -> &'static str {
-    match expr {
-        AggregateExpr::StdDev(_) => "STDDEV_SAMP",
-        AggregateExpr::StdDevPop(_) => "STDDEV_POP",
-        AggregateExpr::Variance(_) => "VAR_SAMP",
-        AggregateExpr::VariancePop(_) => "VAR_POP",
-        _ => "(unknown)", // not reachable from public paths
     }
 }
 
@@ -3227,19 +3312,13 @@ impl TargetReads {
 
     fn aggregate(&mut self, a: &AggregateExpr) {
         match a {
-            AggregateExpr::Count(None) => {}
-            AggregateExpr::Count(Some(c))
-            | AggregateExpr::CountDistinct(c)
-            | AggregateExpr::Sum(c)
-            | AggregateExpr::Avg(c)
-            | AggregateExpr::Max(c)
-            | AggregateExpr::Min(c)
-            | AggregateExpr::AnyValue(c)
-            | AggregateExpr::StdDev(c)
-            | AggregateExpr::StdDevPop(c)
-            | AggregateExpr::Variance(c)
-            | AggregateExpr::VariancePop(c)
-            | AggregateExpr::ArrayAgg {
+            AggregateExpr::CountAll => {}
+            AggregateExpr::Agg {
+                func: _,
+                arg,
+                distinct: _,
+            } => self.expr(arg),
+            AggregateExpr::ArrayAgg {
                 column: c,
                 distinct: _,
             }
@@ -3338,7 +3417,7 @@ impl TargetReads {
         self.nested(|r| {
             joins.iter().for_each(|j| r.filter(&j.on));
             r.filter(where_clause);
-            group_by_exprs.iter().for_each(|e| r.expr(e));
+            group_by_exprs.iter().for_each(|g| r.expr(&g.expr));
             let exprs = aggregates.iter().chain(aliases);
             exprs.for_each(|(_, a)| r.aggregate(a));
             if let Some(h) = having {
@@ -3362,6 +3441,13 @@ fn write_expr(
     cast: Option<BindCast>,
 ) -> Result<(), SqlError> {
     use crate::core::{BinOp as BO, Expr};
+    if let Some(keys) = &b.group_keys {
+        let key = keys.keys.iter().find(|(e, _, _)| e == expr);
+        if let Some((_, text, _)) = key.filter(|_| keys.depth == b.scope_stack.len()) {
+            b.sql.push_str(text);
+            return Ok(());
+        }
+    }
     match expr {
         Expr::Literal(v) => {
             b.push_param_typed(v.clone(), cast);
@@ -3567,24 +3653,19 @@ fn write_expr(
     }
 }
 
-/// The type of `expr` when the writer can tell: a literal, a column of
-/// the current model or a join, or integer arithmetic over those.
+/// The type of `expr` when the writer can tell; see
+/// [`value_type`](crate::core::value_type::value_type).
 fn expr_type(b: &Sql<'_>, expr: &crate::core::Expr) -> Option<crate::core::FieldType> {
-    use crate::core::{BinOp as BO, Expr, FieldType};
-    match expr {
-        Expr::Literal(v) => v.field_type(),
-        Expr::Column(c) if !matches!(b.qualifier(), Some(Qualifier::Join(_))) => {
-            b.scope_model()?.field_by_column(c).map(|f| f.ty)
+    let column = |alias: Option<&str>, name: &str| match alias {
+        Some(alias) => alias_model(b, alias)?.field_by_column(name),
+        None if matches!(b.qualifier(), Some(Qualifier::Join(_))) => None,
+        None => {
+            let depth = b.scope_stack.len();
+            let joins = b.join_types.iter().filter(move |(d, _, _)| *d == depth);
+            crate::core::aggregate_field(b.scope_model()?, joins.map(|(_, a, m)| (*a, *m)), name)
         }
-        Expr::AliasedColumn { alias, column } => {
-            alias_model(b, alias)?.field_by_column(column).map(|f| f.ty)
-        }
-        Expr::BinOp {
-            op: BO::Add | BO::Sub | BO::Mul | BO::Div | BO::Mod,
-            ..
-        } if is_int_expr(b, expr) => Some(FieldType::I64),
-        _ => None,
-    }
+    };
+    crate::core::value_type::value_type(expr, &column).map(|t| t.ty)
 }
 
 /// The model `alias` names, innermost query first: its joins, then its
@@ -3605,8 +3686,8 @@ fn alias_model(b: &Sql<'_>, alias: &str) -> Option<&'static ModelSchema> {
 
 /// True for arithmetic whose operands are both known integers.
 fn is_int_expr(b: &Sql<'_>, expr: &crate::core::Expr) -> bool {
-    use crate::core::{Expr, FieldType as T};
-    let int = |e: &Expr| matches!(expr_type(b, e), Some(T::I16 | T::I32 | T::I64));
+    use crate::core::Expr;
+    let int = |e: &Expr| expr_type(b, e).is_some_and(is_int);
     matches!(expr, Expr::BinOp { left, right, .. } if int(left) && int(right))
 }
 
@@ -4662,6 +4743,7 @@ fn write_function(
             }
             write_call(b, "NULLIF", args)
         }
+        F::DecimalDiv => write_decimal_div(b, args),
 
         // -------- date/time --------
         F::Now => {
@@ -4727,9 +4809,7 @@ fn write_function(
             b.sql.push(')');
             Ok(())
         }
-        F::TruncYear => write_trunc(b, TruncUnit::Year, args),
-        F::TruncMonth => write_trunc(b, TruncUnit::Month, args),
-        F::TruncDay => write_trunc(b, TruncUnit::Day, args),
+        F::DateBucket { unit, zone } => write_date_bucket(b, unit, zone, args),
         F::JsonArrayLength => {
             if args.len() != 1 {
                 return Err(SqlError::FunctionArityMismatch {
@@ -5718,86 +5798,75 @@ fn write_extract_weekday(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<
     Ok(())
 }
 
-/// The units `write_trunc` rounds down to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TruncUnit {
-    Year,
-    Month,
-    Day,
+/// `a / b` as a decimal: NULL for a zero `b`, rounded to the same places on
+/// every backend. Both sides get a type that cannot divide as integers.
+fn write_decimal_div(b: &mut Sql<'_>, args: &[crate::core::Expr]) -> Result<(), SqlError> {
+    let [left, right] = args else {
+        return Err(SqlError::FunctionArityMismatch {
+            func: "DECIMAL_DIV",
+            expected: "2",
+            got: args.len(),
+        });
+    };
+    // The scale also keeps PG from giving a large quotient few digits.
+    let ty = match b.d.kind() {
+        DialectKind::Postgres => "NUMERIC(65, 28)",
+        DialectKind::Mysql => "DECIMAL(65, 28)",
+        DialectKind::Sqlite => "REAL",
+    };
+    b.sql.push_str("ROUND(CAST(");
+    write_expr(b, left, None)?;
+    let _ = write!(b.sql, " AS {ty}) / NULLIF(CAST(");
+    write_expr(b, right, None)?;
+    let places = crate::core::funcs::DECIMAL_DIV_PLACES;
+    let _ = write!(b.sql, " AS {ty}), 0), {places})");
+    Ok(())
 }
 
-impl TruncUnit {
-    fn pg_unit(self) -> &'static str {
-        match self {
-            Self::Year => "year",
-            Self::Month => "month",
-            Self::Day => "day",
-        }
-    }
-
-    /// The `DATE_FORMAT` / `strftime` pattern MySQL and SQLite format with.
-    fn format_str(self) -> &'static str {
-        match self {
-            Self::Year => "%Y-01-01",
-            Self::Month => "%Y-%m-01",
-            Self::Day => "%Y-%m-%d",
-        }
-    }
-}
-
-/// The `DATE_TRUNC` family. PG returns a timestamp from
-/// `DATE_TRUNC('unit', x)`. MySQL and SQLite have no such function,
-/// so they format the value instead and return **text**.
-fn write_trunc(
+/// The first day of the `unit` that holds `args[0]`; see [`crate::core::Bucket`].
+fn write_date_bucket(
     b: &mut Sql<'_>,
-    unit: TruncUnit,
+    unit: crate::core::DateKind,
+    zone: crate::core::Zone,
     args: &[crate::core::Expr],
 ) -> Result<(), SqlError> {
-    if args.len() != 1 {
+    use crate::core::FieldType;
+    let [source] = args else {
         return Err(SqlError::FunctionArityMismatch {
-            func: "DATE_TRUNC",
+            func: "DATE_BUCKET",
             expected: "1",
             got: args.len(),
         });
-    }
-    match b.d.kind() {
-        DialectKind::Postgres => {
-            b.sql.push_str("DATE_TRUNC('");
-            b.sql.push_str(unit.pg_unit());
-            b.sql.push_str("', ");
-            write_expr(b, &args[0], None)?;
-            // Truncate a timestamptz in UTC, not the session TimeZone.
-            if expr_type(b, &args[0]) == Some(crate::core::FieldType::DateTime) {
-                b.sql.push_str(", 'UTC'");
-            }
-            b.sql.push(')');
+    };
+    let offset = zone.offset_secs();
+    let is_date = match expr_type(b, source) {
+        Some(FieldType::DateTime) => false,
+        Some(FieldType::Date) if offset == 0 => true,
+        Some(FieldType::Date) => {
+            return Err(SqlError::DateBucket {
+                reason: "a plain date has no time zone to shift",
+            })
         }
-        DialectKind::Mysql => {
-            if unit == TruncUnit::Day {
-                b.sql.push_str("DATE(");
-                write_expr(b, &args[0], None)?;
-                b.sql.push(')');
-            } else {
-                b.sql.push_str("DATE_FORMAT(");
-                write_expr(b, &args[0], None)?;
-                b.sql.push_str(", '");
-                b.sql.push_str(unit.format_str());
-                b.sql.push_str("')");
-            }
+        _ => {
+            return Err(SqlError::DateBucket {
+                reason: "the source is not a known date or time; wrap it in `cast`",
+            })
         }
-        DialectKind::Sqlite => {
-            if unit == TruncUnit::Day {
-                b.sql.push_str("date(");
-                write_expr(b, &args[0], None)?;
-                b.sql.push(')');
-            } else {
-                b.sql.push_str("strftime('");
-                b.sql.push_str(unit.format_str());
-                b.sql.push_str("', ");
-                write_expr(b, &args[0], None)?;
-                b.sql.push(')');
-            }
+    };
+    // Each place the dialect reads the source writes it again, binds included.
+    const SOURCE: &str = "\u{1}";
+    let read = match (b.d.kind(), is_date) {
+        // Without a zone, so the session's TimeZone never counts.
+        (DialectKind::Postgres, true) => format!("CAST({SOURCE} AS TIMESTAMP)"),
+        (DialectKind::Postgres, false) => format!("({SOURCE} AT TIME ZONE 'UTC')"),
+        _ => SOURCE.to_owned(),
+    };
+    let sql = b.d.date_bucket_sql(unit, &read, offset);
+    for (i, part) in sql.split(SOURCE).enumerate() {
+        if i > 0 {
+            write_expr(b, source, None)?;
         }
+        b.sql.push_str(part);
     }
     Ok(())
 }
@@ -7426,9 +7495,9 @@ pub(crate) fn compile_date_buckets(
             == Some(crate::core::FieldType::DateTime);
     b.sql.push_str(&match bucket {
         DateBucket::Date(kind) if pg_utc => {
-            d.date_bucket_sql(kind, &format!("({col} AT TIME ZONE 'UTC')"))
+            d.date_bucket_sql(kind, &format!("({col} AT TIME ZONE 'UTC')"), 0)
         }
-        DateBucket::Date(kind) => d.date_bucket_sql(kind, &col),
+        DateBucket::Date(kind) => d.date_bucket_sql(kind, &col, 0),
         DateBucket::DateTime(kind) => d.datetime_bucket_sql(kind, &col, pg_utc),
     });
     b.sql.push_str(" AS ");

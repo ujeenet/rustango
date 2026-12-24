@@ -8,6 +8,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- `trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are replaced by `bucket(x, DateKind::Month)`, which gives a date on every database. Before, PostgreSQL gave a timestamp and the others text. See UPGRADING.md.
+- `AggregateExpr` has one form for a total, `Agg { func, arg, distinct }`, and `CountAll`. `AggregateExpr::Sum("col")` and the others are functions that build it. `AggregateQuery::group_by_exprs` holds `GroupExpr`. See UPGRADING.md.
+- SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`, as on the other databases.
 - A database queue that fails to store a job returns `JobError::Store`, not `JobError::Queue`, from `enqueue` and `dispatch`. So does a `cancel` whose database fails. `Queue` now only means a job the queue refused, such as one without a handler. Before this, a schedule whose job insert failed once, for example on a lock timeout, was recorded as "Task missing" and lost that run. Now the clock rolls back and tries again. See UPGRADING.md.
 - A ViewSet with a cursor on a `requires_perm` column, or a `many(writable)` over a link table with a soft delete or global scopes, does not mount. The cursor token carried the hidden value, or the pages failed; a hidden link row blocked a new link. See UPGRADING.md.
 - Runtime models moved to the new crate `rustango-dynmodels`. `rustango::dynmodel` and the feature `dyn_models` are gone, also from `batteries`. The log target is now `rustango_dynmodels`, and `DynModel::pk` returns an `Option`. See UPGRADING.md.
@@ -73,6 +76,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
+- Totals over a formula: `sum(Sale::price.f() * Sale::qty)`, also with a joined column. Whole numbers are 64 bits wide on every database, and past that an error; a `Decimal` stays exact. Mixing a `Decimal` with a float is refused.
+- `bucket(x, DateKind::Month)`: date buckets for day, week, month, quarter and year, in UTC or a fixed offset, with the first day of the week you name. `.dates()` takes weeks and quarters too.
+- `.group_by_expr("month", expr)` groups by an expression and returns its value.
+- `decimal_div(a, b)`: a decimal division with 10 places, the same on every database, and `NULL` for a zero divisor.
 - `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks and a history. New guide: `docs/data-warehouse.md`.
 - `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
@@ -99,7 +106,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin: a labelled GET custom view gets a button in the top bar of its table's list page, or of a row's page for a `{param}/path` suffix.
 - `TenantProvisioner::complete`, `dry_run` (returns `DryRun`: slug, server, database name, host), `has_setup`, `tenant_status`, `database_name_rule`. The console's **Test connection** shows the names a create would use.
 - `ProvisionEvent::App` and `ProvisionEvent::DatabaseNamed`; `ProvisionStep::AppSetup`, `AppDatabase`, `AppRollback`; `OperationStep::AppCleanup`, `DropAppDatabases`; `TenancyError::ProvisionHook`; `decommission::Report::app_databases_dropped`; `TenantDatabase::made_by_app`.
-
 - `AdminAppHeading`: your own words over an app in the admin's side menu and home page. The schedules are under "Schedules", no longer "sched".
 - `create-admin-role --perm` takes the permissions of tables made at run time.
 

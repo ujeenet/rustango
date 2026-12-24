@@ -48,14 +48,15 @@ fn select_model_cols(query: &SelectQuery) -> Vec<TypedCol> {
     cols
 }
 
-/// An aggregate's group columns, then its aggregates, as projected. A
-/// joined `alias.col` comes back as `alias__col`, typed by the joined
-/// model (#2322). MAX / MIN / ANY_VALUE take their column's type, as PG
-/// and MySQL report it (dialects-001); SUM / AVG over a Decimal stay
-/// Decimal, which SQLite would read as REAL; other aggregates stay untyped.
-/// SUM / MAX / MIN over a sized Decimal read at its scale; AVG keeps its digits.
-/// A relation aggregate is typed by its child table's column.
+/// An aggregate's group columns and expressions, then its totals, as projected.
+/// A joined `alias.col` comes back as `alias__col`, typed by the joined model
+/// (#2322). Totals take [`total_type`]'s type; a sized Decimal reads at its
+/// scale. A relation aggregate is typed by its child table's column.
+///
+/// [`total_type`]: crate::core::value_type::total_type
 fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
+    use crate::core::value_type::{read_type, total_type, ValueType};
+    use crate::core::{AggregateExpr, Expr, FieldType, RelAggKind};
     let model = query.model;
     let derived = query.source.iter().flat_map(|s| s.joins.iter());
     let joins = query
@@ -63,60 +64,49 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
         .iter()
         .chain(derived)
         .map(|j| (j.alias, j.target));
-    let ty = |col: &str| crate::core::aggregate_field(model, joins.clone(), col);
+    let field = |col: &str| crate::core::aggregate_field(model, joins.clone(), col);
+    let find = |alias: Option<&str>, col: &str| match alias {
+        None => field(col),
+        Some(alias) => field(&format!("{alias}.{col}")),
+    };
     let groups = query.group_by.iter().map(|&col| {
         let label = match col.split_once('.') {
             None => col.into(),
             Some((alias, c)) => joined_key(alias, c).into(),
         };
-        (label, ty(col).map(Declared::of))
+        (label, field(col).map(Declared::of))
     });
-    fn declared(
-        expr: &crate::core::AggregateExpr,
-        ty: &dyn Fn(&str) -> Option<&'static crate::core::FieldSchema>,
-    ) -> Option<Declared> {
-        use crate::core::{AggregateExpr, Expr, FieldType, RelAggKind};
-        let sum = |f: Option<&'static crate::core::FieldSchema>| {
-            f.filter(|f| f.ty == FieldType::Decimal).map(Declared::of)
-        };
-        let avg = |f| sum(f).map(|d| Declared { scale: None, ..d });
-        match expr {
-            AggregateExpr::Max(c) | AggregateExpr::Min(c) | AggregateExpr::AnyValue(c) => {
-                ty(c).map(Declared::of)
-            }
-            AggregateExpr::Sum(c) => sum(ty(c)),
-            AggregateExpr::Avg(c) => avg(ty(c)),
-            AggregateExpr::RelatedAggregate(e) => match &**e {
-                // A scalar subquery has one column.
-                Expr::AggregateSubquery(q) => aggregate_cols(q).pop()?.1,
-                Expr::RelAggregate {
-                    kind,
-                    column: Some(c),
-                    table,
-                    ..
-                } => {
-                    let entry = crate::core::ModelEntry::for_table(table);
-                    let field = entry.and_then(|e| e.schema.field_by_column(c));
-                    match kind {
-                        RelAggKind::Sum => sum(field),
-                        RelAggKind::Avg => avg(field),
-                        RelAggKind::Max | RelAggKind::Min => field.map(Declared::of),
-                        RelAggKind::Count => None,
-                    }
-                }
-                _ => None,
-            },
-            AggregateExpr::Filtered { inner, .. } | AggregateExpr::Coalesced { inner, .. } => {
-                declared(inner, ty)
-            }
-            _ => None,
-        }
-    }
-    let aggregates = query
-        .aggregates
+    let exprs = query
+        .group_by_exprs
         .iter()
-        .map(|(alias, expr)| (alias.clone(), declared(expr, &ty)));
-    groups.chain(aggregates).collect()
+        .filter_map(|g| Some((g.alias.clone()?, read_type(&g.expr, &find))));
+    let related = |e: &Expr| match e {
+        // A scalar subquery has one column.
+        Expr::AggregateSubquery(q) => aggregate_cols(q).pop()?.1,
+        Expr::RelAggregate {
+            kind,
+            column: Some(c),
+            table,
+            ..
+        } => {
+            let entry = crate::core::ModelEntry::for_table(table);
+            let t = ValueType::of(entry?.schema.field_by_column(c)?);
+            match kind {
+                RelAggKind::Sum => (t.ty == FieldType::Decimal).then_some(t),
+                RelAggKind::Max | RelAggKind::Min => Some(t),
+                RelAggKind::Avg | RelAggKind::Count => None,
+            }
+        }
+        _ => None,
+    };
+    let totals = query.aggregates.iter().map(|(alias, expr)| {
+        let declared = match expr {
+            AggregateExpr::RelatedAggregate(e) => related(e),
+            _ => total_type(expr, &find),
+        };
+        (alias.clone(), declared)
+    });
+    groups.chain(exprs).chain(totals).collect()
 }
 
 /// Run a [`SelectQuery`] with a projection and return each row as a

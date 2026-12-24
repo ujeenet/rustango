@@ -3,14 +3,14 @@
 //! target is the "count signups by month" pattern — extract a coarse
 //! date bucket from a timestamp column, group, count. This file pins
 //! that pattern end-to-end on a real PG database and spot-checks
-//! `Now`, `ExtractYear`, `TruncDate` round-trips.
+//! `Now`, `ExtractYear` round-trips.
 //!
 //! Skips silently when `DATABASE_URL` is unset.
 
 use std::sync::OnceLock;
 
 use rustango::core::funcs::{
-    extract_month, extract_weekday, extract_year, now, trunc_date, trunc_month,
+    extract_month, extract_weekday, extract_year, now,
 };
 use rustango::core::F;
 use rustango::sql::{sqlx, Auto, Dialect};
@@ -247,15 +247,15 @@ async fn trunc_date_and_trunc_month_smoke_check() {
     .unwrap();
 
     // Use the ORM's emit + sqlx for the read so we exercise the
-    // trunc_* SQL strings without needing a date-typed column on the
+    // truncation SQL without needing a date-typed column on the
     // model.
     let stmt_date = rustango::sql::Postgres
         .compile_select(&Signup::objects().compile().unwrap())
         .unwrap();
     assert!(stmt_date.sql.contains("dt_signup"));
 
-    // Manually execute SELECT DATE(created_at) — same SQL trunc_date
-    // would produce. Just confirming the column type round-trip works
+    // Manually execute SELECT DATE(created_at) — the SQL of a day
+    // bucket. Just confirming the column type round-trip works
     // and the expected date pops out.
     let date_str: String = sqlx::query_scalar(
         r#"SELECT DATE("created_at")::text FROM "dt_signup" WHERE username = 'x'"#,
@@ -272,10 +272,6 @@ async fn trunc_date_and_trunc_month_smoke_check() {
     .await
     .unwrap();
     assert!(month_str.starts_with("2024-07-01"));
-
-    // Use the DSL builders too as smoke checks.
-    let _e = trunc_date(F("created_at"));
-    let _e = trunc_month(F("created_at"));
 
     sqlx::query(r#"DROP TABLE IF EXISTS "dt_signup" CASCADE"#)
         .execute(&pool)
@@ -357,7 +353,7 @@ async fn cookbook_store_then_filter_by_weekday_pattern() {
 
 /// Pins the cookbook's "Rust-computed range boundary + typed literal"
 /// pattern — what users should write instead of
-/// `WHERE col >= trunc_year(now())` for portable year-to-date filters.
+/// `WHERE col >= <start of the year>` for portable year-to-date filters.
 /// The example below mirrors the cookbook code one-to-one.
 #[tokio::test]
 async fn cookbook_rust_computed_year_boundary_pattern() {
@@ -379,7 +375,7 @@ async fn cookbook_rust_computed_year_boundary_pattern() {
     .unwrap();
 
     // Compute the year-start boundary in Rust — the cookbook
-    // recommends this over `trunc_year(now())` so MySQL/SQLite get
+    // recommends this over `<start of the year>` so MySQL/SQLite get
     // typed-timestamp comparison instead of timestamp-vs-text.
     let year_start = chrono::Utc
         .with_ymd_and_hms(this_year, 1, 1, 0, 0, 0)
