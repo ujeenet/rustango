@@ -6823,7 +6823,7 @@ async fn read_capped(
         .map_err(|e| {
             // Our own cap or an outer `BodyLimitLayer` stream cap.
             #[cfg(feature = "_http_layers")]
-            if crate::middleware::body_limit::over_cap(&e) {
+            if crate::http::body::over_cap(&e) {
                 return BodyError::TooLarge;
             }
             BodyError::Bad(e.to_string())

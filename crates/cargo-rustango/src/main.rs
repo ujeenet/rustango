@@ -52,7 +52,7 @@
 //!   $ cargo run
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 mod templates;
@@ -617,12 +617,11 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
     // a prompt nobody can answer.
     let asked = args.iter().any(|a| a == "-i" || a == "--interactive");
     let bare = args.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let mut flags = parse_new_flags(args, asked || bare).map_err(NewError::usage)?;
-    if let Some(raw) = flags.rustango_path.take() {
-        let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
-        flags.rustango_path = Some(local_checkout(&raw, &cwd).map_err(NewError::usage)?);
+    let flags = parse_new_flags(args, asked || bare).map_err(NewError::usage)?;
+    if let Some(raw) = &flags.rustango_path {
+        check_checkout(raw).map_err(NewError::usage)?;
     }
-    let parsed = if flags.interactive {
+    let mut parsed = if flags.interactive {
         let named = !flags.name.is_empty();
         wizard::run(flags, named)?
     } else {
@@ -632,6 +631,8 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
         .and_then(|()| validate_name(&parsed.name))
         .and_then(|()| validate_alias(&parsed.name, parsed.dep))
         .map_err(NewError::usage)?;
+    // Only now: the wizard echoes the path as it was typed.
+    parsed.rustango_path = parsed.rustango_path.map(|p| from_project(&p));
 
     let root = PathBuf::from(&parsed.name);
     if root.exists() {
@@ -663,19 +664,22 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
     Ok(())
 }
 
-/// `--rustango-path` as an absolute path. It is typed relative to the
-/// shell, but cargo would read a relative one from the new project.
-fn local_checkout(raw: &str, cwd: &Path) -> Result<String, String> {
-    let path = cwd.join(raw);
-    if !path.join("Cargo.toml").is_file() {
-        return Err(format!(
-            "--rustango-path `{raw}`: no Cargo.toml in {}",
-            path.display()
-        ));
+/// Refuse a `--rustango-path` that holds no crate, before anything is written.
+fn check_checkout(raw: &str) -> Result<(), String> {
+    if Path::new(raw).join("Cargo.toml").is_file() {
+        return Ok(());
     }
-    path.into_os_string()
-        .into_string()
-        .map_err(|_| format!("--rustango-path `{raw}` is not valid UTF-8"))
+    Err(format!("--rustango-path `{raw}`: no Cargo.toml there"))
+}
+
+/// `--rustango-path` as the new project reads it. A relative one is typed
+/// from the shell, one folder above the project.
+fn from_project(raw: &str) -> String {
+    match Path::new(raw).components().next() {
+        // A Windows `C:x` or `\x` is not absolute, yet `..` cannot lead to it.
+        Some(Component::Prefix(_) | Component::RootDir) => raw.to_owned(),
+        _ => format!("../{raw}"),
+    }
 }
 
 #[cfg(test)]
@@ -1981,6 +1985,51 @@ mod tests {
         assert!(parse(&["app", "--alias"]).is_err());
         assert!(validate_alias("rgo", DepName::Rgo).is_err());
         assert!(validate_alias("rgo", DepName::Rustango).is_ok());
+    }
+
+    /// A `#123` means nothing in the user's project. A colour such as
+    /// `#2c6fb0` or `#333` in CSS is no reference.
+    #[test]
+    fn generated_files_name_no_issue_of_ours() {
+        fn issue_refs(body: &str) -> Vec<&str> {
+            body.lines()
+                .filter(|l| {
+                    l.split('#').skip(1).any(|rest| {
+                        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                        let after = rest[digits..].chars().next();
+                        (3..=5).contains(&digits)
+                            && !after.is_some_and(|c| c.is_alphanumeric() || c == ';')
+                    })
+                })
+                .collect()
+        }
+        assert_eq!(issue_refs("ok (#1309).\n#2c6fb0 #333; # 123\n#77").len(), 1);
+
+        let work = std::env::temp_dir().join(format!("rustango-refs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        for (label, template, _) in wizard::TEMPLATES {
+            for (backend_label, backend, _) in wizard::BACKENDS {
+                let root = work.join(format!("{label}-{backend_label}"));
+                fs::create_dir_all(&root).unwrap();
+                let args = ["app".to_owned()];
+                let mut args = parse_new_args(&args, false).unwrap();
+                (args.template, args.backend) = (*template, *backend);
+                write_project(&root, &args).unwrap();
+                let mut dirs = vec![root];
+                while let Some(dir) = dirs.pop() {
+                    for entry in fs::read_dir(dir).unwrap() {
+                        let path = entry.unwrap().path();
+                        if path.is_dir() {
+                            dirs.push(path);
+                        } else if let Ok(body) = fs::read_to_string(&path) {
+                            let refs = issue_refs(&body);
+                            assert!(refs.is_empty(), "{}: {refs:?}", path.display());
+                        }
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&work);
     }
 
     /// `--rustango-path` is data, not TOML: backslashes and quotes must

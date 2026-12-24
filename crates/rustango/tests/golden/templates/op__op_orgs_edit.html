@@ -399,8 +399,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     }
   });
 
-  // A multipart body is one `CsrfLayer` cannot read, so the upload sends
-  // the token as a header and follows the handler's redirect (#1710).
+  // Sent by script, with the token as a header, so a refused upload shows
+  // its reason here; then follow the handler's redirect (#1710).
   document.getElementById("branding-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const res = await fetch(e.target.action, {

@@ -58,7 +58,7 @@
   <dl class="facts">
     <dt>Version</dt><dd class="mono">rustango {{ rustango_version }}</dd>
     {% if backend %}<dt>Database</dt><dd class="mono">{{ backend }}</dd>{% endif %}
-    <dt>Audit</dt><dd>{% if audit_on %}<span class="badge b-success">On</span>{% else %}<span class="badge b-neutral">Off</span>{% endif %}</dd>
+    {% if audit_on %}<dt>Audit</dt><dd><span class="badge b-success">On</span></dd>{% endif %}
   </dl>
 </aside>
 {% endif %}

@@ -104,6 +104,15 @@ async fn feed_shows_only_viewable_tables(pool: &Pool) {
     assert!(!body.contains("mark-audscope_hidden"), "{body}");
 }
 
+/// The home page never tells a user without the right that audit is off.
+async fn home_names_audit_to_readers_only(pool: &Pool) {
+    let (_, reader) = get(pool, &[audit::VIEW_CODENAME], "/").await;
+    assert!(reader.contains("<dt>Audit</dt>"), "{reader}");
+    let (_, other) = get(pool, &["audscope_seen.view"], "/").await;
+    assert!(other.contains("This instance"), "{other}");
+    assert!(!other.contains("<dt>Audit</dt>"), "{other}");
+}
+
 /// A table whose rows a hook hides keeps its snapshots out of a
 /// non-superuser's feed and home page; a superuser still sees them (#2342).
 async fn feed_hides_hook_scoped_tables(pool: &Pool) {
@@ -341,6 +350,7 @@ tri_dialect_test! {
         active_facet_value_past_the_cut_is_shown,
         feed_shows_only_viewable_tables,
         feed_hides_hook_scoped_tables,
+        home_names_audit_to_readers_only,
         feed_with_no_viewable_table_is_empty,
         feed_urls_carry_the_admin_prefix,
         audit_model_perms_do_not_open_the_feed,
