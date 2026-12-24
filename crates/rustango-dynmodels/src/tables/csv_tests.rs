@@ -314,6 +314,68 @@ async fn an_import_goes_on_after_a_crash() {
     }
 }
 
+/// A server names each column of a file, so a line of equal headers must not
+/// keep it busy.
+#[test]
+fn many_equal_headers_are_refused_or_cheap() {
+    let text = vec!["a"; 5000].join(",");
+    let csv = CsvImport::new();
+    let why = csv.columns(file(&text)).unwrap_err().to_string();
+    assert!(why.contains("5000 columns"), "{why}");
+    let headers = vec!["a".to_owned(); 20_000];
+    let names = super::sheet::column_names(&headers);
+    assert_eq!(names.last().unwrap(), "a_20000");
+    // A name that is there already is stepped over.
+    let headers = ["a_2", "a", "a", "A"].map(str::to_owned);
+    let names = super::sheet::column_names(&headers);
+    assert_eq!(names, ["a_2", "a", "a_3", "a_4"]);
+}
+
+/// The table and a column get new names while an import stands still; a table
+/// made anew is another one.
+#[tokio::test]
+async fn a_renamed_table_is_the_same_import() {
+    let _g = live_lock().lock().await;
+    for p in places("a_renamed_table_is_the_same_import").await {
+        let (e, at) = (&p.editor, p.label);
+        let pool = e.pool();
+        let spec = table("ud_old", vec![col("n", DynType::I64), text("t", 9)]);
+        e.create(&spec, "").await.unwrap();
+        let rows: String = (0..600).map(|n| format!("{n},x\n")).collect();
+        let (good, broken) = (format!("n,t\n{rows}7,y\n"), format!("n,t\n{rows}7,\"y\n"));
+        let csv = CsvImport::new().keep_good_rows().resume_as("moved");
+        let log = model(e, "ud_old").await;
+        refused!(csv.run(&log, file(&broken), pool).await, Csv, at);
+        assert_eq!(log.objects().count(pool).await.unwrap(), 600, "{at}");
+
+        e.rename_column(&id("ud_old"), &id("n"), &id("number"))
+            .await
+            .unwrap();
+        e.rename_table(&id("ud_old"), &id("ud_new")).await.unwrap();
+        e.rename_column(&id("ud_new"), &id("t"), &id("n"))
+            .await
+            .unwrap();
+        let log = model(e, "ud_new").await;
+        // The same names in the other order are other columns.
+        let wrong = csv.clone().column("n", "n").column("t", "number");
+        refused!(wrong.run(&log, file(&good), pool).await, Csv, at);
+        let right = csv.clone().column("n", "number").column("t", "n");
+        let report = right.run(&log, file(&good), pool).await.unwrap();
+        assert_eq!(report.saved, 601, "{at}");
+        assert_eq!(log.objects().count(pool).await.unwrap(), 601, "{at}");
+
+        let again = csv.clone().resume_as("anew");
+        e.create(&spec, "").await.unwrap();
+        let old = model(e, "ud_old").await;
+        refused!(again.run(&old, file(&broken), pool).await, Csv, at);
+        e.drop_table(&id("ud_old"), DataLoss::Allow).await.unwrap();
+        e.create(&spec, "").await.unwrap();
+        let new = model(e, "ud_old").await;
+        refused!(again.run(&new, file(&good), pool).await, Csv, at);
+        assert_eq!(new.objects().count(pool).await.unwrap(), 0, "{at}");
+    }
+}
+
 /// A file that waits, while it is read, until the other import is as far.
 struct Waits(Cursor<Vec<u8>>, Arc<AtomicUsize>);
 

@@ -1195,10 +1195,21 @@ pub struct ViewSet {
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
     prefetch: Vec<Prefetch>,
-    /// A runtime model's pool, the only one it serves, and its tenant
-    /// schema; its rows decode strictly.
+    /// Set for a runtime model; its rows decode strictly.
     #[cfg(feature = "_dynmodels")]
-    pinned: Option<(crate::sql::PoolRef, Option<Arc<str>>)>,
+    pinned: Option<RuntimePin>,
+}
+
+/// What a runtime model's ViewSet knows of its table.
+#[cfg(feature = "_dynmodels")]
+#[derive(Clone)]
+pub(crate) struct RuntimePin {
+    /// The only pool it serves.
+    pub(crate) pool: crate::sql::PoolRef,
+    /// Its tenant's schema.
+    pub(crate) schema: Option<Arc<str>>,
+    /// For the person whose row breaks one.
+    pub(crate) rules: Arc<[crate::__dynmodels::RuleText]>,
 }
 
 /// One relation [`ViewSet::prefetch_related`] loads.
@@ -1987,9 +1998,9 @@ impl ViewSet {
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
         let pool = pool.into();
         #[cfg(feature = "_dynmodels")]
-        if let Some((pin, _)) = &self.pinned {
+        if let Some(pin) = &self.pinned {
             assert!(
-                pin.is(&pool),
+                pin.pool.is(&pool),
                 "ViewSet `{}`: a runtime model serves only the pool it was read from",
                 self.schema.table
             );
@@ -2000,8 +2011,8 @@ impl ViewSet {
 
     /// A ViewSet over a runtime model, bound to its pool.
     #[cfg(feature = "_dynmodels")]
-    pub(crate) fn pinned(mut self, pool: crate::sql::PoolRef, schema: Option<Arc<str>>) -> Self {
-        self.pinned = Some((pool, schema));
+    pub(crate) fn pinned(mut self, pin: RuntimePin) -> Self {
+        self.pinned = Some(pin);
         self
     }
 
@@ -2182,14 +2193,13 @@ impl ViewSet {
         // A schema-mode tenant's runtime model names its schema in every
         // statement; an error from a moved table marks the response.
         #[cfg(feature = "_dynmodels")]
-        if let Some((_, schema)) = self.pinned {
-            let model = self.schema;
+        if let Some(RuntimePin { schema, rules, .. }) = self.pinned {
             return router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
-                    let schema = schema.clone();
+                    let (schema, rules) = (schema.clone(), rules.clone());
                     async move {
                         let run = crate::sql::schema_alias::in_tenant_schema(schema, next.run(req));
-                        let (mut resp, stale) = crate::sql::watch_stale(model, run).await;
+                        let (mut resp, stale) = crate::sql::watch_stale(rules, run).await;
                         if stale {
                             resp.extensions_mut().insert(StaleSchema);
                         }
@@ -2662,7 +2672,7 @@ impl ViewSetState {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
             #[cfg(feature = "_dynmodels")]
             (PoolSource::Pinned, _) => {
-                let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
+                let pin = self.vs.pinned.as_ref().map(|p| &p.pool);
                 match parts.extensions.get::<PinnedRequest>() {
                     Some(r) if pin.is_some_and(|p| p.is(&r.pool)) => r.pool.clone(),
                     _ => {

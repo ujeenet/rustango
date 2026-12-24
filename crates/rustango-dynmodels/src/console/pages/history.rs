@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 use super::super::words::step_text;
 use super::*;
+use crate::tables::since::changes_of;
 use crate::{DynChange, DynColumn};
 
 /// The most entries the card shows.
@@ -27,10 +28,14 @@ struct Named {
 
 /// The card of `row`, the newest entry first.
 pub(super) async fn of(page: &Page, row: &DynTable) -> Vec<Value> {
-    let changes = changes(page, &row.name).await.unwrap_or_default();
+    let changes = changes_of(&row.name, 0, HISTORY, page.pool()).await;
+    let changes = changes.unwrap_or_default();
     let mut all: Vec<Entry> = changes.iter().map(entry).collect();
+    // It names roles and users, as the sharing card and the audit log do.
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-    all.extend(rights_given(page, &named(&row.name, &changes)).await);
+    if page.ctx.holds(TABLE, "change") || page.ctx.reads_audit() {
+        all.extend(rights_given(page, &named(&row.name, &changes)).await);
+    }
     // Stable: what is of one moment stays in its order.
     all.sort_by(|a, b| b.at.cmp(&a.at));
     all.truncate(HISTORY as usize);
@@ -73,37 +78,6 @@ fn named(now: &str, changes: &[DynChange]) -> Vec<Named> {
         until,
     });
     out
-}
-
-/// The changes of the table `name`, the newest first, also under its older
-/// names, back to when it was made.
-async fn changes(page: &Page, name: &str) -> Result<Vec<DynChange>, DynModelError> {
-    let mut out: Vec<DynChange> = Vec::new();
-    let mut name = name.to_owned();
-    let mut last = i64::MAX;
-    'names: loop {
-        for c in page.tables.history(&name, HISTORY).await? {
-            let id = c.id.get().copied().unwrap_or_default();
-            // Newer entries of an older name are another table's.
-            if id >= last {
-                continue;
-            }
-            last = id;
-            let was = c.before.as_ref().map(|s| s["table"].as_str());
-            let was = was.map(|n| n.unwrap_or_default().to_owned());
-            out.push(c);
-            match was {
-                None => return Ok(out),
-                _ if out.len() as i64 >= HISTORY => return Ok(out),
-                Some(old) if old != name => {
-                    name = old;
-                    continue 'names;
-                }
-                Some(_) => {}
-            }
-        }
-        return Ok(out);
-    }
 }
 
 /// One entry in plain words; a secret column stays without a name.

@@ -223,6 +223,12 @@ some rows are wrong? Then you can still press **Save the good rows**, or choose 
 **The server stopped in the middle?** The import goes on by itself. If nothing happens for 10 minutes, the page has the
 button **Try again**. It goes on from where it stopped, and saves no row twice.
 
+**Somebody changed the table meanwhile?** A new name of the table or of a column does no harm: the import follows it. A
+column that you chose and that is gone stops the import, with a clear text.
+
+**Your rights are asked again** when the worker begins, and each time it goes on. Did you lose the right to add rows, or was
+your login turned off? Then no more rows are saved.
+
 Only the person who uploaded a file, and a superuser, can open its import. A link to a table that you may not see is not in
 the list of columns, because the answer would tell you which rows are there.
 
@@ -254,6 +260,11 @@ to the admin. If you build the router yourself, add the queue as an `Extension`.
   upload.
 - Does your app have a body limit, such as `BodyLimitLayer`? Then it must let the file through too.
 - An import of a tenant runs in that tenant's queue and uses only that tenant's database.
+- Does your app have its own rules for single rows of a table, such as "only your own orders"? Then that table has no
+  import. Such a rule asks the request who is there, and a worker has no request.
+- The rights are asked again for users of the tenant and of the admin. An operator, or a login that only your app knows,
+  is asked on the page and not again by the worker.
+- A file with far more columns than the table may have is refused.
 - With "Save nothing" all rows are saved in one transaction. On SQLite the page shows no progress then, because SQLite lets
   only one write at a time.
 
@@ -269,7 +280,8 @@ These are the rights a person needs. Give them to a role, on the [permission pag
 | `dyn_table.delete` | **Drop the table…**, together with `ud_parts.delete`. |
 | `ud_parts.view`, `.add`, `.change`, `.delete` | The rows of the table `ud_parts`. |
 
-The choice **Who may see and edit this** writes the last line for you. You can only share what you may do yourself. Later
+The choice **Who may see and edit this** writes the last line for you. Only people with `dyn_table.change` see it, because
+it names the roles. You can only share what you may do yourself. Later
 changes for a role you are in are made by a superuser, so nobody gives rights to themselves. The choices are saved all
 together or not at all. With more than 200 roles, the page shows 200 at a time, with a link to the next ones.
 

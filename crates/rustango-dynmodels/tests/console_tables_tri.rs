@@ -427,6 +427,59 @@ async fn an_unfinished_change_is_finished_or_taken_back<DB: TenantDb>(tt: &TwoTe
     assert_eq!(maker.get(&at).await.status, 404);
 }
 
+/// A half-done change that loses data needs the right to delete rows, also to
+/// go on with it.
+async fn a_losing_change_is_not_finished_by_anyone<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let at = make(&maker, CITIES).await;
+    let editor = [
+        "auth.access_admin",
+        "dyn_table.view",
+        "dyn_table.change",
+        "ud_cities.view",
+        "ud_cities.change",
+    ];
+    let (editor, _) = person(tt, &t.pool, "editor", &editor).await;
+    let old = t.tables.get("ud_cities").await.unwrap();
+    let mut shorter = old.table_spec().unwrap();
+    let mut longer = shorter.clone();
+    let name = |spec: &mut DynModelSpec, n| {
+        let c = spec.columns.iter_mut().find(|c| c.name.as_str() == "name");
+        c.unwrap().max_length = Some(n);
+    };
+    name(&mut shorter, 5);
+    name(&mut longer, 80);
+    let step = json!({ "change_type": "name" });
+    half_done(&t, "ud_cities", Some(&shorter), step.clone()).await;
+    assert!(!editor.ok(&at).await.contains("Try again"));
+    let no = editor.post(&format!("{at}/finish"), "").await;
+    assert_eq!(no.status, 403, "{}", no.body);
+    maker.post(&format!("{at}/undo"), "").await.saved();
+    half_done(&t, "ud_cities", Some(&longer), step).await;
+    editor.post(&format!("{at}/finish"), "").await.saved();
+    let name = column_of(&t, "ud_cities", "name").await.unwrap();
+    assert_eq!(name.max_length, Some(80));
+}
+
+/// Roles, and who got which right, are for those who may change that or read
+/// the audit log.
+async fn a_reader_of_a_table_sees_no_roles<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let at = make(&maker, CITIES).await;
+    let team = create_role("Readers", "", &t.pool).await.unwrap();
+    let share = format!("{at}/sharing");
+    let given = maker.post(&share, &format!("role_{team}=view")).await;
+    given.saved();
+    let reader = ["auth.access_admin", "dyn_table.view", "ud_cities.view"];
+    let (reader, _) = person(tt, &t.pool, "reader", &reader).await;
+    let page = reader.ok(&at).await;
+    assert!(!page.contains("Readers"), "{page}");
+    assert!(page.contains("Made the table"), "{page}");
+    assert!(maker.ok(&at).await.contains("Readers may now see rows"));
+}
+
 async fn indexes_rules_and_links_are_made<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let t = tenant(tt).await;
     let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
@@ -550,6 +603,27 @@ async fn a_secret_column_is_on_no_page<DB: TenantDb>(tt: &TwoTenants<DB>) {
 
 /// The names a form made follow a rename, so the old name is free for a new
 /// table with the same parts.
+/// The page of a table changed by hand names an open column, never a secret one.
+async fn a_drift_of_a_secret_column_has_no_name<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    make(&maker, CITIES).await;
+    for (secret, named) in [(true, false), (false, true)] {
+        let mut row = t.tables.get("ud_cities").await.unwrap();
+        let mut spec = row.table_spec().unwrap();
+        spec.columns.retain(|c| c.name.as_str() != "vault_no");
+        let mut c = DynColumn::new(DynIdent::column("vault_no").unwrap(), DynType::I64);
+        c.nullable = true;
+        c.secret = secret;
+        spec.columns.push(c);
+        row.spec = serde_json::to_value(&spec).unwrap();
+        row.save(&t.pool).await.unwrap();
+        let page = maker.get("/ud_cities").await;
+        assert_eq!(page.status, 409, "{}", page.body);
+        assert_eq!(page.body.contains("vault_no"), named, "{}", page.body);
+    }
+}
+
 async fn a_new_table_may_have_an_old_name_and_its_parts<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let t = tenant(tt).await;
     let site = Site::open(tt, Side::A);
@@ -847,6 +921,9 @@ rustango::two_tenants_test! {
         columns_are_added_changed_and_dropped,
         a_table_is_renamed_and_dropped,
         an_unfinished_change_is_finished_or_taken_back,
+        a_losing_change_is_not_finished_by_anyone,
+        a_reader_of_a_table_sees_no_roles,
+        a_drift_of_a_secret_column_has_no_name,
         indexes_rules_and_links_are_made,
         a_secret_column_is_on_no_page,
         a_new_table_may_have_an_old_name_and_its_parts,

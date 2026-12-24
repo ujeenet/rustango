@@ -9,11 +9,10 @@ use super::{DynIdent, DynModelError, SpecMismatchKind};
 use std::sync::Arc;
 
 use rustango::__dynmodels::{
-    self as seam, Interner, Leak, LiveColumn, LiveTable, MappedType, Pinned, TablePlace, TenantPin,
+    self as seam, Interner, Leak, LiveColumn, LiveTable, MappedType, Pinned, RuleText, TablePlace,
+    TenantPin,
 };
-use rustango::core::{
-    AdminConfig, CheckConstraint, FieldSchema, FieldType, ModelSchema, ModelScope,
-};
+use rustango::core::{AdminConfig, FieldSchema, FieldType, ModelSchema, ModelScope};
 use rustango::sql::{DialectKind, Pool, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
@@ -52,9 +51,11 @@ pub struct DynModel {
     pub(super) read_only: bool,
 }
 
-/// What the live table says about its rows and those of other tables.
+/// What is known of its rows and those of other tables, beside the schema.
 #[derive(Default)]
 pub(crate) struct Links {
+    /// Its rules in words; not in the schema, as their labels are typed by people.
+    pub(crate) rules: Arc<[RuleText]>,
     pub(crate) relations: Vec<Relation>,
     /// The columns of each index that lets no two rows be alike, the key's too.
     pub(crate) unique: Vec<Vec<String>>,
@@ -82,6 +83,7 @@ impl Links {
         let key = live.columns.iter().filter(|c| c.pk > 0);
         unique.push(key.map(|c| c.name.clone()).collect());
         Self {
+            rules: Arc::default(),
             relations: relations.collect(),
             unique,
         }
@@ -145,16 +147,18 @@ impl DynModel {
         if spec.source.is_some() {
             shape.columns.iter_mut().for_each(|c| c.editable = false);
         }
-        Self::built(&shape, &place, Links::of(&live), spec.source.is_some())
+        let model = Self::built(&shape, &place, Links::of(&live), spec.source.is_some())?;
+        Ok(model.with_rules(&spec.checks))
     }
 
-    /// [`Self::from_spec`] for the admin's pages: named `label`, without the
-    /// credential columns, so no page can show or write one.
+    /// [`Self::from_spec`] for the admin's pages: without the credential
+    /// columns, so no page can show or write one. `links` are `(column, table
+    /// it links to, that table's key)`.
     #[cfg(feature = "console")]
     pub(crate) async fn for_admin(
         spec: &DynModelSpec,
         opts: ReflectOptions,
-        about: AdminShape,
+        links: Vec<(String, String, String)>,
         pool: &Pool,
     ) -> Result<Self, DynModelError> {
         guard_table(&spec.table)?;
@@ -162,10 +166,28 @@ impl DynModel {
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
         let live = read(&place, &spec.table).await?;
         let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
-        shape.admin = Some(about);
+        shape.admin = Some(AdminShape { links });
         let model = Self::built(&shape, &place, Links::of(&live), false)?;
         model.key()?;
-        Ok(model)
+        Ok(model.with_rules(&spec.checks))
+    }
+
+    /// The table of `spec` as other tables' links name its rows. It asks the
+    /// database nothing, and does not know its own links.
+    #[cfg(feature = "console")]
+    pub(crate) fn as_target(
+        spec: &DynModelSpec,
+        opts: &ReflectOptions,
+        pool: &Pool,
+    ) -> Result<Self, DynModelError> {
+        guard_table(&spec.table)?;
+        precheck(spec, opts)?;
+        let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
+        let mut shape = view_shape(spec, opts);
+        let marked = || spec.soft_delete.as_ref().map(ToString::to_string);
+        shape.soft_delete = shape.soft_delete.or_else(marked);
+        shape.admin = Some(AdminShape { links: Vec::new() });
+        Self::built(&shape, &place, Links::default(), true)
     }
 
     fn built(
@@ -192,6 +214,36 @@ impl DynModel {
             links: Arc::new(links),
             read_only,
         })
+    }
+
+    /// The same, with `rules` in words, but none over a secret column: what it
+    /// asks is a secret too.
+    fn with_rules(mut self, rules: &[DynCheck]) -> Self {
+        let open: Vec<&str> = self.read_fields(false).map(|f| f.column).collect();
+        let told = |c: &DynCheck| {
+            let mut columns: Vec<String> = Vec::new();
+            for name in c.condition.columns() {
+                if !columns.iter().any(|n| n == name.as_str()) {
+                    columns.push(name.to_string());
+                }
+            }
+            columns
+                .iter()
+                .all(|c| open.contains(&c.as_str()))
+                .then(|| RuleText {
+                    name: c.name.to_string(),
+                    says: match c.label() {
+                        Some(label) => format!("\"{label}\" ({})", c.condition),
+                        None => c.condition.to_string(),
+                    },
+                    columns,
+                })
+        };
+        let rules = rules.iter().filter_map(told).collect();
+        if let Some(links) = Arc::get_mut(&mut self.links) {
+            links.rules = rules;
+        }
+        self
     }
 
     #[must_use]
@@ -370,8 +422,6 @@ struct Shape {
     table: String,
     soft_delete: Option<String>,
     columns: Vec<Col>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    rules: Vec<Rule>,
     /// Set for the admin's own shape of the table.
     #[serde(skip_serializing_if = "Option::is_none")]
     admin: Option<AdminShape>,
@@ -379,39 +429,9 @@ struct Shape {
 
 /// What the admin's own shape of a table adds.
 #[derive(serde::Serialize)]
-pub(crate) struct AdminShape {
-    pub(crate) label: String,
+struct AdminShape {
     /// `(column, table it links to, that table's key)`.
-    pub(crate) links: Vec<(String, String, String)>,
-}
-
-/// A check, and what it asks in words.
-#[derive(serde::Serialize)]
-struct Rule {
-    name: String,
-    says: String,
-    columns: Vec<String>,
-}
-
-impl Rule {
-    fn of(c: &DynCheck) -> Self {
-        let mut columns: Vec<String> = Vec::new();
-        for name in c.condition.columns() {
-            if !columns.iter().any(|n| n == name.as_str()) {
-                columns.push(name.to_string());
-            }
-        }
-        let says = match c.label() {
-            Some(label) => format!("\"{label}\" ({})", c.condition),
-            None => c.condition.to_string(),
-        };
-        let name = c.name.to_string();
-        Self {
-            name,
-            says,
-            columns,
-        }
-    }
+    links: Vec<(String, String, String)>,
 }
 
 #[derive(serde::Serialize)]
@@ -505,37 +525,22 @@ impl Shape {
                 }
             }
         }
-        // What a rule over a secret column asks is a secret too.
-        let secret = |c: &String| !fields.iter().any(|f| f.column == c && !f.is_credential());
-        let told = |r: &&Rule| !r.columns.iter().any(secret);
-        let rules: Vec<&Rule> = self.rules.iter().filter(told).collect();
         // Named as its table, for errors.
         let name = leak.str(&self.table);
         let mut schema = ModelSchema::new(name, name);
         schema.fields = leak.slice(fields);
-        let rules = rules.into_iter().map(|r| {
-            let columns: Vec<_> = r.columns.iter().map(|c| leak.str(c)).collect();
-            let (name, says) = (leak.str(&r.name), leak.str(&r.says));
-            CheckConstraint::new(name, says).says(says, leak.slice(columns))
-        });
-        let rules = rules.collect();
-        schema.check_constraints = leak.slice(rules);
         schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
         schema.scope = ModelScope::Tenant;
         schema.managed = false;
-        if let Some(about) = &self.admin {
-            self.dress_for_admin(&mut schema, about, leak);
+        if self.admin.is_some() {
+            self.dress_for_admin(&mut schema, leak);
         }
         schema
     }
 
     /// What the admin's pages read beside the columns. `audit_track` puts the
     /// audit entry in the write's own transaction.
-    fn dress_for_admin(&self, schema: &mut ModelSchema, about: &AdminShape, leak: &mut Leak<'_>) {
-        let label = leak.str(&about.label);
-        schema.name = label;
-        schema.verbose_name = Some(label);
-        schema.verbose_name_plural = Some(label);
+    fn dress_for_admin(&self, schema: &mut ModelSchema, leak: &mut Leak<'_>) {
         schema.audit_track = Some(&[]);
         let texts = || schema.fields.iter().filter(|f| f.ty == FieldType::String);
         // A row is called by its first short text; without one, by its key.
@@ -653,7 +658,6 @@ fn reflect_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone(),
         columns,
-        rules: Vec::new(),
         admin: None,
     }
     .finish(kind, &live.name, keyed)
@@ -710,7 +714,6 @@ fn view_shape(spec: &DynModelSpec, opts: &ReflectOptions) -> Shape {
         table: spec.table.to_string(),
         soft_delete: opts.soft_delete.clone(),
         columns: spec.columns.iter().filter(shown).map(col).collect(),
-        rules: Vec::new(),
         admin: None,
     }
 }
@@ -777,7 +780,6 @@ fn spec_shape(
         table: live.name.clone(),
         soft_delete: opts.soft_delete.clone().or_else(marked),
         columns,
-        rules: spec.checks.iter().map(Rule::of).collect(),
         admin: None,
     }
     .finish(kind, &live.name, true)

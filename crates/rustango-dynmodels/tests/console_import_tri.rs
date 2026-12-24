@@ -10,7 +10,9 @@ mod fixture;
 use std::time::Duration;
 
 use fixture::Site;
+use rustango::auth::object_permissions::ObjectPermission;
 use rustango::auth::permissions::{set_user_perm, Grantor};
+use rustango::auth::User;
 use rustango::core::{Column as _, Model as _};
 use rustango::jobs::{DatabaseJobQueue, TenantJobs};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
@@ -18,8 +20,8 @@ use rustango::storage::Storage as _;
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
-    DynChange, DynColumn, DynIdent, DynImport, DynModelSpec, DynOnDelete, DynTable, DynType,
-    DynUpload, DynUploadState, TableEditor,
+    DataLoss, DynChange, DynColumn, DynIdent, DynImport, DynModelSpec, DynOnDelete, DynTable,
+    DynType, DynUpload, DynUploadState, TableEditor,
 };
 use serde_json::Value;
 
@@ -293,10 +295,210 @@ async fn only_who_may_imports<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(stored().await, 0);
 }
 
+/// `form` of a file with a code, a name and a country.
+const LINKED: &str = "was_split=comma&split=comma&c0=code&c1=name&c2=country_id";
+
+/// The job asks for the rights again, and for the table: a page is not enough
+/// for work that runs later.
+async fn rights_are_asked_again<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let _one = STORAGE.lock().await;
+    let (pool, jobs) = world(tt).await;
+    let writer = [
+        ADMIN,
+        "ud_cities.view",
+        "ud_cities.add",
+        "ud_cities.change",
+        "ud_countries.view",
+    ];
+    let file = "code,name,country_id\nro,Rome,\n";
+    let queued = async |name: &str, form: &str| {
+        let site = person(tt, &jobs, name, &writer).await;
+        let at = uploaded(&site, file).await;
+        let form = format!("{LINKED}&rows=all&act=run{form}");
+        site.post(&at, &form).await.saved();
+        (site, at)
+    };
+    let user = async |name: &str| {
+        let rows = User::objects().where_(User::username.eq(name.to_owned()));
+        rows.fetch(&pool).await.unwrap().remove(0)
+    };
+    let mut stopped = Vec::new();
+    for (name, codename, form) in [
+        ("anna", "ud_cities.add", ""),
+        ("bob", "ud_cities.view", ""),
+        ("cleo", "ud_countries.view", ""),
+        ("dan", "ud_cities.change", "&by=code"),
+    ] {
+        let (site, at) = queued(name, form).await;
+        let id = user(name).await.user_id().unwrap();
+        let taken = set_user_perm(Grantor::System, id, codename, false, &pool);
+        taken.await.unwrap();
+        stopped.push((site, at, codename));
+    }
+    let (_, gone) = queued("eve", "").await;
+    let mut eve = user("eve").await;
+    eve.active = false;
+    eve.save(&pool).await.unwrap();
+    // Without the right to change rows an insert is still fine.
+    let (fred, fine) = queued("fred", "").await;
+    let id = user("fred").await.user_id().unwrap();
+    let taken = set_user_perm(Grantor::System, id, "ud_cities.change", false, &pool);
+    taken.await.unwrap();
+
+    let running = jobs.start(tt.pools().clone()).await.unwrap();
+    assert!(ended(&fred, &fine).await.contains("Rows saved: 1."));
+    for (_, at, codename) in &stopped {
+        let why = why_of(&pool, at).await;
+        assert!(why.contains(codename), "{codename}: {why}");
+    }
+    let why = why_of(&pool, &gone).await;
+    assert!(why.contains("may not import it any more"), "{why}");
+    assert_eq!(cities(&pool).await, pairs(&[("ro", "Rome")]));
+    running.shutdown().await;
+
+    // "Try again" asks the same, with the columns.
+    let (site, at, _) = &stopped[2];
+    let again = site.post(at, "act=again").await;
+    assert_eq!(again.status, 403, "{}", again.body);
+    assert!(again.body.contains("country_id"), "{}", again.body);
+}
+
+/// Why the import at the page `at` stopped, once it did.
+async fn why_of(pool: &Pool, at: &str) -> String {
+    let id: i64 = at.rsplit('/').next().unwrap().parse().unwrap();
+    for _ in 0..200 {
+        let rows = DynUpload::objects().filter("id", id).fetch(pool).await;
+        let row = rows.unwrap().remove(0);
+        if row.state == DynUploadState::Failed {
+            return row.why;
+        }
+        assert_ne!(row.state, DynUploadState::Done, "it was saved");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("it still runs");
+}
+
+/// A half-done import goes on after the table and its columns got new names,
+/// and never into a new table with the old name.
+async fn a_renamed_table_gets_the_rest<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let _one = STORAGE.lock().await;
+    let (pool, jobs) = world(tt).await;
+    let writer = [ADMIN, "ud_cities.view", "ud_cities.add"];
+    let anna = person(tt, &jobs, "anna", &writer).await;
+    let running = jobs.start(tt.pools().clone()).await.unwrap();
+    let form = "was_split=comma&split=comma&c0=code&c1=name&rows=good&act=run";
+    let rows: String = (100..700).map(|n| format!("{n},x\n")).collect();
+    // The last line has an open quote; then the file is mended.
+    let (broken, good) = (
+        format!("code,name\n{rows}ro,\"Ro\n"),
+        format!("code,name\n{rows}ro,Rome\n"),
+    );
+    let half = async || {
+        let at = uploaded(&anna, &broken).await;
+        anna.post(&at, form).await.saved();
+        let page = ended(&anna, &at).await;
+        assert!(page.contains("Rows saved already: 600."), "{page}");
+        let all = fixture::files().list("dyn-imports/", None, 1000).await;
+        for file in all.unwrap().objects {
+            fixture::files()
+                .save(&file.key, good.as_bytes())
+                .await
+                .unwrap();
+        }
+        at
+    };
+    let tables = TableEditor::for_tenant(&fixture::rules(), tt.pools(), tt.org(Side::A)).await;
+    let tables = tables.unwrap();
+    let name = |n: &str| DynIdent::new(n.to_owned()).unwrap();
+
+    let at = half().await;
+    tables
+        .rename_column(&name("ud_cities"), &name("name"), &name("title"))
+        .await
+        .unwrap();
+    tables
+        .rename_table(&name("ud_cities"), &name("ud_towns"))
+        .await
+        .unwrap();
+    let at = at.replace("ud_cities", "ud_towns");
+    anna.post(&at, "act=again").await.saved();
+    let page = ended(&anna, &at).await;
+    assert!(page.contains("Rows saved: 601."), "{page}");
+    let model = fixture::live(&pool, "ud_towns").await;
+    let last = model
+        .objects()
+        .filter("code", "ro")
+        .fetch(&pool)
+        .await
+        .unwrap();
+    assert_eq!(last[0].get("title"), Some(&Value::from("Rome")));
+
+    // Back to the old names, and then a new table takes them.
+    tables
+        .rename_table(&name("ud_towns"), &name("ud_cities"))
+        .await
+        .unwrap();
+    let spec = tables.get("ud_cities").await.unwrap().table_spec().unwrap();
+    model_rows_gone(&pool).await;
+    let form_now = form.replace("c1=name", "c1=title");
+    let at = uploaded(&anna, &broken).await;
+    anna.post(&at, &form_now).await.saved();
+    ended(&anna, &at).await;
+    tables
+        .drop_table(&name("ud_cities"), DataLoss::Allow)
+        .await
+        .unwrap();
+    tables.create(&spec, "Cities").await.unwrap();
+    for user in User::objects().fetch(&pool).await.unwrap() {
+        for codename in &writer {
+            let id = user.user_id().unwrap();
+            let given = set_user_perm(Grantor::System, id, codename, true, &pool);
+            given.await.unwrap();
+        }
+    }
+    let again = anna.post(&at, "act=again").await;
+    assert_eq!(again.status, 409, "{}", again.body);
+    assert!(again.body.contains("new table"), "{}", again.body);
+    assert_eq!(cities(&pool).await, pairs(&[]));
+    running.shutdown().await;
+}
+
+async fn model_rows_gone(pool: &Pool) {
+    let model = fixture::live(pool, "ud_cities").await;
+    model.objects().delete(pool).await.unwrap();
+}
+
+rustango::inventory::submit! {
+    ObjectPermission::new("ud_judged", "add", |_, _| false)
+}
+
+/// The app decides about single rows of this table, so there is no way past it.
+async fn a_table_with_rules_for_rows_has_no_import<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let _one = STORAGE.lock().await;
+    let (_, jobs) = world(tt).await;
+    let tables = TableEditor::for_tenant(&fixture::rules(), tt.pools(), tt.org(Side::A)).await;
+    let columns = vec![DynColumn::id(DynIdent::column("id").unwrap())];
+    let spec = DynModelSpec::new(DynIdent::new("ud_judged").unwrap(), columns);
+    tables.unwrap().create(&spec, "Judged").await.unwrap();
+    let rights = [ADMIN, "ud_judged.view", "ud_judged.add"];
+    let anna = person(tt, &jobs, "anna", &rights).await;
+    let new = "/ud_judged/__data/import";
+    assert!(!anna.ok("/ud_judged").await.contains(new));
+    let page = anna.get(new).await;
+    assert_eq!(page.status, 403, "{}", page.body);
+    assert!(page.body.contains("rules for the rows"), "{}", page.body);
+    let sent = anna.upload(new, "t", "a.csv", "id\n1\n").await;
+    assert_eq!(sent.status, 403, "{}", sent.body);
+    assert_eq!(stored().await, 0);
+}
+
 rustango::two_tenants_test! {
     scenarios: [
         a_file_is_imported,
         a_lost_import_goes_on,
         only_who_may_imports,
+        rights_are_asked_again,
+        a_renamed_table_gets_the_rest,
+        a_table_with_rules_for_rows_has_no_import,
     ],
 }

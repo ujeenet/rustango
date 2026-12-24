@@ -156,6 +156,11 @@ pub(super) async fn detail(page: Page) -> Answer {
         (ready && page.ctx.holds(&row.name, "view") && page.ctx.holds(&row.name, right))
             .then(|| page.ctx.url(&format!("/{}{path}", row.name)))
     };
+    // The roles and who is in them are for those who may change that.
+    let sharing = match page.ctx.holds(TABLE, "change") {
+        true => sharing::of(&page, &row).await,
+        false => Value::Null,
+    };
     let values = json!({
         "id": id_of(&row), "name": row.name, "ready": ready, "columns": columns,
         "version": row.version, "indexes": indexes, "checks": checks, "used_by": used_by,
@@ -165,7 +170,7 @@ pub(super) async fn detail(page: Page) -> Answer {
         "may_finish": !ready && may_finish(&page, &row),
         "being_made": is_being_made(&row),
         "rows_url": rows("view", ""), "add_url": rows("add", "/new"),
-        "sharing": sharing::of(&page, &row).await, "choices": sharing::CHOICES,
+        "sharing": sharing, "choices": sharing::CHOICES,
     });
     page.render("detail.html", &label, values)
 }
@@ -306,8 +311,13 @@ fn may_finish(page: &Page, row: &DynTable) -> bool {
     let Some(pending) = &row.pending else {
         return false;
     };
-    let loses = |s: &DynStep| matches!(s, DynStep::DropTable | DynStep::DropColumn(_));
-    let loses = steps_of(&pending["steps"]).iter().any(loses);
+    let spec = |of: &str| serde_json::from_value::<DynModelSpec>(pending[of].clone()).ok();
+    let steps: Option<Vec<DynStep>> = serde_json::from_value(pending["steps"].clone()).ok();
+    let loses = match (spec("old"), spec("new"), steps) {
+        (None, Some(_), _) => false,
+        (Some(old), Some(new), Some(steps)) => steps.iter().any(|s| s.loses(&old, &new)),
+        _ => true,
+    };
     let right = match (pending["old"].is_null(), pending["new"].is_null()) {
         (true, _) => "add",
         (_, true) => "delete",

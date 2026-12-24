@@ -20,9 +20,12 @@ The first version as a crate of its own. It needs rustango 0.99.
   ones, or updates rows by a unique column. The page shows how far it is and can go on after a stop. It needs
   `Console::storage` and `Console::jobs`; `Console::max_upload` is 20 MB. The new table `dyn_upload` keeps the uploads: run
   `manage dynmodels sync` and migrate.
+- The import asks for the person's rights again before the first row and on each new try, and follows a table or a column
+  that got another name. A table with the app's own rules for single rows has no import.
 - The admin exports the rows a list shows as a CSV file, safe to open in a spreadsheet. It is sent while it is read.
 - A wrong row of a `CsvReport` says why in plain words, not in those of the database.
-- The history on a table's page also shows who was let in and who was not any more, read from the audit log.
+- The history on a table's page also shows who was let in and who was not any more, read from the audit log, to people who
+  may change the table or read that log. The choice who may see a table is shown only to those who may change it.
 - A row that breaks a rule is told which one, by its name and formula, in the admin and in the REST API. The database's own
   words stay in the log.
 - Names the pages make for indexes and rules follow a rename of the table or a column, and so do the database's own names

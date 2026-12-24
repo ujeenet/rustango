@@ -1265,6 +1265,35 @@ impl AppState {
         }
     }
 
+    /// What people call `model`: one row, and all of them.
+    pub(crate) fn labels(&self, model: &'static crate::core::ModelSchema) -> (String, String) {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return (label.to_owned(), label.to_owned());
+        }
+        let label = model.display_label().to_owned();
+        (label, model.display_label_plural().to_owned())
+    }
+
+    /// The name of `model` in an error.
+    pub(crate) fn name<'a>(&'a self, model: &'static crate::core::ModelSchema) -> &'a str {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return label;
+        }
+        model.name
+    }
+
+    /// `model` for a template: `label` and `label_plural` are for headings and
+    /// breadcrumbs, `table` for routing.
+    pub(crate) fn named(&self, model: &'static crate::core::ModelSchema) -> serde_json::Value {
+        let (label, label_plural) = self.labels(model);
+        serde_json::json!({
+            "name": self.name(model), "table": model.table, "label": label,
+            "label_plural": label_plural,
+        })
+    }
+
     /// Fields this user may not write on `action`.
     pub(crate) fn locked_fields(
         &self,

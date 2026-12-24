@@ -117,6 +117,11 @@
             "ty": "string"
           },
           {
+            "column": "person",
+            "nullable": false,
+            "ty": "json"
+          },
+          {
             "column": "report",
             "nullable": false,
             "ty": "json"
@@ -158,6 +163,16 @@
         "name": "dyn_upload",
         "scope": "tenant"
       },
+      "v": 1
+    },
+    {
+      "column": {
+        "column": "seen",
+        "nullable": true,
+        "ty": "i64"
+      },
+      "op": "add_column",
+      "table": "dyn_import",
       "v": 1
     }
   ],

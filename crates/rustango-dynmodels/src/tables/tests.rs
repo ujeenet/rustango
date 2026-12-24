@@ -783,13 +783,13 @@ async fn a_rule_over_a_hidden_column_is_not_told() {
     p.editor.create(&with_parts("ud_a"), "").await.unwrap();
     let rules = async |opts| {
         let m = p.editor.model("ud_a", opts).await.unwrap();
-        let all = m.schema.check_constraints.iter();
-        all.map(|c| c.says).collect::<Vec<_>>()
+        let all = m.links.rules.iter();
+        all.map(|r| r.says.clone()).collect::<Vec<_>>()
     };
     let open = rules(ReflectOptions::default()).await;
-    assert_eq!(open, [Some("\"Is positive\" (n > 0)")]);
+    assert_eq!(open, ["\"Is positive\" (n > 0)"]);
     let hidden = rules(ReflectOptions::default().secret(&["n"])).await;
-    assert_eq!(hidden, []);
+    assert!(hidden.is_empty(), "{hidden:?}");
 }
 
 /// The names go on, or come back, with the rename.

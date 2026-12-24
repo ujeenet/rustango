@@ -22,6 +22,7 @@ mod reader;
 mod refresh;
 mod rights;
 mod sheet;
+pub(crate) mod since;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 #[cfg(all(test, feature = "sqlite"))]
@@ -269,11 +270,7 @@ impl TableEditor {
     /// # Errors
     /// The query failed.
     pub async fn history(&self, name: &str, limit: i64) -> Result<Vec<DynChange>, DynModelError> {
-        let rows = DynChange::objects()
-            .where_(DynChange::kind.is_in(models::KINDS.map(str::to_owned)))
-            .where_(DynChange::name.eq(name.to_owned()));
-        let rows = rows.order_by(&[("id", true)]).limit(limit);
-        Ok(rows.fetch(self.pool()).await?)
+        since::history(name, limit, self.pool()).await
     }
 
     /// The steps from `old` to `new`, after every check that needs no database.

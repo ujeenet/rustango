@@ -9,8 +9,11 @@ mod fixture;
 use fixture::Site;
 use rustango::sql::query_counter::QueryCounter;
 use rustango::sql::Pool;
-use rustango::testkit::matrix::{fresh_table, live_lock, Backend};
-use rustango_dynmodels::{DynChange, DynTable};
+use rustango::testkit::matrix::{drop_table, fresh_table, live_lock, Backend};
+use rustango_dynmodels::{
+    DynChange, DynColumn, DynIdent, DynModelSpec, DynOnDelete, DynTable, DynType, ReflectOptions,
+    TableEditor,
+};
 
 const PAGES: [&str; 3] = ["/", "/__docs", "/dyn_change"];
 
@@ -49,5 +52,102 @@ async fn a_page_pays_one_query_for_the_side_menu() {
     fixture::console();
     for (b, pool, n) in before {
         assert_eq!(queries(&pool).await, n.map(|n| n + 1), "{b:?}");
+    }
+}
+
+/// A table with ten links costs as much as one with none, but for the rows of
+/// the links; and a new label leaks nothing.
+#[cfg(feature = "tables")]
+#[tokio::test]
+async fn ten_links_cost_a_few_queries() {
+    let _g = live_lock().lock().await;
+    fixture::console();
+    for b in [Backend::Postgres, Backend::MySql, Backend::Sqlite] {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("ten_links_cost_a_few_queries");
+            continue;
+        };
+        fresh_table::<DynTable>(&pool).await;
+        fresh_table::<DynChange>(&pool).await;
+        rustango::orm::audit::ensure_table(&pool).await.unwrap();
+        let name = |n: String| DynIdent::new(n).unwrap();
+        let id = || DynColumn::id(DynIdent::column("id").unwrap());
+        for t in ["ud_many".to_owned(), "ud_none".to_owned()]
+            .into_iter()
+            .chain((0..10).map(|n| format!("ud_to{n}")))
+        {
+            drop_table(&pool, &t).await;
+        }
+        let tables = TableEditor::new(&fixture::rules(), &pool).unwrap();
+        let mut many = vec![id()];
+        for n in 0..10 {
+            let to = name(format!("ud_to{n}"));
+            let mut columns = vec![id()];
+            let text = DynColumn::new(DynIdent::column("name").unwrap(), DynType::String);
+            columns.push(text.max_length(20));
+            if n > 0 {
+                let before = name(format!("ud_to{}", n - 1));
+                let link = DynColumn::new(DynIdent::column("before_id").unwrap(), DynType::I64);
+                let link = link.references(before, DynOnDelete::Restrict).nullable();
+                columns.push(link);
+            }
+            tables
+                .create(&DynModelSpec::new(to.clone(), columns), "")
+                .await
+                .unwrap();
+            let link = DynIdent::column(format!("to{n}_id")).unwrap();
+            let link = DynColumn::new(link, DynType::I64);
+            many.push(link.references(to, DynOnDelete::Restrict).nullable());
+        }
+        let many = DynModelSpec::new(name("ud_many".into()), many);
+        tables.create(&many, "Many").await.unwrap();
+        let none = DynModelSpec::new(name("ud_none".into()), vec![id()]);
+        tables.create(&none, "None").await.unwrap();
+        for t in ["ud_many", "ud_none"] {
+            let model = tables.model(t, ReflectOptions::default()).await.unwrap();
+            let mut row = serde_json::Map::new();
+            if t == "ud_many" {
+                let to = tables.model("ud_to0", ReflectOptions::default()).await;
+                let one = serde_json::json!({ "name": "Zero" });
+                let one = to.unwrap().insert(one.as_object().unwrap(), &pool).await;
+                row.insert("to0_id".into(), one.unwrap().get("id").unwrap().clone());
+            }
+            model.insert(&row, &pool).await.unwrap();
+        }
+        let app = rustango::admin::Builder::new(pool.clone()).admin_prefix("");
+        let site = Site::new(app.build(), "", String::new());
+        assert!(site.ok("/ud_many").await.contains("Zero"), "{b:?}");
+        let count = async |page: String| {
+            QueryCounter::scope(async {
+                site.ok(&page).await;
+                QueryCounter::current()
+            })
+            .await
+        };
+        for page in ["", "/1", "/new", "/__data/export"] {
+            let many = count(format!("/ud_many{page}")).await;
+            let none = count(format!("/ud_none{page}")).await;
+            println!("{b:?} `{page}`: {many} queries with ten links, {none} without");
+            // One for the ten spec rows, and one for the rows of each link.
+            let links = match page {
+                "/__data/export" => 0,
+                _ => 10,
+            };
+            let specs = if links == 0 { 2 } else { 1 };
+            assert!(
+                many <= none + specs + links,
+                "{b:?} {page}: {many} and {none}"
+            );
+        }
+
+        let leaked = rustango::__dynmodels::leaked_bytes();
+        for n in 0..5 {
+            let label = format!("Label {n}");
+            tables.set_label(&many.table, &label).await.unwrap();
+            assert!(site.ok("/ud_many").await.contains(&label), "{b:?}");
+            site.ok("/ud_many/new").await;
+        }
+        assert_eq!(rustango::__dynmodels::leaked_bytes(), leaked, "{b:?}");
+        drop_table(&pool, "ud_many").await;
     }
 }

@@ -10,6 +10,7 @@ use super::columns::first_up;
 use super::*;
 use crate::check::not_in_formula;
 use crate::formula::{fit, lower, lower_condition, DynResult, Source};
+use crate::resolvers::ForAdmin;
 use crate::text::Asked;
 use crate::{aggregates, DynColumn, DynCondition, DynExpr, DynFunction, DynValue, DynWhen};
 
@@ -131,8 +132,9 @@ impl FormulaBox {
     ) -> Result<(), Wrong> {
         let broke = |e: DynModelError| page.explain(&e);
         let pool = page.pool();
-        let found = page.console.specs.for_admin(&t.row.name, pool).await;
-        let Some(model) = found.map_err(broke)? else {
+        let specs = &page.console.specs;
+        let found = specs.for_admin(&t.row.name, &|_| false, pool).await;
+        let Some(ForAdmin { model, .. }) = found.map_err(broke)? else {
             return Err(page.explain(&DynModelError::NotFound {
                 table: t.row.name.clone(),
             }));

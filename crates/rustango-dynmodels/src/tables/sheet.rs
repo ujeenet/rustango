@@ -1,5 +1,6 @@
 //! A CSV file read line by line, with limits, and the types its columns fit.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 
 use crate::{DynColumn, DynIdent, DynModelError, DynType};
@@ -106,6 +107,7 @@ impl<R: Read> Sheet<R> {
         delimiter: u8,
         max_line: u64,
         max_bytes: u64,
+        max_headers: usize,
     ) -> Result<Self, DynModelError> {
         let lines = Lines {
             file,
@@ -130,6 +132,13 @@ impl<R: Read> Sheet<R> {
         };
         let first = sheet.next()?.ok_or_else(|| wrong(1, "the file is empty"))?;
         let cells = first.cells.map_err(|why| wrong(first.line, why))?;
+        if cells.len() > max_headers {
+            let why = format!(
+                "it has {} columns, and {max_headers} is the most",
+                cells.len()
+            );
+            return Err(wrong(first.line, why));
+        }
         sheet.headers = cells.iter().map(|h| h.trim().to_owned()).collect();
         Ok(sheet)
     }
@@ -182,6 +191,9 @@ impl<R: Read> Sheet<R> {
 /// the same.
 pub(super) fn column_names(headers: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(headers.len());
+    let mut taken = HashSet::new();
+    // The number to try next for each name.
+    let mut next: HashMap<String, usize> = HashMap::new();
     for (i, header) in headers.iter().enumerate() {
         let words = header.split(|c: char| !c.is_ascii_alphanumeric());
         let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
@@ -194,10 +206,10 @@ pub(super) fn column_names(headers: &[String]) -> Vec<String> {
         name.truncate(50);
         let name = name.trim_end_matches('_').to_owned();
         let mut free = name.clone();
-        let mut n = 2;
-        while out.contains(&free) {
+        let n = next.entry(name.clone()).or_insert(2);
+        while !taken.insert(free.clone()) {
             free = format!("{name}_{n}");
-            n += 1;
+            *n += 1;
         }
         out.push(free);
     }

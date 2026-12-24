@@ -1,5 +1,7 @@
 //! SQL writer & executor errors.
 
+#[cfg(feature = "_dynmodels")]
+use crate::__dynmodels::RuleText;
 use crate::core::QueryError;
 
 /// Raised while lowering a `SelectQuery` to a parameterized statement.
@@ -672,11 +674,7 @@ fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
 
 /// The check in a SQLite (`CHECK constraint failed: x`), MySQL (`Check
 /// constraint 'x' is violated.`) or MariaDB (``CONSTRAINT `x` failed for …``) message.
-#[cfg(any(
-    feature = "admin",
-    feature = "tenancy",
-    all(feature = "_dynmodels", feature = "_axum")
-))]
+#[cfg(feature = "_dynmodels")]
 fn violated_check_in(msg: &str) -> Option<&str> {
     if let Some(name) = msg.strip_prefix("CHECK constraint failed: ") {
         return Some(name);
@@ -689,17 +687,9 @@ fn violated_check_in(msg: &str) -> Option<&str> {
 }
 
 impl ExecError {
-    /// The rule of `model` that refused the write, when the model has words
-    /// for people about it. Never the driver's own.
-    #[cfg(any(
-        feature = "admin",
-        feature = "tenancy",
-        all(feature = "_dynmodels", feature = "_axum")
-    ))]
-    pub(crate) fn broken_rule(
-        &self,
-        model: &'static crate::core::ModelSchema,
-    ) -> Option<(String, &'static [&'static str])> {
+    /// The one of `rules` that refused the write.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn broken_rule<'r>(&self, rules: &'r [RuleText]) -> Option<&'r RuleText> {
         if self.refusal() != Some(Refusal::Check) {
             return None;
         }
@@ -709,25 +699,18 @@ impl ExecError {
         let name = db
             .constraint()
             .or_else(|| violated_check_in(db.message()))?;
-        let rule = model.check_constraints.iter().find(|c| c.name == name)?;
-        Some((
-            format!("This breaks the rule {}.", rule.says?),
-            rule.columns,
-        ))
+        rules.iter().find(|r| r.name == name)
     }
 
-    /// Why the values of a row of `model` were refused, for people; `None` for
-    /// any other error.
+    /// Why the values of a row were refused, for people; `None` for any other
+    /// error. `rules` are those of its table.
     #[cfg(all(feature = "_dynmodels", feature = "_axum"))]
-    pub(crate) fn refused_values(
-        &self,
-        model: &'static crate::core::ModelSchema,
-    ) -> Option<String> {
+    pub(crate) fn refused_values(&self, rules: &[RuleText]) -> Option<String> {
         if !self.is_refused_value() {
             return None;
         }
-        if let Some((says, _)) = self.broken_rule(model) {
-            return Some(says);
+        if let Some(rule) = self.broken_rule(rules) {
+            return Some(rule.message());
         }
         let words = self.refusal().map(Refusal::message);
         Some(
@@ -1273,19 +1256,20 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
 
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 tokio::task_local! {
-    /// The runtime model a request serves, and whether it is out of date.
-    static SERVED: (&'static crate::core::ModelSchema, std::cell::Cell<bool>);
+    /// The rules of the runtime model a request serves, and whether the model
+    /// is out of date.
+    static SERVED: (std::sync::Arc<[RuleText]>, std::cell::Cell<bool>);
 }
 
-/// Run `fut`, which serves the runtime `model`, and say whether it met an
+/// Run `fut`, which serves a runtime model with `rules`, and say whether it met an
 /// error [`ExecError::is_stale_schema`].
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) async fn watch_stale<F: std::future::Future>(
-    model: &'static crate::core::ModelSchema,
+    rules: std::sync::Arc<[RuleText]>,
     fut: F,
 ) -> (F::Output, bool) {
     SERVED
-        .scope((model, std::cell::Cell::new(false)), async {
+        .scope((rules, std::cell::Cell::new(false)), async {
             let out = fut.await;
             (out, SERVED.with(|(_, stale)| stale.get()))
         })
@@ -1307,9 +1291,8 @@ pub(crate) fn note_stale(e: &ExecError) {
 pub(crate) fn broken_rule_here(e: &ExecError) -> Option<String> {
     #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     return SERVED
-        .try_with(|(model, _)| e.broken_rule(model))
-        .ok()?
-        .map(|(says, _)| says);
+        .try_with(|(rules, _)| e.broken_rule(rules).map(RuleText::message))
+        .ok()?;
     #[cfg(not(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy"))))]
     {
         let _ = e;

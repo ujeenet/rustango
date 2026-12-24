@@ -1928,31 +1928,13 @@ pub struct CheckConstraint {
     pub name: &'static str,
     /// Raw SQL boolean expression placed inside `CHECK ( … )`.
     pub expr: &'static str,
-    /// What it asks, for the person whose row breaks it; `None` keeps the
-    /// constraint out of what they read.
-    pub says: Option<&'static str>,
-    /// The columns [`Self::says`] is about.
-    pub columns: &'static [&'static str],
 }
 
 impl CheckConstraint {
     /// A `CHECK (expr)` constraint named `name`.
     #[must_use]
     pub const fn new(name: &'static str, expr: &'static str) -> Self {
-        Self {
-            name,
-            expr,
-            says: None,
-            columns: &[],
-        }
-    }
-
-    /// A refused row says `says`, at the fields of `columns`.
-    #[must_use]
-    pub const fn says(mut self, says: &'static str, columns: &'static [&'static str]) -> Self {
-        self.says = Some(says);
-        self.columns = columns;
-        self
+        Self { name, expr }
     }
 }
 

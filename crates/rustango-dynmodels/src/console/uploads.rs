@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustango::core::Column as _;
+use rustango::__dynmodels::app_judges_rows;
+use rustango::core::{Column as _, Relation};
 use rustango::jobs::{Job, JobCtx, JobError, JobRegistry};
 use rustango::orm::audit::AuditOp;
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
@@ -13,8 +14,10 @@ use rustango::storage::StorageError;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::rights::Person;
 use super::words::explain;
 use super::{rights, Console};
+use crate::tables::since::Since;
 use crate::{
     CsvImport, CsvReport, DynImport, DynModel, DynModelError, DynState, DynTable, DynUpload,
     DynUploadState,
@@ -51,6 +54,9 @@ pub(super) struct Choices {
     /// Counts the saves of these choices: what was read with others is no part
     /// of this import.
     pub(super) round: u32,
+    /// The newest entry of the history when they were made: a rename after it
+    /// is followed.
+    pub(super) seen: i64,
 }
 
 impl Choices {
@@ -60,6 +66,49 @@ impl Choices {
 
     pub(super) fn json(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or_default()
+    }
+
+    /// These choices with the names that the columns of `table` have now.
+    ///
+    /// # Errors
+    /// The table is another one, or a chosen column is gone.
+    pub(super) async fn renamed(&self, table: &DynTable, pool: &Pool) -> Result<Self, Stop> {
+        let since = Since::read(&table.name, self.seen, pool).await?;
+        let since = since.ok_or_else(|| {
+            Stop::Never(
+                "This is a new table with the name of the old one. Upload the file again."
+                    .to_owned(),
+            )
+        })?;
+        let now = |name: &String| {
+            since.now(name).ok_or_else(|| {
+                Stop::Never(format!(
+                    "The column `{name}` was dropped after the columns were chosen. Start a new \
+                     import."
+                ))
+            })
+        };
+        let mut out = self.clone();
+        for (_, to) in &mut out.columns {
+            *to = to.as_ref().map(now).transpose()?;
+        }
+        out.by = self.by.iter().map(now).collect::<Result<_, _>>()?;
+        Ok(out)
+    }
+
+    /// The codenames a person needs to import so into `model`.
+    fn needs(&self, table: &str, model: &DynModel) -> Vec<String> {
+        let mut out = vec![format!("{table}.view"), format!("{table}.add")];
+        if !self.by.is_empty() {
+            out.push(format!("{table}.change"));
+        }
+        let chosen = self.columns.iter().filter_map(|(_, to)| to.as_ref());
+        for f in chosen.filter_map(|to| model.columns().find(|f| f.column == to)) {
+            if let Some(Relation::Fk { to, .. } | Relation::O2O { to, .. }) = f.relation {
+                out.push(format!("{to}.view"));
+            }
+        }
+        out
     }
 
     pub(super) fn import(&self, row: &DynUpload) -> CsvImport {
@@ -267,6 +316,8 @@ impl Console {
         pool: &Pool,
     ) -> Result<(DynTable, CsvReport), Stop> {
         let (table, model) = self.target(row, pool).await?;
+        let choices = &choices.renamed(&table, pool).await?;
+        may_still(row, choices, &table, &model, pool).await?;
         let file = self.file(row).await?;
         let read = Arc::new(AtomicU64::new(0));
         let file = Counted(Cursor::new(file), Arc::clone(&read));
@@ -304,8 +355,8 @@ impl Console {
             Stop::Never(why.to_owned())
         };
         let table = table.into_iter().next().ok_or_else(gone)?;
-        let model = self.specs.for_admin(&table.name, pool).await?;
-        Ok((table, model.ok_or_else(gone)?))
+        let found = self.specs.for_admin(&table.name, &|_| false, pool).await?;
+        Ok((table, found.ok_or_else(gone)?.model))
     }
 
     /// The bytes of the file; an upload is never larger than the limit.
@@ -322,6 +373,33 @@ impl Console {
         })
     }
 }
+
+/// Whether who gave the file may still import it: a job runs later than its page.
+async fn may_still(
+    row: &DynUpload,
+    choices: &Choices,
+    table: &DynTable,
+    model: &DynModel,
+    pool: &Pool,
+) -> Result<(), Stop> {
+    if app_judges_rows(&table.name) {
+        return Err(Stop::Never(JUDGED.to_owned()));
+    }
+    let person = serde_json::from_value::<Person>(row.person.clone());
+    let person = person.map_err(|e| Stop::Later(format!("who gave the file: {e}")))?;
+    let lacks = person.lacks(&choices.needs(&table.name, model), pool).await;
+    match lacks.map_err(Stop::Later)? {
+        None => Ok(()),
+        Some(codename) => Err(Stop::Never(format!(
+            "Who gave the file may not import it any more: they need the right `{codename}`."
+        ))),
+    }
+}
+
+/// Why there is no import for such a table.
+pub(super) const JUDGED: &str =
+    "The app has its own rules for the rows of this table, and an import cannot ask them for each \
+     row. Add the rows one by one.";
 
 /// Why an import ended without its rows.
 pub(super) enum Stop {

@@ -1,19 +1,23 @@
 //! Rows from a CSV file: upload it, choose its columns, look, and let a job
 //! save them.
 
+use std::sync::Arc;
+
 use axum::extract::{DefaultBodyLimit, Multipart};
-use rustango::__dynmodels::admin_rows;
+use rustango::__dynmodels::{admin_rows, app_judges_rows};
 use rustango::core::{Column as _, FieldSchema, Relation, WhereExpr};
 use rustango::jobs::{Dispatch, JobSink as _};
 use rustango::sql::{atomic, FetcherPool as _};
 use rustango::storage::uploads::{save_uploads, UploadConfig, UploadError};
 use rustango::Auto;
 
+use super::super::rights::Person;
 use super::super::uploads::{
-    self, csv_text, delimiter, find, turn, Choices, ImportRows, Stop, FOLDER, SPLITS,
+    self, csv_text, delimiter, find, turn, Choices, ImportRows, Stop, FOLDER, JUDGED, SPLITS,
 };
 use super::rows::{splits, Rows};
 use super::*;
+use crate::tables::since::last_change;
 use crate::{CsvImport, CsvPreview, CsvReport, DynModel, DynUpload, DynUploadState as State};
 
 /// Rows the preview checks, and those it shows.
@@ -28,9 +32,9 @@ const AROUND: usize = 64 << 10;
 
 /// The queue of the database this admin works on.
 enum Queue {
-    One(std::sync::Arc<rustango::jobs::DatabaseJobQueue>),
+    One(Arc<rustango::jobs::DatabaseJobQueue>),
     #[cfg(feature = "tenancy")]
-    Tenant(std::sync::Arc<rustango::jobs::TenantQueue>),
+    Tenant(Arc<rustango::jobs::TenantQueue>),
 }
 
 impl Queue {
@@ -40,10 +44,10 @@ impl Queue {
         if page.ctx.is_tenant_admin() {
             let queue = known.get::<rustango::jobs::TenantJobs>()?.on(&page.ctx);
             queue.tenant()?;
-            return Some(Self::Tenant(std::sync::Arc::new(queue)));
+            return Some(Self::Tenant(Arc::new(queue)));
         }
-        let queue = known.get::<std::sync::Arc<rustango::jobs::DatabaseJobQueue>>()?;
-        Some(Self::One(std::sync::Arc::clone(queue)))
+        let queue = known.get::<Arc<rustango::jobs::DatabaseJobQueue>>()?;
+        Some(Self::One(Arc::clone(queue)))
     }
 
     async fn push(&self, job: &ImportRows) -> Result<(), String> {
@@ -92,6 +96,9 @@ impl Rows {
             let why = "You may not add rows to this table.";
             return Err(alert(&self.page.ctx, StatusCode::FORBIDDEN, why));
         }
+        if app_judges_rows(&self.row.name) {
+            return Err(alert(&self.page.ctx, StatusCode::FORBIDDEN, JUDGED));
+        }
         let post = req.method() == Method::POST;
         let Some(id) = name.strip_prefix('/') else {
             return match post {
@@ -124,7 +131,8 @@ impl Rows {
     /// Who uploaded a file may see it, and a superuser.
     fn is_mine(&self, upload: &DynUpload) -> bool {
         let who = self.page.who.as_ref();
-        who.is_none_or(|w| w.is_superuser) || upload.who == name_of(who)
+        let person = json!(Person::of(&self.page.parts));
+        who.is_none_or(|w| w.is_superuser) || upload.person == person
     }
 
     fn url_of(&self, upload: &DynUpload) -> String {
@@ -209,6 +217,7 @@ impl Rows {
             size: i64::try_from(file.size_bytes).unwrap_or(i64::MAX),
             done: 0,
             who: name_of(self.page.who.as_ref()),
+            person: json!(Person::of(&self.page.parts)),
             choices: json!({}),
             state: State::Draft,
             why: String::new(),
@@ -265,13 +274,12 @@ impl Rows {
     }
 
     /// The first choice: each header goes to the column of its name.
-    fn guess(&self, upload: &DynUpload, file: &[u8]) -> Result<Choices, String> {
+    async fn guess(&self, upload: &DynUpload, file: &Arc<Vec<u8>>) -> Result<Choices, String> {
         let split = split_of(file);
         let how = CsvImport::new()
             .delimiter(delimiter(split))
             .max_bytes(upload.size.unsigned_abs());
-        let look = how.preview(&self.model, file, 0);
-        let look = look.map_err(|e| csv_text(&e))?;
+        let look = self.preview(how, file, 0).await?;
         let fields = self.fields();
         let open = |c: &String| fields.iter().any(|f| f.column == c);
         let columns = look.columns.into_iter();
@@ -302,17 +310,21 @@ impl Rows {
         wrong: Option<Wrong>,
     ) -> Answer {
         let file = self.page.console.file(upload).await;
-        let file = file.map_err(|stop| self.no_file(stop))?;
-        let stored = Choices::of(upload);
-        let stored = Some(stored).filter(|c| !c.columns.is_empty());
+        let file = Arc::new(file.map_err(|stop| self.no_file(stop))?);
+        let stored = Some(Choices::of(upload)).filter(|c| !c.columns.is_empty());
+        // With a column that is gone, or another table, they are chosen anew.
+        let stored = match stored {
+            Some(c) => c.renamed(&self.row, self.page.pool()).await.ok(),
+            None => None,
+        };
         let (choices, look) = match picked.or(stored) {
             Some(choices) => {
-                let look = self.look(upload, &choices, &file);
+                let look = self.look(upload, &choices, &file).await;
                 (choices, look)
             }
-            None => match self.guess(upload, &file) {
+            None => match self.guess(upload, &file).await {
                 Ok(choices) => {
-                    let look = self.look(upload, &choices, &file);
+                    let look = self.look(upload, &choices, &file).await;
                     (choices, look)
                 }
                 Err(why) => (Choices::default(), Err(why)),
@@ -357,14 +369,38 @@ impl Rows {
         self.draw("import_columns.html", "Import", values, status)
     }
 
-    fn look(
+    async fn look(
         &self,
         upload: &DynUpload,
         choices: &Choices,
-        file: &[u8],
+        file: &Arc<Vec<u8>>,
     ) -> Result<CsvPreview, String> {
-        let look = choices.import(upload).preview(&self.model, file, CHECKED);
+        self.preview(choices.import(upload), file, CHECKED).await
+    }
+
+    /// Reading a file is long work, so no other request waits for it.
+    async fn preview(
+        &self,
+        how: CsvImport,
+        file: &Arc<Vec<u8>>,
+        rows: usize,
+    ) -> Result<CsvPreview, String> {
+        let (model, file) = (self.model.clone(), Arc::clone(file));
+        let look = move || how.preview(&model, file.as_slice(), rows);
+        let look = tokio::task::spawn_blocking(look).await;
+        let look = look.map_err(|e| {
+            tracing::error!(target: "rustango::dynmodels", error = %e, "a look at an upload");
+            "The file could not be read.".to_owned()
+        })?;
         look.map_err(|e| csv_text(&e))
+    }
+
+    /// Why the import cannot go on with the table as it is now.
+    fn stopped(&self, stop: Stop) -> Response {
+        match stop {
+            Stop::Never(why) => alert(&self.page.ctx, StatusCode::CONFLICT, &why),
+            stop => self.no_file(stop),
+        }
     }
 
     fn no_file(&self, stop: Stop) -> Response {
@@ -383,15 +419,23 @@ impl Rows {
     /// never from the form.
     async fn posted(&self, upload: &DynUpload) -> Result<Result<Choices, Wrong>, Response> {
         let file = self.page.console.file(upload).await;
-        let file = file.map_err(|stop| self.no_file(stop))?;
+        let file = Arc::new(file.map_err(|stop| self.no_file(stop))?);
         let old = Choices::of(upload);
+        let seen = last_change(self.page.pool()).await;
+        let seen = seen.map_err(|e| self.page.refused(&e))?;
+        // The columns below are those of `self.row`.
+        let now = self.page.tables.get(&self.row.name).await;
+        if now.map_err(|e| self.page.refused(&e))?.version != self.row.version {
+            let table = self.row.name.clone();
+            return Ok(Err(self.page.explain(&DynModelError::Stale { table })));
+        }
         let split = self.page.posted("split");
         let how = CsvImport::new()
             .delimiter(delimiter(split))
             .max_bytes(upload.size.unsigned_abs());
-        let look = match how.preview(&self.model, &*file, 0) {
+        let look = match self.preview(how, &file, 0).await {
             Ok(look) => look,
-            Err(e) => return Ok(Err(unfit(csv_text(&e)))),
+            Err(why) => return Ok(Err(unfit(why))),
         };
         let fields = self.fields();
         // Another split makes other columns, so the lists do not fit them.
@@ -419,6 +463,7 @@ impl Rows {
                 .collect(),
             keep_good: self.page.posted("rows") == "good",
             round: old.round + 1,
+            seen,
         }))
     }
 
@@ -464,11 +509,20 @@ impl Rows {
                 self.start(upload, was).await
             }
             act @ ("again" | "good") if was == State::Failed || is_silent(&upload) => {
-                let mut choices = Choices::of(&upload);
+                let stored = Choices::of(&upload);
+                let choices = stored.renamed(&self.row, self.page.pool()).await;
+                let mut choices = choices.map_err(|stop| self.stopped(stop))?;
+                let fields = self.fields();
+                let mut chosen = choices.columns.iter().filter_map(|(_, to)| to.as_ref());
+                if let Some(c) = chosen.find(|to| !fields.iter().any(|f| f.column == *to)) {
+                    let why = format!("You may not fill the column `{c}` any more.");
+                    return Err(alert(&self.page.ctx, StatusCode::FORBIDDEN, &why));
+                }
                 if !choices.by.is_empty() && !self.keys().await?.contains(&choices.by.join(",")) {
                     let why = "You may not change the rows of this table any more.";
                     return Err(alert(&self.page.ctx, StatusCode::FORBIDDEN, why));
                 }
+                choices = stored;
                 choices.keep_good |= act == "good";
                 upload.choices = choices.json();
                 self.start(upload, was).await

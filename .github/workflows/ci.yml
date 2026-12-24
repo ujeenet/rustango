@@ -2093,6 +2093,7 @@ jobs:
           binary(=console_import_tri) |
           binary(=console_staff_tri) |
           binary(=console_queries_tri) |
+          binary(=console_own_rights_tri) |
           binary(=schedules_tenants_tri) |
           binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |

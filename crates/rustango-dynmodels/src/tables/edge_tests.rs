@@ -26,7 +26,7 @@ fn a_long_file_has_no_long_line() {
         let csv = CsvImport::new().max_line(1000);
         let columns = csv.columns(file(text.clone())).unwrap();
         assert_eq!(columns.len(), 2);
-        let mut sheet = sheet::Sheet::open(file(text.clone()), b',', 1000, 1 << 30).unwrap();
+        let mut sheet = sheet::Sheet::open(file(text.clone()), b',', 1000, 1 << 30, 9).unwrap();
         let mut lines = 0;
         while let Some(line) = sheet.next().unwrap_or_else(|e| panic!("{end:?}: {e}")) {
             lines += 1;
@@ -35,7 +35,7 @@ fn a_long_file_has_no_long_line() {
         assert_eq!(lines, 60_000);
         // An open quote after all of them is still one line too long.
         let open = format!("{text}\"open{end}{}", format!("x,1{end}").repeat(5000));
-        let mut sheet = sheet::Sheet::open(file(open), b',', 1000, 1 << 30).unwrap();
+        let mut sheet = sheet::Sheet::open(file(open), b',', 1000, 1 << 30, 9).unwrap();
         let why = loop {
             match sheet.next() {
                 Ok(Some(_)) => {}

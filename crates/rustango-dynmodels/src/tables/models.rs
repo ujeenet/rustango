@@ -184,6 +184,8 @@ pub struct DynImport {
     pub read_rows: i64,
     /// Tells this file from another one.
     pub mark: i64,
+    /// The newest [`DynChange`] when it began: its columns may be renamed.
+    pub seen: Option<i64>,
     /// A [`crate::CsvReport`].
     pub report: Value,
     pub finished: bool,
@@ -229,6 +231,8 @@ pub struct DynUpload {
     pub done: i64,
     #[rustango(max_length = 150)]
     pub who: String,
+    /// The same user for the program, which asks for their rights again.
+    pub person: Value,
     /// How to read it, as the pages keep it.
     pub choices: Value,
     #[rustango(text_enum, max_length = 16)]

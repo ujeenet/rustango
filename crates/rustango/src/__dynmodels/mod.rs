@@ -35,8 +35,8 @@ mod web;
 pub(crate) use admin::admin_tables;
 #[cfg(feature = "admin")]
 pub use admin::{
-    admin_rows, install_admin_tables, AdminButton, AdminFound, AdminRows, AdminTableError,
-    AdminTableName, AdminTables,
+    admin_rows, app_judges_rows, held_now, install_admin_tables, AdminButton, AdminFound,
+    AdminRows, AdminTable, AdminTableError, AdminTableName, AdminTables, HeldNow,
 };
 pub use ddl::{
     answer_cell, apply_change, column_slot, fk_constraint_name, query_slot, server_version,
@@ -473,13 +473,31 @@ pub struct LiveIndex {
     pub partial: bool,
 }
 
-/// Why the database refused the values of a row of `model`, for people; `None`
-/// for any other error. Another row may still go in.
+/// One rule of a table in words, for the person whose row breaks it. Passed
+/// with each request: a text that people type is never leaked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleText {
+    /// The constraint's name in the database.
+    pub name: String,
+    pub says: String,
+    /// The columns it is about.
+    pub columns: Vec<String>,
+}
+
+impl RuleText {
+    #[cfg(feature = "_axum")]
+    pub(crate) fn message(&self) -> String {
+        format!("This breaks the rule {}.", self.says)
+    }
+}
+
+/// Why the database refused the values of a row of a table with `rules`, for
+/// people; `None` for any other error. Another row may still go in.
 /// Here because the codes of the drivers are read in the core only.
 #[cfg(feature = "_axum")]
 #[must_use]
-pub fn refused_values(e: &ExecError, model: &'static ModelSchema) -> Option<String> {
-    e.refused_values(model)
+pub fn refused_values(e: &ExecError, rules: &[RuleText]) -> Option<String> {
+    e.refused_values(rules)
 }
 
 /// Why `text` cannot be a value of `field`, in words that follow its name;

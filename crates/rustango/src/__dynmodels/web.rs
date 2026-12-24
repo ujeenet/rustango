@@ -8,8 +8,8 @@ use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt as _;
 
-use super::{DdlTarget, TenantPin};
-use crate::api::viewset::{PinnedRequest, StaleSchema, ThrottleStore, ViewSet};
+use super::{DdlTarget, RuleText, TenantPin};
+use crate::api::viewset::{PinnedRequest, RuntimePin, StaleSchema, ThrottleStore, ViewSet};
 use crate::auth::access::{check_codenames, Caller, Need, Outcome, RequestPerms};
 use crate::core::{JsonAs, ModelSchema};
 use crate::sql::Pool;
@@ -198,11 +198,20 @@ impl Throttle {
 }
 
 /// A ViewSet over a runtime schema. It mounts only on the pin's pool, decodes
-/// strictly and refuses unknown body keys.
+/// strictly and refuses unknown body keys. `rules` are those of its table.
 #[must_use]
-pub fn viewset(schema: &'static ModelSchema, fields: &[&str], pin: &TenantPin) -> ViewSet {
+pub fn viewset(
+    schema: &'static ModelSchema,
+    fields: &[&str],
+    pin: &TenantPin,
+    rules: Arc<[RuleText]>,
+) -> ViewSet {
     ViewSet::for_model(schema, fields)
-        .pinned(pin.pool.clone(), pin.schema.clone())
+        .pinned(RuntimePin {
+            pool: pin.pool.clone(),
+            schema: pin.schema.clone(),
+            rules,
+        })
         .strict_bodies(true)
 }
 

@@ -154,6 +154,13 @@ impl DynModelSpec {
         self.source.as_ref().is_some_and(DynSource::is_view)
     }
 
+    /// The tables its columns point to; one may be there twice.
+    #[cfg(feature = "console")]
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &str> {
+        let links = self.columns.iter().filter_map(|c| c.references.as_ref());
+        links.map(|r| r.table.as_str())
+    }
+
     /// The first key column.
     #[must_use]
     pub fn key(&self) -> Option<&DynColumn> {

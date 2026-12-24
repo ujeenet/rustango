@@ -17,7 +17,8 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 use rustango::__dynmodels::{
-    install_admin_tables, AdminButton, AdminFound, AdminTableError, AdminTableName, AdminTables,
+    install_admin_tables, AdminButton, AdminFound, AdminTable, AdminTableError, AdminTableName,
+    AdminTables,
 };
 use rustango::admin::AdminViewCtx;
 use rustango::core::ModelSchema;
@@ -145,23 +146,33 @@ impl AdminTables for Console {
     fn find<'a>(
         &'a self,
         table: &'a str,
+        linked: &'a (dyn Fn(&str) -> bool + Send + Sync),
         pool: &'a Pool,
-    ) -> AdminFound<'a, Option<&'static ModelSchema>> {
+    ) -> AdminFound<'a, Option<AdminTable>> {
         Box::pin(async move {
-            let found = self.specs.for_admin(table, pool).await;
+            let found = self.specs.for_admin(table, linked, pool).await;
             let found = found.map_err(|e| match e {
                 DynModelError::Busy { .. } | DynModelError::HalfDone { .. } => {
                     AdminTableError::Changing
                 }
                 DynModelError::SpecMismatch { column, why } if why.is_drift() => {
+                    let what = match column.is_empty() {
+                        true => "It is about a hidden column".to_owned(),
+                        false => format!("Column `{column}`: {why}"),
+                    };
                     AdminTableError::Shown(format!(
                         "The table `{table}` has changed and no longer fits its description. \
-                         Column `{column}`: {why}."
+                         {what}."
                     ))
                 }
                 e => AdminTableError::Logged(format!("runtime table `{table}`: {e}")),
             })?;
-            Ok(found.map(|m| m.schema()))
+            Ok(found.map(|t| AdminTable {
+                model: t.model.schema(),
+                label: t.label,
+                rules: t.model.links.rules.clone(),
+                linked: t.linked,
+            }))
         })
     }
 

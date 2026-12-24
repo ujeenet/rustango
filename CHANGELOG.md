@@ -6,7 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- `CheckConstraint::says(text, columns)`: the admin and a runtime table's REST API tell this text when a row breaks the check. Without it the answer is the general one, as before.
+- A runtime table's form and REST API tell which rule a row breaks, by the rule's name and formula. Other tables get the general answer, as before.
 
 ### Changed
 

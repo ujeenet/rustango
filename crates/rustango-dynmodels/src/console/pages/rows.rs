@@ -1,7 +1,7 @@
 //! The pages about all rows of one table, at `<admin>/{table}/__data/…`.
 
 use futures_util::stream;
-use rustango::__dynmodels::{admin_rows, AdminButton, AdminRows};
+use rustango::__dynmodels::{admin_rows, app_judges_rows, AdminButton, AdminRows};
 use rustango::core::ModelSchema;
 
 use super::super::uploads::{delimiter, SPLITS};
@@ -16,7 +16,7 @@ pub(in super::super) fn buttons(table: &str, ctx: &AdminViewCtx) -> Vec<AdminBut
         filtered,
     };
     let mut all = Vec::new();
-    if ctx.holds(table, "add") {
+    if ctx.holds(table, "add") && !app_judges_rows(table) {
         all.push(button("Import", "import", false));
     }
     all.push(button("Export", "export", true));
@@ -75,10 +75,11 @@ impl Rows {
     async fn of(page: Page, table: &'static ModelSchema) -> Result<Self, Response> {
         let refused = |e: DynModelError| page.refused(&e);
         let row = page.tables.get(table.table).await.map_err(refused)?;
-        let model = page.console.specs.for_admin(table.table, page.pool()).await;
-        let model = model.map_err(refused)?;
+        let specs = &page.console.specs;
+        let found = specs.for_admin(table.table, &|_| false, page.pool()).await;
+        let found = found.map_err(refused)?;
         let gone = || page.gone("There is no such table. It may have been dropped.");
-        let model = model.ok_or_else(gone)?;
+        let model = found.ok_or_else(gone)?.model;
         Ok(Self { page, row, model })
     }
 

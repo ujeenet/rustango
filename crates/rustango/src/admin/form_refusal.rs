@@ -47,9 +47,9 @@ impl FormRefusal {
             .then(|| Self::about(field, " cannot be `.` or `..`: no page could show the row."))
     }
 
-    /// Another row of `model` holds the key made of `columns`; with none
-    /// known, the refusal names no field.
-    pub(crate) fn taken(model: &'static ModelSchema, columns: &[&str]) -> Self {
+    /// Another row of `model`, called `label`, holds the key made of `columns`;
+    /// with none known, the refusal names no field.
+    pub(crate) fn taken(model: &'static ModelSchema, label: &str, columns: &[&str]) -> Self {
         let fields: Vec<&FieldSchema> = columns
             .iter()
             .filter_map(|c| model.field_by_column(c))
@@ -60,7 +60,7 @@ impl FormRefusal {
             let labels: Vec<String> = fields.iter().map(|f| caption(f)).collect();
             format!("this {}", labels.join(" and "))
         };
-        let message = format!("A {} with {which} already exists.", model.name);
+        let message = format!("A {label} with {which} already exists.");
         Self::at(model, columns, message)
     }
 
