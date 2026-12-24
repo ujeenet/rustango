@@ -12,7 +12,7 @@ use rustango::auth::permissions::{
 };
 use rustango::auth::UserId;
 use rustango::orm::audit::{self, AuditFilter};
-use rustango::sql::{raw_execute_pool, Auto, FetcherPool as _, Pool};
+use rustango::sql::{raw_execute_pool, Auto, DialectKind, FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
@@ -932,7 +932,7 @@ async fn a_formula_is_typed<DB: TenantDb>(tt: &TwoTenants<DB>) {
 
     // An index over some rows, where the database has one.
     let form = maker.ok(&format!("{at}/new-index")).await;
-    let some = t.pool.dialect().name() != "mysql";
+    let some = t.pool.dialect().kind() != DialectKind::Mysql;
     assert_eq!(form.contains(r#"name="formula""#), some, "{form}");
     if some {
         let index = "column=code&unique=on&act=save&formula=price+%3E+0";

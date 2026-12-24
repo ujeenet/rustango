@@ -100,6 +100,7 @@ mod tests;
     any(feature = "admin", feature = "tenancy")
 ))]
 mod examples {
+    #[cfg(feature = "console")]
     #[doc = include_str!("../README.md")]
     struct Readme;
     #[doc = include_str!("../../rustango/agents/dynamic-models.md")]

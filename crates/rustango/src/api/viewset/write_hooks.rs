@@ -515,8 +515,8 @@ impl Failed {
         }
     }
 
-    /// A failed read of a write: as [`Self::query`] with app code in it, and
-    /// the `500` it always was without.
+    /// A failed read of a write: as [`Self::query`] with app code in it; without,
+    /// the same answer, and no second try after a deadlock.
     pub(super) fn read(hooked: bool, context: &str, e: &ExecError) -> Self {
         if hooked {
             Self::query(context, e)

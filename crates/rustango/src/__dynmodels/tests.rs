@@ -15,6 +15,7 @@ const NAMES: &[&str] = &[
     "enum TriggerChange",
     "enum ViewChange",
     "fn admin_rows",
+    "fn alias_of",
     "fn answer_cell",
     "fn app_judges_rows",
     "fn app_keeps_rights",
@@ -60,6 +61,7 @@ const NAMES: &[&str] = &[
     "struct AdminRows",
     "struct AdminTable",
     "struct AdminTableName",
+    "struct Below",
     "struct BudgetSpent",
     "struct CatalogError",
     "struct Cell",
@@ -72,11 +74,13 @@ const NAMES: &[&str] = &[
     "struct LiveColumn",
     "struct LiveFk",
     "struct LiveIndex",
+    "struct LiveLinks",
     "struct LiveTable",
     "struct MappedType",
     "struct Pinned",
     "struct RegisterOfTables",
     "struct RequestPin",
+    "struct RowLinks",
     "struct Savepoint",
     "struct StoredQuery",
     "struct TableChange",
@@ -86,6 +90,7 @@ const NAMES: &[&str] = &[
     "struct WebAnswer",
     "trait AdminTables",
     "trait Changer",
+    "trait FindLinks",
     "type AdminFound",
 ];
 
@@ -111,6 +116,7 @@ fn the_seam_has_these_names_and_no_other() {
         include_str!("admin.rs"),
         include_str!("ddl.rs"),
         include_str!("limit.rs"),
+        include_str!("links.rs"),
     ];
     let mut found: Vec<String> = files.into_iter().flat_map(public_items).collect();
     found.sort();
@@ -121,9 +127,10 @@ fn the_seam_has_these_names_and_no_other() {
     let uses = root.lines().filter(|l| l.starts_with("pub use"));
     let uses: Vec<&str> = uses.filter(|l| *l != lower).collect();
     assert!(
-        uses.iter().all(|u| ["web", "admin", "ddl", "limit"]
-            .iter()
-            .any(|m| u.starts_with(&format!("pub use {m}::")))),
+        uses.iter()
+            .all(|u| ["web", "admin", "ddl", "limit", "links"]
+                .iter()
+                .any(|m| u.starts_with(&format!("pub use {m}::")))),
         "{uses:?}"
     );
 }

@@ -50,6 +50,21 @@ const NOT_A_READ: &[(&str, &str, &str)] = &[
         "secrets.get(\"DB_PASSWORD\")",
         "the store adds its prefix: it reads COOKBOOK21_DB_PASSWORD",
     ),
+    (
+        "../../examples/warehouse_console/src/commands.rs",
+        "var(\"DB_HOST\")",
+        "one part of the server that new tenant databases go on; a URL is one string",
+    ),
+    (
+        "../../examples/warehouse_console/src/commands.rs",
+        "var(\"DB_USER\")",
+        "one part of the server that new tenant databases go on; a URL is one string",
+    ),
+    (
+        "../../examples/warehouse_console/src/commands.rs",
+        "var(\"DB_PASSWORD\")",
+        "one part of the server that new tenant databases go on; a URL is one string",
+    ),
 ];
 
 /// `line` of `file` without the calls [`NOT_A_READ`] lists for it.

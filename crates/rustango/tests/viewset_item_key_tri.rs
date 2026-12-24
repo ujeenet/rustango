@@ -628,9 +628,8 @@ async fn a_singleton_creates_only_on_a_unique_pin(pool: &Pool) {
     assert!(Pref::objects().fetch(pool).await.unwrap().is_empty());
 }
 
-/// A failed read in a plain ViewSet's write stays the 500 it was; with app
-/// code in the write, a busy pool is worth a retry.
-async fn a_plain_write_keeps_its_500(pool: &Pool) {
+/// A busy pool is worth a retry, with app code in the write and without.
+async fn a_write_on_a_busy_pool_answers_503(pool: &Pool) {
     #[derive(Clone)]
     struct Quiet;
     impl WriteHooks for Quiet {
@@ -641,7 +640,7 @@ async fn a_plain_write_keeps_its_500(pool: &Pool) {
         .allow_anonymous()
         .router("/codes", one.clone());
     let (status, v, _) = send(&plain, "DELETE /codes/a", &[], Value::Null).await;
-    assert_eq!(status, 500, "{v}");
+    assert_eq!(status, 503, "{v}");
     let hooked = ViewSet::for_model(Code::SCHEMA, &["code", "label"])
         .allow_anonymous()
         .write_hooks(Quiet)
@@ -720,7 +719,7 @@ tri_dialect_test! {
         two_puts_on_one_key_both_succeed,
         a_singleton_serves_the_callers_row,
         a_singleton_creates_only_on_a_unique_pin,
-        a_plain_write_keeps_its_500,
+        a_write_on_a_busy_pool_answers_503,
     ],
 }
 

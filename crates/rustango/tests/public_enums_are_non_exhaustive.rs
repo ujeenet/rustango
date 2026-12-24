@@ -27,6 +27,14 @@ const CLOSED: &[(&str, &str)] = &[
         "hidden, for one crate, which only builds it",
     ),
     (
+        "src/__dynmodels/ddl.rs:TriggerChange",
+        "hidden, for one crate, which only builds it",
+    ),
+    (
+        "src/__dynmodels/ddl.rs:FunctionChange",
+        "hidden, for one crate, which only builds it",
+    ),
+    (
         "src/__dynmodels/limit.rs:Asks",
         "hidden, for one crate, which only builds it",
     ),

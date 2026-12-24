@@ -194,6 +194,7 @@ enum Held {
 
 #[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
 async fn lock_runs<DB: TenantDb>(tt: &TwoTenants<DB>, a: &Pool) -> Held {
+    #[cfg(feature = "mysql")]
     use rustango::sql::sqlx;
     #[cfg(feature = "postgres")]
     if let (Some(schema), Pool::Postgres(pg)) = (&tt.org(Side::A).schema_name, tt.registry()) {

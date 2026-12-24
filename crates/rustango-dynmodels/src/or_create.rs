@@ -27,9 +27,16 @@ impl DynModel {
     /// `true` says that it is new. `by` names the key, or every column of one
     /// unique index, so two calls at once make one row.
     ///
-    /// ```ignore
-    /// let by = json!({"code": "red"});
-    /// let (row, made) = colors.get_or_create(map(&by), map(&defaults), &pool).await?;
+    /// ```no_run
+    /// # use rustango::sql::Pool;
+    /// # use rustango_dynmodels::{DynModel, DynModelError};
+    /// # use serde_json::{json, Map};
+    /// # async fn red(colors: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
+    /// let by = Map::from_iter([("code".to_owned(), json!("red"))]);
+    /// let defaults = Map::from_iter([("label".to_owned(), json!("Red"))]);
+    /// let (row, is_new) = colors.get_or_create(&by, &defaults, pool).await?;
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors

@@ -1274,6 +1274,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "sqlite")]
     fn secret() -> SessionSecret {
         SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec())
     }
