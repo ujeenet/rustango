@@ -278,8 +278,9 @@ impl TablePlace {
             .filter(|n| self.alias && schema_alias::refuse_shared_write(n).is_err())
     }
 
-    /// The model `build` gives for `shape`, built once per shape. Its name,
-    /// its table and the schema are set here.
+    /// The model `build` gives for `shape`, built once per shape. Its table
+    /// and the schema are set here; the name is for people, and they read it in
+    /// errors.
     ///
     /// # Errors
     /// [`BudgetSpent`] for a new shape past the interner's cap.
@@ -300,9 +301,7 @@ impl TablePlace {
             let mut schema = build(leak);
             let shape = crate::hex::hex_encode(&key[..6]);
             schema.runtime_shape = Some(leak.str(&shape));
-            // Named as its table: people read the name in errors.
             schema.table = leak.str(&self.at.table);
-            schema.name = schema.table;
             schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
             schema
         })?;

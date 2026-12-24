@@ -173,13 +173,13 @@ async fn a_schema_tenants_statements_name_its_schema() {
             .model(&OWN, b"", |leak| {
                 let mut key = FieldSchema::new("id", "id", FieldType::I64);
                 key.primary_key = true;
-                let mut schema = ModelSchema::new("ignored", "ignored");
+                let mut schema = ModelSchema::new("Seam", "ignored");
                 schema.fields = leak.slice(vec![key]);
                 schema
             })
             .unwrap();
         assert_eq!(schema.table, "dyn_seam");
-        assert_eq!(schema.name, "dyn_seam", "people read it in errors");
+        assert_eq!(schema.name, "Seam", "people read it in errors");
         let q = queryset::<crate::core::tenant::Org>(schema)
             .compile()
             .unwrap();

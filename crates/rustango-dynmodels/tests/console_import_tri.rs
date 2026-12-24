@@ -176,7 +176,7 @@ async fn a_file_is_imported<DB: TenantDb>(tt: &TwoTenants<DB>) {
     // Done is done.
     site.post(&at, "act=again").await.saved();
     site.post(&at, &format!("{form}&act=run")).await.saved();
-    assert!(site.ok(&at).await.contains("are saved, and 2 are not"));
+    assert!(site.ok(&at).await.contains("Rows left out: 2."));
 
     let at = uploaded(&site, "code,name\nro,Roma\nos,Oslo\n").await;
     let page = site.ok(&at).await;
@@ -229,7 +229,7 @@ async fn a_lost_import_goes_on<DB: TenantDb>(tt: &TwoTenants<DB>) {
     site.post(&at, "act=again").await.saved();
     // Two jobs wait now, and one of them finds nothing to do.
     let running = jobs.start(tt.pools().clone()).await.unwrap();
-    assert!(ended(&site, &at).await.contains("1 row is saved."));
+    assert!(ended(&site, &at).await.contains("Rows saved: 1."));
     tokio::time::sleep(Duration::from_millis(500)).await;
     running.shutdown().await;
     assert_eq!(cities(&pool).await, pairs(&[("ro", "Rome")]));

@@ -474,8 +474,9 @@ impl Shape {
         let secret = |c: &String| !fields.iter().any(|f| f.column == c && !f.is_credential());
         let told = |r: &&Rule| !r.columns.iter().any(secret);
         let rules: Vec<&Rule> = self.rules.iter().filter(told).collect();
-        // `TablePlace::model` sets its names.
-        let mut schema = ModelSchema::new("", "");
+        // Named as its table, for errors.
+        let name = leak.str(&self.table);
+        let mut schema = ModelSchema::new(name, name);
         schema.fields = leak.slice(fields);
         let rules = rules.into_iter().map(|r| {
             let columns: Vec<_> = r.columns.iter().map(|c| leak.str(c)).collect();
