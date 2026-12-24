@@ -1,11 +1,13 @@
 //! Rows as a CSV file.
 
 use std::io::Write;
+use std::time::Duration;
 
 use rustango::core::{FieldSchema, FieldType, Op, SqlValue};
 use rustango::sql::Pool;
 use serde_json::Value;
 
+use super::refresh::Filled;
 use crate::query::Picked;
 use crate::{DynModelError, DynQuerySet, DynRow, DynValue};
 
@@ -68,8 +70,10 @@ impl CsvExport {
     /// key, is read in parts by that key; any other one in one go.
     ///
     /// # Errors
-    /// [`DynModelError::Csv`] when `out` cannot be written, else as
-    /// [`DynQuerySet::fetch`].
+    /// [`DynModelError::Csv`] when `out` cannot be written,
+    /// [`DynModelError::Refreshed`] when a summary table behind it got new rows
+    /// meanwhile, else as [`DynQuerySet::fetch`]. What is written then is not
+    /// the whole file.
     pub async fn write<W: Write>(
         &self,
         query: DynQuerySet,
@@ -92,6 +96,8 @@ impl CsvExport {
             query,
             fields,
             by,
+            most: None,
+            filled: None,
             after: None,
             at: At::Start,
             rows: 0,
@@ -130,12 +136,61 @@ pub(crate) struct CsvParts {
     fields: Vec<Picked>,
     /// The key the parts follow.
     by: Option<&'static FieldSchema>,
+    /// The most rows read in one go, and the longest it may take.
+    most: Option<(u32, Duration)>,
+    /// A refresh between two parts would give rows twice.
+    filled: Option<Filled>,
     after: Option<SqlValue>,
     at: At,
     rows: u64,
 }
 
 impl CsvParts {
+    /// Without a key to read by in parts, all rows are in memory at once: stop
+    /// after `time`, and refuse more than `rows`.
+    #[cfg(feature = "console")]
+    pub(crate) fn at_most(mut self, rows: u32, time: Duration) -> Self {
+        self.most = Some((rows, time));
+        self
+    }
+
+    /// The rows of the next part.
+    async fn page(&mut self, pool: &Pool) -> Result<Vec<DynRow>, DynModelError> {
+        let mut page = self.query.clone();
+        let Some(key) = self.by else {
+            let Some((most, time)) = self.most else {
+                return page.fetch(pool).await;
+            };
+            let rows = page.limit(i64::from(most) + 1);
+            let rows = rows.fetch_within(time, pool).await?;
+            if rows.len() > most as usize {
+                return Err(DynModelError::Limit {
+                    what: "rows read in one go",
+                    limit: most.into(),
+                });
+            }
+            return Ok(rows);
+        };
+        let table = self.query.table();
+        if self.at == At::Start && self.query.is_answer() {
+            self.filled = Filled::of(table, pool).await?;
+        }
+        if let Some(last) = self.after.take() {
+            page = page.filter_op(key.name, Op::Gt, last);
+        }
+        page = page.also(key).order_by_asc(key.name).limit(PAGE);
+        let rows = page.fetch(pool).await?;
+        // The first part is one statement, so it is of one refresh.
+        if let Some(filled) = self.filled.as_ref().filter(|_| self.at == At::Middle) {
+            if !filled.is_still(pool).await? {
+                return Err(DynModelError::Refreshed {
+                    table: table.to_owned(),
+                });
+            }
+        }
+        Ok(rows)
+    }
+
     /// The next rows as text, the names of the columns first; `None` at the end.
     pub(crate) async fn next(&mut self, pool: &Pool) -> Result<Option<Vec<u8>>, DynModelError> {
         if self.at == At::End {
@@ -148,14 +203,7 @@ impl CsvParts {
             let names = self.fields.iter().map(|f| f.name.as_str());
             csv.write_record(names).map_err(failed)?;
         }
-        let mut page = self.query.clone();
-        if let Some(key) = self.by {
-            if let Some(last) = self.after.take() {
-                page = page.filter_op(key.name, Op::Gt, last);
-            }
-            page = page.also(key).order_by_asc(key.name).limit(PAGE);
-        }
-        let rows = page.fetch(pool).await?;
+        let rows = self.page(pool).await?;
         for row in &rows {
             let cells = self.fields.iter().map(|f| self.export.cell(f, row));
             csv.write_record(cells).map_err(failed)?;

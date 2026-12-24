@@ -17,6 +17,8 @@ mod console;
 mod error;
 mod expr;
 mod formula;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod hidden;
 mod ident;
 mod join;
 mod model;

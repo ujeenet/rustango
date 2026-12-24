@@ -247,7 +247,7 @@ impl DynSource {
     }
 }
 
-#[cfg(feature = "tables")]
+#[cfg(any(feature = "tables", feature = "admin", feature = "tenancy"))]
 impl DynSource {
     pub(crate) fn query_mut(&mut self) -> &mut DynQuerySpec {
         match self {
@@ -256,7 +256,7 @@ impl DynSource {
     }
 }
 
-#[cfg(feature = "tables")]
+#[cfg(any(feature = "tables", feature = "admin", feature = "tenancy"))]
 impl DynQuerySpec {
     /// The table behind the name of a join; its own without one.
     fn table_of(&self, join: Option<&DynIdent>) -> Option<&DynIdent> {
@@ -268,6 +268,7 @@ impl DynQuerySpec {
     }
 
     /// Whether it names `column` of `table`.
+    #[cfg(feature = "tables")]
     pub(crate) fn reads(&self, table: &DynIdent, column: &DynIdent) -> bool {
         let mut found = false;
         self.visit(&mut |t, name| found |= name == column && t == table);
@@ -293,6 +294,44 @@ impl DynQuerySpec {
         if let Some(c) = &self.only {
             c.visit(&mut see);
         }
+    }
+
+    /// Without what reads a column that `hidden` tells of: outputs, filters, and
+    /// joins with all that goes through them.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn without(&self, hidden: &dyn Fn(&DynIdent, &DynIdent) -> bool) -> Self {
+        let mut out = self.clone();
+        let mut lost: Vec<&DynIdent> = Vec::new();
+        for j in &self.joins {
+            let of = self.table_of(j.through.as_ref());
+            let through = j.through.as_ref().is_some_and(|t| lost.contains(&t));
+            if through || of.is_some_and(|t| hidden(t, &j.column)) {
+                lost.push(&j.name);
+            }
+        }
+        out.joins.retain(|j| !lost.contains(&&j.name));
+        let reads = |join: Option<&DynIdent>, name: &DynIdent| {
+            join.is_some_and(|j| lost.contains(&j))
+                || self.table_of(join).is_some_and(|t| hidden(t, name))
+        };
+        let value = |e: &DynExpr| {
+            let mut found = false;
+            e.visit(&mut |join, name| found |= reads(join, name));
+            found
+        };
+        out.outputs.retain(|o| match &o.value {
+            DynShown::Value(e) | DynShown::Total { of: Some(e), .. } => !value(e),
+            DynShown::Total { of: None, .. } => true,
+        });
+        let there = |name: &DynIdent| out.outputs.iter().any(|o| o.name == *name);
+        out.only = keep(&self.only, &reads);
+        out.having = keep(&self.having, &|_, name| !there(name));
+        out.order.retain(|o| there(&o.name));
+        // A limit without an order is refused.
+        if out.order.is_empty() {
+            out.limit = None;
+        }
+        out
     }
 
     /// Follow a renamed column. The names of its outputs stay.
@@ -325,5 +364,25 @@ impl DynQuerySpec {
                 t.clone_from(to);
             }
         }
+    }
+}
+
+/// The parts of `condition` that name nothing `gone` tells of.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+fn keep(
+    condition: &Option<DynCondition>,
+    gone: &dyn Fn(Option<&DynIdent>, &DynIdent) -> bool,
+) -> Option<DynCondition> {
+    let stays = |c: &DynCondition| {
+        let mut found = false;
+        c.visit(&mut |join, name| found |= gone(join, name));
+        !found
+    };
+    match condition.clone()? {
+        DynCondition::And(mut all) => {
+            all.retain(stays);
+            (!all.is_empty()).then_some(DynCondition::And(all))
+        }
+        one => stays(&one).then_some(one),
     }
 }

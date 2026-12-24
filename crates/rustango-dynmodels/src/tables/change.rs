@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use super::ask::{answer_spec, view_query};
 use super::lower::{differs, leftover, old_constraints, Lower};
-use super::models::{kind_of, DynChange, DynRefresh, DynState, DynTable, KINDS};
+use super::models::{kind_of, DynChange, DynState, DynTable, KINDS};
+use super::refresh::{forget_note, forget_results};
 use super::rights::Held;
 use super::{unknown, DataLoss, DynReader, TableEditor};
 use crate::check::invalid;
@@ -239,6 +240,13 @@ impl Changer for Run<'_> {
         let mut row = rows.iter().find(|r| r.name == self.table.as_str()).cloned();
         let ask = self.ask.take().expect("asked once");
         let resuming = matches!(ask, Ask::Resume | Ask::Undo);
+        // Another change may have ended while this one waited for the lock.
+        let seen = self.editor.seen;
+        if seen.is_some_and(|v| row.as_ref().is_some_and(|r| r.version != v)) {
+            return Err(DynModelError::Stale {
+                table: self.table.to_string(),
+            });
+        }
         if let Some(r) = &row {
             // Leaves what a newer version wrote alone, before anything is read.
             if r.state != DynState::Dropped {
@@ -709,7 +717,11 @@ impl Run<'_> {
         for name in new.part_names() {
             let has = |s: &DynModelSpec| s.table == *name || s.part_names().any(|n| n == name);
             if let Some((other, _)) = specs.iter().find(|(_, (_, s))| has(s)) {
-                return bad(format!("the name `{name}` is used by `{other}`"));
+                let row = rows.iter().find(|r| r.name == *other);
+                return Err(DynModelError::NameTaken {
+                    name: name.to_string(),
+                    by: row.map_or_else(|| (*other).to_owned(), named),
+                });
             }
         }
         Ok(())
@@ -842,7 +854,11 @@ impl Run<'_> {
                     DynModelError::InvalidSpec { why, .. } => why,
                     e => e.to_string(),
                 };
-                invalid(&new.table, format!("{named} could not read it: {why}"))
+                DynModelError::Breaks {
+                    table: new.table.to_string(),
+                    by: named.clone(),
+                    why,
+                }
             })?;
             spec.indexes.clone_from(&was.indexes);
             // The stored rows of a summary table have their types already.
@@ -1117,8 +1133,10 @@ impl Run<'_> {
                     store(&mut row, pool).await?;
                 }
                 if let Some(id) = row.id.get().copied().filter(|_| forget) {
-                    let old = DynRefresh::objects().where_(DynRefresh::summary_id.eq(id));
-                    old.delete_on(pool).await?;
+                    match row.state {
+                        DynState::Dropped => forget_note(id, pool).await?,
+                        _ => forget_results(id, pool).await?,
+                    }
                 }
                 let mut change = change;
                 change.insert(pool).await?;
@@ -1271,12 +1289,14 @@ fn reading<'r>(
     })
 }
 
-/// `view ud_best` or `summary table ud_totals`, for an error.
+/// `table ud_a`, `view ud_best` or `summary table ud_totals`, for an error.
 fn named(row: &DynTable) -> String {
-    match row.kind == KINDS[1] {
-        true => format!("view {}", row.name),
-        false => format!("summary table {}", row.name),
-    }
+    let what = match row.kind.as_str() {
+        kind if kind == KINDS[1] => "view",
+        kind if kind == KINDS[2] => "summary table",
+        _ => "table",
+    };
+    format!("{what} {}", row.name)
 }
 
 /// The other tables with a relation to `table`, by their stored specs.

@@ -32,6 +32,11 @@ use super::{DynModelError, DynSpecs, DynTable, ReflectOptions, TableRules};
 /// The console of this process, once [`Console::install`] ran.
 static INSTALLED: OnceLock<Console> = OnceLock::new();
 
+/// The specs of the installed console, with the options of the app.
+pub(crate) fn installed() -> Option<&'static DynSpecs> {
+    INSTALLED.get().map(|c| &c.specs)
+}
+
 /// People make tables in the admin, on the page "Warehouse", and work with the
 /// rows at `<admin>/{table}`.
 ///
@@ -114,7 +119,8 @@ impl Console {
 
     /// Options from your code for the columns of every table: `skip`, `secret`,
     /// `read_only` and `soft_delete` hold on all pages, in an import and in a
-    /// file. A table without such a column is served as it is. Give
+    /// file, and what a view or a summary table made before shows of a hidden
+    /// column is hidden too. A table without such a column is served as it is. Give
     /// [`DynSpecs::options`] the same, so REST does as the pages do.
     #[must_use]
     pub fn options(mut self, opts: ReflectOptions) -> Self {

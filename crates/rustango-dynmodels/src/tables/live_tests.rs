@@ -467,3 +467,60 @@ async fn a_formula_too_deep_to_store_changes_nothing() {
         }
     }
 }
+
+/// Rows without a number to read them by are read in one go, so the page takes
+/// only so many of them.
+#[cfg(feature = "console")]
+#[tokio::test]
+async fn a_page_exports_only_so_many_rows_in_one_go() {
+    use crate::{DynExpr, DynQuerySpec};
+    let _g = live_lock().lock().await;
+    for p in places("a_page_exports_only_so_many_rows_in_one_go").await {
+        let (e, at) = (&p.editor, p.label);
+        // This admin knows no tenant, and there a schema is needed.
+        if at == "pg schema tenant" {
+            continue;
+        }
+        let spec = table("ud_goods", vec![text("a", 9)]);
+        e.create(&spec, "").await.unwrap();
+        let goods = model(e, "ud_goods").await;
+        for a in ["few", "many"] {
+            goods
+                .insert(&row(json!({ "a": a })), e.pool())
+                .await
+                .unwrap();
+        }
+        let q = |s: &str| p.ddl.dialect().quote_ident(s);
+        for _ in 0..17 {
+            let (t, a) = (q("ud_goods"), q("a"));
+            let more = format!("INSERT INTO {t} ({a}) SELECT {a} FROM {t} WHERE {a} = 'many'");
+            raw(&more, &p.ddl).await;
+        }
+        let a = DynExpr::parse("a").unwrap();
+        let view = DynQuerySpec::new(id("ud_goods")).show(id("a"), a);
+        let app = DynReader::app();
+        e.create_view(&id("ud_all"), &view, "", &app).await.unwrap();
+        let admin = admin(&p);
+        let file = async |uri: &str| {
+            let req = Request::builder().uri(uri).body(axum::body::Body::empty());
+            let res = tower::ServiceExt::oneshot(admin.clone(), req.unwrap()).await;
+            let res = res.unwrap();
+            let status = res.status().as_u16();
+            let body = axum::body::to_bytes(res.into_body(), 4 << 20)
+                .await
+                .unwrap();
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+        let (status, body) = file("/ud_all/__data/export.csv").await;
+        assert_eq!(status, 409, "{at}: {}", body.len());
+        assert!(
+            body.contains("100,000 rows") && body.contains("summary table"),
+            "{at}: {body}"
+        );
+        let (status, body) = file("/ud_all/__data/export.csv?a=few").await;
+        assert_eq!((status, body.as_str()), (200, "a\nfew\n"), "{at}");
+        // A table is read in parts, however long it is.
+        let (status, body) = file("/ud_goods/__data/export.csv").await;
+        assert_eq!((status, body.lines().count()), (200, 131_074), "{at}");
+    }
+}

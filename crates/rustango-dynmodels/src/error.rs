@@ -189,6 +189,30 @@ pub enum DynModelError {
     #[error("`{what}` is used by {}", by.join(", "))]
     #[non_exhaustive]
     StillUsed { what: String, by: Vec<String> },
+    /// Another table, view or summary table has an index or a rule of this name,
+    /// or is called so; nothing ran.
+    #[error("the name `{name}` is used by {by}")]
+    #[non_exhaustive]
+    NameTaken { name: String, by: String },
+    /// The query of a view or a summary table would not fit the table after this
+    /// change; nothing ran.
+    #[error("`{table}`: {by} could not read it: {why}")]
+    #[non_exhaustive]
+    Breaks {
+        table: String,
+        by: String,
+        why: String,
+    },
+    /// The query of a summary table made before reads a column that the options
+    /// of the app hide now; its rows stay as they were.
+    #[error("`{table}`: its question reads `{column}`, which the app hides now")]
+    #[non_exhaustive]
+    HiddenColumn { table: String, column: String },
+    /// A summary table was refreshed while its rows were read in parts, so they
+    /// do not fit together: read them again.
+    #[error("`{table}` was refreshed while it was read: read it again")]
+    #[non_exhaustive]
+    Refreshed { table: String },
     /// The live table is not what its stored spec says; nothing ran.
     #[error("`{table}` was changed outside: {why}")]
     #[non_exhaustive]

@@ -105,6 +105,10 @@ impl Choices {
         }
         let chosen = self.columns.iter().filter_map(|(_, to)| to.as_ref());
         for f in chosen.filter_map(|to| model.columns().find(|f| f.column == to)) {
+            // A row with a time in it is in the trash.
+            if model.schema().soft_delete_column == Some(f.column) {
+                out.push(format!("{table}.delete"));
+            }
             if let Some(Relation::Fk { to, .. } | Relation::O2O { to, .. }) = f.relation {
                 out.push(format!("{to}.view"));
             }
@@ -235,7 +239,12 @@ impl Console {
             async move { console.import(job.upload, &ctx).await }
         };
         queue.register_with::<ImportRows, _, _>(run).await;
-        queue.register::<RefreshSummary>().await;
+        let specs = self.specs.clone();
+        let run = move |job: RefreshSummary, ctx: JobCtx| {
+            let specs = specs.clone();
+            async move { job.run_shown(&specs, &ctx).await }
+        };
+        queue.register_with::<RefreshSummary, _, _>(run).await;
         self.workers.keep(queue).await;
     }
 

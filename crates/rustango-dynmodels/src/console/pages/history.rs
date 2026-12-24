@@ -30,7 +30,11 @@ struct Named {
 pub(super) async fn of(page: &Page, row: &DynTable) -> Vec<Value> {
     let changes = changes_of(&row.name, 0, HISTORY, page.pool()).await;
     let changes = changes.unwrap_or_default();
-    let mut all: Vec<Entry> = changes.iter().map(|c| entry(page, c)).collect();
+    // Without it no entry is told.
+    let mut all: Vec<Entry> = match page.hidden().await {
+        Ok(hidden) => changes.iter().map(|c| entry(hidden, c)).collect(),
+        Err(_) => Vec::new(),
+    };
     // It names roles and users, as the sharing card and the audit log do.
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     if page.ctx.holds(TABLE, "change") || page.ctx.reads_audit() {
@@ -81,11 +85,10 @@ fn named(now: &str, changes: &[DynChange]) -> Vec<Named> {
 }
 
 /// One entry in plain words; a hidden column stays without a name.
-fn entry(page: &Page, c: &DynChange) -> Entry {
+fn entry(hidden: &Hidden<'_>, c: &DynChange) -> Entry {
     let specs = [&c.before, &c.after].map(|s| {
         let spec = s.clone().map(serde_json::from_value::<DynModelSpec>);
-        spec.and_then(Result::ok)
-            .map(|s| page.console.specs.marked(s))
+        spec.and_then(Result::ok).map(|s| hidden.mark(s))
     });
     let secret = |n: &DynIdent| {
         let mut specs = specs.iter().flatten();

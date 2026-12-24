@@ -14,13 +14,13 @@ use rustango::auth::object_permissions::ObjectPermission;
 use rustango::auth::permissions::{set_user_perm, Grantor};
 use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, TenantJobs};
-use rustango::sql::{FetcherPool as _, Pool};
+use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::matrix::drop_table;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
-    DynColumn, DynIdent, DynModelSpec, DynOnDelete, DynRefresh, DynType, ReflectOptions,
-    TableEditor,
+    DynColumn, DynExpr, DynIdent, DynIndex, DynModelSpec, DynOnDelete, DynQuerySpec, DynReader,
+    DynRefresh, DynType, ReflectOptions, TableEditor,
 };
 use serde_json::{json, Value};
 
@@ -450,6 +450,96 @@ async fn nobody_asks_a_table_they_may_not_see<DB: TenantDb>(tt: &TwoTenants<DB>)
     }
 }
 
+/// Two people save at the same moment: one of them is told to look again, as
+/// their form shows what is not there any more.
+async fn of_two_saves_at_once_one_wins<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let w = world(tt).await;
+    let maker = person(tt, &w, "maker", &MAKER).await;
+    let rights = [&MAKER[..], &["ud_spent.view"]].concat();
+    let other = person(tt, &w, "other", &rights).await;
+    made(&maker, SPENT).await;
+    let less = |n: u32| SPENT.replace("limit=10", &format!("limit={n}&act=save"));
+    let size = |n: u32| format!("kind=text&required=1&size={n}");
+    for round in 0..3 {
+        let n = 50 + round * 2;
+        for (table, path, forms) in [
+            ("ud_spent", "query", [less(n), less(n + 1)]),
+            ("ud_customers", "column/name", [size(n), size(n + 1)]),
+        ] {
+            let row = w.tables.get(table).await.unwrap();
+            let at = format!("/dyn_table/{}/{path}", row.id.get().unwrap());
+            let [a, b] = forms.map(|f| format!("version={}&{f}", row.version));
+            let (a, b) = tokio::join!(maker.post(&at, &a), other.post(&at, &b));
+            let mut both = [a.status, b.status];
+            both.sort_unstable();
+            assert_eq!(both, [303, 409], "{table}: {} {}", a.body, b.body);
+            let now = w.tables.get(table).await.unwrap();
+            assert_eq!(now.version, row.version + 1, "{table}");
+        }
+    }
+}
+
+/// What a refusal would say of a table that this one may not see stays unsaid.
+async fn a_refusal_names_no_hidden_table<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let w = world(tt).await;
+    let table = |n: &str| DynIdent::new(n.to_owned()).unwrap();
+    // Its index has the name that a link table "Pairs" would give one.
+    let hidden = vec![
+        DynColumn::id(name("id")),
+        DynColumn::new(name("n"), DynType::I64),
+    ];
+    let hidden = DynModelSpec::new(table("ud_hidden"), hidden);
+    let hidden = hidden.index(DynIndex::new(table("ud_pairs_pair"), vec![name("n")]));
+    w.tables.create(&hidden, "").await.unwrap();
+    // A calculated column that a view reads as a text.
+    let notes = vec![DynColumn::id(name("id")), {
+        let n = DynColumn::new(name("word"), DynType::String);
+        n.max_length(20)
+    }];
+    let e = |t: &str| DynExpr::parse(t).unwrap();
+    let notes = DynModelSpec::new(table("ud_notes"), notes);
+    let notes = notes.calculated(name("loud"), e("upper(word)")).unwrap();
+    w.tables.create(&notes, "Notes").await.unwrap();
+    let q = DynQuerySpec::new(table("ud_notes")).show(name("innermost"), e("lower(loud)"));
+    let app = DynReader::app();
+    let lower = table("ud_lower");
+    let made = w.tables.create_view(&lower, &q, "", &app);
+    made.await.unwrap();
+
+    let maker = person(tt, &w, "maker", &[&MAKER[..], &["ud_notes.view"]].concat()).await;
+    let form = "label=Pairs&left=ud_orders&right=ud_customers";
+    let no = maker.post("/dyn_table/new-link", form).await;
+    assert_eq!(no.status, 409, "{}", no.body);
+    assert!(
+        no.body.contains("ud_pairs_pair") && no.body.contains("a table you may not see"),
+        "{}",
+        no.body
+    );
+    assert!(!no.body.contains("ud_hidden"), "{}", no.body);
+    let row = w.tables.get("ud_notes").await.unwrap();
+    let at = format!("/dyn_table/{}/column/loud", row.id.get().unwrap());
+    let form = format!("version={}&formula=length%28word%29&act=save", row.version);
+    let no = maker.post(&at, &form).await;
+    assert_eq!(no.status, 409, "{}", no.body);
+    assert!(
+        no.body.contains("a view you may not see could not read it"),
+        "{}",
+        no.body
+    );
+    for word in ["ud_lower", "innermost"] {
+        assert!(!no.body.contains(word), "{word}: {}", no.body);
+    }
+    // Who may see it is told what is wrong.
+    let all = [&MAKER[..], &["ud_notes.view", "ud_lower.view"]].concat();
+    let no = person(tt, &w, "boss", &all).await.post(&at, &form).await;
+    assert_eq!(no.status, 409, "{}", no.body);
+    assert!(
+        no.body.contains("ud_lower") && no.body.contains("innermost"),
+        "{}",
+        no.body
+    );
+}
+
 /// The page at `at` once its table is not refreshed any more.
 async fn settled(site: &Site, at: &str) -> String {
     for _ in 0..300 {
@@ -634,12 +724,24 @@ async fn a_summary_has_a_timetable<DB: TenantDb>(tt: &TwoTenants<DB>) {
         page.contains("value=\"03:05\"") && page.contains("Next: "),
         "{page}"
     );
-    post("every=hour&zone=UTC").await.saved();
+    // What only the page of the schedule sets, this form leaves alone.
+    let set = ScheduleRow::objects().update().set("enabled", false);
+    let set = set.set("spread_secs", 90_i64).set("catch_up", true);
+    set.execute(&w.pool).await.unwrap();
+    let same = "every=week&day=1&time=03:05&zone=Europe/Berlin";
+    post(&format!("{same}&after_import=1")).await.saved();
     let row = rows().await.remove(0);
     assert_eq!(
-        row.schedule(),
-        Some(Schedule::every(Duration::from_secs(3600)))
+        (row.enabled, row.spread_secs, row.catch_up),
+        (false, 90, true)
     );
+    let notes = DynRefresh::objects().fetch(&w.pool).await.unwrap();
+    assert!(notes[0].after_import);
+    post("every=hour&zone=UTC").await.saved();
+    let row = rows().await.remove(0);
+    let hourly = Schedule::every(Duration::from_secs(3600));
+    let hourly = hourly.spread(Duration::from_secs(90)).catch_up(true);
+    assert_eq!((row.schedule(), row.enabled), (Some(hourly), false));
 
     change(&maker, &format!("{at}/rename"), "label=Best&name=ud_best")
         .await
@@ -666,6 +768,8 @@ rustango::two_tenants_test! {
         an_answer_is_only_read,
         nobody_asks_a_table_they_may_not_see,
         a_summary_is_refreshed,
+        of_two_saves_at_once_one_wins,
+        a_refusal_names_no_hidden_table,
         the_start_page_tells_what_runs,
         a_summary_has_a_timetable,
     ],
@@ -677,6 +781,8 @@ rustango::two_tenants_test! {
         an_answer_is_only_read,
         nobody_asks_a_table_they_may_not_see,
         a_summary_is_refreshed,
+        of_two_saves_at_once_one_wins,
+        a_refusal_names_no_hidden_table,
         the_start_page_tells_what_runs,
     ],
 }

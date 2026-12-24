@@ -25,11 +25,13 @@ pub(super) async fn create(page: Page) -> Answer {
     let specs: Vec<DynModelSpec> = page.targets().await?.into_iter().map(|(_, s)| s).collect();
     let column = page
         .fresh(&t.row)
-        .and_then(|()| line.column(&specs).map_err(|why| unfit(first_up(&why))))
-        .and_then(|c| page.free([&c.name]).map(|()| c));
+        .and_then(|tables| match line.column(&specs) {
+            Ok(c) => page.free([&c.name]).map(|()| (tables, c)),
+            Err(why) => Err(unfit(first_up(&why))),
+        });
     let made = match column {
-        Ok(c) => {
-            let made = page.tables.add_column(&t.spec.table, c).await;
+        Ok((tables, c)) => {
+            let made = tables.add_column(&t.spec.table, c).await;
             made.map_err(|e| page.explain(&e))
         }
         Err(wrong) => Err(wrong),
@@ -120,7 +122,7 @@ async fn try_change(
     was: &DynColumn,
     line: &Line,
 ) -> Result<Option<DynTable>, Refusal> {
-    page.fresh(&t.row).map_err(Refusal::Wrong)?;
+    let tables = page.fresh(&t.row).map_err(Refusal::Wrong)?;
     let new = line.change(was);
     let new = new.map_err(|why| Refusal::Wrong(unfit(first_up(&why))))?;
     if new == *was {
@@ -133,7 +135,7 @@ async fn try_change(
     if loss == DataLoss::Allow && !page.may_lose(&t.row.name) {
         return Err(Refusal::Wrong(needs_delete(&t.row)));
     }
-    match page.tables.change_column(&t.spec.table, new, loss).await {
+    match tables.change_column(&t.spec.table, new, loss).await {
         Ok(row) => Ok(Some(row)),
         Err(DynModelError::WouldLoseData { .. }) if page.may_lose(&t.row.name) => {
             Err(Refusal::Loses)
@@ -156,14 +158,17 @@ pub(super) async fn rename(page: Page) -> Answer {
     let was = page.column(&t)?;
     let to = page
         .fresh(&t.row)
-        .and_then(|()| column_name(page.posted("name")).map_err(|why| unfit(first_up(&why))));
+        .and_then(|tables| match column_name(page.posted("name")) {
+            Ok(to) => Ok((tables, to)),
+            Err(why) => Err(unfit(first_up(&why))),
+        });
     let moved = match to {
-        Ok(to) if to == was.name => {
+        Ok((_, to)) if to == was.name => {
             return Ok(Redirect::to(&page.url_of(&t.row, "")).into_response());
         }
-        Ok(to) => match page.loose(&was.name).and_then(|()| page.free([&to])) {
+        Ok((tables, to)) => match page.loose(&was.name).and_then(|()| page.free([&to])) {
             Ok(()) => {
-                let moved = page.tables.rename_column(&t.spec.table, &was.name, &to);
+                let moved = tables.rename_column(&t.spec.table, &was.name, &to);
                 moved.await.map_err(|e| page.explain(&e))
             }
             Err(wrong) => Err(wrong),
@@ -211,12 +216,12 @@ pub(super) async fn drop_it(page: Page) -> Answer {
         let why = "Nothing was dropped. Tick the box to say that you are sure.";
         return show_drop(&page, &t, c, Some(unfit(why.to_owned())));
     }
-    if let Err(wrong) = page.fresh(&t.row).and_then(|()| page.loose(&c.name)) {
-        return show_drop(&page, &t, c, Some(wrong));
-    }
-    let gone = page
-        .tables
-        .drop_column(&t.spec.table, &c.name, DataLoss::Allow);
+    let tables = page.fresh(&t.row);
+    let tables = match tables.and_then(|tables| page.loose(&c.name).map(|()| tables)) {
+        Ok(tables) => tables,
+        Err(wrong) => return show_drop(&page, &t, c, Some(wrong)),
+    };
+    let gone = tables.drop_column(&t.spec.table, &c.name, DataLoss::Allow);
     match gone.await {
         Ok(row) => page.done(&row, AuditOp::Update).await,
         Err(e) => show_drop(&page, &t, c, Some(page.explain(&e))),

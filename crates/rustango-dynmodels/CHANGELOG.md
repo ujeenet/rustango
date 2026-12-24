@@ -30,13 +30,16 @@ The first version as a crate of its own. It needs rustango 0.99.
   and `Console::schedules`. The page tells the last refresh and why one failed. `Console::jobs` runs the refreshes too.
 - `Console::options` takes `ReflectOptions` for the admin: `skip`, `secret`, `read_only` and `soft_delete` hold in lists,
   search, forms, exports, imports and questions. Tables without such a column are served as they are, and nobody renames
-  or drops such a column on the pages.
+  or drops such a column on the pages. They also hold for views and summary tables made before.
 - The form of a new table has "Only these texts" too, one text on each line, so a text may hold a comma. A column form
   that is saved as it was changes nothing.
 - Imports and refreshes are also queued when the app wraps its queue, such as in `traced_queue`: what `Console::jobs` was
   given stands in.
 - The start page "Warehouse" lists tables, views, summary tables and the newest imports, with what runs or failed on top.
 - The admin exports the rows a list shows as a CSV file, safe to open in a spreadsheet. It is sent while it is read.
+  A view goes out in one go, up to 100,000 rows. A summary table that is refreshed meanwhile ends the file with an error.
+- An import offers the column that marks a deleted row only to people who may delete rows.
+- Two people who save the same table at once: the second is told to look again, and overwrites nothing.
 - A wrong row of a `CsvReport` says why in plain words, not in those of the database.
 - The history on a table's page also shows who was let in and who was not any more, read from the audit log, to people who
   may change the table or read that log. The choice who may see a table is shown only to those who may change it.

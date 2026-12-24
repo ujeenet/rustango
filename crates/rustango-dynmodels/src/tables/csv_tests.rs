@@ -492,3 +492,42 @@ async fn an_export_is_safe_and_complete() {
         assert_eq!(all.len(), 2500, "{at}");
     }
 }
+
+/// A refresh between two parts would give the rows twice: the file ends with an
+/// error, also over a view of the summary table.
+#[tokio::test]
+async fn an_export_ends_when_its_table_is_refreshed() {
+    let _g = live_lock().lock().await;
+    for p in places("an_export_ends_when_its_table_is_refreshed").await {
+        let (e, at) = (&p.editor, p.label);
+        let pool = e.pool();
+        e.create(&table("ud_goods", vec![col("n", DynType::I64)]), "")
+            .await
+            .unwrap();
+        let rows: Vec<_> = (0..1500).map(|n| row(json!({ "n": n }))).collect();
+        let goods = model(e, "ud_goods").await;
+        goods.insert_many(&rows, pool).await.unwrap();
+        let (sum, view, app) = (id("ud_sum"), id("ud_view"), DynReader::app());
+        let q = DynQuerySpec::new(id("ud_goods")).show(id("n"), f("n"));
+        e.create_summary(&sum, &q, "", &app).await.unwrap();
+        e.refresh(&sum).await.unwrap();
+        let q = DynQuerySpec::new(sum.clone())
+            .show(id("id"), f("id"))
+            .show(id("n"), f("n"));
+        e.create_view(&view, &q, "", &app).await.unwrap();
+        for name in ["ud_sum", "ud_view"] {
+            let m = model(e, name).await;
+            let mut parts = CsvExport::new().parts(m.objects()).unwrap();
+            let first = parts.next(pool).await.unwrap().expect("the first part");
+            assert_eq!(first.iter().filter(|b| **b == b'\n').count(), 1001, "{at}");
+            e.refresh(&sum).await.unwrap();
+            let next = parts.next(pool).await;
+            let next = next.map(|part| part.map(|p| p.len()));
+            assert!(next.is_err(), "{at}, {name}: {next:?}");
+            // Undisturbed it is whole.
+            let mut out = Vec::new();
+            let n = CsvExport::new().write(m.objects(), &mut out, pool).await;
+            assert_eq!(n.unwrap(), 1500, "{at}, {name}");
+        }
+    }
+}

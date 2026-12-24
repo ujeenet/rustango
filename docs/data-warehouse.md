@@ -263,6 +263,9 @@ The card **Refresh** on its page says how old the rows are. There you choose whe
 | New rows every hour, day or week | **Refresh by itself**, with the time and the time zone, such as 03:00 and Europe/Berlin. |
 | New rows after each import | The tick **Also after each import into a table it reads**. |
 
+The timetable and the tick stay when you change the question. Is the schedule switched off on the page of the schedules?
+Then it stays off, whatever you save here.
+
 A refresh failed? The card says so, and so does the start page. The older rows stay. The reason is only for people who may
 see all tables of the question, because it can quote a value from one of them.
 
@@ -272,6 +275,11 @@ see all tables of the question, because it can quote a value from one of them.
 all its pages. The file is safe to open in a spreadsheet. Is it for a program? Then tick the box on the page: every text is
 written [as it is](#export-a-csv).
 
+- **The download broke off?** A summary table got new rows in the middle of it. Half of the file would be old and half new,
+  so the file ends with an error. Export it again.
+- **A view or a table without a number as its key** goes into the file in one go: up to 100,000 rows, in up to 10 seconds.
+  Is it more? Filter the list first, or make a summary table of it. Your code has no such limit.
+
 **Import** is there if you may add rows. It takes four steps:
 
 1. **Upload** the CSV file. Its first line has the names of the columns.
@@ -279,6 +287,7 @@ written [as it is](#export-a-csv).
    first 1000 rows and tells you which lines are wrong, and why.
 3. **Decide.** Is one row wrong? Then save nothing, or save the good rows. Is a row there already? With a column that has no
    two the same, such as an article number, the import can update that row. For this you need the right to change rows.
+   The column that marks a row as deleted is only there if you may delete rows, because it puts them in the trash.
 4. Press **Import**. A worker does it, and the page shows how far it is. You may close the page. The import goes on.
 
 [![Step 2: the columns of the file, and one wrong row](img/warehouse-import-light.png)](img/warehouse-import-light.png)
@@ -422,6 +431,10 @@ pub fn pages_with_options() -> Result<(), DynModelError> {
 - The options are for every table. A table without such a column is served as it is.
 - Nobody can rename or drop these columns on the pages, because your code finds them by name. If your code renames one,
   change the options too. Nobody can give a new column the name of a hidden one either.
+- They also count for older views and summary tables. You hide `salary` today, and a view made last week shows it as `pay`?
+  Then `pay` is gone from the pages and from REST too, also when it is only a part of a sum. A summary table that reads a
+  hidden column is not refreshed any more, and its card says why. Give it another question.
+- A filter still works. If a view shows only the people with a high salary, it goes on doing so. Is that too much? Drop it.
 - Give the same options to `DynSpecs::options` for REST. There a table without such a column is an error.
 - Such a table with `soft_delete` in the options takes no question: a view cannot know the rule. Use
   [the mark in the spec](#deleted-rows) for that.
@@ -996,6 +1009,8 @@ Schedules::new()
   rows, and `failed_at` with `error`, when the last try went wrong.
 - **Two at once do not mix.** The second one waits for the first.
 - **Twice is fine.** A job that is repeated after a crash gives the same rows.
+- **Hidden stays hidden.** In an app with a `Console`, the job does not fill a table from a column that its options hide. The
+  run fails with `HiddenColumn`.
 - **It has an end.** After 10 minutes the database stops the refresh, and you get `TooSlow`. On SQLite after one, because
   nobody else can write meanwhile. It also stops when the server that asked for it is gone; only on MySQL it then runs to
   its end.
@@ -1314,6 +1329,9 @@ stays a text. Numbers are left alone. Is the file for a program? Then `CsvExport
 Secret columns are left out. A query without an order and a limit is read in parts, so a large table does not fill the
 memory. Any other query is read in one go.
 
+Is a summary table refreshed while you write it to a file? Then `write` stops with `Refreshed`, so half a file never looks
+like a whole one. Throw the file away and start again.
+
 ## Change a table safely
 
 Tables change, and the rows in them should live through it. Each change has its own call:
@@ -1496,6 +1514,8 @@ can show it.
 | `TenantLimit` | One tenant changed its tables so often that its part of the server's memory is full. Its tables go on working as they are, and so do all other tenants. | Start the server again: that makes room. Then lower `max_changes_per_day` in `TableRules`. |
 | `Forbidden` | The person may not read a table, a column or the deleted rows the question asks for. | Show the text. See [Who may ask](#who-may-ask-who-may-read). |
 | `WouldLoseData` | The change drops or shortens data. `steps` says where. | Ask the user. Then call again with `DataLoss::Allow`. |
+| `NameTaken` | A column cannot get this name: `by` uses it already. | Choose another name. |
+| `Breaks` | The question of `by` would not work after this change. `why` says what is wrong. | Change that question first. |
 | `StillUsed` | A table, a view, an index, a check or a formula uses it. `by` says which. | Change or drop those first. |
 | `Stale` | Somebody changed the table after you read it. | Read it again, and look if your change still makes sense. |
 | `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. A formula comes back with `set_formula`. |
@@ -1510,6 +1530,8 @@ can show it.
 | `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
 | `Deleted` | The key is the one of a soft-deleted row. | Bring that row back first, or use another key. |
 | `ReadOnly` | A write to a view or a summary table. | Write to the tables it reads. |
+| `HiddenColumn` | The question of a summary table reads a column that the app hides now. | Give it another question. |
+| `Refreshed` | The summary table got new rows while you exported it. | Export it again. |
 | `TooSlow` | A preview took more than 10 seconds, or a refresh too many minutes. | Ask for fewer rows with `only`, or add an index. |
 | `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
 

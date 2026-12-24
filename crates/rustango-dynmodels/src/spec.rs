@@ -653,8 +653,14 @@ impl ReflectOptions {
         out
     }
 
+    /// They hide a column.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn hide_any(&self) -> bool {
+        !self.skip.is_empty() || self.secret.values().any(|hidden| *hidden)
+    }
+
     /// No page shows a column `name`: it is skipped, or marked as a secret.
-    #[cfg(feature = "console")]
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn hides(&self, name: &str) -> bool {
         self.skip.contains(name) || self.secret.get(name) == Some(&true)
     }

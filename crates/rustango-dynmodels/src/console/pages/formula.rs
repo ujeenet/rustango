@@ -358,7 +358,7 @@ async fn try_save(
         the.look_at(page, t, "Result", &formula).await?;
         return Ok(None);
     }
-    page.fresh(&t.row)?;
+    let tables = page.fresh(&t.row)?;
     let name = name?;
     if was.is_none() && t.spec.column(name.as_str()).is_some() {
         let why = format!("The table has a column `{name}` already. Choose another name.");
@@ -367,6 +367,6 @@ async fn try_save(
     if was.is_none() {
         page.free([&name])?;
     }
-    let made = page.tables.set_formula(&t.spec.table, &name, formula);
+    let made = tables.set_formula(&t.spec.table, &name, formula);
     made.await.map(Some).map_err(|e| page.explain(&e))
 }

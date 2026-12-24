@@ -65,8 +65,8 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 
 ## Errors
 
-- `Formula`: the text does not read, `at` is the place. `InvalidSpec`, `Prefix`, `Exists`, `Limit`: nothing was made. `WouldLoseData`: ask, then pass `DataLoss::Allow`. `StillUsed`: `by` names what uses it.
-- `Busy`: try again; `e.table_changed()`: load the model again or answer 503. `Stale`: read the spec again. `HalfDone` (MySQL, MariaDB): call `resume` or `undo`.
+- `Formula`: the text does not read, `at` is the place. `InvalidSpec`, `Prefix`, `Exists`, `Limit`: nothing was made. `WouldLoseData`: ask, then pass `DataLoss::Allow`. `StillUsed`, `NameTaken`, `Breaks`: `by` names what uses it.
+- `Busy`: try again; `e.table_changed()`: load the model again or answer 503. `Stale`: read the spec again. `HalfDone` (MySQL, MariaDB): call `resume` or `undo`. `Refreshed`: a refresh came during an export, start again. `HiddenColumn`: its question reads a column the console hides.
 
 ## Traps
 
