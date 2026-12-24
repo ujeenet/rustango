@@ -1074,6 +1074,7 @@ Requests to rustango's own pages, database queries and the ids on log lines need
 | `record_db_error(&err)` after a failed query | The query is there, but it does not look failed |
 | `in_request(stream)` around a streamed answer | Its queries are missing in the trace |
 | `.instrument(span)` or `task(..)` in `tokio::spawn` | The work and its queries are missing in the request |
+| `task(..)` in a closure of `Cli::scheduler` | The work and its queries have no trace |
 | `inject(&mut headers)` or `with_trace` for a call | The other service starts a trace of its own |
 
 For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-files-mail-and-sign-ins).
@@ -1115,6 +1116,11 @@ For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-file
 - `record_db_error` in a page of the fallback marks the request, not the query.
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
 - The connection pool has no spans of its own yet.
+- A migration run has no spans. For the time of the whole command, wrap it: `task("migrate", ..)`.
+- A closure of `Cli::scheduler` has no span by itself, and its queries are missing too. Wrap its work:
+  `task("nightly", ..)`.
+- A refused permission shows only as the status 403. The span does not say which permission was missing.
+- The header `baggage` is not read and not passed on.
 - On SQLite, a query inside a span that your `spans` filter leaves out has no span either. On other databases it does.
 - Put `trace()` around your other layers: `trace(api.layer(auth))`, not `trace(api).layer(auth)`. A span that a layer
   outside of it opens becomes a trace of its own.

@@ -862,6 +862,42 @@ fn a_log_line_names_its_trace() {
     }
 }
 
+/// A handler that answers in one step: the lines after it are written in the
+/// same step, outside the handler.
+#[test]
+fn a_quick_answers_lines_name_its_trace() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url)
+        .with("RUSTANGO__LOGGING__FORMAT", "json")
+        .with("RUST_LOG", "info")
+        .with("OTEL_LOGS_EXPORTER", "otlp");
+    let server = app.serve();
+    server.get("/only-get", &[]);
+    server.get("/boom", &[]);
+    let ended = server.stop();
+    let lines: Vec<serde_json::Value> = ended
+        .err
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let logs = collector.logs();
+    for (path, target, name) in [
+        ("/only-get", "rustango::access_log", "GET /only-get"),
+        ("/boom", "rustango::error", "GET /boom"),
+        ("/boom", "rustango::access_log", "GET /boom"),
+    ] {
+        let request = collector.span(name);
+        let line = lines
+            .iter()
+            .find(|l| l["target"] == target && l.to_string().contains(path))
+            .unwrap_or_else(|| panic!("no {target} line for {path}: {}", ended.err));
+        assert_eq!(line["trace_id"], hex(&request.trace_id), "{line}");
+        assert_eq!(line["span_id"], hex(&request.span_id), "{line}");
+        let sent = logs.iter().any(|l| l.trace_id == request.trace_id);
+        assert!(sent, "no log record in the trace of {path}");
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, b| {
