@@ -1,7 +1,7 @@
 <section class="card list-card" aria-label="Tables">
   <div class="card-head">
     <h2>Tables <span class="count-badge">{{ rows | length }}</span></h2>
-    {% if may_add %}<a class="btn btn-primary btn-sm ml-auto" href="{{ base }}/new">New table</a>{% endif %}
+    {% if may_add %}<span class="action-row ml-auto">{% if rows | length > 0 %}<a class="btn btn-secondary btn-sm" href="{{ base }}/new-link">Link two tables</a> {% endif %}<a class="btn btn-primary btn-sm" href="{{ base }}/new">New table</a></span>{% endif %}
   </div>
   {% if rows | length == 0 %}
   <div class="empty">

@@ -312,7 +312,7 @@ pub(crate) async fn audit_log_view(
     let runtime = if facets_counted {
         Vec::new()
     } else {
-        super::runtime::names(&state).await?
+        super::runtime::names(&state)
     };
     #[cfg(not(feature = "_dynmodels"))]
     let runtime = Vec::new();

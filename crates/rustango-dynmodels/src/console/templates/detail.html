@@ -1,34 +1,74 @@
 {% if not ready %}
-<div class="alert alert-warning" role="alert"><p><strong>The last change of this table is not finished.</strong> Its rows cannot be opened until it is.</p></div>
+<div class="alert alert-warning" role="alert"><div><p><strong>{% if being_made %}This table is not finished.{% else %}The last change of this table is not finished.{% endif %}</strong> The database stopped in the middle, so its rows cannot be opened now.</p>
+{% if may_finish %}<p>"Try again" does the rest. "{% if being_made %}Take the table away{% else %}Go back{% endif %}" {% if being_made %}drops what there is of it{% else %}brings back how it was; a column that was dropped comes back empty{% endif %}.</p>
+<form method="post" action="{{ base }}/{{ id }}/finish" class="action-row">{{ csrf | safe }}<button type="submit" class="btn btn-primary btn-sm">Try again</button> <button type="submit" class="btn btn-secondary btn-sm" formaction="{{ base }}/{{ id }}/undo">{% if being_made %}Take the table away{% else %}Go back{% endif %}</button></form>
+{% else %}<p>Ask who began the change, or a superuser, to finish it.</p>{% endif %}</div></div>
 {% endif %}
 <div class="action-row">
   {% if add_url %}<a class="btn btn-primary btn-sm" href="{{ add_url }}">Add row</a>{% endif %}
   {% if rows_url %}<a class="btn btn-secondary btn-sm" href="{{ rows_url }}">See the rows</a>{% endif %}
+  {% if may_change %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/rename">Rename</a>{% endif %}
+  {% if may_drop %}<a class="btn btn-danger btn-sm ml-auto" href="{{ base }}/{{ id }}/drop">Drop the table…</a>{% endif %}
 </div>
-{% if ready and not rows_url %}
-<div class="alert alert-info"><p>You may not see the rows of this table. A superuser can give you the right <code>{{ name }}.view</code> on the permission pages.</p></div>
-{% endif %}
 <div class="record-layout">
 <div class="record-main">
   <section class="card list-card" aria-label="Columns">
-    <div class="card-head"><h2>Columns <span class="count-badge">{{ columns | length }}</span></h2></div>
+    <div class="card-head"><h2>Columns <span class="count-badge">{{ columns | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm ml-auto" href="{{ base }}/{{ id }}/new-column">Add a column</a>{% endif %}</div>
     <div class="table-wrap">
     <table class="table list-table">
-      <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">No two the same</th><th scope="col">Default</th></tr></thead>
+      <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Rules</th><th scope="col">Default</th>{% if may_change %}<th class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
       <tbody>
       {% for c in columns %}
       <tr>
         <td data-label="Name"><code>{{ c.name }}</code>{% if c.key %} <span class="badge plain">Key</span>{% endif %}</td>
-        <td data-label="Type">{{ c.kind }}{% if c.link %} to <a href="{{ c.link.url }}">{{ c.link.label }}</a>{% endif %}</td>
-        <td data-label="Required">{% if c.key %}Numbered by itself{% elif c.required %}Yes{% else %}No{% endif %}</td>
-        <td data-label="No two the same">{% if c.unique %}Yes{% else %}No{% endif %}</td>
+        <td data-label="Type">{{ c.kind }}{% if c.link %} to {% if c.link.url %}<a href="{{ c.link.url }}">{{ c.link.label }}</a>{% else %}{{ c.link.label }}{% endif %}<br><small class="faint">{{ c.link.on_delete }}</small>{% endif %}{% if c.choices | length > 0 %}<br><small class="faint">Only: {{ c.choices | join(sep=", ") }}</small>{% endif %}</td>
+        <td data-label="Rules">{% if c.key %}Numbered by itself{% elif c.required and c.unique %}Required, no two the same{% elif c.required %}Required{% elif c.unique %}No two the same{% else %}<span class="faint">None</span>{% endif %}</td>
         <td data-label="Default">{% if c.default %}{{ c.default }}{% else %}<span class="faint">None</span>{% endif %}</td>
+        {% if may_change %}<td class="col-actions">{% if not c.key %}<a class="btn-row-action" href="{{ base }}/{{ id }}/column/{{ c.name }}" aria-label="Change {{ c.name }}">Change</a>{% endif %}</td>{% endif %}
       </tr>
       {% endfor %}
       </tbody>
     </table>
     </div>
   </section>
+  {% if sharing %}
+  <form method="post" action="{{ base }}/{{ id }}/sharing">
+  {{ csrf | safe }}
+  <fieldset class="form-fieldset"{% if not may_change %} disabled{% endif %}>
+    <legend>Who may see and edit this</legend>
+    {% include "sharing.html" %}
+    {% if may_change and sharing.roles | length > 0 %}<div class="card-body"><button type="submit" class="btn btn-secondary btn-sm">Save who may see it</button></div>{% endif %}
+  </fieldset>
+  </form>
+  {% endif %}
+  {% if indexes | length > 0 or may_change %}
+  <section class="card list-card" aria-label="Indexes">
+    <div class="card-head"><h2>Indexes <span class="count-badge">{{ indexes | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm ml-auto" href="{{ base }}/{{ id }}/new-index">Add an index</a>{% endif %}</div>
+    {% if indexes | length == 0 %}<p class="card-body faint">None. An index makes searching and sorting by a column fast.</p>{% else %}
+    <div class="table-wrap"><table class="table list-table">
+      <thead><tr><th scope="col">Columns</th><th scope="col">Rules</th>{% if may_change %}<th class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
+      <tbody>{% for i in indexes %}<tr>
+        <td data-label="Columns"><code>{{ i.columns | join(sep=", ") }}</code>{% if i.only %}<br><small class="faint">Only rows where {{ i.only }}</small>{% endif %}</td>
+        <td data-label="Rules">{% if i.unique %}No two the same{% else %}<span class="faint">None</span>{% endif %}</td>
+        {% if may_change %}<td class="col-actions"><form method="post" action="{{ base }}/{{ id }}/index/{{ i.name }}/drop">{{ csrf | safe }}<button type="submit" class="btn-row-action" aria-label="Drop the index on {{ i.columns | join(sep=", ") }}">Drop</button></form></td>{% endif %}
+      </tr>{% endfor %}</tbody>
+    </table></div>{% endif %}
+  </section>
+  {% endif %}
+  {% if checks | length > 0 or may_change %}
+  <section class="card list-card" aria-label="Rules">
+    <div class="card-head"><h2>Rules <span class="count-badge">{{ checks | length }}</span></h2>{% if may_change %}<a class="btn btn-secondary btn-sm ml-auto" href="{{ base }}/{{ id }}/new-rule">Add a rule</a>{% endif %}</div>
+    {% if checks | length == 0 %}<p class="card-body faint">None. A rule keeps wrong rows out, such as a price below zero.</p>{% else %}
+    <div class="table-wrap"><table class="table list-table">
+      <thead><tr><th scope="col">Every row must have</th><th scope="col">Name</th>{% if may_change %}<th class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
+      <tbody>{% for r in checks %}<tr>
+        <td data-label="Rule">{{ r.text }}</td>
+        <td data-label="Name"><code>{{ r.name }}</code></td>
+        {% if may_change %}<td class="col-actions"><form method="post" action="{{ base }}/{{ id }}/rule/{{ r.name }}/drop">{{ csrf | safe }}<button type="submit" class="btn-row-action" aria-label="Drop the rule {{ r.name }}">Drop</button></form></td>{% endif %}
+      </tr>{% endfor %}</tbody>
+    </table></div>{% endif %}
+  </section>
+  {% endif %}
 </div>
 <aside class="record-side">
   <section class="card side-card">
@@ -37,6 +77,16 @@
       <dt>Name in the database</dt><dd class="mono">{{ name }}</dd>
       <dt>Version</dt><dd>{{ version }}</dd>
     </dl>
+  </section>
+  {% if used_by | length > 0 %}
+  <section class="card side-card">
+    <div class="card-head"><h2>Tables that link here</h2></div>
+    <ul class="card-body">{% for t in used_by %}<li><a href="{{ t.url }}">{{ t.label }}</a></li>{% endfor %}</ul>
+  </section>
+  {% endif %}
+  <section class="card side-card audit-trail" aria-label="History">
+    <h2>History</h2>
+    {% if history | length == 0 %}<p class="faint">Nothing yet.</p>{% else %}<ol>{% for h in history %}<li>{{ h.said | join(sep=", ") }}<small>{{ h.who }}, {{ h.at }}</small></li>{% endfor %}</ol>{% endif %}
   </section>
 </aside>
 </div>

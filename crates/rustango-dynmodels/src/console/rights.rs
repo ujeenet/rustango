@@ -8,8 +8,7 @@ use serde_json::json;
 
 use crate::DynTable;
 
-#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-const ACTIONS: [&str; 4] = ["view", "add", "change", "delete"];
+pub(super) const ACTIONS: [&str; 4] = ["view", "add", "change", "delete"];
 
 /// List `table`'s codenames on the permission pages of `pool`.
 #[cfg(feature = "tenancy")]
@@ -64,10 +63,11 @@ pub(super) async fn give_maker(
     Ok(())
 }
 
-/// Write `op` on `row` to the audit log, as the user of this request.
-pub(super) async fn record(row: &DynTable, op: AuditOp, pool: &Pool) {
+/// Write `op` on `row` to the audit log, with `what` was done, as the user of this request.
+pub(super) async fn record(row: &DynTable, op: AuditOp, what: &str, pool: &Pool) {
     let id = row.id.get().map(ToString::to_string).unwrap_or_default();
     let what = audit::snapshot_changes(&[
+        ("change", json!(what)),
         ("name", json!(row.name)),
         ("label", json!(row.label)),
         ("version", json!(row.version)),

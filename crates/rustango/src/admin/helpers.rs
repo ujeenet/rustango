@@ -132,8 +132,6 @@ pub(crate) fn chrome_context_with_session(
     let csrf_token = super::session::current_csrf_token().unwrap_or_default();
     let csrf_input = csrf_input_for(&csrf_token);
 
-    #[cfg(feature = "_dynmodels")]
-    let active_table = state.runtime.sidebar_table(active_table);
     let sidebar = sidebar_context(state, active_table);
     let framework_open = sidebar.iter().any(|g| {
         g["framework"] == true
@@ -141,6 +139,15 @@ pub(crate) fn chrome_context_with_session(
                 .as_array()
                 .is_some_and(|ms| ms.iter().any(|m| m["active"] == true))
     });
+    // A runtime table is reached from the page that lists them all.
+    #[cfg(feature = "_dynmodels")]
+    let lister = state
+        .runtime
+        .lister()
+        .filter(|m| state.is_visible(m.table))
+        .map(|m| serde_json::json!({ "table": m.table, "label": m.display_label_plural() }));
+    #[cfg(not(feature = "_dynmodels"))]
+    let lister = serde_json::Value::Null;
     let mut ctx = serde_json::json!({
         "csrf_token": csrf_token,
         "csrf_input": csrf_input,
@@ -148,6 +155,7 @@ pub(crate) fn chrome_context_with_session(
         // The framework tables stay folded unless the page is one of them.
         "sidebar_framework_open": framework_open,
         "active_table": active_table.unwrap_or(""),
+        "lister": lister,
         "admin_title": admin_title,
         "admin_subtitle": state.config.subtitle.as_deref(),
         "brand_name": brand_name,
@@ -242,7 +250,8 @@ pub(crate) fn sidebar_context(
     active_table: Option<&str>,
 ) -> Vec<serde_json::Value> {
     let mut folded = false;
-    app_groups(state)
+    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
+    let mut groups: Vec<serde_json::Value> = app_groups(state)
         .into_iter()
         .map(|g| {
             // Framework groups sort last; the first one opens the fold.
@@ -268,7 +277,10 @@ pub(crate) fn sidebar_context(
                 "models": models,
             })
         })
-        .collect()
+        .collect();
+    #[cfg(feature = "_dynmodels")]
+    state.runtime.list_in(&mut groups, state, active_table);
+    groups
 }
 
 /// One app's visible models, for the sidebar and the home page.
@@ -305,6 +317,12 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
             models,
         })
         .collect();
+    #[cfg(feature = "_dynmodels")]
+    for g in &mut groups {
+        if let Some(heading) = super::runtime::heading(&g.models) {
+            heading.clone_into(&mut g.label);
+        }
+    }
     groups.sort_by(|a, b| {
         a.framework
             .cmp(&b.framework)

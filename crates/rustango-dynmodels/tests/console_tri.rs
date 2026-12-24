@@ -7,7 +7,10 @@
 mod fixture;
 
 use fixture::{column, key, live, spec_of, table, Site};
-use rustango::auth::permissions::{set_user_perm, Grantor, Permission};
+use rustango::auth::permissions::{
+    create_role, grant_role_perm, set_user_perm, Grantor, Permission, RolePermission,
+    UserPermission,
+};
 use rustango::core::{FieldType, Model as _, ModelSchema};
 use rustango::orm::audit::{self, AuditFilter, AuditLog};
 use rustango::sql::{FetcherPool as _, Pool};
@@ -550,28 +553,54 @@ async fn secret_columns_are_never_shown_or_written<DB: TenantDb>(tt: &TwoTenants
     }
 }
 
-/// One entry for all runtime tables, marked on their pages too.
-async fn the_sidebar_has_one_entry_for_all_tables<DB: TenantDb>(tt: &TwoTenants<DB>) {
+/// Every link of the side menu.
+fn menu(page: &str) -> Vec<&str> {
+    let links = page.split("<a class=\"nav-item\"").skip(1);
+    links.filter_map(|l| l.split("</a>").next()).collect()
+}
+
+/// The tables a user may view are in the side menu, under "Data".
+async fn the_side_menu_has_the_tables_one_may_open<DB: TenantDb>(tt: &TwoTenants<DB>) {
     stock(tt).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let tables = editor(tt, Side::A).await;
+    let more = table(
+        "ud_more",
+        vec![key(), column("city", FieldType::String, Some(9))],
+    );
+    fixture::make(&tables, more, "").await;
     let a = Site::open(tt, Side::A);
-    for uri in ["/ud_parts", "/ud_parts/new", "/dyn_table"] {
+    for (uri, marked) in [
+        ("/ud_parts", "ud_parts"),
+        ("/ud_parts/new", "ud_parts"),
+        ("/dyn_table", "dyn_table"),
+    ] {
         let page = a.ok(uri).await;
-        let nav: Vec<&str> = page
-            .split("<a class=\"nav-item\"")
-            .skip(1)
-            .filter_map(|link| link.split("</a>").next())
-            .collect();
-        let entry = nav.iter().find(|l| l.contains("/dyn_table\""));
-        let entry = entry.unwrap_or_else(|| panic!("no entry on {uri}: {nav:?}"));
-        assert!(entry.ends_with("Tables"), "{entry}");
-        assert!(
-            entry.contains("aria-current"),
-            "not marked on {uri}: {entry}"
-        );
-        assert!(!nav.iter().any(|l| l.contains("ud_parts")), "{nav:?}");
-        let marked = nav.iter().filter(|l| l.contains("aria-current")).count();
-        assert_eq!(marked, 1, "{nav:?}");
+        let nav = menu(&page);
+        let has = |t: &str, label: &str| {
+            let link = format!("/{t}\"");
+            nav.iter().any(|l| l.contains(&link) && l.ends_with(label))
+        };
+        assert!(has("dyn_table", "Tables") && has("ud_parts", "Spare parts"));
+        assert!(has("ud_more", "More"), "{nav:?}");
+        assert!(!has("ud_only_b", ""), "{nav:?}");
+        let current: Vec<_> = nav.iter().filter(|l| l.contains("aria-current")).collect();
+        assert_eq!(current.len(), 1, "{nav:?}");
+        assert!(current[0].contains(&format!("/{marked}\"")), "{current:?}");
+        assert!(page.contains(">Data</h3>"), "{page}");
+        // The way back to the page that lists them.
+        let crumbs = page.split("aria-label=\"breadcrumb\"").nth(1).unwrap();
+        let crumbs = crumbs.split("</nav>").next().unwrap();
+        let back = crumbs.contains("/dyn_table\">Tables</a>");
+        assert_eq!(back, marked == "ud_parts", "{uri}: {crumbs}");
     }
+    // Without the page "Tables": the one table, and no way to the others.
+    let reader = person(tt, "reader", &["ud_parts.view"]).await;
+    let page = reader.ok("/ud_parts").await;
+    let nav = menu(&page);
+    assert!(nav.iter().any(|l| l.contains("/ud_parts\"")), "{nav:?}");
+    assert!(!page.contains("dyn_table") && !page.contains("ud_more"));
+    drop(pool);
 }
 
 /// `show_only` lists tables by name, so it hides runtime ones it leaves out.
@@ -685,12 +714,10 @@ async fn a_person_makes_a_table_and_adds_a_row<DB: TenantDb>(tt: &TwoTenants<DB>
         assert_eq!(sent.status, 303, "{uri}: {}", sent.body);
     }
 
-    // Seen on the list, its rows closed, and no way to make one.
+    // To others there is no such table, and no way to make one.
     let list = other.ok("/dyn_table").await;
-    assert!(list.contains("Spare wheels"), "{list}");
-    assert!(!list.contains("/dyn_table/new") && !list.contains(r#"href="/admin/ud_spare_wheels""#));
-    let page = other.ok(&made.location).await;
-    assert!(!page.contains("/ud_spare_wheels/new"), "{page}");
+    assert!(!list.contains("Spare wheels") && !list.contains("/dyn_table/new"));
+    assert_eq!(other.get(&made.location).await.status, 404);
     assert_eq!(other.get("/ud_spare_wheels").await.status, 404);
     assert_eq!(other.get("/dyn_table/new").await.status, 403);
     assert_eq!(other.post("/dyn_table/new", NEW_TABLE).await.status, 403);
@@ -705,6 +732,90 @@ async fn a_person_makes_a_table_and_adds_a_row<DB: TenantDb>(tt: &TwoTenants<DB>
         .history("ud_spare_wheels", 5)
         .await;
     assert_eq!(history.unwrap()[0].who, "maker");
+}
+
+/// Every codename of `table` a user, a role or the list still names.
+async fn rights_of(pool: &Pool, table: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let users = UserPermission::objects().fetch(pool).await.unwrap();
+    found.extend(users.into_iter().map(|r| format!("user {}", r.codename)));
+    let roles = RolePermission::objects().fetch(pool).await.unwrap();
+    found.extend(roles.into_iter().map(|r| format!("role {}", r.codename)));
+    let list = Permission::objects().fetch(pool).await.unwrap();
+    found.extend(list.into_iter().map(|r| format!("list {}", r.codename)));
+    found.retain(|c| c.contains(&format!(" {table}.")));
+    found.sort();
+    found
+}
+
+/// A new table with the name of a dropped one opens to nobody who could open
+/// the old one; a renamed table keeps its people.
+async fn a_dropped_table_takes_its_rights<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    stock(tt).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let tables = editor(tt, Side::A).await;
+    let [parts, near, moved] =
+        ["ud_parts", "ud_parts_old", "ud_moved"].map(|n| DynIdent::new(n).unwrap());
+    let shape = |name| {
+        table(
+            name,
+            vec![key(), column("city", FieldType::String, Some(9))],
+        )
+    };
+    fixture::make(&tables, shape("ud_parts_old"), "").await;
+
+    let clerk = person(tt, "clerk", &["ud_parts.view", "ud_parts.export"]).await;
+    let near_right = person(tt, "near", &["ud_parts_old.view"]).await;
+    let role = create_role("stock", "", &pool).await.unwrap();
+    grant_role_perm(Grantor::System, role, "ud_parts.view", &pool)
+        .await
+        .unwrap();
+    fixture::console().sync_permissions(&pool).await.unwrap();
+    clerk.ok("/ud_parts").await;
+
+    tables.rename_table(&parts, &moved).await.unwrap();
+    assert_eq!(rights_of(&pool, "ud_parts").await, Vec::<String>::new());
+    let held = rights_of(&pool, "ud_moved").await;
+    for right in ["list", "role", "user"] {
+        assert!(held.contains(&format!("{right} ud_moved.view")), "{held:?}");
+    }
+    clerk.ok("/ud_moved").await;
+    let before = audited(&pool, "rustango_user_permissions").await.len();
+
+    tables.drop_table(&moved, DataLoss::Allow).await.unwrap();
+    assert_eq!(rights_of(&pool, "ud_moved").await, Vec::<String>::new());
+    let log = audited(&pool, "rustango_user_permissions").await;
+    let gone = log[before..].iter().filter(|e| e.0 == "delete").count();
+    assert_eq!(gone, 2, "{log:?}");
+    fixture::make(&tables, shape("ud_moved"), "").await;
+    assert_eq!(clerk.get("/ud_moved").await.status, 404);
+
+    // Given while the table was away: not carried over either.
+    tables.drop_table(&moved, DataLoss::Allow).await.unwrap();
+    let again = person(tt, "again", &["ud_moved.view"]).await;
+    fixture::make(&tables, shape("ud_moved"), "").await;
+    assert_eq!(again.get("/ud_moved").await.status, 404);
+
+    // A name that only starts the same keeps its rights.
+    near_right.ok(&format!("/{near}")).await;
+}
+
+/// The table is made, and the page says that its maker has no rights on it.
+async fn a_failed_grant_is_told<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    stock(tt).await;
+    let maker = person(tt, "maker", &["dyn_table.view", "dyn_table.add"]).await;
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+    drop_table(&ddl, Permission::SCHEMA.table).await;
+    let made = maker.post("/dyn_table/new", NEW_TABLE).await;
+    assert_eq!(made.status, 200, "{}", made.body);
+    assert!(
+        made.body.contains("the rights on it could not be saved")
+            && made.body.contains("`ud_spare_wheels.view`"),
+        "{}",
+        made.body
+    );
+    let there = editor(tt, Side::A).await.get("ud_spare_wheels").await;
+    assert!(there.is_ok(), "{there:?}");
 }
 
 /// What the form refuses leaves no table and no row that says there is one.
@@ -748,7 +859,8 @@ async fn a_refused_table_leaves_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(a.get("/ud_table1").await.status, 404);
 }
 
-/// A link offers the ready tables, and the row's form picks from its rows.
+/// A link offers the ready tables; the row's form picks from the other's rows
+/// and the list shows their names, for who may view that table.
 async fn a_new_table_links_to_another<DB: TenantDb>(tt: &TwoTenants<DB>) {
     stock(tt).await;
     let a = Site::open(tt, Side::A);
@@ -766,7 +878,34 @@ async fn a_new_table_links_to_another<DB: TenantDb>(tt: &TwoTenants<DB>) {
         page.contains("Link to <a href=\"/admin/dyn_table/"),
         "{page}"
     );
+    let form = a.ok("/ud_orders/new").await;
+    assert!(
+        form.contains(r#"<option value="1""#) && form.contains(">one</option>"),
+        "{form}"
+    );
     a.post("/ud_orders", "part=1").await.saved();
+    let list = a.ok("/ud_orders").await;
+    assert!(
+        list.contains(r#"href="/admin/ud_parts/1""#) && list.contains("one"),
+        "{list}"
+    );
+    let found = a
+        .ok("/ud_parts/__autocomplete?from=ud_orders.part&q=on")
+        .await;
+    assert!(found.contains("one"), "{found}");
+    // Without a right to the parts: the plain number, and no name of a part.
+    let clerk = person(tt, "clerk", &["ud_orders.view", "ud_orders.add"]).await;
+    for uri in ["/ud_orders", "/ud_orders/1", "/ud_orders/new"] {
+        let page = clerk.ok(uri).await;
+        assert!(
+            !page.contains(">one<") && !page.contains("ud_parts"),
+            "{uri}: {page}"
+        );
+    }
+    assert!(clerk
+        .ok("/ud_orders/new")
+        .await
+        .contains(r#"type="number""#));
     let bad = a.post("/ud_orders", "part=999").await;
     assert_ne!(bad.status, 303, "{}", bad.body);
 }
@@ -794,12 +933,14 @@ rustango::two_tenants_test! {
         a_tenant_sees_only_its_own_tables,
         a_table_may_change_or_go_between_two_requests,
         secret_columns_are_never_shown_or_written,
-        the_sidebar_has_one_entry_for_all_tables,
+        the_side_menu_has_the_tables_one_may_open,
         show_only_hides_a_table_it_does_not_name,
         the_audit_filter_names_runtime_tables,
         permissions_are_listed_per_tenant,
         a_person_makes_a_table_and_adds_a_row,
         a_refused_table_leaves_nothing,
+        a_dropped_table_takes_its_rights,
+        a_failed_grant_is_told,
         a_new_table_links_to_another,
     ],
 }
