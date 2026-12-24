@@ -14,9 +14,7 @@ use rustango::forms::{Form as _, FormErrors};
 use rustango::http::messages::Level;
 use rustango::jobs::{Dispatch, JobError, JobSink as _, TenantJobs, TenantQueue};
 use rustango::prelude::*;
-use rustango::sql::{
-    atomic_retry, ExecError, ForeignKey, Pool, RetryError, UnsavedRow,
-};
+use rustango::sql::{atomic_retry, ExecError, ForeignKey, Pool, RetryError, UnsavedRow};
 use rustango::templates::tera::Context;
 use rustango::Form;
 use rustango_dynmodels::DynModelError;

@@ -1,0 +1,22 @@
+{
+  "app": "project",
+  "engine": 2,
+  "format": 1,
+  "id": "0002_add_column_shop_order_returned_at",
+  "operations": [
+    {
+      "column": {
+        "column": "returned_at",
+        "nullable": true,
+        "ty": "datetime"
+      },
+      "op": "add_column",
+      "table": "shop_order",
+      "v": 1
+    }
+  ],
+  "parents": [
+    "0001_changes"
+  ],
+  "target": "tenant"
+}

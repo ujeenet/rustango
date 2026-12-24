@@ -103,11 +103,7 @@ pub async fn workers(mailer: BoxedMailer) -> Result<TenantJobs, rustango_schedul
         .task::<ReturnStock>()
         .seed("low-stock", at("0 5 * * *"), &CheckStock {})
         .seed("daily-sales", at("30 0 * * *"), &SumSales {})
-        .seed(
-            "return-stock",
-            Schedule::cron("* * * * *"),
-            &ReturnStock {},
-        )
+        .seed("return-stock", Schedule::cron("* * * * *"), &ReturnStock {})
         .install_tenant(&jobs)
         .await?;
     Ok(jobs)
@@ -204,11 +200,7 @@ async fn return_order(id: i64, shelf: &Shelf, pool: &Pool) -> Result<(), DynMode
     }
     // In the order of a sale, so the two never wait for each other.
     let lines = OrderLine::objects().where_(OrderLine::order.eq(id));
-    for line in lines
-        .order_by(&[("product", false)])
-        .fetch(pool)
-        .await?
-    {
+    for line in lines.order_by(&[("product", false)]).fetch(pool).await? {
         shelf.put_back(line.product, line.quantity, pool).await?;
     }
     let noted = Order::objects().where_(Order::id.eq(id)).update();
