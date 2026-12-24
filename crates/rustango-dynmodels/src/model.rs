@@ -166,7 +166,7 @@ impl DynModel {
         }
         let key = serde_json::to_vec(shape).expect("a shape always serialises");
         let (schema, pin) = place
-            .model(&DYN, &key, |_, leak| shape.build(leak))
+            .model(&DYN, &key, |leak| shape.build(leak))
             .map_err(|full| DynModelError::InternLimit { bytes: full.bytes })?;
         let pk = schema.primary_key();
         let links = Arc::new(Links::of(live));
@@ -459,7 +459,6 @@ impl Col {
 }
 
 impl Shape {
-    /// Named as its table: an error a person reads names the model.
     fn build(&self, leak: &mut Leak<'_>) -> ModelSchema {
         let mut fields: Vec<FieldSchema> = self.columns.iter().map(|c| c.field(leak)).collect();
         // No admin page can show or write a column its model does not have.
@@ -471,13 +470,12 @@ impl Shape {
                 }
             }
         }
-        let name = leak.str(&self.table);
         // What a rule over a secret column asks is a secret too.
         let secret = |c: &String| !fields.iter().any(|f| f.column == c && !f.is_credential());
         let told = |r: &&Rule| !r.columns.iter().any(secret);
         let rules: Vec<&Rule> = self.rules.iter().filter(told).collect();
-        // The table's own name and schema are set by `TablePlace::model`.
-        let mut schema = ModelSchema::new(name, name);
+        // `TablePlace::model` sets its names.
+        let mut schema = ModelSchema::new("", "");
         schema.fields = leak.slice(fields);
         let rules = rules.into_iter().map(|r| {
             let columns: Vec<_> = r.columns.iter().map(|c| leak.str(c)).collect();

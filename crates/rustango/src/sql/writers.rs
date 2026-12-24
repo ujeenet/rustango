@@ -392,6 +392,17 @@ impl<'d> Sql<'d> {
     fn write_model_table(&mut self, model: &'static ModelSchema, alias: Option<&str>) {
         let schema = self.schema_of(model);
         self.write_table_in(schema, model.table, alias);
+        self.write_shape(model);
+    }
+
+    /// A server with a statement prepared for the old column types must not
+    /// use it for the new ones.
+    fn write_shape(&mut self, model: &'static ModelSchema) {
+        if let Some(shape) = model.runtime_shape {
+            self.sql.push_str(" /*");
+            self.sql.push_str(shape);
+            self.sql.push_str("*/");
+        }
     }
 
     /// `model`'s table as an INSERT, UPDATE or DELETE target: every write
@@ -404,6 +415,7 @@ impl<'d> Sql<'d> {
             }
         }
         self.write_in(schema, model.table);
+        self.write_shape(model);
     }
 
     /// The one place a model's table name is resolved: a temp table is

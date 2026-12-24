@@ -2,13 +2,14 @@
 
 use std::io::Cursor;
 
+use rustango::core::SqlValue;
 use rustango::sql::DialectKind;
 use rustango::testkit::matrix::live_lock;
 use serde_json::{json, Value};
 
 use super::tests::{col, f, id, model, places, refused, row, table, text};
 use super::*;
-use crate::{CsvExport, CsvImport, DynIndex, DynModelError, DynOnDelete, DynType};
+use crate::{CsvExport, CsvImport, DynIndex, DynModelError, DynOnDelete, DynType, ReflectOptions};
 
 fn file(text: String) -> Cursor<Vec<u8>> {
     Cursor::new(text.into_bytes())
@@ -57,15 +58,14 @@ async fn a_long_table_is_exported_by_every_key() {
             if ty != DynType::I16 {
                 key = key.auto();
             }
-            let name = format!("ud_{ty:?}").to_ascii_lowercase();
-            let spec = DynModelSpec::new(id(&name), vec![key, col("n", DynType::I64)]);
+            let spec = DynModelSpec::new(id("ud_long"), vec![key, col("n", DynType::I64)]);
             if ty == DynType::I16 && e.target.kind() == DialectKind::Sqlite {
                 let said = refused!(e.create(&spec, "").await, InvalidSpec, at);
                 assert!(said.contains("SQLite always numbers"), "{at}: {said}");
                 continue;
             }
             e.create(&spec, "").await.unwrap();
-            let long = model(e, &name).await;
+            let long = model(e, "ud_long").await;
             let of = |n: i64| match ty {
                 DynType::I16 => row(json!({"id": n + 1, "n": n})),
                 _ => row(json!({"n": n})),
@@ -78,6 +78,7 @@ async fn a_long_table_is_exported_by_every_key() {
             let done = done.unwrap_or_else(|x| panic!("{at} {ty:?}: {x}"));
             assert_eq!(done, 2500, "{at} {ty:?}");
             assert_eq!(String::from_utf8(out).unwrap().lines().count(), 2501);
+            e.drop_table(&id("ud_long"), DataLoss::Allow).await.unwrap();
         }
     }
 }
@@ -298,25 +299,239 @@ async fn a_formula_calculates_in_its_own_type() {
     }
 }
 
-/// The names of a query take no room of the tables' own.
+/// Only the model store keeps names for good: joins, formulas, checks and
+/// indexes of ever new names add nothing beside it.
 #[tokio::test]
-async fn a_full_memory_of_tables_still_joins() {
+async fn new_names_fill_no_memory_but_the_models_own() {
     let _g = live_lock().lock().await;
-    let p = places("a_full_memory_of_tables_still_joins")
-        .await
-        .swap_remove(0);
+    let test = "new_names_fill_no_memory_but_the_models_own";
+    let p = places(test).await.swap_remove(0);
     let e = &p.editor;
     let shop = table("ud_shop", vec![text("town", 20)]);
     e.create(&shop, "").await.unwrap();
-    let to = col("shop_id", DynType::I64)
-        .nullable()
-        .references(id("ud_shop"), DynOnDelete::Restrict);
-    e.create(&table("ud_sale", vec![to]), "").await.unwrap();
+    let shops = model(e, "ud_shop").await;
+    let mut before = None;
+    for n in 0..5 {
+        let (to, x) = (format!("shop{n}_id"), format!("x{n}"));
+        let to_shop = col(&to, DynType::I64).references(id("ud_shop"), DynOnDelete::Restrict);
+        let ready = |x: &str| crate::DynCondition::parse(&format!("{x} > 5")).unwrap();
+        let spec = table(&format!("ud_sale{n}"), vec![to_shop, col(&x, DynType::I64)]);
+        let spec = spec.calculated(id("next"), f(&format!("{x} + 1"))).unwrap();
+        let index = DynIndex::new(id(&format!("ud_ix{n}")), vec![id(&to)]).only(ready(&x));
+        let check = crate::DynCheck::new(id(&format!("ud_ck{n}")), ready(&x));
+        e.create(&spec.index(index).check(check), "").await.unwrap();
+        let sales = model(e, &format!("ud_sale{n}")).await;
+        let query = sales.objects().join(&to, &shops);
+        let town = format!("shop{n}.town");
+        let query = query.columns(&["id", town.as_str()]).order_by_asc(&town);
+        query.fetch(e.pool()).await.unwrap();
+        // The first round also builds what is made once.
+        let beside = rustango::__dynmodels::leaked_bytes() - crate::model::interner().used();
+        assert_eq!(*before.get_or_insert(beside), beside, "round {n}");
+    }
+}
+
+fn ok<'a, T>(at: &'a str, what: &'a str) -> impl FnOnce(DynModelError) -> T + 'a {
+    move |x| panic!("{at}, {what}: {x}")
+}
+
+/// Every way to a row of `ud_sale`, joined to `ud_shop`: numbers have the type
+/// `n`, and keys the type `key`.
+async fn use_both(e: &TableEditor, n: DynType, key: DynType, at: &str) {
+    let pool = e.pool();
+    let value = |v: i64, ty: DynType| crate::DynValue::Int(v).as_type(ty.field_type()).unwrap();
+    let int = |v: SqlValue| match v {
+        SqlValue::I32(v) => i64::from(v),
+        SqlValue::I64(v) => v,
+        other => panic!("{other:?}"),
+    };
     let (shops, sales) = (model(e, "ud_shop").await, model(e, "ud_sale").await);
-    let full = crate::model::interner();
-    let old = full.set_cap(full.used());
-    let query = sales.objects().left_join("shop_id", &shops);
-    let rows = query.columns(&["id", "shop.town"]).fetch(e.pool()).await;
-    full.set_cap(old);
-    rows.unwrap();
+    let shop = shops.insert(&row(json!({"n": 7})), pool).await;
+    let shop = shop
+        .unwrap_or_else(ok(at, "insert"))
+        .get("id")
+        .unwrap()
+        .as_i64()
+        .unwrap();
+    let one = |code: &str, x: i64| row(json!({"code": code, "x": x, "shop_id": shop}));
+    sales
+        .objects()
+        .delete(pool)
+        .await
+        .unwrap_or_else(ok(at, "delete all"));
+    let many = [one("a", 1), one("b", 2), one("c", 3)];
+    sales
+        .insert_many(&many, pool)
+        .await
+        .unwrap_or_else(ok(at, "bulk"));
+    let some = [one("a", 5), one("d", 4)];
+    sales
+        .upsert_many(&some, &["code"], pool)
+        .await
+        .unwrap_or_else(ok(at, "upsert"));
+    let five = || sales.objects().filter("x", value(5, n));
+    let found = five().first(pool).await.unwrap_or_else(ok(at, "filter"));
+    let found = found.unwrap().get("id").unwrap().as_i64().unwrap();
+    assert_eq!(five().count(pool).await.unwrap_or_else(ok(at, "count")), 1);
+    sales
+        .get(value(found, key), pool)
+        .await
+        .unwrap_or_else(ok(at, "get"))
+        .unwrap();
+    let patch = row(json!({"x": 6}));
+    let done = sales.update(value(found, key), &patch, pool).await;
+    done.unwrap_or_else(ok(at, "update")).unwrap();
+    let two = sales.objects().filter("x", value(2, n));
+    two.update(&patch, pool)
+        .await
+        .unwrap_or_else(ok(at, "update many"));
+    // The value is one of the other table's.
+    let joined = || sales.objects().join("shop_id", &shops);
+    let of = joined()
+        .filter("shop.n", value(7, n))
+        .filter("x", value(6, n));
+    let of = of.columns(&["id", "x", "shop.n"]).fetch(pool).await;
+    let of = of.unwrap_or_else(ok(at, "join"));
+    assert_eq!(of.len(), 2, "{at}");
+    assert_eq!(of[0].get("shop.n"), Some(&json!(7)), "{at}");
+    let total = joined()
+        .values(&["shop.n"])
+        .annotate("s", crate::aggregates::sum("x"));
+    let total = total.fetch(pool).await.unwrap_or_else(ok(at, "totals"));
+    assert_eq!(int(total[0]["s"].clone()), 19, "{at}");
+
+    let mut out = Vec::new();
+    let query = sales
+        .objects()
+        .filter("x", value(6, n))
+        .columns(&["code", "x", "shop_id"]);
+    let csv = CsvExport::new();
+    let done = csv.write(query.order_by_asc("code"), &mut out, pool).await;
+    done.unwrap_or_else(ok(at, "export"));
+    let text = String::from_utf8(out).unwrap();
+    let want = format!("code,x,shop_id\na,6,{shop}\nb,6,{shop}\n");
+    assert_eq!(text, want, "{at}");
+    let csv = CsvImport::new().update_by(&["code"]);
+    csv.run(&sales, file(text), pool)
+        .await
+        .unwrap_or_else(ok(at, "import"));
+    sales
+        .delete(value(found, key), pool)
+        .await
+        .unwrap_or_else(ok(at, "delete"));
+
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    over_http(&sales, pool, at).await;
+}
+
+/// By a filter and by the key.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+async fn over_http(sales: &DynModel, pool: &rustango::sql::Pool, at: &str) {
+    let public = |v: crate::DynView| {
+        v.filter_fields(&["x"])
+            .map(|v| v.read_only().public_reads())
+    };
+    let specs = crate::DynSpecs::new::<DynTable>("ud_")
+        .unwrap()
+        .view(public);
+    let app = crate::DynRouter::new(specs).access(crate::DynAccess::Public);
+    let app = app.router("/api", pool.clone());
+    let left = sales.objects().first(pool).await.unwrap().unwrap();
+    let left = left.get("id").unwrap().clone();
+    for uri in [
+        "/api/ud_sale?x=3".to_owned(),
+        format!("/api/ud_sale/{left}"),
+    ] {
+        let req = axum::http::Request::get(&uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = tower::ServiceExt::oneshot(app.clone(), req).await.unwrap();
+        assert_eq!(res.status(), 200, "{at}: {uri}");
+    }
+}
+
+/// One server changes the types; the other one goes on with connections that
+/// ran every statement for the old ones.
+#[tokio::test]
+async fn a_warm_server_reads_and_writes_the_new_types() {
+    let _g = live_lock().lock().await;
+    for p in places("a_warm_server_reads_and_writes_the_new_types").await {
+        let (a, at) = (&p.editor, p.label);
+        // Plain SQLite has one server.
+        let b = p.server.as_ref().unwrap_or(a);
+        let spec = |n: DynType, key: DynType| {
+            let id_of = || col("id", key).primary_key().auto();
+            let to = col("shop_id", key).references(id("ud_shop"), DynOnDelete::Restrict);
+            [
+                DynModelSpec::new(id("ud_shop"), vec![id_of(), col("n", n)]),
+                DynModelSpec::new(
+                    id("ud_sale"),
+                    vec![id_of(), text("code", 9).unique(), col("x", n), to],
+                ),
+            ]
+        };
+        let (small, big) = (DynType::I32, DynType::I64);
+        for s in &spec(small, big) {
+            a.create(s, "").await.unwrap();
+        }
+        for _ in 0..12 {
+            use_both(b, small, big, &format!("{at}, before")).await;
+        }
+        for (was, now) in spec(small, big).iter().zip(&spec(big, big)) {
+            a.apply(was, now, DataLoss::Refuse).await.unwrap();
+        }
+        for _ in 0..12 {
+            use_both(b, big, big, &format!("{at}, widened")).await;
+        }
+        for t in ["ud_sale", "ud_shop"] {
+            a.drop_table(&id(t), DataLoss::Allow).await.unwrap();
+        }
+        for s in &spec(small, small) {
+            a.create(s, "").await.unwrap();
+        }
+        for _ in 0..12 {
+            use_both(b, small, small, &format!("{at}, made again")).await;
+        }
+    }
+}
+
+/// The driver keeps 100 statements for a connection and closes older ones, so
+/// a table that often changes does not fill a server.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn many_shapes_leave_few_statements_open() {
+    let _g = live_lock().lock().await;
+    let all = places("many_shapes_leave_few_statements_open").await;
+    let Some(p) = all.iter().find(|p| p.label == "postgres") else {
+        return;
+    };
+    let e = &p.editor;
+    let names: Vec<_> = (0..8).map(|n| format!("c{n}")).collect();
+    let columns = names.iter().map(|n| col(n, DynType::I64).nullable());
+    e.create(&table("ud_t", columns.collect()), "")
+        .await
+        .unwrap();
+    let pool = e.pool().clone();
+    rustango::sql::atomic(&pool.clone(), move |_tx| {
+        Box::pin(async move {
+            for shape in 0..150_u32 {
+                let fixed = names.iter().enumerate();
+                let fixed = fixed.filter(|(i, _)| shape & (1 << i) != 0);
+                let fixed: Vec<_> = fixed.map(|(_, n)| n.as_str()).collect();
+                let opts = ReflectOptions::default().read_only(&fixed);
+                let m = DynModel::reflect_with(&id("ud_t"), opts, &pool).await?;
+                m.objects().fetch(&pool).await?;
+            }
+            let sql =
+                "SELECT COUNT(*) AS n FROM pg_prepared_statements WHERE statement LIKE '%ud_t%'";
+            let open = rustango::sql::raw_query_rows(sql, vec![], &pool).await?;
+            let Some(SqlValue::I64(open)) = open.rows()[0].get("n") else {
+                panic!("a count is a number");
+            };
+            assert!((50..=100).contains(open), "{open}");
+            Ok::<_, DynModelError>(())
+        })
+    })
+    .await
+    .unwrap();
 }

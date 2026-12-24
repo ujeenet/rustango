@@ -1527,6 +1527,9 @@ pub struct ModelSchema {
     /// another team, pipeline or legacy database that you want to
     /// query but not re-create.
     pub managed: bool,
+    /// Only a model made at run time has one: a short hash of its columns,
+    /// hex digits, written beside the table in SQL.
+    pub(crate) runtime_shape: Option<&'static str>,
     /// `db_table_comment`: free text attached to
     /// the table, from `#[rustango(db_table_comment = "free text")]`.
     /// The migration writer emits it per dialect:
@@ -1805,6 +1808,7 @@ impl ModelSchema {
             verbose_name: None,
             verbose_name_plural: None,
             managed: true,
+            runtime_shape: None,
             db_table_comment: None,
             default_related_name: None,
             base_manager_name: None,
@@ -3179,6 +3183,7 @@ impl ModelSchema {
             verbose_name,
             verbose_name_plural,
             managed,
+            runtime_shape: None,
             db_table_comment,
             default_related_name,
             base_manager_name,

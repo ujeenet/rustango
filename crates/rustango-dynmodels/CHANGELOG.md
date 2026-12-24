@@ -72,6 +72,8 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Fixed
 
+- A server whose connections knew a table before another server changed the type of a column gave a database error
+  (`22P03` on PostgreSQL). The SQL of a runtime table now names the table's shape in a comment, so no old statement is used.
 - A resolver that decides per caller no longer has one caller's view (fields, write routes, row filters) served to the
   next one. The router now compares everything in a view, and keeps up to 8 different views per table.
 - One `DynRouter` mounted at two prefixes serves both. The second one answered 404.

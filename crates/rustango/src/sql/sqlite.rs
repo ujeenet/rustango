@@ -947,6 +947,7 @@ mod tests {
         verbose_name: None,
         verbose_name_plural: None,
         managed: true,
+        runtime_shape: None,
         db_table_comment: None,
         default_related_name: None,
         base_manager_name: None,

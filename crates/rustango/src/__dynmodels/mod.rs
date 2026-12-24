@@ -278,8 +278,8 @@ impl TablePlace {
             .filter(|n| self.alias && schema_alias::refuse_shared_write(n).is_err())
     }
 
-    /// The model `build` gives for `shape`, built once per shape. `build` gets
-    /// a short id of the shape; the table and its schema are set here.
+    /// The model `build` gives for `shape`, built once per shape. Its name,
+    /// its table and the schema are set here.
     ///
     /// # Errors
     /// [`BudgetSpent`] for a new shape past the interner's cap.
@@ -287,7 +287,7 @@ impl TablePlace {
         &self,
         interner: &Interner,
         shape: &[u8],
-        build: impl FnOnce(&str, &mut Leak<'_>) -> ModelSchema,
+        build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
     ) -> Result<(&'static ModelSchema, TenantPin), BudgetSpent> {
         let named = self.named.as_deref().map(|n| format!("in {n}"));
         let key = intern::key(&[
@@ -297,8 +297,12 @@ impl TablePlace {
             shape,
         ]);
         let schema = interner.built(key, |leak| {
-            let mut schema = build(&crate::hex::hex_encode(&key[..6]), leak);
+            let mut schema = build(leak);
+            let shape = crate::hex::hex_encode(&key[..6]);
+            schema.runtime_shape = Some(leak.str(&shape));
+            // Named as its table: people read the name in errors.
             schema.table = leak.str(&self.at.table);
+            schema.name = schema.table;
             schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
             schema
         })?;
@@ -369,6 +373,13 @@ impl Interner {
     pub fn set_cap(&self, cap: usize) -> usize {
         self.0.set_cap(cap)
     }
+}
+
+/// Bytes that all interners of the process leaked so far.
+#[cfg(feature = "testkit")]
+#[must_use]
+pub fn leaked_bytes() -> usize {
+    intern::LEAKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Leaks what one schema needs, counted against the interner's cap.

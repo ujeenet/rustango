@@ -21,6 +21,10 @@ pub(crate) fn key(parts: &[&[u8]]) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// Bytes every interner of the process leaked, for a test.
+#[cfg(all(feature = "_dynmodels", feature = "testkit"))]
+pub(crate) static LEAKED: AtomicUsize = AtomicUsize::new(0);
+
 /// One consumer's interned schemas and leaked-byte budget.
 pub(crate) struct Interner {
     label: &'static str,
@@ -118,6 +122,8 @@ impl Interner {
         let mut leak = Leak { bytes: 0 };
         let schema = build(&mut leak).map_err(InternError::Build)?;
         let schema = leak.schema(schema);
+        #[cfg(all(feature = "_dynmodels", feature = "testkit"))]
+        LEAKED.fetch_add(leak.bytes, Ordering::Relaxed);
         let used = self.used.fetch_add(leak.bytes, Ordering::Relaxed) + leak.bytes;
         if used >= cap / 5 * 4 && !self.warned.swap(true, Ordering::Relaxed) {
             tracing::warn!(
