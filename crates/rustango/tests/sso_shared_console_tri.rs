@@ -250,7 +250,11 @@ async fn another_operators_edit_stays(pool: &Pool) {
     theirs.required_claims = serde_json::json!({"roles": ["App.User"]});
     theirs.save(pool).await.unwrap();
 
-    let refused = form.clone().set("label", "").body();
+    let refused = form
+        .clone()
+        .set("client_id", "mine")
+        .set("label", "")
+        .body();
     let (status, html) = c.html("POST", &path, refused).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let again = browser_form(&html).set("label", "Mine").body();
@@ -258,6 +262,7 @@ async fn another_operators_edit_stays(pool: &Pool) {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let row = c.row(&slug).await;
     assert_eq!((row.label.as_str(), row.sort_order), ("Mine", 9));
+    assert_eq!(row.client_id, "mine", "typed before the refused save");
     assert!(!row.enabled, "the other edit was undone");
     assert_eq!(row.required_claims, theirs.required_claims);
 
@@ -277,7 +282,10 @@ async fn another_operators_edit_stays(pool: &Pool) {
         .filter(|e| e.source.ends_with(":sso_shared_update"))
         .collect();
     assert_eq!(saves.len(), 1, "{log:?}");
-    assert_eq!(saves[0].changes["fields"], serde_json::json!(["label"]));
+    assert_eq!(
+        saves[0].changes["fields"],
+        serde_json::json!(["label", "client_id"])
+    );
     assert!(saves[0].changes.get("enabled").is_none(), "{saves:?}");
     let after = c.row(&slug).await;
     assert_eq!(after.updated_at.get(), row.updated_at.get());

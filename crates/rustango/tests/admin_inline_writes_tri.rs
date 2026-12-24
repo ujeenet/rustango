@@ -761,6 +761,7 @@ async fn reshown_form_keeps_its_first_baseline(pool: &Pool) {
     let uri = format!("/aiw_post/{post_id}");
     let form = shown_form(pool, &uri)
         .await
+        .set("aiw_comment-1-body", "mine")
         .set("aiw_comment-1-rating", "many");
     other_edit(pool, &ids[0], "theirs").await;
     let (status, html) = form.post(pool, &uri).await;
@@ -770,7 +771,7 @@ async fn reshown_form_keeps_its_first_baseline(pool: &Pool) {
     assert!(status.is_redirection(), "{status}: {body}");
     let rows = comments(pool, post_id).await;
     assert_eq!(rows[0].body, "theirs", "the other edit was undone");
-    assert_eq!(rows[1].rating, Some(3));
+    assert_eq!((rows[1].body.as_str(), rows[1].rating), ("mine", Some(3)));
 }
 
 /// A missing or forged baseline means a plain write, with every check.
@@ -1014,7 +1015,8 @@ async fn reshown_main_form_keeps_its_first_baseline(pool: &Pool) {
     let _guard = global_lock().lock().await;
     let (was, uri) = seed_sheet(pool).await;
     let id = *was.id.get().unwrap();
-    let form = shown_form(pool, &uri).await.set("price", "many");
+    let form = shown_form(pool, &uri).await.set("title", "mine");
+    let form = form.set("price", "many");
     let theirs = change_all(pool, &was).await;
     let (status, html) = form.post(pool, &uri).await;
     assert_eq!(status, StatusCode::OK, "{html}");
@@ -1023,12 +1025,13 @@ async fn reshown_main_form_keeps_its_first_baseline(pool: &Pool) {
     assert!(status.is_redirection(), "{status}: {body}");
     let now = sheet(pool, id).await;
     let want = Sheet {
+        title: "mine".into(),
         price: 5,
         total: 35,
         updated_at: now.updated_at,
         ..theirs
     };
-    assert_eq!(now, want, "the other edit was undone");
+    assert_eq!(now, want, "the other edit was undone, or the title lost");
 }
 
 /// Without marks, or with forged ones, every field sent is written; a mark
