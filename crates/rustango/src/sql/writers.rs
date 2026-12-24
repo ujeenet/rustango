@@ -6271,9 +6271,30 @@ pub(crate) fn inline_condition(
     expr: &WhereExpr,
     model: &'static ModelSchema,
 ) -> Result<String, String> {
+    inline(d, model, |b| write_where_expr(b, expr, Some(model)))
+}
+
+/// As [`inline_condition`], for the expression of a generated column.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn inline_expr(
+    d: &dyn Dialect,
+    expr: &crate::core::Expr,
+    model: &'static ModelSchema,
+) -> Result<String, String> {
+    inline(d, model, |b| write_expr(b, expr, None))
+}
+
+#[cfg(feature = "_dynmodels")]
+fn inline(
+    d: &dyn Dialect,
+    model: &'static ModelSchema,
+    write: impl FnOnce(&mut Sql<'_>) -> Result<(), SqlError>,
+) -> Result<String, String> {
     let mut b = Sql::new(d);
     b.literals = Some(None);
-    write_where_expr(&mut b, expr, Some(model)).map_err(|e| e.to_string())?;
+    // Date functions ask for a column's type.
+    b.scope_stack.push(Scope::plain(model));
+    write(&mut b).map_err(|e| e.to_string())?;
     match (b.literals.flatten(), b.params.is_empty()) {
         (None, true) => Ok(b.sql),
         (why, _) => Err(why.unwrap_or("a value stayed a bind").to_owned()),

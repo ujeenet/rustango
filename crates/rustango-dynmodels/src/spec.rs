@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::check::invalid;
 use super::expr::{DynCondition, DynExpr, DynValue};
+use super::formula::DynResult;
 use super::{DynIdent, DynModelError};
 use rustango::core::{FieldSchema, FieldType};
 
@@ -85,6 +87,42 @@ impl DynModelSpec {
     pub fn check(mut self, check: DynCheck) -> Self {
         self.checks.push(check);
         self
+    }
+
+    /// Add a calculated column with the type `formula` gives, or give the
+    /// calculated column `name` a new formula.
+    ///
+    /// # Errors
+    /// [`DynModelError::InvalidSpec`]: the formula does not fit the columns, or
+    /// `name` is a plain column.
+    pub fn calculated(mut self, name: DynIdent, formula: DynExpr) -> Result<Self, DynModelError> {
+        let is = formula.result(&self)?;
+        let at = self.columns.iter().position(|c| c.name == name);
+        let at = at.unwrap_or(self.columns.len());
+        if self.columns.get(at).is_some_and(|c| c.generated.is_none()) {
+            return Err(invalid(&self.table, format!("it has a column `{name}`")));
+        }
+        if at == self.columns.len() {
+            self.columns.push(DynColumn::new(name, is.ty));
+        }
+        self.columns[at].generated = Some(formula);
+        self.columns[at].take_result(is);
+        Ok(self)
+    }
+
+    /// Give every calculated column the type its formula has now, after a
+    /// change of the columns it reads.
+    ///
+    /// # Errors
+    /// [`DynModelError::InvalidSpec`]: a formula does not fit any more.
+    pub fn recalculate(mut self) -> Result<Self, DynModelError> {
+        for i in 0..self.columns.len() {
+            if let Some(formula) = &self.columns[i].generated {
+                let is = formula.result(&self)?;
+                self.columns[i].take_result(is);
+            }
+        }
+        Ok(self)
     }
 
     /// The column named `name`.
@@ -312,7 +350,8 @@ pub struct DynColumn {
     /// The only texts a form or REST write may give a `String`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
-    /// Kept in the format; a table with one is refused for now.
+    /// The database calculates it from the other columns of the row; nobody
+    /// writes it. Made by [`DynModelSpec::calculated`], which sets the type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<DynExpr>,
 }
@@ -347,6 +386,14 @@ impl DynColumn {
     #[must_use]
     pub fn id(name: DynIdent) -> Self {
         Self::new(name, DynType::I64).primary_key().auto()
+    }
+
+    /// What a formula gives; empty when a part of it is.
+    fn take_result(&mut self, is: DynResult) {
+        self.ty = is.ty;
+        self.max_length = is.max_length;
+        self.decimal = is.decimal;
+        self.nullable = true;
     }
 
     #[must_use]

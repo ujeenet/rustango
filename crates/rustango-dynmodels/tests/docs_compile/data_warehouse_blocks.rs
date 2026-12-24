@@ -139,6 +139,48 @@ mod b_502f94ae {
     }
 }
 
+// use rustango_dynmodels::{DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec};
+mod b_84f962d0 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec};
+    use rustango_dynmodels::{DynRow, DynTable, DynType, ReflectOptions, TableEditor};
+    use serde_json::json;
+
+    pub async fn make_lines(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+        let price = DynColumn::new(DynIdent::column("price")?, DynType::Decimal).decimal(10, 2);
+        let columns = vec![
+            DynColumn::id(DynIdent::column("id")?),
+            DynColumn::new(DynIdent::column("product")?, DynType::String).max_length(40),
+            price,
+            DynColumn::new(DynIdent::column("qty")?, DynType::I32),
+            DynColumn::new(DynIdent::column("sold_at")?, DynType::DateTime).default_now(),
+        ];
+        let spec = DynModelSpec::new(DynIdent::new("ud_lines")?, columns)
+            .calculated(DynIdent::column("total")?, DynExpr::parse("price * qty")?)?
+            .calculated(DynIdent::column("month")?, DynExpr::parse("start_of_month(sold_at)")?)?;
+        tables.create(&spec, "Order lines").await
+    }
+
+    pub async fn sell_tea(tables: &TableEditor) -> Result<DynRow, DynModelError> {
+        let lines = tables.model("ud_lines", ReflectOptions::default()).await?;
+        let row = json!({"product": "tea", "price": "2.50", "qty": 4});
+        // The answer holds `total`, 10.00. Nobody sent it.
+        lines.insert(row.as_object().unwrap(), tables.pool()).await
+    }
+}
+
+// use rustango_dynmodels::{DynExpr, DynIdent, DynModelError, DynTable, TableEditor};
+mod b_ac2441bb {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynExpr, DynIdent, DynModelError, DynTable, TableEditor};
+
+    pub async fn size_of_a_sale(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+        let lines = DynIdent::new("ud_lines")?;
+        let formula = DynExpr::parse("if(price * qty >= 100, 'big', qty > 10, 'many', 'small')")?;
+        tables.set_formula(&lines, &DynIdent::column("size")?, formula).await
+    }
+}
+
 // use rustango_dynmodels::{DataLoss, DynColumn, DynIdent, DynModelError, DynType, TableEditor};
 mod b_c5b3e6fb {
     use crate::prelude::*;

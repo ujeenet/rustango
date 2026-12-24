@@ -12,7 +12,7 @@ same queries, the same writes and the same REST endpoints, and you write no SQL.
 - Password and token columns are hidden, and never filtered on or written
 - REST endpoints for one table, or for all tables a rule allows, each action behind its own permission
 - Each tenant sees only its own tables
-- Your users make and change their own tables, with relations, indexes, rules and a history (feature `tables`)
+- Your users make and change their own tables, with relations, indexes, rules, calculated columns and a history (feature `tables`)
 - PostgreSQL, MySQL, MariaDB and SQLite
 
 ## Start
@@ -76,7 +76,7 @@ It also adds, renames and drops columns, asks before data is lost, and keeps a h
 `manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own two tables.
 
 Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
-`link_tables` and `change_table`.
+`link_tables`, `change_table` and `calculate`.
 
 ## More
 

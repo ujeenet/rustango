@@ -13,6 +13,7 @@ mod aggregate;
 mod check;
 mod error;
 mod expr;
+mod formula;
 mod ident;
 mod model;
 mod plan;
@@ -25,6 +26,7 @@ mod row;
 mod spec;
 #[cfg(feature = "tables")]
 mod tables;
+mod text;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod tuning;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -34,7 +36,8 @@ mod write;
 pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder};
 pub use check::MAX_COLUMNS;
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
-pub use expr::{DynCondition, DynExpr, DynOp, DynValue};
+pub use expr::{DynCondition, DynExpr, DynMathOp, DynOp, DynValue, DynWhen};
+pub use formula::{DynFunction, DynResult};
 pub use ident::DynIdent;
 pub use model::DynModel;
 pub use plan::{plan, DynPlan, DynStep};
@@ -59,6 +62,8 @@ pub use tuning::DynTuning;
 mod aggregate_tests;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod formula_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(all(test, any(feature = "admin", feature = "tenancy")))]

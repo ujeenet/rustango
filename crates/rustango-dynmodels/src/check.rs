@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use rustango::sql::DialectKind;
 
-use super::expr::DynValue;
+use super::expr::{DynExpr, DynValue};
+use super::formula::{lower_condition, DynResult};
 use super::ident::guard_table;
 use super::spec::{DynColumn, DynDefault, DynIndex, DynIndexMethod, DynModelSpec, DynOnDelete};
 use super::{DynIdent, DynModelError, DynType};
@@ -14,9 +15,9 @@ pub const MAX_COLUMNS: usize = 50;
 /// The most indexes and the most checks of one table.
 const MAX_PARTS: usize = 20;
 /// A longer `VARCHAR` passes MySQL's row size; leave the length unset.
-const MAX_TEXT: u32 = 16_383;
+pub(crate) const MAX_TEXT: u32 = 16_383;
 /// `rust_decimal` holds no more digits.
-const MAX_DIGITS: u32 = 28;
+pub(crate) const MAX_DIGITS: u32 = 28;
 /// InnoDB's longest index key, in bytes.
 const MYSQL_KEY_BYTES: u64 = 3072;
 
@@ -37,6 +38,12 @@ fn lowercase(name: &DynIdent) -> Result<(), String> {
 }
 
 impl DynColumn {
+    /// Its formula names `column`.
+    pub(crate) fn reads(&self, column: &str) -> bool {
+        let formula = self.generated.as_ref();
+        formula.is_some_and(|e| e.columns().iter().any(|n| n.as_str() == column))
+    }
+
     /// Hidden from every read and never written: marked so, or named like one.
     pub(crate) fn is_hidden(&self) -> bool {
         self.secret || rustango::__dynmodels::is_credential_name(self.name.as_str())
@@ -46,9 +53,6 @@ impl DynColumn {
         lowercase(&self.name)?;
         self.name.as_column().map_err(|e| e.to_string())?;
         let is = |why: &str| Err(format!("column `{}` {why}", self.name));
-        if self.generated.is_some() {
-            return is("is calculated, which is not supported yet");
-        }
         if self.primary_key {
             self.check_key(kind)?;
         } else if self.auto {
@@ -102,6 +106,50 @@ impl DynColumn {
             return is(
                 "is a secret, which no form writes, so it must be nullable or have a default",
             );
+        }
+        Ok(())
+    }
+
+    /// A formula reads plain columns of its own row, and gives the type of
+    /// the column.
+    fn check_formula(
+        &self,
+        formula: &DynExpr,
+        spec: &DynModelSpec,
+        kind: DialectKind,
+    ) -> Result<(), String> {
+        let is = |why: &str| Err(format!("column `{}` is calculated, {why}", self.name));
+        if self.primary_key || self.unique || self.auto {
+            return is("so it cannot be the key or unique: a unique index can do that");
+        }
+        if self.default.is_some() || self.references.is_some() || !self.choices.is_empty() {
+            return is("so it has no default, relation or choices");
+        }
+        if self.is_hidden() || !self.nullable {
+            return is("so it must be nullable and no secret");
+        }
+        for name in formula.columns() {
+            let Some(c) = spec.column(name.as_str()) else {
+                continue; // Typing says so.
+            };
+            let why = match &c.references {
+                _ if c.generated.is_some() => "another calculated column",
+                _ if c.auto => "the key, which has no number yet",
+                _ if c.is_hidden() => "a secret column",
+                Some(r) if kind == DialectKind::Mysql && r.on_delete != DynOnDelete::Restrict => {
+                    "a relation that a delete changes, which MySQL and MariaDB cannot follow"
+                }
+                _ => continue,
+            };
+            return is(&format!("and `{name}` is {why}"));
+        }
+        let gives = formula
+            .typed(spec)
+            .map_err(|why| format!("the formula of `{}`: {why}", self.name))?;
+        if gives != DynResult::of(self) {
+            return is(&format!(
+                "and its formula gives {gives}: call `recalculate`"
+            ));
         }
         Ok(())
     }
@@ -169,6 +217,12 @@ impl DynColumn {
 }
 
 impl DynIndex {
+    pub(crate) fn reads(&self, column: &str) -> bool {
+        let named = self.columns.iter().map(|c| &c.name).chain(&self.include);
+        named.into_iter().any(|n| n.as_str() == column)
+            || self.only.as_ref().is_some_and(|c| c.reads(column))
+    }
+
     fn check(&self, spec: &DynModelSpec, kind: DialectKind) -> Result<(), String> {
         lowercase(&self.name)?;
         let is = |why: &str| Err(format!("index `{}` {why}", self.name));
@@ -296,6 +350,11 @@ impl DynModelSpec {
                 return Err(format!("the name `{n}` is used twice"));
             }
         }
+        for c in &self.columns {
+            if let Some(formula) = &c.generated {
+                c.check_formula(formula, self, kind)?;
+            }
+        }
         for ix in &self.indexes {
             ix.check(self, kind)?;
         }
@@ -309,9 +368,7 @@ impl DynModelSpec {
             .iter()
             .filter_map(|i| Some((&i.name, i.only.as_ref()?)));
         for (name, condition) in conditions.chain(only) {
-            let known = |n: &str| self.column(n).map(|c| ("", c.ty.field_type()));
-            condition
-                .to_where(&known)
+            lower_condition(condition, &|n| self.source(n))
                 .map_err(|why| format!("`{name}`: {why}"))?;
             if condition
                 .columns()
@@ -330,23 +387,17 @@ impl DynModelSpec {
         indexes.chain(self.checks.iter().map(|c| &c.name))
     }
 
-    /// What inside this table uses `column`: its indexes and checks. The one
-    /// place that knows.
+    /// What inside this table uses `column`: its indexes, checks and
+    /// formulas. The one place that knows.
     #[must_use]
     pub fn uses_of_column(&self, column: &str) -> Vec<String> {
-        let reads = |c: &super::DynCondition| c.columns().iter().any(|n| n.as_str() == column);
-        let indexes = self.indexes.iter().filter(|i| {
-            i.columns
-                .iter()
-                .map(|c| &c.name)
-                .chain(&i.include)
-                .any(|n| n.as_str() == column)
-                || i.only.as_ref().is_some_and(reads)
-        });
-        let checks = self.checks.iter().filter(|c| reads(&c.condition));
+        let indexes = self.indexes.iter().filter(|i| i.reads(column));
+        let checks = self.checks.iter().filter(|c| c.condition.reads(column));
+        let formulas = self.columns.iter().filter(|c| c.reads(column));
         indexes
             .map(|i| format!("index {}", i.name))
             .chain(checks.map(|c| format!("check {}", c.name)))
+            .chain(formulas.map(|c| format!("calculated column {}", c.name)))
             .collect()
     }
 }

@@ -12,13 +12,15 @@ mod common;
 
 include!("docs_compile/data_warehouse_blocks.rs");
 
-/// The page's fences, by hash: editing one changes its line here.
 use b_0f924b2f as history;
 use b_502f94ae as indexes;
+/// The page's fences, by hash: editing one changes its line here.
+use b_84f962d0 as calculate;
 use b_877acab4 as half_done;
 use b_a06f003a as rows;
 use b_a3fe83f4 as link;
 use b_aa34c674 as csv;
+use b_ac2441bb as formula;
 use b_b53ceb00 as setup;
 use b_bcf83ce5 as relation;
 use b_c5b3e6fb as change;
@@ -89,9 +91,20 @@ async fn the_story_runs() {
     let story = history::story(&tables).await.unwrap();
     assert_eq!(story.len(), 4);
     assert!(story[0].starts_with("anna at "), "{story:?}");
+    calculate::make_lines(&tables).await.unwrap();
+    let line = calculate::sell_tea(&tables).await.unwrap();
+    assert_eq!(line.get("total"), Some(&json!("10.00")));
+    formula::size_of_a_sale(&tables).await.unwrap();
+    let lines = tables
+        .model("ud_lines", ReflectOptions::default())
+        .await
+        .unwrap();
+    let line = lines.objects().first(&pool).await.unwrap().unwrap();
+    assert_eq!(line.get("size"), Some(&json!("small")));
+
     half_done::finish_all(&tables).await.unwrap();
     let all = tables.list().await.unwrap();
-    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 4);
+    assert!(all.iter().all(|t| t.state == DynState::Ready) && all.len() == 5);
     api::warehouse_api().unwrap();
 }
 
@@ -100,6 +113,7 @@ fn the_page_explains_every_error_of_a_change() {
     let page = include_str!("../../../docs/data-warehouse.md");
     for error in [
         "InvalidSpec",
+        "Formula",
         "InvalidName",
         "Prefix",
         "Exists",

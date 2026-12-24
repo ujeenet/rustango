@@ -3,12 +3,19 @@
 #![cfg(all(feature = "sqlite", feature = "tables"))]
 #![allow(clippy::duplicate_mod)] // Each brings its own `common`.
 
+#[path = "../examples/calculate.rs"]
+mod calculate;
 #[path = "../examples/change_table.rs"]
 mod change_table;
 #[path = "../examples/create_table.rs"]
 mod create_table;
 #[path = "../examples/link_tables.rs"]
 mod link_tables;
+
+#[test]
+fn calculate_runs() {
+    calculate::main().unwrap();
+}
 
 #[test]
 fn create_table_runs() {

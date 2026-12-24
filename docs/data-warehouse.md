@@ -22,6 +22,7 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Link two tables](#link-two-tables)
 - [Many to many](#many-to-many)
 - [Indexes and rules](#indexes-and-rules)
+- [Calculate](#calculate)
 - [Change a table safely](#change-a-table-safely)
 - [Who changed what](#who-changed-what)
 - [Several tenants](#several-tenants)
@@ -281,6 +282,99 @@ pub async fn faster_and_safer(tables: &TableEditor) -> Result<DynTable, DynModel
 An index can also be `unique()`. PostgreSQL has more: `method(DynIndexMethod::Gin)` for JSON columns, `Hash`, `Brin`, and
 `include(..)`. `only(condition)` builds an index over a part of the rows, on PostgreSQL and SQLite.
 
+## Calculate
+
+<!-- screenshot: the formula field with its live result type, light and dark -->
+
+The price and the quantity are there. Who multiplies them? You could, in every report, and one day somebody forgets. A
+**calculated column** does it for you. You give a formula, and the database keeps the result up to date. Nobody can write
+a wrong total into it.
+
+A person types the formula as text, and `DynExpr::parse` reads it:
+
+```rust
+use rustango_dynmodels::{DynColumn, DynExpr, DynIdent, DynModelError, DynModelSpec};
+use rustango_dynmodels::{DynRow, DynTable, DynType, ReflectOptions, TableEditor};
+use serde_json::json;
+
+pub async fn make_lines(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+    let price = DynColumn::new(DynIdent::column("price")?, DynType::Decimal).decimal(10, 2);
+    let columns = vec![
+        DynColumn::id(DynIdent::column("id")?),
+        DynColumn::new(DynIdent::column("product")?, DynType::String).max_length(40),
+        price,
+        DynColumn::new(DynIdent::column("qty")?, DynType::I32),
+        DynColumn::new(DynIdent::column("sold_at")?, DynType::DateTime).default_now(),
+    ];
+    let spec = DynModelSpec::new(DynIdent::new("ud_lines")?, columns)
+        .calculated(DynIdent::column("total")?, DynExpr::parse("price * qty")?)?
+        .calculated(DynIdent::column("month")?, DynExpr::parse("start_of_month(sold_at)")?)?;
+    tables.create(&spec, "Order lines").await
+}
+
+pub async fn sell_tea(tables: &TableEditor) -> Result<DynRow, DynModelError> {
+    let lines = tables.model("ud_lines", ReflectOptions::default()).await?;
+    let row = json!({"product": "tea", "price": "2.50", "qty": 4});
+    // The answer holds `total`, 10.00. Nobody sent it.
+    lines.insert(row.as_object().unwrap(), tables.pool()).await
+}
+```
+
+You do not choose the type of the column. The formula knows it: `price * qty` is a decimal, `start_of_month` is a date.
+`formula.result(&spec)` tells you before you save, so a form can show it while the user types.
+
+The table is already there, with rows in it? `set_formula` adds the column and fills it in for every row. Call it again to
+change the formula:
+
+```rust
+use rustango_dynmodels::{DynExpr, DynIdent, DynModelError, DynTable, TableEditor};
+
+pub async fn size_of_a_sale(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+    let lines = DynIdent::new("ud_lines")?;
+    let formula = DynExpr::parse("if(price * qty >= 100, 'big', qty > 10, 'many', 'small')")?;
+    tables.set_formula(&lines, &DynIdent::column("size")?, formula).await
+}
+```
+
+**What you can write in a formula:**
+
+| You write | You get |
+|---|---|
+| `price`, `` `order` `` | A column. Use backticks when its name is a word of the formula language, such as `null` or `if`. |
+| `5`, `1.20`, `'tea'`, `true` | A plain value. A quote inside a text is doubled: `'it''s'`. |
+| `date('2026-01-31')`, `datetime('2026-01-31T10:00:00Z')` | A plain date, or a date and time. |
+| `+ - *` and brackets | Numbers, as in school. |
+| `a / b` | A decimal with 10 places. Empty when `b` is 0. |
+| `a % b` | What is left of a division of whole numbers. |
+| `round(a, 2)`, `abs(a)` | A rounded number, a number without its minus. |
+| `concat(a, b, ..)` | Texts and whole numbers in one text. |
+| `upper(a)`, `lower(a)`, `trim(a)`, `replace(a, 'x', 'y')`, `substr(a, 1, 3)`, `text(a)` | Text. `substr` counts from 1, and `text` turns a whole number into text. |
+| `year(d)`, `quarter(d)`, `month(d)`, `week(d)`, `weekday(d)`, `day(d)`, `hour(t)`, `minute(t)` | A number. Sunday is 0, and weeks are the ISO weeks. |
+| `date(t)`, `start_of_week(d)`, `start_of_month(d)`, `start_of_quarter(d)`, `start_of_year(d)` | A date. A week starts on Monday. |
+| `coalesce(a, b, ..)` | The first one that is not empty. |
+| `nullif(a, b)` | Empty when both are the same, else `a`. |
+| `if(question, a, b)` | `a` when the answer is yes, else `b`. More questions go before the `b`: `if(q1, a, q2, b, c)`. |
+
+A question compares with `=`, `<>`, `<`, `<=`, `>` and `>=`, asks `is null` or `is not null`, and joins with `and`, `or`
+and `not`. `DynCondition::parse` reads one for a check or an index: `price > 0 and qty > 0`.
+
+**A mistake gets a clear answer.** `price * ` says "expected a column or a value, found the end", with the place in the
+text. `name + 1` says "it calculates with text: join texts with `concat(a, b)`".
+
+**Good to know:**
+
+- The text never goes to the database. It becomes data first, and the ORM writes the SQL. `price; drop table x` is only a
+  formula that does not read.
+- **Empty stays empty.** `price * qty` is empty when one of them is. Write `coalesce(qty, 0)` if you want a zero.
+- All dates are in UTC. A sale at half past midnight in Paris belongs to the day before.
+- A formula reads the plain columns of its own row. It cannot read another calculated column, the key that the database
+  counts, or a secret.
+- A rename goes into the formula. When you change the type of a column it reads, `change_column` gives the calculated
+  column its new type. With `apply` you call `recalculate()` on the new spec yourself.
+- A decimal keeps at most 28 digits, 12 of them after the point. A result that does not fit refuses the row.
+- You may filter, sort and total by a calculated column, and give it an index. For "no two rows alike" use a unique
+  index, as `unique()` is for plain columns.
+
 ## Change a table safely
 
 <!-- screenshot: the table page with its columns, light and dark -->
@@ -294,6 +388,7 @@ Tables change, and the rows in them should live through it. Each change has its 
 | Drop a column | `drop_column` |
 | Rename a column or a table | `rename_column`, `rename_table` |
 | Add or drop an index | `add_index`, `drop_index` |
+| Add a calculated column, or give it a new formula | `set_formula` |
 | Make several changes in one go | `apply(&old, &new, ..)` |
 | Look at the steps before you do them | `plan(&old, &new)` |
 | Change the name for people | `set_label` |
@@ -405,13 +500,14 @@ can show it.
 | Error | What it means | What to do |
 |---|---|---|
 | `InvalidSpec` | The spec cannot be a table. The text says which part: no columns, no key, two columns with one name, a default that does not fit. | Correct that part. Nothing was made. |
+| `Formula` | The text of a formula does not read. `at` is the place of the first wrong letter. | Show the text with that place marked. |
 | `InvalidName` | A name with a space, a capital letter in the prefix, a quote or another sign. | Use `a` to `z`, `0` to `9` and `_`. |
 | `Prefix` | The table's name does not start with your prefix. | Call it `ud_orders`, not `orders`. |
 | `Exists` | A table, view or index has this name. | Choose another name, or change the table that is there. |
 | `Limit` | Too many tables, or too many changes in 24 hours. | Drop a table you do not need, wait, or raise the limit in `TableRules`. |
 | `Busy` | A migration, another change or a long query holds the table. | Try again in a moment. |
 | `WouldLoseData` | The change drops or shortens data. `steps` says where. | Ask the user. Then call again with `DataLoss::Allow`. |
-| `StillUsed` | A table, a view, an index or a check uses it. `by` says which. | Change or drop those first. |
+| `StillUsed` | A table, a view, an index, a check or a formula uses it. `by` says which. | Change or drop those first. |
 | `Stale` | Somebody changed the table after you read it. | Read it again, and look if your change still makes sense. |
 | `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. |
 | `HalfDone` | A change stopped in the middle. | `resume` or `undo`, see below. |
@@ -471,6 +567,9 @@ What each database cannot do:
 | `Gin`, `Hash`, `Brin`, `include` | yes | no | no |
 | A backslash in a default or a rule | yes | no | yes |
 | A UUID as the key | yes | yes | no |
+| `upper` and `lower` of `é` | yes | yes | only `a` to `z` |
+| A formula over a relation with `Cascade` or `SetNull` | yes | no | yes |
+| A backslash in a formula | yes | no | yes |
 
 ## Limits
 
@@ -480,8 +579,9 @@ What each database cannot do:
   small.
 - A column can become longer, or a bigger number. It cannot turn from text into a number: add a new column for that.
 - The key of a table does not change, and a relation does not move to another table.
-- Not there yet: calculated columns, indexes that sort down (`desc`) and `gist` indexes. The spec has a place for them,
-  and the editor refuses them with a clear text.
+- Not there yet: indexes that sort down (`desc`) and `gist` indexes. The spec has a place for them, and the editor
+  refuses them with a clear text.
+- `Drifted` does not see a formula that somebody changed by hand: each database writes a formula in its own way.
 - A trigger you wrote by hand is not looked at. If it names a column you drop, it breaks.
 - `choices` are checked by forms, REST and the runtime model. A program that writes to the database by itself can store
   another text. Use a check to stop that too.
@@ -504,6 +604,7 @@ cd crates/rustango-dynmodels
 cargo run --example create_table --features sqlite,tables
 cargo run --example link_tables --features sqlite,tables
 cargo run --example change_table --features sqlite,tables
+cargo run --example calculate --features sqlite,tables
 ```
 
 [Read their code](https://github.com/ujeenet/rustango/tree/main/crates/rustango-dynmodels/examples).

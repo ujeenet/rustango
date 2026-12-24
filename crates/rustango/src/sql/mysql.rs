@@ -297,12 +297,13 @@ impl Dialect for MySql {
             0 => col.to_owned(),
             n => format!("({col} + INTERVAL {n} SECOND)"),
         };
+        // No `DATE_FORMAT`: MariaDB takes it in no generated column.
         match kind {
-            DateKind::Year => format!("DATE(DATE_FORMAT({col}, '%Y-01-01'))"),
+            DateKind::Year => format!("MAKEDATE(YEAR({col}), 1)"),
             DateKind::Quarter => {
                 format!("(MAKEDATE(YEAR({col}), 1) + INTERVAL (QUARTER({col}) - 1) QUARTER)")
             }
-            DateKind::Month => format!("DATE(DATE_FORMAT({col}, '%Y-%m-01'))"),
+            DateKind::Month => format!("(DATE({col}) - INTERVAL (DAYOFMONTH({col}) - 1) DAY)"),
             DateKind::Week(WeekStart::Monday) => {
                 format!("(DATE({col}) - INTERVAL WEEKDAY({col}) DAY)")
             }

@@ -97,6 +97,10 @@ pub enum DynModelError {
     #[error("table `{table}`: {why}")]
     #[non_exhaustive]
     InvalidSpec { table: String, why: String },
+    /// A text formula that does not read; `at` counts its letters from 1.
+    #[error("the formula at letter {at}: {why}")]
+    #[non_exhaustive]
+    Formula { at: usize, why: String },
     /// The table's name does not start with the prefix of runtime tables.
     #[error("`{table}`: a table made at runtime is named `{prefix}…`")]
     #[non_exhaustive]

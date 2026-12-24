@@ -2,8 +2,8 @@
 //! it, is the crate's work. Here is only what needs the engine's private parts:
 //!
 //! - [`DdlTarget`]: opens the login that may change tables, and never hands it out.
-//! - [`DdlTarget::condition`], [`DdlTarget::literal`]: DDL takes no binds, so the
-//!   ORM's own writers put the values in the text.
+//! - [`DdlTarget::condition`], [`DdlTarget::expr`], [`DdlTarget::literal`]: DDL
+//!   takes no binds, so the ORM's own writers put the values in the text.
 //! - [`apply_change`]: the migrate lock, its wait limit and the tenant's schema.
 //! - [`Found`]: the live table and what uses it, from the engine's catalog reader.
 //! - `change_table` in the runner: the steps run as a migration's do.
@@ -16,7 +16,7 @@ use std::time::Duration;
 use super::LiveTable;
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::{Org, StorageMode};
-use crate::core::{ModelSchema, SqlValue, WhereExpr};
+use crate::core::{Expr, ModelSchema, SqlValue, WhereExpr};
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::{LockScope, MigrateError, SchemaChange, SchemaSnapshot};
@@ -146,6 +146,14 @@ impl DdlTarget {
         model: &'static ModelSchema,
     ) -> Result<String, String> {
         crate::sql::inline_condition(self.rows.dialect(), expr, model)
+    }
+
+    /// `expr` over `model`'s columns, for a generated column.
+    ///
+    /// # Errors
+    /// As [`Self::condition`].
+    pub fn expr(&self, expr: &Expr, model: &'static ModelSchema) -> Result<String, String> {
+        crate::sql::inline_expr(self.rows.dialect(), expr, model)
     }
 
     /// `value` as a column default.

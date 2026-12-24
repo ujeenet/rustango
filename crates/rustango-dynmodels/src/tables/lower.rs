@@ -10,8 +10,9 @@ use rustango::sql::DialectKind;
 use serde_json::{json, Value};
 
 use crate::check::invalid;
+use crate::formula::{lower, lower_condition, Source};
 use crate::spec::{DynColumn, DynDefault, DynIndex, DynModelSpec};
-use crate::{DynCheck, DynCondition, DynIdent, DynModelError, DynStep, DynType};
+use crate::{DynCheck, DynCondition, DynExpr, DynIdent, DynModelError, DynStep, DynType};
 
 /// Column names of conditions. Apart from the models' shapes, so changes that
 /// fail cannot use up their room.
@@ -36,7 +37,7 @@ impl Lower<'_> {
         let after = self.snapshot(new)?;
         let mut changes = Vec::new();
         for step in steps {
-            self.step(step, old, new, live, &after, &mut changes)?;
+            self.step(step, steps, old, new, live, &after, &mut changes)?;
         }
         // MySQL adds a relation after its column: a crash between leaves none.
         if let (Some(new), Some(live)) = (new, live) {
@@ -61,10 +62,11 @@ impl Lower<'_> {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // One arm per step.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One arm per step.
     fn step(
         &self,
         step: &DynStep,
+        all: &[DynStep],
         old: Option<&DynModelSpec>,
         new: Option<&DynModelSpec>,
         live: Option<&LiveTable>,
@@ -82,9 +84,8 @@ impl Lower<'_> {
         };
         let has_index = |name: &str| live.is_some_and(|t| t.indexes.iter().any(|i| i.name == name));
         let has_check = |name: &str| live.is_some_and(|t| t.checks.iter().any(|c| c == name));
-        let add_index = |name: &DynIdent, out: &mut Vec<SC>| {
-            let index = after.indexes.iter().find(|i| i.name == name.as_str());
-            if let Some(i) = index.filter(|i| !has_index(&i.name)) {
+        let push_index = |name: &DynIdent, out: &mut Vec<SC>| {
+            if let Some(i) = after.indexes.iter().find(|i| i.name == name.as_str()) {
                 out.push(SC::CreateIndex {
                     name: i.name.clone(),
                     table: i.table.clone(),
@@ -110,8 +111,8 @@ impl Lower<'_> {
                 if live.is_none() {
                     out.push(SC::CreateTable(table));
                 }
-                for i in &spec.indexes {
-                    add_index(&i.name, out);
+                for i in spec.indexes.iter().filter(|i| !has_index(i.name.as_str())) {
+                    push_index(&i.name, out);
                 }
                 for c in spec.checks.iter().filter(|c| !has_check(c.name.as_str())) {
                     push_check(c.name.as_str(), out);
@@ -131,7 +132,8 @@ impl Lower<'_> {
                 }
             }
             DynStep::AddColumn(c) => {
-                if live_col(c).is_none() {
+                // Dropped by an earlier step, it is still in `live`.
+                if live_col(c).is_none() || all.contains(&DynStep::DropColumn(c.clone())) {
                     out.push(SC::AddColumn {
                         table,
                         column: c.to_string(),
@@ -147,14 +149,20 @@ impl Lower<'_> {
                 }
             }
             DynStep::RenameColumn { from, to } => {
-                // MySQL renames no column that a check reads.
-                let reads = |c: &&DynCheck| c.condition.columns().contains(&to);
-                let checks: Vec<&str> = match self.target.kind() {
-                    DialectKind::Mysql => spec.checks.iter().filter(reads),
-                    _ => spec.checks[..0].iter().filter(reads),
-                }
-                .map(|c| c.name.as_str())
-                .collect();
+                // MySQL renames no column that a check or a formula reads: those
+                // go first and come back.
+                let mysql = self.target.kind() == DialectKind::Mysql;
+                let to_name = to.as_str();
+                let columns: Vec<_> = spec.columns.iter().filter(|c| c.reads(to_name)).collect();
+                let calculated = |reads: &dyn Fn(&str) -> bool| {
+                    mysql && columns.iter().any(|c| reads(c.name.as_str()))
+                };
+                let columns = columns.iter().filter(|_| mysql).map(|c| &c.name);
+                let indexes = spec.indexes.iter().filter(|i| calculated(&|c| i.reads(c)));
+                let checks = spec.checks.iter().filter(|k| {
+                    (mysql && k.condition.reads(to_name)) || calculated(&|c| k.condition.reads(c))
+                });
+                let checks: Vec<&str> = checks.map(|c| c.name.as_str()).collect();
                 let rename = live_col(from).is_some();
                 for c in checks.iter().filter(|c| rename && has_check(c)) {
                     out.push(SC::DropCheckConstraint {
@@ -162,12 +170,37 @@ impl Lower<'_> {
                         table: table.clone(),
                     });
                 }
+                for i in indexes
+                    .clone()
+                    .filter(|i| rename && has_index(i.name.as_str()))
+                {
+                    out.push(SC::DropIndex {
+                        name: i.name.to_string(),
+                        table: table.clone(),
+                    });
+                }
+                for c in columns.clone().filter(|c| rename && live_col(c).is_some()) {
+                    out.push(SC::DropColumn {
+                        table: table.clone(),
+                        column: c.to_string(),
+                    });
+                }
+                let adds = columns.filter(|c| rename || live_col(c).is_none());
+                let adds = adds.map(|c| SC::AddColumn {
+                    table: table.clone(),
+                    column: c.to_string(),
+                });
+                let adds: Vec<SC> = adds.collect();
                 if rename {
                     out.push(SC::RenameColumn {
                         table,
                         old_column: from.to_string(),
                         new_column: to.to_string(),
                     });
+                }
+                out.extend(adds);
+                for i in indexes.filter(|i| rename || !has_index(i.name.as_str())) {
+                    push_index(&i.name, out);
                 }
                 for c in checks.iter().filter(|c| rename || !has_check(c)) {
                     push_check(c, out);
@@ -228,7 +261,11 @@ impl Lower<'_> {
                     .map(|r| r.on_delete.sql().to_owned()),
             }),
             DynStep::ChangeRules(_) => {}
-            DynStep::AddIndex(i) => add_index(i, out),
+            DynStep::AddIndex(i) => {
+                if !has_index(i.as_str()) || all.contains(&DynStep::DropIndex(i.clone())) {
+                    push_index(i, out);
+                }
+            }
             DynStep::DropIndex(i) => {
                 if has_index(i.as_str()) {
                     out.push(SC::DropIndex {
@@ -238,7 +275,7 @@ impl Lower<'_> {
                 }
             }
             DynStep::AddCheck(c) => {
-                if !has_check(c.as_str()) {
+                if !has_check(c.as_str()) || all.contains(&DynStep::DropCheck(c.clone())) {
                     push_check(c.as_str(), out);
                 }
             }
@@ -285,10 +322,12 @@ impl Lower<'_> {
                     let kind = if c.unique { "o2o" } else { "fk" };
                     Ok(json!({"kind": kind, "to": to, "on": on, "on_delete": r.on_delete.sql()}))
                 });
+            let formula = c.generated.as_ref().map(|e| self.formula(spec, e));
             fields.push(json!({
                 "name": c.name, "column": c.name, "ty": type_name(c), "nullable": c.nullable,
                 "primary_key": c.primary_key, "max_length": c.max_length, "default": default,
                 "auto": c.auto, "unique": c.unique, "fk": fk.transpose()?,
+                "generated_as": formula.transpose()?,
             }));
         }
         let checks = spec.checks.iter().map(|c| {
@@ -326,9 +365,32 @@ impl Lower<'_> {
     ) -> Result<String, DynModelError> {
         let bad = |why| invalid(&spec.table, why);
         let model = condition_model(spec, self.target)?;
-        let column = |n: &str| model.field_by_column(n).map(|f| (f.column, f.ty));
-        let expr = condition.to_where(&column).map_err(bad)?;
+        let expr = lower_condition(condition, &sources(spec, model)).map_err(bad)?;
         self.target.condition(&expr, model).map_err(bad)
+    }
+}
+
+impl Lower<'_> {
+    /// `formula` as SQL, written by the ORM.
+    fn formula(&self, spec: &DynModelSpec, formula: &DynExpr) -> Result<String, DynModelError> {
+        let bad = |why| invalid(&spec.table, why);
+        let model = condition_model(spec, self.target)?;
+        let (expr, _) = lower(formula, &sources(spec, model)).map_err(bad)?;
+        self.target.expr(&expr, model).map_err(bad)
+    }
+}
+
+/// `spec`'s columns with the names `model` keeps.
+fn sources<'s>(
+    spec: &'s DynModelSpec,
+    model: &'static ModelSchema,
+) -> impl Fn(&str) -> Option<Source> + 's {
+    move |n| {
+        let name = model.field_by_column(n)?.column;
+        Some(Source {
+            name,
+            ..spec.source(n)?
+        })
     }
 }
 
@@ -450,6 +512,15 @@ fn column_difference(
     let other_type = || Some(format!("the live type is `{}`", l.raw_type));
     if !l.holds(ty) {
         return other_type();
+    }
+    // Not its text, which each server writes its own way.
+    if l.generated.is_some() != c.generated.is_some() {
+        let is = if l.generated.is_some() {
+            "is"
+        } else {
+            "is not"
+        };
+        return Some(format!("it {is} calculated"));
     }
     if l.nullable != c.nullable && !c.primary_key {
         return Some(format!("nullable is {}", l.nullable));

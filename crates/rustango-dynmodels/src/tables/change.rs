@@ -54,6 +54,20 @@ impl Pending {
         )
     }
 
+    /// The columns that are made again with a new formula.
+    fn new_formulas(&self) -> impl Iterator<Item = &DynIdent> {
+        let added = self.steps.iter().filter_map(|s| match s {
+            DynStep::AddColumn(c) => Some(c),
+            _ => None,
+        });
+        added.filter(|c| {
+            let formula =
+                |s: &Option<DynModelSpec>| s.as_ref()?.column(c.as_str())?.generated.clone();
+            let was = formula(&self.old);
+            was.is_some() && was != formula(&self.new)
+        })
+    }
+
     /// The way back.
     fn reversed(self) -> Result<Self, DynModelError> {
         let steps = match (&self.old, &self.new) {
@@ -106,6 +120,9 @@ struct Run<'a> {
     /// What to restore the row to when nothing ran.
     was: Option<DynTable>,
     pending: Option<Pending>,
+    /// Each column that gets a new formula, and the live text of its old one:
+    /// the only sign that a failed change did not come so far.
+    formulas: Vec<(DynIdent, Option<String>)>,
 }
 
 pub(super) async fn run(
@@ -142,6 +159,7 @@ pub(super) async fn run(
         row: None,
         was: None,
         pending: None,
+        formulas: Vec::new(),
     };
     match apply_change(&editor.target, &names, &mut run).await {
         Ok(done) => done,
@@ -205,6 +223,10 @@ impl Changer for Run<'_> {
             keys: &keys,
         };
         let now = at_old.or(at_new).map(|f| &f.table);
+        self.formulas = pending
+            .new_formulas()
+            .map(|name| (name.clone(), live_formula(now, name)))
+            .collect();
         let change = lower.change(
             pending.old.as_ref(),
             pending.new.as_ref(),
@@ -248,21 +270,34 @@ impl Changer for Run<'_> {
             kind,
             find(pending.old.as_ref()),
             find(pending.new.as_ref()),
-        );
+        )
+        .or_else(|| {
+            let now = find(pending.new.as_ref());
+            let mut same = self
+                .formulas
+                .iter()
+                .filter(|(n, was)| *was == live_formula(now, n));
+            let same = same.next().filter(|_| failed.is_some());
+            same.map(|(n, _)| format!("`{n}` has its old formula"))
+        });
         let Some(why) = ended else {
             return self.record(row, pending).await;
         };
-        let unchanged = match (&pending.old, find(pending.old.as_ref())) {
-            (None, None) => find(pending.new.as_ref()).is_none(),
-            (Some(old), Some(t)) => {
-                difference(t, old, kind).is_none()
-                    && pending
-                        .new
-                        .as_ref()
-                        .is_none_or(|n| leftover(t, n, old).is_none())
-            }
-            _ => false,
-        };
+        // A change that began before may have put a new formula there.
+        let resumed = self.was.as_ref().is_some_and(|r| r.pending.is_some());
+        let unknown_formula = resumed && !self.formulas.is_empty();
+        let unchanged = !unknown_formula
+            && match (&pending.old, find(pending.old.as_ref())) {
+                (None, None) => find(pending.new.as_ref()).is_none(),
+                (Some(old), Some(t)) => {
+                    difference(t, old, kind).is_none()
+                        && pending
+                            .new
+                            .as_ref()
+                            .is_none_or(|n| leftover(t, n, old).is_none())
+                }
+                _ => false,
+            };
         if unchanged {
             self.release(row, &pending).await?;
             return Err(match failed {
@@ -276,6 +311,12 @@ impl Changer for Run<'_> {
             None => why,
         }))
     }
+}
+
+/// The server's text of a calculated column.
+fn live_formula(live: Option<&LiveTable>, name: &DynIdent) -> Option<String> {
+    let column = live?.columns.iter().find(|c| c.name == name.as_str())?;
+    column.generated.clone()
 }
 
 /// `None` when the change ran to its end, else what is missing.
@@ -749,6 +790,9 @@ fn renamed_column(spec: &DynModelSpec, from: &DynIdent, to: &DynIdent) -> DynMod
             c.secret |= c.is_hidden();
         }
         swap(&mut c.name);
+        if let Some(formula) = &mut c.generated {
+            formula.rename_column(from, to);
+        }
     }
     for i in &mut out.indexes {
         i.columns.iter_mut().for_each(|c| swap(&mut c.name));

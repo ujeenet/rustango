@@ -105,8 +105,6 @@ pub(crate) use executor::{
 };
 #[cfg(all(test, feature = "jobs-postgres", feature = "postgres"))]
 pub(crate) use writers::compile_insert_if_changed;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use writers::inline_condition;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use writers::compile_insert_lock;
 #[cfg(all(
@@ -119,6 +117,8 @@ pub(crate) use writers::queue::compile_value_rows;
 #[doc(hidden)]
 pub use writers::DeletePlan;
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
+#[cfg(feature = "_dynmodels")]
+pub(crate) use writers::{inline_condition, inline_expr};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};

@@ -7,8 +7,8 @@
 //! gets the same value type back.
 
 use rustango::core::funcs::{
-    bucket, extract_day, extract_hour, extract_minute, extract_month, extract_quarter, extract_second,
-    extract_week, extract_weekday, extract_year, now,
+    bucket, extract_day, extract_hour, extract_minute, extract_month, extract_quarter,
+    extract_second, extract_week, extract_weekday, extract_year, now,
 };
 use rustango::core::{
     Assignment, DateKind, Expr, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr, F,
@@ -287,7 +287,7 @@ fn a_bucket_can_be_stored_in_a_date_column() {
         ),
         (
             MySql.compile_update(&q).unwrap().sql,
-            "DATE(DATE_FORMAT(`created_at`, '%Y-%m-01'))",
+            "(DATE(`created_at`) - INTERVAL (DAYOFMONTH(`created_at`) - 1) DAY)",
         ),
         (
             Sqlite.compile_update(&q).unwrap().sql,
