@@ -423,7 +423,7 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             Some(FieldType::Uuid) if <String as sqlx::Type<sqlx::MySql>>::compatible(ty) => {
                 return Cell::UuidText
             }
-            // `LENGTH(x)` is an INT, and an integer expression reads as `i64`.
+            // MariaDB calls `LENGTH(x)` an INT; an integer expression reads as `i64`.
             Some(FieldType::I64)
                 if !ty.name().contains("UNSIGNED")
                     && <i64 as sqlx::Type<sqlx::MySql>>::compatible(ty) =>
