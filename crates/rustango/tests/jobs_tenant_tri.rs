@@ -1831,6 +1831,10 @@ async fn dispatch_beside_a_waiting_queue_starts_at_once<DB: TenantDb>(
     let named = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
     let named = named.queue(bulk());
     named.dispatch(&Hold).await.unwrap();
+    wait_until(Duration::from_secs(10), || {
+        HOLD_STARTED.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
     named.dispatch(&mark("second")).await.unwrap();
     let blocked = wait_until(Duration::from_secs(10), || {
         jobs.phase_of(id) == Some("blocked")
@@ -1845,8 +1849,56 @@ async fn dispatch_beside_a_waiting_queue_starts_at_once<DB: TenantDb>(
     HOLD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
     let second = wait_until(Duration::from_secs(10), || !ran("second").is_empty()).await;
     workers.shutdown().await;
-    assert!(blocked && quick && second);
+    assert!(blocked, "the full queue was never seen as blocked");
+    assert!(quick, "the job for the free queue never ran");
+    assert!(second, "the waiting job never ran");
     assert!(took < Duration::from_secs(1), "it waited {took:?}");
+}
+
+/// The same in one queue, when it may run two jobs of the tenant at once.
+async fn one_look_fills_the_tenants_places<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = TenantJobs::new()
+        .idle_poll_max(Duration::from_secs(1))
+        .shutdown_grace(Duration::from_secs(1))
+        .per_tenant(std::num::NonZeroUsize::new(2).unwrap());
+    register(&jobs).await;
+    let web = TenantJobs::new();
+    register(&web).await;
+    let q = web.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&Hold).await.unwrap();
+    q.dispatch(&mark("quick")).await.unwrap();
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let quick = wait_until(Duration::from_secs(10), || !ran("quick").is_empty()).await;
+    HOLD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    workers.shutdown().await;
+    assert!(quick, "the quick job waited for the long one");
+}
+
+/// Jobs another process sent bring no wake, so one look finds them all: a
+/// long one does not keep the others waiting for its end.
+async fn one_look_starts_every_due_job<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = TenantJobs::new()
+        .idle_poll_max(Duration::from_secs(1))
+        .shutdown_grace(Duration::from_secs(1))
+        .queue(rustango::jobs::QueueLimits::new(bulk()));
+    register(&jobs).await;
+    let web = TenantJobs::new().queue(rustango::jobs::QueueLimits::new(bulk()));
+    register(&web).await;
+    let q = web.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let named = web.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let named = named.queue(bulk());
+    named.dispatch(&Hold).await.unwrap();
+    q.dispatch(&mark("quick")).await.unwrap();
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let started = wait_until(Duration::from_secs(10), || {
+        HOLD_STARTED.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    let quick = wait_until(Duration::from_secs(5), || !ran("quick").is_empty()).await;
+    HOLD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    workers.shutdown().await;
+    assert!(started, "the long job never started");
+    assert!(quick, "the quick job waited for the long one");
 }
 
 /// Two processes, 4 places each: a key limited to 2 never runs 3 at once.
@@ -2527,6 +2579,8 @@ rows! {
     worker_budget_is_shared: "0",
     named_queue_runs_beside_a_full_one: "0",
     dispatch_beside_a_waiting_queue_starts_at_once: "0",
+    one_look_starts_every_due_job: "0",
+    one_look_fills_the_tenants_places: "0",
     key_limit_holds_over_two_supervisors: "0",
     cluster_limit_holds_over_two_supervisors: "0",
     database_queue_honours_a_key_limit: "0",
