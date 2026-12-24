@@ -1112,22 +1112,15 @@ fn form_panel_rows(
                     locked.contains(&f.name),
                     fk(f),
                 );
-                // After a refused save, the mark of what was shown first.
-                let mark = match (slot, submitted) {
-                    (Some(slot), Some(form)) => form
-                        .get(&format!("{prefix}-{slot}-{}", mark_key(f)))
-                        .cloned(),
-                    _ => Some(shown_mark(f, Some(&raw_str))),
-                };
-                let editable = f.accepts_input(WriteKind::Update)
-                    && !locked.contains(&f.name)
-                    && !is_secret_field(child_cfg, f);
-                if let Some(mark) = mark.filter(|_| editable) {
-                    input_html.push_str(&format!(
-                        r#"<input type="hidden" name="{}-{idx}-{}" value="{}">"#,
-                        html_escape(prefix),
-                        mark_key(f),
-                        html_escape(&mark),
+                if f.accepts_input(WriteKind::Update) && !locked.contains(&f.name) {
+                    // After a refused save, the mark of what was shown first.
+                    let posted = slot.map(|slot| format!("{prefix}-{slot}-"));
+                    input_html.push_str(&super::shown::hidden_input(
+                        child,
+                        f,
+                        &raw_str,
+                        &format!("{prefix}-{idx}-"),
+                        submitted.zip(posted.as_deref()),
                     ));
                 }
                 serde_json::json!({
@@ -1267,27 +1260,6 @@ impl<'a> PostedSlots<'a> {
             .get(&format!("{}-{slot}-DELETE", self.prefix))
             .is_some_and(|v| !v.is_empty())
     }
-}
-
-/// The key of a field's mark in a posted row; no field name holds a `-`.
-fn mark_key(field: &FieldSchema) -> String {
-    format!("shown-{}", field.name)
-}
-
-/// A digest of what an existing row's input shows, posted back beside it: the
-/// same digest of the posted value means the user did not touch the field.
-/// Unsigned: a forged one only makes the user's own field written or not.
-fn shown_mark(field: &FieldSchema, raw: Option<&str>) -> String {
-    use sha2::{Digest as _, Sha256};
-    let text = super::views::lf(raw.unwrap_or_default());
-    let text = if field.ty == crate::core::FieldType::String {
-        // A textarea drops its first line break.
-        text.strip_prefix('\n').unwrap_or(&text).to_owned()
-    } else {
-        // A browser may spell the same value another way.
-        crate::forms::parse_form_value(field, raw).map_or(text, |v| format!("{v:?}"))
-    };
-    crate::hex::hex_encode(&Sha256::digest(text.as_bytes())[..16])
 }
 
 /// Whether posted slot `idx` is a new row: past INITIAL_FORMS, or without
@@ -1585,8 +1557,7 @@ impl InlineTarget {
 
     /// Whether the user left `field` of an existing row as it was shown.
     fn untouched(&self, field: &FieldSchema, row: &HashMap<String, String>) -> bool {
-        row.get(&mark_key(field))
-            .is_some_and(|mark| *mark == shown_mark(field, row.get(field.name).map(String::as_str)))
+        super::shown::untouched(self.child, field, row)
     }
 
     /// `edit` drops an empty secret and each untouched field, so what is
@@ -1676,22 +1647,6 @@ impl InlineTarget {
             out.0.insert(pk_key(&row, self.pk), Own::Foreign);
         }
         Ok(out)
-    }
-
-    /// `true` when every submitted value equals the stored one, read
-    /// the way the edit form renders it. A typed secret is always a
-    /// change: comparing it would make the skip a guessing oracle.
-    fn unchanged(&self, before: &serde_json::Value, values: &[(&'static str, SqlValue)]) -> bool {
-        values.iter().all(|(column, submitted)| {
-            let Some(f) = self.writable.iter().find(|f| f.column == *column) else {
-                return false;
-            };
-            if self.secrets.contains(&f.name) {
-                return false;
-            }
-            let stored = crate::admin::render::render_value_for_input_json(before, f);
-            crate::forms::parse_form_value(f, Some(&stored)).is_ok_and(|v| v == *submitted)
-        })
     }
 }
 
@@ -2002,7 +1957,7 @@ struct ChildAudit {
 /// DELETE, without it → UPDATE. A row whose values fail to parse
 /// refuses the whole POST.
 ///
-/// Only the fields the user changed are written, see [`shown_mark`].
+/// Only the fields the user changed are written, see [`super::shown`].
 /// An unchanged existing row is skipped: no gate, no write. Deleting a
 /// row that is already gone counts as done.
 ///
@@ -2343,7 +2298,7 @@ async fn plan_target(
                 crate::tenancy::org_host::AdminClaims::of(table, &mut values, Some(&before))
                     .map_err(|e| refused_row(idx, &raw_pk, e.to_string().into()))?;
             super::views::keep_echoed_lossy(target.child, &row, Some(&before), &mut values);
-            if target.unchanged(&before, &values) {
+            if super::shown::unchanged(target.child, &before, &values) {
                 continue;
             }
             if state.is_read_only(table) {

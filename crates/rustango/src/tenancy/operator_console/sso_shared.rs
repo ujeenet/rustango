@@ -5,6 +5,8 @@
 //! providers (`SsoProvider`) from its own admin. Both lists merge at
 //! login; the tenant one wins on a slug clash.
 
+use std::collections::HashMap;
+
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, Response, StatusCode};
@@ -15,9 +17,10 @@ use tera::Context;
 
 use super::flash::{redirect, Flash};
 use super::{auth, emit_registry_audit, inject_op_brand, registry_fault, render, ConsoleState};
+use crate::admin::shown;
 use crate::core::tenant::Org;
-use crate::core::Column as _;
-use crate::sql::FetcherPool as _;
+use crate::core::{Column as _, Model as _};
+use crate::sql::{ExecError, FetcherPool as _};
 use crate::tenancy::server::{tenant_link, LinkApex};
 use crate::tenancy::sso::{callback_path, SharedSsoProvider};
 
@@ -51,6 +54,17 @@ pub(super) struct SharedSsoForm {
     superuser_session_ttl_secs: String,
     pages: String,
     central_callback: String,
+    /// The hidden marks of what the edit form showed.
+    #[serde(flatten, skip_serializing)]
+    rest: HashMap<String, String>,
+}
+
+/// The model's fields that the edit form offers, but the secret.
+fn editable() -> impl Iterator<Item = &'static crate::core::FieldSchema> {
+    let texts = SharedSsoForm::blank().texts();
+    SharedSsoProvider::SCHEMA
+        .scalar_fields()
+        .filter(move |f| f.name != "slug" && texts.contains_key(f.name))
 }
 
 fn on(b: bool) -> String {
@@ -115,7 +129,54 @@ impl SharedSsoForm {
             superuser_session_ttl_secs: num(row.superuser_session_ttl_secs),
             pages: row.pages.clone().unwrap_or_default(),
             central_callback: on(row.central_callback),
+            rest: HashMap::new(),
         }
+    }
+
+    /// The fields by name as the page shows them; never the secret.
+    fn texts(&self) -> HashMap<String, String> {
+        serde_json::to_value(self)
+            .and_then(serde_json::from_value)
+            .unwrap_or_default()
+    }
+
+    /// The hidden marks for the edit page: of the values shown, or after a
+    /// refused save the ones it posted.
+    fn marks(&self, refused: bool) -> String {
+        let texts = self.texts();
+        let again = refused.then_some((&self.rest, ""));
+        editable()
+            .map(|f| shown::hidden_input(SharedSsoProvider::SCHEMA, f, &texts[f.name], "", again))
+            .collect()
+    }
+
+    /// Take each field left as shown from `row`, so another operator's edit
+    /// stays. Gives the fields that change, or `None` for a form without marks.
+    fn settle(&mut self, row: &SharedSsoProvider) -> Option<Vec<&'static str>> {
+        if !shown::marked(SharedSsoProvider::SCHEMA, &self.rest) {
+            return None;
+        }
+        let (mut posted, stored) = (self.texts(), Self::of(row).texts());
+        let mut changed = Vec::new();
+        let mut form = self.rest.clone();
+        form.extend(posted.clone());
+        for f in editable() {
+            if shown::untouched(SharedSsoProvider::SCHEMA, f, &form) {
+                posted.insert(f.name.to_owned(), stored[f.name].clone());
+            } else if posted[f.name] != stored[f.name] {
+                changed.push(f.name);
+            }
+        }
+        let secret = std::mem::take(&mut self.client_secret);
+        let rest = std::mem::take(&mut self.rest);
+        *self = serde_json::to_value(posted)
+            .and_then(serde_json::from_value)
+            .unwrap_or_default();
+        (self.client_secret, self.rest) = (secret, rest);
+        if !self.client_secret.is_empty() {
+            changed.push("client_secret");
+        }
+        Some(changed)
     }
 
     /// Check the form and write it onto `row`. A blank secret keeps the
@@ -554,6 +615,7 @@ fn render_edit(
     ctx.insert("id", &id);
     ctx.insert("creating", &false);
     ctx.insert("f", form);
+    ctx.insert("marks", &form.marks(error.is_some()));
     ctx.insert("callback", &callbacks.view(&form.slug));
     ctx.insert("error", &error);
     with_status(render(state, "op_sso_shared_edit.html", &ctx), status)
@@ -593,33 +655,64 @@ pub(super) async fn edit_submit(
     Path(id): Path<i64>,
     crate::http::Form(mut form): crate::http::Form<SharedSsoForm>,
 ) -> Response<Body> {
-    let mut row = match fetch(&state, id).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return not_found(),
-        Err(resp) => return resp,
+    let can_seal = crate::crypto::aead::env_key().is_some();
+    let registry = state.registry.clone();
+    // Locked from the read to the write: `save` writes every column.
+    let saved = crate::sql::atomic(&state.registry, move |_| {
+        Box::pin(async move {
+            let row = SharedSsoProvider::objects()
+                .filter("id", id)
+                .select_for_update()
+                .fetch(&registry)
+                .await?;
+            let Some(mut row) = row.into_iter().next() else {
+                return Ok::<_, ExecError>(Edit::Gone);
+            };
+            form.slug = row.slug.clone();
+            let changed = form.settle(&row);
+            if changed.as_ref().is_some_and(Vec::is_empty) {
+                return Ok(Edit::Nothing(row.slug));
+            }
+            if let Err(msg) = form.apply(&mut row, false, can_seal) {
+                return Ok(Edit::Refused(Box::new(form), msg));
+            }
+            row.save(&registry).await?;
+            let mut d = detail(&row, Some(!form.client_secret.is_empty()));
+            // The entry shows what changed, beside the row's name.
+            if let Some(changed) = changed {
+                d.retain(|k, _| {
+                    k == "slug" || k == "secret_replaced" || changed.contains(&k.as_str())
+                });
+                d.insert("fields".into(), serde_json::json!(changed));
+            }
+            Ok(Edit::Saved(row.slug, d))
+        })
+    })
+    .await;
+    let (slug, d) = match saved {
+        Ok(Edit::Saved(slug, d)) => (slug, d),
+        Ok(Edit::Gone) => return not_found(),
+        Ok(Edit::Nothing(slug)) => {
+            let why = format!("nothing to change in `{slug}`");
+            return redirect("/sso-shared", Flash::Notice(&why));
+        }
+        Ok(Edit::Refused(form, msg)) => {
+            let callbacks = Callbacks::load(&state, &headers, apex.map(|Extension(a)| a)).await;
+            let bad = StatusCode::BAD_REQUEST;
+            return render_edit(&state, &op, id, &callbacks, &form, bad, Some(&msg));
+        }
+        Err(e) => return registry_fault("update failed", &e),
     };
-    form.slug = row.slug.clone();
-    if let Err(msg) = form.apply(&mut row, false, crate::crypto::aead::env_key().is_some()) {
-        let callbacks = Callbacks::load(&state, &headers, apex.map(|Extension(a)| a)).await;
-        return render_edit(
-            &state,
-            &op,
-            id,
-            &callbacks,
-            &form,
-            StatusCode::BAD_REQUEST,
-            Some(&msg),
-        );
-    }
-    if let Err(e) = row.save(&state.registry).await {
-        return registry_fault("update failed", &e);
-    }
-    let d = detail(&row, Some(!form.client_secret.is_empty()));
     audit(&state, &op, id, "sso_shared_update", d).await;
-    redirect(
-        "/sso-shared",
-        Flash::Notice(&format!("updated `{}`", row.slug)),
-    )
+    redirect("/sso-shared", Flash::Notice(&format!("updated `{slug}`")))
+}
+
+/// How [`edit_submit`]'s transaction ended.
+enum Edit {
+    Saved(String, serde_json::Map<String, serde_json::Value>),
+    Nothing(String),
+    Refused(Box<SharedSsoForm>, String),
+    Gone,
 }
 
 /// Audit a shared provider change; these rows decide sign-in for every tenant.
@@ -630,7 +723,6 @@ async fn audit(
     verb: &str,
     detail: serde_json::Map<String, serde_json::Value>,
 ) {
-    use crate::core::Model as _;
     emit_registry_audit(
         &state.registry,
         SharedSsoProvider::SCHEMA.table,

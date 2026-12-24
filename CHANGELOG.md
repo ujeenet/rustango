@@ -212,6 +212,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cargo rustango new --rustango-path ../rustango/crates/rustango` writes a relative path into `Cargo.toml`. Before, it wrote an absolute one, which breaks on another machine.
 - `TenantPools::ddl_pool(org)` always returns a pool of its own. Before, a PostgreSQL or MySQL tenant with its own database got the pool its requests share, so closing it broke them until the next restart. See UPGRADING.md.
 - A file upload form passes the CSRF check with `{{ csrf_input | safe }}`, without JavaScript, when the token comes before the file. Before, it always got a 403. The check reads at most the first 64 KiB and never holds the file in memory.
+- Saving an edit form in the admin no longer undoes another user's change. Only the fields you changed are written, as in inline rows, also on tables made at run time and on tenant users. If both of you changed the same field, the last save wins. A save without a change writes nothing: no audit entry, signal or hook call. Before, a form opened before a sale put the old stock back. See UPGRADING.md.
+- The operator console's tenant form and shared single sign-on form write only the fields you changed too, and their audit entries name only those.
+- `create-user` and `create-superuser` say that the username or the email is taken. Before, they printed the database's error.
+- A form or JSON body over the size limit is refused in plain words. Before, the page said "Failed to buffer the request body".
+- The admin home page lists tables made at run time, as the side menu does.
+- A read-only date and time in an admin form is no longer cut off.
+- `TenantQueue` is `Clone`.
+- The login session of an app's own users works without the `sso` feature: `tenancy::member_session` has the cookie, `CurrentMember` and `logout`. The names in `tenancy::member_auth` stay.
+- The example of the `querystring` template filter no longer gives a link with two question marks.
 
 ## [0.98.0] — 2026-12-21
 

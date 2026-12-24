@@ -3,9 +3,12 @@
 #![cfg(all(feature = "tenancy", feature = "admin-sso", feature = "testkit"))]
 
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+#[path = "support/browser_form.rs"]
+mod browser;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+use browser::browser_form;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -231,6 +234,104 @@ async fn an_edit_keeps_the_id_and_a_blank_secret(pool: &Pool) {
     );
 }
 
+/// Only the fields this operator changed are written and logged, also after a
+/// refused save; a save without a change writes nothing.
+async fn another_operators_edit_stays(pool: &Pool) {
+    let c = console(pool).await;
+    let slug = unique("corp");
+    let id = c.create(&slug).await;
+    let path = format!("/sso-shared/{id}/edit");
+    let (_, html) = c.html("GET", &path, String::new()).await;
+    let form = browser_form(&html);
+    assert!(form.has("shown-label") && !form.has("shown-client_secret"));
+    let mut theirs = c.row(&slug).await;
+    theirs.sort_order = 9;
+    theirs.enabled = false;
+    theirs.required_claims = serde_json::json!({"roles": ["App.User"]});
+    theirs.save(pool).await.unwrap();
+
+    let refused = form.clone().set("label", "").body();
+    let (status, html) = c.html("POST", &path, refused).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let again = browser_form(&html).set("label", "Mine").body();
+    let resp = c.send("POST", &path, again).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let row = c.row(&slug).await;
+    assert_eq!((row.label.as_str(), row.sort_order), ("Mine", 9));
+    assert!(!row.enabled, "the other edit was undone");
+    assert_eq!(row.required_claims, theirs.required_claims);
+
+    let (_, html) = c.html("GET", &path, String::new()).await;
+    let resp = c.send("POST", &path, browser_form(&html).body()).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let log = rustango::orm::audit::fetch_for_entity(
+        pool,
+        "rustango_shared_sso_providers",
+        &id.to_string(),
+    )
+    .await
+    .unwrap();
+    let saves: Vec<_> = log
+        .iter()
+        .filter(|e| e.changes["slug"] == slug.as_str())
+        .filter(|e| e.source.ends_with(":sso_shared_update"))
+        .collect();
+    assert_eq!(saves.len(), 1, "{log:?}");
+    assert_eq!(saves[0].changes["fields"], serde_json::json!(["label"]));
+    assert!(saves[0].changes.get("enabled").is_none(), "{saves:?}");
+    let after = c.row(&slug).await;
+    assert_eq!(after.updated_at.get(), row.updated_at.get());
+}
+
+/// The tenant page's form keeps another operator's edit too.
+async fn another_operators_tenant_edit_stays(pool: &Pool) {
+    use rustango::core::tenant::Org;
+    let c = console(pool).await;
+    let slug = unique("t");
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.display_name = "Old".into();
+        o.host_pattern = Some(format!("{slug}.example.com"));
+    });
+    org.insert(pool).await.unwrap();
+    let stored = || async {
+        let found = Org::objects().filter("slug", slug.clone()).fetch(pool);
+        found.await.unwrap().remove(0)
+    };
+    let path = format!("/orgs/{slug}/edit");
+    let (_, html) = c.html("GET", &path, String::new()).await;
+    let form = browser_form(&html);
+    assert!(form.has("shown-display_name") && !form.has("shown-database_url"));
+    let host = format!("{slug}.example.org");
+    let mut theirs = stored().await;
+    theirs.host_pattern = Some(host.clone());
+    theirs.save(pool).await.unwrap();
+
+    let mine = form.clone().set("display_name", "Mine").body();
+    let resp = c.send("POST", &path, mine).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let row = stored().await;
+    assert_eq!(row.display_name, "Mine");
+    assert_eq!(row.host_pattern, Some(host), "the other edit was undone");
+
+    let resp = c.send("POST", &path, form.untick("active").body()).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let row = stored().await;
+    assert!(!row.active);
+    let (_, html) = c.html("GET", &path, String::new()).await;
+    c.send("POST", &path, browser_form(&html).body()).await;
+    let log = rustango::orm::audit::fetch_for_entity(pool, "rustango_orgs", &slug)
+        .await
+        .unwrap();
+    let mut fields: Vec<_> = log
+        .iter()
+        .map(|e| e.changes["fields"].to_string())
+        .collect();
+    fields.sort();
+    assert_eq!(fields, [r#"["active"]"#, r#"["display_name"]"#]);
+    org.delete(pool).await.unwrap();
+}
+
 /// A refused edit re-renders the form with what was typed, never the secret.
 async fn a_bad_edit_rerenders_with_the_typed_values(pool: &Pool) {
     let c = console(pool).await;
@@ -392,6 +493,8 @@ tri_dialect_test! {
         an_unreadable_row_does_not_break_the_list,
         the_form_shows_the_model_help_text,
         an_edit_keeps_the_id_and_a_blank_secret,
+        another_operators_edit_stays,
+        another_operators_tenant_edit_stays,
         a_bad_edit_rerenders_with_the_typed_values,
         a_bad_create_rerenders_with_the_typed_values,
         the_error_pages_layer_keeps_the_console_form,

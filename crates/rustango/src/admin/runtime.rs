@@ -71,7 +71,9 @@ impl RuntimeTables {
         if entries.len() > SIDEBAR && state.is_visible(lister.table) {
             let more = format!("{} more: see all tables", entries.len() - SIDEBAR);
             entries.truncate(SIDEBAR);
-            entries.push(entry(&more, lister.table, false));
+            let mut more = entry(&more, lister.table, false);
+            more["can_add"] = false.into();
+            entries.push(more);
         }
         if entries.is_empty() {
             return;
@@ -89,6 +91,21 @@ impl RuntimeTables {
             "app": heading, "framework": false, "fold_start": false, "models": entries,
         });
         groups.insert(at, group);
+    }
+
+    /// The same tables as tiles for the home page.
+    pub(crate) fn tiles_in(
+        &self,
+        groups: &mut Vec<serde_json::Value>,
+        state: &AppState,
+        may_add: impl Fn(&str) -> bool,
+    ) {
+        self.list_in(groups, state, None);
+        let models = groups.iter_mut().filter_map(|g| g["models"].as_array_mut());
+        for m in models.flatten().filter(|m| m.get("can_add").is_none()) {
+            let add = m["table"].as_str().is_some_and(&may_add);
+            m["can_add"] = add.into();
+        }
     }
 
     #[cfg(feature = "admin-staff")]
