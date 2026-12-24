@@ -132,6 +132,8 @@ pub(crate) fn chrome_context_with_session(
     let csrf_token = super::session::current_csrf_token().unwrap_or_default();
     let csrf_input = csrf_input_for(&csrf_token);
 
+    #[cfg(feature = "_dynmodels")]
+    let active_table = state.runtime.sidebar_table(active_table);
     let sidebar = sidebar_context(state, active_table);
     let framework_open = sidebar.iter().any(|g| {
         g["framework"] == true
@@ -536,7 +538,10 @@ pub(crate) fn lookup_model(state: &AppState, table: &str) -> Option<&'static Mod
     if !state.is_visible(table) || !crate::core::table_policy::admin_generic(table) {
         return None;
     }
-    served_entry(table).map(|e| e.schema)
+    let schema = served_entry(table).map(|e| e.schema);
+    #[cfg(feature = "_dynmodels")]
+    let schema = schema.or_else(|| state.runtime.model(table));
+    schema
 }
 
 /// The entry the admin renders for `table`: its owner.

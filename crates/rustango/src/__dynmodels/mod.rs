@@ -24,8 +24,14 @@ use crate::query::QuerySet;
 use crate::sql::schema_alias::{self, in_tenant_schema};
 use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError, SqlExecutor};
 
+#[cfg(feature = "admin")]
+mod admin;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod web;
+#[cfg(feature = "admin")]
+pub(crate) use admin::admin_tables;
+#[cfg(feature = "admin")]
+pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTables};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -226,8 +232,8 @@ impl TablePlace {
             .filter(|n| self.alias && schema_alias::refuse_shared_write(n).is_err())
     }
 
-    /// The model `build` gives for `shape`, built once per shape. `build` gets
-    /// a short id of the shape; the table and its schema are set here.
+    /// The model `build` gives for `shape`, built once per shape. The table
+    /// and its schema are set here.
     ///
     /// # Errors
     /// [`BudgetSpent`] for a new shape past the interner's cap.
@@ -235,7 +241,7 @@ impl TablePlace {
         &self,
         interner: &Interner,
         shape: &[u8],
-        build: impl FnOnce(&str, &mut Leak<'_>) -> ModelSchema,
+        build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
     ) -> Result<(&'static ModelSchema, TenantPin), BudgetSpent> {
         let named = self.named.as_deref().map(|n| format!("in {n}"));
         let key = intern::key(&[
@@ -245,7 +251,7 @@ impl TablePlace {
             shape,
         ]);
         let schema = interner.0.get_or_build(key, |leak| {
-            let mut schema = build(&crate::hex::hex_encode(&key[..6]), &mut Leak(leak));
+            let mut schema = build(&mut Leak(leak));
             schema.table = leak.str(&self.at.table);
             schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
             Ok::<_, std::convert::Infallible>(schema)

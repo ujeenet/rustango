@@ -4,6 +4,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
+
+### Fixed
+
+- The admin's detail page keeps the line breaks of a long text.
+
 ## [0.99.0] — 2026-12-24
 
 ### Breaking changes

@@ -9,6 +9,9 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Added
 
+- `Console` (feature `console`) serves the rows of runtime tables in the admin's own pages, with the usual codenames,
+  the audit log and one sidebar entry. Secret columns are on no page. `DynSpecSource::LABEL_FIELD` names a table for
+  people, and `Console::sync_permissions` lists its codenames for a tenant. The feature `admin-staff` adds staff logins.
 - Totals and groups: `DynQuerySet::values(&[..])` or `aggregate()`, then `annotate` with a function of `aggregates`
   (`count_all`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`), `having`, `order_by`, `limit` and `offset`. The
   value types are the same on every database, and a total that does not fit is an error. Rust only, no REST endpoint.
@@ -31,6 +34,7 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Changed
 
+- An error that names the model says the table's name. It was an internal name such as `__dyn:orders@1a2b3c`.
 - The code moved here from `rustango::dynmodel` (feature `dyn_models`). Names stay the same.
 - `DynModel::pk` returns an `Option`: `None` for a query-only model. The reflection of such a table was an error.
 - `insert_on`, `update_on` and `delete_on` return a boxed future.

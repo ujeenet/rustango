@@ -11,6 +11,7 @@ same queries, the same writes and the same REST endpoints, and you write no SQL.
 - Table and column names are checked before any SQL runs
 - Password and token columns are hidden, and never filtered on or written
 - REST endpoints for one table, or for all tables a rule allows, each action behind its own permission
+- The rows in the admin's own pages, with rights and an audit log (feature `console`)
 - Each tenant sees only its own tables
 - PostgreSQL, MySQL and SQLite
 

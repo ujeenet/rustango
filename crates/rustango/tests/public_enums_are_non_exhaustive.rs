@@ -19,6 +19,10 @@ const CLOSED: &[(&str, &str)] = &[
     ),
     ("src/core/column.rs:Pk", "uninhabited marker type"),
     (
+        "src/__dynmodels/admin.rs:AdminTableError",
+        "hidden, for one crate; a new answer must be handled there",
+    ),
+    (
         "src/__dynmodels/web.rs:CallerNeed",
         "hidden, for one crate; a new access need must be handled there",
     ),

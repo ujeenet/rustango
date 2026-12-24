@@ -7,6 +7,8 @@
 //! Guide: <https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md>
 
 mod aggregate;
+#[cfg(feature = "console")]
+mod console;
 mod error;
 mod ident;
 mod model;
@@ -24,6 +26,8 @@ mod view;
 mod write;
 
 pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder};
+#[cfg(feature = "console")]
+pub use console::Console;
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
 pub use ident::DynIdent;
 pub use model::DynModel;

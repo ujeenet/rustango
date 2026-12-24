@@ -320,3 +320,31 @@ mod b_a17e5da3 {
         Ok(DynTables::allow(&[("events", &["id", "status"])])?.view(events))
     }
 }
+
+// use rustango_dynmodels::{Console, DynSpecSource, DynSpecs};
+mod b_d7d05fe2 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{Console, DynSpecSource, DynSpecs};
+
+    /// Your own model. Each row describes one customer table.
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "my_tables", verbose_name_plural = "Tables")]
+    pub struct MyTable {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        #[rustango(max_length = 63, unique)]
+        pub name: String,             // "ud_parts"
+        #[rustango(max_length = 63)]
+        pub label: String,            // "Spare parts", the name people read
+        pub spec: serde_json::Value,
+        pub version: i64,
+    }
+    impl DynSpecSource for MyTable {
+        const LABEL_FIELD: Option<&'static str> = Some("label");
+    }
+
+    /// Call it once, before the server starts.
+    pub fn admin_pages() -> Result<(), rustango_dynmodels::DynModelError> {
+        Console::new(DynSpecs::new::<MyTable>("ud_")?).install()
+    }
+}

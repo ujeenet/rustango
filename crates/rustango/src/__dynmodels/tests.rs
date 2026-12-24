@@ -5,10 +5,12 @@ use super::*;
 /// Every name `rustango-dynmodels` can reach. A new one is a new way into
 /// core: add it here only when that crate cannot do without it.
 const NAMES: &[&str] = &[
+    "enum AdminTableError",
     "enum CallerNeed",
     "enum RequestRefused",
     "fn check_cursor_field",
     "fn check_json_path",
+    "fn install_admin_tables",
     "fn is_lookup",
     "fn is_reserved_table",
     "fn mount",
@@ -32,6 +34,8 @@ const NAMES: &[&str] = &[
     "struct TenantPin",
     "struct Throttle",
     "struct WebAnswer",
+    "trait AdminTables",
+    "type AdminFound",
 ];
 
 /// The `pub` items at the start of a line.
@@ -49,14 +53,16 @@ fn public_items(src: &str) -> impl Iterator<Item = String> + '_ {
 
 #[test]
 fn the_seam_has_these_names_and_no_other() {
-    let (root, web) = (include_str!("mod.rs"), include_str!("web.rs"));
-    let mut found: Vec<String> = public_items(root).chain(public_items(web)).collect();
+    let root = include_str!("mod.rs");
+    let files = [root, include_str!("web.rs"), include_str!("admin.rs")];
+    let mut found: Vec<String> = files.into_iter().flat_map(public_items).collect();
     found.sort();
     assert_eq!(found, NAMES);
-    // Re-exported from `web` only, so no other module leaks in through a `use`.
+    // Re-exported from its own files only, so no other module leaks in through a `use`.
     let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
     assert!(
-        uses.iter().all(|u| u.starts_with("pub use web::")),
+        uses.iter()
+            .all(|u| u.starts_with("pub use web::") || u.starts_with("pub use admin::")),
         "{uses:?}"
     );
 }
@@ -107,11 +113,10 @@ async fn a_schema_tenants_statements_name_its_schema() {
         let pool = tt.pool(side).await.unwrap();
         let place = TablePlace::of("dyn_seam", None, &pool).unwrap();
         let (schema, pin) = place
-            .model(&OWN, b"", |id, leak| {
-                let name = leak.str(id);
+            .model(&OWN, b"", |leak| {
                 let mut key = FieldSchema::new("id", "id", FieldType::I64);
                 key.primary_key = true;
-                let mut schema = ModelSchema::new(name, "ignored");
+                let mut schema = ModelSchema::new("Seam", "ignored");
                 schema.fields = leak.slice(vec![key]);
                 schema
             })

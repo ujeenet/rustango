@@ -93,6 +93,10 @@ pub enum DynModelError {
     #[error("totals of `{table}`: {why}")]
     #[non_exhaustive]
     Totals { table: String, why: TotalsError },
+    /// [`Console::install`](crate::Console::install) ran twice in one process.
+    #[cfg(feature = "console")]
+    #[error("a console is installed already; one process has one")]
+    ConsoleInstalled,
     /// Building the query failed.
     #[error(transparent)]
     Query(#[from] rustango::core::QueryError),
@@ -159,6 +163,18 @@ pub enum SpecMismatchKind {
     /// No lookup can match a key of this type on this backend.
     #[error("a key of this type cannot be matched on this backend")]
     KeyType,
+}
+
+impl SpecMismatchKind {
+    /// The live table moved away from its spec.
+    #[cfg(feature = "console")]
+    pub(crate) fn is_drift(&self) -> bool {
+        use SpecMismatchKind as K;
+        matches!(
+            self,
+            K::Missing | K::Type { .. } | K::Nullable { .. } | K::PrimaryKey | K::MaxLength { .. }
+        )
+    }
 }
 
 /// Why totals were refused when they were built.

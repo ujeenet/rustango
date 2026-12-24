@@ -1,0 +1,121 @@
+//! Runtime tables on the staff permission pages: listed, granted, and in
+//! force for the staff user, on every backend.
+
+#![cfg(feature = "admin-staff")]
+
+#[path = "console_tri/fixture.rs"]
+mod fixture;
+
+use fixture::{column, key, table, Site, TableSpec};
+use rustango::admin::access::ConsoleAccess;
+use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
+use rustango::admin::AdminUser;
+use rustango::auth::signed_cookie::SessionSecret;
+use rustango::core::FieldType;
+use rustango::sql::{FetcherPool as _, Pool};
+use rustango::testkit::matrix::{drop_table, fresh_table};
+use rustango::tri_dialect_test;
+
+const PASSWORD: &str = "runtime-staff-password-1";
+
+async fn setup(pool: &Pool) {
+    fixture::console();
+    // Shared with other suites: create what is missing, never drop.
+    rustango::testkit::migrate_framework(pool).await.unwrap();
+    rustango::orm::audit::ensure_table(pool).await.unwrap();
+    fresh_table::<TableSpec>(pool).await;
+    let parts = table(
+        "ud_parts",
+        vec![key(), column("sku", FieldType::String, Some(40))],
+    );
+    drop_table(pool, parts.table).await;
+    rustango::testkit::create_tables(pool, &[parts])
+        .await
+        .unwrap();
+    TableSpec::of(parts, "Spare parts")
+        .insert(pool)
+        .await
+        .unwrap();
+}
+
+fn unique(prefix: &str) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    format!("{prefix}{}", now.unwrap().as_nanos())
+}
+
+async fn user(pool: &Pool, prefix: &str, superuser: bool) -> AdminUser {
+    let mut u = AdminUser::new_with_password(unique(prefix), PASSWORD, superuser).unwrap();
+    u.insert(pool).await.unwrap();
+    u
+}
+
+async fn signed_in(pool: &Pool, u: &AdminUser) -> Site {
+    let app = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix("")
+        .with_session_auth(SessionSecret::from_bytes(vec![9u8; 32]))
+        .console_access(ConsoleAccess::AccessAdmin)
+        .build();
+    let form = format!("_csrf=t&username={}&password={PASSWORD}", u.username);
+    Site::sign_in(app, "/login", &form).await
+}
+
+/// The usual page offers a runtime table's codenames, and what it saves works.
+async fn a_role_is_granted_a_runtime_table(pool: &Pool) {
+    let root = signed_in(pool, &user(pool, "root", true).await).await;
+    let form = root.ok("/rustango_admin_role_permissions/new").await;
+    for action in ["add", "change", "delete", "view"] {
+        assert!(
+            form.contains(&format!("ud_parts.{action}")),
+            "{action}: {form}"
+        );
+    }
+
+    let clerk = user(pool, "clerk", false).await;
+    let mut role = AdminRole::new(unique("role"), "");
+    role.insert(pool).await.unwrap();
+    let rid = *role.id.get().unwrap();
+    AdminRolePermission::new(rid, "auth.access_admin")
+        .insert(pool)
+        .await
+        .unwrap();
+    let uid = *clerk.id.get().unwrap();
+    AdminUserRole::new(uid, rid).insert(pool).await.unwrap();
+
+    let site = signed_in(pool, &clerk).await;
+    assert_eq!(site.get("/ud_parts").await.status, 404);
+    let uri = "/rustango_admin_role_permissions";
+    root.post(uri, &format!("role_id={rid}&codename=ud_parts.view"))
+        .await
+        .saved();
+    let list = site.ok("/ud_parts").await;
+    assert!(
+        list.contains("Spare parts") && !list.contains("/ud_parts/new"),
+        "{list}"
+    );
+    let refused = site.post("/ud_parts", "sku=x").await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+}
+
+/// A table no spec row names cannot be granted.
+async fn an_unknown_table_is_not_granted(pool: &Pool) {
+    let root = signed_in(pool, &user(pool, "root", true).await).await;
+    let mut role = AdminRole::new(unique("role"), "");
+    role.insert(pool).await.unwrap();
+    let rid = *role.id.get().unwrap();
+    let body = format!("role_id={rid}&codename=ud_nope.view");
+    let page = root.post("/rustango_admin_role_permissions", &body).await;
+    assert_ne!(page.status, 303, "{}", page.body);
+    let held = AdminRolePermission::objects()
+        .filter("role_id", rid)
+        .fetch(pool)
+        .await;
+    assert!(held.unwrap().is_empty());
+}
+
+tri_dialect_test!(
+    setup: setup,
+    scenarios: [
+        a_role_is_granted_a_runtime_table,
+        an_unknown_table_is_not_granted,
+    ],
+);

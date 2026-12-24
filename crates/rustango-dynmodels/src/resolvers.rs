@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use axum::http::request::Parts;
 
+use super::query::Unbound;
 use super::{DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynView, ReflectOptions};
 use rustango::__dynmodels as seam;
 use rustango::sql::Pool;
@@ -119,6 +120,9 @@ pub trait DynSpecSource: rustango::core::Model {
     const NAME_FIELD: &'static str = "name";
     const SPEC_FIELD: &'static str = "spec";
     const VERSION_FIELD: &'static str = "version";
+    /// A text field with the name people read, for the admin's pages. `None`
+    /// or an empty text: the table's name without its prefix.
+    const LABEL_FIELD: Option<&'static str> = None;
 }
 
 /// Serves tables a spec row declares; every name needs the prefix.
@@ -127,6 +131,7 @@ pub struct DynSpecs {
     prefix: String,
     model: &'static rustango::core::ModelSchema,
     fields: [&'static str; 3],
+    label: Option<&'static str>,
     opts: ReflectOptions,
     hook: Option<ViewHook>,
 }
@@ -145,7 +150,8 @@ impl DynSpecs {
             });
         }
         DynIdent::parse("prefix", prefix.to_owned())?;
-        for f in [S::NAME_FIELD, S::SPEC_FIELD, S::VERSION_FIELD] {
+        let named = [S::NAME_FIELD, S::SPEC_FIELD, S::VERSION_FIELD];
+        for f in named.into_iter().chain(S::LABEL_FIELD) {
             if S::SCHEMA.field(f).is_none() {
                 return Err(DynModelError::UnknownField {
                     table: S::SCHEMA.table.to_owned(),
@@ -156,7 +162,8 @@ impl DynSpecs {
         Ok(Self {
             prefix: prefix.to_owned(),
             model: S::SCHEMA,
-            fields: [S::NAME_FIELD, S::SPEC_FIELD, S::VERSION_FIELD],
+            fields: named,
+            label: S::LABEL_FIELD,
             opts: ReflectOptions::default(),
             hook: None,
         })
@@ -176,22 +183,38 @@ impl DynSpecs {
         self
     }
 
-    /// The spec named `name` and its version.
-    async fn load(
+    /// `fields` of the spec rows `query` finds.
+    async fn rows(
         &self,
-        name: &str,
+        query: rustango::query::QuerySet<Unbound>,
+        fields: impl IntoIterator<Item = &'static str>,
         pool: &Pool,
-    ) -> Result<Option<(DynModelSpec, i64)>, DynModelError> {
-        let [n, s, v] = self.fields;
+    ) -> Result<Vec<serde_json::Value>, DynModelError> {
         let field = |f| self.model.field(f).expect("checked in `new`");
-        let fields = [field(s), field(v)];
-        let select = seam::queryset::<super::query::Unbound>(self.model)
-            .filter(n, name)
-            .limit(1)
-            .compile()?;
+        let fields: Vec<_> = fields.into_iter().map(field).collect();
         let pin = seam::TenantPin::of(pool);
         let run = pin.on(pool).expect("a pool's own pin");
-        let rows = run.rows(&select, &fields).await?;
+        Ok(run.rows(&query.compile()?, &fields).await?)
+    }
+
+    /// `name` starts with the prefix, in any case, and is an identifier.
+    fn may_name(&self, name: &str) -> bool {
+        let prefix = name.get(..self.prefix.len());
+        prefix.is_some_and(|p| p.eq_ignore_ascii_case(&self.prefix))
+            && DynIdent::parse("table", name.to_owned()).is_ok()
+    }
+
+    /// The row of the table `name`; `None` too for a row of another spelling.
+    async fn load(&self, name: &str, pool: &Pool) -> Result<Option<SpecRow>, DynModelError> {
+        if !self.may_name(name) {
+            return Ok(None);
+        }
+        let [n, s, v] = self.fields;
+        let select = seam::queryset::<Unbound>(self.model)
+            .filter(n, name)
+            .limit(1);
+        let fields = [s, v].into_iter().chain(self.label);
+        let rows = self.rows(select, fields, pool).await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };
@@ -199,7 +222,7 @@ impl DynSpecs {
             column: name.to_owned(),
             why: super::SpecMismatchKind::Spec(why),
         };
-        let spec = match &row[s] {
+        let spec: DynModelSpec = match &row[s] {
             serde_json::Value::String(text) => serde_json::from_str(text),
             other => serde_json::from_value(other.clone()),
         }
@@ -207,7 +230,77 @@ impl DynSpecs {
         let version = row[v]
             .as_i64()
             .ok_or_else(|| bad("version is no integer".into()))?;
-        Ok(Some((spec, version)))
+        if spec.table.as_str() != name {
+            return Ok(None);
+        }
+        let label = self.label.and_then(|l| row[l].as_str());
+        Ok(Some(SpecRow {
+            label: label.unwrap_or_default().to_owned(),
+            spec,
+            version,
+        }))
+    }
+}
+
+/// One spec row.
+struct SpecRow {
+    spec: DynModelSpec,
+    version: i64,
+    /// Empty when the row names none.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    label: String,
+}
+
+/// What the admin's pages read.
+#[cfg(feature = "console")]
+impl DynSpecs {
+    /// The model whose rows are the specs.
+    pub(crate) fn lister(&self) -> &'static rustango::core::ModelSchema {
+        self.model
+    }
+
+    /// The admin's model of `name`, as the spec row and the table are now.
+    pub(crate) async fn for_admin(
+        &self,
+        name: &str,
+        pool: &Pool,
+    ) -> Result<Option<DynModel>, DynModelError> {
+        let Some(row) = self.load(name, pool).await? else {
+            return Ok(None);
+        };
+        let label = match row.label.trim() {
+            "" => self.caption(name),
+            label => label.to_owned(),
+        };
+        let model = DynModel::for_admin(&row.spec, self.opts.clone(), &label, pool).await;
+        match model {
+            Ok(m) => Ok(Some(m)),
+            Err(e) if e.is_unknown_table() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `ud_spare_parts` with the prefix `ud_`: "Spare parts".
+    fn caption(&self, name: &str) -> String {
+        let words = name[self.prefix.len()..].replace('_', " ");
+        let words = words.trim();
+        let mut chars = words.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(),
+            None => name.to_owned(),
+        }
+    }
+
+    /// Every table a spec row names, sorted.
+    pub(crate) async fn names(&self, pool: &Pool) -> Result<Vec<String>, DynModelError> {
+        let [n, ..] = self.fields;
+        let all = seam::queryset::<Unbound>(self.model).order_by(&[(n, false)]);
+        let rows = self.rows(all, [n], pool).await?;
+        let names = rows.iter().filter_map(|r| r[n].as_str());
+        Ok(names
+            .filter(|n| self.may_name(n))
+            .map(str::to_owned)
+            .collect())
     }
 }
 
@@ -220,18 +313,9 @@ impl DynResolve for DynSpecs {
         pool: &Pool,
         cached: Option<&DynView>,
     ) -> Result<Option<DynView>, DynModelError> {
-        let prefixed = name
-            .get(..self.prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(&self.prefix));
-        if !prefixed || DynIdent::parse("table", name.to_owned()).is_err() {
-            return Ok(None);
-        }
-        let Some((spec, version)) = self.load(name, pool).await? else {
+        let Some(SpecRow { spec, version, .. }) = self.load(name, pool).await? else {
             return Ok(None);
         };
-        if spec.table.as_str() != name {
-            return Ok(None);
-        }
         if let Some(view) = cached.filter(|c| c.version() == version) {
             return Ok(Some(view.clone()));
         }

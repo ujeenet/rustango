@@ -34,7 +34,7 @@ codenames. Before 0.99 this code was a module of rustango, `dynmodel`:
 | It is legacy, but it never changes | Run [`manage inspectdb`](manage.md#migrations-and-schema) once. It writes the structs for you |
 
 Prefer the normal model when you can. The compiler then checks your column
-names, and you also get migrations, admin pages, signals and relations. A
+names, and you also get migrations, signals and relations. A
 dynamic model has none of these: a typo in a column name is an error when the
 code runs, not when it builds.
 
@@ -491,6 +491,10 @@ A **codename** is the name of a right, such as `orders.view`. By default a
 | `PUT`, `PATCH` | `{table}.change` |
 | `DELETE` | `{table}.delete` |
 
+**Add a login to the router.** A `DynRouter` does not read a login by itself:
+without one, a user who is signed in to the admin gets 401 too. Put
+`.require_auth(backends)` on it ([how](auth-backends.md#gating-routes-require_auth)).
+
 A caller without a session gets 401. A signed-in caller without the codename gets
 403. `migrate` makes the codenames of your normal models, not of runtime tables,
 so grant these yourself:
@@ -565,6 +569,62 @@ with the reason in the log. Everything you can set is in
   does not decode) also drops the entry. `invalidate` reaches only this
   process: other replicas see a new table within 5 seconds.
 
+## Pages in the admin
+
+People can see and edit the rows of a runtime table in the [admin](admin.md), in
+the same pages as any model: a list with search, sorting and pages, a form,
+delete and bulk delete. Turn on the feature `console` of `rustango-dynmodels`,
+and keep a spec row for each table, as in the `DynSpecs` example above:
+
+```rust
+use rustango_dynmodels::{Console, DynSpecSource, DynSpecs};
+
+/// Your own model. Each row describes one customer table.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "my_tables", verbose_name_plural = "Tables")]
+pub struct MyTable {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 63, unique)]
+    pub name: String,             // "ud_parts"
+    #[rustango(max_length = 63)]
+    pub label: String,            // "Spare parts", the name people read
+    pub spec: serde_json::Value,
+    pub version: i64,
+}
+impl DynSpecSource for MyTable {
+    const LABEL_FIELD: Option<&'static str> = Some("label");
+}
+
+/// Call it once, before the server starts.
+pub fn admin_pages() -> Result<(), rustango_dynmodels::DynModelError> {
+    Console::new(DynSpecs::new::<MyTable>("ud_")?).install()
+}
+```
+
+The rows of `ud_parts` are now at `/admin/ud_parts`.
+
+- **Rights** are the four codenames of the table above. Without `ud_parts.view`
+  the page is a 404. In a tenant app, `console.sync_permissions(&pool)` puts the
+  codenames of all tables on the tenant's list of permissions. Call it after you
+  make a table. In an admin with `admin-staff` (a feature of this crate too) the
+  permission form lists them by itself.
+- **One sidebar entry** for all tables: your spec model, here "Tables". Who may
+  not view that model does not see the entry, but can still open a table by its link.
+- **The name on the page** is `LABEL_FIELD`. Without it, `ud_spare_parts` becomes
+  "Spare parts".
+- **Every change is in the [audit log](admin.md#audit-trail)**, saved in the same
+  transaction: if the entry cannot be written, the change is undone.
+- **Secret columns** are on no page, and a form that names one by hand does not
+  write it. That is each column with `secret: true`, and each with a name such as
+  `password` or `api_key`. If such a column is required, a new row needs your own code.
+- **Always the current table.** Each page reads the spec row and the columns
+  again. A deleted table is a 404. When the table changed and the spec did not, the
+  page answers 409 and names the column.
+- **One console per process.** A second `install` is `DynModelError::ConsoleInstalled`.
+- `DynSpecs::view` shapes the REST views only, not these pages. An admin with
+  `show_only` serves only the tables it names.
+
 ## Tenancy
 
 - **Database mode**: the tenant pool is the tenant's database.
@@ -579,8 +639,8 @@ with the reason in the log. Everything you can set is in
   their own model: never keep one `DynModel` for all tenants. `DynRouter` does
   this for you.
 
-**Limits.** A runtime model has no migrations, no admin pages, no signals, no
-audit trail and no OpenAPI entry. It does not take database views or
+**Limits.** A runtime model has no migrations, no signals and no OpenAPI entry.
+Only changes made in the admin are in the audit log, not those from REST or your code. It does not take database views or
 relation spans (`author__name`), `select_related` or `prefetch_related`. A
 foreign key is served as its id. An update of many rows at once is not there
 either: use [raw SQL](orm.md#raw-sql-escape-hatch). [Totals](#totals-and-groups)
@@ -589,7 +649,8 @@ have no REST endpoint.
 ## Reference
 
 **Features** of `rustango-dynmodels`: `postgres`, `mysql`, `sqlite` (name your
-database), `admin` and `tenancy`. `DynRouter`, `DynView`, `DynTables`,
+database), `admin`, `tenancy`, `console` ([pages in the admin](#pages-in-the-admin))
+and `admin-staff` (the same, with staff logins). `DynRouter`, `DynView`, `DynTables`,
 `DynSpecs` and `DynModel::viewset` need `admin` or `tenancy`;
 `DynRouter::tenant_router` and `DynView::owned_by` need `tenancy`.
 
@@ -668,7 +729,12 @@ you build it, so keep such views in your resolver and return clones.
 `DynTables::allow`, `all_columns` (every non-credential column, new ones too)
 and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 `DynSpecSource` reads the fields `name`, `spec` and `version`; override
-`NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names.
+`NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names, and set
+`LABEL_FIELD` (default `None`) to the text field with the name people read.
+
+**`Console`** (feature `console`): `new(DynSpecs)`, `install()` (once per
+process), and `sync_permissions(&pool)` (feature `tenancy`), which lists the four
+codenames of every table in `rustango_permissions`. You may call it again.
 
 **Errors** (`DynModelError`, `#[non_exhaustive]`):
 
@@ -691,6 +757,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `JsonPath` | A bad JSON key path. |
 | `Cursor` | A column a view cannot page by with a cursor. |
 | `Undecided` | A view with an action that has no codename and is not public. |
+| `ConsoleInstalled` | A second `Console::install` in one process. |
 | `SearchOnDelete` | `delete` on a query set that uses `search`. |
 | `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |
 
