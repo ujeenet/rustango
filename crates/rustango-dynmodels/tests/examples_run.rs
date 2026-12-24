@@ -9,6 +9,8 @@ mod calculate;
 mod change_table;
 #[path = "../examples/create_table.rs"]
 mod create_table;
+#[path = "../examples/import_csv.rs"]
+mod import_csv;
 #[path = "../examples/join_tables.rs"]
 mod join_tables;
 #[path = "../examples/link_tables.rs"]
@@ -22,6 +24,11 @@ fn calculate_runs() {
 #[test]
 fn create_table_runs() {
     create_table::main().unwrap();
+}
+
+#[test]
+fn import_csv_runs() {
+    import_csv::main().unwrap();
 }
 
 #[test]

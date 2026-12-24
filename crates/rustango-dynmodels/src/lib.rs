@@ -55,7 +55,8 @@ pub use spec::{
 };
 #[cfg(feature = "tables")]
 pub use tables::{
-    sync_migrations, DataLoss, DynChange, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
+    sync_migrations, CsvColumn, CsvExport, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow,
+    DataLoss, DynChange, DynImport, DynState, DynTable, TableEditor, TableRules, MIGRATIONS,
 };
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use tuning::DynTuning;

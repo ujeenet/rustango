@@ -73,10 +73,10 @@ async fn make(pool: &Pool) -> Result<(), DynModelError> {
 ```
 
 It also adds, renames and drops columns, asks before data is lost, and keeps a history. First run
-`manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own two tables.
+`manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own tables.
 
 Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
-`link_tables`, `change_table`, `calculate` and `join_tables`.
+`link_tables`, `change_table`, `calculate`, `join_tables` and `import_csv`.
 
 ## More
 

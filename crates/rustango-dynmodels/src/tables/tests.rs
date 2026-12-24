@@ -47,6 +47,9 @@ async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Plac
     rustango::testkit::create_tables_for::<DynChange>(&pool)
         .await
         .unwrap();
+    rustango::testkit::create_tables_for::<DynImport>(&pool)
+        .await
+        .unwrap();
     Place {
         label,
         editor: TableEditor::new(&rules(), &pool).unwrap(),
@@ -64,7 +67,7 @@ async fn tenant<DB: rustango::tenancy::TenantDb>(
     use rustango::core::Model as _;
     use rustango::testkit::two_tenants::Side;
     let tt = tt?;
-    tt.create_tables(&[DynTable::SCHEMA, DynChange::SCHEMA])
+    tt.create_tables(&[DynTable::SCHEMA, DynChange::SCHEMA, DynImport::SCHEMA])
         .await
         .unwrap();
     let on = async |s| {

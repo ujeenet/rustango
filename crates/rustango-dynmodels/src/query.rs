@@ -333,6 +333,33 @@ impl DynQuerySet {
         Ok(out)
     }
 
+    /// What a row holds, and the key to read a large result by in parts: a
+    /// number, and nothing else decides the order or the count.
+    #[cfg(feature = "tables")]
+    pub(crate) fn pages(
+        self,
+    ) -> Result<(Vec<&'static FieldSchema>, Option<&'static FieldSchema>), DynModelError> {
+        let key = self.model.key().ok();
+        let c = self.compile_parts()?;
+        let whole =
+            c.select.order_by.is_empty() && c.select.limit.is_none() && c.select.offset.is_none();
+        let number = |f: &&FieldSchema| {
+            matches!(f.ty, FieldType::I16 | FieldType::I32 | FieldType::I64) && !f.is_credential()
+        };
+        Ok((c.fields, key.filter(number).filter(|_| whole)))
+    }
+
+    /// Read `field` too.
+    #[cfg(feature = "tables")]
+    pub(crate) fn also(mut self, field: &FieldSchema) -> Self {
+        if let Some(names) = &mut self.columns {
+            if !names.iter().any(|n| n == field.name) {
+                names.push(field.name.to_owned());
+            }
+        }
+        self
+    }
+
     pub(super) fn compile_parts(mut self) -> Result<Compiled, DynModelError> {
         self.refusal()?;
         let (fields, columns) = self.picked()?;

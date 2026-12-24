@@ -14,7 +14,7 @@ Runtime tables are real database tables that your users make and change while th
 rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tables"] }
 ```
 
-Then run `manage dynmodels sync` and `manage dbmigrate apply` once: they make `dyn_table` and `dyn_change`.
+Then run `manage dynmodels sync` and `manage dbmigrate apply` once: they make the tables of the crate.
 
 ## Example
 
@@ -56,6 +56,7 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 - Calculated: `spec.calculated(name, DynExpr::parse("price * qty")?)?`. `+ - * / %`, `if(cond, a, b)`, `coalesce`, `round`, `concat`, `year`, `start_of_month` and more: `DynFunction::ALL`. Conditions: `DynCondition::parse("price > 0")`.
 - Joins: `orders.objects().join("customer_id", &customers).columns(&["id", "customer.name"]).filter("customer.city", "Rome")`; `left_join` keeps rows without one. Also in `values(&["customer.name"])`.
 - Many rows: `insert_many(&rows, pool)`, `upsert_many(&rows, &["email"], pool)`, `objects().filter(..).update(&patch, pool)`.
+- CSV: `CsvImport::new().columns(file)?` guesses columns, `.preview(&model, file, 20)?` checks, `.update_by(&["email"]).keep_good_rows().resume_as("upload-7").run(&model, file, pool).await?` imports (in a job too). `CsvExport::new().write(query, &mut out, pool).await?`.
 - `TableRules`: `max_tables(200)`, `max_changes_per_day(500)`. `history(name, limit)` tells who changed what.
 - REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)`.
 

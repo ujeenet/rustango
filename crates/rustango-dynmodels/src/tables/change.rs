@@ -807,7 +807,7 @@ fn renamed_column(spec: &DynModelSpec, from: &DynIdent, to: &DynIdent) -> DynMod
     out
 }
 
-fn json(v: &impl serde::Serialize) -> Value {
+pub(super) fn json(v: &impl serde::Serialize) -> Value {
     serde_json::to_value(v).expect("specs and steps serialise")
 }
 

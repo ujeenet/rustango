@@ -57,18 +57,18 @@ mod b_a06f003a {
 }
 
 // use rustango_dynmodels::{DynModel, DynModelError};
-mod b_aa34c674 {
+mod b_cdbcf8fe {
     use crate::prelude::*;
     use rustango_dynmodels::{DynModel, DynModelError};
     use serde_json::{Map, Value};
 
-    /// One line of a CSV file as a row. `header` holds the column names.
-    pub fn csv_row(
+    /// A sent form as a row. `names` holds the column names.
+    pub fn form_row(
         model: &DynModel,
-        header: &[&str],
-        line: &[&str],
+        names: &[&str],
+        texts: &[&str],
     ) -> Result<Map<String, Value>, DynModelError> {
-        let cells = header.iter().zip(line);
+        let cells = names.iter().zip(texts);
         cells
             .map(|(column, text)| Ok(((*column).to_owned(), model.value_from_text(column, text)?)))
             .collect()
@@ -265,6 +265,77 @@ mod b_44b73bcf {
             .collect();
         // `email` is unique, so it can tell who is who.
         customers.upsert_many(&rows, &["email"], tables.pool()).await
+    }
+}
+
+// use rustango_dynmodels::{CsvImport, DynColumn, DynIdent};
+mod b_0a70ebbe {
+    use crate::prelude::*;
+    use rustango_dynmodels::{CsvImport, DynColumn, DynIdent};
+    use rustango_dynmodels::{DynModelError, DynModelSpec, TableEditor};
+
+    pub async fn table_for(tables: &TableEditor, csv: &str) -> Result<(), DynModelError> {
+        let mut columns = vec![DynColumn::id(DynIdent::column("id")?)];
+        for column in CsvImport::new().columns(csv.as_bytes())? {
+            // The person knows more than a guess: no two contacts share an address.
+            columns.push(match column.name.as_str() {
+                "email" => column.unique(),
+                _ => column,
+            });
+        }
+        let spec = DynModelSpec::new(DynIdent::new("ud_contacts")?, columns);
+        tables.create(&spec, "Contacts").await?;
+        Ok(())
+    }
+}
+
+// use rustango_dynmodels::{CsvImport, DynModel, DynModelError};
+mod b_ba8ac5ce {
+    use crate::prelude::*;
+    use rustango_dynmodels::{CsvImport, DynModel, DynModelError};
+
+    pub fn look(model: &DynModel, csv: &str) -> Result<Vec<String>, DynModelError> {
+        let preview = CsvImport::new().preview(model, csv.as_bytes(), 20)?;
+        let problems = preview.problems.iter();
+        Ok(problems.map(|p| format!("line {}: {}", p.line, p.why)).collect())
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_8c90e347 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{CsvImport, CsvReport, DynModel, DynModelError};
+    use std::fs::File;
+
+    pub async fn import_contacts(
+        model: &DynModel,
+        file: File,
+        upload: i64,
+        pool: &Pool,
+    ) -> Result<CsvReport, DynModelError> {
+        CsvImport::new()
+            .column("Mail", "email")
+            .skip("Notes")
+            .update_by(&["email"])
+            .keep_good_rows()
+            .resume_as(format!("upload-{upload}"))
+            .run(model, file, pool)
+            .await
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_7d669c1e {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{CsvExport, DynModel, DynModelError};
+
+    pub async fn contacts_as_csv(model: &DynModel, pool: &Pool) -> Result<Vec<u8>, DynModelError> {
+        let query = model.objects().columns(&["full_name", "email"]);
+        let mut file = Vec::new();
+        CsvExport::new().write(query, &mut file, pool).await?;
+        Ok(file)
     }
 }
 

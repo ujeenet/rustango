@@ -28,14 +28,15 @@ admin = ["rustango/admin", "dep:async-trait", "dep:axum"]
 # The same, and `DynRouter::tenant_router`.
 tenancy = ["rustango/tenancy", "dep:async-trait", "dep:axum"]
 
-# `TableEditor`: make and change tables, with its two stored models.
-tables = ["rustango/manage"]
+# `TableEditor`: make and change tables; CSV import and export.
+tables = ["rustango/manage", "dep:csv"]
 
 [dependencies]
 rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["_dynmodels"] }
 async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 chrono = { workspace = true }
+csv = { version = "1.4", optional = true }
 rust_decimal = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -64,6 +65,10 @@ required-features = ["sqlite", "tables"]
 
 [[example]]
 name = "change_table"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "import_csv"
 required-features = ["sqlite", "tables"]
 
 [[example]]

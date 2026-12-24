@@ -4,9 +4,14 @@
 mod change;
 mod command;
 #[cfg(all(test, feature = "sqlite"))]
+mod csv_tests;
+#[cfg(all(test, feature = "sqlite"))]
 mod data_tests;
+mod export;
+mod import;
 mod lower;
 mod models;
+mod sheet;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 
@@ -20,7 +25,9 @@ use crate::{plan, DynExpr, DynIdent, DynModel, DynModelError, DynPlan, ReflectOp
 use change::Ask;
 
 pub use command::{sync_migrations, MIGRATIONS};
-pub use models::{DynChange, DynState, DynTable};
+pub use export::CsvExport;
+pub use import::{CsvColumn, CsvImport, CsvPreview, CsvProblem, CsvReport, CsvRow};
+pub use models::{DynChange, DynImport, DynState, DynTable};
 
 /// What to do about a half-done change.
 const FINISH: &str = "finish it with `resume`, or take it back with `undo`";

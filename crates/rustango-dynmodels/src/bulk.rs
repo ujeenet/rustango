@@ -77,13 +77,13 @@ impl DynModel {
     }
 
     /// The statements for `rows`: one for each run of rows with the same columns.
-    fn batches(
+    pub(crate) fn batches<'a>(
         &self,
-        rows: &[Map<String, Value>],
+        rows: impl IntoIterator<Item = &'a Map<String, Value>>,
         by: Option<&[&'static str]>,
     ) -> Result<Vec<BulkInsertQuery>, DynModelError> {
         let mut out: Vec<(Vec<&'static str>, BulkInsertQuery)> = Vec::new();
-        for (i, row) in rows.iter().enumerate() {
+        for (i, row) in rows.into_iter().enumerate() {
             let one = || -> Result<_, DynModelError> {
                 let members = self.members(row)?;
                 let given = self.columns().filter(|f| members.has(f));

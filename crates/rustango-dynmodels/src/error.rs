@@ -97,6 +97,14 @@ pub enum DynModelError {
     #[error("`{table}`: {why}")]
     #[non_exhaustive]
     NotUnique { table: String, why: String },
+    /// A CSV file that cannot be read or written; `line` counts from 1.
+    #[error("the CSV file, line {line}: {why}")]
+    #[non_exhaustive]
+    Csv { line: u64, why: String },
+    /// Some rows of a CSV file are wrong, so none was saved.
+    #[cfg(feature = "tables")]
+    #[error("nothing was imported: {} rows are wrong{}", .0.refused, .0.first())]
+    NotImported(Box<crate::CsvReport>),
     /// A join that follows no relation, or a name of one that is not joined.
     #[error("a query of `{table}`: {why}")]
     #[non_exhaustive]

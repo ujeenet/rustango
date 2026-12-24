@@ -362,6 +362,14 @@ pub struct LiveIndex {
     pub partial: bool,
 }
 
+/// The database refused the values of a row, so another row may still go in.
+/// Here because the codes of the drivers are read in the core only.
+#[cfg(feature = "_axum")]
+#[must_use]
+pub fn refuses_values(e: &ExecError) -> bool {
+    e.is_refused_value()
+}
+
 /// One live foreign key.
 pub struct LiveFk {
     pub columns: Vec<String>,

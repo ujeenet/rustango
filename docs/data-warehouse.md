@@ -25,6 +25,8 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Calculate](#calculate)
 - [Join two tables](#join-two-tables)
 - [Recipes](#recipes)
+- [Import a CSV](#import-a-csv)
+- [Export a CSV](#export-a-csv)
 - [Change a table safely](#change-a-table-safely)
 - [Who changed what](#who-changed-what)
 - [Several tenants](#several-tenants)
@@ -63,7 +65,7 @@ rustango = { version = "0.99", features = ["batteries", "postgres"] }
 rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tables"] }
 ```
 
-**2. Make its two own tables.** `dyn_table` holds the specs, and `dyn_change` holds the history. The first command
+**2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, and `dyn_import` how far an import is. The first command
 copies the crate's migrations into your project. The second one runs them, also for each tenant:
 
 ```bash
@@ -144,20 +146,20 @@ pub async fn first_customers(tables: &TableEditor) -> Result<Vec<DynRow>, DynMod
 Everything else you can do with rows is in [Runtime models](runtime-models.md#query-and-write): filters, totals, updates
 and deletes.
 
-**Is your value a text from a form or a CSV file?** `value_from_text` turns it into the right type for the column, and
-refuses `"abc"` for a number:
+**Is your value a text from a form?** `value_from_text` turns it into the right type for the column, and
+refuses `"abc"` for a number. For a whole file see [Import a CSV](#import-a-csv).
 
 ```rust
 use rustango_dynmodels::{DynModel, DynModelError};
 use serde_json::{Map, Value};
 
-/// One line of a CSV file as a row. `header` holds the column names.
-pub fn csv_row(
+/// A sent form as a row. `names` holds the column names.
+pub fn form_row(
     model: &DynModel,
-    header: &[&str],
-    line: &[&str],
+    names: &[&str],
+    texts: &[&str],
 ) -> Result<Map<String, Value>, DynModelError> {
-    let cells = header.iter().zip(line);
+    let cells = names.iter().zip(texts);
     cells
         .map(|(column, text)| Ok(((*column).to_owned(), model.value_from_text(column, text)?)))
         .collect()
@@ -501,6 +503,138 @@ pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> 
 - One change for many rows: `objects().filter("status", "open").update(&patch, pool)`.
 - A wrong row gives `Row` with its number, and nothing is written.
 
+## Import a CSV
+
+A CSV file is a table as plain text: one row on a line, commas between the cells. Every spreadsheet can save one. The
+first line holds the names of the columns.
+
+**1. Is there no table yet?** Let the file say what it needs. The editor looks at the first 1000 rows and guesses the
+type of each column:
+
+```rust
+use rustango_dynmodels::{CsvImport, DynColumn, DynIdent};
+use rustango_dynmodels::{DynModelError, DynModelSpec, TableEditor};
+
+pub async fn table_for(tables: &TableEditor, csv: &str) -> Result<(), DynModelError> {
+    let mut columns = vec![DynColumn::id(DynIdent::column("id")?)];
+    for column in CsvImport::new().columns(csv.as_bytes())? {
+        // The person knows more than a guess: no two contacts share an address.
+        columns.push(match column.name.as_str() {
+            "email" => column.unique(),
+            _ => column,
+        });
+    }
+    let spec = DynModelSpec::new(DynIdent::new("ud_contacts")?, columns);
+    tables.create(&spec, "Contacts").await?;
+    Ok(())
+}
+```
+
+`Full name` becomes the column `full_name`. A postcode such as `01234` stays a text, because a number would lose the
+zero. A guess is only a guess, so show it to the person first.
+
+**2. Look before you jump.** `preview` reads the first rows and checks them. It writes nothing:
+
+```rust
+use rustango_dynmodels::{CsvImport, DynModel, DynModelError};
+
+pub fn look(model: &DynModel, csv: &str) -> Result<Vec<String>, DynModelError> {
+    let preview = CsvImport::new().preview(model, csv.as_bytes(), 20)?;
+    let problems = preview.problems.iter();
+    Ok(problems.map(|p| format!("line {}: {}", p.line, p.why)).collect())
+}
+```
+
+`preview.columns` tells which column takes which cells, and `preview.rows` holds the rows as texts, for a small table on
+the page. The line numbers are those of the file. Your user opens it and looks at line 7.
+
+**3. Import.** Give it the file itself. It is read piece by piece, so it does not need to fit in the memory:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{CsvImport, CsvReport, DynModel, DynModelError};
+use std::fs::File;
+
+pub async fn import_contacts(
+    model: &DynModel,
+    file: File,
+    upload: i64,
+    pool: &Pool,
+) -> Result<CsvReport, DynModelError> {
+    CsvImport::new()
+        .column("Mail", "email")
+        .skip("Notes")
+        .update_by(&["email"])
+        .keep_good_rows()
+        .resume_as(format!("upload-{upload}"))
+        .run(model, file, pool)
+        .await
+}
+```
+
+| Call | What it does | Without it |
+|---|---|---|
+| `column("Mail", "email")` | The cells under `Mail` go to the column `email`. | By name: `Full name` is `full_name` |
+| `skip("Notes")` | Leaves these cells out. | A header without a column is an error |
+| `update_by(&["email"])` | Updates the row with this key, inserts a new one. The key must be unique. | Always inserts |
+| `keep_good_rows()` | Saves the good rows, and reports the wrong ones. | All rows or none: `NotImported` |
+| `resume_as(name)` | Goes on after a crash, see below. | Starts again |
+| `delimiter(b';')` | What is between two cells. | A comma |
+| `max_bytes(n)`, `max_line(n)` | Refuses a larger file, a longer line. | 100 MB, 1 MB |
+
+The report has `rows`, `saved`, `refused` and the first 100 `problems`.
+
+- An **empty cell** is empty in the table too. If the column must have a value, it gets its default; without a default
+  the row is wrong.
+- Dates are `2026-12-31`, times `2026-12-31T10:00:00Z`, numbers `1234.50` without a comma for the thousands. A file
+  with `31.12.2026` is refused, not guessed. Nobody likes a birthday on the wrong day.
+- The file must be UTF-8 text. In a spreadsheet choose "CSV UTF-8".
+- A quote that is never closed stops the import. Else half of the file would end up in one cell.
+- Rows are written 500 at a time. Without `keep_good_rows` one transaction holds them all, so a very large file keeps
+  it open for long.
+
+**In a job.** A large file takes minutes, so let a [background job](jobs.md) do it. `run` is a plain function, and
+it takes the `pool()` of the job. What if the server stops in the middle?
+
+```text
+  rows    1 …  500     saved, and "500 rows done" with them
+  rows  501 … 1000     saved, and "1000 rows done" with them
+  rows 1001 … 1500     the power goes off: nothing of this part is saved
+        |
+        v
+  the job runs again   "upload-7? 1000 rows are done" -> goes on with row 1001
+```
+
+The rows and the note are saved in one transaction, so no row is there twice. This needs `resume_as` with a name that is
+new for each file, such as the number of the upload. Another file under an old name is refused. The notes are in the
+model `DynImport`; delete old ones when you like.
+
+A job of a tenant with a schema of its own can fill tables, but not make them. So make the table in the request, and
+import in the job.
+
+## Export a CSV
+
+Every query can become a file:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{CsvExport, DynModel, DynModelError};
+
+pub async fn contacts_as_csv(model: &DynModel, pool: &Pool) -> Result<Vec<u8>, DynModelError> {
+    let query = model.objects().columns(&["full_name", "email"]);
+    let mut file = Vec::new();
+    CsvExport::new().write(query, &mut file, pool).await?;
+    Ok(file)
+}
+```
+
+**Why is there a `'` in my file?** A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` as a formula. If a
+stranger typed `=…` as their name, your accountant's computer would run it. So such a text gets a `'` in front, and it
+stays a text. Numbers are left alone. Is the file for a program? Then `CsvExport::new().raw()` writes everything as it is.
+
+Secret columns are left out. A query without an order and a limit is read in parts, so a large table does not fill the
+memory. Any other query is read in one go.
+
 ## Change a table safely
 
 <!-- screenshot: the table page with its columns, light and dark -->
@@ -641,6 +775,8 @@ can show it.
 | `NoTarget` | This login may not change tables. | See [Several tenants](#several-tenants). |
 | `UnknownFormat` | A newer version of the crate wrote this row. | Update the app on this server. |
 | `NotFound` | There is no such table. | Look at `list()`. |
+| `Csv` | The file cannot be read, or a header has no column. `line` tells where. | Look at that line. Name a column, or `skip` it. |
+| `NotImported` | Some rows of the file are wrong, so nothing was saved. | Show the `problems` of the report, or use `keep_good_rows`. |
 | `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
 | `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
 | `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
@@ -718,7 +854,7 @@ What each database cannot do:
 ## Backups and `manage` commands
 
 - Back up the database as you always do. The tables, the specs and the history are all in it.
-- `manage dumpdata` and `loaddata` leave `dyn_table` and `dyn_change` out. A spec without its table would promise
+- `manage dumpdata` and `loaddata` leave `dyn_table`, `dyn_change` and `dyn_import` out. A spec without its table would promise
   something that is not there.
 - `manage flush` does not empty them, for the same reason.
 - `makemigrations` and `dbmigrate make` do not see the tables your users made. They will never write a migration that
@@ -735,6 +871,7 @@ cargo run --example link_tables --features sqlite,tables
 cargo run --example change_table --features sqlite,tables
 cargo run --example calculate --features sqlite,tables
 cargo run --example join_tables --features sqlite,tables
+cargo run --example import_csv --features sqlite,tables
 ```
 
 [Read their code](https://github.com/ujeenet/rustango/tree/main/crates/rustango-dynmodels/examples).
