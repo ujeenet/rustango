@@ -326,7 +326,8 @@ async fn a_table_without_its_triggers_is_not_ready() {
     raw(&format!("CREATE USER '{login}'@'%' IDENTIFIED BY 'w-Pass_1'"), &root).await;
     raw(&format!("GRANT {rights} ON {all} TO '{login}'@'%'"), &root).await;
     let (_, host) = db.url().rsplit_once('@').unwrap();
-    let weak = Pool::connect(&format!("mysql://{login}:w-Pass_1@{host}")).await.unwrap();
+    let url = format!("mysql://{login}:w-Pass_1@{host}");
+    let weak = Pool::connect(&url).await.unwrap();
     let e = &TableEditor::new(&place.editor.rules, &weak).unwrap();
 
     let t = id("ud_prices");
@@ -345,10 +346,15 @@ async fn a_table_without_its_triggers_is_not_ready() {
     };
     if !asked_first {
         raw(&format!("GRANT TRIGGER ON {all} TO '{login}'@'%'"), &root).await;
+        // The server reads the rights of a login when it connects.
+        weak.close().await;
+        let strong = Pool::connect(&url).await.unwrap();
+        let e = &TableEditor::new(&place.editor.rules, &strong).unwrap();
         e.resume(&t).await.unwrap();
         e.check(&t).await.unwrap();
         put(e, "ud_prices", json!({"name": "pen", "price": 1})).await;
         assert!(all_seen(e).await);
+        strong.close().await;
     }
     weak.close().await;
     raw(&format!("DROP USER '{login}'@'%'"), &root).await;
