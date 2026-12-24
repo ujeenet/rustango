@@ -15,6 +15,7 @@ None.
 ## Example
 
 ```rust
+use rustango::core::aggregates::sum;
 use rustango::core::F;
 use rustango::prelude::*;
 use rustango::sql::Pool;
@@ -51,6 +52,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .update()
         .set_expr("views", F("views") + 1_i64)
         .execute(&pool).await?;
+    // A total over a formula, for each status.
+    let rows = Post::objects()
+        .values(&["status"])
+        .annotate("double", sum(Post::views.f() * 2_i64).into())
+        .order_by(&[("status", true)])
+        .fetch(&pool).await?;
+    assert_eq!(rows[0]["double"], 12_i64.into());
     let total = Post::objects().sum::<i64>(Post::views, &pool).await?;
     assert_eq!((live.len(), busy, total), (1, 1, Some(6)));
     Ok(())
@@ -63,10 +71,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Related rows: `.select_related(Comment::post)` joins a `ForeignKey`; `fetch_with_prefetch_related(qs, "tags", &pool)` loads many-to-many and reverse rows.
 - Partial save: `post.save_partial(&["title"], &pool)`. Upsert: `Post::bulk_upsert(&rows, &["key"], &["title"], &pool)`.
 - Groups: `.values(&["status"]).annotate("n", count_all().into())`.
+- Per month: `.aggregate().group_by_expr("month", bucket(Sale::placed_at.f(), DateKind::Month))`; also `Day`, `Week(WeekStart::Monday)`, `Quarter`, `Year`, and `.zone(offset)`. The key is a date on every database.
+- `decimal_div(a, b)`: a decimal division, `NULL` for a zero divisor. `/` on integers drops the fraction.
 
 ## Errors
 
 - `QueryError::UnknownField`: a wrong string name, found when the query is compiled or run.
+- `SqlError::Arithmetic`: a `Decimal` with a float, or `/` on a `Decimal`, in a total. Use `cast` or `decimal_div`.
 
 ## Traps
 

@@ -32,6 +32,16 @@ pub enum SqlError {
     #[non_exhaustive]
     TypedJsonPath { reason: &'static str },
 
+    /// A total or group key whose arithmetic gives another result per backend.
+    #[error("total or group key: {reason}")]
+    #[non_exhaustive]
+    Arithmetic { reason: &'static str },
+
+    /// A [`bucket`](crate::core::funcs::bucket) over something it cannot cut.
+    #[error("date bucket: {reason}")]
+    #[non_exhaustive]
+    DateBucket { reason: &'static str },
+
     /// `Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`.
     #[error("`Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`")]
     JsonOpRequiresJson,

@@ -7,26 +7,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::RowRef;
-use crate::core::{FieldSchema, FieldType, SqlValue};
+use crate::core::{FieldType, SqlValue};
 
 /// A leading result column: its output name and what its model declares.
 pub(super) type TypedCol = (Cow<'static, str>, Option<Declared>);
 
 /// A result column's declared type, and the scale it reads at when sized.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Declared {
-    pub(super) ty: FieldType,
-    pub(super) scale: Option<crate::core::DecimalSpec>,
-}
-
-impl Declared {
-    pub(super) fn of(field: &FieldSchema) -> Self {
-        Self {
-            ty: field.ty,
-            scale: field.decimal,
-        }
-    }
-}
+pub(super) use crate::core::value_type::ValueType as Declared;
 
 /// How one result column decodes. Some variants are one backend's only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,6 +422,13 @@ impl DecodeRow for sqlx::mysql::MySqlRow {
             }
             Some(FieldType::Uuid) if <String as sqlx::Type<sqlx::MySql>>::compatible(ty) => {
                 return Cell::UuidText
+            }
+            // `LENGTH(x)` is an INT, and an integer expression reads as `i64`.
+            Some(FieldType::I64)
+                if !ty.name().contains("UNSIGNED")
+                    && <i64 as sqlx::Type<sqlx::MySql>>::compatible(ty) =>
+            {
+                return Cell::I64
             }
             Some(FieldType::Json)
                 if ty.name() != "JSON" && <Vec<u8> as sqlx::Type<sqlx::MySql>>::compatible(ty) =>

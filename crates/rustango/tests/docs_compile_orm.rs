@@ -117,6 +117,10 @@ mod prelude {
         #[rustango(primary_key)]
         pub id: Auto<i64>,
         pub author_id: i64,
+        pub price: rust_decimal::Decimal,
+        pub qty: i32,
+        pub kilos: rust_decimal::Decimal,
+        pub placed_at: DateTime<Utc>,
     }
 
     #[derive(Model, Debug, Clone)]

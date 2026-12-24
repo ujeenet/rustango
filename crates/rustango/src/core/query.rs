@@ -2096,10 +2096,31 @@ impl BulkUpdateQuery {
     }
 }
 
+/// The function of an [`AggregateExpr::Agg`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AggFunc {
+    Count,
+    Sum,
+    Avg,
+    Max,
+    Min,
+    /// Some value of the group, for a column not in GROUP BY. PG 16+
+    /// `any_value()`, MySQL `ANY_VALUE()`, SQLite and MariaDB `min()`.
+    AnyValue,
+    /// `STDDEV_SAMP`. SQLite has none, nor the three below: the writer raises
+    /// [`crate::sql::SqlError::AggregateNotSupportedInDialect`].
+    StdDev,
+    StdDevPop,
+    /// `VAR_SAMP`.
+    Variance,
+    VariancePop,
+}
+
 /// One aggregate expression in an [`AggregateQuery`].
 ///
-/// The flat variants (`Count`, `Sum`, …) emit the plain `AGG(col)`
-/// shape. [`Filtered`] and [`Coalesced`] wrap another aggregate to
+/// [`Agg`](AggregateExpr::Agg) emits the plain `FUNC(arg)` shape, and
+/// `AggregateExpr::Sum("col")` and the like build one over a column. [`Filtered`] and [`Coalesced`] wrap another aggregate to
 /// add a `FILTER (WHERE …)` predicate or a `COALESCE(…, default)`
 /// fallback for an empty result.
 ///
@@ -2113,37 +2134,14 @@ impl BulkUpdateQuery {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum AggregateExpr {
-    /// `COUNT(*)` or `COUNT(column)` when `column` is `Some`.
-    Count(Option<&'static str>),
-    /// `COUNT(DISTINCT column)`. PG, MySQL 8+, SQLite 3.35+.
-    CountDistinct(&'static str),
-    /// `SUM(column)`.
-    Sum(&'static str),
-    /// `AVG(column)`.
-    Avg(&'static str),
-    /// `MAX(column)`.
-    Max(&'static str),
-    /// `MIN(column)`.
-    Min(&'static str),
-    /// `ANY_VALUE(column)` — some value from the group's non-null
-    /// inputs. It lets a functionally dependent column
-    /// be projected without adding it to GROUP BY. PG 16+
-    /// `any_value()`, MySQL `ANY_VALUE()`; on SQLite the writer uses
-    /// `min()`, which is deterministic and still meets the contract.
-    AnyValue(&'static str),
-    /// `STDDEV_SAMP(column)` — sample standard deviation. Native on
-    /// PG and MySQL 8+. SQLite has none, so the writer raises
-    /// [`crate::sql::SqlError::AggregateNotSupportedInDialect`].
-    StdDev(&'static str),
-    /// `STDDEV_POP(column)` — population standard deviation. Same
-    /// dialect support as [`StdDev`](AggregateExpr::StdDev).
-    StdDevPop(&'static str),
-    /// `VAR_SAMP(column)` — sample variance. Same dialect support as
-    /// [`StdDev`](AggregateExpr::StdDev).
-    Variance(&'static str),
-    /// `VAR_POP(column)` — population variance. Same dialect support
-    /// as [`StdDev`](AggregateExpr::StdDev).
-    VariancePop(&'static str),
+    /// `COUNT(*)`.
+    CountAll,
+    /// `<func>([DISTINCT] <arg>)`: one total over a column or an expression.
+    Agg {
+        func: AggFunc,
+        arg: Box<Expr>,
+        distinct: bool,
+    },
     /// `<inner> FILTER (WHERE <filter>)` on PG / SQLite 3.30+; a
     /// CASE-WHEN argument on MySQL. Wraps any base aggregate. A
     /// nested `Filtered` is rejected at emit time, so the emission
@@ -2210,29 +2208,111 @@ pub enum AggregateExpr {
     RelatedAggregate(Box<Expr>),
 }
 
+/// The one-column shortcuts, named like the function they write.
+#[allow(non_snake_case)]
 impl AggregateExpr {
+    /// `COUNT(column)`, or `COUNT(*)` for `None`.
+    #[must_use]
+    pub fn Count(column: Option<&'static str>) -> Self {
+        column.map_or(Self::CountAll, |c| {
+            Self::over(AggFunc::Count, Expr::Column(c))
+        })
+    }
+
+    /// `COUNT(DISTINCT column)`.
+    #[must_use]
+    pub fn CountDistinct(column: &'static str) -> Self {
+        Self::distinct(AggFunc::Count, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Sum`] over a column.
+    #[must_use]
+    pub fn Sum(column: &'static str) -> Self {
+        Self::over(AggFunc::Sum, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Avg`] over a column.
+    #[must_use]
+    pub fn Avg(column: &'static str) -> Self {
+        Self::over(AggFunc::Avg, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Max`] over a column.
+    #[must_use]
+    pub fn Max(column: &'static str) -> Self {
+        Self::over(AggFunc::Max, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Min`] over a column.
+    #[must_use]
+    pub fn Min(column: &'static str) -> Self {
+        Self::over(AggFunc::Min, Expr::Column(column))
+    }
+
+    /// [`AggFunc::AnyValue`] over a column.
+    #[must_use]
+    pub fn AnyValue(column: &'static str) -> Self {
+        Self::over(AggFunc::AnyValue, Expr::Column(column))
+    }
+
+    /// [`AggFunc::StdDev`] over a column.
+    #[must_use]
+    pub fn StdDev(column: &'static str) -> Self {
+        Self::over(AggFunc::StdDev, Expr::Column(column))
+    }
+
+    /// [`AggFunc::StdDevPop`] over a column.
+    #[must_use]
+    pub fn StdDevPop(column: &'static str) -> Self {
+        Self::over(AggFunc::StdDevPop, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Variance`] over a column.
+    #[must_use]
+    pub fn Variance(column: &'static str) -> Self {
+        Self::over(AggFunc::Variance, Expr::Column(column))
+    }
+
+    /// [`AggFunc::VariancePop`] over a column.
+    #[must_use]
+    pub fn VariancePop(column: &'static str) -> Self {
+        Self::over(AggFunc::VariancePop, Expr::Column(column))
+    }
+}
+
+impl AggregateExpr {
+    /// `<func>(<arg>)`.
+    #[must_use]
+    pub fn over(func: AggFunc, arg: Expr) -> Self {
+        Self::Agg {
+            func,
+            arg: Box::new(arg),
+            distinct: false,
+        }
+    }
+
+    /// `<func>(DISTINCT <arg>)`.
+    #[must_use]
+    pub fn distinct(func: AggFunc, arg: Expr) -> Self {
+        Self::Agg {
+            func,
+            arg: Box::new(arg),
+            distinct: true,
+        }
+    }
+
     /// Whether this annotation collapses rows, and so makes the
     /// builder infer a GROUP BY.
     ///
-    /// - `Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` /
-    ///   `StdDev*` / `Variance*` / `ArrayAgg` / `StringAgg` / `JsonbAgg`
+    /// - `CountAll` / `Agg` / `ArrayAgg` / `StringAgg` / `JsonbAgg`
     ///   → **aggregating**.
     /// - `Window` → **not aggregating** (per row, over a frame).
     /// - `Filtered { inner }` / `Coalesced { inner }` → recurse on `inner`.
     #[must_use]
     pub fn is_aggregating(&self) -> bool {
         match self {
-            AggregateExpr::Count(_)
-            | AggregateExpr::CountDistinct(_)
-            | AggregateExpr::Sum(_)
-            | AggregateExpr::Avg(_)
-            | AggregateExpr::Max(_)
-            | AggregateExpr::Min(_)
-            | AggregateExpr::AnyValue(_)
-            | AggregateExpr::StdDev(_)
-            | AggregateExpr::StdDevPop(_)
-            | AggregateExpr::Variance(_)
-            | AggregateExpr::VariancePop(_)
+            AggregateExpr::CountAll
+            | AggregateExpr::Agg { .. }
             | AggregateExpr::ArrayAgg { .. }
             | AggregateExpr::StringAgg { .. }
             | AggregateExpr::JsonbAgg { .. }
@@ -2248,6 +2328,17 @@ impl AggregateExpr {
             AggregateExpr::Filtered { inner, .. } | AggregateExpr::Coalesced { inner, .. } => {
                 inner.is_aggregating()
             }
+        }
+    }
+
+    /// [`Expr::joined_columns`] of a total's argument.
+    pub(crate) fn joined_columns(&self, out: &mut Vec<(&'static str, &'static str)>) {
+        match self {
+            Self::Agg { arg, .. } => arg.joined_columns(out),
+            Self::Filtered { inner, .. } | Self::Coalesced { inner, .. } => {
+                inner.joined_columns(out);
+            }
+            _ => {}
         }
     }
 
@@ -2345,6 +2436,32 @@ impl AggregateExpr {
     }
 }
 
+/// An expression an [`AggregateQuery`] groups by.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct GroupExpr {
+    pub expr: Expr,
+    /// The key in each result row; `None` leaves the value out of it.
+    pub alias: Option<Cow<'static, str>>,
+}
+
+impl GroupExpr {
+    /// Group by `expr` without projecting it.
+    #[must_use]
+    pub fn hidden(expr: Expr) -> Self {
+        Self { expr, alias: None }
+    }
+
+    /// Group by `expr` and project it as `alias`.
+    #[must_use]
+    pub fn named(alias: impl Into<Cow<'static, str>>, expr: Expr) -> Self {
+        Self {
+            expr,
+            alias: Some(alias.into()),
+        }
+    }
+}
+
 /// A `SELECT … GROUP BY … HAVING …` query. Returned rows are untyped
 /// (`HashMap<String, SqlValue>`) because the projection is dynamic.
 ///
@@ -2364,8 +2481,8 @@ pub struct AggregateQuery {
     /// alias, is emitted qualified, and skips model validation.
     pub group_by: Vec<&'static str>,
     /// Expressions grouped after [`Self::group_by`], such as
-    /// `LOWER(email)`. Not projected; base-table columns only.
-    pub group_by_exprs: Vec<Expr>,
+    /// `LOWER(email)`; one with an alias is projected too.
+    pub group_by_exprs: Vec<GroupExpr>,
     /// `(alias, expr)` pairs — the alias is the key in each result
     /// row.
     ///
