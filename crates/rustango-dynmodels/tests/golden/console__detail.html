@@ -1,0 +1,131 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+</style>
+
+
+<div class="alert alert-warning" role="alert"><div><p><strong>The last change of this table is not finished.</strong> The database stopped in the middle, so its rows cannot be opened now.</p>
+<p>"Try again" does the rest. "Go back" brings back how it was; a column that was dropped comes back empty.</p>
+<form method="post" action="/admin/dyn_table/1/finish" class="action-row"><button type="submit" class="btn btn-primary btn-sm">Try again</button> <button type="submit" class="btn btn-secondary btn-sm" formaction="/admin/dyn_table/1/undo">Go back</button></form>
+</div></div>
+
+<div class="action-row">
+  <a class="btn btn-primary btn-sm" href="/admin/ud_t/new">Add row</a>
+  <a class="btn btn-secondary btn-sm" href="/admin/ud_t">See the rows</a>
+  <a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/rename">Rename</a>
+  <a class="btn btn-danger btn-sm" href="/admin/dyn_table/1/drop">Drop the table…</a>
+</div>
+<div class="record-layout">
+<div class="record-main">
+  <section class="card list-card" aria-label="Columns">
+    <div class="card-head"><h2>Columns <span class="count-badge">3</span></h2><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-column">Add a column</a></div>
+    <div class="table-wrap">
+    <table class="table list-table">
+      <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Rules</th><th scope="col">Default</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+      
+      <tr>
+        <td data-label="Name"><code>id</code> <span class="badge plain">Key</span></td>
+        <td data-label="Type">Whole number</td>
+        <td data-label="Rules">Numbered by itself</td>
+        <td data-label="Default"><span class="faint">None</span></td>
+        <td class="col-actions"></td>
+      </tr>
+      
+      <tr>
+        <td data-label="Name"><code>supplier</code></td>
+        <td data-label="Type">Link to <a href="/admin/dyn_table/2">&lt;b&gt;</a><br><small class="faint">Deleted together</small></td>
+        <td data-label="Rules">Required, no two the same</td>
+        <td data-label="Default"><span class="faint">None</span></td>
+        <td class="col-actions"><a class="btn-row-action" href="/admin/dyn_table/1/column/supplier" aria-label="Change supplier">Change</a></td>
+      </tr>
+      
+      <tr>
+        <td data-label="Name"><code>state</code></td>
+        <td data-label="Type">Text, up to 9<br><small class="faint">Only: &lt;b&gt;, used</small></td>
+        <td data-label="Rules"><span class="faint">None</span></td>
+        <td data-label="Default">&lt;b&gt;</td>
+        <td class="col-actions"><a class="btn-row-action" href="/admin/dyn_table/1/column/state" aria-label="Change state">Change</a></td>
+      </tr>
+      
+      </tbody>
+    </table>
+    </div>
+  </section>
+  
+  <form id="sharing" method="post" action="/admin/dyn_table/1/sharing?roles=2">
+  
+  <fieldset class="form-fieldset">
+    <legend>Who may see and edit this</legend>
+    <p class="help-text empty-note">Each role is a group of people. Superusers may always open the table.</p>
+
+<p class="help-text empty-note">Roles 1 to 2 of 5 are here, by name. Save before you turn the page. <a href="/admin/dyn_table/1?roles=1#sharing">Roles before these</a> <a href="/admin/dyn_table/1?roles=3#sharing">More roles</a></p>
+
+
+<div class="form-grid">
+
+  <div class="field f-3"><div class="field-head"><label for="role_1">&lt;b&gt;</label></div><select id="role_1" name="role_1"><option value="none">No access</option><option value="view" selected>See the rows</option><option value="edit">See, add and change rows</option><option value="all">See, add, change and delete rows</option></select></div>
+
+  <div class="field f-3"><div class="field-head"><label for="role_2">Mine</label><small>Your own role: ask a superuser</small></div><select id="role_2" name="role_2" disabled><option value="keep" selected>Leave as it is: add</option><option value="none">No access</option><option value="view">See the rows</option><option value="edit">See, add and change rows</option><option value="all">See, add, change and delete rows</option></select></div>
+
+</div>
+
+
+    <div class="card-body"><button type="submit" class="btn btn-secondary btn-sm">Save who may see it</button></div>
+  </fieldset>
+  </form>
+  
+  
+  <section class="card list-card" aria-label="Indexes">
+    <div class="card-head"><h2>Indexes <span class="count-badge">1</span></h2><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-index">Add an index</a></div>
+    
+    <div class="table-wrap"><table class="table list-table">
+      <thead><tr><th scope="col">Columns</th><th scope="col">Rules</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody><tr>
+        <td data-label="Columns"><code>state</code><br><small class="faint">Only rows where &lt;b&gt;</small></td>
+        <td data-label="Rules">No two the same</td>
+        <td class="col-actions"><form method="post" action="/admin/dyn_table/1/index/ud_t_idx/drop"><button type="submit" class="btn-row-action" aria-label="Drop the index on state">Drop</button></form></td>
+      </tr></tbody>
+    </table></div>
+  </section>
+  
+  
+  <section class="card list-card" aria-label="Rules">
+    <div class="card-head"><h2>Rules <span class="count-badge">1</span></h2><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/1/new-rule">Add a rule</a></div>
+    
+    <div class="table-wrap"><table class="table list-table">
+      <thead><tr><th scope="col">Every row must have</th><th scope="col">Name</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody><tr>
+        <td data-label="Rule">&lt;b&gt;</td>
+        <td data-label="Name"><code>ud_t_ok</code></td>
+        <td class="col-actions"><form method="post" action="/admin/dyn_table/1/rule/ud_t_ok/drop"><button type="submit" class="btn-row-action" aria-label="Drop the rule ud_t_ok">Drop</button></form></td>
+      </tr></tbody>
+    </table></div>
+  </section>
+  
+</div>
+<aside class="record-side">
+  <section class="card side-card">
+    <div class="card-head"><h2>Details</h2></div>
+    <dl class="facts">
+      <dt>Name in the database</dt><dd class="mono">ud_t</dd>
+      <dt>Version</dt><dd>1</dd>
+    </dl>
+  </section>
+  
+  <section class="card side-card">
+    <div class="card-head"><h2>Tables that link here</h2></div>
+    <ul class="card-body"><li><a href="/admin/dyn_table/2">&lt;b&gt;</a></li></ul>
+  </section>
+  
+  <section class="card side-card" aria-label="History">
+    <div class="card-head"><h2>History</h2></div>
+    <ul class="card-body"><li>&lt;b&gt;<br><small class="faint">&lt;b&gt;, now</small></li></ul>
+  </section>
+</aside>
+</div>

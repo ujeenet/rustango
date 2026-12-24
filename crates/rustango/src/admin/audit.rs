@@ -130,13 +130,15 @@ impl AuditReader<'_> {
 
 impl AuditReader<'_> {
     /// `column`'s values without counts, for a log past the count cap:
-    /// operations from the enum, tables from the reader's scope. `None`
+    /// operations from the enum, tables from the reader's scope, with the
+    /// `runtime` ones no model registers. `None`
     /// for `source`, which only a scan could list.
     pub(crate) fn listed_values(
         &self,
         state: &AppState,
         column: &str,
         active: Option<&str>,
+        runtime: &[String],
     ) -> Option<Vec<FacetRow>> {
         use crate::orm::audit::AuditOp;
         let mut values: Vec<String> = match column {
@@ -156,6 +158,7 @@ impl AuditReader<'_> {
                 None => super::helpers::inventory_entries_dedup_by_table()
                     .into_iter()
                     .map(|e| e.schema.table)
+                    .chain(runtime.iter().map(String::as_str))
                     .filter(|t| state.is_visible(t))
                     .map(str::to_owned)
                     .collect(),
@@ -305,6 +308,15 @@ pub(crate) async fn audit_log_view(
             .is_ok_and(|t| t.exact().is_some())
     };
 
+    #[cfg(feature = "_dynmodels")]
+    let runtime = if facets_counted {
+        Vec::new()
+    } else {
+        super::runtime::names(&state)
+    };
+    #[cfg(not(feature = "_dynmodels"))]
+    let runtime = Vec::new();
+
     // Distinct values and counts per facet. Always read from the
     // unfiltered table, so an operator can still reach any value.
     // Ordered by count, then alphabetically, for a stable render.
@@ -327,7 +339,7 @@ pub(crate) async fn audit_log_view(
                 .await
                 .unwrap_or_default()
         } else {
-            match reader.listed_values(&state, col, active_value) {
+            match reader.listed_values(&state, col, active_value, &runtime) {
                 Some(rows) => {
                     let n = rows.len();
                     (rows, n)

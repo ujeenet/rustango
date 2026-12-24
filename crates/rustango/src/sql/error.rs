@@ -1208,11 +1208,10 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 /// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
 #[cfg(feature = "_axum")]
 pub(crate) fn note_stale(e: &ExecError) {
-    #[cfg(feature = "_dynmodels")]
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     if e.is_stale_schema() {
         let _ = STALE_SCHEMA.try_with(|c| c.set(true));
     }
-    #[cfg(not(feature = "_dynmodels"))]
     let _ = e;
 }
 

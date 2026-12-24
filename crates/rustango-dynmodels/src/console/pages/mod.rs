@@ -1,0 +1,406 @@
+//! The pages of the tables themselves. The generic pages are closed for
+//! `dyn_table`, so these routes are the only way to it, each behind its codename.
+
+mod columns;
+mod parts;
+mod sharing;
+mod table;
+
+use std::sync::OnceLock;
+
+use axum::body::Body;
+use axum::extract::{FromRequest as _, FromRequestParts as _, RawPathParams};
+use axum::http::request::Parts;
+use axum::http::{Method, Request, StatusCode};
+use axum::response::{IntoResponse as _, Redirect, Response};
+use rustango::__dynmodels::DdlTarget;
+use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminSession, AdminViewCtx};
+use rustango::core::Model as _;
+use rustango::orm::audit::AuditOp;
+use rustango::sql::Pool;
+use serde_json::{json, Value};
+use tera::{Context, Tera};
+
+use super::words::{explain, step_text};
+use super::{rights, Console, INSTALLED};
+use crate::{DynIdent, DynModelError, DynModelSpec, DynState, DynStep, DynTable, TableEditor};
+
+const TABLE: &str = DynTable::SCHEMA.table;
+
+macro_rules! routes {
+    ($($method:ident $suffix:literal $perm:literal $label:literal => $handler:path;)*) => {$(
+        rustango::register_admin_view!(
+            "dyn_table", $suffix, Method::$method, $label,
+            |pool: Pool, req: Request<Body>| async move {
+                match Page::open(&pool, req).await {
+                    Ok(page) => $handler(page).await.unwrap_or_else(|refused| refused),
+                    Err(refused) => refused,
+                }
+            },
+            perm = $perm
+        );
+    )*};
+}
+
+routes! {
+    GET "" "view" "Tables" => table::list;
+    GET "new" "add" "New table" => table::new_form;
+    POST "new" "add" "" => table::create;
+    GET "new-link" "add" "" => parts::link_form;
+    POST "new-link" "add" "" => parts::link;
+    GET "{id}" "view" "" => table::detail;
+    GET "{id}/rename" "change" "" => table::rename_form;
+    POST "{id}/rename" "change" "" => table::rename;
+    GET "{id}/drop" "delete" "" => table::drop_form;
+    POST "{id}/drop" "delete" "" => table::drop_it;
+    POST "{id}/finish" "view" "" => table::finish;
+    POST "{id}/undo" "view" "" => table::undo;
+    POST "{id}/sharing" "change" "" => sharing::save;
+    GET "{id}/new-column" "change" "" => columns::new_form;
+    POST "{id}/new-column" "change" "" => columns::create;
+    GET "{id}/column/{part}" "change" "" => columns::form;
+    POST "{id}/column/{part}" "change" "" => columns::change;
+    POST "{id}/column/{part}/rename" "change" "" => columns::rename;
+    GET "{id}/column/{part}/drop" "change" "" => columns::drop_form;
+    POST "{id}/column/{part}/drop" "change" "" => columns::drop_it;
+    GET "{id}/new-index" "change" "" => parts::index_form;
+    POST "{id}/new-index" "change" "" => parts::add_index;
+    POST "{id}/index/{part}/drop" "change" "" => parts::drop_index;
+    GET "{id}/new-rule" "change" "" => parts::rule_form;
+    POST "{id}/new-rule" "change" "" => parts::add_rule;
+    POST "{id}/rule/{part}/drop" "change" "" => parts::drop_rule;
+}
+
+/// A refusal is a finished page.
+type Answer = Result<Response, Response>;
+
+/// What to say, and with which status.
+type Wrong = (StatusCode, String);
+
+/// A form that does not fit.
+fn unfit(why: String) -> Wrong {
+    (StatusCode::UNPROCESSABLE_ENTITY, why)
+}
+
+/// One admitted request, and the tables it is about.
+struct Page {
+    ctx: AdminViewCtx,
+    console: &'static Console,
+    tables: TableEditor,
+    who: Option<AdminSession>,
+    params: Vec<(String, String)>,
+    query: Vec<(String, String)>,
+    /// Empty for a GET.
+    posted: Vec<(String, String)>,
+}
+
+/// The ready table a page changes.
+struct Table {
+    row: DynTable,
+    spec: DynModelSpec,
+}
+
+impl Page {
+    async fn open(pool: &Pool, req: Request<Body>) -> Result<Self, Response> {
+        let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+            return Err(StatusCode::FORBIDDEN.into_response());
+        };
+        let Some(console) = INSTALLED.get() else {
+            let why = "The app has not turned this page on: call `Console::install` at start.";
+            return Err(alert(&ctx, StatusCode::SERVICE_UNAVAILABLE, why));
+        };
+        let (mut parts, body) = req.into_parts();
+        let target = DdlTarget::of_admin(&parts.extensions, pool).map_err(|why| {
+            tracing::error!(target: "rustango::dynmodels", why, "table page");
+            let why = "No tables can be made in this admin.";
+            alert(&ctx, StatusCode::SERVICE_UNAVAILABLE, why)
+        })?;
+        let who = rustango::admin::session::from_extensions(&parts.extensions);
+        let tables = TableEditor::build(&console.rules, target).by(name_of(who.as_ref()));
+        let params = params_of(&mut parts).await;
+        let query = axum::extract::Query::try_from_uri(&parts.uri);
+        let query = query.map_or_else(|_| Vec::new(), |q| q.0);
+        let mut posted = Vec::new();
+        if parts.method == Method::POST {
+            let form = axum::Form::from_request(Request::from_parts(parts, body), &()).await;
+            axum::Form(posted) =
+                form.map_err(|e| alert(&ctx, e.status(), "The form could not be read."))?;
+        }
+        Ok(Self {
+            ctx,
+            console,
+            tables,
+            who,
+            params,
+            query,
+            posted,
+        })
+    }
+
+    fn pool(&self) -> &Pool {
+        self.tables.pool()
+    }
+
+    fn param(&self, name: &str) -> &str {
+        let found = self.params.iter().find(|(n, _)| n == name);
+        found.map_or("", |(_, v)| v)
+    }
+
+    fn query(&self, name: &str) -> &str {
+        let found = self.query.iter().find(|(n, _)| n == name);
+        found.map_or("", |(_, v)| v)
+    }
+
+    fn posted(&self, name: &str) -> &str {
+        let found = self.posted.iter().find(|(n, _)| n == name);
+        found.map_or("", |(_, v)| v.trim())
+    }
+
+    /// Whether this user sees `t` at all. One that is still being made has no
+    /// rights yet, so whoever may make tables sees it, and can finish it.
+    fn sees(&self, t: &DynTable) -> bool {
+        self.ctx.holds(&t.name, "view") || (is_being_made(t) && self.ctx.holds(TABLE, "add"))
+    }
+
+    /// The tables this user sees.
+    async fn all(&self) -> Result<Vec<DynTable>, Response> {
+        let all = self.tables.list().await.map_err(|e| self.refused(&e))?;
+        Ok(all.into_iter().filter(|t| self.sees(t)).collect())
+    }
+
+    /// The table the URL names, and all this user sees.
+    async fn row(&self) -> Result<(DynTable, Vec<DynTable>), Response> {
+        let all = self.all().await?;
+        let id = self.param("id").parse::<i64>().ok();
+        let row = all
+            .iter()
+            .find(|t| id.is_some() && t.id.get() == id.as_ref());
+        match row.cloned() {
+            Some(row) => Ok((row, all)),
+            None => Err(self.gone("There is no such table. It may have been dropped.")),
+        }
+    }
+
+    /// The table the URL names, to change it: finished, and opened by this user.
+    async fn table(&self) -> Result<Table, Response> {
+        let (row, _) = self.row().await?;
+        if row.state != DynState::Ready {
+            let why = "The last change of this table is not finished. Open the table and press \
+                       \"Try again\" first.";
+            return Err(alert(&self.ctx, StatusCode::CONFLICT, why));
+        }
+        let spec = row.table_spec().map_err(|e| self.refused(&e))?;
+        Ok(Table { row, spec })
+    }
+
+    /// Whether what was posted was typed for `row` as it is now.
+    fn fresh(&self, row: &DynTable) -> Result<(), Wrong> {
+        if self.posted("version") == row.version.to_string() {
+            return Ok(());
+        }
+        Err(self.explain(&DynModelError::Stale {
+            table: row.name.clone(),
+        }))
+    }
+
+    /// Losing rows, or a column of them, needs the right to delete rows too.
+    fn may_lose(&self, table: &str) -> bool {
+        self.ctx.holds(table, "delete")
+    }
+
+    /// The ready tables this user may view, to link to.
+    async fn targets(&self) -> Result<Vec<(String, DynModelSpec)>, Response> {
+        let all = self.all().await?;
+        let ready = all.iter().filter(|t| t.state == DynState::Ready);
+        let spec = |t: &DynTable| Some((self.label(t), t.table_spec().ok()?));
+        Ok(ready.filter_map(spec).collect())
+    }
+
+    /// The name for people.
+    fn label(&self, t: &DynTable) -> String {
+        match t.label.trim() {
+            "" => self.console.specs.caption(&t.name),
+            label => label.to_owned(),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        self.ctx.url(&format!("/{TABLE}{path}"))
+    }
+
+    fn url_of(&self, t: &DynTable, path: &str) -> String {
+        self.url(&format!("/{}{path}", id_of(t)))
+    }
+
+    /// The status and plain words for `e`; a table this user may not see
+    /// stays without a name.
+    fn explain(&self, e: &DynModelError) -> Wrong {
+        let DynModelError::StillUsed { what, by } = e else {
+            return explain(e);
+        };
+        let mut by: Vec<String> = by
+            .iter()
+            .map(|b| match b.strip_prefix("table ") {
+                Some(t) if !self.ctx.holds(t, "view") => "a table you may not see".to_owned(),
+                _ => b.clone(),
+            })
+            .collect();
+        by.dedup();
+        let what = what.clone();
+        explain(&DynModelError::StillUsed { what, by })
+    }
+
+    fn refused(&self, e: &DynModelError) -> Response {
+        let (status, why) = self.explain(e);
+        alert(&self.ctx, status, &why)
+    }
+
+    fn gone(&self, why: &str) -> Response {
+        alert(&self.ctx, StatusCode::NOT_FOUND, why)
+    }
+
+    fn render(&self, template: &str, title: &str, values: Value) -> Answer {
+        let crumbs = match template {
+            "list.html" => Vec::new(),
+            _ => vec![AdminCrumb::new("Tables", self.url(""))],
+        };
+        self.draw(template, title, crumbs, values, StatusCode::OK)
+    }
+
+    /// A form about `t`, with what is wrong above it.
+    fn form(
+        &self,
+        template: &str,
+        title: &str,
+        t: &DynTable,
+        mut values: Value,
+        wrong: Option<Wrong>,
+    ) -> Answer {
+        values["name"] = json!(t.name);
+        values["label"] = json!(self.label(t));
+        values["version"] = json!(t.version);
+        values["here"] = json!(self.url_of(t, ""));
+        let (status, error) = wrong.map_or((StatusCode::OK, None), |(s, e)| (s, Some(e)));
+        values["error"] = json!(error);
+        let crumbs = vec![
+            AdminCrumb::new("Tables", self.url("")),
+            AdminCrumb::new(self.label(t), self.url_of(t, "")),
+        ];
+        self.draw(template, title, crumbs, values, status)
+    }
+
+    fn draw(
+        &self,
+        template: &str,
+        title: &str,
+        crumbs: Vec<AdminCrumb>,
+        mut values: Value,
+        status: StatusCode,
+    ) -> Answer {
+        values["base"] = json!(self.url(""));
+        values["csrf"] = json!(self.ctx.csrf_input().as_str());
+        values["nonce"] = json!(self.ctx.csp_nonce());
+        let body = fill(template, &values).map_err(|e| {
+            tracing::error!(target: "rustango::dynmodels", error = %e, "table page");
+            let why = "The page could not be drawn.";
+            alert(&self.ctx, StatusCode::INTERNAL_SERVER_ERROR, why)
+        })?;
+        // The template escapes every value.
+        let page = AdminPage::new(title, AdminHtml::trusted(body)).with_status(status);
+        Ok(self.ctx.render(page.with_crumbs(crumbs)))
+    }
+
+    /// Write a finished change to the audit log, and show the table.
+    async fn done(&self, row: &DynTable, op: AuditOp) -> Answer {
+        let last = self.tables.history(&row.name, 1).await.unwrap_or_default();
+        let steps = last.first().map(|c| steps_of(&c.steps)).unwrap_or_default();
+        let said: Vec<String> = steps.iter().map(step_text).collect();
+        rights::record(row, op, &said.join(", "), self.pool()).await;
+        // 303, so a reload does not post again.
+        let to = match (row.state == DynState::Dropped, op) {
+            (true, _) => self.url("?_notice=deleted"),
+            (_, AuditOp::Create) => self.url_of(row, "?_notice=created"),
+            _ => self.url_of(row, "?_notice=saved"),
+        };
+        Ok(Redirect::to(&to).into_response())
+    }
+}
+
+async fn params_of(parts: &mut Parts) -> Vec<(String, String)> {
+    let params = RawPathParams::from_request_parts(parts, &()).await;
+    let pair = |(n, v): (&str, &str)| (n.to_owned(), v.to_owned());
+    params.map_or_else(|_| Vec::new(), |p| p.iter().map(pair).collect())
+}
+
+/// `t` never was ready: its first change is not finished.
+fn is_being_made(t: &DynTable) -> bool {
+    let old = t.pending.as_ref().map(|p| p["old"].is_null());
+    t.state == DynState::Pending && old == Some(true)
+}
+
+fn steps_of(stored: &Value) -> Vec<DynStep> {
+    serde_json::from_value(stored.clone()).unwrap_or_default()
+}
+
+/// The name the history keeps.
+fn name_of(who: Option<&AdminSession>) -> String {
+    match who {
+        Some(w) => match w.impersonated_by {
+            Some(operator) => format!("operator {operator}"),
+            None => w.username.clone(),
+        },
+        None => "admin".to_owned(),
+    }
+}
+
+/// A name taken from a stored table.
+fn stored(name: &str) -> DynIdent {
+    DynIdent::new(name).expect("a stored name was checked when it was made")
+}
+
+/// `name` filled with `values`, each escaped.
+fn fill(name: &str, values: &Value) -> Result<String, tera::Error> {
+    static TEMPLATES: OnceLock<Result<Tera, String>> = OnceLock::new();
+    macro_rules! templates {
+        ($($name:literal),*) => { vec![$(($name, include_str!(concat!("../templates/", $name)))),*] };
+    }
+    let tera = TEMPLATES.get_or_init(|| {
+        let mut tera = Tera::default();
+        // The `.html` names are escaped, as by default.
+        tera.autoescape_on(vec![".html"]);
+        tera.add_raw_templates(templates![
+            "list.html",
+            "new.html",
+            "detail.html",
+            "rename.html",
+            "drop.html",
+            "column.html",
+            "drop_column.html",
+            "index.html",
+            "rule.html",
+            "link.html",
+            "sharing.html",
+            "style.html"
+        ])
+        .map(|()| tera)
+        .map_err(|e| format!("{e:?}"))
+    });
+    let tera = tera.as_ref().map_err(tera::Error::message)?;
+    tera.render(name, &Context::from_serialize(values)?)
+}
+
+fn alert(ctx: &AdminViewCtx, status: StatusCode, why: &str) -> Response {
+    let body = AdminHtml::trusted(r#"<div class="alert alert-error" role="alert"><p>"#)
+        .push(AdminHtml::text(why))
+        .push(AdminHtml::trusted(r#"</p></div><p><a href=""#))
+        .push(AdminHtml::text(&ctx.url(&format!("/{TABLE}"))))
+        .push(AdminHtml::trusted(r#"">All tables</a></p>"#));
+    ctx.render(AdminPage::new("Tables", body).with_status(status))
+}
+
+fn id_of(row: &DynTable) -> i64 {
+    row.id.get().copied().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests;

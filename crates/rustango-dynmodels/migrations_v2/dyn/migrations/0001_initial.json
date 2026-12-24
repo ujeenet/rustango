@@ -1,0 +1,169 @@
+{
+  "app": "dyn",
+  "engine": 2,
+  "format": 1,
+  "id": "0001_initial",
+  "operations": [
+    {
+      "indexes": [
+        {
+          "columns": [
+            "at"
+          ],
+          "name": "dyn_change_at_idx"
+        },
+        {
+          "columns": [
+            "kind",
+            "name",
+            "id"
+          ],
+          "name": "dyn_change_kind_name_id_idx"
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "after",
+            "nullable": true,
+            "ty": "json"
+          },
+          {
+            "column": "at",
+            "nullable": false,
+            "ty": "datetime"
+          },
+          {
+            "column": "before",
+            "nullable": true,
+            "ty": "json"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "kind",
+            "max_length": 16,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "name",
+            "max_length": 63,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "steps",
+            "nullable": false,
+            "ty": "json"
+          },
+          {
+            "column": "who",
+            "max_length": 150,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "dyn_change",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "name"
+          ],
+          "constraint": true,
+          "name": "dyn_table_name_key",
+          "unique": true
+        }
+      ],
+      "op": "create_table",
+      "table": {
+        "fields": [
+          {
+            "column": "created_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "format",
+            "nullable": false,
+            "ty": "i32"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "kind",
+            "max_length": 16,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "label",
+            "max_length": 200,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "name",
+            "max_length": 63,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "pending",
+            "nullable": true,
+            "ty": "json"
+          },
+          {
+            "column": "query",
+            "nullable": true,
+            "ty": "json"
+          },
+          {
+            "column": "spec",
+            "nullable": false,
+            "ty": "json"
+          },
+          {
+            "column": "state",
+            "max_length": 16,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "updated_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "column": "version",
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "dyn_table",
+        "scope": "tenant"
+      },
+      "v": 1
+    }
+  ],
+  "parents": [],
+  "target": "tenant"
+}

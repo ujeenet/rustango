@@ -1,0 +1,53 @@
+//! An admin where people make their own tables, with two logins to compare:
+//! `anna` may do everything, `bob` is in the role "Stock team". Their password
+//! is `try-the-console`. Open "Tables" in the side menu.
+//! `cargo run --example console --features sqlite,admin-staff`
+
+pub mod common;
+
+use axum::Router;
+use rustango::admin::access::ConsoleAccess;
+use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
+use rustango::admin::{AdminSessionSecret, AdminUser};
+use rustango::sql::Pool;
+use rustango_dynmodels::Console;
+
+const PASSWORD: &str = "try-the-console";
+
+/// The admin at `/admin`, with the page "Tables".
+pub async fn site(pool: &Pool) -> Result<Router, common::BoxError> {
+    // Once in a process: every table made here is named `ud_…`.
+    Console::new("ud_")?.install()?;
+
+    let mut anna = AdminUser::new_with_password("anna", PASSWORD, true)?;
+    anna.insert(pool).await?;
+    let mut bob = AdminUser::new_with_password("bob", PASSWORD, false)?;
+    bob.insert(pool).await?;
+
+    // Bob's role opens the admin and the page "Tables", and no table yet:
+    // choose it under "Who may see and edit this" when you make one.
+    let mut stock = AdminRole::new("Stock team", "Counts what is on the shelves");
+    stock.insert(pool).await?;
+    let (bob, stock) = (*bob.id.get().unwrap(), *stock.id.get().unwrap());
+    for right in ["auth.access_admin", "dyn_table.view"] {
+        AdminRolePermission::new(stock, right).insert(pool).await?;
+    }
+    AdminUserRole::new(bob, stock).insert(pool).await?;
+
+    let admin = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix("/admin")
+        .with_session_auth(AdminSessionSecret::from_env_or_random())
+        .console_access(ConsoleAccess::AccessAdmin)
+        .build();
+    Ok(Router::new().nest("/admin", admin))
+}
+
+#[tokio::main]
+pub async fn main() -> Result<(), common::BoxError> {
+    let (pool, _folder) = common::new_database().await?;
+    let site = site(&pool).await?;
+    let door = tokio::net::TcpListener::bind("127.0.0.1:8098").await?;
+    println!("open http://127.0.0.1:8098/admin/dyn_table and sign in as anna or bob");
+    axum::serve(door, site).await?;
+    Ok(())
+}

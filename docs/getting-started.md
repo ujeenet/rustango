@@ -1594,6 +1594,7 @@ Make sure your reverse proxy:
 | Every `manage` subcommand | [`docs/manage.md`](manage.md) |
 | ORM cookbook (advanced filters, aggregations, M2M, soft delete) | [`docs/orm.md`](orm.md) |
 | Tables you only know while the app runs (dynamic models) | [`docs/runtime-models.md`](runtime-models.md) |
+| Tables your users make and change themselves | [`docs/data-warehouse.md`](data-warehouse.md) |
 | One error shape for the whole API, bad request bodies included | [`docs/api-conventions.md`](api-conventions.md#one-error-format) |
 | Middleware (the full layer catalog + ordering) | [`docs/middleware.md`](middleware.md) |
 | Performance benchmarks (vs Go) | [`docs/benchmarks.md`](benchmarks.md) |

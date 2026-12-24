@@ -1,0 +1,42 @@
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+<form method="post" action="/admin/dyn_table/1/new-rule" class="change-form">
+<input type="hidden" name="version" value="1">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Rule</legend>
+  <p class="help-text empty-note">The database refuses every row that breaks the rule, whoever saves it. The rows you have must fit already. A column that is empty breaks no rule: make it "Required" for that.</p>
+  <div class="form-grid">
+    <div class="field"><div class="field-head"><label for="name">Name of the rule</label></div><input type="text" id="name" name="name" maxlength="40" required value="" placeholder="Price is not negative"></div>
+  </div>
+</fieldset>
+
+<fieldset class="form-fieldset">
+  <legend>Every row must have</legend>
+  <div class="form-grid">
+    
+    <div class="field f-3"><div class="field-head"><label for="a_column">Column</label></div><select id="a_column" name="a_column"><option value="">Choose a column</option><option value="city">city</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="a_op">Compare</label></div><select id="a_op" name="a_op"><option value="gte">is at least</option><option value="gt">is more than</option><option value="lte">is at most</option><option value="lt">is less than</option><option value="eq">is</option><option value="ne">is not</option><option value="one_of">is one of (split by commas)</option><option value="filled">is not empty</option><option value="empty">is empty</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="a_value">Value</label></div><input type="text" id="a_value" name="a_value" maxlength="200" value="" placeholder="0"></div>
+    <div class="field f-3"><div class="field-head"><label for="a_other">Or another column</label></div><select id="a_other" name="a_other"><option value="">None: use the value</option><option value="city">city</option></select></div>
+  </div>
+</fieldset>
+
+<fieldset class="form-fieldset">
+  <legend>A second part, if you need one</legend>
+  <div class="form-grid">
+    
+    <div class="field"><div class="field-head"><label for="join">How the two parts work together</label><small>Optional</small></div><select id="join" name="join"><option value="and" selected>Both must be true</option><option value="or">One of them is enough</option></select></div>
+    
+    <div class="field f-3"><div class="field-head"><label for="b_column">Column</label></div><select id="b_column" name="b_column"><option value="">No second part</option><option value="city">city</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="b_op">Compare</label></div><select id="b_op" name="b_op"><option value="gte">is at least</option><option value="gt">is more than</option><option value="lte">is at most</option><option value="lt">is less than</option><option value="eq">is</option><option value="ne">is not</option><option value="one_of">is one of (split by commas)</option><option value="filled">is not empty</option><option value="empty">is empty</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="b_value">Value</label></div><input type="text" id="b_value" name="b_value" maxlength="200" value="" placeholder="0"></div>
+    <div class="field f-3"><div class="field-head"><label for="b_other">Or another column</label></div><select id="b_other" name="b_other"><option value="">None: use the value</option><option value="city">city</option></select></div>
+  </div>
+</fieldset>
+
+</div>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="/admin/dyn_table/1">Cancel</a>
+  <button type="submit" class="btn btn-primary">Add the rule</button>
+</div>
+</form>

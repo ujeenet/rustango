@@ -151,7 +151,7 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
     // Filter: if the user specified --model, only emit models
     // whose `app.Model` or bare `Model` matches.
     let selected: Vec<&crate::core::ModelEntry> = inventory::iter::<crate::core::ModelEntry>()
-        .filter(|e| in_scope(e.schema, scope))
+        .filter(|e| in_scope(e.schema, scope) && !super::flush::registers_tables(e.schema))
         .filter(|e| {
             let dotted = dotted_model_name(e);
             let matches = |f: &String| model_matches(f, &dotted, e.schema);
@@ -786,6 +786,9 @@ pub(crate) async fn loaddata_cmd<W: Write>(
     let mut elsewhere = std::collections::HashMap::new();
     for entry in inventory::iter::<crate::core::ModelEntry>() {
         let schema = entry.schema;
+        if super::flush::registers_tables(schema) {
+            continue;
+        }
         let app = entry.resolved_app_label().unwrap_or("");
         let names = std::iter::once(schema.name.to_owned())
             .chain((!app.is_empty()).then(|| format!("{app}.{}", schema.name)));

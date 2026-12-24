@@ -1590,11 +1590,11 @@ mod tests {
         config.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
             vec![7u8; 32],
         ));
-        AppState {
+        AppState::new(
             pool,
-            config: Arc::new(config),
-            grant: super::super::access::AdminGrant::none(),
-        }
+            Arc::new(config),
+            super::super::access::AdminGrant::none(),
+        )
     }
 
     /// The TOTP page links only the stylesheet the admin serves.
@@ -1694,11 +1694,11 @@ mod outer_csrf_tests {
         config.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
             vec![7u8; 32],
         ));
-        let state = AppState {
+        let state = AppState::new(
             pool,
-            config: Arc::new(config),
-            grant: super::super::access::AdminGrant::none(),
-        };
+            Arc::new(config),
+            super::super::access::AdminGrant::none(),
+        );
         let app = public_router(state).layer(with_config(CsrfConfig {
             cookie_name: "outer_csrf".into(),
             ..CsrfConfig::default()

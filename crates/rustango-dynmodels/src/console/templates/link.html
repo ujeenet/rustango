@@ -1,0 +1,26 @@
+{% include "style.html" %}
+{% if error %}<div class="error error-summary" role="alert"><div><strong>The table was not made.</strong> {{ error }}</div></div>{% endif %}
+<form method="post" action="{{ base }}/new-link" class="change-form">
+{{ csrf | safe }}
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Two tables</legend>
+  <p class="help-text empty-note">For "many to many": one order has many parts, and one part is in many orders. It makes a small table in between, where each row links one row of the first table to one of the second. A link goes when either row goes.</p>
+  <div class="form-grid">
+    <div class="field"><div class="field-head"><label for="label">Name</label></div><input type="text" id="label" name="label" maxlength="200" required value="{{ label }}" placeholder="Parts of orders"></div>
+    <div class="field f-3"><div class="field-head"><label for="left">First table</label></div><select id="left" name="left"><option value="">Choose a table</option>{% for t in targets %}<option value="{{ t.name }}"{% if left == t.name %} selected{% endif %}>{{ t.label }}</option>{% endfor %}</select></div>
+    <div class="field f-3"><div class="field-head"><label for="right">Second table</label></div><select id="right" name="right"><option value="">Choose a table</option>{% for t in targets %}<option value="{{ t.name }}"{% if right == t.name %} selected{% endif %}>{{ t.label }}</option>{% endfor %}</select></div>
+  </div>
+</fieldset>
+{% if sharing %}
+<fieldset class="form-fieldset">
+  <legend>Who may see and edit this</legend>
+  {% include "sharing.html" %}
+</fieldset>
+{% endif %}
+</div>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="{{ base }}">Cancel</a>
+  <button type="submit" class="btn btn-primary">Make the table</button>
+</div>
+</form>

@@ -1,0 +1,18 @@
+{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+<form method="post" action="{{ here }}/new-index" class="change-form">
+{{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">
+<fieldset class="form-fieldset">
+  <legend>Index</legend>
+  <p class="help-text empty-note">An index is like the index of a book: the database finds rows by these columns without reading all of them. Make one for columns you often search or sort by.</p>
+  <div class="form-grid">
+    {% for p in picked %}
+    <div class="field f-3"><div class="field-head"><label for="column{{ loop.index }}">Column {{ loop.index }}</label>{% if loop.index > 1 %}<small>Optional</small>{% endif %}</div><select id="column{{ loop.index }}" name="column"><option value="">None</option>{% for c in columns %}<option value="{{ c }}"{% if p == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></div>
+    {% endfor %}
+    <div class="field"><label><input type="checkbox" name="unique"{% if unique %} checked{% endif %}> No two rows may have the same values in all of these columns</label></div>
+  </div>
+</fieldset>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="{{ here }}">Cancel</a>
+  <button type="submit" class="btn btn-primary">Add the index</button>
+</div>
+</form>
