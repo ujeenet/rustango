@@ -646,9 +646,16 @@ pub(crate) async fn insert_org(
     run_id: Option<i64>,
 ) -> Result<i64, super::TenancyError> {
     let keys = routing_keys(org);
-    let mut tx = claim_routing(registry, &keys, Claimant::NewOrg(org))
-        .await
-        .map_err(ClaimError::into_tenancy)?;
+    let claimed = claim_routing(registry, &keys, Claimant::NewOrg(org)).await;
+    let mut tx = match claimed {
+        Ok(tx) => tx,
+        // A racing create's row: the slug, or the host made from it.
+        Err(e) => {
+            return Err(
+                super::provision::slug_or(registry, &org.slug, ClaimError::into_tenancy(e)).await,
+            )
+        }
+    };
     let id = org.id.require()?;
     if let Some(run_id) = run_id {
         super::provision_store::attach_org_tx(&mut tx, run_id, id).await?;

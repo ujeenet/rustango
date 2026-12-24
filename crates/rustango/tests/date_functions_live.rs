@@ -9,9 +9,7 @@
 
 use std::sync::OnceLock;
 
-use rustango::core::funcs::{
-    extract_month, extract_weekday, extract_year, now,
-};
+use rustango::core::funcs::{extract_month, extract_weekday, extract_year, now};
 use rustango::core::F;
 use rustango::sql::{sqlx, Auto, Dialect};
 use rustango::Model;

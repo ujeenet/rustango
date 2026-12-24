@@ -337,7 +337,9 @@ To open every active database-mode tenant's pool up front, run
 
 Cold pool builds are bounded: at most 16 at once (`max_concurrent_pool_builds`)
 and 600 a minute (`max_pool_builds_per_minute`); past either a request gets a
-503 with `Retry-After`. `0` lifts a limit.
+503 with `Retry-After`. `0` lifts a limit. With the default, job workers have
+600 builds a minute of their own, so busy requests cannot starve them. A limit
+you set is one total for both.
 
 A tenant lookup ends with a 503 when the registry does not answer within the
 pool's acquire timeout plus 5 seconds.

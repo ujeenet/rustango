@@ -556,8 +556,8 @@ mod into_response {
             #[cfg(feature = "jobs")]
             RustangoError::Job(crate::jobs::JobError::Store(e)) => database_fault(&e),
             #[cfg(feature = "auth_flows")]
-            RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(_)) => {
-                ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "RustangoError", &err)
+            RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(e)) => {
+                e.answer("RustangoError")
             }
             #[cfg(feature = "passwords")]
             RustangoError::Password(crate::auth::passwords::PasswordError::Busy) => {
@@ -665,6 +665,8 @@ mod into_response {
             cases.push(crate::jobs::JobError::Store(away()).into());
             #[cfg(feature = "tenancy")]
             cases.push(crate::tenancy::auth_backends::AuthError::Exec(away()).into());
+            #[cfg(feature = "auth_flows")]
+            cases.push(crate::auth::flows::AuthFlowError::from(away()).into());
             for err in cases {
                 assert!(!crate::sql::RetryError::is_transient(&err), "{err}");
                 let r = err.into_response();
@@ -706,7 +708,7 @@ mod into_response {
             ]);
             #[cfg(feature = "auth_flows")]
             cases.push((
-                crate::auth::flows::AuthFlowError::Database(LEAK.into()).into(),
+                crate::auth::flows::AuthFlowError::Database(LEAK.to_owned().into()).into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ));
             #[cfg(feature = "passwords")]

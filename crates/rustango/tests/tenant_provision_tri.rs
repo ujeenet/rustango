@@ -2015,6 +2015,146 @@ async fn concurrent_creates_make_one_tenant(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// Provision each request at the same moment; the final slug, or the error.
+async fn at_once(env: &Env, requests: Vec<ProvisionRequest>) -> Vec<Result<String, TenancyError>> {
+    let good = env.dir("good");
+    let creates = requests.into_iter().map(|request| {
+        let good = good.clone();
+        async move {
+            typed!(env.registry, p => provision::provision_tenant_recorded(
+                &p, &env.url, &good, &request, None, None, None,
+            )
+            .await)
+            .map(|(_, outcome)| outcome.slug)
+        }
+    });
+    futures_util::future::join_all(creates).await
+}
+
+/// Every loser says the name is taken and nothing about dropping it.
+fn assert_taken(results: &[Result<String, TenancyError>]) {
+    for e in results.iter().filter_map(|r| r.as_ref().err()) {
+        assert!(matches!(e, TenancyError::Taken(_)), "{e:?}");
+        assert!(!e.to_string().to_lowercase().contains("drop"), "{e}");
+    }
+}
+
+/// Three creates of one display name at once: three tenants, each with its
+/// own slug, host, database and login.
+async fn one_name_at_once_makes_a_tenant_each(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "one_name_at_once_makes_a_tenant_each")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    let a = slug("same");
+    let all = [a.clone(), format!("{a}-2"), format!("{a}-3")];
+    env.clean(&[&all[0], &all[1], &all[2]]).await;
+    env.add_server("main").await;
+    std::env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
+    let made = at_once(&env, vec![ProvisionRequest::named(a.clone()); 3]).await;
+    std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+    let mut slugs: Vec<String> = made
+        .into_iter()
+        .map(|r| r.expect("a taken slug makes the next one"))
+        .collect();
+    slugs.sort();
+    // The third try may already pick a random ending.
+    assert_eq!(slugs[0], a);
+    slugs.dedup();
+    assert_eq!(slugs.len(), 3, "{slugs:?}");
+    for s in &slugs {
+        assert_provisioned(&env, s).await;
+        let org = env.org(s).await.unwrap();
+        assert_eq!(org.host_pattern, Some(format!("{s}.apex.test")));
+        let steps = env.steps(s).await;
+        assert!(steps.iter().any(|x| x == "activate:ok"), "{steps:?}");
+    }
+    let slugs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+    env.clean(&slugs).await;
+}
+
+/// Three creates of one chosen slug at once: one tenant, two clear refusals,
+/// and nothing of the winner's is touched.
+async fn one_chosen_slug_at_once_is_refused_as_taken(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "one_chosen_slug_at_once_is_refused_as_taken")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("chosen");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    let request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+    let made = at_once(&env, vec![request; 3]).await;
+    assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 1, "{made:?}");
+    assert_taken(&made);
+    assert_provisioned(&env, &a).await;
+    env.clean(&[&a]).await;
+}
+
+/// The same two races for schema tenants.
+async fn schema_tenants_race_for_a_name(pool: &Pool) {
+    use rustango::tenancy::decommission::{decommission, Action};
+    use rustango::tenancy::provision::TenantStorage;
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    rustango::testkit::skip_purge_settle();
+    let env = Env::new(pool).await;
+    if env.backend() != BackendKind::Postgres {
+        return;
+    }
+    let a = slug("sch-same");
+    let named = ProvisionRequest::named(a.clone()).with_storage(TenantStorage::Schema(None));
+    std::env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
+    let made = at_once(&env, vec![named; 3]).await;
+    std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+    let mut slugs: Vec<String> = made
+        .into_iter()
+        .map(|r| r.expect("a taken slug makes the next one"))
+        .collect();
+
+    let b = slug("sch-chosen");
+    let chosen = rustango::testkit::routed(ProvisionRequest::new(&b, TenantStorage::Schema(None)));
+    let made = at_once(&env, vec![chosen; 3]).await;
+    assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 1, "{made:?}");
+    assert_taken(&made);
+    slugs.push(b);
+
+    slugs.sort();
+    slugs.dedup();
+    assert_eq!(slugs.len(), 4, "{slugs:?}");
+    for s in &slugs {
+        let org = env.org(s).await.expect("org row");
+        assert!(org.active, "{s} inactive");
+        // Its own schema and login, with the tables its migration made.
+        typed!(env.registry, p => {
+            let tenant = p.scoped_pool(&org).await.expect("signs in");
+            let here: Vec<(String, i64)> = rustango::sql::raw_query_pool(
+                "SELECT current_schema()::text, (SELECT COUNT(*) FROM tp_notes)",
+                vec![],
+                &tenant,
+            )
+            .await
+            .expect("its table");
+            assert_eq!(here[0], (s.clone(), 0));
+            tenant.close().await;
+            decommission(&p, s, Action::Purge { purge_database: false })
+                .await
+                .expect("purge");
+        });
+    }
+}
+
 // ------------------------------------------------- names and app hooks
 
 /// Whether database `name` exists on the env's server, or as a file.
@@ -3436,6 +3576,9 @@ tri_dialect_test! {
     sqlite: file,
     scenarios: [
         the_console_creates_a_tenant_on_a_saved_server,
+        one_name_at_once_makes_a_tenant_each,
+        one_chosen_slug_at_once_is_refused_as_taken,
+        schema_tenants_race_for_a_name,
         the_cli_creates_tenants_on_a_saved_server,
         a_failed_migration_drops_everything_it_made,
         the_cli_fails_on_a_failed_migration_and_resumes,
