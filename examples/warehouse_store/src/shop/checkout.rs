@@ -15,8 +15,7 @@ use rustango::http::messages::Level;
 use rustango::jobs::{Dispatch, JobError, JobSink as _, TenantJobs, TenantQueue};
 use rustango::prelude::*;
 use rustango::sql::{
-    atomic_retry, AtomicOptions, ExecError, ForeignKey, Isolation, Pool, RetryError, RetryOptions,
-    UnsavedRow,
+    atomic_retry, ExecError, ForeignKey, Pool, RetryError, UnsavedRow,
 };
 use rustango::templates::tera::Context;
 use rustango::Form;
@@ -26,7 +25,7 @@ use super::cart::{self, Content};
 use super::visit::{clean, said, Oops, Visit};
 use crate::jobs::ConfirmOrder;
 use crate::models::{Cart, CartLine, Order, OrderLine, OrderStatus};
-use crate::tables::Shelf;
+use crate::tables::{stock_block, Shelf};
 
 type Words = HashMap<String, String>;
 
@@ -106,9 +105,7 @@ pub async fn buy(
         pool: visit.pool().clone(),
         queue: Arc::new(jobs.on(visit.shop())),
     };
-    let safe = AtomicOptions::new().isolation(Isolation::RepeatableRead);
-    let tries = RetryOptions::new(20).atomic(safe);
-    let bought = atomic_retry(visit.pool(), tries, move |_tx| {
+    let bought = atomic_retry(visit.pool(), stock_block(), move |_tx| {
         let sale = sale.clone();
         Box::pin(async move { sale.run().await })
     });
@@ -256,6 +253,7 @@ impl Sale {
             total: content.total,
             placed_at: Auto::Unset,
             confirmed_at: None,
+            returned_at: None,
         };
         order.insert(&self.pool).await?;
         let id = order.id.require()?;

@@ -10,12 +10,13 @@ use rustango::jobs::{
     Job, JobCtx, JobError, JobRegistry as _, JobTenant, RunHistory, TenantJobs, UniqueKey,
 };
 use rustango::prelude::*;
-use rustango::sql::{atomic, ExecError, Pool};
+use rustango::sql::{atomic, atomic_retry, ExecError, Pool};
+use rustango_dynmodels::DynModelError;
 use rustango_schedules::{Schedule, Schedules};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{DailySales, LowStock, Order, OrderLine, OrderStatus};
-use crate::tables::{Shelf, ShelfError};
+use crate::tables::{stock_block, Shelf, ShelfError};
 
 /// A product with fewer pieces is in the report.
 const LOW: i64 = 5;
@@ -44,6 +45,10 @@ pub struct CheckStock {}
 #[derive(Serialize, Deserialize)]
 pub struct SumSales {}
 
+/// Puts the pieces of cancelled orders back on the shelf.
+#[derive(Serialize, Deserialize)]
+pub struct ReturnStock {}
+
 macro_rules! tenant_job {
     ($($job:ident $name:literal => $work:expr;)*) => { $(
         impl Job for $job {
@@ -62,6 +67,7 @@ macro_rules! tenant_job {
 tenant_job!(
     CheckStock "check_stock" => check_stock;
     SumSales "sum_sales" => sum_sales;
+    ReturnStock "return_stock" => return_stock;
 );
 
 impl Job for ConfirmOrder {
@@ -73,7 +79,7 @@ impl Job for ConfirmOrder {
     }
 }
 
-/// The queue of every shop, and its two nightly reports.
+/// The queue of every shop, and what it does on a clock.
 ///
 /// # Errors
 /// A schedule the crate refuses.
@@ -89,12 +95,19 @@ pub async fn workers(mailer: BoxedMailer) -> Result<TenantJobs, rustango_schedul
     .await;
     jobs.register::<CheckStock>().await;
     jobs.register::<SumSales>().await;
+    jobs.register::<ReturnStock>().await;
     let at = |cron| Schedule::cron(cron).spread(Duration::from_secs(600));
     Schedules::new()
         .task::<CheckStock>()
         .task::<SumSales>()
+        .task::<ReturnStock>()
         .seed("low-stock", at("0 5 * * *"), &CheckStock {})
         .seed("daily-sales", at("30 0 * * *"), &SumSales {})
+        .seed(
+            "return-stock",
+            Schedule::cron("* * * * *"),
+            &ReturnStock {},
+        )
         .install_tenant(&jobs)
         .await?;
     Ok(jobs)
@@ -151,11 +164,63 @@ async fn confirm(id: i64, shop: &JobTenant, mailer: &BoxedMailer) -> Result<(), 
     Ok(())
 }
 
-async fn check_stock(pool: &Pool) -> Result<(), JobError> {
-    let shelf = Shelf::open(pool).await.map_err(|e| match e {
+async fn shelf(pool: &Pool) -> Result<Shelf, JobError> {
+    Shelf::open(pool).await.map_err(|e| match e {
         ShelfError::Closed(why) => JobError::Fatal(why),
         ShelfError::Table(e) => JobError::Retryable(e.to_string()),
-    })?;
+    })
+}
+
+/// Every cancelled order whose pieces are still away. The owner cancels in
+/// the admin, so this looks for them instead of waiting for a call.
+async fn return_stock(pool: &Pool) -> Result<(), JobError> {
+    let waiting = Order::objects()
+        .where_(Order::status.eq(OrderStatus::Cancelled))
+        .where_(Order::returned_at.is_null())
+        .values_list_flat("id");
+    let waiting = waiting.fetch::<i64>(pool).await.map_err(JobError::Store)?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let shelf = shelf(pool).await?;
+    for id in waiting {
+        let (shelf, p) = (shelf.clone(), pool.clone());
+        let done = atomic_retry(pool, stock_block(), move |_tx| {
+            let (shelf, p) = (shelf.clone(), p.clone());
+            Box::pin(async move { return_order(id, &shelf, &p).await })
+        });
+        done.await
+            .map_err(|e: DynModelError| JobError::Retryable(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The pieces and the note are one change, so they go back once.
+async fn return_order(id: i64, shelf: &Shelf, pool: &Pool) -> Result<(), DynModelError> {
+    let order = Order::objects().where_(Order::id.eq(id));
+    let order = order.select_for_update().first(pool).await?;
+    if !order.is_some_and(|o| o.returned_at.is_none()) {
+        return Ok(());
+    }
+    // In the order of a sale, so the two never wait for each other.
+    let lines = OrderLine::objects().where_(OrderLine::order.eq(id));
+    for line in lines
+        .order_by(&[("product", false)])
+        .fetch(pool)
+        .await?
+    {
+        shelf.put_back(line.product, line.quantity, pool).await?;
+    }
+    let noted = Order::objects().where_(Order::id.eq(id)).update();
+    noted
+        .set_typed(Order::returned_at.set(Utc::now()))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn check_stock(pool: &Pool) -> Result<(), JobError> {
+    let shelf = shelf(pool).await?;
     let rows = shelf.model().objects().filter("stock__lt", LOW);
     let rows = rows.order_by_asc("stock").limit(200).fetch(pool).await;
     let checked_at = Utc::now();

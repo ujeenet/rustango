@@ -3,7 +3,9 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
+use rustango::admin::derived_fields::{AdminDerivedField, DeriveContext, DeriveFuture};
 use rustango::auth::User;
+use rustango::core::SqlValue;
 use rustango::prelude::*;
 use rustango::sql::ForeignKey;
 use rustango::TextEnum;
@@ -68,8 +70,8 @@ pub enum OrderStatus {
         list_filter = "status",
         search_fields = "name, city",
         ordering = "-id",
-        fieldsets = "Order: status, total, user, placed_at, confirmed_at | Send to: name, address, city",
-        readonly_fields = "total, user, placed_at, confirmed_at"
+        fieldsets = "Order: status, total, user, placed_at, confirmed_at, returned_at | Send to: name, address, city",
+        readonly_fields = "total, user, placed_at, confirmed_at, returned_at"
     )
 )]
 pub struct Order {
@@ -93,6 +95,26 @@ pub struct Order {
     pub placed_at: Auto<DateTime<Utc>>,
     /// When the confirmation was sent.
     pub confirmed_at: Option<DateTime<Utc>>,
+    /// When the pieces of a cancelled order went back on the shelf.
+    pub returned_at: Option<DateTime<Utc>>,
+}
+
+/// The pieces of a cancelled order are for sale again, so it stays cancelled.
+fn stays_cancelled(ctx: DeriveContext<'_>) -> DeriveFuture<'_> {
+    let cancelled = OrderStatus::Cancelled.as_str();
+    let was = ctx.before.and_then(|row| row.get("status")?.as_str());
+    let now = ctx.values.iter().find(|(column, _)| *column == "status");
+    let back = was == Some(cancelled)
+        && now.is_some_and(|(_, v)| !matches!(v, SqlValue::String(s) if s == cancelled));
+    let answer = match back {
+        true => Err("A cancelled order stays cancelled. Ask the shopper to order again.".into()),
+        false => Ok(()),
+    };
+    Box::pin(async move { answer })
+}
+
+rustango::core::inventory::submit! {
+    AdminDerivedField::new("shop_order", stays_cancelled)
 }
 
 /// The name and the price are copies: the product may change or go later.

@@ -69,7 +69,8 @@ curl -u anna http://acme.store.localhost:8100/api/orders/1/lines
 - **The price comes from the database.** The form only says which total the shopper saw. If it is another one now, the
   shop asks again.
 - **A double click makes one order.** The page carries the key of the next order, and a key is used once.
-- **Cancelling an order** does not put the pieces back on the shelf. Change the stock by hand.
-- **Changing stock while people buy.** Saving a product in the admin writes the stock you saw when you opened the page.
-  Do it while the product is off sale, or load the page again first.
+- **Cancelling an order** puts the pieces back on the shelf within a minute: the schedule "return-stock" looks for
+  cancelled orders and notes on each when it was done. A cancelled order stays cancelled.
+- **Changing a product while people buy** is safe. The admin saves only the fields you changed, so a new text does not
+  bring the old stock back. If you change the stock itself, your number wins.
 - Without the columns `name`, `price` and `stock` the shop says that it is being changed, until they are back.

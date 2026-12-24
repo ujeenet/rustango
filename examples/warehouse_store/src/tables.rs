@@ -2,7 +2,7 @@
 //! changes them in the admin, so every request reads their columns again.
 
 use rust_decimal::Decimal;
-use rustango::sql::Pool;
+use rustango::sql::{AtomicOptions, Isolation, Pool, RetryOptions};
 use rustango_dynmodels::{
     Console, DynModel, DynModelError, DynRow, DynSpecs, DynTable, ReflectOptions, TableRules,
 };
@@ -175,10 +175,39 @@ impl Shelf {
         let Some(product) = product.filter(|p| p.on_sale && p.stock >= quantity) else {
             return Ok(None);
         };
-        let left = Map::from_iter([("stock".to_owned(), (product.stock - quantity).into())]);
-        self.model.update(id, &left, pool).await?;
+        self.set_stock(id, product.stock - quantity, pool).await?;
         Ok(Some(product))
     }
+
+    /// Puts `quantity` pieces back; a product that is gone gets none. Run it
+    /// as [`Self::take`].
+    ///
+    /// # Errors
+    /// The database refused.
+    pub async fn put_back(
+        &self,
+        id: i64,
+        quantity: i64,
+        pool: &Pool,
+    ) -> Result<(), DynModelError> {
+        match self.get(id, pool).await? {
+            Some(product) => self.set_stock(id, product.stock + quantity, pool).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn set_stock(&self, id: i64, stock: i64, pool: &Pool) -> Result<(), DynModelError> {
+        let new = Map::from_iter([("stock".to_owned(), stock.into())]);
+        self.model.update(id, &new, pool).await?;
+        Ok(())
+    }
+}
+
+/// How a change of the stock runs: of two at once, the second starts again.
+#[must_use]
+pub fn stock_block() -> RetryOptions {
+    let safe = AtomicOptions::new().isolation(Isolation::RepeatableRead);
+    RetryOptions::new(20).atomic(safe)
 }
 
 /// The categories, by name. Empty when the owner has dropped the table.
