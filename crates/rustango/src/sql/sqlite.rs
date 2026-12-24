@@ -22,7 +22,8 @@ use super::writers::{
     write_insert, write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
-use crate::query::{DateKind, DateTimeKind};
+use crate::core::{DateKind, WeekStart};
+use crate::query::DateTimeKind;
 
 /// Copy what it can of the WAL into the database, taking no write lock.
 #[cfg(feature = "sqlite")]
@@ -153,10 +154,21 @@ impl Dialect for Sqlite {
     }
 
     /// SQLite's grammar has no bare `OFFSET`; `LIMIT -1` means no limit.
-    fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
+    fn date_bucket_sql(&self, kind: DateKind, col: &str, offset_secs: i32) -> String {
+        // The shift goes on every read of the time.
+        let col = match offset_secs {
+            0 => col.to_owned(),
+            n => format!("{col}, '{n:+} seconds'"),
+        };
         match kind {
             DateKind::Year => format!("date(strftime('%Y-01-01', {col}))"),
+            DateKind::Quarter => format!(
+                "date({col}, 'start of month', printf('-%d months', \
+                 (CAST(strftime('%m', {col}) AS INTEGER) - 1) % 3))"
+            ),
             DateKind::Month => format!("date(strftime('%Y-%m-01', {col}))"),
+            DateKind::Week(WeekStart::Monday) => format!("date({col}, '-6 days', 'weekday 1')"),
+            DateKind::Week(WeekStart::Sunday) => format!("date({col}, '-6 days', 'weekday 0')"),
             DateKind::Day => format!("date({col})"),
         }
     }

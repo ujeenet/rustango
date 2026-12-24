@@ -8,9 +8,9 @@
 use std::marker::PhantomData;
 
 use crate::core::{
-    AggregateExpr, AggregateQuery, Assignment, DeleteQuery, Expr, Filter, Model, ModelSchema, Op,
-    QueryError, ScalarFn, SelectQuery, SqlValue, TypedAssignment, TypedExpr, UpdateQuery,
-    WhereExpr,
+    AggFunc, AggregateExpr, AggregateQuery, Assignment, DeleteQuery, Expr, Filter, Model,
+    ModelSchema, Op, QueryError, ScalarFn, SelectQuery, SqlValue, TypedAssignment, TypedExpr,
+    UpdateQuery, WhereExpr,
 };
 
 mod q;
@@ -2495,6 +2495,7 @@ impl<T: Model> QuerySet<T> {
         AggregateBuilder {
             qs: self,
             group_by: Vec::new(),
+            group_by_exprs: Vec::new(),
             aggregates: Vec::new(),
             aliases: Vec::new(),
             having: None,
@@ -4170,6 +4171,7 @@ fn validate_expr_columns_in_model(
 pub struct AggregateBuilder<T: Model> {
     qs: QuerySet<T>,
     group_by: Vec<&'static str>,
+    group_by_exprs: Vec<crate::core::GroupExpr>,
     aggregates: Vec<(std::borrow::Cow<'static, str>, AggregateExpr)>,
     /// Aliases: annotations you can use in
     /// `.filter(name, …)` and `.order_by([(name, …)])`, but that never
@@ -4211,6 +4213,44 @@ impl<T: Model> AggregateBuilder<T> {
     #[must_use]
     pub fn group_by(mut self, column: impl crate::core::ColumnOf<'static, T>) -> Self {
         self.group_by.push(column.field_name());
+        self
+    }
+
+    /// Group by an expression and return its value as `name` in each row. It
+    /// adds to `.group_by(...)` and `.values(...)` columns, and
+    /// [`Self::order_by`] takes `name` too.
+    ///
+    /// ```
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "doc_gbe_order")]
+    /// # pub struct Order {
+    /// #     #[rustango(primary_key)] pub id: i64,
+    /// #     pub placed_at: chrono::DateTime<chrono::Utc>,
+    /// # }
+    /// # fn main() {
+    /// use rustango::core::aggregates::count_all;
+    /// use rustango::core::funcs::bucket;
+    /// use rustango::core::{Column as _, DateKind};
+    /// let query = Order::objects()
+    ///     .aggregate()
+    ///     .group_by_expr("month", bucket(Order::placed_at.f(), DateKind::Month))
+    ///     .annotate("orders", count_all().into())
+    ///     .order_by(&[("month", false)])
+    ///     .compile()
+    ///     .unwrap();
+    /// # let _ = query;
+    /// # }
+    /// ```
+    ///
+    /// `compile()` refuses a `name` that is a column or used twice.
+    #[must_use]
+    pub fn group_by_expr(
+        mut self,
+        name: &'static str,
+        expr: impl crate::core::IntoModelExpr<T>,
+    ) -> Self {
+        let key = crate::core::GroupExpr::named(name, expr.into_model_expr());
+        self.group_by_exprs.push(key);
         self
     }
 
@@ -4267,10 +4307,13 @@ impl<T: Model> AggregateBuilder<T> {
             None => std::borrow::Cow::Owned(format!("{name}_{suffix}")),
         };
         let rel_kind = |a: &AggregateExpr| match a {
-            AggregateExpr::Sum(_) => RelAggKind::Sum,
-            AggregateExpr::Avg(_) => RelAggKind::Avg,
-            AggregateExpr::Max(_) => RelAggKind::Max,
-            AggregateExpr::Min(_) => RelAggKind::Min,
+            AggregateExpr::Agg { func, .. } => match func {
+                AggFunc::Sum => RelAggKind::Sum,
+                AggFunc::Avg => RelAggKind::Avg,
+                AggFunc::Max => RelAggKind::Max,
+                AggFunc::Min => RelAggKind::Min,
+                _ => RelAggKind::Count,
+            },
             _ => RelAggKind::Count,
         };
 
@@ -4633,6 +4676,21 @@ impl<T: Model> AggregateBuilder<T> {
         for (_alias, expr) in self.aggregates.iter_mut().chain(self.aliases.iter_mut()) {
             columns.resolve(expr)?;
         }
+        let mut names: Vec<&str> = self.aggregates.iter().map(|(n, _)| n.as_ref()).collect();
+        for key in &mut self.group_by_exprs {
+            columns.resolve_in_expr(&mut key.expr)?;
+            let Some(name) = key.alias.as_deref() else {
+                continue;
+            };
+            // A column of that name would win over the key on some backends.
+            if names.contains(&name) || columns.is_column(name) {
+                return Err(QueryError::GroupNameTaken {
+                    model: model.name,
+                    name: name.to_owned(),
+                });
+            }
+            names.push(name);
+        }
         if let Some(having) = &mut self.having {
             let columns = AggregateColumns {
                 annotated: &self.aggregates,
@@ -4676,6 +4734,13 @@ impl<T: Model> AggregateBuilder<T> {
                         ));
                     }
                 };
+                let key = self
+                    .group_by_exprs
+                    .iter()
+                    .find(|k| k.alias.as_deref() == Some(col));
+                if let Some(key) = key {
+                    return Ok(crate::core::OrderItem::expr(key.expr.clone(), desc));
+                }
                 Ok(match (alias_for(col), col.split_once('.')) {
                     (Some(agg), _) => crate::core::OrderItem::expr(
                         crate::core::Expr::Aggregate(Box::new(agg)),
@@ -4718,7 +4783,7 @@ impl<T: Model> AggregateBuilder<T> {
             // we'd produce a degenerate `SELECT cols GROUP BY cols`
             // (distinct-projection) — refuse and point the user at
             // the right path for pure projection.
-            if !has_aggregating {
+            if !has_aggregating && self.group_by_exprs.is_empty() {
                 return Err(QueryError::ValuesRequiresAggregate { cols: cols.clone() });
             }
             for col in cols {
@@ -4731,6 +4796,8 @@ impl<T: Model> AggregateBuilder<T> {
             }
             cols.clone()
         } else if has_aggregating
+            // An expression to group by is as explicit as a column.
+            && self.group_by_exprs.is_empty()
             // With only `.alias()` entries a summary row has no columns.
             && (matches!(self.grouping, Grouping::PerRow) || self.aggregates.is_empty())
         {
@@ -4753,8 +4820,18 @@ impl<T: Model> AggregateBuilder<T> {
             (where_clause, self.limit)
         };
         if let Some(select) = source.as_mut() {
-            project_group_cols(model, select, &group_by)?;
-            project_group_cols(model, select, &order_join_cols)?;
+            let mut read = Vec::new();
+            for key in &self.group_by_exprs {
+                key.expr.joined_columns(&mut read);
+            }
+            for (_, agg) in self.aggregates.iter().chain(&self.aliases) {
+                agg.joined_columns(&mut read);
+            }
+            let dotted = group_by.iter().chain(&order_join_cols);
+            let dotted = dotted.filter_map(|c| c.split_once('.'));
+            for (alias, column) in dotted.chain(read) {
+                project_joined_col(model, select, alias, column)?;
+            }
         }
 
         Ok(AggregateQuery {
@@ -4762,7 +4839,7 @@ impl<T: Model> AggregateBuilder<T> {
             joins,
             where_clause,
             group_by,
-            group_by_exprs: Vec::new(),
+            group_by_exprs: self.group_by_exprs,
             aggregates: self.aggregates,
             aliases: self.aliases,
             having: self.having,
@@ -4774,35 +4851,32 @@ impl<T: Model> AggregateBuilder<T> {
     }
 }
 
-/// Project each dotted `alias.col` group column out of the derived
-/// `select`, where the outer aggregate reads it back as `alias__col`.
-fn project_group_cols(
+/// Project the joined `alias.column` out of the derived `select`, where the
+/// outer aggregate reads it back as `alias__column`.
+fn project_joined_col(
     model: &'static ModelSchema,
     select: &mut SelectQuery,
-    group_by: &[&'static str],
+    alias: &'static str,
+    column: &'static str,
 ) -> Result<(), QueryError> {
-    for col in group_by {
-        let Some((alias, c)) = col.split_once('.').filter(|(a, _)| *a != model.table) else {
-            continue;
-        };
-        let join = select.joins.iter_mut().find(|j| j.alias == alias);
-        // Every UNION branch must project the same columns, so only a
-        // plain derived select can grow one.
-        match join {
-            Some(j) if select.compound.is_empty() => {
-                if !j.project.contains(&c) {
-                    j.project.push(c);
-                }
-            }
-            _ => {
-                return Err(QueryError::GroupByJoinUnreachable {
-                    model: model.name,
-                    column: (*col).to_owned(),
-                })
-            }
-        }
+    if alias == model.table {
+        return Ok(());
     }
-    Ok(())
+    let join = select.joins.iter_mut().find(|j| j.alias == alias);
+    // Every UNION branch must project the same columns, so only a
+    // plain derived select can grow one.
+    match join {
+        Some(j) if select.compound.is_empty() => {
+            if !j.project.contains(&column) {
+                j.project.push(column);
+            }
+            Ok(())
+        }
+        _ => Err(QueryError::GroupByJoinUnreachable {
+            model: model.name,
+            column: format!("{alias}.{column}"),
+        }),
+    }
 }
 
 /// The columns an aggregate may read: the model's own, plus what the
@@ -4821,6 +4895,14 @@ impl AggregateColumns<'_> {
     /// The column `name` stands for: a column first, so a typed key and a
     /// joined column keep their meaning, else a field name.
     fn column(&self, name: &'static str) -> Result<&'static str, QueryError> {
+        if self.is_column(name) {
+            return Ok(name);
+        }
+        self.model.resolve_column(name)
+    }
+
+    /// Whether `name` is a column the query reads.
+    fn is_column(&self, name: &str) -> bool {
         let joined = self
             .joins
             .iter()
@@ -4832,28 +4914,20 @@ impl AggregateColumns<'_> {
                     .any(|c| crate::core::joins::joined_label(j.alias, c).as_str() == name)
             })
         });
-        if joined || derived || self.model.field_by_column(name).is_some() {
-            return Ok(name);
-        }
-        self.model.resolve_column(name)
+        joined || derived || self.model.field_by_column(name).is_some()
     }
 
     /// Check `expr`'s columns and rewrite field names to columns.
     fn resolve(&self, expr: &mut AggregateExpr) -> Result<(), QueryError> {
         match expr {
-            AggregateExpr::Count(None) => Ok(()),
-            AggregateExpr::Count(Some(col))
-            | AggregateExpr::CountDistinct(col)
-            | AggregateExpr::Sum(col)
-            | AggregateExpr::Avg(col)
-            | AggregateExpr::Max(col)
-            | AggregateExpr::Min(col)
-            | AggregateExpr::AnyValue(col)
-            | AggregateExpr::StdDev(col)
-            | AggregateExpr::StdDevPop(col)
-            | AggregateExpr::Variance(col)
-            | AggregateExpr::VariancePop(col)
-            | AggregateExpr::ArrayAgg { column: col, .. }
+            AggregateExpr::CountAll => Ok(()),
+            // An annotation's name means nothing inside another total.
+            AggregateExpr::Agg { arg, .. } => AggregateColumns {
+                annotated: &[],
+                ..*self
+            }
+            .resolve_in_expr(arg),
+            AggregateExpr::ArrayAgg { column: col, .. }
             | AggregateExpr::JsonbAgg { column: col } => {
                 *col = self.column(col)?;
                 Ok(())
@@ -5089,15 +5163,7 @@ impl<T: Model> ValuesFlatQuerySet<T> {
 // `.dates(field, kind)` — distinct truncated dates
 // ====================================================================
 
-/// Truncation granularity for [`QuerySet::dates`] / [`QuerySet::datetimes`].
-/// One of year, month or day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum DateKind {
-    Year,
-    Month,
-    Day,
-}
+pub use crate::core::DateKind;
 
 /// Builder returned by [`QuerySet::dates`]. Run it with
 /// [`crate::sql::fetch_dates_pool`], which emits

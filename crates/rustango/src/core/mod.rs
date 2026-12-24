@@ -12,6 +12,7 @@ pub mod case;
 pub(crate) mod column;
 #[cfg(feature = "email")]
 pub(crate) mod email_address;
+mod date_bucket;
 mod error;
 mod expr;
 mod field_type;
@@ -30,17 +31,19 @@ pub(crate) mod table_policy;
 pub mod text_enum;
 mod validate;
 mod value;
+pub(crate) mod value_type;
 pub mod window;
 
 pub use case::{case, value, CaseBuilder};
 #[doc(hidden)]
 pub use column::OrderKey;
 pub use column::{
-    Column, ColumnOf, ColumnRef, FkTarget, ForeignKeyOf, ForeignKeyValue, IntoModelExpr,
+    AggArg, Column, ColumnOf, ColumnRef, FkTarget, ForeignKeyOf, ForeignKeyValue, IntoModelExpr,
     IntoOrderBy, IntoWindowOrder, ModelExpr, Pk, RelatedField, TypedAssignment, TypedExpr,
     TypedFieldList, TypedFilter, TypedNullsOrder, TypedOrder, __ColumnGet, __FieldCol, __FieldKey,
     __PkKey,
 };
+pub use date_bucket::{Bucket, DateKind, WeekStart, Zone};
 pub use error::{BoundedDmlReason, QueryError};
 pub(crate) use expr::is_safe_json_key;
 pub use expr::{BinOp, CaseBranch, Expr, JsonAs, JsonPathStep, ScalarFn, VectorMetric, F};
@@ -48,9 +51,9 @@ pub use field_type::{ArrayElem, FieldType, RangeElem};
 pub use identity::{AgentId, UserId};
 pub(crate) use query::{aggregate_field, check_value_type};
 pub use query::{
-    escape_like, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery, BulkUpdateQuery,
+    escape_like, AggFunc, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery, BulkUpdateQuery,
     ColumnFilter, CompoundBranch, ConflictClause, CountQuery, CtFilter, DeleteQuery, DerivedSource,
-    DistinctMode, Filter, InsertQuery, InsertSelectQuery, Join, JoinKind, LockMode, NullsOrder, Op,
+    DistinctMode, Filter, GroupExpr, InsertQuery, InsertSelectQuery, Join, JoinKind, LockMode, NullsOrder, Op,
     OrderClause, OrderItem, RelAggKind, RelCorrelation, SearchClause, SelectQuery, SetOp,
     SubqueryJoin, UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CLAUSE,
 };
