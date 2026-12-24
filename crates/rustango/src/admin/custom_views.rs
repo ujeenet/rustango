@@ -178,7 +178,7 @@ pub(crate) fn view_links(
                 if !is_param || rest.contains('{') {
                     continue;
                 }
-                format!("{}/{rest}", crate::http::url_codec::url_encode(pk))
+                format!("{}/{rest}", super::helpers::pk_segment(pk))
             }
             None => continue,
         };

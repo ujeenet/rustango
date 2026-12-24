@@ -44,6 +44,19 @@ pub struct Child {
     pub note: String,
 }
 
+/// Two foreign keys to one table.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "wrerr_pair")]
+#[allow(dead_code)]
+pub struct Pair {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "wrerr_parent", on = "id")]
+    pub first_id: i64,
+    #[rustango(fk = "wrerr_parent", on = "id")]
+    pub second_id: i64,
+}
+
 /// A typed PK beside a unique field (correctness-002).
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "wrerr_coded", admin(list_display = "slug"))]
@@ -139,9 +152,11 @@ rustango::register_admin_inline!(
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     drop_table(pool, "wrerr_child").await;
+    drop_table(pool, "wrerr_pair").await;
     drop_table(pool, "wrerr_achild").await;
     fresh_table::<Parent>(pool).await;
     fresh_table::<Child>(pool).await;
+    fresh_table::<Pair>(pool).await;
     fresh_table::<Coded>(pool).await;
     fresh_table::<AParent>(pool).await;
     fresh_table::<AChild>(pool).await;
@@ -276,6 +291,24 @@ async fn fk_refusal_is_a_plain_message(pool: &Pool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_no_driver_text(&body);
     assert!(body.contains("does not exist"), "{body}");
+    let text = "Parent ID points to a row that does not exist.";
+    assert!(
+        body.contains(r#"id="parent_id-error""#) && body.contains(text),
+        "{body}"
+    );
+}
+
+/// With two foreign keys the refused one is marked, where the database
+/// names it.
+async fn fk_refusal_marks_the_key_it_names(pool: &Pool) {
+    let id = seed_parent(pool, "p").await;
+    let form = format!("first_id={id}&second_id=9999");
+    let (status, body) = post(pool, "/wrerr_pair", &form).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_no_driver_text(&body);
+    let named = !matches!(pool.dialect().name(), "sqlite");
+    assert_eq!(body.contains(r#"id="second_id-error""#), named, "{body}");
+    assert!(!body.contains(r#"id="first_id-error""#), "{body}");
 }
 
 async fn seed_child(pool: &Pool, parent_id: i64, note: &str) {
@@ -573,6 +606,7 @@ tri_dialect_test! {
         a_composite_clash_marks_each_field,
         a_missing_value_marks_its_field,
         fk_refusal_is_a_plain_message,
+        fk_refusal_marks_the_key_it_names,
         deleting_a_referenced_row_is_a_409,
         bad_inline_value_rerenders_the_form,
         bad_existing_inline_row_rerenders_the_form,

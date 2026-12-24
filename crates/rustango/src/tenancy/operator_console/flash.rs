@@ -89,6 +89,32 @@ pub(in crate::tenancy) fn read(secret: &SessionSecret, path: &str, query: &str) 
     }
 }
 
+/// Holds the username of a refused sign-in until its form is shown again:
+/// in the URL it would reach the access logs.
+const NAME_COOKIE: &str = "rustango_login_name";
+
+/// `resp`, a refused sign-in's redirect to the form under `path`, with the
+/// `username` typed.
+pub(in crate::tenancy) fn keep_username(
+    mut resp: Response<Body>,
+    username: &str,
+    path: &str,
+) -> Response<Body> {
+    // A real one is short; a cookie is not the place for more.
+    if username.len() <= 254 {
+        let value = crate::http::url_codec::url_encode(username);
+        let cookie = crate::auth::signed_cookie::console_cookie(NAME_COOKIE, &value, path, 60);
+        resp.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    resp
+}
+
+/// The username [`keep_username`] kept.
+pub(in crate::tenancy) fn kept_username(headers: &axum::http::HeaderMap) -> Option<String> {
+    let raw = crate::http::cookies::cookie_from_headers(headers, NAME_COOKIE)?;
+    Some(crate::http::url_codec::url_decode(&raw)).filter(|n| !n.is_empty())
+}
+
 /// `next` without message keys, so a login bounce cannot carry one.
 pub(super) fn strip_from_next(next: String) -> String {
     let Some((path, query)) = next.split_once('?') else {

@@ -180,6 +180,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A slug made from a name skips one whose default host another tenant already has. Before, the create was refused.
 - `migrate-tenant-storage` checks that `pg_dump` and `psql` run before the tenant goes offline. Before, a missing tool was found only after the drain wait.
 - A new tenant's row and the link to the run that makes it are saved together, so a create killed at that point can always be resumed.
+- Admin: a bulk action goes back to the same list, with its filters, search, order and page. Before, it dropped them.
+- Admin: "Delete selected" first asks on a page of its own and says how many rows go, also without JavaScript. A script that posts the action itself is not asked.
+- Admin: a row whose text key is `new`, or starts with `__`, opens and saves; its links led to the admin's own pages. The keys `.` and `..` are refused on create, as a browser drops them from a URL.
+- Admin: a foreign key that the database refuses marks its input. SQLite does not say which key it was, so there only a model with one foreign key gets the mark.
+- Admin: an inline panel offers no more blank rows than `max_num` leaves.
+- Admin and operator console: a refused sign-in keeps the username.
 
 ## [0.98.0] — 2026-12-21
 

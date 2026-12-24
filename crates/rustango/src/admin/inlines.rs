@@ -536,7 +536,7 @@ pub(crate) async fn render_for_parent_in(
                 serde_json::json!({
                     "pk": pk_text,
                     // The View link's path segment; a raw `/` or `?` would break it (#2079).
-                    "pk_path": crate::http::url_codec::url_encode(&pk_text),
+                    "pk_path": crate::admin::helpers::pk_segment(&pk_text),
                     "cells": cells,
                 })
             })
@@ -701,7 +701,7 @@ pub(crate) async fn render_generic_for_parent_in(
                 serde_json::json!({
                     "pk": pk_text,
                     // The View link's path segment; a raw `/` or `?` would break it (#2079).
-                    "pk_path": crate::http::url_codec::url_encode(&pk_text),
+                    "pk_path": crate::admin::helpers::pk_segment(&pk_text),
                     "cells": cells,
                 })
             })
@@ -876,6 +876,12 @@ fn row_window(extra: usize) -> (usize, usize) {
     (crate::forms::formset::MAX_FORMS - extra, extra)
 }
 
+/// Blank rows to offer under `held` stored ones: at most `extra`, and no
+/// more than `max_num` leaves, or the save would refuse them.
+fn blank_rows(extra: usize, max_num: Option<usize>, held: usize) -> usize {
+    max_num.map_or(extra, |max| extra.min(max.saturating_sub(held)))
+}
+
 /// Keep the first `cap` rows; the filter links the child list when the
 /// fetch, before the view hook, held more.
 fn cut_rows(
@@ -980,7 +986,7 @@ pub(crate) async fn render_form_for_parent_in(
             req.map(|(s, _, fk)| (s.config.admin_prefix.as_str(), fk)),
             (&prefix, &locked),
             &rows,
-            (extra, can_delete),
+            (blank_rows(extra, inline.max_num, fetched), can_delete),
             submitted,
         );
 
@@ -2207,6 +2213,9 @@ async fn plan_target(
                 let claims = crate::tenancy::org_host::AdminClaims::of(table, &mut values, None)
                     .map_err(|e| refused_row(idx, &shown, e.to_string().into()))?;
                 if let Some(pk) = natural_pk {
+                    if let Some(why) = FormRefusal::unreachable_key(pk, &raw_pk) {
+                        return Err(refused_row(idx, &shown, why));
+                    }
                     let value =
                         crate::forms::parse_pk_string(pk, &raw_pk).map_err(|e| bad_row(idx, e))?;
                     values.push((pk.column, value));
@@ -2847,7 +2856,7 @@ pub(crate) async fn render_form_generic_for_parent_in(
             req.map(|(s, _, fk)| (s.config.admin_prefix.as_str(), fk)),
             (&prefix, &locked),
             &rows,
-            (extra, can_delete),
+            (blank_rows(extra, inline.max_num, fetched), can_delete),
             submitted,
         );
 
@@ -2942,6 +2951,9 @@ mod tests {
         assert_eq!(rows.len(), 2);
         // The view hook dropped a row of a full fetch: still more to see.
         assert!(cut_rows(&mut rows, 3, 2, &filter).is_some());
+        assert_eq!(blank_rows(2, Some(4), 3), 1);
+        assert_eq!(blank_rows(2, Some(4), 5), 0);
+        assert_eq!(blank_rows(2, None, 5), 2);
         assert_eq!(row_window(5000), (0, crate::forms::formset::MAX_FORMS));
     }
 

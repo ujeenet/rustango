@@ -121,6 +121,8 @@
 <form method="post" action="{{ admin_prefix }}/{{ model.table }}/__action" class="list-form" data-rustango-bulk>
   {{ csrf_input | safe }}
   {% if trashed %}<input type="hidden" name="trashed" value="1">{% endif %}
+  <input type="hidden" name="_list" value="{{ list_query }}">
+  <input type="hidden" name="_ask" value="1">
   {% if selectable and actions_on_top %}
   <div class="bulk-bar action-bar action-bar-top" role="region" aria-label="Bulk actions">
     <span class="bulk-count" data-rustango-bulk-count aria-live="polite">Select rows to act on</span>

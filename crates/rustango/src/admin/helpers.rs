@@ -680,6 +680,16 @@ impl ListQuery {
         self
     }
 
+    /// This query at `page`, the first one unsaid.
+    #[must_use]
+    pub(crate) fn with_page(&self, page: i64) -> Self {
+        let mut out = self.clone();
+        if page > 1 {
+            out.push("page", page.to_string());
+        }
+        out
+    }
+
     pub(crate) fn pairs(&self) -> &[(String, String)] {
         &self.params
     }
@@ -707,6 +717,17 @@ impl ListQuery {
 // #806 — was a byte-identical copy of `crate::http::url_codec::url_encode`;
 // route through the canonical codec.
 use crate::http::url_codec::url_encode;
+
+/// `pk` as the `{pk}` segment of a row's URL. A key spelled like one of the
+/// admin's own pages (`/{table}/new`) gets its first letter escaped too: the
+/// router then reads it as a key.
+pub(crate) fn pk_segment(pk: &str) -> String {
+    let own_page = pk == super::urls::CREATE_SEGMENT || pk.starts_with("__");
+    match pk.chars().next().filter(|_| own_page) {
+        Some(first) => format!("%{:02X}{}", u32::from(first), url_encode(&pk[1..])),
+        None => url_encode(pk),
+    }
+}
 
 /// Walk a row set produced with `joins` set, and for each row build the
 /// `(target_table, source_value_string) → display_html` map entry. Tri-
@@ -763,7 +784,7 @@ pub(crate) fn render_cell_json(
                 r#"<a href="{prefix}/{to_esc}/{pk}">{display}</a>"#,
                 prefix = render::escape(admin_prefix),
                 to_esc = render::escape(to),
-                pk = url_encode(pk),
+                pk = pk_segment(pk),
             ),
             Some(FkName { display, pk: None }) => display.clone(),
             None if stores_secret_key(field) => {
@@ -894,7 +915,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
             .and_then(|m| m.get(pk_field.name).cloned())
             .unwrap_or_default();
         (
-            format!("{admin_prefix}/{}/{}", model.table, url_encode(&pk_value)),
+            format!("{admin_prefix}/{}/{}", model.table, pk_segment(&pk_value)),
             Some(pk_value),
         )
     } else {
@@ -1109,7 +1130,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         },
         "title": title,
         "action": action,
-        "edit_pk_path": edit_pk.as_deref().map(url_encode),
+        "edit_pk_path": edit_pk.as_deref().map(pk_segment),
         "edit_pk": edit_pk,
         "error": refusal.map(|r| r.message.as_str()),
         "can_delete": pk_locked && state.can_delete(model.table),

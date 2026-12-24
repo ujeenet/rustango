@@ -1335,6 +1335,9 @@ async fn login_form(
     let next = tenant_next(next.as_deref(), routes, cookie_path);
     ctx.insert("next", next.as_deref().unwrap_or_default());
     ctx.insert("error", &error);
+    // Only beside the refusal: a fresh sign-in starts empty.
+    let username = error.as_ref().and_then(|_| flash::kept_username(headers));
+    ctx.insert("username", &username);
     let field = super::login_field();
     ctx.insert("login_label", field.label());
     ctx.insert("login_input_type", field.input_type());
@@ -1524,14 +1527,15 @@ async fn login_submit(
         }
     };
     let bad_creds = || -> Response {
-        flash::signed_redirect(
+        let resp = flash::signed_redirect(
             &cfg.secret,
             &next.as_ref().map_or_else(
                 || routes.login_url.clone(),
                 |n| format!("{}?next={}", routes.login_url, urlencoding_lite(n)),
             ),
             flash::Flash::Error("Invalid credentials"),
-        )
+        );
+        flash::keep_username(resp, &form.username, cookie_path)
     };
     let fire_failed = |reason: AuthFailureReason| {
         let ctx = UserLoginFailedContext {

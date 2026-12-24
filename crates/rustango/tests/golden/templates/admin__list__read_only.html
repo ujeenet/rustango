@@ -257,6 +257,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 <form method="post" action="/admin/post/__action" class="list-form" data-rustango-bulk>
   <input type="hidden" name="csrf_token" value="TOKEN">
   <input type="hidden" name="trashed" value="1">
+  <input type="hidden" name="_list" value="">
+  <input type="hidden" name="_ask" value="1">
   
   <div class="table-wrap">
   <table class="table list-table">

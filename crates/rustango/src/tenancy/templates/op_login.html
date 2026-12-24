@@ -11,12 +11,12 @@
     {{ csrf_input | default(value='') | safe }}
     <div class="field">
       <label for="username">Username</label>
-      <input type="text" id="username" name="username" autocomplete="username" autofocus required>
+      <input type="text" id="username" name="username" autocomplete="username"{% if username %} value="{{ username }}"{% else %} autofocus{% endif %} required>
     </div>
     <div class="field">
       <label for="password">Password</label>
       <div class="pw-wrap">
-        <input type="password" id="password" name="password" autocomplete="current-password" required>
+        <input type="password" id="password" name="password" autocomplete="current-password"{% if username %} autofocus{% endif %} required>
         <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
       </div>
     </div>

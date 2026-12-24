@@ -43,7 +43,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             "login.html",
             with(json!({
                 "title": "Sign in", "action": "/admin/login", "next": "/admin/",
-                "error": "Bad credentials", "totp_enabled": true, "totp_step": false,
+                "error": "Bad credentials", "username": "ann", "totp_enabled": true, "totp_step": false,
                 "sso_enabled": true,
                 "sso_providers": [{"login_url": "/sso/x", "label": "Corp SSO"}],
             })),
@@ -76,7 +76,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "sort_default_url": "?q=hello",
                 "columns": [{"label": "Title", "text": "Title", "num": false, "id": false, "sort": {"dir": "ascending", "url": "?sort=-title", "hint": "Sort descending"}}, {"label": "Views", "text": "Views", "num": true, "id": false, "sort": {"dir": null, "url": "?sort=views", "hint": "Sort ascending"}}, {"label": "Status", "text": "Status", "num": false, "id": false}],
                 "rows": [{"pk": "1", "pk_path": "1", "cells": ["First", "3", "draft"]}, {"pk": "2", "pk_path": "2", "cells": ["Second", "4", "live"]}],
-                "page": 2, "last_page": 3, "has_next": true, "pager_suffix": "&amp;q=hello",
+                "page": 2, "last_page": 3, "has_next": true, "pager_suffix": "&amp;q=hello", "list_query": "&amp;q=hello",
                 "facets": [{"field": "status", "is_fk": false, "counted": true, "more_exact": true, "values": [{"toggle_url": "?status=draft", "active": true, "display": "draft", "count": 1}], "more_count": 0}],
                 "custom_filters": [{"title": "Mine", "clear_url": "?", "values": [{"url": "?mine=1", "active": false, "label": "Yes"}]}],
                 "date_hierarchy": {"field": "created_at", "title": "Created at", "crumbs": [{"active": false, "label": "2026", "url": "?y=2026"}, {"active": true, "label": "May"}], "buckets": [{"url": "?d=1", "label": "1", "count": 2}]},
@@ -112,6 +112,13 @@ fn cases() -> Vec<(&'static str, Value)> {
         (
             "delete_refused.html",
             with(json!({"model": model(), "message": "Referenced by 2 comments"})),
+        ),
+        (
+            "delete_selected.html",
+            with(json!({
+                "model": model(), "count": 2, "selected": ["1", "2"], "soft": false,
+                "list_url": "/admin/post?q=x&page=2", "list_query": "&q=x&page=2",
+            })),
         ),
         (
             "change_password.html",
@@ -164,7 +171,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "q_remove_url": "?", "filters_reset_url": "?", "first_row": 1, "last_row": 2, "pages": [],
                 "columns": [{"label": "Title", "text": "Title", "num": false, "id": false}],
                 "rows": [{"pk": "1", "pk_path": "1", "cells": ["First"]}, {"pk": "", "pk_path": "", "cells": ["Gone"]}],
-                "page": 1, "last_page": 1, "has_next": false, "pager_suffix": "",
+                "page": 1, "last_page": 1, "has_next": false, "pager_suffix": "", "list_query": "",
                 "facets": [{"field": "author", "is_fk": true, "counted": false, "more_exact": false, "values": [{"toggle_url": "?author=1", "active": false, "display": "alice", "count": null}],
                             "more_count": 4, "show_all_url": "?author__all=1", "clear_url": "?"},
                            {"field": "status", "is_fk": false, "counted": false, "more_exact": true, "values": [{"toggle_url": "?status=live", "active": false, "display": "live", "count": null}],
@@ -180,7 +187,7 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "has_searchable": false, "q": "", "active_filters": [], "actions": [],
                 "q_remove_url": "?", "filters_reset_url": "?", "first_row": 0, "last_row": 0, "pages": [],
                 "columns": [{"label": "Title", "text": "Title", "num": false, "id": false}], "rows": [],
-                "page": 2, "last_page": 1, "has_next": true, "pager_suffix": "",
+                "page": 2, "last_page": 1, "has_next": true, "pager_suffix": "", "list_query": "",
             })),
         ),
         (

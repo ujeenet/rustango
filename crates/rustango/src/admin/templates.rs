@@ -38,6 +38,10 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         "delete_refused.html",
         include_str!("templates/delete_refused.html"),
     ),
+    (
+        "delete_selected.html",
+        include_str!("templates/delete_selected.html"),
+    ),
     ("login.html", include_str!("templates/login.html")),
     ("forbidden.html", include_str!("templates/forbidden.html")),
     (
