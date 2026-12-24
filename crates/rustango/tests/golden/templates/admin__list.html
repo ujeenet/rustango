@@ -300,6 +300,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 <form method="post" action="/admin/post/__action" class="list-form" data-rustango-bulk>
   <input type="hidden" name="csrf_token" value="TOKEN">
   
+  <input type="hidden" name="_list" value="&amp;amp;q=hello">
+  <input type="hidden" name="_ask" value="1">
   
   <div class="bulk-bar action-bar action-bar-top" role="region" aria-label="Bulk actions">
     <span class="bulk-count" data-rustango-bulk-count aria-live="polite">Select rows to act on</span>
