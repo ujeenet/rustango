@@ -573,7 +573,7 @@ with the reason in the log. Everything you can set is in
   does not decode) also drops the entry. `invalidate` reaches only this
   process: other replicas see a new table within 5 seconds.
 
-## Pages in the admin
+### Pages in the admin
 
 People can make tables in the [admin](admin.md), and work with their rows in the
 same pages as any model: a list with search, sorting and pages, a form, delete and
