@@ -11,13 +11,11 @@ use rustango::auth::permissions::{
     create_role, set_user_perm, Grantor, RoleId, RolePermission, UserRole,
 };
 use rustango::auth::UserId;
-use rustango::core::Model as _;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
-    DataLoss, DynChange, DynCheck, DynColumn, DynIdent, DynModelSpec, DynState, DynTable, DynType,
-    TableEditor,
+    DataLoss, DynCheck, DynColumn, DynIdent, DynModelSpec, DynState, DynType, TableEditor,
 };
 use serde_json::json;
 
@@ -36,9 +34,7 @@ struct Tenant {
 
 async fn tenant<DB: TenantDb>(tt: &TwoTenants<DB>) -> Tenant {
     fixture::console();
-    tt.create_tables(&[DynTable::SCHEMA, DynChange::SCHEMA])
-        .await
-        .unwrap();
+    tt.create_tables(&fixture::own_tables()).await.unwrap();
     let tables = TableEditor::for_tenant(&fixture::rules(), tt.pools(), tt.org(Side::A)).await;
     Tenant {
         pool: tt.pool(Side::A).await.unwrap(),
@@ -230,7 +226,7 @@ async fn a_long_list_says_it_is_cut<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "{page}"
     );
     assert!(site.ok("/dyn_table").await.contains("Zone 50"));
-    // Without the page "Tables" there is no other way to the rest.
+    // Without the page "Warehouse" there is no other way to the rest.
     let mut rights = vec!["auth.access_admin"];
     rights.extend(names.iter().map(String::as_str));
     let (clerk, _) = person(tt, &t.pool, "clerk", &rights).await;

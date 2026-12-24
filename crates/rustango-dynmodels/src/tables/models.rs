@@ -41,7 +41,7 @@ pub enum DynState {
     app = "dyn",
     display = "name",
     verbose_name = "table",
-    verbose_name_plural = "Tables",
+    verbose_name_plural = "Warehouse",
     access = "own_pages",
     permissions
 )]
@@ -266,6 +266,8 @@ pub struct DynRefresh {
     pub failed_at: Option<DateTime<Utc>>,
     #[rustango(max_length = 500)]
     pub error: Option<String>,
+    /// Refresh it after each import into a table it reads.
+    pub after_import: bool,
 }
 
 // Their rows stay when `flush` empties the app: the live tables do too.

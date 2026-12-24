@@ -145,13 +145,13 @@ pub(super) fn function_help(f: DynFunction) -> (&'static str, &'static str) {
     }
 }
 
-/// One step of the history, such as "Added the column price".
-pub(super) fn step_text(step: &DynStep) -> String {
+/// One step of the history of a `what`, such as "Added the column price".
+pub(super) fn step_text(step: &DynStep, what: &str) -> String {
     use DynStep as S;
     match step {
-        S::CreateTable => "Made the table".to_owned(),
-        S::DropTable => "Dropped the table".to_owned(),
-        S::RenameTable { to } => format!("Renamed the table to {to}"),
+        S::CreateTable => format!("Made the {what}"),
+        S::DropTable => format!("Dropped the {what}"),
+        S::RenameTable { to } => format!("Renamed the {what} to {to}"),
         S::AddColumn(c) => format!("Added the column {c}"),
         S::DropColumn(c) => format!("Dropped the column {c}"),
         S::RenameColumn { from, to } => format!("Renamed the column {from} to {to}"),
@@ -166,7 +166,7 @@ pub(super) fn step_text(step: &DynStep) -> String {
         S::AddCheck(c) => format!("Added the rule {c}"),
         S::DropCheck(c) => format!("Dropped the rule {c}"),
         S::ChangeSoftDelete => "Changed how rows are deleted".to_owned(),
-        S::ChangeQuery => "Changed the query".to_owned(),
+        S::ChangeQuery => "Changed the question".to_owned(),
     }
 }
 
@@ -178,7 +178,8 @@ fn plain(why: &str) -> String {
             "needs a default, or may not be required",
         )
         .replace("so it must be nullable", "so it may not be required")
-        .replace("needs lowercase letters", "has capital letters");
+        .replace("needs lowercase letters", "has capital letters")
+        .replace("its `having`", "the filter of the groups");
     let mut chars = why.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     format!("{}{}.", first.unwrap_or_default(), chars.as_str())
@@ -250,6 +251,10 @@ pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
                     .to_owned(),
             )
         }
+        E::TooSlow { seconds, .. } => wrong(format!(
+            "The answer took longer than {seconds} seconds, so the database stopped. Ask for fewer \
+             rows: add a filter, or take fewer links."
+        )),
         E::Forbidden { why, .. } => (StatusCode::FORBIDDEN, plain(why)),
         E::UnknownFormat { .. } => conflict(
             "A newer version of the app made this table. This one cannot show it.".to_owned(),

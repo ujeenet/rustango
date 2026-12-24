@@ -14,7 +14,7 @@ fn column_names(t: &Table) -> Vec<&DynIdent> {
 }
 
 pub(super) async fn index_form(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let only = FormulaBox::new(For::Index, "");
     show_index(&page, &t, &IndexForm::default(), &only, None)
 }
@@ -38,7 +38,7 @@ fn show_index(
 }
 
 pub(super) async fn add_index(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let form = IndexForm::read(&page.posted);
     let mut only = FormulaBox::posted(For::Index, &page);
     let rows = page.rows().await?;
@@ -88,7 +88,7 @@ fn part(page: &Page, t: &Table, kind: &str) -> Result<DynIdent, Response> {
 }
 
 pub(super) async fn drop_index(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let name = part(&page, &t, "index")?;
     let gone = page.tables.drop_index(&t.spec.table, &name).await;
     let row = gone.map_err(|e| page.refused(&e))?;
@@ -176,7 +176,7 @@ async fn show_link(page: &Page, wrong: Option<Wrong>) -> Answer {
         "targets": table::names(&targets), "error": error,
         "sharing": sharing::for_new(page).await, "choices": sharing::CHOICES,
     });
-    let crumbs = vec![AdminCrumb::new("Tables", page.url(""))];
+    let crumbs = vec![page.home()];
     page.draw("link.html", "Link two tables", crumbs, values, status)
 }
 

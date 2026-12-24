@@ -120,12 +120,12 @@ pub fn turn_the_pages_on() -> Result<(), DynModelError> {
 }
 ```
 
-Use `Console::with_rules(table_rules()?)` to give it your own limits. That is all. Now the admin has the page **Tables**,
+Use `Console::with_rules(table_rules()?)` to give it your own limits. That is all. Now the admin has the page **Warehouse**,
 under the heading **Data** in the side menu.
 
 ### Make a table and add a row
 
-1. Open **Tables** and press **New table**.
+1. Open **Warehouse** and press **New table**.
 2. Give it a name, such as Parts.
 3. Fill in one line for each column: a name and a type. You do not make the key, the table gets its `id` by itself.
 4. For a link to another table, choose the type "Link to a table". Then choose the table.
@@ -162,7 +162,7 @@ Everything is on the page of the table:
 | Drop the table | **Drop the table…** | You see what goes: the rows, the rights. A table that is still used stays. |
 | See who did what | Look at **History** | The newest change is at the top. It also tells who may see the table now, and who let them in. |
 
-On the page **Tables** there is one more button, **Link two tables**. Use it for [many to many](#many-to-many).
+On the page **Warehouse** there is one more button, **Link two tables**. Use it for [many to many](#many-to-many).
 
 **"Not finished"?** The database stopped in the middle of a change. Open the table and press **Try again**. Or press
 **Go back**, and the table is as it was before.
@@ -199,6 +199,70 @@ The same box is in two more places:
   MariaDB cannot, so there is no box there.
 
 What a formula can do is in [Calculate](#calculate).
+
+### The start page
+
+**Warehouse** is the page where everything begins. It lists your tables, your saved questions and the newest imports. When
+something runs or went wrong, a card at the top says so, with a link to the place.
+
+[![The start page: tables, views, summary tables and imports](img/warehouse-home-light.png)](img/warehouse-home-light.png)
+
+You see only what you may open. Your colleague may have a longer list, or a shorter one.
+
+### Ask a question and save it
+
+What did each customer spend? The orders know the money, the customers know the names. You need both, and no SQL:
+
+1. Open **Warehouse** and press **New view**. Or open the table and press **Ask a question**.
+2. Choose the table to start from. Take the one whose rows you want to count. Here that is Orders.
+3. Press **Follow a link**, choose Customers, and press **Use this link**. Now you can write `customer.name`.
+4. Under **What to show** fill in one line for each column of the answer.
+5. Press **Look at the answer**. You see the first 20 rows. Nothing is saved yet, so try as often as you like.
+6. Give it a name, choose who may see it, and press **Save it**.
+
+[![The form of a question, with the first rows of its answer above it](img/warehouse-question-light.png)](img/warehouse-question-light.png)
+
+[![The same form in dark mode](img/warehouse-question-dark.png)](img/warehouse-question-dark.png)
+
+These are the parts of the form. Only the first one must be there:
+
+| Part | Example | What it does |
+|---|---|---|
+| **What to show** | The value: `customer.name` | One column of the answer: a column, or any [formula](#type-a-formula). |
+| | Sum: `total` | A total: sum, average, smallest, largest, how many. The other columns then say which rows go together. |
+| | The month: `day` | Puts all days of a month in one group. Also day, week, quarter and year. |
+| **Only some rows** | `total > 10` | A row counts when every line is true for it. |
+| **Only some groups** | `spent > 100` | The same for the finished totals. Use the names of the answer's columns here. |
+| **Order** | Sort by `spent`, the largest first | With "only the first rows: 10" you get the top ten. |
+
+A typing mistake? The page says in which line and at which letter, and it keeps all you typed.
+
+You get a **view**. It looks like a table: open its rows, sort and filter them, or export them as CSV. But you can only
+read it, because it is an answer and not a list you keep. What a view is, and how to make one in code, is in
+[Save a question as a view](#save-a-question-as-a-view).
+
+**Who may ask, and who may read.** You can ask only the tables you may see yourself, and the list has no others. But
+everyone you share the view with sees the whole answer, also without a right to the tables behind it. That is useful, and
+it is yours to think about: the total of the salaries is fine for everybody, a list of them is not. To change the question
+later, a person must see every table in it.
+
+### Keep the answer in the admin
+
+A question over a million rows takes its time, and a view asks it each time you look. So let the database keep the answer:
+choose **a summary table** under "Keep the answer?". It looks the same, it is fast, and it is as old as its last refresh.
+
+[![A summary table: its question, the last refresh and the timetable](img/warehouse-summary-light.png)](img/warehouse-summary-light.png)
+
+The card **Refresh** on its page says how old the rows are. There you choose when they become new:
+
+| You want | Do this |
+|---|---|
+| New rows now | **Refresh now**. A worker does it. Until it is done, everyone sees the older rows. |
+| New rows every hour, day or week | **Refresh by itself**, with the time and the time zone, such as 03:00 and Europe/Berlin. |
+| New rows after each import | The tick **Also after each import into a table it reads**. |
+
+A refresh failed? The card says so, and so does the start page. The older rows stay. The reason is only for people who may
+see all tables of the question, because it can quote a value from one of them.
 
 ### Import and export rows
 
@@ -261,12 +325,43 @@ to the admin. If you build the router yourself, add the queue as an `Extension`.
 - Does your app have a body limit, such as `BodyLimitLayer`? Then it must let the file through too.
 - An import of a tenant runs in that tenant's queue and uses only that tenant's database.
 - Does your app have its own rules for single rows of a table, such as "only your own orders"? Then that table has no
-  import. Such a rule asks the request who is there, and a worker has no request.
+  import. Such a rule asks the request who is there, and a worker has no request. No question can read that table either:
+  its answer would show the rows of everyone.
 - The rights are asked again for users of the tenant and of the admin. An operator, or a login that only your app knows,
   is asked on the page and not again by the worker.
 - A file with far more columns than the table may have is refused.
 - With "Save nothing" all rows are saved in one transaction. On SQLite the page shows no progress then, because SQLite lets
   only one write at a time.
+
+**The timetable** needs one thing more: the [schedules](schedules.md) of your app. Turn on the feature `schedules` of
+`rustango-dynmodels`, and hand them over:
+
+```rust
+use rustango::jobs::DatabaseJobQueue;
+use rustango::storage::BoxedStorage;
+use rustango_dynmodels::{Console, RefreshSummary};
+use rustango_schedules::Schedules;
+
+/// `console.jobs` runs the imports and the refreshes, `schedules` starts a refresh when it is time.
+pub async fn with_timetables(
+    queue: &DatabaseJobQueue,
+    disk: BoxedStorage,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let schedules = Schedules::new().task::<RefreshSummary>();
+    let console = Console::new("ud_")?.storage(disk).schedules(&schedules);
+    console.jobs(queue).await;
+    schedules.install(queue).await?;
+    console.install()?;
+    Ok(())
+}
+```
+
+- Do you have schedules already? Add `.task::<RefreshSummary>()` to them. With tenants use
+  `schedules.install_tenant(&jobs)`.
+- Each summary table has one schedule. It gets the new name when somebody renames the table on these pages, and it goes
+  with the table. After a rename in your own code, choose the time again.
+- Without a queue **Refresh now** works too, but the page waits until the refresh is done. That is fine for a small table,
+  and long for a million rows.
 
 ### A login for the pages
 
@@ -274,10 +369,10 @@ These are the rights a person needs. Give them to a role, on the [permission pag
 
 | Right | What it opens |
 |---|---|
-| `dyn_table.view` | The page **Tables**. It lists only the tables this person may see. |
-| `dyn_table.add` | **New table**. Who makes a table gets all four rights on it. |
-| `dyn_table.change` | Columns, indexes, rules, names, and who may see the table. |
-| `dyn_table.delete` | **Drop the table…**, together with `ud_parts.delete`. |
+| `dyn_table.view` | The page **Warehouse**. It lists only the tables this person may see. |
+| `dyn_table.add` | **New table**, **New view** and **New summary table**. Who makes one gets all four rights on it. |
+| `dyn_table.change` | Columns, indexes, rules, names, the question, the refresh, and who may see the table. |
+| `dyn_table.delete` | **Drop the table…**, together with `ud_parts.delete`. A view or a summary table needs only this one, because its rows can be made again. |
 | `ud_parts.view`, `.add`, `.change`, `.delete` | The rows of the table `ud_parts`. |
 
 The choice **Who may see and edit this** writes the last line for you. Only people with `dyn_table.change` see it, because
@@ -309,7 +404,7 @@ This program starts an admin on your computer, with a new, empty database:
 
 ```bash
 cd crates/rustango-dynmodels
-cargo run --example console --features sqlite,admin-staff
+cargo run --example console --features sqlite,admin-staff,schedules
 ```
 
 Open <http://127.0.0.1:8098/admin/dyn_table> and sign in as `anna`. She may do everything. Make a table and give the role
@@ -321,7 +416,7 @@ both is `try-the-console`.
 Think of an app with three customers: acme, globex and initech. Each is a [tenant](tenancy.md). At acme somebody makes the
 table Parts, and shares it with the role "Stock team" as "See the rows".
 
-| Who | The page Tables | The rows of Parts |
+| Who | The page Warehouse | The rows of Parts |
 |---|---|---|
 | The person who made it, at acme | Sees Parts | Sees, adds, changes and deletes them |
 | A superuser of acme | Sees every table of acme | Everything |
@@ -661,11 +756,11 @@ A row has one customer, but a customer has many orders. So start from the table 
 
 ## Save a question as a view
 
-<!-- screenshot: the query builder with its preview, light and dark -->
-
 The top ten customers again, for the third time this week. Save the question. A **view** is a saved question that looks
 like a table: you read it, filter it and give it a REST address. It holds no rows of its own. The database asks the
 question anew each time, so the answer is never old.
+
+In the admin people [do this in a form](#ask-a-question-and-save-it). Here is the same in code.
 
 A picture: a view is a window. What you see through it is the garden as it is now.
 
@@ -857,7 +952,8 @@ pub async fn refresh_later<Q: JobRegistry + JobSink>(queue: &Q) -> Result<(), Jo
 }
 ```
 
-For "each night at three" add it to the [schedules](https://crates.io/crates/rustango-schedules) of your app:
+In the admin people [choose the time themselves](#keep-the-answer-in-the-admin). For "each night at three" in code, add it
+to the [schedules](schedules.md) of your app:
 
 ```text
 Schedules::new()
@@ -1454,6 +1550,8 @@ What each database cannot do:
   the table, so a server never uses a statement that it prepared for an older shape.
 - A column can become longer, or a bigger number. It cannot turn from text into a number: add a new column for that.
 - The key of a table does not change, and a relation does not move to another table.
+- The list of a view in the admin asks the question a few times: for the rows, for how many there are, and for each filter
+  beside them. Is that slow? Make it a summary table.
 - Not there yet: indexes that sort down (`desc`) and `gist` indexes. The spec has a place for them, and the editor
   refuses them with a clear text.
 - The check for a formula that somebody changed by hand starts anew after an update of the database server, because the
@@ -1468,8 +1566,8 @@ What each database cannot do:
 ## Backups and `manage` commands
 
 - Back up the database as you always do. The tables, the specs and the history are all in it.
-- `manage dumpdata` and `loaddata` leave the four tables of the crate (`dyn_table`, `dyn_change`, `dyn_import`, `dyn_refresh`) out. A spec without its table would promise
-  something that is not there.
+- `manage dumpdata` and `loaddata` leave the tables of the crate out: `dyn_table`, `dyn_change`, `dyn_import`, `dyn_upload`
+  and `dyn_refresh`. A spec without its table would promise something that is not there.
 - `manage flush` does not empty them, for the same reason.
 - `makemigrations` and `dbmigrate make` do not see the tables your users made. They will never write a migration that
   drops one.
@@ -1487,7 +1585,7 @@ cargo run --example calculate --features sqlite,tables
 cargo run --example join_tables --features sqlite,tables
 cargo run --example import_csv --features sqlite,tables
 cargo run --example summary_table --features sqlite,tables
-cargo run --example console --features sqlite,admin-staff
+cargo run --example console --features sqlite,admin-staff,schedules
 ```
 
 [Read their code](https://github.com/ujeenet/rustango/tree/main/crates/rustango-dynmodels/examples).

@@ -66,7 +66,7 @@ pub trait AdminTables: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Response> + Send>>;
 
     /// The buttons of those pages above the list of `table`.
-    fn buttons(&self, table: &str, ctx: &AdminViewCtx) -> Vec<AdminButton>;
+    fn buttons(&self, table: &AdminTable, ctx: &AdminViewCtx) -> Vec<AdminButton>;
 }
 
 /// One runtime table for one request. What people typed is here, not in the
@@ -79,6 +79,8 @@ pub struct AdminTable {
     /// The tables it links to, for the names of their rows; one that is not
     /// here shows its plain keys.
     pub linked: Vec<&'static ModelSchema>,
+    /// Its rows come from a query: no page adds, changes or deletes one.
+    pub read_only: bool,
 }
 
 /// A button above a list.
@@ -120,14 +122,12 @@ pub async fn admin_rows(
     })
 }
 
-/// Whether the app has rules of its own for single rows of `table`: which one
-/// a user sees, adds or changes. Only a request can ask them.
+/// Whether the app has rules of its own for which single rows of `table` a
+/// user sees, or may do one of `actions` with. Only a request can ask them.
 #[must_use]
-pub fn app_judges_rows(table: &str) -> bool {
+pub fn app_judges_rows(table: &str, actions: &[&str]) -> bool {
     let hooks = Hooks::All;
-    let judged = ["view", "add", "change"]
-        .iter()
-        .any(|a| hooks.any(table, a));
+    let judged = actions.iter().any(|a| hooks.any(table, a));
     judged || !hooks.scope_filters_empty(table)
 }
 

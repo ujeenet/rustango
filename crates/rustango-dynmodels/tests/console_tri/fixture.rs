@@ -26,10 +26,37 @@ pub async fn make(tables: &TableEditor, shape: &ModelSchema, label: &str) {
     tables.create(&spec_of(shape), label).await.unwrap();
 }
 
+/// The tables an app with the console has.
+pub fn own_tables() -> Vec<&'static ModelSchema> {
+    use rustango::core::Model as _;
+    use rustango_dynmodels::{DynChange, DynImport, DynRefresh, DynTable, DynUpload};
+    let mut all = vec![
+        DynTable::SCHEMA,
+        DynChange::SCHEMA,
+        DynImport::SCHEMA,
+        DynUpload::SCHEMA,
+        DynRefresh::SCHEMA,
+    ];
+    #[cfg(feature = "schedules")]
+    {
+        use rustango_schedules::{ClockRow, ScheduleRow, ScheduleRun};
+        all.extend([ClockRow::SCHEMA, ScheduleRow::SCHEMA, ScheduleRun::SCHEMA]);
+    }
+    #[cfg(not(feature = "schedules"))]
+    let _ = &mut all;
+    all
+}
+
 /// Where the uploads of this process are.
 pub fn files() -> &'static Arc<InMemoryStorage> {
     static FILES: OnceLock<Arc<InMemoryStorage>> = OnceLock::new();
     FILES.get_or_init(Arc::default)
+}
+
+/// What a timetable of these tests may start.
+#[cfg(feature = "schedules")]
+pub fn schedules() -> rustango_schedules::Schedules {
+    rustango_schedules::Schedules::new().task::<rustango_dynmodels::RefreshSummary>()
 }
 
 /// The largest upload of the tests.
@@ -41,6 +68,8 @@ pub fn console() -> &'static Console {
     CONSOLE.get_or_init(|| {
         let console = Console::with_rules(rules()).unwrap();
         let console = console.storage(files().clone()).max_upload(LARGEST);
+        #[cfg(feature = "schedules")]
+        let console = console.schedules(&schedules());
         console.clone().install().expect("the first one");
         console
     })

@@ -96,18 +96,27 @@ fn summary_of(spec: &DynModelSpec) -> Result<&DynQuerySpec, DynModelError> {
 }
 
 /// Note the start; returns the id of the note.
-async fn began(summary: i64, pool: &Pool) -> Result<i64, DynModelError> {
-    let mine = || DynRefresh::objects().where_(DynRefresh::summary_id.eq(summary));
+pub(crate) async fn began(summary: i64, pool: &Pool) -> Result<i64, DynModelError> {
+    let id = note_of(summary, pool).await?;
     let now = Some(chrono::Utc::now());
+    let mine = DynRefresh::objects().where_(DynRefresh::id.eq(id));
+    mine.update().set("started_at", now).execute(pool).await?;
+    Ok(id)
+}
+
+/// The id of the one note about `summary`, made when there is none.
+async fn note_of(summary: i64, pool: &Pool) -> Result<i64, DynModelError> {
+    let mine = || DynRefresh::objects().where_(DynRefresh::summary_id.eq(summary));
     if mine().fetch(pool).await?.is_empty() {
         let mut new = DynRefresh {
             id: Auto::default(),
             summary_id: summary,
-            started_at: now,
+            started_at: None,
             finished_at: None,
             row_count: None,
             failed_at: None,
             error: None,
+            after_import: false,
         };
         // Another first refresh may be faster.
         if let Err(e) = new.insert(pool).await {
@@ -116,12 +125,48 @@ async fn began(summary: i64, pool: &Pool) -> Result<i64, DynModelError> {
             }
         }
     }
-    mine().update().set("started_at", now).execute(pool).await?;
     let note = mine().fetch(pool).await?.into_iter().next();
     let id = note.and_then(|n| n.id.get().copied());
     id.ok_or_else(|| DynModelError::NotFound {
         table: "dyn_refresh".to_owned(),
     })
+}
+
+/// Refresh `summary` after each import into a table it reads, or no longer.
+#[cfg(feature = "console")]
+pub(crate) async fn after_imports(
+    summary: i64,
+    wanted: bool,
+    pool: &Pool,
+) -> Result<(), DynModelError> {
+    let id = note_of(summary, pool).await?;
+    let mine = DynRefresh::objects().where_(DynRefresh::id.eq(id));
+    let set = mine.update().set("after_import", wanted);
+    set.execute(pool).await?;
+    Ok(())
+}
+
+/// The summary tables that want a refresh after an import into `table`.
+#[cfg(feature = "console")]
+pub(crate) async fn wanting(table: &str, pool: &Pool) -> Result<Vec<String>, DynModelError> {
+    let notes = DynRefresh::objects().where_(DynRefresh::after_import.eq(true));
+    let notes = notes.fetch(pool).await?;
+    if notes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ready = DynTable::objects().where_(DynTable::state.eq(DynState::Ready));
+    let rows = ready.fetch(pool).await?;
+    let wants = |row: &&DynTable| {
+        let noted = notes.iter().any(|n| row.id.get() == Some(&n.summary_id));
+        noted && row.table_spec().is_ok_and(|s| reads(&s, table))
+    };
+    Ok(rows.iter().filter(wants).map(|r| r.name.clone()).collect())
+}
+
+/// Whether `spec` is a summary table over `table`.
+#[cfg(feature = "console")]
+fn reads(spec: &DynModelSpec, table: &str) -> bool {
+    summary_of(spec).is_ok_and(|q| q.tables().any(|t| t.as_str() == table))
 }
 
 async fn fill_locked(

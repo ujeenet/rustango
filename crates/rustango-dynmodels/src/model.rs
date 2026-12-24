@@ -137,18 +137,28 @@ impl DynModel {
         guard_table(&spec.table)?;
         precheck(spec, &opts)?;
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
+        let (shape, links) = Self::shape_of(spec, &opts, &place).await?;
+        let model = Self::built(&shape, &place, links, spec.source.is_some())?;
+        Ok(model.with_rules(&spec.checks))
+    }
+
+    /// What `spec` says, checked against its table.
+    async fn shape_of(
+        spec: &DynModelSpec,
+        opts: &ReflectOptions,
+        place: &TablePlace,
+    ) -> Result<(Shape, Links), DynModelError> {
         if spec.is_view() {
             // No catalog keeps the types of a view as its spec does.
-            let shape = view_shape(spec, &opts).finish(place.kind(), spec.table.as_str(), false)?;
-            return Self::built(&shape, &place, Links::default(), true);
+            let shape = view_shape(spec, opts).finish(place.kind(), spec.table.as_str(), false)?;
+            return Ok((shape, Links::default()));
         }
-        let live = read(&place, &spec.table).await?;
-        let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
+        let live = read(place, &spec.table).await?;
+        let mut shape = spec_shape(place.kind(), &live, spec, opts)?;
         if spec.source.is_some() {
             shape.columns.iter_mut().for_each(|c| c.editable = false);
         }
-        let model = Self::built(&shape, &place, Links::of(&live), spec.source.is_some())?;
-        Ok(model.with_rules(&spec.checks))
+        Ok((shape, Links::of(&live)))
     }
 
     /// [`Self::from_spec`] for the admin's pages: without the credential
@@ -164,11 +174,16 @@ impl DynModel {
         guard_table(&spec.table)?;
         precheck(spec, &opts)?;
         let place = TablePlace::of(spec.table.as_str(), opts.in_schema.as_deref(), pool)?;
-        let live = read(&place, &spec.table).await?;
-        let mut shape = spec_shape(place.kind(), &live, spec, &opts)?;
-        shape.admin = Some(AdminShape { links });
-        let model = Self::built(&shape, &place, Links::of(&live), false)?;
-        model.key()?;
+        let (mut shape, known) = Self::shape_of(spec, &opts, &place).await?;
+        shape.admin = Some(AdminShape {
+            links,
+            order: answer_order(spec),
+            answer: spec.source.is_some(),
+        });
+        let model = Self::built(&shape, &place, known, spec.source.is_some())?;
+        if !spec.is_view() {
+            model.key()?;
+        }
         Ok(model.with_rules(&spec.checks))
     }
 
@@ -186,7 +201,7 @@ impl DynModel {
         let mut shape = view_shape(spec, opts);
         let marked = || spec.soft_delete.as_ref().map(ToString::to_string);
         shape.soft_delete = shape.soft_delete.or_else(marked);
-        shape.admin = Some(AdminShape { links: Vec::new() });
+        shape.admin = Some(AdminShape::default());
         Self::built(&shape, &place, Links::default(), true)
     }
 
@@ -428,10 +443,35 @@ struct Shape {
 }
 
 /// What the admin's own shape of a table adds.
-#[derive(serde::Serialize)]
+#[derive(Default, serde::Serialize)]
 struct AdminShape {
     /// `(column, table it links to, that table's key)`.
     links: Vec<(String, String, String)>,
+    /// How the list is sorted before anyone sorts it: a column, and whether
+    /// its largest value is first.
+    order: Vec<(String, bool)>,
+    /// Its rows come from a query.
+    answer: bool,
+}
+
+/// The order of a query's answer. A view without a key has no other way to
+/// give each page of its list other rows, so every column is in it then.
+#[cfg(feature = "console")]
+fn answer_order(spec: &DynModelSpec) -> Vec<(String, bool)> {
+    let Some(source) = &spec.source else {
+        return Vec::new();
+    };
+    let order = source.query().order.iter();
+    let mut out: Vec<_> = order.map(|o| (o.name.to_string(), o.desc)).collect();
+    if spec.key().is_none() {
+        for c in &spec.columns {
+            let known = out.iter().any(|(name, _)| name == c.name.as_str());
+            if !known && !c.is_hidden() && !super::query::no_plain_use(c.ty.field_type()) {
+                out.push((c.name.to_string(), false));
+            }
+        }
+    }
+    out
 }
 
 #[derive(serde::Serialize)]
@@ -532,15 +572,15 @@ impl Shape {
         schema.soft_delete_column = self.soft_delete.as_deref().map(|s| leak.str(s));
         schema.scope = ModelScope::Tenant;
         schema.managed = false;
-        if self.admin.is_some() {
-            self.dress_for_admin(&mut schema, leak);
+        if let Some(about) = &self.admin {
+            self.dress_for_admin(about, &mut schema, leak);
         }
         schema
     }
 
     /// What the admin's pages read beside the columns. `audit_track` puts the
     /// audit entry in the write's own transaction.
-    fn dress_for_admin(&self, schema: &mut ModelSchema, leak: &mut Leak<'_>) {
+    fn dress_for_admin(&self, about: &AdminShape, schema: &mut ModelSchema, leak: &mut Leak<'_>) {
         schema.audit_track = Some(&[]);
         let texts = || schema.fields.iter().filter(|f| f.ty == FieldType::String);
         // A row is called by its first short text; without one, by its key.
@@ -554,10 +594,42 @@ impl Shape {
         let mut config = AdminConfig::DEFAULT;
         config.formfield_overrides = leak.slice(lines);
         config.actions = match self.soft_delete {
+            _ if about.answer => &[],
             Some(_) => &["delete_selected", "restore_selected"],
             None => &["delete_selected"],
         };
+        let order = about.order.iter().map(|(c, desc)| (leak.str(c), *desc));
+        let order: Vec<_> = order.collect();
+        schema.default_order = leak.slice(order);
+        if about.answer {
+            self.filters_for_answer(schema.fields, &mut config, leak);
+        }
         schema.admin = leak.slice(vec![config]).first();
+    }
+
+    /// The filters beside the list of an answer: its groups are few values.
+    fn filters_for_answer(
+        &self,
+        fields: &'static [FieldSchema],
+        config: &mut AdminConfig,
+        leak: &mut Leak<'_>,
+    ) {
+        let short = |f: &&FieldSchema| match f.ty {
+            FieldType::Bool => true,
+            FieldType::String => f.max_length.is_some_and(|n| n <= 255),
+            _ => false,
+        };
+        let few: Vec<_> = fields
+            .iter()
+            .filter(short)
+            .map(|f| f.name)
+            .take(3)
+            .collect();
+        config.list_filter = leak.slice(few);
+        let day = |f: &&FieldSchema| matches!(f.ty, FieldType::Date | FieldType::DateTime);
+        if let Some(f) = fields.iter().find(day) {
+            config.date_hierarchy = f.name;
+        }
     }
 
     /// One key column a lookup can match when `keyed`, and a writable

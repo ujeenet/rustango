@@ -53,6 +53,7 @@ impl Since {
     }
 
     /// What the column that was `name` is called now; `None` when it is gone.
+    #[cfg(feature = "console")]
     pub(crate) fn now(&self, name: &str) -> Option<String> {
         let mut now = name.to_owned();
         for step in &self.steps {

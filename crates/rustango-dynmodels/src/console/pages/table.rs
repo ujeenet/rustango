@@ -1,34 +1,12 @@
-//! The list, a new table, one table's page, and what happens to a whole table.
+//! A new table, one table's page, and what happens to a whole table.
 
 use super::super::form::{table_label, table_name, Asked, Form, KINDS};
 use super::super::words::{condition_text, default_text, kind_of, on_delete_text};
 use super::*;
 use crate::{DataLoss, DynColumn, ReflectOptions};
 
-pub(super) async fn list(page: Page) -> Answer {
-    let rows: Vec<Value> = page
-        .all()
-        .await?
-        .iter()
-        .map(|t| {
-            let ready = t.state == DynState::Ready;
-            json!({
-                "id": id_of(t),
-                "label": page.label(t),
-                "name": t.name,
-                "ready": ready,
-                "columns": t.table_spec().ok().map(|s| shown_columns(&s).count()),
-                "rows_url": (ready && page.ctx.holds(&t.name, "view"))
-                    .then(|| page.ctx.url(&format!("/{}", t.name))),
-            })
-        })
-        .collect();
-    let values = json!({ "rows": rows, "may_add": page.ctx.holds(TABLE, "add") });
-    page.render("list.html", "Tables", values)
-}
-
 /// The columns a table's page lists and the list counts, the key too.
-fn shown_columns(spec: &DynModelSpec) -> impl Iterator<Item = &DynColumn> {
+pub(super) fn shown_columns(spec: &DynModelSpec) -> impl Iterator<Item = &DynColumn> {
     spec.columns.iter().filter(|c| !c.is_hidden())
 }
 
@@ -50,7 +28,7 @@ async fn show(
         "f": form, "kinds": KINDS, "targets": names(targets), "error": error,
         "prefix": page.console.rules.prefix(), "sharing": roles, "choices": sharing::CHOICES,
     });
-    let crumbs = vec![AdminCrumb::new("Tables", page.url(""))];
+    let crumbs = vec![page.home()];
     page.draw("new.html", "New table", crumbs, values, status)
 }
 
@@ -156,6 +134,8 @@ pub(super) async fn detail(page: Page) -> Answer {
         (ready && page.ctx.holds(&row.name, "view") && page.ctx.holds(&row.name, right))
             .then(|| page.ctx.url(&format!("/{}{path}", row.name)))
     };
+    let question = questions::card(&page, &row, &spec, &all).await;
+    let plain = question.is_null();
     // The roles and who is in them are for those who may change that.
     let sharing = match page.ctx.holds(TABLE, "change") {
         true => sharing::of(&page, &row).await,
@@ -166,11 +146,15 @@ pub(super) async fn detail(page: Page) -> Answer {
         "version": row.version, "indexes": indexes, "checks": checks, "used_by": used_by,
         "history": history::of(&page, &row).await,
         "may_change": may("change"),
-        "may_drop": may("delete") && page.may_lose(&row.name),
+        "may_drop": may("delete") && (!plain || page.may_lose(&row.name)),
+        "plain": plain, "what": what_is(&row.kind), "question": question,
+        "ask_url": (ready && !spec.is_view() && page.ctx.holds(TABLE, "add"))
+            .then(|| page.url(&format!("/new-view?from={}", row.name))),
         "may_finish": !ready && may_finish(&page, &row),
         "being_made": is_being_made(&row),
-        "rows_url": rows("view", ""), "add_url": rows("add", "/new"),
-        "sharing": sharing, "choices": sharing::CHOICES,
+        "rows_url": rows("view", ""), "add_url": rows("add", "/new").filter(|_| plain),
+        "sharing": sharing,
+        "choices": if plain { &sharing::CHOICES[..] } else { &sharing::READ_CHOICES[..] },
     });
     page.render("detail.html", &label, values)
 }
@@ -184,7 +168,7 @@ fn shown_default(c: &DynColumn) -> Option<String> {
     }
 }
 
-/// The other tables of `all` with a link to `row`.
+/// The others of `all` with a link to `row`, or a question that reads it.
 fn pointing_here<'t>(row: &'t DynTable, all: &'t [DynTable]) -> impl Iterator<Item = &'t DynTable> {
     let points = |c: &DynColumn, to: &str| {
         let link = c.references.as_ref();
@@ -192,19 +176,23 @@ fn pointing_here<'t>(row: &'t DynTable, all: &'t [DynTable]) -> impl Iterator<It
     };
     all.iter().filter(move |t| {
         t.name != row.name
-            && t.table_spec()
-                .is_ok_and(|s| s.columns.iter().any(|c| points(c, &row.name)))
+            && t.table_spec().is_ok_and(|s| {
+                let mut read = s.source.iter().flat_map(|s| s.query().tables());
+                s.columns.iter().any(|c| points(c, &row.name))
+                    || read.any(|t| t.as_str() == row.name)
+            })
     })
 }
 
 pub(super) async fn rename_form(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let values = json!({ "new_label": page.label(&t.row), "new_name": t.row.name });
-    page.form("rename.html", "Rename the table", &t.row, values, None)
+    let title = format!("Rename the {}", what_is(&t.row.kind));
+    page.form("rename.html", &title, &t.row, values, None)
 }
 
 pub(super) async fn rename(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let (label, name) = (page.posted("label"), page.posted("name"));
     match try_rename(&page, &t, label, name).await {
         Ok(row) => page.done(&row, AuditOp::Update).await,
@@ -212,7 +200,7 @@ pub(super) async fn rename(page: Page) -> Answer {
             let values = json!({ "new_label": label, "new_name": name });
             page.form(
                 "rename.html",
-                "Rename the table",
+                &format!("Rename the {}", what_is(&t.row.kind)),
                 &t.row,
                 values,
                 Some(wrong),
@@ -252,17 +240,36 @@ async fn what_goes(page: &Page, t: &DynTable) -> Result<Value, Response> {
             hidden += 1;
         }
     }
-    let model = page.tables.model(&t.name, ReflectOptions::default()).await;
-    let rows = match model {
-        Ok(m) => m.objects().count(page.pool()).await.ok(),
-        Err(_) => None,
+    let rows = if has_own_rows(t) {
+        let model = page.tables.model(&t.name, ReflectOptions::default()).await;
+        match model {
+            Ok(m) => m.objects().count(page.pool()).await.ok(),
+            Err(_) => None,
+        }
+    } else {
+        None
     };
-    Ok(json!({ "rows": rows, "used_by": used_by, "hidden": hidden }))
+    let what = what_is(&t.kind);
+    Ok(json!({ "rows": rows, "used_by": used_by, "hidden": hidden, "what": what }))
+}
+
+/// What a person calls a thing of this `kind`.
+pub(super) fn what_is(kind: &str) -> &'static str {
+    match kind {
+        "view" => "view",
+        "summary" => "summary table",
+        _ => "table",
+    }
+}
+
+/// Whether a drop of `t` takes rows that nobody can make again.
+fn has_own_rows(t: &DynTable) -> bool {
+    what_is(&t.kind) == "table"
 }
 
 /// Who may drop a table may delete its rows.
 fn droppable(page: &Page, t: &DynTable) -> Result<(), Response> {
-    if page.may_lose(&t.name) {
+    if !has_own_rows(t) || page.may_lose(&t.name) {
         return Ok(());
     }
     let why = format!(
@@ -273,7 +280,7 @@ fn droppable(page: &Page, t: &DynTable) -> Result<(), Response> {
 }
 
 pub(super) async fn drop_form(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     droppable(&page, &t.row)?;
     let values = what_goes(&page, &t.row).await?;
     let title = format!("Drop {}?", page.label(&t.row));
@@ -281,7 +288,7 @@ pub(super) async fn drop_form(page: Page) -> Answer {
 }
 
 pub(super) async fn drop_it(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     droppable(&page, &t.row)?;
     let sure = if page.posted("sure").is_empty() {
         let why = "Nothing was dropped. Tick the box to say that you are sure.";
@@ -323,7 +330,7 @@ fn may_finish(page: &Page, row: &DynTable) -> bool {
         (_, true) => "delete",
         _ => "change",
     };
-    page.ctx.holds(TABLE, right) && (!loses || page.may_lose(&row.name))
+    page.ctx.holds(TABLE, right) && (!loses || !has_own_rows(row) || page.may_lose(&row.name))
 }
 
 pub(super) async fn finish(page: Page) -> Answer {

@@ -1,6 +1,6 @@
-<p class="help-text empty-note">{% if sharing.roles | length == 0 %}There are no roles yet. A superuser makes them on the page "Roles"; then you choose here what each one may do.{% else %}Each role is a group of people. Superusers may always open the table.{% endif %}</p>
+<p class="help-text empty-note">{% if sharing.roles | length == 0 %}There are no roles yet. A superuser makes them on the page "Roles"; then you choose here what each one may do.{% else %}Each role is a group of people. Superusers may always open it.{% endif %}</p>
 {% if sharing.cut %}
-<p class="help-text empty-note">Roles {{ sharing.from }} to {{ sharing.to }} of {{ sharing.total }} are here, by name. {% if sharing.new %}Choose for the others on the table's own page, once it is made.{% else %}Save before you turn the page.{% if sharing.before %} <a href="{{ sharing.before }}">Roles before these</a>{% endif %}{% if sharing.after %} <a href="{{ sharing.after }}">More roles</a>{% endif %}{% endif %}</p>
+<p class="help-text empty-note">Roles {{ sharing.from }} to {{ sharing.to }} of {{ sharing.total }} are here, by name. {% if sharing.new %}Choose for the others on its own page, once it is made.{% else %}Save before you turn the page.{% if sharing.before %} <a href="{{ sharing.before }}">Roles before these</a>{% endif %}{% if sharing.after %} <a href="{{ sharing.after }}">More roles</a>{% endif %}{% endif %}</p>
 {% endif %}
 {% if sharing.roles | length > 0 %}
 <div class="form-grid">

@@ -60,7 +60,7 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 - Summary tables keep the answer: `create_summary(..)`, then `refresh(&name)`; `last_refresh(&name)` has its age and error. In a job or a schedule: `RefreshSummary::new("ud_totals")` (feature `jobs`).
 - CSV: `CsvImport::new().columns(file)?` guesses columns, `.preview(&model, file, 20)?` checks, `.update_by(&["email"]).keep_good_rows().resume_as("upload-7").run(&model, file, pool).await?` imports (in a job too). `CsvExport::new().write(query, &mut out, pool).await?`.
 - `TableRules`: `max_tables(200)`, `max_changes_per_day(500)`. `history(name, limit)` tells who changed what.
-- Pages for people: feature `console`, once at start `Console::with_rules(rules)?.install()?`. They make, share, change and drop tables at `/admin/dyn_table`, type formulas, and export rows. For the CSV import also `.storage(disk)` and `.jobs(&queue).await` before `install`, in the workers too.
+- Pages for people: feature `console`, once at start `Console::with_rules(rules)?.install()?`. At `/admin/dyn_table` they make, share, change and drop tables, views and summary tables, type formulas and questions, and export rows. The CSV import also needs `.storage(disk)`; imports and refreshes run in a worker after `.jobs(&queue).await`, before `install`, in the workers too. A timetable for summary tables: feature `schedules`, `.schedules(&schedules)` with `.task::<RefreshSummary>()` in them.
 - REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)` with `.require_auth(..)`.
 
 ## Errors
@@ -70,7 +70,7 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 
 ## Traps
 
-- The editor does not check who calls it: test the user's rights first.
+- The editor does not check who calls it: test the user's rights first. The admin pages do; a table with your own rules for single rows (`ObjectPermission`, a queryset scope) has no import there, and no question reads it.
 - After a change take a new model with `tables.model(..)`. `TenantLimit`: too many changes by one tenant, restart the server. A schema tenant's job may fill tables but not change them (`NoTarget`).
 - Views and summary tables are only to read (`ReadOnly`). Whoever may read one needs no right to its tables. A summary table is empty before its first `refresh`.
 - No partial indexes on MySQL and MariaDB. A formula reads plain columns of its own row, in UTC; one empty value makes the result empty.

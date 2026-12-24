@@ -11,14 +11,12 @@ use std::time::Duration;
 
 use fixture::Site;
 use rustango::auth::permissions::{set_grant_source, GrantQuery, GrantSource, PermissionSource};
-use rustango::core::Model as _;
 use rustango::jobs::{DatabaseJobQueue, TenantJobs};
 use rustango::sql::FetcherPool as _;
 use rustango::tenancy::{TenancyError, TenantDb};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
-    DynChange, DynColumn, DynIdent, DynImport, DynModelSpec, DynTable, DynType, DynUpload,
-    DynUploadState, TableEditor,
+    DynColumn, DynIdent, DynModelSpec, DynType, DynUpload, DynUploadState, TableEditor,
 };
 
 /// What everyone holds now.
@@ -42,13 +40,7 @@ async fn the_job_asks_the_apps_own_store<DB: TenantDb>(tt: &TwoTenants<DB>) {
     // The first scenario of the process sets it.
     let _ = set_grant_source(GrantSource::replace(Own));
     let console = fixture::console();
-    let shapes = [
-        DynTable::SCHEMA,
-        DynChange::SCHEMA,
-        DynImport::SCHEMA,
-        DynUpload::SCHEMA,
-    ];
-    tt.create_tables(&shapes).await.unwrap();
+    tt.create_tables(&fixture::own_tables()).await.unwrap();
     for side in [Side::A, Side::B] {
         let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
         DatabaseJobQueue::ensure_table(&ddl).await.unwrap();

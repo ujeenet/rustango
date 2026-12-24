@@ -14,6 +14,10 @@ use crate::resolvers::ForAdmin;
 use crate::text::Asked;
 use crate::{aggregates, DynColumn, DynCondition, DynExpr, DynFunction, DynValue, DynWhen};
 
+/// What a look says when the database gives an error.
+pub(super) const CANNOT: &str =
+    "The database cannot calculate this for the rows there are. A number may be too large.";
+
 /// The rows a look shows.
 const ROWS: i64 = 10;
 
@@ -184,11 +188,7 @@ impl FormulaBox {
             .annotate("__rows", aggregates::count_all());
         let given = given.fetch(pool).await.map_err(|e| {
             tracing::warn!(target: "rustango::dynmodels", error = %e, "a look at a formula");
-            unfit(
-                "The database cannot calculate this for the rows there are. A number may be too \
-                 large."
-                    .to_owned(),
-            )
+            unfit(CANNOT.to_owned())
         })?;
         let of = |row: &crate::DynRow| {
             let id = id(row)?.to_display_string();
@@ -209,7 +209,7 @@ impl FormulaBox {
     }
 }
 
-fn cell_text(v: Option<&Value>) -> String {
+pub(super) fn cell_text(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),

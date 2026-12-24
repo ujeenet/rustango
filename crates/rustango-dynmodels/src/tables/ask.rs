@@ -123,6 +123,13 @@ impl Lowering<'_> {
         Some(Source { sql, holds })
     }
 
+    /// The same for a person: a secret column is not there.
+    #[cfg(feature = "console")]
+    fn shown(&self, join: Option<&str>, name: &str) -> Option<Source> {
+        let (.., c) = self.column(join, name)?;
+        (!c.is_hidden()).then(|| self.source(join, name))?
+    }
+
     /// No name may tell a secret, also not as a filter.
     fn open(&self, e: &DynExpr) -> Result<(), String> {
         let mut why = None;
@@ -431,4 +438,43 @@ pub(super) fn view_query<'s>(
         .iter()
         .map(|i| asked.outputs[*i].name.to_string());
     target.query(&asked.query, &names(&specs), columns.collect())
+}
+
+/// Whether a piece of a formula fits the tables `q` reads so far; a form asks
+/// it before the query is whole. A secret column is not there, for a person.
+#[cfg(feature = "console")]
+pub(crate) fn fits(
+    q: &DynQuerySpec,
+    known: &[DynModelSpec],
+    piece: crate::text::Asked<'_>,
+) -> Result<(), String> {
+    let specs = specs_of(q, |t| known.iter().find(|s| s.table == *t))?;
+    let names = Names::Places;
+    let specs = &specs[..];
+    let one = Lowering { q, specs, names };
+    let source = |j: Option<&str>, n: &str| one.shown(j, n);
+    match piece {
+        crate::text::Asked::Value(e) => lower(e, &source).map(drop),
+        crate::text::Asked::Test(c) => lower_condition(c, &source).map(drop),
+    }
+}
+
+/// The type of `e`, also of a column no formula takes.
+#[cfg(feature = "console")]
+pub(crate) fn type_of(
+    q: &DynQuerySpec,
+    known: &[DynModelSpec],
+    e: &DynExpr,
+) -> Option<crate::DynType> {
+    let specs = specs_of(q, |t| known.iter().find(|s| s.table == *t)).ok()?;
+    let names = Names::Places;
+    let specs = &specs[..];
+    let one = Lowering { q, specs, names };
+    let source = |j: Option<&str>, n: &str| one.shown(j, n);
+    let is = match e {
+        DynExpr::Column(c) => one.shown(None, c.as_str())?.holds,
+        DynExpr::Joined { join, column } => one.shown(Some(join.as_str()), column.as_str())?.holds,
+        e => lower(e, &source).ok()?.1,
+    };
+    Some(is.ty)
 }

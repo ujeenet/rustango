@@ -205,7 +205,7 @@ impl AdminViewCtx {
     /// too: ask before a write that needs a codename of your own.
     #[must_use]
     pub fn read_only(&self, table: &str) -> bool {
-        self.state.config.read_only(table)
+        self.state.read_only(table)
     }
 
     /// Whether the user may read the audit log, its rows of this table at least.

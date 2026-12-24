@@ -4,11 +4,16 @@
 mod columns;
 mod formula;
 mod history;
+mod home;
 mod import;
 mod parts;
+mod questions;
+mod queue;
 mod rows;
 mod sharing;
 mod table;
+#[cfg(feature = "schedules")]
+mod timetable;
 
 use std::sync::OnceLock;
 
@@ -27,11 +32,16 @@ use tera::{Context, Tera};
 
 pub(super) use rows::{about_rows, buttons};
 
+use super::rights::Person;
 use super::words::{explain, step_text};
 use super::{rights, Console, INSTALLED};
-use crate::{DynIdent, DynModelError, DynModelSpec, DynState, DynStep, DynTable, TableEditor};
+use crate::{
+    DynIdent, DynModelError, DynModelSpec, DynState, DynStep, DynTable, DynUpload, TableEditor,
+};
 
 const TABLE: &str = DynTable::SCHEMA.table;
+/// The start page.
+const HOME: &str = "Warehouse";
 
 macro_rules! routes {
     ($($method:ident $suffix:literal $perm:literal $label:literal => $handler:path;)*) => {$(
@@ -49,9 +59,11 @@ macro_rules! routes {
 }
 
 routes! {
-    GET "" "view" "Tables" => table::list;
+    GET "" "view" "Warehouse" => home::show;
     GET "new" "add" "New table" => table::new_form;
     POST "new" "add" "" => table::create;
+    GET "new-view" "add" "" => questions::new_form;
+    POST "new-view" "add" "" => questions::create;
     GET "new-link" "add" "" => parts::link_form;
     POST "new-link" "add" "" => parts::link;
     GET "{id}" "view" "" => table::detail;
@@ -61,6 +73,10 @@ routes! {
     POST "{id}/drop" "delete" "" => table::drop_it;
     POST "{id}/finish" "view" "" => table::finish;
     POST "{id}/undo" "view" "" => table::undo;
+    GET "{id}/query" "change" "" => questions::change_form;
+    POST "{id}/query" "change" "" => questions::change;
+    POST "{id}/refresh" "change" "" => questions::refresh;
+    POST "{id}/when" "change" "" => questions::when;
     POST "{id}/sharing" "change" "" => sharing::save;
     GET "{id}/new-column" "change" "" => columns::new_form;
     POST "{id}/new-column" "change" "" => columns::create;
@@ -215,8 +231,20 @@ impl Page {
         }
     }
 
-    /// The table the URL names, to change it: finished, and opened by this user.
+    /// The table the URL names, to change its columns. Those of a view or a
+    /// summary table come from its question.
     async fn table(&self) -> Result<Table, Response> {
+        let t = self.object().await?;
+        if t.spec.source.is_none() {
+            return Ok(t);
+        }
+        let why = "Its columns come from its question. Change the question.";
+        Err(alert(&self.ctx, StatusCode::CONFLICT, why))
+    }
+
+    /// The table, view or summary table the URL names, to change it: finished,
+    /// and opened by this user.
+    async fn object(&self) -> Result<Table, Response> {
         let (row, _) = self.row().await?;
         if row.state != DynState::Ready {
             let why = "The last change of this table is not finished. Open the table and press \
@@ -237,6 +265,13 @@ impl Page {
         }))
     }
 
+    /// Who gave a file may see its import, and a superuser.
+    fn owns(&self, upload: &DynUpload) -> bool {
+        let who = self.who.as_ref();
+        let person = json!(Person::of(&self.parts));
+        who.is_none_or(|w| w.is_superuser) || upload.person == person
+    }
+
     /// Losing rows, or a column of them, needs the right to delete rows too.
     fn may_lose(&self, table: &str) -> bool {
         self.ctx.holds(table, "delete")
@@ -247,7 +282,9 @@ impl Page {
         let all = self.all().await?;
         let ready = all.iter().filter(|t| t.state == DynState::Ready);
         let spec = |t: &DynTable| Some((self.label(t), t.table_spec().ok()?));
-        Ok(ready.filter_map(spec).collect())
+        // The rows of a summary table are other ones after each refresh.
+        let kept = |(_, spec): &(String, DynModelSpec)| spec.source.is_none();
+        Ok(ready.filter_map(spec).filter(kept).collect())
     }
 
     /// The name for people.
@@ -256,6 +293,10 @@ impl Page {
             "" => self.console.specs.caption(&t.name),
             label => label.to_owned(),
         }
+    }
+
+    fn home(&self) -> AdminCrumb {
+        AdminCrumb::new(HOME, self.url(""))
     }
 
     fn url(&self, path: &str) -> String {
@@ -274,9 +315,12 @@ impl Page {
         };
         let mut by: Vec<String> = by
             .iter()
-            .map(|b| match b.strip_prefix("table ") {
-                Some(t) if !self.ctx.holds(t, "view") => "a table you may not see".to_owned(),
-                _ => b.clone(),
+            .map(|b| {
+                let kinds = ["table ", "view ", "summary table "];
+                match kinds.iter().find_map(|k| b.strip_prefix(k)) {
+                    Some(t) if !self.ctx.holds(t, "view") => "a table you may not see".to_owned(),
+                    _ => b.clone(),
+                }
             })
             .collect();
         by.dedup();
@@ -296,7 +340,7 @@ impl Page {
     fn render(&self, template: &str, title: &str, values: Value) -> Answer {
         let crumbs = match template {
             "list.html" => Vec::new(),
-            _ => vec![AdminCrumb::new("Tables", self.url(""))],
+            _ => vec![self.home()],
         };
         self.draw(template, title, crumbs, values, StatusCode::OK)
     }
@@ -317,7 +361,7 @@ impl Page {
         let (status, error) = wrong.map_or((StatusCode::OK, None), |(s, e)| (s, Some(e)));
         values["error"] = json!(error);
         let crumbs = vec![
-            AdminCrumb::new("Tables", self.url("")),
+            self.home(),
             AdminCrumb::new(self.label(t), self.url_of(t, "")),
         ];
         self.draw(template, title, crumbs, values, status)
@@ -348,8 +392,11 @@ impl Page {
     async fn done(&self, row: &DynTable, op: AuditOp) -> Answer {
         let last = self.tables.history(&row.name, 1).await.unwrap_or_default();
         let steps = last.first().map(|c| steps_of(&c.steps)).unwrap_or_default();
-        let said: Vec<String> = steps.iter().map(step_text).collect();
+        let say = |s| step_text(s, table::what_is(&row.kind));
+        let said: Vec<String> = steps.iter().map(say).collect();
         rights::record(row, op, &said.join(", "), self.pool()).await;
+        #[cfg(feature = "schedules")]
+        timetable::follow(self, row).await;
         // 303, so a reload does not post again.
         let to = match (row.state == DynState::Dropped, op) {
             (true, _) => self.url("?_notice=deleted"),
@@ -417,6 +464,10 @@ fn fill(name: &str, values: &Value) -> Result<String, tera::Error> {
             "calculated.html",
             "column_end.html",
             "formula.html",
+            "formula_help.html",
+            "question.html",
+            "question_from.html",
+            "question_card.html",
             "drop_column.html",
             "index.html",
             "rule.html",
@@ -441,8 +492,8 @@ fn alert(ctx: &AdminViewCtx, status: StatusCode, why: &str) -> Response {
         .push(AdminHtml::text(why))
         .push(AdminHtml::trusted(r#"</p></div><p><a href=""#))
         .push(AdminHtml::text(&ctx.url(&format!("/{TABLE}"))))
-        .push(AdminHtml::trusted(r#"">All tables</a></p>"#));
-    ctx.render(AdminPage::new("Tables", body).with_status(status))
+        .push(AdminHtml::trusted(r#"">Back to the start page</a></p>"#));
+    ctx.render(AdminPage::new(HOME, body).with_status(status))
 }
 
 fn id_of(row: &DynTable) -> i64 {

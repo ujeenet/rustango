@@ -3,6 +3,7 @@
 
 mod form;
 mod pages;
+mod question;
 #[cfg(test)]
 mod restore_tests;
 mod rights;
@@ -30,7 +31,7 @@ use super::{DynModelError, DynSpecs, DynTable, TableRules};
 /// The console of this process, once [`Console::install`] ran.
 static INSTALLED: OnceLock<Console> = OnceLock::new();
 
-/// People make tables in the admin, on the page "Tables", and work with the
+/// People make tables in the admin, on the page "Warehouse", and work with the
 /// rows at `<admin>/{table}`.
 ///
 /// `dyn_table.view` and `dyn_table.add` open the pages; `{table}.view` and the
@@ -51,6 +52,9 @@ pub struct Console {
     /// Where the files of an import wait.
     files: Option<BoxedStorage>,
     max_upload: usize,
+    /// Those that refresh summary tables.
+    #[cfg(feature = "schedules")]
+    schedules: Option<rustango_schedules::Schedules>,
 }
 
 impl std::fmt::Debug for Console {
@@ -82,6 +86,8 @@ impl Console {
             rules,
             files: None,
             max_upload: 20 << 20,
+            #[cfg(feature = "schedules")]
+            schedules: None,
         })
     }
 
@@ -100,6 +106,20 @@ impl Console {
     pub fn max_upload(mut self, bytes: usize) -> Self {
         self.max_upload = bytes;
         self
+    }
+
+    /// Let people give a summary table a timetable: every hour, day or week.
+    /// Give it the `schedules` your app installs, with
+    /// `.task::<RefreshSummary>()` among their jobs.
+    #[cfg(feature = "schedules")]
+    #[must_use]
+    pub fn schedules(mut self, schedules: &rustango_schedules::Schedules) -> Self {
+        self.schedules = Some(schedules.clone());
+        self
+    }
+
+    fn can_import(&self) -> bool {
+        self.files.is_some()
     }
 
     /// Turn the pages on in every admin of this process.
@@ -172,6 +192,7 @@ impl AdminTables for Console {
                 label: t.label,
                 rules: t.model.links.rules.clone(),
                 linked: t.linked,
+                read_only: t.model.is_read_only(),
             }))
         })
     }
@@ -195,7 +216,7 @@ impl AdminTables for Console {
         Box::pin(pages::about_rows(self, table, page, pool, req))
     }
 
-    fn buttons(&self, table: &str, ctx: &AdminViewCtx) -> Vec<AdminButton> {
+    fn buttons(&self, table: &AdminTable, ctx: &AdminViewCtx) -> Vec<AdminButton> {
         pages::buttons(table, ctx)
     }
 }

@@ -598,8 +598,8 @@ audit log. Without the add-on, nothing changes.
 - **Rights.** A table `ud_parts` needs `ud_parts.view`, `ud_parts.add`,
   `ud_parts.change` and `ud_parts.delete`, like any model. Without
   `ud_parts.view` the page is a 404, as if there were no such table.
-- **Sidebar.** The group "Data" has the page **Tables** and up to 50 tables that this
-  person may view. With more, a last line leads to the page **Tables**, which lists them all.
+- **Sidebar.** The group "Data" has the page **Warehouse** and up to 50 tables that this
+  person may view. With more, a last line leads to the page **Warehouse**, which lists them all.
 - **Links.** The form shows the rows of the linked table by name. If this person may not view
   that table, the field is closed and says why.
 - **Cost.** Each admin page reads the names of the tables once. Without the console it reads nothing.

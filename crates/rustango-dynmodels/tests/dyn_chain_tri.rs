@@ -8,12 +8,14 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use rustango::manage::migrate::run_with_writer;
+use rustango::migrate::library::{Library, SyncReport};
 use rustango::sql::Pool;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 use rustango::testkit::matrix::{Backend, Needs, ScratchDb};
 use rustango::Auto;
 use rustango_dynmodels::{
     sync_migrations, DynColumn, DynIdent, DynModelSpec, ReflectOptions, TableEditor, TableRules,
+    MIGRATIONS,
 };
 
 async fn manage(pool: &Pool, dir: &Path, args: &[&str]) -> String {
@@ -48,13 +50,22 @@ async fn a_table_is_made(pool: &Pool, dir: &Path, make: &[&str]) {
     assert!(e.model("ud_t", ReflectOptions::default()).await.is_ok());
 }
 
+/// The crate's files, with those of the crate it builds on.
+async fn synced(dir: &Path, pool: &Pool) -> SyncReport {
+    #[cfg(feature = "schedules")]
+    rustango_schedules::sync_migrations(dir, pool)
+        .await
+        .unwrap();
+    sync_migrations(dir, pool).await.unwrap()
+}
+
 /// Sync into a fresh project, migrate, and make a table.
 async fn a_synced_project_makes_tables(pool: &Pool) {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path().join("migrations");
-    let first = sync_migrations(&dir, pool).await.unwrap();
+    let first = synced(&dir, pool).await;
     assert!(!first.written.is_empty() && !first.marker_only, "{first:?}");
-    let again = sync_migrations(&dir, pool).await.unwrap();
+    let again = synced(&dir, pool).await;
     assert!(again.written.is_empty(), "in place");
     manage(pool, &dir, &["dbmigrate", "apply"]).await;
     a_table_is_made(pool, &dir, &["dbmigrate", "make", "--check"]).await;
@@ -90,16 +101,9 @@ pub struct OldTable {
 async fn an_older_database_moves_on(pool: &Pool) {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path().join("migrations");
-    let written = sync_migrations(&dir, pool).await.unwrap().written;
-    let newer = |p: &&std::path::PathBuf| {
-        let name = p.file_name().unwrap().to_string_lossy();
-        name.ends_with(".json") && name.starts_with("000") && *name >= *"0003"
-    };
-    let newer: Vec<_> = written.iter().filter(newer).collect();
-    assert!(!newer.is_empty(), "{written:?}");
-    for file in newer {
-        std::fs::remove_file(file).unwrap();
-    }
+    assert!(MIGRATIONS[1].0.starts_with("0002") && MIGRATIONS.len() > 2);
+    let older = Library::new("rustango-dynmodels", "0.0.9", &MIGRATIONS[..2]).unwrap();
+    older.sync_on(&dir, pool).await.unwrap();
     manage(pool, &dir, &["dbmigrate", "apply"]).await;
     let id = DynColumn::id(DynIdent::column("id").unwrap());
     let spec = DynModelSpec::new(DynIdent::new("ud_old").unwrap(), vec![id]);
@@ -119,7 +123,7 @@ async fn an_older_database_moves_on(pool: &Pool) {
     };
     old.insert(pool).await.unwrap();
 
-    sync_migrations(&dir, pool).await.unwrap();
+    synced(&dir, pool).await;
     manage(pool, &dir, &["dbmigrate", "apply"]).await;
     let e = TableEditor::new(&TableRules::new("ud_").unwrap(), pool).unwrap();
     let kept = e.get("ud_old").await.unwrap();
@@ -136,7 +140,7 @@ async fn an_engine_v1_project_makes_tables(pool: &Pool) {
     let dir = project.path().join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
     if Needs::EngineV2.unmet(pool, "the crate's files").await {
-        let synced = sync_migrations(&dir, pool).await.unwrap();
+        let synced = synced(&dir, pool).await;
         assert!(
             synced.server_v1_only && synced.written.is_empty(),
             "{synced:?}"

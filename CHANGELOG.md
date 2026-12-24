@@ -84,12 +84,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
+- The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. A view or a summary table is a list to read there, with sort, filters and export. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
 - Totals over a formula: `sum(Sale::price.f() * Sale::qty)`, also with a joined column. Whole numbers are 64 bits wide on every database, and past that an error; a `Decimal` stays exact. Mixing a `Decimal` with a float is refused.
 - `bucket(x, DateKind::Month)`: date buckets for day, week, month, quarter and year, in UTC or a fixed offset, with the first day of the week you name. `.dates()` takes weeks and quarters too.
 - `.group_by_expr("month", expr)` groups by an expression and returns its value.
 - `decimal_div(a, b)`: a decimal division with 10 places, the same on every database, and `NULL` for a zero divisor.
-- `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks, calculated columns and a history. Queries follow relations, and many rows are written in one call. CSV files are imported and exported. Saved questions are views, and summary tables keep an answer that a job refreshes. New guide: `docs/data-warehouse.md`.
+- `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks, calculated columns and a history. Queries follow relations, and many rows are written in one call. CSV files are imported and exported. Saved questions are views, and summary tables keep an answer that a job refreshes. People do all of it on the admin page "Warehouse", also the questions, in one form. New guide: `docs/data-warehouse.md`.
 - `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.

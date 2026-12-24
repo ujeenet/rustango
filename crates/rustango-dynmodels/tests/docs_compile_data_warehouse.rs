@@ -6,7 +6,8 @@
     feature = "sqlite",
     feature = "tenancy",
     feature = "jobs",
-    feature = "console"
+    feature = "console",
+    feature = "schedules"
 ))]
 #![allow(unused, dead_code, clippy::all)]
 
@@ -32,6 +33,7 @@ use b_8c90e347 as imported;
 use b_9e0eaf82 as join;
 use b_a06f003a as rows;
 use b_a3fe83f4 as link;
+use b_a6795341 as timetables;
 use b_ac2441bb as formula;
 use b_b53ceb00 as setup;
 use b_b5c501e6 as pages;
@@ -184,6 +186,14 @@ async fn the_story_runs() {
     pages::turn_the_pages_on().unwrap();
     let again = pages::turn_the_pages_on();
     assert!(matches!(again, Err(DynModelError::ConsoleInstalled)));
+    // All of it but the last line, as the pages are on already.
+    use rustango::jobs::DatabaseJobQueue;
+    DatabaseJobQueue::ensure_table(&pool).await.unwrap();
+    let queue = DatabaseJobQueue::with_workers(pool.clone(), 1);
+    let disk = std::sync::Arc::new(rustango::storage::InMemoryStorage::default());
+    let on = timetables::with_timetables(&queue, disk).await;
+    let on = on.unwrap_err().downcast::<DynModelError>().unwrap();
+    assert!(matches!(*on, DynModelError::ConsoleInstalled), "{on}");
 }
 
 #[tokio::test]

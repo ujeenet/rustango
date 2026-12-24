@@ -96,7 +96,7 @@ fn admin_pages() -> Result<(), DynModelError> {
 }
 ```
 
-Try it: `cargo run --example console --features sqlite,admin-staff`. Then open <http://127.0.0.1:8098/admin/dyn_table>.
+Try it: `cargo run --example console --features sqlite,admin-staff,schedules`. Then open <http://127.0.0.1:8098/admin/dyn_table>.
 
 ## More
 

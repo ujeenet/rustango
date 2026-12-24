@@ -101,7 +101,7 @@ fn entry(c: &DynChange) -> Entry {
     };
     let say = |s: &DynStep| match s.names().into_iter().any(secret) {
         true => "Changed something about a hidden column".to_owned(),
-        false => step_text(s),
+        false => step_text(s, table::what_is(&c.kind)),
     };
     let said: Vec<String> = steps_of(&c.steps).iter().map(say).collect();
     Entry {

@@ -2414,7 +2414,8 @@ impl ModelSchema {
     }
 
     /// `order` plus each primary-key column it lacks, ascending, so rows
-    /// tied on the sort keys come back in the same order on every page.
+    /// tied on the sort keys come back in the same order on every page. A
+    /// model without a key has only its default order for that.
     #[must_use]
     #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
     pub(crate) fn with_pk_tiebreak(
@@ -2424,6 +2425,16 @@ impl ModelSchema {
         for pk in self.fields.iter().filter(|f| f.primary_key) {
             if !order.iter().any(|o| o.column_name() == Some(pk.column)) {
                 order.push(super::OrderItem::column(pk.column, false));
+            }
+        }
+        if self.primary_key().is_none() {
+            for (name, desc) in self.default_order {
+                let Some(f) = self.field(name).or_else(|| self.field_by_column(name)) else {
+                    continue;
+                };
+                if !order.iter().any(|o| o.column_name() == Some(f.column)) {
+                    order.push(super::OrderItem::column(f.column, *desc));
+                }
             }
         }
         order

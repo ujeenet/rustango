@@ -2439,6 +2439,7 @@ dependencies = [
  "futures-util",
  "rust_decimal",
  "rustango",
+ "rustango-schedules",
  "serde",
  "serde_json",
  "tempfile",

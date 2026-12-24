@@ -6,15 +6,15 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, Multipart};
 use rustango::__dynmodels::{admin_rows, app_judges_rows};
 use rustango::core::{Column as _, FieldSchema, Relation, WhereExpr};
-use rustango::jobs::{Dispatch, JobSink as _};
-use rustango::sql::{atomic, FetcherPool as _};
+use rustango::sql::FetcherPool as _;
 use rustango::storage::uploads::{save_uploads, UploadConfig, UploadError};
 use rustango::Auto;
 
-use super::super::rights::Person;
 use super::super::uploads::{
-    self, csv_text, delimiter, find, turn, Choices, ImportRows, Stop, FOLDER, JUDGED, SPLITS,
+    self, csv_text, delimiter, find, turn, Choices, ImportRows, Stop, FOLDER, IMPORTS, JUDGED,
+    SPLITS,
 };
+use super::queue::Queue;
 use super::rows::{splits, Rows};
 use super::*;
 use crate::tables::since::last_change;
@@ -29,48 +29,6 @@ const TOLD: usize = 20;
 const SILENT: chrono::Duration = chrono::Duration::minutes(10);
 /// What a form has around its file.
 const AROUND: usize = 64 << 10;
-
-/// The queue of the database this admin works on.
-enum Queue {
-    One(Arc<rustango::jobs::DatabaseJobQueue>),
-    #[cfg(feature = "tenancy")]
-    Tenant(Arc<rustango::jobs::TenantQueue>),
-}
-
-impl Queue {
-    fn of(page: &Page) -> Option<Self> {
-        let known = &page.parts.extensions;
-        #[cfg(feature = "tenancy")]
-        if page.ctx.is_tenant_admin() {
-            let queue = known.get::<rustango::jobs::TenantJobs>()?.on(&page.ctx);
-            queue.tenant()?;
-            return Some(Self::Tenant(Arc::new(queue)));
-        }
-        let queue = known.get::<Arc<rustango::jobs::DatabaseJobQueue>>()?;
-        Some(Self::One(Arc::clone(queue)))
-    }
-
-    async fn push(&self, job: &ImportRows) -> Result<(), String> {
-        let pushed = match self {
-            Self::One(queue) => queue.enqueue(job, Dispatch::now()).await,
-            #[cfg(feature = "tenancy")]
-            Self::Tenant(queue) => queue.enqueue(job, Dispatch::now()).await,
-        };
-        pushed.map(drop).map_err(|e| e.to_string())
-    }
-}
-
-/// Why a job was not queued.
-enum Stuck {
-    Database(DynModelError),
-    Queue(String),
-}
-
-impl From<rustango::sql::ExecError> for Stuck {
-    fn from(e: rustango::sql::ExecError) -> Self {
-        Self::Database(e.into())
-    }
-}
 
 /// `n` bytes for people.
 fn size_text(n: usize) -> String {
@@ -96,7 +54,11 @@ impl Rows {
             let why = "You may not add rows to this table.";
             return Err(alert(&self.page.ctx, StatusCode::FORBIDDEN, why));
         }
-        if app_judges_rows(&self.row.name) {
+        if self.model.is_read_only() {
+            let why = "These rows are the answer of a question, so nobody adds one.";
+            return Err(alert(&self.page.ctx, StatusCode::CONFLICT, why));
+        }
+        if app_judges_rows(&self.row.name, &IMPORTS) {
             return Err(alert(&self.page.ctx, StatusCode::FORBIDDEN, JUDGED));
         }
         let post = req.method() == Method::POST;
@@ -111,7 +73,7 @@ impl Rows {
             Err(_) => Ok(None),
         };
         let found = found.map_err(|e| self.page.refused(&e))?;
-        let mine = |u: &DynUpload| u.table_id == id_of(&self.row) && self.is_mine(u);
+        let mine = |u: &DynUpload| u.table_id == id_of(&self.row) && self.page.owns(u);
         let Some(upload) = found.filter(mine) else {
             return Err(self
                 .page
@@ -126,13 +88,6 @@ impl Rows {
         }
         self.page.read_form(req).await?;
         self.act(upload).await
-    }
-
-    /// Who uploaded a file may see it, and a superuser.
-    fn is_mine(&self, upload: &DynUpload) -> bool {
-        let who = self.page.who.as_ref();
-        let person = json!(Person::of(&self.page.parts));
-        who.is_none_or(|w| w.is_superuser) || upload.person == person
     }
 
     fn url_of(&self, upload: &DynUpload) -> String {
@@ -542,29 +497,12 @@ impl Rows {
         upload.why = String::new();
         upload.done = 0;
         let to = self.url_of(&upload);
-        let pool = self.page.pool().clone();
-        let queued = atomic(self.page.pool(), move |_tx| {
-            Box::pin(async move {
-                // Another click was faster: one job is enough.
-                if turn(&upload, was, &pool).await.map_err(Stuck::Database)? {
-                    let job = ImportRows {
-                        upload: uploads::id_of(&upload),
-                    };
-                    queue.push(&job).await.map_err(Stuck::Queue)?;
-                }
-                Ok::<_, Stuck>(())
-            })
-        });
-        queued.await.map_err(|e| match e {
-            Stuck::Database(e) => self.page.refused(&e),
-            Stuck::Queue(e) => {
-                tracing::error!(target: "rustango::dynmodels", error = %e, "an import");
-                let why =
-                    "The import could not be queued. Is `Console::jobs` called for the queue \
-                           of this app? The log has the reason.";
-                alert(&self.page.ctx, StatusCode::SERVICE_UNAVAILABLE, why)
-            }
-        })?;
+        let job = ImportRows {
+            upload: uploads::id_of(&upload),
+        };
+        // Another click was faster: one job is enough.
+        let note = move |pool: Pool| async move { turn(&upload, was, &pool).await };
+        self.page.queue(queue, job, note).await?;
         Ok(Redirect::to(&to).into_response())
     }
 
@@ -600,7 +538,7 @@ fn is_silent(upload: &DynUpload) -> bool {
     runs && last.is_some_and(|t| *t < chrono::Utc::now() - SILENT)
 }
 
-fn state_text(state: State) -> &'static str {
+pub(super) fn state_text(state: State) -> &'static str {
     match state {
         State::Draft => "Columns not chosen yet",
         State::Waiting => "Waiting",

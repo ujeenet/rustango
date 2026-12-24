@@ -39,6 +39,11 @@ impl RuntimeTables {
         page.filter(|p| p.model.table == table)
     }
 
+    /// Whether nobody writes the rows of `table`.
+    pub(crate) fn read_only(&self, table: &str) -> bool {
+        self.page(table).is_some_and(|p| p.read_only)
+    }
+
     /// The name people gave to `table`.
     pub(crate) fn label(&self, table: &str) -> Option<&str> {
         self.page(table).map(|p| p.label.as_str())
@@ -227,11 +232,11 @@ pub(crate) fn buttons(
     model: &'static ModelSchema,
     query: &str,
 ) -> Vec<serde_json::Value> {
-    if state.runtime.page(model.table).is_none() {
+    let Some(page) = state.runtime.page(model.table) else {
         return Vec::new();
-    }
+    };
     let ctx = AdminViewCtx::admitted(state.clone(), model.table, &parts.extensions);
-    let buttons = finder(state).map(|f| f.buttons(model.table, &ctx));
+    let buttons = finder(state).map(|f| f.buttons(page, &ctx));
     let link = |b: AdminButton| {
         let query = query.trim_start_matches('&');
         let query = match b.filtered && !query.is_empty() {

@@ -291,13 +291,17 @@ impl DynSpecs {
         Ok(now.is_none_or(|r| r.changing || r.version != version))
     }
 
-    async fn view_of(&self, row: &SpecRow, pool: &Pool) -> Result<Option<DynView>, DynModelError> {
-        let spec = &row.spec;
-        let opts = match spec.source {
+    /// The options that fit `spec`.
+    fn options_of(&self, spec: &DynModelSpec) -> ReflectOptions {
+        match spec.source {
             Some(_) => self.opts.clone().for_answer(spec),
             None => self.opts.clone(),
-        };
-        let model = match DynModel::from_spec(spec, opts, pool).await {
+        }
+    }
+
+    async fn view_of(&self, row: &SpecRow, pool: &Pool) -> Result<Option<DynView>, DynModelError> {
+        let spec = &row.spec;
+        let model = match DynModel::from_spec(spec, self.options_of(spec), pool).await {
             Ok(model) => model,
             Err(e) => return Err(self.explain(row, e, pool).await),
         };
@@ -444,10 +448,6 @@ impl DynSpecs {
         let Some(row) = self.row(name, pool).await? else {
             return Ok(None);
         };
-        // The pages could write to it: a query makes its rows.
-        if row.spec.source.is_some() {
-            return Ok(None);
-        }
         let mut others: Vec<&str> = row.spec.targets().filter(|to| *to != name).collect();
         others.sort_unstable();
         others.dedup();
@@ -463,7 +463,8 @@ impl DynSpecs {
             Some((c.name.to_string(), to.to_owned(), key(to)?))
         });
         let links = links.collect();
-        let model = DynModel::for_admin(&row.spec, self.opts.clone(), links, pool).await;
+        let opts = self.options_of(&row.spec);
+        let model = DynModel::for_admin(&row.spec, opts, links, pool).await;
         let model = match model {
             Ok(model) => model,
             Err(e) => match self.explain(&row, e, pool).await {

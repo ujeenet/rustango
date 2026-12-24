@@ -3,7 +3,7 @@
 
 #[cfg(all(test, feature = "sqlite"))]
 mod answer_tests;
-mod ask;
+pub(crate) mod ask;
 mod change;
 mod command;
 #[cfg(all(test, feature = "sqlite"))]
@@ -19,7 +19,7 @@ mod live_tests;
 mod lower;
 mod models;
 mod reader;
-mod refresh;
+pub(crate) mod refresh;
 mod rights;
 mod sheet;
 pub(crate) mod since;
@@ -612,7 +612,9 @@ impl TableEditor {
         let id = self.get(name.as_str()).await?.id.get().copied();
         let mine = DynRefresh::summary_id.eq(id.unwrap_or_default());
         let rows = DynRefresh::objects().where_(mine).fetch(self.pool());
-        Ok(rows.await?.into_iter().next())
+        // A note without a start only says when to refresh.
+        let begun = |r: &DynRefresh| r.started_at.is_some();
+        Ok(rows.await?.into_iter().find(begun))
     }
 
     /// Whether the table is still what its spec says, down to the formulas of

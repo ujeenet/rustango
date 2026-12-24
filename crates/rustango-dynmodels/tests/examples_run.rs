@@ -7,7 +7,7 @@
 mod calculate;
 #[path = "../examples/change_table.rs"]
 mod change_table;
-#[cfg(feature = "admin-staff")]
+#[cfg(all(feature = "admin-staff", feature = "schedules"))]
 #[path = "../examples/console.rs"]
 #[allow(dead_code)] // Its `main` serves until it is stopped.
 mod console;
@@ -57,8 +57,8 @@ fn change_table_runs() {
     change_table::main().unwrap();
 }
 
-/// The console's site is up, and its login guards the page "Tables".
-#[cfg(feature = "admin-staff")]
+/// The console's site is up, and its login guards the page "Warehouse".
+#[cfg(all(feature = "admin-staff", feature = "schedules"))]
 #[tokio::test]
 async fn console_serves_its_admin() {
     use tower::ServiceExt as _;

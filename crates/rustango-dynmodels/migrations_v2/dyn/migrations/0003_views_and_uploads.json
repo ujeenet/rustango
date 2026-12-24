@@ -26,6 +26,11 @@
       "table": {
         "fields": [
           {
+            "column": "after_import",
+            "nullable": false,
+            "ty": "bool"
+          },
+          {
             "column": "error",
             "max_length": 500,
             "nullable": true,

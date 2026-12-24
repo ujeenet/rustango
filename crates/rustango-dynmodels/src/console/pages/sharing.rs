@@ -12,6 +12,9 @@ pub(super) const CHOICES: [(&str, &str); 4] = [
     ("all", "See, add, change and delete rows"),
 ];
 
+/// Those for a view or a summary table: nobody writes its rows.
+pub(super) const READ_CHOICES: [(&str, &str); 2] = [CHOICES[0], CHOICES[1]];
+
 /// The rights a choice stands for; `None` for a word that changes nothing.
 fn actions(choice: &str) -> Option<&'static [&'static str]> {
     match choice {
@@ -263,7 +266,7 @@ pub(super) async fn share_new(page: &Page, table: &str) -> Result<(), String> {
 
 /// Save the choices of the table's own page.
 pub(super) async fn save(page: Page) -> Answer {
-    let t = page.table().await?;
+    let t = page.object().await?;
     let saved = write(&page, &t.row.name, false).await;
     saved.map_err(|(status, why)| alert(&page.ctx, status, &why))?;
     let to = match page_asked(&page) {

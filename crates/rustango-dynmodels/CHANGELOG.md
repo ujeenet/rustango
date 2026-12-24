@@ -9,7 +9,7 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Added
 
-- `Console` (feature `console`): people make tables on the admin page "Tables", with typed columns and links to other
+- `Console` (feature `console`): people make tables on the admin page "Warehouse", with typed columns and links to other
   tables, and work with the rows in the admin's own pages. The maker gets the new table's four codenames. Each write is in
   the audit log, and secret columns are on no page. `Console::sync_permissions` lists the codenames of tables made in code.
   The feature `admin-staff` adds staff logins.
@@ -22,6 +22,13 @@ The first version as a crate of its own. It needs rustango 0.99.
   `manage dynmodels sync` and migrate.
 - The import asks for the person's rights again before the first row and on each new try, and follows a table or a column
   that got another name. A table with the app's own rules for single rows has no import.
+- The admin asks questions: people make a view or a summary table in one form, with links to follow, columns, formulas,
+  date groups, totals, filters, order and a limit, and look at the first 20 rows before they save. A person asks only the
+  tables they may view, and none with the app's own rules for single rows. The answer has a list to read, sort, filter and
+  export, and no page that writes.
+- A summary table is refreshed on its page: now, after an import, or every hour, day or week with the feature `schedules`
+  and `Console::schedules`. The page tells the last refresh and why one failed. `Console::jobs` runs the refreshes too.
+- The start page "Warehouse" lists tables, views, summary tables and the newest imports, with what runs or failed on top.
 - The admin exports the rows a list shows as a CSV file, safe to open in a spreadsheet. It is sent while it is read.
 - A wrong row of a `CsvReport` says why in plain words, not in those of the database.
 - The history on a table's page also shows who was let in and who was not any more, read from the audit log, to people who

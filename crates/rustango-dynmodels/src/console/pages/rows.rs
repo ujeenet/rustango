@@ -1,22 +1,23 @@
 //! The pages about all rows of one table, at `<admin>/{table}/__data/…`.
 
 use futures_util::stream;
-use rustango::__dynmodels::{admin_rows, app_judges_rows, AdminButton, AdminRows};
+use rustango::__dynmodels::{admin_rows, app_judges_rows, AdminButton, AdminRows, AdminTable};
 use rustango::core::ModelSchema;
 
-use super::super::uploads::{delimiter, SPLITS};
+use super::super::uploads::{delimiter, IMPORTS, SPLITS};
 use super::*;
 use crate::{CsvExport, DynModel};
 
 /// The buttons above the rows of `table`.
-pub(in super::super) fn buttons(table: &str, ctx: &AdminViewCtx) -> Vec<AdminButton> {
+pub(in super::super) fn buttons(table: &AdminTable, ctx: &AdminViewCtx) -> Vec<AdminButton> {
     let button = |label, page, filtered| AdminButton {
         label,
         page,
         filtered,
     };
     let mut all = Vec::new();
-    if ctx.holds(table, "add") && !app_judges_rows(table) {
+    let name = table.model.table;
+    if !table.read_only && ctx.holds(name, "add") && !app_judges_rows(name, &IMPORTS) {
         all.push(button("Import", "import", false));
     }
     all.push(button("Export", "export", true));

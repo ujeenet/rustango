@@ -600,7 +600,7 @@ pub fn admin_pages() -> Result<(), DynModelError> {
 }
 ```
 
-The sidebar now has the entry **Tables**, under **Data**. Click **New table**, name it, fill
+The sidebar now has the entry **Warehouse**, under **Data**. Click **New table**, name it, fill
 in one line for each column, and press **Create table**. The page of the new table has the
 button **Add row**. Its rows are at `/admin/ud_parts`. On the same page people change, share,
 rename and drop the table. [The warehouse guide](data-warehouse.md#in-the-admin-click-a-table-together)

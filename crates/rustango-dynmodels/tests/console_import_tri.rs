@@ -13,15 +13,15 @@ use fixture::Site;
 use rustango::auth::object_permissions::ObjectPermission;
 use rustango::auth::permissions::{set_user_perm, Grantor};
 use rustango::auth::User;
-use rustango::core::{Column as _, Model as _};
+use rustango::core::Column as _;
 use rustango::jobs::{DatabaseJobQueue, TenantJobs};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::storage::Storage as _;
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_dynmodels::{
-    DataLoss, DynChange, DynColumn, DynIdent, DynImport, DynModelSpec, DynOnDelete, DynTable,
-    DynType, DynUpload, DynUploadState, TableEditor,
+    DataLoss, DynColumn, DynIdent, DynModelSpec, DynOnDelete, DynType, DynUpload, DynUploadState,
+    TableEditor,
 };
 use serde_json::Value;
 
@@ -34,13 +34,7 @@ static STORAGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// and the queue the admins of `tt` use.
 async fn world<DB: TenantDb>(tt: &TwoTenants<DB>) -> (Pool, TenantJobs) {
     let console = fixture::console();
-    let shapes = [
-        DynTable::SCHEMA,
-        DynChange::SCHEMA,
-        DynImport::SCHEMA,
-        DynUpload::SCHEMA,
-    ];
-    tt.create_tables(&shapes).await.unwrap();
+    tt.create_tables(&fixture::own_tables()).await.unwrap();
     for side in [Side::A, Side::B] {
         let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
         DatabaseJobQueue::ensure_table(&ddl).await.unwrap();
@@ -390,7 +384,7 @@ async fn a_renamed_table_gets_the_rest<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let rows: String = (100..700).map(|n| format!("{n},x\n")).collect();
     // The last line has an open quote; then the file is mended.
     let (broken, good) = (
-        format!("code,name\n{rows}ro,\"Ro\n"),
+        format!("code,name\n{rows}ro,\"Rom\n"),
         format!("code,name\n{rows}ro,Rome\n"),
     );
     let half = async || {

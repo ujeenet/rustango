@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rustango::__dynmodels::app_judges_rows;
 use rustango::core::{Column as _, Relation};
-use rustango::jobs::{Job, JobCtx, JobError, JobRegistry};
+use rustango::jobs::{Dispatch, Job, JobCtx, JobError, JobRegistry};
 use rustango::orm::audit::AuditOp;
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::storage::StorageError;
@@ -17,10 +17,11 @@ use serde_json::json;
 use super::rights::Person;
 use super::words::explain;
 use super::{rights, Console};
+use crate::tables::refresh::wanting;
 use crate::tables::since::Since;
 use crate::{
     CsvImport, CsvReport, DynImport, DynModel, DynModelError, DynState, DynTable, DynUpload,
-    DynUploadState,
+    DynUploadState, RefreshSummary,
 };
 
 /// Where the files are in the storage.
@@ -211,7 +212,7 @@ impl Console {
         }
     }
 
-    /// Give the imports of the admin to the workers of `queue`. Call it in
+    /// Give the imports and refreshes of the admin to the workers of `queue`. Call it in
     /// every process that runs jobs, before the queue starts. An import runs
     /// in the queue of its own database, or of its own tenant.
     ///
@@ -233,6 +234,7 @@ impl Console {
             async move { console.import(job.upload, &ctx).await }
         };
         queue.register_with::<ImportRows, _, _>(run).await;
+        queue.register::<RefreshSummary>().await;
     }
 
     async fn import(&self, upload: i64, ctx: &JobCtx) -> Result<(), JobError> {
@@ -254,6 +256,13 @@ impl Console {
         let choices = Choices::of(&row);
         match self.save_rows(&row, &choices, pool).await {
             Ok((table, report)) => {
+                // Before the import is over: a run after a crash asks for it again.
+                if report.saved > 0 {
+                    for summary in wanting(&table.name, pool).await.map_err(away)? {
+                        let job = RefreshSummary::new(summary);
+                        ctx.enqueue(&job, Dispatch::now()).await?;
+                    }
+                }
                 row.state = DynUploadState::Done;
                 row.done = row.size;
                 row.report = json!(report);
@@ -382,7 +391,7 @@ async fn may_still(
     model: &DynModel,
     pool: &Pool,
 ) -> Result<(), Stop> {
-    if app_judges_rows(&table.name) {
+    if app_judges_rows(&table.name, &IMPORTS) {
         return Err(Stop::Never(JUDGED.to_owned()));
     }
     let person = serde_json::from_value::<Person>(row.person.clone());
@@ -395,6 +404,9 @@ async fn may_still(
         ))),
     }
 }
+
+/// What an import does with rows.
+pub(super) const IMPORTS: [&str; 3] = ["view", "add", "change"];
 
 /// Why there is no import for such a table.
 pub(super) const JUDGED: &str =

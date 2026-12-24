@@ -43,6 +43,28 @@ mod b_8be93d6d {
     }
 }
 
+// use rustango::jobs::DatabaseJobQueue;
+mod b_a6795341 {
+    use crate::prelude::*;
+    use rustango::jobs::DatabaseJobQueue;
+    use rustango::storage::BoxedStorage;
+    use rustango_dynmodels::{Console, RefreshSummary};
+    use rustango_schedules::Schedules;
+
+    /// `console.jobs` runs the imports and the refreshes, `schedules` starts a refresh when it is time.
+    pub async fn with_timetables(
+        queue: &DatabaseJobQueue,
+        disk: BoxedStorage,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let schedules = Schedules::new().task::<RefreshSummary>();
+        let console = Console::new("ud_")?.storage(disk).schedules(&schedules);
+        console.jobs(queue).await;
+        schedules.install(queue).await?;
+        console.install()?;
+        Ok(())
+    }
+}
+
 // use rustango::sql::Pool;
 mod b_7ee646a5 {
     use crate::prelude::*;

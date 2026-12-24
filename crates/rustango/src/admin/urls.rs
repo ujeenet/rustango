@@ -1416,7 +1416,7 @@ impl AppState {
     /// Why a write to `table` is refused: read-only for everyone, else the
     /// `{table}.{action}` a signed-in user lacks.
     pub(crate) fn write_refused(&self, table: &str, action: &'static str) -> AdminError {
-        if self.config.read_only(table) || !self.grant.is_scoped() {
+        if self.read_only(table) || !self.grant.is_scoped() {
             return AdminError::ReadOnly {
                 table: table.to_owned(),
             };
@@ -1427,10 +1427,20 @@ impl AppState {
         }
     }
 
+    /// Read-only for everyone: by the admin's settings, or a runtime table
+    /// whose rows come from a query.
+    pub(crate) fn read_only(&self, table: &str) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        if self.runtime.read_only(table) {
+            return true;
+        }
+        self.config.read_only(table)
+    }
+
     /// `true` when the table's edit and update routes are blocked: the
     /// read-only flags, else `{table}.change` not held.
     pub(crate) fn is_read_only(&self, table: &str) -> bool {
-        self.config.read_only(table) || !self.holds(table, "change")
+        self.read_only(table) || !self.holds(table, "change")
     }
 
     /// See [`Builder::count_cap`].
@@ -1452,7 +1462,7 @@ impl AppState {
 
     /// `true` when the user may create rows in `table`.
     pub(crate) fn can_add(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.holds(table, "add")
+        !self.read_only(table) && self.holds(table, "add")
     }
 
     /// Whether this request may use `perm` on the Jobs page: its codename,
@@ -1472,7 +1482,7 @@ impl AppState {
 
     /// `true` when the user may delete rows from `table`.
     pub(crate) fn can_delete(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.holds(table, "delete")
+        !self.read_only(table) && self.holds(table, "delete")
     }
 
     /// `true` when the user holds `{table}.<perm>`: `view`, `change`,
