@@ -54,6 +54,7 @@ use tracing::warn;
 use super::branding;
 pub use super::console_access::ConsoleAccess;
 use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn};
+use super::extractors::TenantRejection;
 use super::operator_console::flash;
 use super::pools::TenantPools;
 use super::resolver::OrgResolver;
@@ -579,11 +580,7 @@ async fn handle_request<DB: TenantDb>(
     let org = match resolver.resolve_in(&parts, &registry).await {
         Ok(Some(o)) => o,
         Ok(None) => return (StatusCode::NOT_FOUND, "tenant not found").into_response(),
-        Err(e) => {
-            // Logged, not sent: the resolver error can name the registry host.
-            let body = crate::error::body::server_error_body("tenancy::admin::resolve", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
-        }
+        Err(e) => return TenantRejection::page("tenancy::admin::resolve", e),
     };
 
     // A path-prefix tenant's admin lives under its prefix (#2059).
@@ -617,14 +614,7 @@ async fn handle_request<DB: TenantDb>(
     .await
     {
         Ok(p) => p,
-        Err(super::TenancyError::Maintenance { .. }) => {
-            return super::TenancyError::maintenance_response();
-        }
-        Err(e) => {
-            // Before the session check, and the text can name the tenant DB host.
-            let body = crate::error::body::server_error_body("tenancy::admin::pool", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
-        }
+        Err(e) => return TenantRejection::page("tenancy::admin::pool", e),
     };
 
     // What this request may do: the rule's verdict, or `Ungated` under `without_auth`.
@@ -839,21 +829,22 @@ async fn handle_request<DB: TenantDb>(
                                 ..
                             },
                         iat,
-                    } => crate::auth::signed_cookie::revoke_sessions::<super::auth::User>(
-                        &pool,
-                        id,
-                        sessions_revoked_at,
-                        iat,
-                    )
-                    .await
-                    .map_err(|e| e.to_string()),
+                    } => {
+                        crate::auth::signed_cookie::revoke_sessions::<super::auth::User>(
+                            &pool,
+                            id,
+                            sessions_revoked_at,
+                            iat,
+                        )
+                        .await
+                    }
                     // Never report a logout that did not happen.
                     SessionCheck::Error(e) => Err(e),
                     _ => Ok(()),
                 };
             if let Err(e) = revoked {
                 warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "logout revoke failed");
-                return (StatusCode::INTERNAL_SERVER_ERROR, "logout failed").into_response();
+                return TenantRejection::page("tenancy::admin::logout", e.into());
             }
             send_user_logged_out(UserLoggedOutContext {
                 source: "tenant_admin",
@@ -892,8 +883,8 @@ async fn handle_request<DB: TenantDb>(
             SessionCheck::Anonymous => {
                 return redirect_to_tenant_login(&path, routes, cookie_path).into_response();
             }
-            SessionCheck::Error(msg) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response();
+            SessionCheck::Error(e) => {
+                return TenantRejection::page("tenancy::admin::session", e.into());
             }
         }
 
@@ -1097,7 +1088,7 @@ enum SessionCheck {
         iat: i64,
     },
     Anonymous,
-    Error(String),
+    Error(crate::sql::ExecError),
 }
 
 /// Who a live session acts as. An impersonating operator is named by id
@@ -1225,7 +1216,7 @@ async fn validate_session(
                     error = %e,
                     "operator re-check failed during impersonation session validation",
                 );
-                return SessionCheck::Error("session lookup failed".into());
+                return SessionCheck::Error(e);
             }
         };
         return match ops.into_iter().next() {
@@ -1265,7 +1256,7 @@ async fn validate_session(
                 error = %e,
                 "tenant user lookup failed during session validation",
             );
-            return SessionCheck::Error("session lookup failed".into());
+            return SessionCheck::Error(e);
         }
     };
     let Some(user) = users.into_iter().next() else {
@@ -1529,8 +1520,7 @@ async fn login_submit(
     let found = match super::find_login_user(tenant_pool, field, &form.username).await {
         Ok(v) => v,
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", error = %e, "login query");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response();
+            return TenantRejection::page("tenancy::admin::login", e.into());
         }
     };
     let bad_creds = || -> Response {
@@ -1649,7 +1639,7 @@ async fn login_submit(
         }
         Err(e) => {
             warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "console sign-in");
-            (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response()
+            e.unreadable_response()
         }
     }
 }
@@ -1742,8 +1732,7 @@ async fn redeem_impersonation_handoff(
     {
         Ok(rows) => rows.into_iter().next(),
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "handoff operator lookup failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "operator lookup failed").into_response();
+            return TenantRejection::page("tenancy::admin::handoff", e.into());
         }
     };
     if !op.is_some_and(|op| {
@@ -2190,8 +2179,7 @@ async fn change_password_submit(
     {
         Ok(v) => v,
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", error = %e, "change-password lookup");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "lookup failed").into_response();
+            return TenantRejection::page("tenancy::admin::change_password", e.into());
         }
     };
     let Some(mut user) = users.into_iter().next() else {
@@ -2716,6 +2704,12 @@ mod resolver_error_tests {
     }
 
     async fn the_500_withholds_the_text_of(resolver: &dyn OrgResolver) {
+        let (status, text) = answer_of(resolver).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!text.contains("registry-db"), "{text}");
+    }
+
+    async fn answer_of(resolver: &dyn OrgResolver) -> (StatusCode, String) {
         let _env = crate::error::test_env::lock();
         let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
@@ -2739,11 +2733,34 @@ mod resolver_error_tests {
             &super::super::routes::RouteConfig::default(),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let status = resp.status();
         let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
             .await
             .unwrap();
-        let text = String::from_utf8_lossy(&body);
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// The database does not answer.
+    struct Unreachable;
+
+    #[async_trait::async_trait]
+    impl OrgResolver for Unreachable {
+        async fn resolve(
+            &self,
+            _parts: &axum::http::request::Parts,
+            _registry: &crate::sql::Pool,
+        ) -> Result<Option<Org>, TenancyError> {
+            Err(TenancyError::Driver(sqlx::Error::Protocol(
+                "could not reach registry-db:5432".into(),
+            )))
+        }
+    }
+
+    /// A database that is down is a `503`, not our bug.
+    #[tokio::test]
+    async fn an_unreachable_database_is_a_503() {
+        let (status, text) = answer_of(&Unreachable).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
         assert!(!text.contains("registry-db"), "{text}");
     }
 

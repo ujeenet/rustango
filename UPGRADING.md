@@ -468,6 +468,7 @@ untouched.
 - **Two saved servers and no default refuse a name-only create.** Set `[tenancy.provision] default_server`, keep one server active, or name a server. Only a registry with no saved server falls back to schema mode.
 
 - **Over-long role names and codenames fail with `GrantRefusal::TooLong`.** Before, a grant or a new role failed with `TenancyError::Exec`, and `revoke_role_perm` or `clear_user_perm` did nothing and returned `Ok`. Check with `max_codename_len()` and `max_role_name_len()` first.
+- **A tenant page whose database is down answers 503, not 500**: sign-in, admin, logout and `/api/auth`. An alert or a test that waits for the 500 must expect 503.
 - **Setting `active` on a tenant whose create did not finish is refused** in the registry admin and with a 409 by a ViewSet over `rustango_orgs`. Resume the create instead.
 
 ## 0.98.0
