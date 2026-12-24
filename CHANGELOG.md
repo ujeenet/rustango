@@ -100,6 +100,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
 - A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.
 - A `DatabaseJobQueue` frees the limit seat a dead worker left in a queue that no process runs any more, for example after a rename, once its lock is over 5 minutes old. Before, that key had one seat less for good, so its jobs could wait for ever. `TenantJobs` already did this.
 - Tenant workers start a job for a free queue within 250 ms when another queue of the tenant, or a limit key, is full. Before, a job dispatched in that state waited up to 5 s.

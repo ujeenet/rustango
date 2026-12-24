@@ -744,29 +744,23 @@ async fn stale_fleet_holder(
 
 /// `fut` under the fleet lock while the running fleet records' heartbeat
 /// is refreshed at once, then every `every` (30 s by default), so waiters
-/// see a live holder (6.11).
+/// see a live holder (6.11). The first beat lands before `fut` starts: one
+/// dropped with a short `fut` could land after the run, on a dead run's record.
 pub(crate) async fn beating<F: std::future::Future>(
     registry: &crate::sql::Pool,
     every: Option<std::time::Duration>,
     fut: F,
 ) -> F::Output {
-    tokio::select! {
-        out = fut => out,
-        never = fleet_heartbeats(registry, every.unwrap_or(run::HEARTBEAT_EVERY)) => {
-            match never {}
-        }
-    }
-}
-
-async fn fleet_heartbeats(
-    registry: &crate::sql::Pool,
-    every: std::time::Duration,
-) -> std::convert::Infallible {
     use crate::migrate::v2::ledger::fleet_beat;
     if let Err(e) = fleet_beat(registry).await {
         tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
     }
-    run::beat_every(every, || fleet_beat(registry)).await
+    tokio::select! {
+        out = fut => out,
+        never = run::beat_every(every.unwrap_or(run::HEARTBEAT_EVERY), || fleet_beat(registry)) => {
+            match never {}
+        }
+    }
 }
 
 /// The fleet's tenants by slug order: every org (or the active ones), and
