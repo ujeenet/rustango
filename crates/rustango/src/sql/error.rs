@@ -857,6 +857,7 @@ impl ExecError {
     /// The database is away: a refused or lost connection, a server that
     /// stops or starts, or one without free connections. Not
     /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
+    #[cfg(feature = "_axum")]
     pub(crate) fn is_outage(&self) -> bool {
         match self {
             Self::Driver(sqlx::Error::Io(_) | sqlx::Error::PoolClosed) => true,
