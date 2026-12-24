@@ -26,7 +26,7 @@ const SLICE_JOBS: usize = 8;
 /// Time one slice may take before the tenant goes to the back of the line.
 const SLICE_TIME: Duration = Duration::from_millis(250);
 /// Bound on resolving a tenant's pool and on one probe.
-const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+const STEP_TIMEOUT: Duration = pg::STEP_TIMEOUT;
 /// First and last wait of an idle tenant's backoff.
 const IDLE_FIRST: Duration = Duration::from_secs(1);
 /// Backoff bounds of a tenant whose tables are missing.
