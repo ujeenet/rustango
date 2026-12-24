@@ -981,6 +981,27 @@ async fn in_run<DB: TenantDb>(
     result
 }
 
+/// `org` already has the requested slug: refused unless this is a resume of
+/// a tenant its failed create left inactive, in the same storage mode.
+async fn refuse_unless_resumable(
+    registry: &crate::sql::Pool,
+    org: &Org,
+    request: &ProvisionRequest,
+    resume: bool,
+) -> Result<(), TenancyError> {
+    use super::provision_store::{unfinished_creator, UnfinishedCreator};
+    let creator = if resume && !org.active && org.storage_mode == request.mode() {
+        unfinished_creator(registry, org.id.require()?).await?
+    } else {
+        None
+    };
+    Err(TenancyError::Validation(match creator {
+        Some(UnfinishedCreator::Failed(_)) => return Ok(()),
+        Some(UnfinishedCreator::Running(why)) => why,
+        None => format!("tenant slug `{}` already exists", request.slug),
+    }))
+}
+
 async fn provision_reported<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -1003,25 +1024,8 @@ async fn provision_reported<DB: TenantDb>(
         Err(e) => return rep.fail(ProvisionStep::Validate, e.into()).await,
     };
     if let Some(org) = existing.into_iter().next() {
-        let resumable = rep.resume
-            && !org.active
-            && org.storage_mode == request.mode()
-            && match super::provision_store::org_left_by_failed_run(&registry, org.id.require()?)
-                .await
-            {
-                Ok(left) => left,
-                Err(e) => return rep.fail(ProvisionStep::Validate, e).await,
-            };
-        if !resumable {
-            return rep
-                .fail(
-                    ProvisionStep::Validate,
-                    TenancyError::Validation(format!(
-                        "tenant slug `{}` already exists",
-                        request.slug
-                    )),
-                )
-                .await;
+        if let Err(e) = refuse_unless_resumable(&registry, &org, request, rep.resume).await {
+            return rep.fail(ProvisionStep::Validate, e).await;
         }
         if let Err(e) = resumed_on_registry(pools, registry_url, &org).await {
             return rep.fail(ProvisionStep::Validate, e).await;

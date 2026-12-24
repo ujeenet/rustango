@@ -1252,6 +1252,10 @@ If the tenant's migrations fail, `create-tenant` exits non-zero and the
 tenant stays inactive. Fix the migration, then rerun the same command
 with `--resume`: it migrates and activates that tenant.
 
+The same works when the process was killed. Its run counts as dead one hour
+after its last step; until then `--resume` and an activation are refused and
+say when to try again. To start over at once, use `purge-tenant`.
+
 Each mode checks its rights before anything is made and, when one is
 missing, names it and prints the statements that fix it: schema mode needs
 the registry login's `CREATE` on the registry database, `--server` needs the

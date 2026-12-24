@@ -249,15 +249,18 @@ pub(crate) async fn apply_values_if(
         .any(|(c, v)| *c == "active" && matches!(v, SqlValue::Bool(true)));
     // A failed create left the schema half-migrated: only a resume may go live.
     if activating && !existing.active {
-        if let Some(run) =
-            crate::tenancy::provision_store::failed_creator_run(registry, existing_id).await?
-        {
-            let run_id = run.id.require()?;
-            return Err(TenancyError::Validation(format!(
-                "tenant `{slug}` was left inactive by failed provision run #{run_id}; \
-                 resume that run (console run page, or `create-tenant {slug} --resume`) \
-                 instead of activating it"
-            )));
+        use crate::tenancy::provision_store::{unfinished_creator, UnfinishedCreator};
+        match unfinished_creator(registry, existing_id).await? {
+            Some(UnfinishedCreator::Failed(run)) => {
+                let run_id = run.id.require()?;
+                return Err(TenancyError::Validation(format!(
+                    "tenant `{slug}` was left inactive by failed provision run #{run_id}; \
+                     resume that run (console run page, or `create-tenant {slug} --resume`) \
+                     instead of activating it"
+                )));
+            }
+            Some(UnfinishedCreator::Running(why)) => return Err(TenancyError::Validation(why)),
+            None => {}
         }
     }
     for (column, value) in values {

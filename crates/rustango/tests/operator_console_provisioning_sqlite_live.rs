@@ -561,6 +561,62 @@ async fn submitting_the_form_provisions_a_tenant_and_redirects_to_its_run() {
     assert!(html.contains("succeeded"), "run should read as succeeded");
 }
 
+/// A double click on a name-only form makes one tenant, and both answers
+/// lead to its run.
+#[tokio::test]
+async fn one_form_sent_twice_makes_one_tenant() {
+    std::env::set_var("RUSTANGO_APEX_DOMAIN", "localhost");
+    let b = boot().await;
+    let registry = b.pools.registry_pool();
+    let spec = rustango::tenancy::DbServerSpec::default()
+        .with_name("files".into())
+        .with_backend(rustango::core::tenant::BackendKind::Sqlite)
+        .with_active(true)
+        .with_sqlite_dir(Some(b._tmp.path().display().to_string()));
+    rustango::tenancy::db_server::add(&registry, &spec, None)
+        .await
+        .unwrap();
+    let request = |method: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .header("cookie", format!("rustango_csrf=t; {}", b.cookie))
+            .header("x-csrf-token", "t")
+            .uri("/orgs/new")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let page = body_of(
+        b.app
+            .clone()
+            .oneshot(request("GET", String::new()))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let token = page
+        .split_once("name=\"form_token\" value=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(t, _)| t.to_owned())
+        .unwrap_or_default();
+    let form = format!(
+        "display_name=Twice+Sent&storage_mode=database&database_source=server&form_token={token}"
+    );
+    let send = || b.app.clone().oneshot(request("POST", form.clone()));
+    let (first, second) = tokio::join!(send(), send());
+    let third = send().await;
+    let mut runs = Vec::new();
+    for resp in [first, second, third] {
+        let resp = resp.unwrap();
+        assert!(resp.status().is_redirection(), "{}", resp.status());
+        runs.push(resp.headers()["location"].clone());
+    }
+    assert!(runs.iter().all(|r| *r == runs[0]), "{runs:?}");
+    let orgs: Vec<Org> = Org::objects().fetch(&registry).await.unwrap();
+    assert_eq!(orgs.len(), 1, "a second tenant");
+    assert!(!token.is_empty(), "the form holds no token");
+}
+
 /// A bad submission comes back as the form with the reason, not a 500
 /// and not a half-made tenant.
 #[tokio::test]

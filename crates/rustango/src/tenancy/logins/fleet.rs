@@ -5,7 +5,7 @@
 use crate::core::tenant::{BackendKind, Org};
 use crate::core::Column as _;
 use crate::sql::server::{DbIdent, Login, LoginName, LoginScope};
-use crate::sql::{FetcherPool as _, Pool, UpdaterPool as _};
+use crate::sql::{DatabaseName, FetcherPool as _, Pool, UpdaterPool as _};
 use crate::tenancy::db_server::TenantDatabase;
 use crate::tenancy::operation::{OpReporter, OperationObserver, OperationStep as Step};
 use crate::tenancy::provision_store::{self as store, RunKind, RunText};
@@ -197,6 +197,29 @@ fn database_plan(slug: &str, scope: &LoginScope) -> Result<GrantPlan, LoginError
     )
 }
 
+/// `plan` with the app databases of `org` that are still on its server, as
+/// `create_database` granted them.
+async fn with_app_databases<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    org: &Org,
+    plan: GrantPlan,
+    admin: &LoginAdmin,
+) -> Result<GrantPlan, TenancyError> {
+    let Some(server) = plan.scope().server().cloned() else {
+        return Ok(plan);
+    };
+    let mut scopes = Vec::new();
+    let records = TenantDatabase::app_databases(&pools.registry_pool(), org).await?;
+    for record in records.into_iter().filter(|r| r.created) {
+        let name = DatabaseName::new(record.database_name)
+            .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        if admin.server().database_exists(&name).await? {
+            scopes.push(LoginScope::database(server.clone(), (&name).into()));
+        }
+    }
+    Ok(plan.with_app_databases(scopes))
+}
+
 /// Every database tenant's scope, read once per run: the grants `ensure`
 /// takes back, and two tenants on one database.
 pub(crate) struct Scopes(Vec<(String, Option<LoginScope>)>);
@@ -331,7 +354,11 @@ pub(crate) async fn check<DB: TenantDb>(
     };
     let plan = database_plan(&org.slug, scope)?;
     let admin = admin_for(pools, org, &t).await?;
-    let done = admin.check(login, &plan, ProbeAt::Url(url)).await;
+    let done = async {
+        let plan = with_app_databases(pools, org, plan, &admin).await?;
+        Ok::<_, TenancyError>(admin.check(login, &plan, ProbeAt::Url(url)).await?)
+    }
+    .await;
     admin.close().await;
     Ok(status_of(login, done?))
 }
@@ -361,11 +388,18 @@ pub(crate) async fn ensure<DB: TenantDb>(
         return Ok(t.status());
     };
     let plan = database_plan(&org.slug, scope)?;
-    let fleet = fleet(&plan, scopes.others(org, scope)?);
+    let others = scopes.others(org, scope)?;
     let admin = admin_for(pools, org, &t).await?;
-    let done = admin
-        .ensure(login, &plan, Grantor::Admin, ProbeAt::Url(url), &fleet)
-        .await;
+    let done = async {
+        let plan = with_app_databases(pools, org, plan, &admin).await?;
+        let fleet = fleet(&plan, others);
+        Ok::<_, TenancyError>(
+            admin
+                .ensure(login, &plan, Grantor::Admin, ProbeAt::Url(url), &fleet)
+                .await?,
+        )
+    }
+    .await;
     admin.close().await;
     let ensured = done?;
     pools.invalidate(&org.slug).await;
@@ -742,6 +776,7 @@ async fn adoption<DB: TenantDb>(
     org: &Org,
     scopes: &Scopes,
     t: DbTenant,
+    admin: &LoginAdmin,
 ) -> Result<Adoption, TenancyError> {
     let slug = org.slug.clone();
     match &t.auth {
@@ -760,7 +795,7 @@ async fn adoption<DB: TenantDb>(
     if !(raw == url.expose() || raw.starts_with("enc:")) {
         return Err(LoginError::UrlIsReference { slug }.into());
     }
-    let plan = database_plan(&slug, &scope)?;
+    let plan = with_app_databases(pools, org, database_plan(&slug, &scope)?, admin).await?;
     let fleet = fleet(&plan, scopes.others(org, &scope)?);
     let login = pools
         .login_deriver()?
@@ -830,7 +865,7 @@ async fn adopt_on<DB: TenantDb>(
     {
         return resume_hand_over(admin, org, scope, login, from, rep).await;
     }
-    let a = match adoption(pools, org, scopes, t).await {
+    let a = match adoption(pools, org, scopes, t, admin).await {
         Ok(a) => a,
         Err(e) => return rep.fail(Step::Check, e).await,
     };

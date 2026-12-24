@@ -945,16 +945,7 @@ pub async fn open_operation_run(
                 "another purge or password change, or a setup (run {run}), is running for this \
                  tenant; wait for it"
             );
-            if let Some(last) = last_sign_of(registry, &other).await? {
-                let retry = last + stale_after(STALE_RUN_AFTER);
-                let at = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%d %H:%M:%S UTC");
-                why.push_str(&format!(
-                    ". Its last step was at {}. If its process has stopped, try again after {}",
-                    at(last),
-                    // Shown without its fraction, which still counts.
-                    at(retry + chrono::Duration::seconds(1)),
-                ));
-            }
+            why.push_str(&retry_hint(registry, &other).await?);
             let why = RunText(why);
             finish_run_text(registry, id, RunState::Failed, Some(&why)).await?;
             return Err(TenancyError::Validation(why.0));
@@ -1082,6 +1073,22 @@ async fn last_sign_of(
     Ok(last_event.or_else(|| run.started_at.get().copied()))
 }
 
+/// The end of a refusal because of a `running` run: its last step, and when
+/// to try again. Empty when the run recorded no time.
+async fn retry_hint(registry: &Pool, run: &ProvisioningRun) -> Result<String, TenancyError> {
+    let Some(last) = last_sign_of(registry, run).await? else {
+        return Ok(String::new());
+    };
+    let retry = last + stale_after(STALE_RUN_AFTER);
+    let at = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%d %H:%M:%S UTC");
+    Ok(format!(
+        ". Its last step was at {}. If its process has stopped, try again after {}",
+        at(last),
+        // Shown without its fraction, which still counts.
+        at(retry + chrono::Duration::seconds(1)),
+    ))
+}
+
 /// Close `run` as failed if it is still `running`, and free its
 /// idempotency key so a retry can open a new run. Guarded on the state,
 /// so a run that finished meanwhile keeps its result.
@@ -1201,6 +1208,28 @@ pub(crate) async fn failed_creator_run(
     registry: &Pool,
     org_id: i64,
 ) -> Result<Option<ProvisioningRun>, TenancyError> {
+    Ok(match unfinished_creator(registry, org_id).await? {
+        Some(UnfinishedCreator::Failed(run)) => Some(run),
+        _ => None,
+    })
+}
+
+/// The run that created a tenant and did not finish it.
+pub(crate) enum UnfinishedCreator {
+    /// It ended: a resume may finish the tenant.
+    Failed(ProvisioningRun),
+    /// It works, or its process was killed less than [`STALE_RUN_AFTER`]
+    /// ago; holds the refusal to show.
+    Running(String),
+}
+
+/// The provision run that created `org_id`, unless it succeeded or was
+/// unlinked. A dead one is closed as failed first, so nobody has to wait
+/// for the next boot.
+pub(crate) async fn unfinished_creator(
+    registry: &Pool,
+    org_id: i64,
+) -> Result<Option<UnfinishedCreator>, TenancyError> {
     let creator = ProvisioningRun::objects()
         .where_(ProvisioningRun::org_id.eq(Some(org_id)))
         .where_(ProvisioningRun::kind.eq(RunKind::Provision.as_str().to_owned()))
@@ -1210,7 +1239,22 @@ pub(crate) async fn failed_creator_run(
         .await?
         .into_iter()
         .next();
-    Ok(creator.filter(|r| RunState::parse(&r.state) == RunState::Failed))
+    let Some(run) = creator else {
+        return Ok(None);
+    };
+    Ok(match RunState::parse(&run.state) {
+        RunState::Failed => Some(UnfinishedCreator::Failed(run)),
+        RunState::Running if close_if_stale(registry, &run).await? => {
+            Some(UnfinishedCreator::Failed(run))
+        }
+        RunState::Running => Some(UnfinishedCreator::Running(format!(
+            "provision run #{} of tenant `{}` may still be running{}",
+            run.id.require()?,
+            run.slug,
+            retry_hint(registry, &run).await?
+        ))),
+        RunState::Pending | RunState::Succeeded => None,
+    })
 }
 
 /// Unlink `org_id` from every provision run that did not succeed: a running

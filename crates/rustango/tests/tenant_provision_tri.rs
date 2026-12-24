@@ -894,6 +894,76 @@ async fn the_cli_fails_on_a_failed_migration_and_resumes(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// Put the run that made `slug`'s tenant back to `running`, its last step
+/// `ago`: what a killed process leaves.
+async fn as_if_killed(env: &Env, slug: &str, ago: chrono::Duration) {
+    use provision_store::{ProvisioningEvent, ProvisioningRun};
+    use rustango::sql::UpdaterPool as _;
+    let run = ProvisioningRun::objects()
+        .where_(ProvisioningRun::slug.eq(slug.to_owned()))
+        .where_(ProvisioningRun::org_id.is_not_null())
+        .first(&env.registry)
+        .await
+        .unwrap()
+        .expect("a run");
+    let id = run.id.get().copied().unwrap();
+    let at = chrono::Utc::now() - ago;
+    ProvisioningRun::objects()
+        .where_(ProvisioningRun::id.eq(id))
+        .update()
+        .set("state", "running")
+        .set("started_at", at)
+        .execute(&env.registry)
+        .await
+        .unwrap();
+    ProvisioningEvent::objects()
+        .where_(ProvisioningEvent::run_id.eq(id))
+        .update()
+        .set("at", at)
+        .execute(&env.registry)
+        .await
+        .unwrap();
+}
+
+/// A create killed at its migrations: nothing puts the half-made tenant
+/// live, and `--resume` works once the run counts as dead.
+async fn a_killed_create_is_resumed_and_never_activated(pool: &Pool) {
+    use rustango::tenancy::org_edit::{apply, OrgPatch};
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("killed");
+    env.clean(&[&a]).await;
+    let url = env.bare_database(&a).await;
+    let args = ["create-tenant", a.as_str(), "--database-url", url.as_str()];
+    let resume = [&args[..], &["--resume"]].concat();
+    env.run(&env.dir("broken"), &args)
+        .await
+        .expect_err("stopped at its migrations");
+    let live = OrgPatch::default().with_active(Some(true));
+
+    // Just killed: it may still be running, and both say until when.
+    as_if_killed(&env, &a, chrono::Duration::minutes(5)).await;
+    let err = apply(&env.registry, &a, &live)
+        .await
+        .expect_err("activated beside a running create");
+    assert!(err.to_string().contains("may still be running"), "{err}");
+    let err = env.run(&env.dir("good"), &resume).await.expect_err("early");
+    assert!(err.to_string().contains("try again after"), "{err}");
+    assert!(!env.org(&a).await.expect("row").active);
+
+    as_if_killed(&env, &a, chrono::Duration::hours(2)).await;
+    let err = apply(&env.registry, &a, &live)
+        .await
+        .expect_err("activated a half-made tenant");
+    assert!(err.to_string().contains("resume that run"), "{err}");
+
+    as_if_killed(&env, &a, chrono::Duration::hours(2)).await;
+    env.run(&env.dir("good"), &resume).await.expect("resume");
+    assert!(env.org(&a).await.expect("row").active);
+    env.clean(&[&a]).await;
+}
+
 /// A first admin that cannot be created rolls the run back like any other
 /// step; a good one is a superuser and nothing stores its handover.
 async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
@@ -2294,6 +2364,49 @@ async fn the_tenant_login_uses_its_app_database(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// `ensure-tenant-roles` counts the app's databases as the tenant's own,
+/// and skips one that is gone.
+async fn ensuring_the_login_keeps_its_app_database(pool: &Pool) {
+    if Needs::TenantDatabases
+        .unmet(pool, "ensuring_the_login_keeps_its_app_database")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("ensapp");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    typed!(env.registry, p => {
+        let p = p.on_tenant_provisioned(|ctx| async move {
+            ctx.create_database("{own}_extra").await?;
+            Ok(())
+        });
+        provision_with(&env, &p, &a).await.expect("provisioned");
+    });
+    let ensure = ["ensure-tenant-roles", "--tenant", a.as_str()];
+    let out = env.run(&env.dir("good"), &ensure).await.expect("ensured");
+    if env.backend() == BackendKind::MySql {
+        // Postgres also reports the shared server's own databases here.
+        assert!(out.contains("isolated"), "{out}");
+        let check = [&ensure[..], &["--check"]].concat();
+        env.run(&env.dir("good"), &check).await.expect("isolated");
+    }
+    let extra = format!("{}_extra", main_database(&env, &a).await);
+    if env.backend() == BackendKind::Postgres {
+        drop_by_hand(&env, &extra).await;
+        env.run(&env.dir("good"), &ensure)
+            .await
+            .expect("without it");
+    }
+    env.clean(&[&a]).await;
+    if named_database_exists(&env, &extra).await {
+        drop_by_hand(&env, &extra).await;
+    }
+}
+
 /// Two saved servers and no default: a name-only create is refused,
 /// never quietly put in a schema.
 async fn two_saved_servers_need_a_default(pool: &Pool) {
@@ -3190,6 +3303,7 @@ tri_dialect_test! {
         the_cli_creates_tenants_on_a_saved_server,
         a_failed_migration_drops_everything_it_made,
         the_cli_fails_on_a_failed_migration_and_resumes,
+        a_killed_create_is_resumed_and_never_activated,
         a_failed_first_admin_drops_everything_it_made,
         a_failed_insert_drops_what_it_made,
         an_existing_database_is_refused_and_kept,
@@ -3203,6 +3317,7 @@ tri_dialect_test! {
         late_failures_roll_back,
         a_purge_keeps_an_app_database_it_did_not_make,
         the_tenant_login_uses_its_app_database,
+        ensuring_the_login_keeps_its_app_database,
         two_saved_servers_need_a_default,
         a_name_skips_open_runs_and_reserved_slugs,
         an_interrupted_run_is_reclaimed,

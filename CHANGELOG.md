@@ -157,6 +157,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A slug made from a name skips slugs of open runs and names the schema or database checks refuse; a webhook retry whose slug was taken makes a new one.
 - `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
 - `on_first_admin` gets `FirstAdminRequest::is_rerun` on a resume, and the app's admin gets an audit entry.
+- `ensure-tenant-roles`, plain, `--check` and `--adopt`, counts the databases an app's setup made with `create_database` as the tenant's own. Before, it refused every tenant that had one, and told you to revoke the grant the app needs.
+- A tenant whose create was killed part way can be finished: `--resume` and the run page work one hour after the last step, without a restart. Until then they say so, and an activation is refused. Before, `--resume` answered "already exists", and an activation put a half-migrated tenant live.
+- A double click on **New tenant**, in the console and in the registry admin, makes one tenant. Before, with only a name filled in, the second click made another one, `acme-2`.
 
 ## [0.98.0] — 2026-12-21
 

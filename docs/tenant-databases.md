@@ -214,6 +214,8 @@ cargo run -- ensure-tenant-roles --discard-old              # after unsetting _P
 
 - `--check` changes nothing. It prints one line per tenant and exits non-zero
   while a tenant is shared or not isolated.
+- A login's rights cover the tenant's database and every database the app's
+  setup made with `create_database`.
 - `--adopt` moves a tenant made before 0.96, or one on a shared login, to its
   own login without downtime: the new login is made and granted, MySQL views,
   routines, triggers and events are recreated under it, the URL is switched
@@ -418,7 +420,8 @@ A slug you give yourself still works, everywhere.
 
 Console: **Organizations → New tenant**. Type the name. The slug shows under
 it; **Advanced** lets you type your own. **Test connection** shows the slug,
-the database name, the server and the host the create would use.
+the database name, the server and the host the create would use. A double
+click makes one tenant: the second send shows the first one's run.
 
 CLI:
 
