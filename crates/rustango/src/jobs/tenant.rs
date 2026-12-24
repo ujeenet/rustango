@@ -1405,7 +1405,8 @@ impl<DB: TenantDb> Supervisor<DB> {
                 biased;
                 _ = stop.changed() => break,
                 Some(d) = done.recv() => self.on_done(d),
-                Some(id) = wakes.recv() => self.wake(id),
+                // Kept until the first list: a wake for a tenant not known yet is lost.
+                Some(id) = wakes.recv(), if self.listed_at.is_some() => self.wake(id),
                 Ok(()) = maintenance.changed() => self.apply_list(),
                 Ok(()) = org_writes.changed() => {
                     self.relist_due = true;
