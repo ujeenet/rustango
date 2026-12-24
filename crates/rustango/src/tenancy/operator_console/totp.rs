@@ -459,7 +459,7 @@ pub(super) async fn account_form(
             Ok(secret) => account_page(&state, &op, false, Some(&secret), None, None),
             Err(msg) => account_page(&state, &op, false, None, Some(msg), None),
         },
-        Err(e) => super::server_error("operator_console::totp", &e),
+        Err(e) => super::registry_fault("operator_console::totp", &e),
     }
 }
 
@@ -556,7 +556,7 @@ pub(super) async fn account_disable(
         }
         Err(e) => {
             drop(attempt);
-            return super::server_error("operator_console::totp", &e);
+            return super::registry_fault("operator_console::totp", &e);
         }
     };
     let ok = !code.is_empty()
@@ -589,7 +589,7 @@ pub(super) async fn account_disable(
                 None,
             )
         }
-        Err(e) => return super::server_error("operator_console::totp", &e),
+        Err(e) => return super::registry_fault("operator_console::totp", &e),
     }
     audit(&state, &op, "totp_disable", "account").await;
     account_page(

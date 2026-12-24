@@ -25,9 +25,15 @@ use crate::sql::executor::row_to_json::Cell as RowCell;
 use crate::sql::schema_alias::{self, in_tenant_schema};
 use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError, SqlExecutor};
 
+#[cfg(feature = "admin")]
+mod admin;
 mod ddl;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod web;
+#[cfg(feature = "admin")]
+pub(crate) use admin::admin_tables;
+#[cfg(feature = "admin")]
+pub use admin::{install_admin_tables, AdminFound, AdminTableError, AdminTableName, AdminTables};
 pub use ddl::{
     answer_cell, apply_change, char_length, column_slot, query_slot, server_version, table_slot,
     ChangeError, Changer, DdlTarget, Found, StoredQuery, TableChange, ViewChange,
@@ -307,8 +313,8 @@ impl TablePlace {
             .filter(|n| self.alias && schema_alias::refuse_shared_write(n).is_err())
     }
 
-    /// The model `build` gives for `shape`, built once per shape. Its name,
-    /// its table and the schema are set here.
+    /// The model `build` gives for `shape`, built once per shape. Its
+    /// table and the schema are set here.
     ///
     /// # Errors
     /// [`BudgetSpent`] for a new shape past the interner's cap.
@@ -327,8 +333,8 @@ impl TablePlace {
         ]);
         let schema = interner.built(key, |leak| {
             let mut schema = build(leak);
-            let shape = crate::hex::hex_encode(&key[..6]);
-            schema.name = leak.str(&schema_alias::runtime_name(&self.at.table, &shape));
+            // Hex only: it goes in a comment.
+            schema.shape = Some(leak.str(&crate::hex::hex_encode(&key[..6])));
             schema.table = leak.str(&self.at.table);
             schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
             schema
@@ -595,9 +601,27 @@ pub fn is_credential_name(name: &str) -> bool {
     crate::secret_keys::is_credential_column_name(name)
 }
 
+/// Whether the app has a permission source of its own: rights in it cannot be
+/// deleted with a runtime table, so the add-on does not use a name twice.
+#[must_use]
+pub fn app_keeps_rights() -> bool {
+    #[cfg(feature = "tenancy")]
+    return crate::auth::grants::has_app_source();
+    #[cfg(not(feature = "tenancy"))]
+    false
+}
+
 /// A model's table whose rows say which runtime tables exist. `flush`,
 /// `dumpdata` and `loaddata` leave it out: they do not move those tables.
-pub struct RegisterOfTables(pub &'static str);
+#[non_exhaustive]
+pub struct RegisterOfTables(&'static str);
+
+impl RegisterOfTables {
+    #[must_use]
+    pub const fn new(table: &'static str) -> Self {
+        Self(table)
+    }
+}
 
 inventory::collect!(RegisterOfTables);
 

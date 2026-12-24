@@ -139,6 +139,15 @@ pub(crate) fn chrome_context_with_session(
                 .as_array()
                 .is_some_and(|ms| ms.iter().any(|m| m["active"] == true))
     });
+    // A runtime table is reached from the page that lists them all.
+    #[cfg(feature = "_dynmodels")]
+    let lister = state
+        .runtime
+        .lister()
+        .filter(|m| state.is_visible(m.table))
+        .map(|m| serde_json::json!({ "table": m.table, "label": m.display_label_plural() }));
+    #[cfg(not(feature = "_dynmodels"))]
+    let lister = serde_json::Value::Null;
     let mut ctx = serde_json::json!({
         "csrf_token": csrf_token,
         "csrf_input": csrf_input,
@@ -146,6 +155,7 @@ pub(crate) fn chrome_context_with_session(
         // The framework tables stay folded unless the page is one of them.
         "sidebar_framework_open": framework_open,
         "active_table": active_table.unwrap_or(""),
+        "lister": lister,
         "admin_title": admin_title,
         "admin_subtitle": state.config.subtitle.as_deref(),
         "brand_name": brand_name,
@@ -240,7 +250,8 @@ pub(crate) fn sidebar_context(
     active_table: Option<&str>,
 ) -> Vec<serde_json::Value> {
     let mut folded = false;
-    app_groups(state)
+    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
+    let mut groups: Vec<serde_json::Value> = app_groups(state)
         .into_iter()
         .map(|g| {
             // Framework groups sort last; the first one opens the fold.
@@ -266,7 +277,10 @@ pub(crate) fn sidebar_context(
                 "models": models,
             })
         })
-        .collect()
+        .collect();
+    #[cfg(feature = "_dynmodels")]
+    state.runtime.list_in(&mut groups, state, active_table);
+    groups
 }
 
 /// One app's visible models, for the sidebar and the home page.
@@ -291,7 +305,8 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
     for e in entries {
         let label = e
             .resolved_app_label()
-            .map_or_else(|| "Project".to_owned(), str::to_owned);
+            .map_or("Project", super::app_heading::heading_of)
+            .to_owned();
         let framework = e.module_path.starts_with("rustango::");
         by_app.entry((framework, label)).or_default().push(e);
     }
@@ -536,7 +551,10 @@ pub(crate) fn lookup_model(state: &AppState, table: &str) -> Option<&'static Mod
     if !state.is_visible(table) || !crate::core::table_policy::admin_generic(table) {
         return None;
     }
-    served_entry(table).map(|e| e.schema)
+    let schema = served_entry(table).map(|e| e.schema);
+    #[cfg(feature = "_dynmodels")]
+    let schema = schema.or_else(|| state.runtime.model(table));
+    schema
 }
 
 /// The entry the admin renders for `table`: its owner.
@@ -976,6 +994,10 @@ pub(crate) fn render_form_with_inlines_and_picker(
             ..*f
         };
         let is_readonly_field = locked.contains(f.name);
+        let hidden_note = locked
+            .hidden_links
+            .contains(&f.name)
+            .then(|| super::runtime_links::note(f, pk_locked));
         // The plain-text twin of `extra`, without "required": the form marks
         // the optional fields instead.
         let note = if f.primary_key {
@@ -1071,7 +1093,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
             // `help_text` — short caption rendered under the input.
             // `None` means no caption; the template treats it as
             // falsy and renders nothing.
-            "help_text": f.help_text,
+            "help_text": hidden_note.or(f.help_text),
         })
     };
 

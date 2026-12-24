@@ -1,0 +1,31 @@
+{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+<form method="post" action="{{ here }}/new-rule" class="change-form">
+{{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Rule</legend>
+  <p class="help-text empty-note">The database refuses every row that breaks the rule, whoever saves it. The rows you have must fit already. A column that is empty breaks no rule: make it "Required" for that.</p>
+  <div class="form-grid">
+    <div class="field"><div class="field-head"><label for="name">Name of the rule</label></div><input type="text" id="name" name="name" maxlength="40" required value="{{ f.name }}" placeholder="Price is not negative"></div>
+  </div>
+</fieldset>
+{% for t in f.tests %}{% if loop.first %}{% set k = "a" %}{% else %}{% set k = "b" %}{% endif %}
+<fieldset class="form-fieldset">
+  <legend>{% if loop.first %}Every row must have{% else %}A second part, if you need one{% endif %}</legend>
+  <div class="form-grid">
+    {% if not loop.first %}
+    <div class="field"><div class="field-head"><label for="join">How the two parts work together</label><small>Optional</small></div><select id="join" name="join"><option value="and"{% if f.join != "or" %} selected{% endif %}>Both must be true</option><option value="or"{% if f.join == "or" %} selected{% endif %}>One of them is enough</option></select></div>
+    {% endif %}
+    <div class="field f-3"><div class="field-head"><label for="{{ k }}_column">Column</label></div><select id="{{ k }}_column" name="{{ k }}_column"><option value="">{% if loop.first %}Choose a column{% else %}No second part{% endif %}</option>{% for c in columns %}<option value="{{ c }}"{% if t.column == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></div>
+    <div class="field f-3"><div class="field-head"><label for="{{ k }}_op">Compare</label></div><select id="{{ k }}_op" name="{{ k }}_op">{% for o in tests %}<option value="{{ o[0] }}"{% if t.op == o[0] %} selected{% endif %}>{{ o[1] }}</option>{% endfor %}</select></div>
+    <div class="field f-3"><div class="field-head"><label for="{{ k }}_value">Value</label></div><input type="text" id="{{ k }}_value" name="{{ k }}_value" maxlength="200" value="{{ t.value }}" placeholder="0"></div>
+    <div class="field f-3"><div class="field-head"><label for="{{ k }}_other">Or another column</label></div><select id="{{ k }}_other" name="{{ k }}_other"><option value="">None: use the value</option>{% for c in columns %}<option value="{{ c }}"{% if t.other == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></div>
+  </div>
+</fieldset>
+{% endfor %}
+</div>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="{{ here }}">Cancel</a>
+  <button type="submit" class="btn btn-primary">Add the rule</button>
+</div>
+</form>

@@ -261,10 +261,11 @@ async fn reflected_tables_query_like_derived_ones() {
             let got = sliced.fetch(&pool).await;
             assert!(
                 matches!(
-                    got,
-                    Err(DynModelError::Query(
+                    &got,
+                    Err(DynModelError::Query(e)) if matches!(
+                        **e,
                         rustango::core::QueryError::NegativeSlice { value: -1, .. }
-                    ))
+                    )
                 ),
                 "{b:?}: {got:?}"
             );

@@ -49,7 +49,7 @@ async fn start(state: &ConsoleState, op: &auth::Operator, slug: Option<String>) 
         match store::open_migrate_run(&state.registry, slug.as_deref(), Some(&op.username)).await {
             Ok(r) => r,
             Err(e) => {
-                return super::server_error("could not open a run", &e);
+                return super::registry_fault("could not open a run", &e);
             }
         };
     let run_id = match run.id.require() {

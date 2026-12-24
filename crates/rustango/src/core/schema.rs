@@ -1405,6 +1405,10 @@ pub struct ModelSchema {
     /// # fn main() {}
     /// ```
     pub table_schema: Option<&'static str>,
+    /// A short hash of a runtime model's columns, written beside its table: a
+    /// server with a statement prepared for the old column types must not use
+    /// it for the new ones.
+    pub(crate) shape: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     /// App label from `#[rustango(app = "blog")]`. When `None`,
@@ -1785,6 +1789,7 @@ impl ModelSchema {
             name,
             table,
             table_schema: None,
+            shape: None,
             fields: &[],
             display: None,
             app_label: None,
@@ -3141,6 +3146,7 @@ impl ModelSchema {
             name,
             table,
             table_schema,
+            shape: None,
             fields,
             display,
             app_label,

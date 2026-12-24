@@ -396,11 +396,9 @@ impl<'d> Sql<'d> {
         self.write_shape(model);
     }
 
-    /// See [`super::schema_alias::runtime_shape`].
-    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_variables))]
+    /// See [`ModelSchema::shape`].
     fn write_shape(&mut self, model: &'static ModelSchema) {
-        #[cfg(feature = "_dynmodels")]
-        if let Some(shape) = super::schema_alias::runtime_shape(model) {
+        if let Some(shape) = model.shape {
             self.sql.push_str(" /*");
             self.sql.push_str(shape);
             self.sql.push_str("*/");

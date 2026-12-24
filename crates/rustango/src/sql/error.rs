@@ -325,6 +325,14 @@ macro_rules! retry_error {
                     _ => false,
                 }
             }
+
+            fn __is_outage(&self) -> bool {
+                match self {
+                    $(Self::$v(e) => $crate::sql::RetryError::__is_outage(e),)+
+                    $(Self::$driver(e) => $crate::sql::is_outage_driver(e),)?
+                    _ => false,
+                }
+            }
         }
     };
 }
@@ -867,18 +875,22 @@ impl ExecError {
     /// The database is away: a refused or lost connection, a server that
     /// stops or starts, or one without free connections. Not
     /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
-    #[cfg(feature = "_axum")]
     pub(crate) fn is_outage(&self) -> bool {
-        match self {
-            Self::Driver(sqlx::Error::Io(_) | sqlx::Error::PoolClosed) => true,
-            // MySQL has SQLSTATEs of class 08 for these too. 08P01 is a
-            // client's protocol fault.
-            Self::Driver(sqlx::Error::Database(db)) => db.code().is_some_and(|c| {
-                matches!(&*c, "57P01" | "57P02" | "57P03" | "53300")
-                    || (c.len() == 5 && c.starts_with("08") && c != "08P01")
-            }),
-            _ => false,
-        }
+        matches!(self, Self::Driver(e) if is_outage_driver(e))
+    }
+}
+
+/// [`ExecError::is_outage`] on the driver's error.
+pub(crate) fn is_outage_driver(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Io(_) | sqlx::Error::PoolClosed => true,
+        // MySQL has SQLSTATEs of class 08 for these too. 08P01 is a
+        // client's protocol fault.
+        sqlx::Error::Database(db) => db.code().is_some_and(|c| {
+            matches!(&*c, "57P01" | "57P02" | "57P03" | "53300")
+                || (c.len() == 5 && c.starts_with("08") && c != "08P01")
+        }),
+        _ => false,
     }
 }
 

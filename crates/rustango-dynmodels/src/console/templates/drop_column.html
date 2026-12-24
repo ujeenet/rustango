@@ -1,0 +1,20 @@
+{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+{% if used_by | length > 0 %}
+<div class="alert alert-warning" role="alert"><div><p><strong>This column is still used, so it cannot be dropped.</strong> First drop these, on the page of the table:</p>
+<ul>{% for u in used_by %}<li>{{ u }}</li>{% endfor %}</ul></div></div>
+<p><a class="btn btn-secondary" href="{{ here }}">Back to {{ label }}</a></p>
+{% else %}
+<form method="post" action="{{ here }}/column/{{ column }}/drop" class="change-form">
+{{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">
+<section class="card">
+  <div class="card-body">
+    <p>This takes away the column <code>{{ column }}</code> ({{ kind }}) of {{ label }}, and what <strong>every row</strong> has in it. The rest of the rows stays. Nobody can bring it back from here.</p>
+    <p><label><input type="checkbox" name="sure" value="1" required> Yes, drop the column and its data</label></p>
+  </div>
+</section>
+<div class="action-row form-submit-row">
+  <a class="btn btn-ghost" href="{{ here }}">Cancel</a>
+  <button type="submit" class="btn btn-danger-solid">Drop the column</button>
+</div>
+</form>
+{% endif %}

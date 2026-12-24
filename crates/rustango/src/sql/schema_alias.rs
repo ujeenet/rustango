@@ -1295,26 +1295,6 @@ fn request_names() -> Option<SchemaNames> {
 pub(crate) const TENANT_SCHEMA_MARK: &str = "\u{1}tenant";
 
 #[cfg(feature = "_dynmodels")]
-const RUNTIME_NAME: &str = "__dyn:";
-
-/// The name of a runtime model of `table`; `shape` is a short hash of its columns.
-#[cfg(feature = "_dynmodels")]
-pub(crate) fn runtime_name(table: &str, shape: &str) -> String {
-    format!("{RUNTIME_NAME}{table}@{shape}")
-}
-
-/// The shape in a [`runtime_name`], which the writer puts beside the table: a
-/// server with a statement prepared for the old column types must not use it
-/// for the new ones.
-#[cfg(feature = "_dynmodels")]
-pub(crate) fn runtime_shape(model: &'static crate::core::ModelSchema) -> Option<&'static str> {
-    let (_, shape) = model.name.strip_prefix(RUNTIME_NAME)?.rsplit_once('@')?;
-    // It goes in a comment.
-    let hex = shape.bytes().all(|b| b.is_ascii_hexdigit());
-    hex.then_some(shape)
-}
-
-#[cfg(feature = "_dynmodels")]
 tokio::task_local! {
     /// The tenant schema a runtime model's statements run in.
     static TENANT_SCHEMA: std::sync::Arc<str>;

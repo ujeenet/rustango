@@ -6,10 +6,12 @@
 use rustango::auth::User;
 use rustango::core::Model as _;
 use rustango::sql::Auto;
-use rustango::tenancy::TenantDb;
+use rustango::tenancy::{TenantDb, TenantPools};
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use rustango::testkit::matrix::Backend;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -119,4 +121,57 @@ async fn schema_tenants_path_is_their_schema_then_public() {
     }
     tt.assert_not_in_registry(Note::SCHEMA.table).await;
     tt.assert_not_in_registry(User::SCHEMA.table).await;
+}
+
+/// Whether `pool` still hands out connections.
+async fn opens(pool: &rustango::sql::Pool) -> bool {
+    let tx = rustango::sql::atomic(pool, |_tx| {
+        Box::pin(async { Ok::<_, rustango::sql::ExecError>(()) })
+    });
+    tx.await.is_ok()
+}
+
+/// Closing a tenant's DDL pool never closes the pool its requests share.
+async fn closing_the_ddl_pool_leaves_requests_alone<DB: TenantDb>(url: &str) {
+    let pools = TenantPools::<DB>::new(DB::connect_registry(url).await.expect("registry"));
+    let org = rustango::testkit::org_with(|o| {
+        o.slug = "ddl-close".into();
+        o.backend_kind = DB::BACKEND;
+        o.database_url = Some(url.to_owned());
+    });
+    let requests = pools.scoped_pool(&org).await.expect("tenant pool");
+    let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
+    assert_eq!(ddl.scope_key(), requests.scope_key(), "one database");
+    ddl.close().await;
+    assert!(opens(&requests).await, "the shared pool is open");
+    let again = pools.scoped_pool(&org).await.expect("tenant pool");
+    assert!(opens(&again).await, "the cached pool is open");
+    let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
+    assert!(opens(&ddl).await, "a second DDL pool is open");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn closing_the_ddl_pool_leaves_requests_alone_postgres() {
+    let name = "closing_the_ddl_pool_leaves_requests_alone_postgres";
+    if let Some(url) = Backend::Postgres.admin_url(name) {
+        closing_the_ddl_pool_leaves_requests_alone::<sqlx::Postgres>(&url).await;
+    }
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn closing_the_ddl_pool_leaves_requests_alone_mysql() {
+    let name = "closing_the_ddl_pool_leaves_requests_alone_mysql";
+    if let Some(url) = Backend::MySql.admin_url(name) {
+        closing_the_ddl_pool_leaves_requests_alone::<sqlx::MySql>(&url).await;
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn closing_the_ddl_pool_leaves_requests_alone_sqlite() {
+    let dir = tempfile::tempdir().expect("dir");
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
+    closing_the_ddl_pool_leaves_requests_alone::<sqlx::Sqlite>(&url).await;
 }

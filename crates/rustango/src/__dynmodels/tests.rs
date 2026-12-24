@@ -5,16 +5,19 @@ use super::*;
 /// Every name `rustango-dynmodels` can reach. A new one is a new way into
 /// core: add it here only when that crate cannot do without it.
 const NAMES: &[&str] = &[
+    "enum AdminTableError",
     "enum CallerNeed",
     "enum ChangeError",
     "enum RequestRefused",
     "enum ViewChange",
     "fn answer_cell",
+    "fn app_keeps_rights",
     "fn apply_change",
     "fn char_length",
     "fn check_cursor_field",
     "fn check_json_path",
     "fn column_slot",
+    "fn install_admin_tables",
     "fn is_credential_name",
     "fn is_lookup",
     "fn is_reserved_table",
@@ -30,6 +33,7 @@ const NAMES: &[&str] = &[
     "fn server_version",
     "fn table_slot",
     "fn viewset",
+    "struct AdminTableName",
     "struct BudgetSpent",
     "struct CatalogError",
     "struct Cell",
@@ -52,7 +56,9 @@ const NAMES: &[&str] = &[
     "struct TenantPin",
     "struct Throttle",
     "struct WebAnswer",
+    "trait AdminTables",
     "trait Changer",
+    "type AdminFound",
 ];
 
 /// The `pub` items at the start of a line.
@@ -71,17 +77,21 @@ fn public_items(src: &str) -> impl Iterator<Item = String> + '_ {
 #[test]
 fn the_seam_has_these_names_and_no_other() {
     let root = include_str!("mod.rs");
-    let mut found: Vec<String> = [root, include_str!("web.rs"), include_str!("ddl.rs")]
-        .into_iter()
-        .flat_map(public_items)
-        .collect();
+    let files = [
+        root,
+        include_str!("web.rs"),
+        include_str!("admin.rs"),
+        include_str!("ddl.rs"),
+    ];
+    let mut found: Vec<String> = files.into_iter().flat_map(public_items).collect();
     found.sort();
     assert_eq!(found, NAMES);
     // Re-exported from its own files only, so no other module leaks in through a `use`.
     let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
     assert!(
-        uses.iter()
-            .all(|u| u.starts_with("pub use web::") || u.starts_with("pub use ddl::")),
+        uses.iter().all(|u| ["web", "admin", "ddl"]
+            .iter()
+            .any(|m| u.starts_with(&format!("pub use {m}::")))),
         "{uses:?}"
     );
 }
@@ -163,7 +173,7 @@ async fn a_schema_tenants_statements_name_its_schema() {
             .model(&OWN, b"", |leak| {
                 let mut key = FieldSchema::new("id", "id", FieldType::I64);
                 key.primary_key = true;
-                let mut schema = ModelSchema::new("ignored", "ignored");
+                let mut schema = ModelSchema::new("Seam", "ignored");
                 schema.fields = leak.slice(vec![key]);
                 schema
             })

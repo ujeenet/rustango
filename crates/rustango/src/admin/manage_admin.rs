@@ -519,7 +519,7 @@ async fn join_role(
 /// holding these codenames. Re-running adds only what is missing.
 ///
 /// # Errors
-/// Bad arguments, a codename no compiled model has, an unmanaged role of
+/// Bad arguments, a codename no compiled model or runtime table has, an unmanaged role of
 /// that name, or a failed write.
 #[cfg(feature = "admin-staff")]
 pub async fn create_admin_role_cmd<W: Write + Send>(
@@ -542,9 +542,26 @@ pub async fn create_admin_role_cmd<W: Write + Send>(
     let name = parsed.required(0, USAGE)?;
     let perms = parsed.values("--perm");
     let known = super::staff::admin_codenames(|_| true);
-    if let Some(bad) = perms.iter().find(|p| !known.contains(**p)) {
+    let unknown: Vec<&str> = perms
+        .iter()
+        .copied()
+        .filter(|p| !known.contains(*p))
+        .collect();
+    #[cfg(feature = "_dynmodels")]
+    let unknown = if unknown.is_empty() {
+        unknown
+    } else {
+        let runtime = super::runtime::codenames_on(pool).await.map_err(|e| {
+            MigrateError::Validation(format!(
+                "create-admin-role: the tables made at run time cannot be read: {e:?}"
+            ))
+        })?;
+        let missing = unknown.into_iter().filter(|p| !runtime.contains(*p));
+        missing.collect()
+    };
+    if let Some(bad) = unknown.first() {
         return Err(MigrateError::Validation(format!(
-            "create-admin-role: `{bad}` is not a permission of any model"
+            "create-admin-role: `{bad}` is not a permission of any model or table"
         )));
     }
     super::staff::ensure_tables(pool).await?;

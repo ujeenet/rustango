@@ -37,6 +37,31 @@ pub enum DynStep {
     ChangeQuery,
 }
 
+#[cfg(feature = "console")]
+impl DynStep {
+    /// The columns, indexes and checks it names.
+    pub(crate) fn names(&self) -> Vec<&DynIdent> {
+        match self {
+            Self::CreateTable | Self::DropTable | Self::RenameTable { .. } | Self::ChangeQuery => {
+                Vec::new()
+            }
+            Self::RenameColumn { from, to } => vec![from, to],
+            Self::AddColumn(n)
+            | Self::DropColumn(n)
+            | Self::ChangeType(n)
+            | Self::ChangeNullable(n)
+            | Self::ChangeDefault(n)
+            | Self::ChangeUnique(n)
+            | Self::ChangeOnDelete(n)
+            | Self::ChangeRules(n)
+            | Self::AddIndex(n)
+            | Self::DropIndex(n)
+            | Self::AddCheck(n)
+            | Self::DropCheck(n) => vec![n],
+        }
+    }
+}
+
 impl std::fmt::Display for DynStep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

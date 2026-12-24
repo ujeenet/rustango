@@ -212,7 +212,6 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::semaphore` | Permisos de un `Semaphore` que no se pudieron renovar o se perdieron |
 | `rustango::server` | Arranque y apagado del servidor |
 | `rustango::session` | Archivos de clave de sesión y secretos: cargados, generados, permisos restringidos |
-| `rustango::sessions` | Fallos del almacén de sesiones en `SessionLayer` |
 | `rustango::shutdown` | Manejo de señales y hooks de apagado |
 | `rustango::sql` | Ejecución de consultas |
 | `rustango::sql::pool` | Pool de conexiones: pings fallidos, errores de `after_connect`, checkpoints WAL de SQLite |

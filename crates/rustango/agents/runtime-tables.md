@@ -60,7 +60,8 @@ async fn warehouse(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
 - Summary tables keep the answer: `create_summary(..)`, then `refresh(&name)`; `last_refresh(&name)` has its age and error. In a job or a schedule: `RefreshSummary::new("ud_totals")` (feature `jobs`).
 - CSV: `CsvImport::new().columns(file)?` guesses columns, `.preview(&model, file, 20)?` checks, `.update_by(&["email"]).keep_good_rows().resume_as("upload-7").run(&model, file, pool).await?` imports (in a job too). `CsvExport::new().write(query, &mut out, pool).await?`.
 - `TableRules`: `max_tables(200)`, `max_changes_per_day(500)`. `history(name, limit)` tells who changed what.
-- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)`.
+- Pages for people: feature `console`, once at start `Console::with_rules(rules)?.install()?`. They make, share, change and drop tables at `/admin/dyn_table`.
+- REST for all of them: `DynRouter::new(DynSpecs::new::<DynTable>("ud_")?)` with `.require_auth(..)`.
 
 ## Errors
 

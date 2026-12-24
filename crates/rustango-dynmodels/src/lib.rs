@@ -12,6 +12,8 @@
 mod aggregate;
 mod bulk;
 mod check;
+#[cfg(feature = "console")]
+mod console;
 mod error;
 mod expr;
 mod formula;
@@ -38,6 +40,8 @@ mod write;
 
 pub use aggregate::{aggregates, DynAggregate, DynAggregateBuilder, DynTotal};
 pub use check::MAX_COLUMNS;
+#[cfg(feature = "console")]
+pub use console::Console;
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind, TotalsError};
 pub use expr::{DynCondition, DynExpr, DynMathOp, DynOp, DynValue, DynWhen};
 pub use formula::{DynFunction, DynResult};

@@ -132,6 +132,7 @@ fn a_relative_rustango_path_is_read_from_the_callers_directory() {
         .as_str()
         .expect("path dep");
     // Cargo reads a relative path from the project folder.
+    assert_eq!(dep, "../checkout", "a relative path stays relative");
     assert!(
         work.join("demo").join(dep).join("Cargo.toml").is_file(),
         "{dep} does not reach the checkout"

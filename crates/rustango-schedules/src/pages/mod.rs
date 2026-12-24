@@ -67,6 +67,10 @@ pub(crate) fn offer_tenants(schedules: &Schedules) {
     slot.tenants = Some(schedules.clone());
 }
 
+rustango::inventory::submit! {
+    rustango::admin::AdminAppHeading::new("sched", "Schedules")
+}
+
 macro_rules! routes {
     ($($method:ident $suffix:literal $perm:literal $label:literal => $handler:path;)*) => {$(
         rustango::register_admin_view!(

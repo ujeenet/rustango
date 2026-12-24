@@ -260,10 +260,26 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   <input type="hidden" name="_list" value="">
   <input type="hidden" name="_ask" value="1">
   
+  <div class="bulk-bar action-bar action-bar-top" role="region" aria-label="Bulk actions">
+    <span class="bulk-count" data-rustango-bulk-count aria-live="polite">Select rows to act on</span>
+    <label><span class="sr-only">Action</span>
+      <select name="action">
+        <option value="">Choose an action&hellip;</option>
+        
+        <option value="delete_selected">Delete selected</option>
+        
+      </select>
+    </label>
+    <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
+    <button type="button" class="btn btn-ghost btn-sm ml-auto" data-rustango-bulk-clear>Clear selection</button>
+  </div>
+  
   <div class="table-wrap">
   <table class="table list-table">
     <thead>
       <tr>
+      
+        <th class="checkbox-col col-check"><input type="checkbox" class="check" data-rustango-select-all aria-label="Select all rows on this page"></th>
       
       
         <th scope="col">Title</th>
@@ -275,11 +291,15 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     
       <tr>
         
+        <td class="checkbox-col col-check"><input type="checkbox" class="check" name="_selected" value="1" aria-label="Select row 1"></td>
+        
         <td data-label="Title">First</td>
         <td class="col-actions"><a class="btn-row-action" href="/admin/post/1">View</a></td>
       </tr>
     
       <tr>
+        
+        <td class="checkbox-col col-check"></td>
         
         <td data-label="Title">Gone</td>
         <td class="col-actions"></td>
@@ -287,6 +307,18 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     
     </tbody>
   </table>
+  </div>
+  
+  <div class="bulk-bar action-bar action-bar-bottom" role="region" aria-label="Bulk actions">
+    <label><span class="sr-only">Action</span>
+      <select name="action_bottom">
+        <option value="">Choose an action&hellip;</option>
+        
+        <option value="delete_selected">Delete selected</option>
+        
+      </select>
+    </label>
+    <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
   </div>
   
 </form>

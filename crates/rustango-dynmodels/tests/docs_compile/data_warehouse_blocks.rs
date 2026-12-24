@@ -17,6 +17,30 @@ mod b_b53ceb00 {
     }
 }
 
+// use rustango_dynmodels::{Console, DynModelError};
+mod b_b5c501e6 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{Console, DynModelError};
+
+    pub fn turn_the_pages_on() -> Result<(), DynModelError> {
+        // Every table made on these pages is named `ud_…`.
+        Console::new("ud_")?.install()
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_7ee646a5 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango::tenancy::TenancyError;
+    use rustango_dynmodels::Console;
+
+    /// After your code made tables, with the pool of the tenant. Safe to repeat.
+    pub async fn list_the_rights(console: &Console, pool: &Pool) -> Result<(), TenancyError> {
+        console.sync_permissions(pool).await
+    }
+}
+
 // use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynModelSpec};
 mod b_d0e7303b {
     use crate::prelude::*;
@@ -475,15 +499,21 @@ mod b_8c4b8386 {
     }
 }
 
-// use rustango_dynmodels::{DynModelError, DynRouter, DynSpecs, DynTable};
-mod b_c65ee6aa {
+// use std::sync::Arc;
+mod b_53d5fb2c {
     use crate::prelude::*;
+    use std::sync::Arc;
+
+    use rustango::tenancy::auth_backends::{ApiKeyBackend, AuthBackend, ModelBackend};
+    use rustango::tenancy::RouterAuthExt;
     use rustango_dynmodels::{DynModelError, DynRouter, DynSpecs, DynTable};
 
     pub fn warehouse_api() -> Result<axum::Router, DynModelError> {
+        // Who is calling? A name and password, or an API key.
+        let logins: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
         // GET /api/tables/ud_customers, with the permission `ud_customers.view`.
         let specs = DynSpecs::new::<DynTable>("ud_")?;
-        Ok(DynRouter::new(specs).tenant_router("/api/tables"))
+        Ok(DynRouter::new(specs).tenant_router("/api/tables").require_auth(logins))
     }
 }
 

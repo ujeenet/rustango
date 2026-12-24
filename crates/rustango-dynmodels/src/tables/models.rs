@@ -116,6 +116,7 @@ fn known(table: &str, kind: &str, format: i64) -> Result<(), DynModelError> {
 
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 impl crate::DynSpecSource for DynTable {
+    const LABEL_FIELD: Option<&'static str> = Some("label");
     const GATE_FIELDS: &'static [&'static str] = &["state", "kind", "format"];
 
     /// Only a ready table is served, and none of an unknown format.
@@ -208,7 +209,7 @@ pub struct DynRefresh {
 }
 
 // Their rows stay when `flush` empties the app: the live tables do too.
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_table"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_change"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_import"));
-rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables("dyn_refresh"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_table"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_change"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_import"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_refresh"));

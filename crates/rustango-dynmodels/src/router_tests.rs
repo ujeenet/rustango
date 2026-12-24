@@ -461,10 +461,9 @@ async fn sqlite_aliases_are_refused_without_sql() {
     .await;
     assert!(
         matches!(
-            res,
-            Err(DynModelError::SchemaAlias(
-                rustango::sql::SchemaAliasError::Unsupported { .. }
-            ))
+            &res,
+            Err(DynModelError::SchemaAlias(e))
+                if matches!(**e, rustango::sql::SchemaAliasError::Unsupported { .. })
         ),
         "{res:?}"
     );

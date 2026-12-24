@@ -320,3 +320,15 @@ mod b_a17e5da3 {
         Ok(DynTables::allow(&[("events", &["id", "status"])])?.view(events))
     }
 }
+
+// use rustango_dynmodels::{Console, DynModelError};
+mod b_e3a641c5 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{Console, DynModelError};
+
+    /// Call it once, before the server starts.
+    pub fn admin_pages() -> Result<(), DynModelError> {
+        // Every table made here gets a name that starts with `ud_`.
+        Console::new("ud_")?.install()
+    }
+}

@@ -1569,6 +1569,7 @@ dependencies = [
  "inventory",
  "libc",
  "libsqlite3-sys",
+ "multer",
  "password-hash",
  "pin-project-lite",
  "rand 0.8.8",

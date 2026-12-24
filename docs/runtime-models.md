@@ -34,7 +34,7 @@ codenames. Before 0.99 this code was a module of rustango, `dynmodel`:
 | It is legacy, but it never changes | Run [`manage inspectdb`](manage.md#migrations-and-schema) once. It writes the structs for you |
 
 Prefer the normal model when you can. The compiler then checks your column
-names, and you also get migrations, admin pages, signals and relations. A
+names, and you also get migrations, signals and relations. A
 dynamic model has none of these: a typo in a column name is an error when the
 code runs, not when it builds.
 
@@ -498,6 +498,10 @@ A **codename** is the name of a right, such as `orders.view`. By default a
 | `PUT`, `PATCH` | `{table}.change` |
 | `DELETE` | `{table}.delete` |
 
+**Add a login to the router.** A `DynRouter` does not read a login by itself:
+without one, a user who is signed in to the admin gets 401 too. Put
+`.require_auth(backends)` on it ([how](auth-backends.md#gating-routes-require_auth)).
+
 A caller without a session gets 401. A signed-in caller without the codename gets
 403. `migrate` makes the codenames of your normal models, not of runtime tables,
 so grant these yourself:
@@ -572,6 +576,56 @@ with the reason in the log. Everything you can set is in
   does not decode) also drops the entry. `invalidate` reaches only this
   process: other replicas see a new table within 5 seconds.
 
+### Pages in the admin
+
+People can make tables in the [admin](admin.md), and work with their rows in the
+same pages as any model: a list with search, sorting and pages, a form, delete and
+bulk delete. Turn on the feature `console` of `rustango-dynmodels`, and
+[make its two own tables](data-warehouse.md#set-it-up). Then one call turns it on:
+
+```rust
+use rustango_dynmodels::{Console, DynModelError};
+
+/// Call it once, before the server starts.
+pub fn admin_pages() -> Result<(), DynModelError> {
+    // Every table made here gets a name that starts with `ud_`.
+    Console::new("ud_")?.install()
+}
+```
+
+The sidebar now has the entry **Tables**, under **Data**. Click **New table**, name it, fill
+in one line for each column, and press **Create table**. The page of the new table has the
+button **Add row**. Its rows are at `/admin/ud_parts`. On the same page people change, share,
+rename and drop the table. [The warehouse guide](data-warehouse.md#in-the-admin-click-a-table-together)
+shows each click with pictures.
+
+- **Who may make a table**: a user with `dyn_table.view` and `dyn_table.add`. That user
+  gets the four rights of the new table at once. Nobody else has them, until the maker
+  shares the table with a role: "Who may see and edit this".
+- **A table you may not see** is not in the list, and its page is a 404. Changes need
+  `dyn_table.change`, and dropping needs `dyn_table.delete`.
+- **Links**: the form shows a list of the other table's rows, by name. Someone who may not
+  see that table gets no names from it.
+- **Rights on the rows** are the four codenames of the table above. Without `ud_parts.view`
+  the page is a 404. A table that your code makes with `TableEditor` works here too. Then
+  `console.sync_permissions(&pool)` puts its codenames on the tenant's list of permissions.
+  In an admin with `admin-staff` (a feature of this crate too) the permission form lists
+  them by itself.
+- **Your own limits**: `Console::with_rules(TableRules::new("ud_")?.max_tables(50))`.
+- **The name on the page** is the one a person typed. Without one, `ud_spare_parts`
+  becomes "Spare parts".
+- **Every change is in the [audit log](admin.md#audit-trail)**, saved in the same
+  transaction: if the entry cannot be written, the change is undone.
+- **Secret columns** are on no page, and a form that names one by hand does not
+  write it. That is each column with `secret: true`, and each with a name such as
+  `password` or `api_key`. If such a column is required, a new row needs your own code.
+- **Always the current table.** Each page reads the spec row and the columns
+  again. A deleted table is a 404. When the table changed and the spec did not, the
+  page answers 409 and names the column.
+- **One console per process.** A second `install` is `DynModelError::ConsoleInstalled`.
+- `DynSpecs::view` shapes the REST views only, not these pages. An admin with
+  `show_only` serves only the tables it names.
+
 ## Tenancy
 
 - **Database mode**: the tenant pool is the tenant's database.
@@ -586,8 +640,8 @@ with the reason in the log. Everything you can set is in
   their own model: never keep one `DynModel` for all tenants. `DynRouter` does
   this for you.
 
-**Limits.** A runtime model has no migrations, no signals, no
-audit trail and no OpenAPI entry. It does not take database views or
+**Limits.** A runtime model has no migrations, no signals and no OpenAPI entry.
+Only changes made in the admin are in the audit log, not those from REST or your code. It does not take database views or
 relation spans (`author__name`), `select_related` or `prefetch_related`. A
 foreign key is served as its id. An update of many rows at once is not there
 either: use [raw SQL](orm.md#raw-sql-escape-hatch). [Totals](#totals-and-groups)
@@ -596,7 +650,8 @@ have no REST endpoint.
 ## Reference
 
 **Features** of `rustango-dynmodels`: `postgres`, `mysql`, `sqlite` (name your
-database), `admin`, `tenancy` and `tables`. `TableEditor`, `TableRules`,
+database), `admin`, `tenancy`, `tables`, `console` ([pages in the admin](#pages-in-the-admin))
+and `admin-staff` (the same, with staff logins). `TableEditor`, `TableRules`,
 `DynTable` and `DynChange` need `tables`. `DynRouter`, `DynView`, `DynTables`,
 `DynSpecs` and `DynModel::viewset` need `admin` or `tenancy`;
 `DynRouter::tenant_router` and `DynView::owned_by` need `tenancy`.
@@ -681,7 +736,12 @@ you build it, so keep such views in your resolver and return clones.
 `DynTables::allow`, `all_columns` (every non-credential column, new ones too)
 and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 `DynSpecSource` reads the fields `name`, `spec` and `version`; override
-`NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names.
+`NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names, and set
+`LABEL_FIELD` (default `None`) to the text field with the name people read.
+
+**`Console`** (feature `console`): `new(prefix)`, `with_rules(TableRules)`, `install()` (once per
+process), and `sync_permissions(&pool)` (feature `tenancy`), which lists the four
+codenames of every table in `rustango_permissions`. You may call it again.
 
 **Errors** (`DynModelError`, `#[non_exhaustive]`):
 
@@ -704,6 +764,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `JsonPath` | A bad JSON key path. |
 | `Cursor` | A column a view cannot page by with a cursor. |
 | `Undecided` | A view with an action that has no codename and is not public. |
+| `ConsoleInstalled` | A second `Console::install` in one process. |
 | `SearchOnDelete` | `delete` on a query set that uses `search`. |
 | `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl`, `TooSlow` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
 | `ReadOnly` | A write to a view or a summary table: its rows come from a query. |

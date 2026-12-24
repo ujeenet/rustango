@@ -57,7 +57,7 @@ Follow the guide: [Schedules](schedules.md). **Do you need a job only once**, no
 
 **Use it when** your customers make their own tables or fields ("custom objects"), or your app must work with a table of
 another program. It reads the columns from the database while the app runs. Then you filter, write and serve the table as
-JSON, with no struct and no SQL.
+JSON, with no struct and no SQL. With its feature `console`, people edit the rows in the admin.
 
 ```toml
 [dependencies]

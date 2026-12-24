@@ -1205,11 +1205,14 @@ struct ProbeFreed {
     generation: u64,
     /// The probe is over; else it only moved to a slow slot.
     ended: bool,
+    /// More jobs may be due than the turn took.
+    more: bool,
 }
 
 /// A probe's slot; freeing it names its tenant's turn, so the supervisor
 /// starts the next probe and may probe that tenant again.
 struct ProbeSlot {
+    more: bool,
     permit: Option<OwnedSemaphorePermit>,
     freed: mpsc::UnboundedSender<ProbeFreed>,
     org_id: i64,
@@ -1230,6 +1233,7 @@ impl ProbeSlot {
             org_id: self.org_id,
             generation: self.generation,
             ended,
+            more: self.more,
         });
     }
 }
@@ -1419,7 +1423,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 }
                 Some(freed) = probe_freed.recv() => {
                     if freed.ended {
-                        self.probe_done(freed.org_id, freed.generation);
+                        self.probe_done(&freed);
                     }
                 }
                 () = tokio::time::sleep_until(next) => {}
@@ -1521,6 +1525,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             };
             let slots = Slots {
                 probe: Some(ProbeSlot {
+                    more: false,
                     permit: Some(probe),
                     freed: self.probe_freed.clone(),
                     org_id,
@@ -1562,16 +1567,18 @@ impl<DB: TenantDb> Supervisor<DB> {
         }
     }
 
-    /// A turn of `org_id` finished probing: probe it again if a wake came meanwhile.
-    fn probe_done(&mut self, org_id: i64, generation: u64) {
+    /// A turn finished probing: probe its tenant again if a wake came
+    /// meanwhile, or if it left jobs that may start beside its own.
+    fn probe_done(&mut self, probe: &ProbeFreed) {
+        let org_id = probe.org_id;
         let Some(t) = self.tenants.get_mut(&org_id) else {
             return;
         };
-        if t.generation != generation {
+        if t.generation != probe.generation {
             return;
         }
         t.probing = false;
-        if std::mem::take(&mut t.after_probe) {
+        if std::mem::take(&mut t.after_probe) || probe.more {
             self.schedule(org_id, Instant::now());
         }
     }
@@ -2343,6 +2350,9 @@ impl<DB: TenantDb> Turn<DB> {
             return Outcome::LimitFull { local: true };
         };
         slots.place = Some(place);
+        if let Some(probe) = slots.probe.as_mut() {
+            probe.more = candidates.len() > 1 || self.seats.places[lane].available_permits() > 0;
+        }
         // Work: hand the probe slot on, keep only a cached pool, then wait
         // for a worker slot.
         slots.probe = None;
@@ -2530,7 +2540,13 @@ mod tests {
             PROBES - 1,
             "one tenant took more than one probe slot"
         );
-        sup.probe_done(7, sup.tenants[&7].generation);
+        let freed = ProbeFreed {
+            org_id: 7,
+            generation: sup.tenants[&7].generation,
+            ended: true,
+            more: false,
+        };
+        sup.probe_done(&freed);
         sup.start_due_turns();
         assert_eq!(
             sup.probes.available_permits(),
