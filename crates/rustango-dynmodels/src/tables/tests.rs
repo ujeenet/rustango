@@ -1223,6 +1223,13 @@ async fn formulas_give_the_same_values_everywhere() {
             .filter("total__gte", least)
             .filter("som", first);
         assert_eq!(found.count(e.pool()).await.unwrap(), 1, "{at}");
+        // As a float, 19.90 * 3 is a little less than 59.70.
+        let sale = json!({"price": "19.90", "qty": 3, "name": "x", "sold_on": "2026-01-02",
+            "sold_at": "2026-01-01T00:30:00Z"});
+        calc.insert(&row(sale), e.pool()).await.unwrap();
+        let exact = "59.70".parse::<rust_decimal::Decimal>().unwrap();
+        let found = calc.objects().filter("total", exact);
+        assert_eq!(found.count(e.pool()).await.unwrap(), 1, "{at}");
     }
 }
 
@@ -1365,6 +1372,44 @@ async fn a_calculated_column_lives_with_its_table() {
 
 /// MySQL drops a formula to rename a column it reads: a crash after each step
 /// is finished or taken back.
+/// A new formula and an index that fails: where each step stays, the table is
+/// not served with the old spec over the new formula.
+#[tokio::test]
+async fn a_new_formula_is_not_forgotten_when_a_later_step_fails() {
+    let _g = live_lock().lock().await;
+    for p in places("a_new_formula_is_not_forgotten_when_a_later_step_fails").await {
+        let (e, at) = (&p.editor, p.label);
+        let t = id("ud_t");
+        let old = table("ud_t", vec![col("a", DynType::I64)])
+            .calculated(id("times"), f("a * 2"))
+            .unwrap();
+        e.create(&old, "").await.unwrap();
+        let rows = [json!({"a": 21}), json!({"a": 21})].map(row);
+        let served = model(e, "ud_t").await;
+        served.insert_many(&rows, e.pool()).await.unwrap();
+        let new = old.clone().calculated(id("times"), f("a * 3")).unwrap();
+        let new = new.index(DynIndex::new(id("ud_t_a"), vec![id("a")]).unique());
+        let failed = e.apply(&old, &new, DataLoss::Allow).await;
+        if e.target.kind() == DialectKind::Mysql {
+            refused!(failed, HalfDone, at);
+            // It fails again, after steps of the first time.
+            refused!(e.resume(&t).await, HalfDone, at);
+            refused!(
+                e.model("ud_t", ReflectOptions::default()).await,
+                HalfDone,
+                at
+            );
+            e.undo(&t).await.unwrap();
+        } else {
+            refused!(failed, Ddl, at);
+        }
+        let now = e.get("ud_t").await.unwrap().table_spec().unwrap();
+        assert_eq!(now, old, "{at}");
+        let rows = model(e, "ud_t").await.objects().fetch(e.pool()).await;
+        assert_eq!(rows.unwrap()[0].get("times"), Some(&json!(42)), "{at}");
+    }
+}
+
 #[tokio::test]
 async fn a_rename_under_a_formula_goes_on_after_a_crash() {
     let _g = live_lock().lock().await;

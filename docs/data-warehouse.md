@@ -65,8 +65,9 @@ rustango = { version = "0.99", features = ["batteries", "postgres"] }
 rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tables"] }
 ```
 
-**2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, and `dyn_import` how far an import is. The first command
-copies the crate's migrations into your project. The second one runs them, also for each tenant:
+**2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, and `dyn_import` how
+far an import is. The first command copies the crate's migrations into your project. The second one
+runs them, also for each tenant:
 
 ```bash
 cargo run -- dynmodels sync

@@ -93,7 +93,7 @@ impl DynModel {
     pub fn value_from_text(&self, column: &str, text: &str) -> Result<Value, DynModelError> {
         let field = self.field_named(column)?;
         let value = rustango::forms::parse_form_value(field, Some(text))?;
-        rustango::core::validate_value(self.schema.name, field, &value)?;
+        rustango::core::validate_value(self.table(), field, &value)?;
         Ok(match value {
             SqlValue::Null => Value::Null,
             SqlValue::I16(n) => n.into(),

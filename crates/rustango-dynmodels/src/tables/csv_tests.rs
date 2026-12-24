@@ -149,9 +149,10 @@ async fn a_file_that_cannot_be_read_is_refused() {
     let open = "code,price\na,1\nb,\"2\nc,3\n";
     let why = said(csv(), open).await;
     assert!(why.contains("line 3: a quote is not closed"), "{why}");
-    // Longer than the parser reads at once, so it stops while it reads.
-    let open = format!("code,price\na,\"{}", "1,2\n".repeat(20_000));
-    assert!(said(csv().max_line(10_000), &open).await.contains("quote"));
+    // It stops while it reads: this line has no end.
+    let endless = file("code,price\na,\"").chain(std::io::repeat(b'x'));
+    let endless = csv().max_line(10_000).run(&goods, endless, pool).await;
+    assert!(refused!(endless, Csv, at).contains("longer than 10000 bytes"));
     assert!(said(csv().max_bytes(12), "code,price\na,1\n")
         .await
         .contains("larger"));

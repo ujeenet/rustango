@@ -290,7 +290,10 @@ impl Changer for Run<'_> {
             && match (&pending.old, find(pending.old.as_ref())) {
                 (None, None) => find(pending.new.as_ref()).is_none(),
                 (Some(old), Some(t)) => {
+                    let as_before =
+                        |(n, was): &(DynIdent, Option<String>)| *was == live_formula(Some(t), n);
                     difference(t, old, kind).is_none()
+                        && self.formulas.iter().all(as_before)
                         && pending
                             .new
                             .as_ref()
