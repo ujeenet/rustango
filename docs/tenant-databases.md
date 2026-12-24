@@ -443,7 +443,8 @@ taken it. If one has, the retry makes a new slug from the name.
 
 A slug made from a name also skips a slug another create is still working
 on, and names the database or schema checks refuse, such as `public` or
-`postgres`: `Public` becomes `public-2`.
+`postgres`: `Public` becomes `public-2`. When the host comes from the slug, it
+also skips a slug whose host another tenant already has.
 
 Code: `ProvisionRequest::named("Café Ünïon")`.
 

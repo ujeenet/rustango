@@ -163,6 +163,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A tenant whose create failed or still runs cannot be put live by setting `active` in the registry admin or through a REST API over `rustango_orgs`. Before, only the console and the CLI refused it.
 - While a tenant's database is down, its sign-in, admin and logout pages and the `/api/auth` routes answer 503 with `Retry-After`, as the app's own routes do. Before, they answered 500.
 - A display name or path prefix longer than its column is refused before a tenant's database is made. Before, the database was made and dropped again, and the error did not say why.
+- A slug made from a name skips one whose default host another tenant already has. Before, the create was refused.
 
 ## [0.98.0] — 2026-12-21
 

@@ -421,15 +421,16 @@ async fn handle(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or_else(|| Refusal::Malformed("send `slug` or `display_name`".to_owned()))?;
+        let host = super::provision_hooks::HostFrom::of(&payload.host_pattern, &None);
         let kept = match retried_slug {
-            Some((slug, org_id)) => retried_slug_still_ours(&registry, slug, org_id)
+            Some((slug, org_id)) => retried_slug_still_ours(&registry, slug, org_id, host)
                 .await
                 .map_err(Refusal::from)?,
             None => None,
         };
         payload.slug = match kept {
             Some(slug) => slug,
-            None => super::provision_hooks::free_slug(&registry, name)
+            None => super::provision_hooks::free_slug(&registry, name, host)
                 .await
                 .map_err(Refusal::from)?,
         };
@@ -571,6 +572,7 @@ async fn retried_slug_still_ours(
     registry: &crate::sql::Pool,
     slug: String,
     org_id: Option<i64>,
+    host: super::provision_hooks::HostFrom,
 ) -> Result<Option<String>, super::TenancyError> {
     use crate::core::Column as _;
     let org = crate::core::tenant::Org::objects()
@@ -581,7 +583,7 @@ async fn retried_slug_still_ours(
         let ours = org_id.is_some() && org.id.get().copied() == org_id;
         return Ok(ours.then_some(slug));
     }
-    let lost = super::provision_hooks::slug_lost(registry, &slug).await?;
+    let lost = super::provision_hooks::slug_lost(registry, &slug, host).await?;
     Ok((!lost).then_some(slug))
 }
 

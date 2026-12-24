@@ -3332,6 +3332,33 @@ async fn a_too_long_display_name_makes_nothing(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// A slug made from a name skips one whose default host is another
+/// tenant's; a request with its own host does not care.
+async fn a_name_skips_a_slug_whose_host_is_taken(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    env.add_server("main").await;
+    let a = slug("hosted");
+    let mut holder = rustango::testkit::org_with(|o| {
+        o.slug = slug("holder");
+        o.host_pattern = Some(format!("{a}.apex.test"));
+        o.database_url = Some("sqlite::memory:".into());
+    });
+    holder.insert(&env.registry).await.expect("holder");
+
+    std::env::set_var("RUSTANGO_APEX_DOMAIN", "apex.test");
+    let mut own_host = ProvisionRequest::named(a.clone());
+    own_host.host_pattern = Some("elsewhere.test".into());
+    let slugs = (
+        provision::complete_request(&env.registry, &ProvisionRequest::named(a.clone())).await,
+        provision::complete_request(&env.registry, &own_host).await,
+    );
+    std::env::remove_var("RUSTANGO_APEX_DOMAIN");
+    assert_eq!(slugs.0.expect("completed").slug, format!("{a}-2"));
+    assert_eq!(slugs.1.expect("completed").slug, a);
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -3378,5 +3405,6 @@ tri_dialect_test! {
         a_purge_outlives_its_client,
         a_panic_closes_the_purge_run,
         a_too_long_display_name_makes_nothing,
+        a_name_skips_a_slug_whose_host_is_taken,
     ],
 }

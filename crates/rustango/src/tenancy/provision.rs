@@ -782,7 +782,8 @@ pub async fn complete_request(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or(super::error::NamingError::NoName)?;
-        out.slug = super::provision_hooks::free_slug(registry, name).await?;
+        let host = super::provision_hooks::HostFrom::of(&out.host_pattern, &out.path_prefix);
+        out.slug = super::provision_hooks::free_slug(registry, name, host).await?;
     }
     if out.server() == Some("") {
         out.storage = match default_server(registry).await? {
@@ -1823,7 +1824,12 @@ fn default_host_pattern(request: &ProvisionRequest, apex: Option<String>) -> Opt
     if request.path_prefix.is_some() || request.slug.is_empty() {
         return None;
     }
-    apex.map(|apex| format!("{}.{apex}", request.slug))
+    apex.map(|apex| host_on_apex(&request.slug, &apex))
+}
+
+/// The default host of a tenant with `slug`.
+pub(crate) fn host_on_apex(slug: &str, apex: &str) -> String {
+    format!("{slug}.{apex}")
 }
 
 /// The schema a schema-mode tenant is created in.
