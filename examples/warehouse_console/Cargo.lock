@@ -1919,6 +1919,7 @@ dependencies = [
  "inventory",
  "lettre",
  "libc",
+ "multer",
  "password-hash",
  "pin-project-lite",
  "rand 0.8.8",
@@ -1963,11 +1964,14 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "rust_decimal",
  "rustango",
  "serde",
  "serde_json",
+ "tera",
  "thiserror",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

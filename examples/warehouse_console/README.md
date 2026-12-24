@@ -6,8 +6,8 @@ never sees the others. You do everything in the rustango admin.
 It shows [runtime tables](../../docs/runtime-models.md) (tables your code does not know), [tenants](../../docs/tenancy.md),
 [background jobs](../../docs/jobs.md) and [schedules](../../docs/schedules.md) working together.
 
-**Not finished yet:** the app cannot *make* a table such as `ud_orders`. rustango gets this feature, with pages for tables
-and rows, in `rustango-dynmodels`. Until then an import says that the table was not found.
+People make their own tables here, in the browser. The app has no code for that: the console of `rustango-dynmodels`
+does it, see [Build a data warehouse](../../docs/data-warehouse.md).
 
 ## Start
 
@@ -31,15 +31,20 @@ cargo run                      # starts the site and the job workers
 | User | What they can do |
 |---|---|
 | `admin` | Everything |
-| `editor` | Add and start imports and summaries |
+| `editor` | Make tables, work with rows, start imports and summaries |
 | `viewer` | Only look |
 | `nobody` | Sign in, and see nothing |
+
+Who makes a table may work in it at once. The others need a right first: as `admin`, open **Role permissions** under
+**Framework tables** and give the role `viewer` the right `ud_table1.view`.
 
 The password of all four is `password`. It is in `.env`, for this local demo only.
 
 ## What to click
 
-1. **Tables** lists the tables of this tenant. All three have an `ud_orders`, each with other columns.
+1. Sign in as `admin` and open **Tables**, then **New table**. Give it a name and some columns, such as a text and a
+   date. Then add rows. Now look at another tenant: your table is not there. All three have a table **Orders**, each with
+   other columns.
 2. **CSV imports**, then "First orders", then **Start import**. A job reads the file. Load the page again to see how many
    lines are done and which ones are bad.
 3. **Summaries**, open one, then **Build summary**. The result is in **Summary lines**. It runs again every night: see

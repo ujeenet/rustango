@@ -1,45 +1,53 @@
 //! The command `setup`: three tenants, their users, and something to click on.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use rustango::auth::permissions::{
     assign_role, get_or_create_role, grant_role_perm, Grantor, UserId,
 };
-use rustango::core::tenant::{BackendKind, StorageMode};
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::crypto::random::random_alphanum;
 use rustango::manage::CommandContext;
 use rustango::prelude::*;
-use rustango::sql::{sqlx, ForeignKey, LoginPassword, Pool};
+use rustango::sql::{sqlx, LoginPassword, Pool};
 use rustango::tenancy::manage::api::{
     create_tenant_if_missing, create_user_if_missing, CreateTenantOpts,
 };
 use rustango::tenancy::{db_server, DbServerError, DbServerSpec, TenantPools, TlsMode};
-use serde_json::{json, Value};
+use rustango_dynmodels::{DynColumn, DynIdent, DynModelSpec, DynType, TableEditor};
 
-use crate::models::{CsvImport, Status, Summary, TableSpec};
+use crate::models::{CsvImport, Status, Summary};
+use crate::tables;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Pools = TenantPools<sqlx::Postgres>;
 
 /// The database server for tenants with a database of their own.
 const SERVER: &str = "main";
+/// The table all three start with, each with columns of its own.
+const ORDERS: &str = "ud_orders";
 
 struct Sample {
     slug: &'static str,
     mode: StorageMode,
-    /// Name, type, and whether it may be empty.
-    columns: &'static [(&'static str, &'static str, bool)],
+    columns: fn() -> Result<Vec<DynColumn>, Failure>,
     csv: &'static str,
     group: &'static str,
     value: &'static str,
 }
 
-/// All three have a table `ud_orders`, each with columns of its own.
 const SAMPLES: [Sample; 3] = [
     Sample {
         slug: "acme",
         mode: StorageMode::Schema,
-        columns: &[("city", "string", false), ("amount", "decimal", false), ("ordered_on", "date", true)],
+        columns: || {
+            Ok(vec![
+                column("city", DynType::String)?.max_length(100),
+                column("amount", DynType::Decimal)?.decimal(12, 2),
+                column("ordered_on", DynType::Date)?.nullable(),
+            ])
+        },
         csv: "city,amount,ordered_on\nBerlin,19.90,2026-12-01\nParis,5.00,\nBerlin,7.10,2026-12-02\nRome,a lot,2026-12-03\n",
         group: "city",
         value: "amount",
@@ -47,7 +55,13 @@ const SAMPLES: [Sample; 3] = [
     Sample {
         slug: "globex",
         mode: StorageMode::Database,
-        columns: &[("product", "string", false), ("quantity", "i64", false), ("paid", "bool", false)],
+        columns: || {
+            Ok(vec![
+                column("product", DynType::String)?.max_length(100),
+                column("quantity", DynType::I64)?,
+                column("paid", DynType::Bool)?,
+            ])
+        },
         csv: "product,quantity,paid\nBolt,100,yes\nNut,250,no\nBolt,40,yes\n",
         group: "product",
         value: "quantity",
@@ -55,7 +69,12 @@ const SAMPLES: [Sample; 3] = [
     Sample {
         slug: "initech",
         mode: StorageMode::Schema,
-        columns: &[("customer", "string", true), ("hours", "f64", false)],
+        columns: || {
+            Ok(vec![
+                column("customer", DynType::String)?.max_length(100).nullable(),
+                column("hours", DynType::F64)?,
+            ])
+        },
         csv: "customer,hours\nAda,1.5\n,2.25\nAda,3\n",
         group: "customer",
         value: "hours",
@@ -67,7 +86,8 @@ const ROLES: [(&str, &[&str]); 3] = [
     (
         "editor",
         &[
-            "wh_table.view",
+            "dyn_table.view",
+            "dyn_table.add",
             "wh_import.view",
             "wh_import.add",
             "wh_import.run",
@@ -78,12 +98,14 @@ const ROLES: [(&str, &[&str]); 3] = [
             "wh_summary_line.view",
             "ud_orders.view",
             "ud_orders.add",
+            "ud_orders.change",
+            "ud_orders.delete",
         ],
     ),
     (
         "viewer",
         &[
-            "wh_table.view",
+            "dyn_table.view",
             "wh_import.view",
             "wh_summary.view",
             "wh_summary_line.view",
@@ -116,7 +138,9 @@ pub async fn setup(mut ctx: CommandContext, _args: Vec<String>) -> Result<(), Fa
                 .await?;
         let pool = pools.scoped_pool(&org).await?;
         made |= users(&pools, sample.slug, &pool, &password).await?;
-        samples(sample, &pool).await?;
+        samples(sample, &pools, &org).await?;
+        // Code made this table; the pages list the rights of theirs by themselves.
+        tables::console()?.sync_permissions(&pool).await?;
     }
     let out = ctx.stdout();
     let port = std::env::var("RUSTANGO_TENANT_PORT").unwrap_or_else(|_| "8099".into());
@@ -166,22 +190,22 @@ async fn users(pools: &Pools, slug: &str, pool: &Pool, password: &str) -> Result
     Ok(rustango::auth::User::objects().count(pool).await? > before)
 }
 
-async fn samples(sample: &Sample, pool: &Pool) -> Result<(), Failure> {
-    if TableSpec::objects().exists(pool).await? {
+async fn samples(sample: &Sample, pools: &Arc<Pools>, org: &Org) -> Result<(), Failure> {
+    let tables = TableEditor::for_tenant(&tables::rules()?, pools, org)
+        .await?
+        .by("setup");
+    let pool = tables.pool();
+    if tables.get(ORDERS).await.is_ok() {
         return Ok(());
     }
-    let mut table = TableSpec {
-        id: Auto::Unset,
-        name: "ud_orders".into(),
-        spec: spec("ud_orders", sample.columns),
-        version: 1,
-    };
-    table.insert(pool).await?;
-    let table = table.id.require()?;
+    let mut columns = vec![DynColumn::id(DynIdent::column("id")?)];
+    columns.extend((sample.columns)()?);
+    let spec = DynModelSpec::new(DynIdent::new(ORDERS)?, columns);
+    tables.create(&spec, "Orders").await?;
     let mut import = CsvImport {
         id: Auto::Unset,
         name: "First orders".into(),
-        target: ForeignKey::new(table),
+        target: ORDERS.into(),
         csv: sample.csv.into(),
         status: Status::New,
         done_lines: 0,
@@ -193,7 +217,7 @@ async fn samples(sample: &Sample, pool: &Pool) -> Result<(), Failure> {
     let mut summary = Summary {
         id: Auto::Unset,
         name: format!("Orders per {}", sample.group),
-        source: ForeignKey::new(table),
+        source: ORDERS.into(),
         group_column: sample.group.into(),
         value_column: sample.value.into(),
         built_at: None,
@@ -203,10 +227,6 @@ async fn samples(sample: &Sample, pool: &Pool) -> Result<(), Failure> {
     Ok(())
 }
 
-fn spec(table: &str, columns: &[(&str, &str, bool)]) -> Value {
-    let mut all = vec![json!({"name": "id", "ty": "i64", "nullable": false, "primary_key": true})];
-    all.extend(columns.iter().map(|(name, ty, nullable)| {
-        json!({"name": name, "ty": ty, "nullable": nullable, "primary_key": false})
-    }));
-    json!({ "table": table, "columns": all })
+fn column(name: &str, ty: DynType) -> Result<DynColumn, Failure> {
+    Ok(DynColumn::new(DynIdent::column(name)?, ty))
 }

@@ -3,7 +3,7 @@
 // Making a tenant is one deep future; the default limit (128) is too low.
 #![recursion_limit = "256"]
 
-use warehouse_console::{commands, jobs, urls};
+use warehouse_console::{commands, jobs, tables, urls};
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -20,6 +20,7 @@ async fn main() -> std::process::ExitCode {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustango::env::load_dotenv();
+    tables::console()?.install()?;
     rustango::manage::Cli::new()
         .tenancy()
         .api(urls::api()?)

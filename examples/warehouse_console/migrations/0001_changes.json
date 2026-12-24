@@ -5,58 +5,6 @@
   "id": "0001_changes",
   "operations": [
     {
-      "indexes": [
-        {
-          "columns": [
-            "name"
-          ],
-          "constraint": true,
-          "name": "wh_table_name_key",
-          "unique": true
-        }
-      ],
-      "op": "create_table",
-      "table": {
-        "fields": [
-          {
-            "auto": true,
-            "column": "id",
-            "nullable": false,
-            "primary_key": true,
-            "ty": "i64"
-          },
-          {
-            "column": "name",
-            "max_length": 63,
-            "nullable": false,
-            "ty": "string"
-          },
-          {
-            "column": "spec",
-            "nullable": false,
-            "ty": "json"
-          },
-          {
-            "column": "version",
-            "default": "1",
-            "nullable": false,
-            "ty": "i64"
-          }
-        ],
-        "name": "wh_table",
-        "scope": "tenant"
-      },
-      "v": 1
-    },
-    {
-      "indexes": [
-        {
-          "columns": [
-            "target"
-          ],
-          "name": "wh_import_target_idx"
-        }
-      ],
       "op": "create_table",
       "table": {
         "fields": [
@@ -111,14 +59,9 @@
           },
           {
             "column": "target",
-            "fk": {
-              "name": "wh_import_target_fkey",
-              "on": "id",
-              "on_delete": "cascade",
-              "to": "wh_table"
-            },
+            "max_length": 63,
             "nullable": false,
-            "ty": "i64"
+            "ty": "string"
           }
         ],
         "name": "wh_import",
@@ -135,12 +78,6 @@
           "constraint": true,
           "name": "wh_summary_name_key",
           "unique": true
-        },
-        {
-          "columns": [
-            "source"
-          ],
-          "name": "wh_summary_source_idx"
         }
       ],
       "op": "create_table",
@@ -178,14 +115,9 @@
           },
           {
             "column": "source",
-            "fk": {
-              "name": "wh_summary_source_fkey",
-              "on": "id",
-              "on_delete": "cascade",
-              "to": "wh_table"
-            },
+            "max_length": 63,
             "nullable": false,
-            "ty": "i64"
+            "ty": "string"
           },
           {
             "column": "value_column",

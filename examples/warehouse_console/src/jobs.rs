@@ -5,20 +5,20 @@ use std::time::Duration;
 
 use rust_decimal::prelude::FromPrimitive as _;
 use rust_decimal::Decimal;
-use rustango::core::{Column as _, FieldSchema, FieldType, SqlValue};
+use rustango::core::{Column as _, FieldSchema, SqlValue};
 use rustango::jobs::{
     Dispatch, Job, JobCtx, JobError, JobRegistry as _, RunHistory, TenantJobs, UniqueKey,
 };
 use rustango::prelude::*;
 use rustango::sql::{atomic, ExecError, ForeignKey, Pool};
 use rustango_dynmodels::aggregates::{avg, count_all, sum};
-use rustango_dynmodels::{DynModel, DynModelError, DynModelSpec, ReflectOptions};
+use rustango_dynmodels::{DynModel, DynModelError};
 use rustango_schedules::{Schedule, Schedules};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::Map;
 
-use crate::models::{CsvImport, Status, Summary, SummaryLine, TableSpec};
-use crate::urls::PREFIX;
+use crate::models::{CsvImport, Status, Summary, SummaryLine};
+use crate::tables;
 
 /// Lines saved in one transaction.
 const BATCH: usize = 200;
@@ -84,19 +84,6 @@ pub async fn workers() -> Result<TenantJobs, rustango_schedules::Error> {
     Ok(jobs)
 }
 
-/// The runtime table `spec` describes, checked against the live one.
-///
-/// # Errors
-/// A spec for another table, or one that does not fit the live table.
-pub async fn open(spec: &TableSpec, pool: &Pool) -> Result<DynModel, Failure> {
-    let columns: DynModelSpec = serde_json::from_value(spec.spec.clone())?;
-    // As `DynSpecs`: only its own table, and only with the prefix.
-    if columns.table.as_str() != spec.name || !spec.name.starts_with(PREFIX) {
-        return Err(format!("`{}` is not the name of a runtime table", spec.name).into());
-    }
-    Ok(DynModel::from_spec(&columns, ReflectOptions::default(), pool).await?)
-}
-
 /// A second try cannot help a missing table or a wrong column.
 fn retry(e: Failure) -> JobError {
     match e.downcast_ref::<ExecError>() {
@@ -143,8 +130,7 @@ async fn import_batch(id: i64, pool: &Pool) -> Result<bool, Failure> {
             if row.done_lines == 0 {
                 row.problems.clear();
             }
-            let spec = TableSpec::find_or_fail(*row.target.key(), &p).await?;
-            let table = open(&spec, &p).await?;
+            let table = tables::open(&row.target, &p).await?;
             let mut reader = csv::Reader::from_reader(row.csv.as_bytes());
             let columns = header(&table, reader.headers()?)?;
             let skip = usize::try_from(row.done_lines)?;
@@ -203,32 +189,13 @@ async fn insert_line(
     let line = line?;
     let mut values = Map::new();
     for (column, text) in columns.iter().zip(&line) {
-        values.insert(column.name.to_owned(), typed(column, text)?);
+        values.insert(
+            column.name.to_owned(),
+            table.value_from_text(column.name, text)?,
+        );
     }
     table.insert(&values, pool).await?;
     Ok(())
-}
-
-/// A cell as the JSON type `DynModel::insert` wants; it checks the rest.
-fn typed(column: &FieldSchema, text: &str) -> Result<Value, Failure> {
-    let text = text.trim();
-    let wrong = |what| format!("`{text}` in `{}` is not {what}", column.name);
-    Ok(match column.ty {
-        _ if text.is_empty() && column.nullable => Value::Null,
-        FieldType::I16 | FieldType::I32 | FieldType::I64 => {
-            json!(text.parse::<i64>().map_err(|_| wrong("a whole number"))?)
-        }
-        FieldType::F32 | FieldType::F64 => {
-            json!(text.parse::<f64>().map_err(|_| wrong("a number"))?)
-        }
-        FieldType::Bool => match &*text.to_lowercase() {
-            "true" | "yes" | "1" => json!(true),
-            "false" | "no" | "0" => json!(false),
-            _ => return Err(wrong("yes or no").into()),
-        },
-        FieldType::Json => serde_json::from_str(text)?,
-        _ => json!(text),
-    })
 }
 
 async fn build(id: i64, pool: &Pool) -> Result<(), JobError> {
@@ -255,8 +222,8 @@ async fn build(id: i64, pool: &Pool) -> Result<(), JobError> {
 
 async fn replace_lines(summary: &Summary, pool: &Pool) -> Result<(), Failure> {
     let id = summary.id.require()?;
-    let spec = TableSpec::find_or_fail(*summary.source.key(), pool).await?;
-    let mut lines = totals(&open(&spec, pool).await?, summary, pool)
+    let table = tables::open(&summary.source, pool).await?;
+    let mut lines = totals(&table, summary, pool)
         .await?
         .into_iter()
         .map(|group| line(id, &summary.group_column, group))
@@ -370,67 +337,4 @@ async fn refresh(ctx: &JobCtx, pool: &Pool) -> Result<(), JobError> {
 /// Never for these names; the type asks for it.
 pub fn key(what: &str, id: i64) -> Result<UniqueKey, JobError> {
     UniqueKey::new(format!("{what}:{id}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn table(name: &str, inside: &str) -> TableSpec {
-        let id = json!({"name": "id", "ty": "i64", "nullable": false, "primary_key": true});
-        TableSpec {
-            id: Auto::Unset,
-            name: name.into(),
-            spec: json!({"table": inside, "columns": [id]}),
-            version: 1,
-        }
-    }
-
-    /// Refused by name, before any SQL: this pool leads nowhere.
-    #[tokio::test]
-    async fn only_runtime_tables_open() {
-        let nowhere = Pool::connect_lazy("postgres://x:x@127.0.0.1:1/x").unwrap();
-        for (name, inside, why) in [
-            ("wh_table", "wh_table", "not the name of a runtime table"),
-            (
-                "rustango_users",
-                "rustango_users",
-                "not the name of a runtime table",
-            ),
-            ("ud_orders", "wh_table", "not the name of a runtime table"),
-            ("ud_x; drop", "ud_x; drop", "ud_x; drop"),
-        ] {
-            let e = open(&table(name, inside), &nowhere).await.unwrap_err();
-            assert!(e.to_string().contains(why), "{name}: {e}");
-        }
-    }
-
-    #[test]
-    fn a_cell_gets_the_type_of_its_column() {
-        let column = |ty, nullable| {
-            let mut c = FieldSchema::new("c", "c", ty);
-            c.nullable = nullable;
-            c
-        };
-        for (ty, text, want) in [
-            (FieldType::I64, " 7 ", json!(7)),
-            (FieldType::F64, "1.5", json!(1.5)),
-            (FieldType::Bool, "Yes", json!(true)),
-            (FieldType::Decimal, "19.90", json!("19.90")),
-            (FieldType::String, "", Value::Null),
-        ] {
-            assert_eq!(typed(&column(ty, true), text).unwrap(), want);
-        }
-        assert_eq!(
-            typed(&column(FieldType::String, false), "").unwrap(),
-            json!("")
-        );
-        for (ty, text) in [
-            (FieldType::I64, "1.5"),
-            (FieldType::Bool, "maybe"),
-            (FieldType::I64, ""),
-        ] {
-            assert!(typed(&column(ty, false), text).is_err());
-        }
-    }
 }

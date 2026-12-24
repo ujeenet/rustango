@@ -5,38 +5,6 @@ use rust_decimal::Decimal;
 use rustango::prelude::*;
 use rustango::sql::ForeignKey;
 use rustango::TextEnum;
-use rustango_dynmodels::DynSpecSource;
-
-/// Describes one runtime table: its columns, as `DynModelSpec` JSON.
-#[derive(Model, Debug, Clone)]
-#[rustango(
-    table = "wh_table",
-    display = "name",
-    verbose_name = "table",
-    verbose_name_plural = "Tables",
-    permissions,
-    admin(
-        list_display = "name, version",
-        search_fields = "name",
-        ordering = "name"
-    )
-)]
-pub struct TableSpec {
-    #[rustango(primary_key)]
-    pub id: Auto<i64>,
-    #[rustango(
-        max_length = 63,
-        unique,
-        help_text = "The table in the database, such as ud_orders."
-    )]
-    pub name: String,
-    #[rustango(help_text = "The columns, as a DynModelSpec.")]
-    pub spec: serde_json::Value,
-    #[rustango(default = "1", help_text = "Add 1 when you change the columns.")]
-    pub version: i64,
-}
-
-impl DynSpecSource for TableSpec {}
 
 #[derive(TextEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[text_enum(rename_all = "snake_case")]
@@ -71,8 +39,11 @@ pub struct CsvImport {
     pub id: Auto<i64>,
     #[rustango(max_length = 100)]
     pub name: String,
-    #[rustango(on_delete = "cascade")]
-    pub target: ForeignKey<TableSpec>,
+    #[rustango(
+        max_length = 63,
+        help_text = "The table in the database, such as ud_orders."
+    )]
+    pub target: String,
     #[rustango(help_text = "The first line holds the column names.")]
     pub csv: String,
     #[rustango(text_enum, max_length = 16, default = "'new'")]
@@ -109,8 +80,11 @@ pub struct Summary {
     pub id: Auto<i64>,
     #[rustango(max_length = 100, unique)]
     pub name: String,
-    #[rustango(on_delete = "cascade")]
-    pub source: ForeignKey<TableSpec>,
+    #[rustango(
+        max_length = 63,
+        help_text = "The table in the database, such as ud_orders."
+    )]
+    pub source: String,
     #[rustango(max_length = 63, help_text = "One line for each value of this column.")]
     pub group_column: String,
     #[rustango(max_length = 63, help_text = "The number column to add up.")]
