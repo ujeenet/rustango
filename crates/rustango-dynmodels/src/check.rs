@@ -166,6 +166,9 @@ impl DynColumn {
         if self.auto && !matches!(self.ty, T::I32 | T::I64) {
             return is("can be numbered by the server only as an I32 or I64");
         }
+        if kind == DialectKind::Sqlite && !self.auto && self.ty != T::String {
+            return is("is a whole number, which SQLite always numbers itself: mark it `auto`");
+        }
         if self.ty == T::String && self.max_length.is_none() {
             return is("is text, so it needs a length");
         }

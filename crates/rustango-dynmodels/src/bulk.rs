@@ -3,8 +3,14 @@
 use serde_json::{Map, Value};
 
 use super::{DynModel, DynModelError};
-use rustango::core::{BulkInsertQuery, ConflictClause};
+use rustango::__dynmodels::Cell;
+use rustango::core::{
+    BulkInsertQuery, ConflictClause, Filter, LockMode, Op, SelectQuery, SqlValue, WhereExpr,
+};
 use rustango::sql::{atomic, DialectKind, Pool};
+
+/// Keys in one look for deleted rows.
+const KEYS: usize = 200;
 
 impl DynModel {
     /// Insert every row, or none. Returns how many.
@@ -23,12 +29,14 @@ impl DynModel {
     /// Insert every row, or update the one that has the same `by`: the key, or
     /// the columns of one unique index. A row needs a value in each of those,
     /// and every column an insert needs. Only the columns it names are updated;
-    /// of two rows with the same key the last one wins.
+    /// of two rows with the same key the last one wins. A row that is marked as
+    /// deleted is not touched.
     ///
     /// # Errors
     /// [`DynModelError::NotUnique`] when no index makes `by` unique, or on
     /// MySQL and MariaDB when another one could match first; else as
-    /// [`Self::insert_many`].
+    /// [`Self::insert_many`]; [`DynModelError::Deleted`] is the reason for a row
+    /// whose key a deleted one has.
     pub async fn upsert_many(
         &self,
         rows: &[Map<String, Value>],
@@ -64,9 +72,13 @@ impl DynModel {
         }
         // There the database updates whatever unique index a row hits.
         if self.pin.kind() == DialectKind::Mysql {
-            let written = |c: &String| self.schema.field_by_column(c).is_some_and(Self::writable);
+            // Only a number that the server gives is never the one of another row.
+            let numbered = |c: &String| {
+                let field = self.schema.field_by_column(c);
+                field.is_some_and(|f| f.primary_key && f.auto)
+            };
             let mut others = self.links.unique.iter().filter(|u| !same(u));
-            if let Some(other) = others.find(|u| u.iter().all(written)) {
+            if let Some(other) = others.find(|u| !u.iter().any(numbered)) {
                 return Err(refuse(format!(
                     "`{}` is unique too, and MySQL could update that row instead",
                     other.join(", ")
@@ -111,16 +123,113 @@ impl DynModel {
                     q.on_conflict = by.map(|by| {
                         let set: Vec<_> =
                             given.iter().copied().filter(|c| !by.contains(c)).collect();
-                        match set.is_empty() {
-                            true => ConflictClause::DoNothing,
-                            false => ConflictClause::do_update(by.to_vec(), set),
-                        }
+                        // Only the key: `DO NOTHING` would also hide a clash
+                        // with another unique index.
+                        let set = if set.is_empty() { by.to_vec() } else { set };
+                        ConflictClause::do_update(by.to_vec(), set)
                     });
                     out.push((given, q));
                 }
             }
         }
         Ok(out.into_iter().map(|(_, q)| q).collect())
+    }
+
+    /// Run `batches` in the open transaction, which an error must end.
+    pub(crate) async fn save_batches(
+        &self,
+        batches: Vec<BulkInsertQuery>,
+        by: Option<&[&'static str]>,
+        pool: &Pool,
+    ) -> Result<(), DynModelError> {
+        let by = by.zip(self.schema.soft_delete_column);
+        let mut before = 0;
+        for q in batches {
+            let Some((by, deleted)) = by else {
+                self.on(pool)?.insert_many(q).await?;
+                continue;
+            };
+            let mark = matches!(&q.on_conflict, Some(ConflictClause::DoUpdate { update_columns, .. })
+                if update_columns.contains(&deleted));
+            let (columns, rows) = (q.columns.clone(), q.rows.clone());
+            // A row that sets the mark hides what was there. For any other the
+            // look comes after, when the rows are locked by this write.
+            if mark {
+                self.refuse_deleted(&columns, &rows, by, before, pool)
+                    .await?;
+            }
+            self.on(pool)?.insert_many(q).await?;
+            if !mark {
+                self.refuse_deleted(&columns, &rows, by, before, pool)
+                    .await?;
+            }
+            before += rows.len();
+        }
+        Ok(())
+    }
+
+    /// The first of `rows` whose `by` a deleted row has is an error.
+    async fn refuse_deleted(
+        &self,
+        columns: &[&'static str],
+        rows: &[Vec<SqlValue>],
+        by: &[&'static str],
+        before: usize,
+        pool: &Pool,
+    ) -> Result<(), DynModelError> {
+        for (i, chunk) in rows.chunks(KEYS).enumerate() {
+            if !self.any_deleted(columns, chunk, by, pool).await? {
+                continue;
+            }
+            for (j, row) in chunk.iter().enumerate() {
+                let row = std::slice::from_ref(row);
+                if self.any_deleted(columns, row, by, pool).await? {
+                    let table = self.table().to_owned();
+                    return Err(DynModelError::Row {
+                        row: before + i * KEYS + j + 1,
+                        why: Box::new(DynModelError::Deleted { table }),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn any_deleted(
+        &self,
+        columns: &[&'static str],
+        rows: &[Vec<SqlValue>],
+        by: &[&'static str],
+        pool: &Pool,
+    ) -> Result<bool, DynModelError> {
+        let deleted = self.schema.soft_delete_column.expect("asked for one");
+        let deleted = self.field_named(deleted)?;
+        let of = |row: &Vec<SqlValue>, c: &str| {
+            let at = columns.iter().position(|n| *n == c);
+            row[at.expect("a row has its key")].clone()
+        };
+        let keys = match by {
+            [one] => {
+                let values = rows.iter().map(|r| of(r, one)).collect();
+                Filter::new(one, Op::In, SqlValue::List(values)).into()
+            }
+            _ => WhereExpr::Or(
+                rows.iter()
+                    .map(|r| {
+                        let parts = by.iter().map(|c| Filter::new(c, Op::Eq, of(r, c)).into());
+                        WhereExpr::And(parts.collect())
+                    })
+                    .collect(),
+            ),
+        };
+        let mut q = SelectQuery::new(self.schema);
+        q.where_clause = keys;
+        q.projection = Some(vec![deleted.column]);
+        let mut lock = LockMode::default();
+        lock.silent_on_sqlite = true;
+        q.lock_mode = Some(lock);
+        let rows = self.on(pool)?.rows(&q, &[Cell::of(deleted)]).await?;
+        Ok(rows.iter().any(|r| !r[deleted.name].is_null()))
     }
 
     async fn write_many(
@@ -136,12 +245,7 @@ impl DynModel {
         }
         let (model, on) = (self.clone(), pool.clone());
         atomic(pool, move |_tx| {
-            Box::pin(async move {
-                for q in batches {
-                    model.on(&on)?.insert_many(q).await?;
-                }
-                Ok::<_, DynModelError>(())
-            })
+            Box::pin(async move { model.save_batches(batches, by.as_deref(), &on).await })
         })
         .await?;
         Ok(rows.len() as u64)

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use axum::http::request::Parts;
 
 use super::{DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynView, ReflectOptions};
-use rustango::__dynmodels as seam;
+use rustango::__dynmodels::{self as seam, Cell};
 use rustango::sql::Pool;
 
 /// Shapes each view before it is served: permissions, filters, owner.
@@ -214,15 +214,15 @@ impl DynSpecs {
         }
         let [n, s, v] = self.fields;
         let field = |f| self.model.field(f).expect("checked in `new`");
-        let mut fields = vec![field(s), field(v)];
-        fields.extend(self.gate.0.iter().map(|f| field(f)));
+        let mut cells = vec![Cell::of(field(s)), Cell::of(field(v))];
+        cells.extend(self.gate.0.iter().map(|f| Cell::of(field(f))));
         let select = seam::queryset::<super::query::Unbound>(self.model)
             .filter(n, name)
             .limit(1)
             .compile()?;
         let pin = seam::TenantPin::of(pool);
         let run = pin.on(pool).expect("a pool's own pin");
-        let rows = run.rows(&select, &fields).await?;
+        let rows = run.rows(&select, &cells).await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };

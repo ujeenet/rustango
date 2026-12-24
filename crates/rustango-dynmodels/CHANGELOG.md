@@ -20,7 +20,8 @@ The first version as a crate of its own. It needs rustango 0.99.
 - `CsvImport` guesses the types of a CSV file, previews it with problems by line number, and inserts or updates its rows:
   all or the good ones, also in a job, where it goes on after a crash. `CsvExport` writes a query as a file that is safe
   to open in a spreadsheet. The new table `dyn_import` keeps how far an import is.
-- `DynModel::insert_many`, `upsert_many` by a unique key, and `DynQuerySet::update` write many rows in one call.
+- `DynModel::insert_many`, `upsert_many` by a unique key, and `DynQuerySet::update` write many rows in one call. An
+  `upsert_many` never writes to a soft-deleted row: it answers `DynModelError::Deleted`.
 - `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
 - `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
   and `checks`. A spec saved before still reads.

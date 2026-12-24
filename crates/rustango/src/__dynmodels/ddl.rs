@@ -4,6 +4,7 @@
 //! - [`DdlTarget`]: opens the login that may change tables, and never hands it out.
 //! - [`DdlTarget::condition`], [`DdlTarget::expr`], [`DdlTarget::literal`]: DDL
 //!   takes no binds, so the ORM's own writers put the values in the text.
+//!   [`column_slot`] keeps the names of a spec out of the static memory.
 //! - [`apply_change`]: the migrate lock, its wait limit and the tenant's schema.
 //! - [`Found`]: the live table and what uses it, from the engine's catalog reader.
 //! - `change_table` in the runner: the steps run as a migration's do.
@@ -13,10 +14,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::LiveTable;
+use super::{Interner, LiveTable};
 #[cfg(feature = "tenancy")]
 use crate::core::tenant::{Org, StorageMode};
-use crate::core::{Expr, ModelSchema, SqlValue, WhereExpr};
+use crate::core::{Expr, FieldSchema, FieldType, ModelSchema, SqlValue, WhereExpr};
 use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::{LockScope, MigrateError, SchemaChange, SchemaSnapshot};
@@ -136,24 +137,20 @@ impl DdlTarget {
         self.rows.dialect().kind()
     }
 
-    /// `expr` over `model`'s columns, for a check or a partial index.
+    /// `expr` over [`column_slot`]s of `columns`, for a check or a partial index.
     ///
     /// # Errors
     /// A value or an operator that DDL cannot carry here.
-    pub fn condition(
-        &self,
-        expr: &WhereExpr,
-        model: &'static ModelSchema,
-    ) -> Result<String, String> {
-        crate::sql::inline_condition(self.rows.dialect(), expr, model)
+    pub fn condition(&self, expr: &WhereExpr, columns: &[&str]) -> Result<String, String> {
+        crate::sql::inline_condition(self.rows.dialect(), expr, slots(), columns)
     }
 
-    /// `expr` over `model`'s columns, for a generated column.
+    /// `expr` over [`column_slot`]s of `columns`, for a generated column.
     ///
     /// # Errors
     /// As [`Self::condition`].
-    pub fn expr(&self, expr: &Expr, model: &'static ModelSchema) -> Result<String, String> {
-        crate::sql::inline_expr(self.rows.dialect(), expr, model)
+    pub fn expr(&self, expr: &Expr, columns: &[&str]) -> Result<String, String> {
+        crate::sql::inline_expr(self.rows.dialect(), expr, slots(), columns)
     }
 
     /// `value` as a column default.
@@ -178,6 +175,55 @@ impl DdlTarget {
         }
         Ok((self.rows.clone(), None))
     }
+}
+
+/// The most columns a table in [`DdlTarget::expr`] has.
+const SLOTS: usize = 64;
+
+/// One model for every table's DDL: the ORM wants names that last, and those of
+/// each new spec would fill the memory.
+fn slots() -> &'static ModelSchema {
+    static MODEL: Interner = Interner::new("dynmodels ddl", 2 << 20);
+    use FieldType as T;
+    let types = [
+        T::I16,
+        T::I32,
+        T::I64,
+        T::F32,
+        T::F64,
+        T::Bool,
+        T::String,
+        T::DateTime,
+        T::Date,
+        T::Time,
+        T::Uuid,
+        T::Json,
+        T::Binary,
+        T::Decimal,
+    ];
+    let model = MODEL.model(&[b"slots"], |leak| {
+        let all = (0..SLOTS).flat_map(|i| types.iter().map(move |ty| (i, *ty)));
+        let fields = all.map(|(i, ty)| {
+            let name = leak.str(&slot_name(i, ty));
+            FieldSchema::new(name, name, ty)
+        });
+        let fields = fields.collect();
+        let mut model = ModelSchema::new("__dyn_columns", "__dyn_columns");
+        model.fields = leak.slice(fields);
+        model
+    });
+    model.unwrap_or_else(|_| unreachable!("one model of a fixed size"))
+}
+
+fn slot_name(place: usize, ty: FieldType) -> String {
+    format!("{}{place}:{ty:?}", crate::sql::COLUMN_SLOT)
+}
+
+/// What [`DdlTarget::expr`] writes as the name at `place` of its `columns`.
+#[must_use]
+pub fn column_slot(place: usize, ty: FieldType) -> Option<&'static str> {
+    let field = slots().field_by_column(&slot_name(place, ty))?;
+    Some(field.column)
 }
 
 /// The two halves of a change, both run under the migrate lock.

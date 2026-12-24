@@ -285,7 +285,6 @@ pub(crate) enum Refused {
     Credential { table: String, field: String },
     Join { table: String, why: String },
     Query(rustango::core::QueryError),
-    InternLimit { bytes: usize },
 }
 
 impl From<Refused> for DynModelError {
@@ -299,7 +298,6 @@ impl From<Refused> for DynModelError {
             },
             Refused::Join { table, why } => Self::Join { table, why },
             Refused::Query(e) => Self::Query(e),
-            Refused::InternLimit { bytes } => Self::InternLimit { bytes },
         }
     }
 }

@@ -2,11 +2,12 @@
 
 use std::io::Write;
 
-use rustango::core::{FieldSchema, FieldType, SqlValue};
+use rustango::core::{FieldType, SqlValue};
 use rustango::sql::Pool;
 use serde_json::Value;
 
-use crate::{DynModelError, DynQuerySet, DynRow};
+use crate::query::Picked;
+use crate::{DynModelError, DynQuerySet, DynRow, DynValue};
 
 /// Rows read at once.
 const PAGE: i64 = 1000;
@@ -80,15 +81,15 @@ impl CsvExport {
             .from_writer(out);
         let (fields, by) = query.clone().pages()?;
         let mut names = csv::StringRecord::new();
-        fields.iter().for_each(|f| names.push_field(f.name));
+        fields.iter().for_each(|f| names.push_field(&f.name));
         csv.write_record(&names).map_err(failed)?;
         let mut count = 0;
-        let mut after: Option<i64> = None;
+        let mut after: Option<SqlValue> = None;
         loop {
             let mut page = query.clone();
             if let Some(key) = by {
-                if let Some(last) = after {
-                    page = page.filter_op(key.name, rustango::core::Op::Gt, SqlValue::I64(last));
+                if let Some(last) = after.take() {
+                    page = page.filter_op(key.name, rustango::core::Op::Gt, last);
                 }
                 page = page.also(key).order_by_asc(key.name).limit(PAGE);
             }
@@ -99,7 +100,8 @@ impl CsvExport {
             }
             count += rows.len() as u64;
             let last = by.zip(rows.last());
-            after = last.and_then(|(key, row)| row.get(key.name)?.as_i64());
+            after = last
+                .and_then(|(key, row)| DynValue::Int(row.get(key.name)?.as_i64()?).as_type(key.ty));
             if after.is_none() || (rows.len() as i64) < PAGE {
                 break;
             }
@@ -108,13 +110,18 @@ impl CsvExport {
         Ok(count)
     }
 
-    fn cell(&self, field: &FieldSchema, row: &DynRow) -> String {
-        let text = match row.get(field.name) {
+    fn cell(&self, column: &Picked, row: &DynRow) -> String {
+        let ty = column.field.ty;
+        let text = match row.get(&column.name) {
             None | Some(Value::Null) => return String::new(),
-            Some(Value::String(s)) => s.clone(),
+            // A JSON text keeps its quotes, so it reads back as JSON.
+            Some(Value::String(s)) if ty != FieldType::Json => s.clone(),
             Some(other) => other.to_string(),
         };
-        if !self.raw && field.ty == FieldType::String && is_formula(&text) {
+        // Only a number may start with a `-`.
+        let text_like = matches!(ty, FieldType::String | FieldType::Json | FieldType::Binary);
+        let number = matches!(row.get(&column.name), Some(Value::Number(_)));
+        if !self.raw && text_like && !number && is_formula(&text) {
             return format!("'{text}");
         }
         text

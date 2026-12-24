@@ -174,6 +174,7 @@ fn the_page_explains_every_error_of_a_change() {
         "Join",
         "NotUnique",
         "Row",
+        "Deleted",
     ] {
         assert!(page.contains(&format!("| `{error}` |")), "{error}");
     }

@@ -297,13 +297,13 @@ impl Dialect for MySql {
             0 => col.to_owned(),
             n => format!("({col} + INTERVAL {n} SECOND)"),
         };
-        // No `DATE_FORMAT`: MariaDB takes it in no generated column.
+        // No `DATE_FORMAT`: MariaDB takes it in no generated column. No
+        // `MAKEDATE`: it reads the year 50 as 2050.
+        let day = |rest: String| format!("DATE(CONCAT(LPAD(YEAR({col}), 4, '0'), {rest}))");
         match kind {
-            DateKind::Year => format!("MAKEDATE(YEAR({col}), 1)"),
-            DateKind::Quarter => {
-                format!("(MAKEDATE(YEAR({col}), 1) + INTERVAL (QUARTER({col}) - 1) QUARTER)")
-            }
-            DateKind::Month => format!("(DATE({col}) - INTERVAL (DAYOFMONTH({col}) - 1) DAY)"),
+            DateKind::Year => day("'-01-01'".to_owned()),
+            DateKind::Quarter => day(format!("'-', LPAD(QUARTER({col}) * 3 - 2, 2, '0'), '-01'")),
+            DateKind::Month => day(format!("'-', LPAD(MONTH({col}), 2, '0'), '-01'")),
             DateKind::Week(WeekStart::Monday) => {
                 format!("(DATE({col}) - INTERVAL WEEKDAY({col}) DAY)")
             }

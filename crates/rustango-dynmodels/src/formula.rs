@@ -267,13 +267,18 @@ impl Typed {
         }
     }
 
-    /// 64 bits wide on PostgreSQL too, where a small number stays small.
+    /// 64 bits wide on PostgreSQL too, where a small number stays small, also
+    /// inside a function: `coalesce(small, 0)`.
     fn wide(self) -> Expr {
-        match (&self.sql, self.is.ty) {
-            (Expr::Literal(_), DynType::I64) | (_, DynType::I16 | DynType::I32) => {
-                f::cast(self.sql, FieldType::I64)
-            }
-            _ => self.sql,
+        let to = match self.is {
+            is if is.is_whole() => DynType::I64,
+            is if is.is_float() => DynType::F64,
+            _ => return self.sql,
+        };
+        match self.sql {
+            Expr::BinOp { .. } => self.sql,
+            Expr::Column(_) if self.is.ty == to => self.sql,
+            _ => f::cast(self.sql, to.field_type()),
         }
     }
 }
@@ -287,18 +292,30 @@ fn small(n: impl TryInto<i32>) -> i32 {
 struct Walk<'a> {
     column: ColumnOf<'a>,
     parts: usize,
+    /// The `start_of…` around this place: each writes what it reads twice.
+    start: Option<DynFunction>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(column: ColumnOf<'a>) -> Self {
+        Self {
+            column,
+            parts: 0,
+            start: None,
+        }
+    }
 }
 
 /// `e` as an ORM expression with its type.
 pub(crate) fn lower(e: &DynExpr, column: ColumnOf<'_>) -> Result<(Expr, DynResult), String> {
-    let typed = Walk { column, parts: 0 }.expr(e, 0)?;
+    let typed = Walk::new(column).expr(e, 0)?;
     let is = typed.is;
     Ok((typed.settled(), is))
 }
 
 /// `c` as the ORM's own condition.
 pub(crate) fn lower_condition(c: &DynCondition, column: ColumnOf<'_>) -> Result<WhereExpr, String> {
-    Walk { column, parts: 0 }.condition(c, 0)
+    Walk::new(column).condition(c, 0)
 }
 
 /// `v` as a column of type `ty` holds it; a text may write a date or a time.
@@ -439,7 +456,8 @@ impl Walk<'_> {
             DynMathOp::Mul => DynResult::decimal(a + c, b + d),
             DynMathOp::Add | DynMathOp::Sub => DynResult::decimal(a.max(c) + 1, b.max(d)),
         };
-        let (l, r) = if whole {
+        let wide = whole || (l.is.is_float() && op != DynMathOp::Div);
+        let (l, r) = if wide {
             (l.wide(), r.sql)
         } else {
             (l.sql, r.sql)
@@ -509,7 +527,21 @@ impl Walk<'_> {
         let first = args
             .first()
             .ok_or_else(|| format!("`{name}` needs a value"))?;
+        let around = self.start;
+        if matches!(
+            function,
+            F::StartOfWeek | F::StartOfMonth | F::StartOfQuarter | F::StartOfYear
+        ) {
+            if let Some(outer) = around {
+                return Err(format!(
+                    "`{name}` cannot stand inside `{}`: put it in a column of its own",
+                    outer.name()
+                ));
+            }
+            self.start = Some(function);
+        }
         let x = self.expr(first, depth + 1)?;
+        self.start = around;
         let length = x.is.max_length;
         let int = DynResult::plain(DynType::I32);
         let day = DynResult::plain(DynType::Date);

@@ -7,6 +7,8 @@ mod command;
 mod csv_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod data_tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod edge_tests;
 mod export;
 mod import;
 mod lower;

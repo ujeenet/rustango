@@ -634,9 +634,13 @@ impl Run {
                     *at = next;
                     Ok(())
                 }
-                Err(DynModelError::Exec(e)) if rustango::__dynmodels::refuses_values(&e) => {
+                Err(e) if is_of_a_row(&e) => {
                     if let [item] = items {
                         let mut item = item.clone();
+                        let e = match e {
+                            DynModelError::Row { why, .. } => *why,
+                            e => e,
+                        };
                         item.row = Err(problem(item.line, None, e));
                         return self.save(&[item], at).await;
                     }
@@ -673,6 +677,7 @@ impl Run {
             return Ok(());
         }
         let (model, on, busy) = (self.model.clone(), self.pool.clone(), self.busy());
+        let by = self.by.clone();
         atomic(&self.pool, move |_tx| {
             Box::pin(async move {
                 if let Some(step) = step {
@@ -680,13 +685,19 @@ impl Run {
                         return Err(busy);
                     }
                 }
-                for q in queries {
-                    model.on(&on)?.insert_many(q).await?;
-                }
-                Ok(())
+                model.save_batches(queries, by.as_deref(), &on).await
             })
         })
         .await
+    }
+}
+
+/// Another row may still go in.
+fn is_of_a_row(e: &DynModelError) -> bool {
+    match e {
+        DynModelError::Exec(e) => rustango::__dynmodels::refuses_values(e),
+        DynModelError::Row { why, .. } => matches!(**why, DynModelError::Deleted { .. }),
+        _ => false,
     }
 }
 

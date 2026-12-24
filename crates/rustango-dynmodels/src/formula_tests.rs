@@ -172,6 +172,10 @@ fn a_formula_of_wrong_types_is_refused() {
             "coalesce(qty, 'none')",
             "`coalesce` mixes a number and text",
         ),
+        (
+            "start_of_year(coalesce(start_of_month(day), day))",
+            "`start_of_month` cannot stand inside `start_of_year`: put it in a column of its own",
+        ),
         ("if(name > 5, 1, 2)", "the value does not fit `name`"),
         (
             "if(price > name, 1, 2)",

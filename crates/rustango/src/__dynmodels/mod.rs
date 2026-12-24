@@ -21,13 +21,16 @@ use crate::migrate::v2::catalog::{self, read_table};
 use crate::migrate::v2::render::TableRef;
 use crate::migrate::v2::typemap;
 use crate::query::QuerySet;
+use crate::sql::executor::row_to_json::Cell as RowCell;
 use crate::sql::schema_alias::{self, in_tenant_schema};
 use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError, SqlExecutor};
 
 mod ddl;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod web;
-pub use ddl::{apply_change, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange};
+pub use ddl::{
+    apply_change, column_slot, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange,
+};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -84,6 +87,26 @@ impl TenantPin {
     }
 }
 
+/// One cell to read: its field, its name in the result set and in the row. A
+/// joined column has names of its own, which are not kept for good.
+pub struct Cell<'a> {
+    pub field: &'static FieldSchema,
+    pub label: &'a str,
+    pub key: &'a str,
+}
+
+impl Cell<'static> {
+    /// `field` under its own names.
+    #[must_use]
+    pub fn of(field: &'static FieldSchema) -> Self {
+        Self {
+            field,
+            label: field.column,
+            key: field.name,
+        }
+    }
+}
+
 /// An executor on the pin's own pool. Each statement names the tenant's schema.
 pub struct Pinned<E> {
     exec: E,
@@ -91,16 +114,24 @@ pub struct Pinned<E> {
 }
 
 impl<'c, E: SqlExecutor<'c>> Pinned<E> {
-    /// Rows as `fields`; a cell that does not decode is an error.
+    /// Rows as `cells`; one that does not decode is an error.
     ///
     /// # Errors
     /// [`ExecError`].
     pub async fn rows(
         self,
         query: &SelectQuery,
-        fields: &[&'static FieldSchema],
+        cells: &[Cell<'_>],
     ) -> Result<Vec<Value>, ExecError> {
-        let run = crate::sql::rows_as_json_strict_on(self.exec, query, fields);
+        let cells: Vec<_> = cells
+            .iter()
+            .map(|c| RowCell {
+                field: c.field,
+                label: c.label,
+                key: c.key,
+            })
+            .collect();
+        let run = crate::sql::cells_as_json_strict_on(self.exec, query, &cells);
         in_tenant_schema(self.schema, run).await
     }
 

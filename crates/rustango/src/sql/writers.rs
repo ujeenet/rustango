@@ -102,6 +102,8 @@ pub(super) struct Sql<'d> {
     /// Set for DDL, which takes no binds: values go inline, and this holds
     /// why the first one could not.
     literals: Option<Option<&'static str>>,
+    /// The names [`COLUMN_SLOT`]s stand for.
+    columns: &'d [&'d str],
     /// The model whose columns open the result set; see [`super::compiled::LeadingColumns`].
     leading: Option<&'static ModelSchema>,
 }
@@ -172,6 +174,26 @@ pub(super) struct GroupKeys {
     keys: Vec<(crate::core::Expr, String, usize)>,
 }
 
+/// `\u{1}<place>:<type>` is the column at that place of [`Sql::columns`].
+#[cfg(feature = "_dynmodels")]
+pub(crate) const COLUMN_SLOT: char = '\u{1}';
+
+/// The name `column` stands for, when it is a [`COLUMN_SLOT`].
+#[cfg_attr(not(feature = "_dynmodels"), allow(unused_variables))]
+fn named<'a>(columns: &[&'a str], column: &'a str) -> &'a str {
+    #[cfg(feature = "_dynmodels")]
+    if let Some(slot) = column.strip_prefix(COLUMN_SLOT) {
+        let place = slot.split_once(':').and_then(|(i, _)| i.parse().ok());
+        let name = place.and_then(|i: usize| columns.get(i));
+        return name.copied().unwrap_or(column);
+    }
+    column
+}
+
+/// The longest DDL expression: MySQL's own limit for a generated column.
+#[cfg(feature = "_dynmodels")]
+const MAX_INLINE: usize = 65_535;
+
 /// The text buffer's first size: most statements fit, so it rarely regrows.
 const SQL_CAPACITY: usize = 512;
 
@@ -202,6 +224,7 @@ impl<'d> Sql<'d> {
             in_list: None,
             short_in: 0,
             literals: None,
+            columns: &[],
             leading: None,
         }
     }
@@ -232,6 +255,7 @@ impl<'d> Sql<'d> {
             in_list: None,
             short_in: 0,
             literals: None,
+            columns: &[],
             leading: None,
         }
     }
@@ -316,7 +340,20 @@ impl<'d> Sql<'d> {
 
     /// Append a quoted identifier using the dialect's quoting rules.
     pub(super) fn write_ident(&mut self, name: &str) {
-        self.d.push_quoted_ident(&mut self.sql, name);
+        self.d
+            .push_quoted_ident(&mut self.sql, named(self.columns, name));
+    }
+
+    /// Inline values: record that the text is past [`MAX_INLINE`].
+    fn too_long(&mut self) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(why) = &mut self.literals {
+            if self.sql.len() > MAX_INLINE {
+                why.get_or_insert("the SQL of it is too long");
+                return true;
+            }
+        }
+        false
     }
 
     /// The physical name of a model's logical `schema = "…"` under the
@@ -340,6 +377,7 @@ impl<'d> Sql<'d> {
     /// A column of the current scope, under its qualifier if one is set.
     fn write_scope_col(&mut self, col: &str) {
         let table = self.qualify_alias(col);
+        let col = named(self.columns, col);
         push_qualified(self.d, &mut self.sql, table.as_deref(), col);
     }
 
@@ -1811,13 +1849,14 @@ fn write_select_body_qualified(
     }
     for join in &query.joins {
         for col in &join.project {
-            b.sql.push_str(", ");
+            if !std::mem::take(&mut first_col) {
+                b.sql.push_str(", ");
+            }
             b.write_alias(join.alias);
             b.sql.push('.');
             b.write_ident(col);
             b.sql.push_str(" AS ");
             b.write_joined_label(join.alias, col);
-            first_col = false;
         }
     }
     let aggregates = std::mem::replace(&mut b.aggregate_allowed, true);
@@ -3441,6 +3480,10 @@ fn write_expr(
     cast: Option<BindCast>,
 ) -> Result<(), SqlError> {
     use crate::core::{BinOp as BO, Expr};
+    // A date bucket writes its source twice, so nested ones double.
+    if b.too_long() {
+        return Ok(());
+    }
     if let Some(keys) = &b.group_keys {
         let key = keys.keys.iter().find(|(e, _, _)| e == expr);
         if let Some((_, text, _)) = key.filter(|_| keys.depth == b.scope_stack.len()) {
@@ -6270,8 +6313,11 @@ pub(crate) fn inline_condition(
     d: &dyn Dialect,
     expr: &WhereExpr,
     model: &'static ModelSchema,
+    columns: &[&str],
 ) -> Result<String, String> {
-    inline(d, model, |b| write_where_expr(b, expr, Some(model)))
+    inline(d, model, columns, |b| {
+        write_where_expr(b, expr, Some(model))
+    })
 }
 
 /// As [`inline_condition`], for the expression of a generated column.
@@ -6280,21 +6326,25 @@ pub(crate) fn inline_expr(
     d: &dyn Dialect,
     expr: &crate::core::Expr,
     model: &'static ModelSchema,
+    columns: &[&str],
 ) -> Result<String, String> {
-    inline(d, model, |b| write_expr(b, expr, None))
+    inline(d, model, columns, |b| write_expr(b, expr, None))
 }
 
 #[cfg(feature = "_dynmodels")]
 fn inline(
     d: &dyn Dialect,
     model: &'static ModelSchema,
+    columns: &[&str],
     write: impl FnOnce(&mut Sql<'_>) -> Result<(), SqlError>,
 ) -> Result<String, String> {
     let mut b = Sql::new(d);
     b.literals = Some(None);
     // Date functions ask for a column's type.
     b.scope_stack.push(Scope::plain(model));
+    b.columns = columns;
     write(&mut b).map_err(|e| e.to_string())?;
+    b.too_long();
     match (b.literals.flatten(), b.params.is_empty()) {
         (None, true) => Ok(b.sql),
         (why, _) => Err(why.unwrap_or("a value stayed a bind").to_owned()),
@@ -7202,7 +7252,12 @@ fn render_qualified_col(b: &Sql<'_>, column: &str) -> String {
 
 /// [`render_qualified_col`] appended to `out`.
 fn push_qualified_col(b: &Sql<'_>, out: &mut String, column: &str) {
-    push_qualified(b.d, out, b.qualify_alias(column).as_deref(), column);
+    push_qualified(
+        b.d,
+        out,
+        b.qualify_alias(column).as_deref(),
+        named(b.columns, column),
+    );
 }
 
 /// `[<table>.]<column>` quoted and appended to `out`.

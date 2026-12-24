@@ -9,6 +9,9 @@ use crate::{DynColumn, DynIdent, DynModelError, DynType};
 struct Lines<R> {
     file: R,
     read: u64,
+    /// Bytes given to the parser, which counts no `\r` of a line end.
+    given: u64,
+    /// Where the line being read must end, in [`Self::given`].
     line_end: u64,
     max_line: u64,
     max_bytes: u64,
@@ -37,7 +40,7 @@ impl<R: Read> Read for Lines<R> {
                     "the file is larger than {n} bytes"
                 )));
             }
-            if n > 0 && self.read - n as u64 >= self.line_end {
+            if n > 0 && self.given >= self.line_end {
                 return Err(too_long(self.max_line));
             }
             self.held = false;
@@ -48,6 +51,7 @@ impl<R: Read> Read for Lines<R> {
                     end += 1;
                     self.last = b'\n';
                 }
+                self.given += end as u64;
                 self.over = end == 0;
                 return Ok(end);
             }
@@ -65,6 +69,7 @@ impl<R: Read> Read for Lines<R> {
                 kept += 1;
             }
             if kept > 0 {
+                self.given += kept as u64;
                 return Ok(kept);
             }
         }
@@ -105,6 +110,7 @@ impl<R: Read> Sheet<R> {
         let lines = Lines {
             file,
             read: 0,
+            given: 0,
             line_end: 0,
             max_line,
             max_bytes,

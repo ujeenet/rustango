@@ -355,7 +355,7 @@ pub async fn size_of_a_sale(tables: &TableEditor) -> Result<DynTable, DynModelEr
 | `concat(a, b, ..)` | Texts and whole numbers in one text. |
 | `upper(a)`, `lower(a)`, `trim(a)`, `replace(a, 'x', 'y')`, `substr(a, 1, 3)`, `text(a)` | Text. `substr` counts from 1, and `text` turns a whole number into text. |
 | `year(d)`, `quarter(d)`, `month(d)`, `week(d)`, `weekday(d)`, `day(d)`, `hour(t)`, `minute(t)` | A number. Sunday is 0, and weeks are the ISO weeks. |
-| `date(t)`, `start_of_week(d)`, `start_of_month(d)`, `start_of_quarter(d)`, `start_of_year(d)` | A date. A week starts on Monday. |
+| `date(t)`, `start_of_week(d)`, `start_of_month(d)`, `start_of_quarter(d)`, `start_of_year(d)` | A date. A week starts on Monday. One `start_of…` cannot stand inside another. |
 | `coalesce(a, b, ..)` | The first one that is not empty. |
 | `nullif(a, b)` | Empty when both are the same, else `a`. |
 | `if(question, a, b)` | `a` when the answer is yes, else `b`. More questions go before the `b`: `if(q1, a, q2, b, c)`. |
@@ -501,6 +501,8 @@ pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> 
 - Only the columns you name are changed. The same key twice in one call? The last row wins.
 - MySQL and MariaDB look at every unique index of the table, not only at yours. With a second one the editor refuses,
   because the database could change the wrong row.
+- Does a [soft-deleted](runtime-models.md) row have the key? Then you get `Row` with `Deleted` inside. The row stays
+  deleted and unchanged: bring it back first if you want it.
 - One change for many rows: `objects().filter("status", "open").update(&patch, pool)`.
 - A wrong row gives `Row` with its number, and nothing is written.
 
@@ -590,6 +592,7 @@ The report has `rows`, `saved`, `refused` and the first 100 `problems`.
 - Dates are `2026-12-31`, times `2026-12-31T10:00:00Z`, numbers `1234.50` without a comma for the thousands. A file
   with `31.12.2026` is refused, not guessed. Nobody likes a birthday on the wrong day.
 - The file must be UTF-8 text. In a spreadsheet choose "CSV UTF-8".
+- A cell may have more than one line. Its line ends are saved as `\n`, also when the file has `\r\n`.
 - A quote that is never closed stops the import. Else half of the file would end up in one cell.
 - Rows are written 500 at a time. Without `keep_good_rows` one transaction holds them all, so a very large file keeps
   it open for long.
@@ -780,6 +783,7 @@ can show it.
 | `NotImported` | Some rows of the file are wrong, so nothing was saved. | Show the `problems` of the report, or use `keep_good_rows`. |
 | `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
 | `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
+| `Deleted` | The key is the one of a soft-deleted row. | Bring that row back first, or use another key. |
 | `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
 
 ### A half-done change

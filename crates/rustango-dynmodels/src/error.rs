@@ -97,6 +97,10 @@ pub enum DynModelError {
     #[error("`{table}`: {why}")]
     #[non_exhaustive]
     NotUnique { table: String, why: String },
+    /// The key is one of a deleted row, which an update does not bring back.
+    #[error("`{table}`: the row with this key is deleted; restore it first")]
+    #[non_exhaustive]
+    Deleted { table: String },
     /// A CSV file that cannot be read or written; `line` counts from 1.
     #[error("the CSV file, line {line}: {why}")]
     #[non_exhaustive]

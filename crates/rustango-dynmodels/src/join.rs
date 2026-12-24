@@ -1,18 +1,11 @@
-//! Reads that follow a foreign key: the joined model, its fixed name in the
-//! query, and the columns it adds to a row.
+//! Reads that follow a foreign key: the joined model, and its fixed name in
+//! the query.
 
-use rustango::__dynmodels::Interner;
 use rustango::core::joins::{aliased, joined_label};
-use rustango::core::{
-    Expr, FieldSchema, Filter, Join, JoinKind, ModelSchema, Op, SqlValue, WhereExpr,
-};
+use rustango::core::{Expr, FieldSchema, Filter, Join, JoinKind, Op, SqlValue, WhereExpr};
 
 use super::model::Refused;
 use super::DynModel;
-
-/// Names of joined columns, as `customer.city`. They come from tables' own
-/// columns, so there are few.
-static JOINED: Interner = Interner::new("dynmodels joins", 4 << 20);
 
 /// More than a person can read, and each costs the database.
 const MAX_JOINS: usize = 5;
@@ -24,15 +17,12 @@ const ALIASES: [&str; MAX_JOINS] = ["j1", "j2", "j3", "j4", "j5"];
 pub(crate) struct Joined {
     /// What its columns are called by: `customer`, or `customer.region`.
     pub(crate) name: String,
-    alias: &'static str,
+    pub(crate) alias: &'static str,
     pub(crate) model: DynModel,
     kind: JoinKind,
     /// The column of the relation: its table's name in the query, and its own.
     from: (&'static str, &'static str),
     key: &'static str,
-    /// The model's fields, in order, as they come back in a row; the comment
-    /// of each is its name in the select list.
-    labels: &'static ModelSchema,
 }
 
 /// Where a name in a query points.
@@ -104,26 +94,6 @@ impl Joined {
         if find(before, &name).is_some() {
             return Err(refuse(format!("`{path}` is joined twice")));
         }
-        let shape = model.schema.name.as_bytes();
-        let key_parts = [alias.as_bytes(), name.as_bytes(), shape];
-        let labels = JOINED.model(&key_parts, |leak| {
-            let mut fields = Vec::with_capacity(model.schema.fields.len());
-            for f in model.schema.fields {
-                let mut out = FieldSchema::new(
-                    leak.str(&format!("{name}.{}", f.name)),
-                    leak.str(joined_label(alias, f.column).as_str()),
-                    f.ty,
-                );
-                out.decimal = f.decimal;
-                out.nullable = true;
-                out.db_comment = Some(leak.str(&format!("{alias}.{}", f.column)));
-                fields.push(out);
-            }
-            let mut schema = ModelSchema::new("__dyn_joined", "__dyn_joined");
-            schema.fields = leak.slice(fields);
-            schema
-        });
-        let labels = labels.map_err(|full| Refused::InternLimit { bytes: full.bytes })?;
         Ok(Self {
             name,
             alias,
@@ -131,7 +101,6 @@ impl Joined {
             kind,
             from: (table, field.column),
             key,
-            labels,
         })
     }
 
@@ -149,12 +118,9 @@ impl Joined {
         Join::new(self.model.schema, self.alias, self.kind, WhereExpr::And(on))
     }
 
-    /// `field` as it comes back, and its name in the select list.
-    pub(crate) fn output(&self, field: &FieldSchema) -> (&'static FieldSchema, &'static str) {
-        let mut own = self.model.schema.fields.iter().zip(self.labels.fields);
-        let found = own.find(|(f, _)| f.column == field.column);
-        let (_, label) = found.expect("made from the same fields");
-        (label, label.db_comment.expect("set with it"))
+    /// The name of `column` in the result set.
+    pub(crate) fn label(&self, column: &str) -> String {
+        joined_label(self.alias, column).as_str().to_owned()
     }
 
     /// `test`, over this model's columns, in the joined query. `None` for a

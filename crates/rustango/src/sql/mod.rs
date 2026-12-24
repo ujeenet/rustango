@@ -118,7 +118,7 @@ pub(crate) use writers::queue::compile_value_rows;
 pub use writers::DeletePlan;
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 #[cfg(feature = "_dynmodels")]
-pub(crate) use writers::{inline_condition, inline_expr};
+pub(crate) use writers::{inline_condition, inline_expr, COLUMN_SLOT};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
@@ -218,7 +218,7 @@ pub(crate) use executor::{commit_then, AfterCommit};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
 #[cfg(feature = "_dynmodels")]
-pub(crate) use executor::rows_as_json_strict_on;
+pub(crate) use executor::cells_as_json_strict_on;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};

@@ -301,33 +301,42 @@ impl DynQuerySet {
         self
     }
 
-    /// The fields of a row as they come back, and their names in the query.
-    fn picked(&self) -> Result<(Vec<&'static FieldSchema>, Vec<&'static str>), DynModelError> {
+    /// What a row holds.
+    fn picked(&self) -> Result<Vec<Picked>, DynModelError> {
         let Some(names) = &self.columns else {
-            let fields: Vec<_> = self.model.read_fields(self.secrets).collect();
-            let columns = fields.iter().map(|f| f.column).collect();
-            return Ok((fields, columns));
+            return Ok(self
+                .model
+                .read_fields(self.secrets)
+                .map(Picked::own)
+                .collect());
         };
         if names.is_empty() {
             let why = "`columns` needs at least one".to_owned();
             let table = self.model.table().to_owned();
             return Err(DynModelError::Join { table, why });
         }
-        let mut out = (Vec::new(), Vec::new());
+        let mut out: Vec<Picked> = Vec::new();
         for name in names {
             let place = join::place(&self.model, &self.joins, name)?;
             let field = place.field();
-            let (table, output) = match place {
-                Place::Own(f) => (self.model.table(), (f, f.column)),
-                Place::Joined(j, f) => (j.model.table(), j.output(f)),
+            let (table, picked) = match place {
+                Place::Own(f) => (self.model.table(), Picked::own(f)),
+                Place::Joined(j, f) => {
+                    let picked = Picked {
+                        name: format!("{}.{}", j.name, f.name),
+                        label: j.label(f.column),
+                        field: f,
+                        of: Some(j.alias),
+                    };
+                    (j.model.table(), picked)
+                }
             };
             if field.is_credential() && !self.secrets {
                 let (table, field) = (table.to_owned(), field.name.to_owned());
                 return Err(Refused::Credential { table, field }.into());
             }
-            if !out.1.contains(&output.1) {
-                out.0.push(output.0);
-                out.1.push(output.1);
+            if !out.iter().any(|p| p.name == picked.name) {
+                out.push(picked);
             }
         }
         Ok(out)
@@ -338,7 +347,7 @@ impl DynQuerySet {
     #[cfg(feature = "tables")]
     pub(crate) fn pages(
         self,
-    ) -> Result<(Vec<&'static FieldSchema>, Option<&'static FieldSchema>), DynModelError> {
+    ) -> Result<(Vec<Picked>, Option<&'static FieldSchema>), DynModelError> {
         let key = self.model.key().ok();
         let c = self.compile_parts()?;
         let whole =
@@ -362,10 +371,15 @@ impl DynQuerySet {
 
     pub(super) fn compile_parts(mut self) -> Result<Compiled, DynModelError> {
         self.refusal()?;
-        let (fields, columns) = self.picked()?;
+        let fields = self.picked()?;
         let mut select = self.qs.compile()?;
         select.search = self.search.map(|(cols, q)| SearchClause::new(cols, q));
-        select.projection = Some(columns);
+        let own = fields.iter().filter(|p| p.of.is_none());
+        select.projection = Some(own.map(|p| p.field.column).collect());
+        for join in &mut select.joins {
+            let its = fields.iter().filter(|p| p.of == Some(join.alias));
+            join.project = its.map(|p| p.field.column).collect();
+        }
         Ok(Compiled {
             select,
             fields,
@@ -394,7 +408,12 @@ impl DynQuerySet {
     ) -> Result<Vec<DynRow>, DynModelError> {
         let run = self.model.on(exec)?;
         let c = self.compile_parts()?;
-        let rows = run.rows(&c.select, &c.fields).await?;
+        let rows = run
+            .rows(
+                &c.select,
+                &c.fields.iter().map(Picked::cell).collect::<Vec<_>>(),
+            )
+            .await?;
         rows.into_iter().map(DynRow::from_value).collect()
     }
 
@@ -494,10 +513,39 @@ impl DynQuerySet {
     }
 }
 
+/// One column of a row.
+pub(crate) struct Picked {
+    /// As the row calls it: `customer.city` for a joined one.
+    pub(crate) name: String,
+    label: String,
+    pub(crate) field: &'static FieldSchema,
+    /// The join it comes from.
+    of: Option<&'static str>,
+}
+
+impl Picked {
+    fn own(field: &'static FieldSchema) -> Self {
+        Self {
+            name: field.name.to_owned(),
+            label: field.column.to_owned(),
+            field,
+            of: None,
+        }
+    }
+
+    fn cell(&self) -> seam::Cell<'_> {
+        seam::Cell {
+            field: self.field,
+            label: &self.label,
+            key: &self.name,
+        }
+    }
+}
+
 /// A queryset ready to run.
 pub(super) struct Compiled {
     pub(super) select: SelectQuery,
-    pub(super) fields: Vec<&'static FieldSchema>,
+    pub(super) fields: Vec<Picked>,
     pub(super) model: DynModel,
     pub(super) joins: Vec<Joined>,
 }

@@ -2,9 +2,9 @@
 //! spec. A step that already ran is left out, so a change can run twice.
 
 use rustango::__dynmodels::{
-    DdlTarget, Interner, LiveColumn, LiveIndex, LiveTable, TableChange, TablePlace,
+    column_slot, DdlTarget, LiveColumn, LiveIndex, LiveTable, TableChange,
 };
-use rustango::core::{DecimalSpec, FieldSchema, FieldType, ModelSchema};
+use rustango::core::{DecimalSpec, FieldType};
 use rustango::migrate::{IndexSnapshot, SchemaChange, SchemaSnapshot};
 use rustango::sql::DialectKind;
 use serde_json::{json, Value};
@@ -13,10 +13,6 @@ use crate::check::invalid;
 use crate::formula::{lower, lower_condition, Source};
 use crate::spec::{DynColumn, DynDefault, DynIndex, DynModelSpec};
 use crate::{DynCheck, DynCondition, DynExpr, DynIdent, DynModelError, DynStep, DynType};
-
-/// Column names of conditions. Apart from the models' shapes, so changes that
-/// fail cannot use up their room.
-static CONDITIONS: Interner = Interner::new("dynmodels conditions", 4 << 20);
 
 /// Turns specs and steps into the engine's snapshots and changes.
 pub(super) struct Lower<'a> {
@@ -364,9 +360,8 @@ impl Lower<'_> {
         condition: &DynCondition,
     ) -> Result<String, DynModelError> {
         let bad = |why| invalid(&spec.table, why);
-        let model = condition_model(spec, self.target)?;
-        let expr = lower_condition(condition, &sources(spec, model)).map_err(bad)?;
-        self.target.condition(&expr, model).map_err(bad)
+        let expr = lower_condition(condition, &sources(spec)).map_err(bad)?;
+        self.target.condition(&expr, &names(spec)).map_err(bad)
     }
 }
 
@@ -374,48 +369,23 @@ impl Lower<'_> {
     /// `formula` as SQL, written by the ORM.
     fn formula(&self, spec: &DynModelSpec, formula: &DynExpr) -> Result<String, DynModelError> {
         let bad = |why| invalid(&spec.table, why);
-        let model = condition_model(spec, self.target)?;
-        let (expr, _) = lower(formula, &sources(spec, model)).map_err(bad)?;
-        self.target.expr(&expr, model).map_err(bad)
+        let (expr, _) = lower(formula, &sources(spec)).map_err(bad)?;
+        self.target.expr(&expr, &names(spec)).map_err(bad)
     }
 }
 
-/// `spec`'s columns with the names `model` keeps.
-fn sources<'s>(
-    spec: &'s DynModelSpec,
-    model: &'static ModelSchema,
-) -> impl Fn(&str) -> Option<Source> + 's {
-    move |n| {
-        let name = model.field_by_column(n)?.column;
-        Some(Source {
-            name,
-            ..spec.source(n)?
-        })
+/// `spec`'s columns as the engine writes them, each by its place.
+fn sources(spec: &DynModelSpec) -> impl Fn(&str) -> Option<Source> + '_ {
+    |name| {
+        let place = spec.columns.iter().position(|c| c.name.as_str() == name)?;
+        let holds = spec.source(name)?.holds;
+        let name = column_slot(place, holds.ty.field_type())?;
+        Some(Source { name, holds })
     }
 }
 
-/// A model of `spec`'s columns alone: the ORM wants names that last.
-fn condition_model(
-    spec: &DynModelSpec,
-    target: &DdlTarget,
-) -> Result<&'static ModelSchema, DynModelError> {
-    let place = TablePlace::of(spec.table.as_str(), None, target.rows())?;
-    let shape: Vec<_> = spec.columns.iter().map(|c| (&c.name, c.ty)).collect();
-    let shape = serde_json::to_vec(&shape).expect("names and types serialise");
-    let built = place.model(&CONDITIONS, &shape, |_, leak| {
-        let mut fields = Vec::with_capacity(spec.columns.len());
-        for c in &spec.columns {
-            let name = leak.str(c.name.as_str());
-            fields.push(FieldSchema::new(name, name, c.ty.field_type()));
-        }
-        let mut model = ModelSchema::new("__dyn_condition", "__dyn_condition");
-        model.fields = leak.slice(fields);
-        model
-    });
-    match built {
-        Ok((model, _)) => Ok(model),
-        Err(full) => Err(DynModelError::InternLimit { bytes: full.bytes }),
-    }
+fn names(spec: &DynModelSpec) -> Vec<&str> {
+    spec.columns.iter().map(|c| c.name.as_str()).collect()
 }
 
 /// The type's name in a migration snapshot.
