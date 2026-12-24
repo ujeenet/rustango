@@ -125,6 +125,35 @@ impl DdlTarget {
         })
     }
 
+    /// Put `org`'s target on an admin request, for [`Self::of_admin`]: the
+    /// admin finds its tenant itself, so no tenant context names the pools.
+    #[cfg(all(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn offer<DB: crate::tenancy::TenantDb>(
+        request: &mut axum::http::Extensions,
+        pools: &Arc<crate::tenancy::TenantPools<DB>>,
+        org: &Org,
+        rows: &Pool,
+    ) {
+        if super::admin_tables().is_none() {
+            return;
+        }
+        let target = Self::of_tenant(pools.clone(), &Arc::new(org.clone()), rows.clone());
+        if let Ok(target) = target {
+            request.insert(target);
+        }
+    }
+
+    /// Where an admin request may change tables: its tenant, else the app's
+    /// one database behind `pool`.
+    ///
+    /// # Errors
+    /// As [`Self::own`].
+    #[cfg(feature = "admin")]
+    pub fn of_admin(request: &axum::http::Extensions, pool: &Pool) -> Result<Self, String> {
+        let offered = request.get::<Self>().cloned();
+        offered.map_or_else(|| Self::own(pool), Ok)
+    }
+
     /// The pool for rows, never for DDL.
     #[must_use]
     pub fn rows(&self) -> &Pool {
