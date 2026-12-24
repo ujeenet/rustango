@@ -24,7 +24,7 @@ SITE, JAEGER, PROMETHEUS = (
     for name, usual in [("SITE_PORT", "8080"), ("JAEGER_PORT", "16686"), ("PROMETHEUS_PORT", "9090")]
 )
 VISITS = 60
-SECRET = "zzleak"
+MARKER = "zzleak"
 # How long a number or a trace may take to arrive.
 PATIENCE = 90
 
@@ -138,8 +138,8 @@ def shared_id():
 
 def main():
     for n in range(VISITS):
-        visit(f"/articles/{n % 100 + 1}?token={SECRET}")
-    visit(f"/{SECRET}/wp-login.php", status=404)
+        visit(f"/articles/{n % 100 + 1}?token={MARKER}")
+    visit(f"/{MARKER}/wp-login.php", status=404)
     visit("/n-plus-one")
     visit("/one-query")
     visit("/price/7")
@@ -203,7 +203,7 @@ def main():
 
     everything = json.dumps([traces(op) for op in (
         "GET /articles/{id}", "GET /n-plus-one", "GET /broken", "process send_newsletter")])
-    for word in (SECRET, "news-1", "SELECT \\\"", "INSERT INTO", "duplicate key"):
+    for word in (MARKER, "news-1", "SELECT \\\"", "INSERT INTO", "duplicate key"):
         check(f"nobody sees {word!r}", word not in everything)
 
 
