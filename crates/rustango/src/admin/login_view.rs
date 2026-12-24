@@ -302,12 +302,15 @@ async fn login_submit(
     headers: axum::http::HeaderMap,
     crate::http::Form(form): crate::http::Form<LoginInput>,
 ) -> Response {
-    use crate::auth::login_throttle::{LoginRefused, LoginScope};
+    use crate::auth::login_throttle::{LoginDoor, LoginRefused, LoginScope};
     use crate::orm::signals::auth::{
-        meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
-        UserLoggedInContext, UserLoginFailedContext,
+        meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
     };
-    let meta = meta_from_parts(&extensions, &headers, Some("/login"));
+    let door = LoginDoor {
+        source: "admin",
+        request: meta_from_parts(&extensions, &headers, Some("/login")),
+        tenant: state.config.tenant.clone(),
+    };
 
     let Some(secret) = state.config.session_secret.clone() else {
         return (
@@ -337,12 +340,9 @@ async fn login_submit(
 
     // Rate limits and the account lock, before the lookup, so the
     // answer is the same whether or not the username exists.
-    let mut attempt = match crate::auth::login_throttle::shared()
-        .begin(&LoginScope::Admin, &ip, &form.username)
-        .await
-    {
+    let mut attempt = match door.begin(&LoginScope::Admin, &ip, &form.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
 
     // Schema-driven lookup: the bare admin compiles without `tenancy`,
@@ -378,14 +378,8 @@ async fn login_submit(
             return LoginRefused::Busy.into_response();
         }
         attempt.failed().await;
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::InvalidCredentials,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return login_response(
             &state,
             &extensions,
@@ -399,8 +393,11 @@ async fn login_submit(
         .get("username")
         .and_then(|v| v.as_str())
         .unwrap_or(form.username.as_str());
-    if let Err(refused) = attempt.resolve(stored_name).await {
-        return refused.into_response();
+    if let Err(refused) = door
+        .resolve(&mut attempt, &form.username, stored_name)
+        .await
+    {
+        return refused;
     }
     let id = row.get("id").and_then(|v| v.as_i64()).unwrap_or_default();
     let stored_hash = row
@@ -417,7 +414,10 @@ async fn login_submit(
     // take the same time.
     let (password_ok, upgrade) =
         match crate::auth::passwords::verify_login(&form.password, stored_hash).await {
-            Ok(outcome) => (outcome.is_match(), outcome.rehash().map(str::to_owned)),
+            Ok(outcome) => (
+                outcome.is_match(),
+                crate::auth::passwords::Upgrade::of(&outcome, &form.password),
+            ),
             Err(crate::auth::passwords::PasswordError::Busy) => {
                 return LoginRefused::Busy.into_response()
             }
@@ -443,14 +443,8 @@ async fn login_submit(
 
     if !is_active {
         attempt.failed().await;
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::Inactive,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::Inactive)
+            .await;
         // Do **not** reveal that the account exists but is disabled.
         // Use the same generic message as unknown user or wrong
         // password, so the form cannot be used to enumerate accounts.
@@ -466,14 +460,8 @@ async fn login_submit(
     }
     if !password_ok {
         attempt.failed().await;
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::InvalidCredentials,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return login_response(
             &state,
             &extensions,
@@ -527,14 +515,8 @@ async fn login_submit(
                     let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
                     account_audit_as(&state, id, source, "totp_failed").await;
                 }
-                send_user_login_failed(UserLoginFailedContext {
-                    source: "admin",
-                    attempted_username: Some(form.username.clone()),
-                    reason: AuthFailureReason::InvalidCredentials,
-                    request: meta.clone(),
-                    tenant: state.config.tenant.clone(),
-                })
-                .await;
+                door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+                    .await;
                 return login_response(
                     &state,
                     &extensions,
@@ -550,14 +532,8 @@ async fn login_submit(
     // The right credential: the counter clears, but no cookie without access.
     attempt.succeeded().await;
     if let Err(refused) = sign_in_access(&state, id, is_superuser).await {
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::NoAccess,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::NoAccess)
+            .await;
         return login_response(
             &state,
             &extensions,
@@ -612,7 +588,7 @@ async fn login_submit(
         user_id: id,
         username: form.username.clone(),
         is_superuser,
-        request: meta,
+        request: door.request,
         tenant: state.config.tenant.clone(),
     })
     .await;

@@ -381,7 +381,7 @@ impl Mount {
     /// the prefix on a path-prefix tenant (another tenant shares the origin).
     fn next(&self, raw: &str) -> Option<String> {
         crate::auth::decorators::safe_next(raw)
-            .filter(|n| self.path == "/" || super::routes::path_is_under(n, &self.path))
+            .filter(|n| super::routes::stays_under(n, &self.path))
     }
 
     fn login_url(&self) -> String {
@@ -674,13 +674,18 @@ async fn sso_callback_in(
 
     let pool = t.pool();
     let scope = crate::auth::sso::policy::org_throttle_scope(&t.org);
-    let attempt =
-        match crate::auth::sso::policy::throttle_begin(&scope, &parts.extensions, &parts.headers)
-            .await
-        {
-            Ok(a) => a,
-            Err(refused) => return clear_flow(refused),
-        };
+    let door = super::sso::login_door(&t.org, MEMBER_SIGNAL_SOURCE, &parts);
+    let attempt = match crate::auth::sso::policy::throttle_begin(
+        &scope,
+        &door,
+        &parts.extensions,
+        &parts.headers,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(refused) => return clear_flow(refused),
+    };
     // Claimed only past the throttle, so a throttled callback can be retried.
     if !crate::auth::sso::claim_flow(&flow) {
         tracing::warn!(target: "rustango::tenancy::member_auth", slug, "SSO flow already used");
@@ -707,6 +712,7 @@ async fn sso_callback_in(
         Ok((user, tokens)) => Identity::from_handshake(&provider, user, &tokens, &flow).await,
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::member_auth", error = %e, "oauth2 complete failed");
+            door.handshake_failed(&e).await;
             let failure = match e {
                 crate::auth::oauth2::OAuthError::StateMismatch
                 | crate::auth::oauth2::OAuthError::FlowExpired => SsoFailure::Expired,
@@ -1490,6 +1496,15 @@ mod tests {
         assert_eq!(at("/acme").next("/acme").as_deref(), Some("/acme"));
         assert_eq!(at("/acme").next("/globex/dash"), None);
         assert_eq!(at("/acme").next("/acmex"), None);
+        // What a browser resolves to another tenant's page.
+        for out in [
+            "/acme/../globex/x",
+            "/acme/%2e%2e/globex/x",
+            "/acme/..\\globex/x",
+            "/acme/%2E./globex",
+        ] {
+            assert_eq!(at("/acme").next(out), None, "{out}");
+        }
         assert_eq!(
             at("/").next("/globex/dash").as_deref(),
             Some("/globex/dash")

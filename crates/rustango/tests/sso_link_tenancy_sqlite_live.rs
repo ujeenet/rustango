@@ -2773,6 +2773,9 @@ async fn sso_sign_ins_fire_the_auth_signals() {
 
     // Bare admin: refused without a link, signed in with one.
     let (app, pool, idp) = bare_admin().await;
+    *idp.claims.lock().unwrap() = serde_json::json!({});
+    handshake(&app, "admin.test", "/login", "corp").await;
+    assert_eq!(take(), ["failed:admin_sso:Other::-"]);
     idp.assert("sub-root", "root@example.com");
     handshake(&app, "admin.test", "/login", "corp").await;
     assert_eq!(
@@ -2836,8 +2839,14 @@ async fn sso_sign_ins_fire_the_auth_signals() {
         env.secret.clone(),
     ));
     let host = env.tenants[0].host.clone();
+    // A handshake that fails names nobody.
+    *env.idp.claims.lock().unwrap() = serde_json::json!({});
+    handshake(&env.admin, &host, "/__login", "open").await;
+    assert_eq!(take(), ["failed:tenant_admin_sso:Other::acme"]);
     let strict = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx.clone()));
+    handshake(&strict, &host, "/auth", "corp").await;
+    assert_eq!(take(), ["failed:member_sso:Other::acme"]);
     env.idp.assert("sub-new", "new@example.com");
     handshake(&strict, &host, "/auth", "corp").await;
     assert_eq!(

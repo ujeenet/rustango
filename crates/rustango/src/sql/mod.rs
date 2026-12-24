@@ -262,6 +262,8 @@ pub use executor::{
     MaybeSqliteScalar,
 };
 // For the framework modules that open joined writes or read through the executor.
+#[cfg(feature = "passwords")]
+pub(crate) use executor::one_row_as_json_on;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use executor::run_on;
 #[cfg(any(

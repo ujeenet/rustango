@@ -363,8 +363,44 @@ async fn a_hand_back_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
         pair["access"].as_str().is_some_and(|s| !s.is_empty()),
         "{pair}"
     );
+    let failed = FailedLogins::watch(tt.slug(Side::A));
     let r = send(&app, redeem(code, browser)).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "a spent code");
+    assert_eq!(failed.take(), ["jwt_sso::InvalidCredentials"]);
+}
+
+/// The failed logins one tenant reports, as `source:username:reason`.
+struct FailedLogins {
+    id: Option<rustango::orm::signals::auth::ReceiverId>,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FailedLogins {
+    fn watch(tenant: &str) -> Self {
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (to, tenant) = (seen.clone(), tenant.to_owned());
+        let id = rustango::orm::signals::auth::connect_user_login_failed(move |c| {
+            if c.tenant.as_ref().is_some_and(|t| t.as_str() == tenant) {
+                let name = c.attempted_username.unwrap_or_default();
+                let line = format!("{}:{name}:{:?}", c.source, c.reason);
+                to.lock().unwrap().push(line);
+            }
+            async {}
+        });
+        Self { id: Some(id), seen }
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.seen.lock().unwrap())
+    }
+}
+
+impl Drop for FailedLogins {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            rustango::orm::signals::auth::disconnect_user_login_failed(id);
+        }
+    }
 }
 
 /// An enrolled user's app code trades for a login pair only with the
@@ -415,12 +451,18 @@ async fn a_redeem_needs_the_totp_code<DB: TenantDb>(tt: &TwoTenants<DB>) {
             .unwrap();
         (status, String::from_utf8_lossy(&body).into_owned())
     };
+    let failed = FailedLogins::watch(tt.slug(Side::A));
     let (status, body) = answer(send(&app, redeem(None)).await).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("totp_required"), "{body}");
+    assert!(failed.take().is_empty(), "the question for a code is no failure");
     let (status, body) = answer(send(&app, redeem(Some("000000".into()))).await).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("totp_invalid"), "{body}");
+    assert_eq!(
+        failed.take(),
+        [format!("jwt_sso:{}:InvalidCredentials", ann.username)]
+    );
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

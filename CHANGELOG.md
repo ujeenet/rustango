@@ -81,6 +81,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The media router's permission check reads `POST /uploads/begin`, `POST /collections` and `POST /media/{id}/move` bodies the same way the handler does. Before, a body with a repeated key showed the check no `uploaded_by_id`, `collection_id` or `parent_id`, so a non-superuser could file an upload as another user, or into a collection they may not view.
 - Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
 - Jobs: with no dead-letter callback, the worker logs a dead sealed job's error as the dead row keeps it, its length and hash unless the job sets `HISTORY_ERRORS`. Before, the log had the full text.
+- A user linked to a shared "SSO only" provider can no longer sign in with a password in a build with `tenancy` and `sso` but without `admin-sso`. The rule was missing there.
+- The `next` address of a member sign-in on a path-prefix tenant must stay under that prefix, also after `..` is worked out, as in the tenant admin.
+- The tenant admin stores an upgraded password hash only after the second-factor code. Before, the password alone wrote it, which ended the user's other sessions.
+- `user_login_failed` is sent for each refused sign-in: with the reason `Locked` when a rate limit or the account lock refuses it, for a wrong authenticator code or a bad one-time code of an app sign-in, and for a sign-in that fails at the provider. A server that is busy or a database outage still sends nothing. If you count these signals, expect more of them.
 
 ### Added
 
@@ -241,6 +245,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A form over the size limit behind the CSRF check is refused in plain words too.
 - `create-user` names the username or the email only when that is what clashed. Another unique key, or an error of the primary key, prints the database's own error.
 - `member_session::mint_cookie_for` makes a member's session cookie with the right path for a path-prefix tenant. `mint_cookie` always used `/`, which `logout_at` does not clear there.
+- Two sign-ins at the same moment with an old password hash both work. Before, the second one was signed out at once.
 
 ## [0.98.0] — 2026-12-21
 

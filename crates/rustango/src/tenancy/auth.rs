@@ -39,6 +39,7 @@
 //! your project's binary name if different; the verbs route through
 //! `rustango::manage::Cli`.)
 
+use crate::auth::passwords::Upgrade;
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgConnection;
@@ -217,7 +218,7 @@ impl NewUser<'_> {
 pub struct PasswordVerified<T> {
     row: T,
     /// A current-cost hash of the same password, stored by `complete`.
-    upgrade: Option<String>,
+    upgrade: Option<Upgrade>,
 }
 
 /// The upgrade is a fresh hash of the password: only whether there is one shows.
@@ -241,12 +242,13 @@ impl<T> PasswordVerified<T> {
     /// The stronger hash `complete` would store, to carry across a code step.
     #[cfg(feature = "totp")]
     pub(crate) fn upgrade(&self) -> Option<&str> {
-        self.upgrade.as_deref()
+        self.upgrade.as_ref().map(Upgrade::hash)
     }
 
     /// Resume after a second factor, with the upgrade carried across it.
     #[cfg(feature = "totp")]
     pub(crate) fn resume(row: T, upgrade: Option<String>) -> Self {
+        let upgrade = upgrade.map(Upgrade::carried);
         Self { row, upgrade }
     }
 }
@@ -256,15 +258,15 @@ impl PasswordVerified<User> {
     #[must_use]
     pub async fn complete(self, pool: &crate::sql::Pool) -> User {
         let Self { mut row, upgrade } = self;
-        if let Some(new) = upgrade {
+        if upgrade.is_some() {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::auth::passwords::store_rehash(
+                    row.password_hash = crate::auth::passwords::store_upgrade(
                         pool,
                         <User as crate::core::Model>::SCHEMA,
                         id,
                         &row.password_hash,
-                        new,
+                        upgrade,
                     )
                     .await;
                 }
@@ -278,26 +280,17 @@ impl PasswordVerified<User> {
     #[cfg(feature = "postgres")]
     #[must_use]
     pub async fn complete_on(self, conn: &mut PgConnection) -> User {
+        use crate::auth::passwords::{rehash_applied, rehash_update, stored_hash};
         let Self { mut row, upgrade } = self;
-        if let Some(new) = upgrade {
+        if let Some(up) = upgrade {
             let model = <User as crate::core::Model>::SCHEMA;
             match row.id.require() {
                 Ok(id) => {
-                    let q = crate::auth::passwords::rehash_update(
-                        model,
-                        id,
-                        &row.password_hash,
-                        &new,
-                        None,
-                    );
+                    let old = row.password_hash.as_str();
+                    let q = rehash_update(model, id, old, up.hash(), None);
                     let applied = crate::sql::update_on(&q, &mut *conn).await;
-                    row.password_hash = crate::auth::passwords::rehash_applied(
-                        applied,
-                        model,
-                        id,
-                        &row.password_hash,
-                        new,
-                    );
+                    let now = stored_hash(&mut *conn, model, id);
+                    row.password_hash = rehash_applied(applied, now, model, id, old, up).await;
                 }
                 Err(e) => crate::auth::passwords::rehash_unsaved(e),
             }
@@ -311,15 +304,15 @@ impl PasswordVerified<Operator> {
     #[must_use]
     pub async fn complete(self, registry: &crate::sql::Pool) -> Operator {
         let Self { mut row, upgrade } = self;
-        if let Some(new) = upgrade {
+        if upgrade.is_some() {
             match row.id.require() {
                 Ok(id) => {
-                    row.password_hash = crate::auth::passwords::store_rehash(
+                    row.password_hash = crate::auth::passwords::store_upgrade(
                         registry,
                         <Operator as crate::core::Model>::SCHEMA,
                         id,
                         &row.password_hash,
-                        new,
+                        upgrade,
                     )
                     .await;
                 }
@@ -378,7 +371,7 @@ pub(crate) async fn check_operator_password(
     if !op.active || !outcome.is_match() {
         return Ok(None);
     }
-    let upgrade = outcome.rehash().map(str::to_owned);
+    let upgrade = Upgrade::of(&outcome, password);
     Ok(Some(PasswordVerified { row: op, upgrade }))
 }
 
@@ -573,7 +566,7 @@ async fn check_user_password(
             return Ok(None);
         }
     }
-    let upgrade = outcome.rehash().map(str::to_owned);
+    let upgrade = Upgrade::of(&outcome, password);
     Ok(Some(PasswordVerified { row: user, upgrade }))
 }
 
@@ -684,11 +677,12 @@ pub fn parse_basic_auth(header_value: Option<&str>) -> Option<(String, String)> 
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "totp")]
     #[test]
     fn password_verified_debug_hides_the_upgrade_hash() {
         let v = super::PasswordVerified {
             row: 7,
-            upgrade: Some("$argon2id$v=19$fresh-hash".to_owned()),
+            upgrade: Some(Upgrade::carried("$argon2id$v=19$fresh-hash".to_owned())),
         };
         let shown = format!("{v:?}");
         assert!(!shown.contains("argon2id"), "{shown}");

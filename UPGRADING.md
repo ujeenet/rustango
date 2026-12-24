@@ -501,6 +501,7 @@ untouched.
 - **`AuthFlowError::Database` holds a `DatabaseFault`, not a `String`.** It still prints the same text. `is_try_later()` says whether to answer 503 or 500. `AuthFlowError::from(exec_error)` builds one.
 - **`JtiBlacklist::session_ended` returns a `Result`.** On an error refuse the request with a 503 and keep the cookie.
 - **A second factor or an SSO password rule that cannot be read is a 503**, not a 401 or a page with a wrong-code text. `ModelBackend` returns `AuthError::Exec` for it, and `authenticate_user` an error instead of `None`.
+- **`user_login_failed` comes more often.** It now also reports a sign-in that a rate limit or the account lock refuses (`AuthFailureReason::Locked`), a wrong authenticator code, and a sign-in that fails at the identity provider (`Other`, with no username). If you count these signals for an alarm, look at `reason`.
 
 ## 0.98.0
 

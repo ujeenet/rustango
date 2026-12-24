@@ -1595,14 +1595,12 @@ pub(crate) async fn throttle_check(
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 pub(crate) async fn throttle_begin(
     scope: &crate::auth::login_throttle::LoginScope,
+    door: &crate::auth::login_throttle::LoginDoor,
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
 ) -> Result<crate::auth::login_throttle::LoginAttempt, axum::response::Response> {
     let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
-    crate::auth::login_throttle::shared()
-        .begin(scope, &ip, "")
-        .await
-        .map_err(crate::auth::login_throttle::LoginRefused::into_response)
+    door.begin(scope, &ip, "").await
 }
 
 impl From<crate::sql::UnsavedRow> for Denied {
