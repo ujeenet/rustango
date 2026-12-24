@@ -1189,9 +1189,15 @@ impl JobQueue for PgJobQueue {
         for sweeper in self.sweepers.lock().await.drain(..) {
             sweeper.abort();
         }
-        for n in run.stop(self.shutdown_grace).await {
-            // Hand the aborted job back now rather than at the next reclaim.
-            release_worker_rows(&self.pool, &self.worker(n), None).await;
+        let aborted = run.stop(self.shutdown_grace).await;
+        // Hand the aborted jobs back now rather than at the next reclaim.
+        let release = async {
+            for n in aborted {
+                release_worker_rows(&self.pool, &self.worker(n), None).await;
+            }
+        };
+        if tokio::time::timeout(STEP_TIMEOUT, release).await.is_err() {
+            tracing::warn!(target: "rustango::jobs::pg", "handing aborted jobs back timed out; a reclaim frees them");
         }
     }
 
@@ -1833,6 +1839,79 @@ async fn claim_next(
     }
 }
 
+/// Most time one step of the queue's own bookkeeping may take.
+pub(super) const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `step` for [`STEP_TIMEOUT`] past the wait for a connection: a database that
+/// went silent with its connections open never answers.
+async fn within<T>(
+    pool: &Pool,
+    step: impl std::future::Future<Output = T>,
+) -> Result<T, ExecError> {
+    let limit = pool.acquire_timeout().saturating_add(STEP_TIMEOUT);
+    tokio::time::timeout(limit, step).await.map_err(|_| {
+        let late = format!("the database did not answer in {limit:?}");
+        let late = std::io::Error::new(std::io::ErrorKind::TimedOut, late);
+        ExecError::Driver(sqlx::Error::Io(late))
+    })
+}
+
+/// Whether a claim that failed with `e` may still have taken a job: the
+/// connection went quiet or broke before the server's answer.
+fn unanswered(e: &JobError) -> bool {
+    matches!(e, JobError::Store(ExecError::Driver(sqlx::Error::Io(_))))
+}
+
+/// Give back, unrun, what a claim that began at `began` took without this
+/// worker hearing of it. Only while `worker` runs nothing.
+async fn recover_claim(
+    pool: &Pool,
+    worker: &Worker,
+    began: std::time::Instant,
+) -> Result<(), ExecError> {
+    if within(pool, give_back(pool, worker, began)).await?? == 0 {
+        // A server that just came back may still be running the claim.
+        tokio::time::sleep(LANDING).await;
+        within(pool, give_back(pool, worker, began)).await??;
+    }
+    Ok(())
+}
+
+/// Between the two looks of [`recover_claim`].
+const LANDING: Duration = Duration::from_secs(1);
+
+/// Unlock the rows `worker` locked since `began`, refunding the attempt.
+async fn give_back(
+    pool: &Pool,
+    worker: &Worker,
+    began: std::time::Instant,
+) -> Result<usize, ExecError> {
+    let now = db_now(pool).await?;
+    // Not an older row, whose ending could not be written: that job ran.
+    let since = chrono::Duration::from_std(began.elapsed())
+        .ok()
+        .and_then(|age| now.checked_sub_signed(age))
+        .unwrap_or(now);
+    let mine = vec![
+        is("locked_by", worker.id.clone()),
+        filter("locked_at", Op::Gte, since),
+        filter("locked_at", Op::Lte, now),
+    ];
+    let rows = matching(&JOBS, mine).projection(vec!["id"]);
+    let rows: Vec<(i64,)> = crate::sql::select_rows_on(&rows, pool).await?;
+    for (id,) in &rows {
+        // Up to `now`: an update that lands late never frees a later claim.
+        let until = filter("locked_at", Op::Lte, now);
+        let back = unrun(worker.clear_start(pool).await, worker, *id).only(until);
+        crate::sql::change_on(&back, pool).await?;
+        tracing::warn!(
+            target: "rustango::jobs::pg", id, worker = %worker.id,
+            "gave back a job whose claim got no answer"
+        );
+    }
+    Ok(rows.len())
+}
+
 async fn worker_loop(
     sink: Arc<DbSink>,
     dead_letter: Arc<Mutex<Option<DeadLetterFn>>>,
@@ -1844,8 +1923,23 @@ async fn worker_loop(
         pool, core, notify, ..
     } = &*sink;
     let origin = Origin::Database(sink.clone());
+    // When a claim began whose end is not known.
+    let mut unsure = None;
     while !stop.is_set() {
-        match pick_next(&sink, &worker, poll_interval).await {
+        if let Some(began) = unsure {
+            if let Err(e) = recover_claim(pool, &worker, began).await {
+                tracing::error!(target: "rustango::jobs::pg", worker = %worker.id, error = %e, "looking for an unanswered claim's job failed");
+                tokio::select! {
+                    () = tokio::time::sleep(poll_interval) => {}
+                    () = stop.wait() => {}
+                }
+                continue;
+            }
+            unsure = None;
+        }
+        let began = std::time::Instant::now();
+        let picked = within(pool, pick_next(&sink, &worker, poll_interval)).await;
+        match picked.map_err(JobError::Store).and_then(|picked| picked) {
             // Stop fired during the pick: hand the row back unrun.
             Ok(Pick::Job(row)) if stop.is_set() => unpick(pool, &worker, row.id).await,
             Ok(Pick::Job(row)) => {
@@ -1861,6 +1955,7 @@ async fn worker_loop(
                 }
             }
             Err(e) => {
+                unsure = unanswered(&e).then_some(began);
                 tracing::error!(target: "rustango::jobs::pg", error = %e, "job queue pickup failed");
                 tokio::select! {
                     () = tokio::time::sleep(poll_interval) => {}
@@ -1976,7 +2071,9 @@ pub(crate) async fn run_slice(
     (max_jobs, budget): (usize, Duration),
 ) -> Result<Slice, JobError> {
     let started = tokio::time::Instant::now();
-    let columns = worker.shape.get(pool).await?;
+    let columns = within(pool, worker.shape.get(pool))
+        .await
+        .map_err(JobError::Store)??;
     let queue = QueueFilter::of(worker.queue_name.as_deref(), columns)
         .map_err(|e| JobError::Queue(e.to_owned()))?;
     let mut slice = Slice {
@@ -1986,7 +2083,18 @@ pub(crate) async fn run_slice(
     };
     while slice.ran < max_jobs && started.elapsed() < budget && !stop.is_set() {
         let skip = Skip(core.unhandled.skip());
-        let (picked, _) = claim_next((pool, core), worker, columns, queue, &skip, claim).await?;
+        let began = std::time::Instant::now();
+        let picked = claim_next((pool, core), worker, columns, queue, &skip, claim);
+        let picked = within(pool, picked).await.map_err(JobError::Store);
+        let (picked, _) = match picked.and_then(|picked| picked) {
+            Err(e) if unanswered(&e) => {
+                // One look: the turn ends, and a reclaim frees what it missed.
+                let look = tokio::time::timeout(STEP_TIMEOUT, recover_claim(pool, worker, began));
+                let _ = look.await;
+                return Err(e);
+            }
+            picked => picked?,
+        };
         match picked {
             // Stop fired during the pick: hand the row back unrun.
             Pick::Job(row) if stop.is_set() => {
@@ -2242,13 +2350,19 @@ async fn sweep_loop(
     shape: TableShape,
     queue_name: Option<Arc<str>>,
 ) {
+    // Cut off, it goes on at the next sweep: each row is freed on its own.
+    let limit = every.max(pool.acquire_timeout().saturating_add(STEP_TIMEOUT));
     while !stop.is_set() {
-        match sweep(&pool, older_than, &shape, queue_name.as_deref()).await {
-            Ok(0) => {}
-            Ok(n) => {
+        let sweep = sweep(&pool, older_than, &shape, queue_name.as_deref());
+        match tokio::time::timeout(limit, sweep).await {
+            Err(_) => {
+                tracing::error!(target: "rustango::jobs::pg", "stuck-job sweep took over {limit:?}")
+            }
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => {
                 tracing::warn!(target: "rustango::jobs::pg", reclaimed = n, "unlocked jobs a dead worker left locked")
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 tracing::error!(target: "rustango::jobs::pg", error = %e, "stuck-job sweep failed")
             }
         }
@@ -2804,7 +2918,7 @@ where
     F: std::future::Future,
 {
     let worker_id = worker.id.clone();
-    let lease = keep_lease(pool, worker, id, None, move || {
+    let lease = keep_lease(pool, worker, id, move || {
         warn_lost(&worker_id, id);
         // Tell the job, which may stop early (`JobCtx::stopping`).
         loss.fire();
@@ -2821,26 +2935,38 @@ where
 /// the reclaim age (5 min), so a merely slow write is safe.
 pub(super) const ENDING_LEASE: Duration = Duration::from_secs(30 * 60);
 
-/// [`keep_lease`] while an ending is written, for [`Worker::ending_lease`]
-/// at most, so a write that hangs never holds the job and its seat for good.
-async fn keep_ending(pool: &Pool, worker: &Worker, id: i64) -> AbortOnDrop {
-    keep_lease(pool, worker, id, Some(worker.ending_lease), || {}).await
+/// `write` under the lease, for [`Worker::ending_lease`] at most: `None` once
+/// that is over, so a write that hangs holds neither the job, its seat nor
+/// the worker for good.
+async fn end_leased<T>(
+    pool: &Pool,
+    worker: &Worker,
+    id: i64,
+    write: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let _lease = keep_lease(pool, worker, id, || {}).await;
+    let ended = tokio::time::timeout(worker.ending_lease, write).await;
+    if ended.is_err() {
+        tracing::error!(
+            target: "rustango::jobs::pg", id, worker = %worker.id,
+            "writing how a job ended hangs; its lease runs out now, and a reclaim runs the job again"
+        );
+    }
+    ended.ok()
 }
 
-/// Refresh the lease of row `id` every heartbeat until the guard is dropped
-/// or `longest` is over; `gone` is called once a beat finds it lost.
+/// Refresh the lease of row `id` every heartbeat until the guard is dropped;
+/// `gone` is called once a beat finds it lost.
 async fn keep_lease(
     pool: &Pool,
     worker: &Worker,
     id: i64,
-    longest: Option<Duration>,
     gone: impl FnOnce() + Send + 'static,
 ) -> AbortOnDrop {
     // Its own task: a handler that blocks its thread cannot starve the
     // lease, and a heartbeat waiting on a connection never stops the caller.
     let (pool, worker_id, every) = (pool.clone(), worker.id.clone(), worker.heartbeat);
     let (started, ready) = tokio::sync::oneshot::channel();
-    let from = tokio::time::Instant::now();
     let lease = AbortOnDrop(tokio::spawn(async move {
         let mut beat = tokio::time::interval(every);
         beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2848,13 +2974,6 @@ async fn keep_lease(
         let _ = started.send(());
         loop {
             beat.tick().await;
-            if longest.is_some_and(|longest| from.elapsed() >= longest) {
-                tracing::error!(
-                    target: "rustango::jobs::pg", id, worker = %worker_id,
-                    "writing how a job ended hangs; its lease runs out now, and a reclaim runs the job again"
-                );
-                return;
-            }
             if !refresh(&pool, &worker_id, id).await {
                 return gone();
             }
@@ -2893,7 +3012,11 @@ fn warn_lost(worker_id: &str, id: i64) {
 async fn refresh(pool: &Pool, worker_id: &str, id: i64) -> bool {
     // The database's clock: a reclaim on another host compares against it.
     let beat = vec![Assignment::new("locked_at", now())];
-    match crate::sql::change_on(&change(beat, held_by(worker_id, id)), pool).await {
+    let beat = change(beat, held_by(worker_id, id));
+    match within(pool, crate::sql::change_on(&beat, pool))
+        .await
+        .and_then(|changed| changed)
+    {
         Ok(changed) => changed > 0,
         Err(e) => {
             tracing::error!(target: "rustango::jobs::pg", id, error = %e, "job heartbeat failed");
@@ -2963,12 +3086,18 @@ async fn release_lost(
 
 /// Unlock a row this worker picked but did not run, refunding the attempt.
 async fn unpick(pool: &Pool, worker: &Worker, id: i64) {
-    let mut set = unlock(worker.clear_start(pool).await);
-    set.push(Assignment::new("attempt", F("attempt") - 1));
-    let back = change(set, held_by(&worker.id, id));
-    if let Err(e) = crate::sql::change_on(&back, pool).await {
+    let back = unrun(worker.clear_start(pool).await, worker, id);
+    let back = within(pool, crate::sql::change_on(&back, pool)).await;
+    if let Err(e) = back.and_then(|changed| changed) {
         tracing::error!(target: "rustango::jobs::pg", id, worker = %worker.id, error = %e, "releasing an unrun job failed");
     }
+}
+
+/// The change of [`unpick`], with `start` from [`clear_start`].
+fn unrun(start: Option<Assignment>, worker: &Worker, id: i64) -> RowChange {
+    let mut set = unlock(start);
+    set.push(Assignment::new("attempt", F("attempt") - 1));
+    change(set, held_by(&worker.id, id))
 }
 
 /// Waits between the tries of a finishing write, each ±10 %.
@@ -2987,8 +3116,8 @@ const FINISH_BUDGET: Duration = Duration::from_secs(2);
 /// unwritten, a finished job would run again. `false` once this worker no
 /// longer holds the row. The lease is kept meanwhile, so a write that waits
 /// for a locked table lets no reclaim start the job a second time, up to
-/// [`ENDING_LEASE`]. No timeout on the write itself: the server may still
-/// commit it, and the next try would then take the lease for lost.
+/// [`ENDING_LEASE`]; after that it is given up as a lost lease, never tried
+/// again, as the server may still commit it.
 async fn finish_write<F, Fut>(
     pool: &Pool,
     worker: &Worker,
@@ -3000,7 +3129,24 @@ where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Result<bool, JobError>>,
 {
-    let _lease = keep_ending(pool, worker, id).await;
+    let ending = finish_tries(pool, worker, id, what, write);
+    end_leased(pool, worker, id, ending)
+        .await
+        .unwrap_or(Ok(false))
+}
+
+/// The tries of [`finish_write`].
+async fn finish_tries<F, Fut>(
+    pool: &Pool,
+    worker: &Worker,
+    id: i64,
+    what: &str,
+    write: F,
+) -> Result<bool, JobError>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, JobError>>,
+{
     let mut last = match write().await {
         Err(e) => e,
         held => return held,
@@ -3204,8 +3350,6 @@ async fn spend_attempts(
     row: Option<&EndedRun>,
 ) {
     let id = job.id;
-    // Until it is written a reclaim would run the job again.
-    let _lease = keep_ending(pool, worker, id).await;
     let mut set = vec![Assignment::new("last_error", stored_error(error))];
     if job.attempt < job.max_attempts {
         if worker.shape.get(pool).await.is_ok_and(|c| c.budget) {
@@ -3223,8 +3367,9 @@ async fn spend_attempts(
     // The run is over: a reclaim must not record it once more as lost.
     set.extend(worker.clear_start(pool).await);
     let change = [change(set, held_by(&worker.id, id))];
-    let done = worker.end(pool, &change, row).await;
-    log_finish("attempt spend", id, worker, done);
+    // Leased: until it is written a reclaim would run the job again.
+    let done = end_leased(pool, worker, id, worker.end(pool, &change, row)).await;
+    log_finish("attempt spend", id, worker, done.unwrap_or(Ok(false)));
 }
 
 /// Sealed payloads in `rustango_jobs` and `rustango_jobs_failed`, by the
@@ -3705,8 +3850,8 @@ mod tests {
         assert!(ended.expect("no beat while it ended").expect("held"));
     }
 
-    /// An ending that never returns keeps its job only so long: then a reclaim
-    /// frees it.
+    /// An ending that never returns keeps its worker and its job only so long:
+    /// then a reclaim frees the job.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_hanging_ending_gives_the_job_up() {
@@ -3721,22 +3866,13 @@ mod tests {
         };
         let hangs = std::future::pending::<Result<bool, JobError>>;
         let ending = finish_write(&pool, &worker, id, "delete", hangs);
-        let freed = async {
-            let age = Duration::from_millis(300);
-            while PgJobQueue::reclaim_stuck_jobs(&pool, age)
-                .await
-                .expect("sweep")
-                == 0
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::select! {
-            _ = ending => panic!("the write returned"),
-            freed = tokio::time::timeout(Duration::from_secs(10), freed) => {
-                freed.expect("the hanging write kept the job");
-            }
-        }
+        let ended = tokio::time::timeout(Duration::from_secs(10), ending).await;
+        let ended = ended.expect("the hanging write kept the worker");
+        assert!(!ended.expect("no error"), "taken for written");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let age = Duration::from_millis(20);
+        let freed = PgJobQueue::reclaim_stuck_jobs(&pool, age).await;
+        assert_eq!(freed.expect("sweep"), 1, "the hanging write kept the job");
     }
 
     /// Lease times come from the database's clock; the host's is read only

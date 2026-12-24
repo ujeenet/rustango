@@ -294,6 +294,19 @@ pub(crate) fn checkout_check<DB: sqlx::Database>(
 }
 
 impl Pool {
+    /// The longest a caller waits for a connection.
+    #[cfg(feature = "jobs-postgres")]
+    pub(crate) fn acquire_timeout(&self) -> std::time::Duration {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => p.options().get_acquire_timeout(),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => p.options().get_acquire_timeout(),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(p) => p.options().get_acquire_timeout(),
+        }
+    }
+
     /// Connect from a URL. The scheme picks the backend and must be
     /// `postgres://`, `postgresql://`, `mysql://` or `sqlite:`, and
     /// its Cargo feature must be on.
