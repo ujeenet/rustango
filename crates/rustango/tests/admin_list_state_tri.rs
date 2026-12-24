@@ -692,7 +692,7 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let to = res.headers()["location"].to_str().unwrap().to_owned();
     assert_eq!(
         to,
-        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc?_notice=created")
+        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc/edit?_notice=created")
     );
     // The encoded segment routes back to the row (404 otherwise).
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;
@@ -725,6 +725,8 @@ async fn null_facet_lists_the_null_rows(pool: &Pool) {
         body.contains("x-title") && !body.contains("y-title"),
         "{body}"
     );
+    // The chip says what the filter means, not its flag.
+    assert!(body.contains("<b>Rank</b> no value"), "{body}");
     // The active NULL value toggles back off.
     assert!(body.contains(r#"href="/adm/adminls_slug""#), "{body}");
 }
@@ -1170,9 +1172,30 @@ async fn a_hooked_fk_sorts_by_its_key(pool: &Pool) {
     }
 }
 
+/// A page past the end shows the last one; an empty narrowed list never
+/// says the table has no rows.
+async fn an_empty_page_never_says_the_table_is_empty(pool: &Pool) {
+    let body = get(pool, "/adminls_item").await;
+    assert!(body.contains("No rows yet"), "{body}");
+    for title in ["one", "two", "three"] {
+        seed(pool, title, false).await;
+    }
+    let body = get(pool, "/adminls_item?page=9").await;
+    assert!(body.contains("Page 2 of 2"), "{body}");
+    assert!(body.contains("three"), "{body}");
+    let body = get(pool, "/adminls_item?page=9&count=skip").await;
+    assert!(body.contains("No more rows"), "{body}");
+    let body = get(pool, "/adminls_item?year=1999").await;
+    assert!(body.contains("No rows in this period."), "{body}");
+    let body = get(pool, "/adminls_item?trashed=1").await;
+    assert!(body.contains("No deleted rows"), "{body}");
+    assert!(!body.contains("No rows yet"), "{body}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        an_empty_page_never_says_the_table_is_empty,
         autocomplete_without_search_columns_is_empty,
         equal_sort_keys_page_in_pk_order,
         links_keep_the_whole_filter_state,

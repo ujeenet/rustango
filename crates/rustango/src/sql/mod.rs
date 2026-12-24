@@ -148,6 +148,8 @@ pub use dialect::{Dialect, DialectKind, TableTarget};
 pub(crate) use error::note_stale;
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use error::watch_stale;
+#[cfg(feature = "admin")]
+pub(crate) use error::ViolatedKey;
 pub(crate) use error::{
     driver_message, from_driver, is_permission_denied, is_transient_driver, retry_error,
 };

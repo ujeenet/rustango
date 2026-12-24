@@ -99,7 +99,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             with(json!({
                 "model": model(), "title": "Add post", "action": "/admin/post/new", "edit_pk": "1", "edit_pk_path": "1",
                 "error": "Fix the errors",
-                "can_delete": true, "audit_tracked": true,
+                "can_delete": true, "can_add": true, "audit_tracked": true,
                 "fieldsets": [{"title": "Main", "rows": [
                     {"name": "title", "label": "Title", "extra": "", "note": "", "optional": false, "span": 4, "input": "<input name=\"title\">", "help_text": "A `slug` here"},
                     {"name": "views", "label": "Views", "extra": "", "note": "", "optional": true, "span": 2, "bool": false, "input": "<input name=\"views\">", "help_text": ""},

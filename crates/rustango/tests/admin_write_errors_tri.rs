@@ -71,6 +71,31 @@ pub struct Item {
     pub active: bool,
 }
 
+/// A composite key with a shown label.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "wrerr_seat", unique_together = "hall, seat_no")]
+#[allow(dead_code)]
+pub struct Seat {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub hall: String,
+    #[rustango(verbose_name = "Seat number")]
+    pub seat_no: i32,
+    pub price: i32,
+}
+
+/// Nullable here, NOT NULL in the table: the database refuses, not the form.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "wrerr_drift")]
+#[allow(dead_code)]
+pub struct Drift {
+    #[rustango(primary_key, max_length = 16)]
+    pub code: String,
+    #[rustango(verbose_name = "Net price")]
+    pub price: Option<i32>,
+}
+
 rustango::register_admin_inline!(
     parent = "wrerr_parent",
     child = "wrerr_child",
@@ -121,6 +146,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<AParent>(pool).await;
     fresh_table::<AChild>(pool).await;
     fresh_table::<Item>(pool).await;
+    fresh_table::<Seat>(pool).await;
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
@@ -186,6 +212,12 @@ fn assert_no_driver_text(body: &str) {
     assert!(body.contains("error id "), "no correlation id");
 }
 
+/// Whether input `name` is marked, with `text` right under it.
+fn marks(body: &str, name: &str, text: &str) -> bool {
+    body.contains(&format!(r#"name="{name}" aria-invalid="true""#))
+        && body.contains(&format!(r#"id="{name}-error">{text}</p>"#))
+}
+
 /// A duplicate on create and on edit names the field, not the constraint.
 async fn unique_refusal_is_a_plain_message(pool: &Pool) {
     seed_parent(pool, "taken").await;
@@ -194,24 +226,48 @@ async fn unique_refusal_is_a_plain_message(pool: &Pool) {
         let (status, body) = post(pool, &uri, "name=taken").await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
         assert_no_driver_text(&body);
-        assert!(
-            body.contains("A Parent with this name already exists."),
-            "{uri}: {body}"
-        );
+        let text = "A Parent with this Name already exists.";
+        assert!(marks(&body, "name", text), "{uri}: {body}");
     }
 }
 
-/// A clash on a typed PK does not blame the unique field.
-async fn unique_refusal_on_a_typed_pk_names_no_field(pool: &Pool) {
+/// Every field of a composite key is named by its label and marked.
+async fn a_composite_clash_marks_each_field(pool: &Pool) {
+    let form = "hall=A&seat_no=1&price=5";
+    let (status, body) = post(pool, "/wrerr_seat", form).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let (status, body) = post(pool, "/wrerr_seat", form).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_no_driver_text(&body);
+    let text = "A Seat with this Hall and Seat number already exists.";
+    for name in ["hall", "seat_no"] {
+        assert!(marks(&body, name, text), "{name}: {body}");
+    }
+    assert!(!body.contains(r#"id="price-error""#), "{body}");
+}
+
+/// A NOT NULL refusal of the database names the field by its label.
+async fn a_missing_value_marks_its_field(pool: &Pool) {
+    rustango::testkit::matrix::drop_table(pool, "wrerr_drift").await;
+    let ddl = "CREATE TABLE wrerr_drift (code VARCHAR(16) PRIMARY KEY, price INTEGER NOT NULL)";
+    rustango::sql::raw_execute_pool(ddl, Vec::new(), pool)
+        .await
+        .expect("a stricter table");
+    let (status, body) = post(pool, "/wrerr_drift", "code=a&price=").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_no_driver_text(&body);
+    assert!(marks(&body, "price", "Net price is required."), "{body}");
+}
+
+/// A clash on a typed PK blames the key, not the unique field.
+async fn unique_refusal_on_a_typed_pk_names_the_key(pool: &Pool) {
     let (status, body) = post(pool, "/wrerr_coded", "code=a&slug=one").await;
     assert!(status.is_redirection(), "{status}: {body}");
     let (status, body) = post(pool, "/wrerr_coded", "code=a&slug=two").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!body.contains("this slug"), "{body}");
-    assert!(
-        body.contains("A Coded with these values already exists."),
-        "{body}"
-    );
+    let text = "A Coded with this Code already exists.";
+    assert!(marks(&body, "code", text), "{body}");
+    assert!(!body.contains(r#"id="slug-error""#), "{body}");
 }
 
 /// A missing FK target is a plain message too.
@@ -404,8 +460,11 @@ async fn refused_inline_write_rolls_back(pool: &Pool) {
     assert_eq!(notes(pool).await, ["taken"], "partial inline write kept");
     assert_eq!(parent_names(pool).await, ["p"], "parent edit kept");
     assert_no_driver_text(&body);
-    assert!(body.contains("Nothing was saved"), "{body}");
-    assert!(body.contains("already exists"), "{body}");
+    let text = "A Child with this Note already exists.";
+    let summary = format!("Nothing was saved: Child row 2: {text}");
+    assert!(body.contains(&summary), "{body}");
+    // Below the stored row, the second typed one.
+    assert!(marks(&body, "wrerr_child-2-note", text), "{body}");
 }
 
 async fn audit_rows(pool: &Pool, table: &str) -> i64 {
@@ -510,7 +569,9 @@ tri_dialect_test! {
         the_error_pages_layer_keeps_the_admin_form,
         unknown_action_is_a_400,
         unique_refusal_is_a_plain_message,
-        unique_refusal_on_a_typed_pk_names_no_field,
+        unique_refusal_on_a_typed_pk_names_the_key,
+        a_composite_clash_marks_each_field,
+        a_missing_value_marks_its_field,
         fk_refusal_is_a_plain_message,
         deleting_a_referenced_row_is_a_409,
         bad_inline_value_rerenders_the_form,

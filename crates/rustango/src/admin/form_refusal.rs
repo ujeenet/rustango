@@ -8,15 +8,23 @@ use crate::core::{ArrayElem, FieldSchema, FieldType, ModelSchema, QueryError};
 /// Shown above the refused form, and under the input it is about.
 pub(crate) struct FormRefusal {
     pub(crate) message: String,
-    /// The posted name of the input, and the words shown under it.
-    input: Option<(String, String)>,
+    /// The posted name of each input it is about, and the words shown under it.
+    inputs: Vec<(String, String)>,
+}
+
+/// The inline row a refusal is about: as shown, and where it was posted.
+#[derive(Clone)]
+pub(crate) struct RowAt {
+    pub(crate) row: String,
+    pub(crate) prefix: String,
+    pub(crate) slot: usize,
 }
 
 impl From<String> for FormRefusal {
     fn from(message: String) -> Self {
         Self {
             message,
-            input: None,
+            inputs: Vec::new(),
         }
     }
 }
@@ -26,9 +34,44 @@ impl FormRefusal {
     pub(crate) fn about(field: &FieldSchema, rest: &str) -> Self {
         let message = format!("{}{rest}", caption(field));
         Self {
-            input: Some((field.name.to_owned(), message.clone())),
+            inputs: vec![(field.name.to_owned(), message.clone())],
             message,
         }
+    }
+
+    /// Another row of `model` holds the key made of `columns`; with none
+    /// known, the refusal names no field.
+    pub(crate) fn taken(model: &'static ModelSchema, columns: &[&str]) -> Self {
+        let fields: Vec<&FieldSchema> = columns
+            .iter()
+            .filter_map(|c| model.field_by_column(c))
+            .collect();
+        let which = if fields.is_empty() {
+            "these values".to_owned()
+        } else {
+            let labels: Vec<String> = fields.iter().map(|f| caption(f)).collect();
+            format!("this {}", labels.join(" and "))
+        };
+        let message = format!("A {} with {which} already exists.", model.name);
+        Self {
+            inputs: fields
+                .iter()
+                .map(|f| (f.name.to_owned(), message.clone()))
+                .collect(),
+            message,
+        }
+    }
+
+    /// Says that the main form was not saved either.
+    pub(crate) fn nothing_saved(mut self) -> Self {
+        self.message = format!("Nothing was saved: {}", self.message);
+        self
+    }
+
+    /// The error id of the log line, in the message above the form only.
+    pub(crate) fn with_error_id(mut self, id: &str) -> Self {
+        self.message = format!("{} (error id {id})", self.message);
+        self
     }
 
     /// A value of `model` that could not be read from the form.
@@ -87,21 +130,34 @@ impl FormRefusal {
         }
     }
 
-    /// This refusal in inline row `row` (as shown), posted as `slot` of `prefix`.
-    pub(crate) fn in_row(self, model: &str, row: &str, (prefix, slot): (&str, usize)) -> Self {
+    /// This refusal in the inline row `at` of `model`.
+    pub(crate) fn in_row(self, model: &str, at: &RowAt) -> Self {
+        let RowAt { row, prefix, slot } = at;
         Self {
             message: format!("{model} row {row}: {}", self.message),
-            input: self
-                .input
-                .map(|(name, text)| (format!("{prefix}-{slot}-{name}"), text)),
+            inputs: self
+                .inputs
+                .into_iter()
+                .map(|(name, text)| (format!("{prefix}-{slot}-{name}"), text))
+                .collect(),
         }
     }
 
     /// `html`, marked invalid with the words under it when this refusal is
     /// about the input posted as `posted`; the page now calls it `name`.
-    pub(crate) fn mark(&self, html: String, posted: &str, name: &str) -> String {
-        let Some((_, text)) = self.input.as_ref().filter(|(at, _)| at == posted) else {
-            return html;
+    /// So is a typed secret: the page never sends it back, and an empty
+    /// one would silently keep the stored value.
+    pub(crate) fn mark(
+        &self,
+        html: String,
+        posted: &str,
+        name: &str,
+        typed_secret: bool,
+    ) -> String {
+        let text = match self.inputs.iter().find(|(at, _)| at == posted) {
+            Some((_, text)) => text.as_str(),
+            None if typed_secret => "The new value was not saved. Type it again.",
+            None => return html,
         };
         let name = escape(name);
         let attr = format!(r#"name="{name}""#);

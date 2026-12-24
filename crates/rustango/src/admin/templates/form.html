@@ -80,8 +80,8 @@
               {% else %}
               <tr>
                 {% for cell in row.cells %}<td>{{ cell.input_html | safe }}</td>{% endfor %}
-                {% if row.pk %}<td class="inline-delete-cell"><label class="inline-delete" title="Delete this row">{{ row.delete_input_html | safe }}<svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span class="sr-only">Delete</span></label>{{ row.hidden_pk | safe }}</td>{% endif %}
-                {% if not row.pk and panel.initial_forms > 0 %}<td></td>{% endif %}
+                {% if row.pk and not row.delete_input_html %}<td hidden>{{ row.hidden_pk | safe }}</td>{% elif row.pk %}<td class="inline-delete-cell"><label class="inline-delete" title="Delete this row">{{ row.delete_input_html | safe }}<svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span class="sr-only">Delete</span></label>{{ row.hidden_pk | safe }}</td>{% endif %}
+                {% if row.delete_column %}<td></td>{% endif %}
               </tr>
               {% endif %}
             {% endfor %}
@@ -108,7 +108,7 @@
                 <dt>{{ cell.label }}</dt>
                 <dd>{{ cell.input_html | safe }}</dd>
               {% endfor %}
-              {% if row.pk %}
+              {% if row.delete_input_html %}
                 <dt>Delete</dt>
                 <dd>{{ row.delete_input_html | safe }}</dd>
               {% endif %}
@@ -136,7 +136,7 @@
   <div class="action-row form-submit-row savebar">
     <button type="submit" name="_save" class="btn btn-primary">Save</button>
     <button type="submit" name="_continue" class="btn btn-secondary">Save and continue editing</button>
-    <button type="submit" name="_addanother" class="btn btn-ghost">Save and add another</button>
+    {% if can_add %}<button type="submit" name="_addanother" class="btn btn-ghost">Save and add another</button>{% endif %}
     <span class="savebar-start">
       <span class="dirty-hint" data-rustango-dirty hidden><svg class="icon icon-sm" aria-hidden="true"><use href="#i-alert"/></svg>Unsaved changes</span>
       {% if can_delete %}<button type="submit" form="delete-form" class="btn btn-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>{% endif %}
@@ -157,10 +157,13 @@
   form.addEventListener('change', show);
 })();
 (function () {
-  // Moving a slider or picking a colour gives the field a value.
+  // Moving a slider or picking a colour gives the field a new value, so
+  // neither "No value" nor "Keep" holds; of the two boxes one stays ticked.
   document.getElementById('change-form').addEventListener('input', (e) => {
-    const box = e.target.parentElement.querySelector('[data-rustango-no-value]');
-    if (box && box !== e.target) box.checked = false;
+    const field = e.target.closest('.no-value') ? e.target.closest('.no-value').parentElement : e.target.parentElement;
+    field.querySelectorAll('[data-rustango-no-value]').forEach((box) => {
+      if (box !== e.target) box.checked = false;
+    });
   });
 })();
 (function () {
@@ -218,11 +221,17 @@
     var sources = entry.sources.map(function(name) {
       return document.querySelector('[name="' + name + '"]');
     }).filter(Boolean);
+    function fromSources() {
+      return slugify(sources.map(function(el) { return el.value || ''; }).join(' '));
+    }
     function recompute() {
       if (target.dataset.userEdited === '1') return;
-      var parts = sources.map(function(el) { return el.value || ''; });
-      target.value = slugify(parts.join(' '));
+      target.value = fromSources();
     }
+    {% if error %}
+    // Shown again: a value the sources do not give was typed by hand.
+    if (target.value && target.value !== fromSources()) target.dataset.userEdited = '1';
+    {% endif %}
     sources.forEach(function(el) { el.addEventListener('input', recompute); });
   });
 })();

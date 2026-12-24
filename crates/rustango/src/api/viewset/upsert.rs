@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::Value;
 
-use super::item_key::{find, key_json, Found};
+use super::item_key::{find, ignores_case, key_json, Found};
 use super::{body_types, create_hooks, create_one, create_prep, extract_create_body, json_error};
 use super::{json_server_error, perm_refusal, spend_throttle, write_json};
 use super::{serializer_public_field_name, ViewSetState, WriteSet};
@@ -16,8 +16,9 @@ use super::{AcquiredConn, BodyError, CreateBody, Encoding, NewAt, PermOutcome, T
 use crate::core::{FieldSchema, SqlValue, WriteKind};
 use crate::forms::body::{BodyMap, BodyValue};
 
-/// The key an upserting `PUT`'s URL names. A JSON body may leave it out, so
-/// one body both creates and replaces.
+/// The key a `PUT`'s URL names, by a lookup field or for an upsert. The body
+/// may not name another one; an upsert's JSON body may leave it out, so one
+/// body both creates and replaces.
 pub(super) struct UrlKey {
     field: &'static FieldSchema,
     value: SqlValue,
@@ -34,6 +35,37 @@ impl UrlKey {
         Some(Self { field, value })
     }
 
+    /// The key's name in a body.
+    fn name(&self, write_set: &WriteSet) -> &'static str {
+        serializer_public_field_name(write_set.bridge.as_ref(), self.field.name)
+            .unwrap_or(self.field.name)
+    }
+
+    /// A `400` when the body names another key: a replace never renames its
+    /// row. A value that does not read is left to the normal checks.
+    pub(super) fn refuse_other(
+        &self,
+        write_set: &WriteSet,
+        form: &BodyMap,
+    ) -> Result<(), Response> {
+        let name = self.name(write_set);
+        let Some(Ok(sent)) = form.get(name).map(|v| v.read(self.field)) else {
+            return Ok(());
+        };
+        let same = match (&sent, &self.value) {
+            (SqlValue::String(a), SqlValue::String(b)) if ignores_case(self.field) => {
+                a.to_lowercase() == b.to_lowercase()
+            }
+            (SqlValue::Null, _) => true,
+            (a, b) => a == b,
+        };
+        if same {
+            return Ok(());
+        }
+        let msg = format!("`{name}` must match the URL");
+        Err(json_error(StatusCode::BAD_REQUEST, &msg))
+    }
+
     /// Put the key into a parsed JSON body that leaves it out. The members
     /// already read stay as sent: a decimal keeps its digits.
     pub(super) fn complete(
@@ -47,8 +79,7 @@ impl UrlKey {
             return;
         };
         let field = self.field;
-        let name = serializer_public_field_name(write_set.bridge.as_ref(), field.name)
-            .unwrap_or(field.name);
+        let name = self.name(write_set);
         let written = field.accepts_input(kind);
         match form.get(name) {
             None if write_set.is_writable(field.name) => {

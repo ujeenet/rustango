@@ -163,6 +163,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ensure-tenant-roles`, plain, `--check` and `--adopt`, counts the databases an app's setup made with `create_database` as the tenant's own. Before, it refused every tenant that had one, and told you to revoke the grant the app needs.
 - A tenant whose create was killed part way can be finished: `--resume` and the run page work one hour after the last step, without a restart. Until then they say so, and an activation is refused. Before, `--resume` answered "already exists", and an activation put a half-migrated tenant live.
 - A double click on **New tenant**, in the console and in the registry admin, makes one tenant. Before, with only a name filled in, the second click made another one, `acme-2`.
+- Admin: **Save and continue editing** opens the edit form again, not the detail page.
+- Admin: a filter chip for rows without a value says "no value", not "1" or "Yes". A page past the end shows the last page, and an empty filtered, dated or trash list no longer says that the table has no rows.
+- ViewSets: a `PUT` found by `lookup_field`, or with `upsert_on_put()`, answers a `400` when the body names another key than the URL, as the docs say. Before, it renamed the row, or ignored the key. See UPGRADING.md.
+- Admin: a save keeps the line breaks of text in a one-line field, and the outer spaces of an email or URL field, in the form and in inline rows. Before, the browser dropped them and an untouched save stored that.
+- Admin: a refused form asks for a typed password again. Before, the field came back empty and the next save kept the old password without a word. A slug typed by hand stays after a refusal too.
+- Admin: a form no longer offers staff what the save refuses: blank inline rows without `add`, Delete boxes without `delete`, and "Save and add another" without `add`.
+- Admin: a refused duplicate names the fields by their labels and marks them, also for a key of several fields and in inline rows, where the message names the row too.
+- Admin: an untouched save no longer changes a stored colour that is not `#rrggbb`, or a number outside its slider. A ticked "Keep" box holds the value until you pick a new one.
 
 ## [0.98.0] — 2026-12-21
 
