@@ -189,6 +189,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin and operator console: a refused sign-in keeps the username.
 - The admin home no longer says "Audit Off" to a user who may not read the audit log. The line now shows only to a user who may.
 - A new project no longer holds references to rustango's own issues in its `docker-compose.yml` and `config/prod_settings.toml`.
+- `cargo rustango new --rustango-path ../rustango/crates/rustango` writes a relative path into `Cargo.toml`. Before, it wrote an absolute one, which breaks on another machine.
 
 ## [0.98.0] — 2026-12-21
 

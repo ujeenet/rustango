@@ -52,7 +52,7 @@
 //!   $ cargo run
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 mod templates;
@@ -617,12 +617,11 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
     // a prompt nobody can answer.
     let asked = args.iter().any(|a| a == "-i" || a == "--interactive");
     let bare = args.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let mut flags = parse_new_flags(args, asked || bare).map_err(NewError::usage)?;
-    if let Some(raw) = flags.rustango_path.take() {
-        let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
-        flags.rustango_path = Some(local_checkout(&raw, &cwd).map_err(NewError::usage)?);
+    let flags = parse_new_flags(args, asked || bare).map_err(NewError::usage)?;
+    if let Some(raw) = &flags.rustango_path {
+        check_checkout(raw).map_err(NewError::usage)?;
     }
-    let parsed = if flags.interactive {
+    let mut parsed = if flags.interactive {
         let named = !flags.name.is_empty();
         wizard::run(flags, named)?
     } else {
@@ -632,6 +631,8 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
         .and_then(|()| validate_name(&parsed.name))
         .and_then(|()| validate_alias(&parsed.name, parsed.dep))
         .map_err(NewError::usage)?;
+    // Only now: the wizard echoes the path as it was typed.
+    parsed.rustango_path = parsed.rustango_path.map(|p| from_project(&p));
 
     let root = PathBuf::from(&parsed.name);
     if root.exists() {
@@ -663,19 +664,22 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
     Ok(())
 }
 
-/// `--rustango-path` as an absolute path. It is typed relative to the
-/// shell, but cargo would read a relative one from the new project.
-fn local_checkout(raw: &str, cwd: &Path) -> Result<String, String> {
-    let path = cwd.join(raw);
-    if !path.join("Cargo.toml").is_file() {
-        return Err(format!(
-            "--rustango-path `{raw}`: no Cargo.toml in {}",
-            path.display()
-        ));
+/// Refuse a `--rustango-path` that holds no crate, before anything is written.
+fn check_checkout(raw: &str) -> Result<(), String> {
+    if Path::new(raw).join("Cargo.toml").is_file() {
+        return Ok(());
     }
-    path.into_os_string()
-        .into_string()
-        .map_err(|_| format!("--rustango-path `{raw}` is not valid UTF-8"))
+    Err(format!("--rustango-path `{raw}`: no Cargo.toml there"))
+}
+
+/// `--rustango-path` as the new project reads it. A relative one is typed
+/// from the shell, one folder above the project.
+fn from_project(raw: &str) -> String {
+    match Path::new(raw).components().next() {
+        // A Windows `C:x` or `\x` is not absolute, yet `..` cannot lead to it.
+        Some(Component::Prefix(_) | Component::RootDir) => raw.to_owned(),
+        _ => format!("../{raw}"),
+    }
 }
 
 #[cfg(test)]
