@@ -18,7 +18,7 @@ cd examples/warehouse_console
 cp .env.example .env
 docker compose up -d
 cargo run -- dbmigrate apply   # makes the app's tables
-cargo run -- setup             # makes the tenants and users, prints the password once
+cargo run -- setup             # makes the tenants and users
 cargo run                      # starts the site and the job workers
 ```
 
@@ -34,6 +34,8 @@ cargo run                      # starts the site and the job workers
 | `editor` | Add and start imports and summaries |
 | `viewer` | Only look |
 | `nobody` | Sign in, and see nothing |
+
+The password of all four is `password`. It is in `.env`, for this local demo only.
 
 ## What to click
 
