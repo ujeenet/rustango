@@ -51,9 +51,12 @@ fn will_serve() -> bool {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[rustango::main]
+// `init()` below sets up the logs. Without `OTEL_EXPORTER_OTLP_ENDPOINT` it
+// sends nothing.
+#[rustango::main(logging = false)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     rustango::env::load_dotenv();
+    let _telemetry = rustango_telemetry::init()?;
 
     let url = rustango::env::database_url_from_env()
         .map_err(|e| format!("{e}. Set it in your shell, or copy '.env.example' to '.env'."))?;
@@ -115,16 +118,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .routes(RouteConfig::legacy())
         // The server's tenant pools take the deployment's sizing.
         .with_tenant_pools(pool_cfg.clone())
+        // The console's New tenant page and its purge runs.
+        .with_tenant_provisioning("migrations")
         .tenant_jobs(jobs)
         // Item 5 of the review: the config tiers now actually drive the
         // server (bind, security headers, CORS, body limit).
         .with_settings(&settings)
-        .api(urls::api(
+        .api(rustango_telemetry::trace(urls::api(
             fail_ratio_pct(),
             pool_cfg.clone(),
             cache,
             registry.clone(),
-        ))
+        )))
         .with_health()
         .run()
         .await

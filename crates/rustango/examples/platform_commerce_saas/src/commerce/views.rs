@@ -5,6 +5,7 @@
 //! one; here the `Tenant` extractor supplies the request's own.
 
 use axum::response::Html;
+use rustango::RustangoError;
 use rustango::sql::FetcherPool as _;
 use rustango::tenancy::extractors::Tenant;
 
@@ -23,14 +24,14 @@ use super::models::Product;
 /// went unnoticed while it was false: for several commits this app
 /// carried the `cache-redis` feature, ran a Redis container, and cached
 /// nothing at all.
-pub async fn storefront(t: Tenant<crate::Db>) -> Html<String> {
+pub async fn storefront(t: Tenant<crate::Db>) -> Result<Html<String>, RustangoError> {
     let products = Product::objects()
         .filter("active", true)
         .order_by(&[("sku", false)])
         .limit(50)
         .fetch(t.pool())
-        .await
-        .unwrap_or_default();
+        // Not an empty page: the cache would keep it for every visitor.
+        .await?;
 
     tracing::debug!(tenant = %t.org.slug, products = products.len(), "rendering storefront");
     let slug = rustango::text::html_escape(&t.org.slug);
@@ -41,7 +42,7 @@ pub async fn storefront(t: Tenant<crate::Db>) -> Html<String> {
         body.push_str(&product_item(p));
     }
     body.push_str("</ul>\n");
-    Html(body)
+    Ok(Html(body))
 }
 
 /// One `<li>` of the listing, with the text fields HTML-escaped.

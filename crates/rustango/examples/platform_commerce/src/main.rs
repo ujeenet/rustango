@@ -21,9 +21,8 @@ mod urls;
 mod views;
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
+use rustango::jobs::JobQueue as _;
 use rustango::sql::Pool;
 
 /// Percentage of payment captures that fail every attempt. The harness
@@ -108,21 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             format!("building the page cache: {e}").into()
         })?;
 
-    // The job handlers find the pool here.
-    commerce::job_pool::register_pool(pool.clone());
-
-    DatabaseJobQueue::ensure_table(&pool).await?;
-    let queue = Arc::new(
-        DatabaseJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(250)),
-    );
-    commerce::jobs::register_all(queue.as_ref()).await;
-    // Without this the in-process queue falls through to the framework's
-    // generic "no callback configured" log — which is what the SQLite
-    // instance did, 98 times, while every other instance attributed its
-    // dead letters properly.
-    queue
-        .on_dead_letter(|dl| async move { commerce::jobs::log_dead_letter(None, &dl) })
-        .await;
+    let queue = Arc::new(commerce::job_pool::queue(&pool).await?);
 
     tracing::info!(
         dialect = pool.dialect().name(),
@@ -135,7 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if inline_workers() {
         queue.start().await;
         tracing::info!(
-            workers = 4,
+            workers = commerce::jobs::workers(),
             "workers running in-process (SOAK_INLINE_WORKERS=1)"
         );
     } else {

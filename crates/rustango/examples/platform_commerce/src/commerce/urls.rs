@@ -19,22 +19,25 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::Json;
+use axum::response::{IntoResponse as _, Json};
 use axum::routing::{get, post};
 use axum::Router;
 use rustango::core::Model as _;
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
-use rustango::jobs::{DatabaseJobQueue, JobQueue as _, JobSink as _};
+use rustango::jobs::{DatabaseJobQueue, Dispatch, JobQueue as _, JobSink as _};
 use rustango::sql::Pool;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::api::viewset::ViewSet;
+use rustango::RustangoError;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
+use super::ledger;
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
 use super::probes::{self, ProbeResult};
+use super::schedules;
 use super::serializers::{CustomerSerializer, OrderSerializer, ProductSerializer};
 use super::views;
 
@@ -80,6 +83,24 @@ pub fn api(
         .merge(storefront(cache))
         .route("/_soak/info", get(soak_info))
         .route("/_soak/jobs", get(soak_jobs))
+        .route(
+            "/_soak/jobs/ledger",
+            get(|State(st): State<AppState>, Query(q): Query<ledger::Since>| async move {
+                ledger::ledger(&st.pool, q).await
+            }),
+        )
+        .route("/_soak/jobs/verify", post(verify_orders))
+        .route(
+            "/_soak/jobs/runs",
+            post(|State(st): State<AppState>, Json(b): Json<ledger::Ids>| async move {
+                ledger::last_runs(&st.pool, b).await
+            }),
+        )
+        .route("/_soak/jobs/slow", post(slow_jobs))
+        .route(
+            "/_soak/schedules",
+            get(|State(st): State<AppState>| async move { schedules::slots(&st.pool).await }),
+        )
         .merge(probe_routes())
         .with_state(state)
 }
@@ -357,36 +378,60 @@ fn inventory(pool: &Pool) -> Router<AppState> {
 async fn confirm_order(
     State(st): State<AppState>,
     Path(id): Path<i64>,
-) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+) -> Result<(StatusCode, Json<serde_json::Value>), RustangoError> {
     st.queue
         .dispatch(&OrderConfirmation {
             tenant: st.slug.clone(),
             order_id: id,
         })
-        .await
-        .map_err(rustango::server_error)?;
+        .await?;
     st.queue
         .dispatch(&FlakyPaymentCapture {
             tenant: st.slug.clone(),
             order_id: id,
             fail_ratio_pct: st.fail_ratio_pct,
         })
-        .await
-        .map_err(rustango::server_error)?;
+        .await?;
     if id % 50 == 0 {
         st.queue
             .dispatch(&jobs::FatalProbe {
                 tenant: st.slug.clone(),
                 order_id: id,
             })
-            .await
-            .map_err(rustango::server_error)?;
+            .await?;
     }
     tracing::info!(order = id, tenant = %st.slug, "order queued for fulfilment");
     Ok((
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "order_id": id, "queued": true })),
     ))
+}
+
+async fn verify_orders(
+    State(st): State<AppState>,
+    Json(b): Json<ledger::Confirmed>,
+) -> Result<Json<serde_json::Value>, RustangoError> {
+    ledger::verify(&st.pool, &st.slug, st.fail_ratio_pct, b).await
+}
+
+/// Queue slow jobs and answer their ids, so a killed worker holds some.
+async fn slow_jobs(
+    State(st): State<AppState>,
+    Json(b): Json<ledger::Slow>,
+) -> Result<axum::response::Response, RustangoError> {
+    if let Err(refused) = probes::gate() {
+        return Ok(refused.into_response());
+    }
+    let mut ids = Vec::new();
+    for _ in 0..b.count {
+        let job = jobs::SlowProbe {
+            tenant: st.slug.clone(),
+            millis: b.millis,
+        };
+        let queued = st.queue.enqueue(&job, Dispatch::now()).await?;
+        ids.push(queued.id().as_str().to_owned());
+    }
+    Ok(Json(serde_json::json!({ "ids": ids })).into_response())
 }
 
 /// What this instance is, so the harness can assert it reached the
