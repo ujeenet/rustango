@@ -1055,7 +1055,6 @@ mod tests {
             global_scopes: &[],
             access: None,
             temporary: false,
-            shape: None,
         };
         &MS
     }
