@@ -158,6 +158,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
 - `on_first_admin` gets `FirstAdminRequest::is_rerun` on a resume, and the app's admin gets an audit entry.
 - Admin: **Save and continue editing** opens the edit form again, not the detail page.
+- Admin: a filter chip for rows without a value says "no value", not "1" or "Yes". A page past the end shows the last page, and an empty filtered, dated or trash list no longer says that the table has no rows.
 - ViewSets: a `PUT` found by `lookup_field`, or with `upsert_on_put()`, answers a `400` when the body names another key than the URL, as the docs say. Before, it renamed the row, or ignored the key. See UPGRADING.md.
 
 ## [0.98.0] — 2026-12-21

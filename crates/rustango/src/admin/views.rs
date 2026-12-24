@@ -368,8 +368,8 @@ pub(crate) async fn table_view(
     } else {
         admin_cfg.list_per_page as i64
     };
-    let page = crate::query::list_params::parse_page(&params);
-    let offset = crate::query::list_params::check_offset(
+    let mut page = crate::query::list_params::parse_page(&params);
+    let mut offset = crate::query::list_params::check_offset(
         crate::query::list_params::page_offset(page, page_size),
         ADMIN_MAX_OFFSET,
     )
@@ -540,6 +540,11 @@ pub(crate) async fn table_view(
     let open_pager = row_total
         .and_then(crate::sql::row_total::RowTotal::exact)
         .is_none();
+    // Rows went since the link was made: the last page, not an empty one.
+    if !open_pager {
+        page = page.min((total.max(1) - 1) / page_size + 1);
+        offset = crate::query::list_params::page_offset(page, page_size);
+    }
     let joins = build_fk_joins(&state, model, &parts);
     // Withheld rows leave gaps on a page, and an order picked by the user
     // would place them: no sorting then.
@@ -883,11 +888,12 @@ pub(crate) async fn table_view(
             let name = k.split("__").next().unwrap_or(k);
             let field = model.field(name);
             let label = field.map_or_else(|| render::humanize(name), render::caption);
-            // `?fk__isnull=1` holds no key.
-            let flag = k.ends_with("__isnull") || k.ends_with("__isempty");
-            let shown = field
-                .filter(|f| !flag || f.relation.is_none())
-                .map_or_else(|| v.clone(), |f| filter_value_label(f, v));
+            // `?name__isnull=1` holds no value, only the flag.
+            let shown = match FieldLookup::parse(k).1 {
+                FieldLookup::IsNull => "no value".to_owned(),
+                FieldLookup::IsEmpty => "empty text".to_owned(),
+                FieldLookup::Eq => field.map_or_else(|| v.clone(), |f| filter_value_label(f, v)),
+            };
             serde_json::json!({
                 "key": k,
                 "value": shown,
@@ -1075,6 +1081,8 @@ pub(crate) async fn table_view(
         "count_skipped": count_skipped,
         "has_next": has_next_skipped,
         "trashed": trashed,
+        // A picked year, month or day narrows the list with no chip.
+        "date_narrowed": !admin_cfg.date_hierarchy.is_empty() && date_sel.year.is_some(),
         "trash_toggle_url": model.soft_delete_column.map(|_| if trashed {
             list_query.without(&["trashed", "page"]).url()
         } else {
