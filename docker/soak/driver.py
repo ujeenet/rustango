@@ -2525,21 +2525,28 @@ async def check_sso(client, name, base):
             return "no handshake", None
         return cb.headers.get("location", ""), set_cookie_value(cb, SESSION_COOKIE)
 
+    # The last column: signed in, linked but not let in yet, or refused.
+    IN, NO_ACCESS, NO = "sso-user", "sso_error=no_access", "sso_error="
     cases = [
         ("email match without opt-in is refused", "idp-strict", f"s-{tag}-a", mail["sso-user"],
-         True, False),
+         True, NO),
         ("email match with opt-in links a normal user", "idp-link", f"s-{tag}-b",
-         mail["sso-user"], True, True),
+         mail["sso-user"], True, NO_ACCESS),
         ("a linked subject signs in whatever the email says", "idp-link", f"s-{tag}-b",
-         mail["sso-other"], True, True),
+         mail["sso-other"], True, IN),
         ("email linking never reaches a superuser", "idp-link", f"s-{tag}-c", mail["sso-super"],
-         True, False),
+         True, NO),
         ("email linking never reaches a staff user", "idp-link", f"s-{tag}-d", mail["sso-staff"],
-         True, False),
+         True, NO),
         ("an unverified email never links", "idp-link", f"s-{tag}-e", mail["sso-other"],
-         False, False),
+         False, NO),
     ]
-    for label, prov, sub, email, verified, should in cases:
+    for label, prov, sub, email, verified, want in cases:
+        if want is IN:
+            # Email never links an account with rights, so an admin gives
+            # access after the link.
+            await client.post(f"{base}/_soak/sso/seed?access=true",
+                              headers={"Host": tenant_host(3)})
         cb, why = await sso_attempt(client, base, prov, sub, email, verified)
         loc, session = outcome(cb)
         secret(session)
@@ -2548,7 +2555,9 @@ async def check_sso(client, name, base):
             w = await client.get(f"{base}/_soak/whoami", headers={
                 "Host": tenant_host(3), "Cookie": f"{SESSION_COOKIE}={session}"})
             who = w.json().get("user")
-        ok = (who == "sso-user") if should else (session is None and "sso_error=" in loc)
+        ok = who == "sso-user" if want is IN else session is None and want in loc
+        if want is NO:
+            ok = ok and NO_ACCESS not in loc  # that would mean: linked
         REPORT.add(label, issue, verdict(ok),
                    why or f"-> {loc[:80]}, signed in as {who}", name)
 

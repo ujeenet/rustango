@@ -357,6 +357,22 @@ def judge_steps(load, events):
                    f"good answers again after {back} s", ",".join(live))
 
 
+def history_rests(events, name):
+    """When `name` may write no history: its table was out of reach, and the
+    minute after."""
+    return [(e["start"], (e["end"] or time.time()) + 90) for e in events
+            if e["kind"] == "outage" and name in e["instances"]]
+
+
+def unended(ids, runs, rests):
+    """The jobs without a good end. No row at all is right for a job queued
+    while the history rested; an id ends in that time, in microseconds."""
+    def rested(job):
+        at = int(job.split("-")[1]) / 1e6
+        return job not in runs and any(a - 10 <= at <= b for a, b in rests)
+    return [j for j in ids if runs.get(j, {}).get("outcome") != "ok" and not rested(j)]
+
+
 async def judge_ledger(client, live, load, slow, events, since):
     """Every job a 202 promised ran, none is stuck, and the dead table, the
     attempts and the history agree."""
@@ -397,9 +413,7 @@ async def judge_ledger(client, live, load, slow, events, since):
                 known = [o for o in dead.get(job, []) if o]
                 if len(known) != len(set(known)):
                     bad.append(f"{who}: a {job} died twice")
-            # The history rests for a minute after its table was out of reach.
-            rests = [(e["start"], (e["end"] or time.time()) + 90) for e in events
-                     if e["kind"] == "outage" and name in e["instances"]]
+            rests = history_rests(events, name)
             odd = [u for u in book["unbalanced"] if u["runs"] > u["attempts"]
                    or not any(a <= u["failed_at"] <= b for a, b in rests)]
             if odd and book["history_complete"]:
@@ -409,11 +423,7 @@ async def judge_ledger(client, live, load, slow, events, since):
             for i in range(0, len(mine), 500):
                 part = mine[i:i + 500]
                 runs = await soak(client, base, host, "jobs/runs", {"ids": part})
-                # An id ends in the time it was queued, in microseconds. No
-                # row at all is right only while the history rested.
-                gone = [j for j in part if runs.get(j, {}).get("outcome") != "ok" and not (
-                    j not in runs
-                    and any(a - 10 <= int(j.split("-")[1]) / 1e6 <= b for a, b in rests))]
+                gone = unended(part, runs, rests)
                 unseen += sum(j not in runs for j in part) - sum(j not in runs for j in gone)
                 if gone:
                     bad.append(f"{who}: {len(gone)} slow jobs did not end well: {gone[:3]}")
@@ -452,7 +462,7 @@ async def judge_schedules(client, live_single, events, since):
         started = [s["job"] for s in got["slots"]
                    if s["started"] and since <= s["due"] <= until]
         runs = await soak(client, base, None, "jobs/runs", {"ids": started[-500:]})
-        idle = [j for j in started[-500:] if runs.get(j, {}).get("outcome") != "ok"]
+        idle = unended(started[-500:], runs, history_rests(events, name))
         why = [f"{label}: {rows[:5]}" for label, rows in
                (("started twice", twice), ("missed", missed), ("never ran", idle)) if rows]
         REPORT.add("a schedule starts once per slot", SCHEDULES, "FAIL" if why else "PASS",

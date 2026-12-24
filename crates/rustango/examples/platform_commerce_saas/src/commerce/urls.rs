@@ -367,10 +367,19 @@ async fn whoami(t: Tenant<crate::Db>, user: SessionUser) -> Json<serde_json::Val
     }))
 }
 
+/// Whether `sso-user` may enter the admin.
+#[derive(serde::Deserialize)]
+struct SsoSeed {
+    #[serde(default)]
+    access: bool,
+}
+
 /// SSO providers against the soak's fake IdP, and emails on the three
 /// SSO users `bootstrap.sh` created. Idempotent.
-async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
-    use rustango::auth::permissions::{set_user_perm, Grantor, UserId, ACCESS_ADMIN_CODENAME};
+async fn sso_seed(t: Tenant<crate::Db>, Query(q): Query<SsoSeed>) -> ProbeResult {
+    use rustango::auth::permissions::{
+        clear_user_perm, set_user_perm, Grantor, UserId, ACCESS_ADMIN_CODENAME,
+    };
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
     use rustango::sql::FetcherPool as _;
@@ -410,9 +419,17 @@ async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
         u.email = Some(format!("{name}@{}.example.test", t.org.slug));
         u.save(pool).await.map_err(|e| err(&e))?;
         let id = u.id.get().copied().unwrap_or_default();
-        // Both may enter the admin; staff may also work on the link table.
+        let uid = UserId::new(id);
+        // Email never links an account with rights, so `sso-user` starts with
+        // none and gets access after the link.
+        if name == "sso-user" && !q.access {
+            clear_user_perm(Grantor::System, uid, ACCESS_ADMIN_CODENAME, pool)
+                .await
+                .map_err(|e| err(&e))?;
+        }
+        // Staff may also work on the link table.
         let codes: &[&str] = match name {
-            "sso-user" => &[ACCESS_ADMIN_CODENAME],
+            "sso-user" if q.access => &[ACCESS_ADMIN_CODENAME],
             "sso-staff" => &[
                 ACCESS_ADMIN_CODENAME,
                 "rustango_sso_links.add",
@@ -422,7 +439,6 @@ async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
             _ => &[],
         };
         for code in codes {
-            let uid = UserId::new(id);
             set_user_perm(Grantor::System, uid, code, true, pool)
                 .await
                 .map_err(|e| err(&e))?;
