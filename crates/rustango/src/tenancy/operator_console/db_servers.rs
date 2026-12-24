@@ -154,7 +154,7 @@ pub(super) async fn list(
             q.error.as_deref(),
             q.notice.as_deref(),
         ),
-        Err(e) => super::server_error("could not read the database servers", &e),
+        Err(e) => super::registry_fault("could not read the database servers", &e),
     }
 }
 
@@ -288,7 +288,7 @@ pub(super) async fn edit_form(
             "/db-servers",
             Flash::Error(&format!("no database server `{name}`")),
         ),
-        Err(e) => super::server_error("could not read the database server", &e),
+        Err(e) => super::registry_fault("could not read the database server", &e),
     }
 }
 

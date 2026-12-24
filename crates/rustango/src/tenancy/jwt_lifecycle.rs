@@ -778,11 +778,17 @@ impl JwtLifecycle {
     /// [`crate::auth::jti_store::JtiStore`], which may be a durable backend (#1191).
     #[must_use]
     pub async fn verify_access(&self, token: &str) -> Option<JwtClaims> {
+        refused_on_store_error(self.check_access(token).await)
+    }
+
+    /// [`Self::verify_access`] that tells a store failure from a bad token:
+    /// the first is a `503`, since a `401` makes a client drop a good token.
+    pub(crate) async fn check_access(
+        &self,
+        token: &str,
+    ) -> Result<Option<JwtClaims>, JtiStoreError> {
         let claims = self.verify_token(token).await?;
-        if claims.typ != TokenType::Access {
-            return None;
-        }
-        Some(claims)
+        Ok(claims.filter(|c| c.typ == TokenType::Access))
     }
 
     /// Verify a refresh token. Returns the claims on success, `None` if
@@ -791,11 +797,8 @@ impl JwtLifecycle {
     /// Async since v0.52 — see [`Self::verify_access`].
     #[must_use]
     pub async fn verify_refresh(&self, token: &str) -> Option<JwtClaims> {
-        let claims = self.verify_token(token).await?;
-        if claims.typ != TokenType::Refresh {
-            return None;
-        }
-        Some(claims)
+        let claims = refused_on_store_error(self.verify_token(token).await)?;
+        (claims.typ == TokenType::Refresh).then_some(claims)
     }
 
     /// Exchange a refresh token for a new access+refresh pair (sliding
@@ -950,13 +953,11 @@ impl JwtLifecycle {
         .expect("JwtLifecycle signing key is >= 32 bytes")
     }
 
-    async fn verify_token(&self, token: &str) -> Option<JwtClaims> {
-        let claims = self.decode_unexpired(token)?;
-        // Blacklist
-        if self.is_blacklisted(&claims.jti).await {
-            return None;
-        }
-        Some(claims)
+    async fn verify_token(&self, token: &str) -> Result<Option<JwtClaims>, JtiStoreError> {
+        let Some(claims) = self.decode_unexpired(token) else {
+            return Ok(None);
+        };
+        Ok((!self.is_blacklisted(&claims.jti).await?).then_some(claims))
     }
 
     /// Single-use redemption of a refresh token: `mark_used` is the one
@@ -1067,34 +1068,44 @@ impl JwtLifecycle {
         })
     }
 
-    pub(crate) async fn is_blacklisted(&self, jti: &str) -> bool {
+    pub(crate) async fn is_blacklisted(&self, jti: &str) -> Result<bool, JtiStoreError> {
         // v0.48 — `JtiStore::is_used` doesn't filter by the entry's
         // expiry the way the pre-v0.48 in-line map did. That's a
         // tighter behaviour (a revoked-but-not-yet-pruned JTI stays
         // unusable for slightly longer), and harmless: the token
         // verify path rejects expired tokens before this check is
         // ever consulted.
-        or_closed(self.jti_store().is_used(jti).await, true)
+        self.jti_store().is_used(jti).await
     }
 }
 
 /// `true` when refresh family `fam` was revoked in `store` (#1854).
-pub(crate) async fn family_revoked_in(store: &dyn JtiStore, fam: &str) -> bool {
-    or_closed(store.is_used(&family_key(fam)).await, true)
+pub(crate) async fn family_revoked_in(
+    store: &dyn JtiStore,
+    fam: &str,
+) -> Result<bool, JtiStoreError> {
+    store.is_used(&family_key(fam)).await
 }
 
 /// `true` when token `jti` or refresh family `fam` was revoked in `store`,
 /// in one lookup.
-pub(crate) async fn revoked_in(store: &dyn JtiStore, jti: Option<&str>, fam: Option<&str>) -> bool {
+pub(crate) async fn revoked_in(
+    store: &dyn JtiStore,
+    jti: Option<&str>,
+    fam: Option<&str>,
+) -> Result<bool, JtiStoreError> {
     let fam = fam.map(family_key);
     let keys: Vec<&str> = jti.into_iter().chain(fam.as_deref()).collect();
-    !keys.is_empty() && or_closed(store.any_used(&keys).await, true)
+    if keys.is_empty() {
+        return Ok(false);
+    }
+    store.any_used(&keys).await
 }
 
-/// The public refresh API refuses on a store error, logged.
+/// The public API refuses on a store error, logged.
 fn refused_on_store_error(r: Result<Option<JwtClaims>, JtiStoreError>) -> Option<JwtClaims> {
     r.unwrap_or_else(|e| {
-        tracing::error!(target: "rustango::jti_store", error = %e, "refusing the refresh token");
+        tracing::error!(target: "rustango::jti_store", error = %e, "refusing the token");
         None
     })
 }

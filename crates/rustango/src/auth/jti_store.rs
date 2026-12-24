@@ -68,6 +68,20 @@ pub(crate) fn or_closed(answer: Result<bool, JtiStoreError>, closed: bool) -> bo
     })
 }
 
+/// A store that answers nothing, as while its database is down.
+#[cfg(all(test, feature = "tenancy", feature = "sqlite"))]
+pub(crate) struct DownStore;
+
+#[cfg(all(test, feature = "tenancy", feature = "sqlite"))]
+impl JtiStore for DownStore {
+    fn is_used<'a>(&'a self, _: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Box::pin(async { Err(JtiStoreError::new("connection refused")) })
+    }
+    fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Box::pin(async { Err(JtiStoreError::new("connection refused")) })
+    }
+}
+
 /// Storage backend for "this JTI is no longer valid" lookups.
 ///
 /// Implementations MUST make `mark_used` atomic: for one `jti`, exactly

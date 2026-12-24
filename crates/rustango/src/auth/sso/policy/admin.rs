@@ -210,24 +210,18 @@ async fn bulk_post(
         Err(e) => return (StatusCode::BAD_REQUEST, Html(bulk_page(Some(&e)))).into_response(),
     };
     if let Err(e) = insert_all(&pool, invites).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body::server_error_body("add invites", &e),
-        )
-            .into_response();
+        return crate::http::api_errors::ApiError::page_fault("add invites", &e);
     }
     Redirect::to(".").into_response()
 }
 
 /// Insert every invite, or none.
-async fn insert_all(pool: &Pool, invites: Vec<SsoInvite>) -> Result<(), String> {
-    let mut tx = crate::sql::write_tx(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn insert_all(pool: &Pool, invites: Vec<SsoInvite>) -> Result<(), crate::sql::ExecError> {
+    let mut tx = crate::sql::write_tx(pool).await?;
     for mut i in invites {
-        i.insert_tx(&mut tx).await.map_err(|e| e.to_string())?;
+        i.insert_tx(&mut tx).await?;
     }
-    tx.commit().await.map_err(|e| e.to_string())
+    Ok(tx.commit().await?)
 }
 
 crate::register_admin_view!(

@@ -422,6 +422,14 @@ fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
+/// A failed registry call: a `503` when it is busy or away, else a logged `500`.
+fn registry_fault<E>(context: &str, e: &E) -> Response<Body>
+where
+    E: crate::sql::RetryError + std::fmt::Display,
+{
+    crate::http::api_errors::ApiError::page_fault(context, e)
+}
+
 /// Operator text for a failure whose cause is logged, not shown.
 /// The log line names the org, so the operator can find it.
 fn withheld(context: &str, slug: &str, what: &str, e: &dyn std::fmt::Display) -> String {
@@ -1255,10 +1263,7 @@ async fn require_session(
             }
             resp
         }
-        Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "registry lookup");
-            (StatusCode::INTERNAL_SERVER_ERROR, "registry lookup failed").into_response()
-        }
+        Err(e) => registry_fault("operator_console: registry lookup", &e),
     }
 }
 
@@ -1463,8 +1468,7 @@ async fn login_submit(
     let found = match auth::find_operator(&state.registry, &form.username).await {
         Ok(op) => op,
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response();
+            return registry_fault("operator_console: login", &e);
         }
     };
     if let Some(op) = &found {
@@ -1492,8 +1496,7 @@ async fn login_submit(
         }
         Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response();
+            return registry_fault("operator_console: login", &e);
         }
     };
     // An enrolled operator, or any under a required policy, owes a code:
@@ -1581,8 +1584,7 @@ async fn logout(
         Err(e) => Err(e),
     };
     if let Err(e) = revoked {
-        tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "logout revoke");
-        return (StatusCode::INTERNAL_SERVER_ERROR, "logout failed").into_response();
+        return registry_fault("operator_console: logout", &e);
     }
     let mut resp = Redirect::to("/login").into_response();
     resp.headers_mut().append(
@@ -1761,8 +1763,7 @@ async fn change_password_submit(
             }
         },
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "change-password lookup");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "lookup failed").into_response();
+            return registry_fault("operator_console: change-password lookup", &e);
         }
     };
     let verify = async {
@@ -1813,8 +1814,7 @@ async fn change_password_submit(
         Ok(true) => {}
         Ok(false) => return redir_err("Your password changed meanwhile; please try again."),
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "change-password update");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "update failed").into_response();
+            return registry_fault("operator_console: change-password update", &e);
         }
     }
     emit_registry_audit(
@@ -1859,7 +1859,7 @@ async fn orgs_list(
     let paged =
         match Paged::of_model(&state.registry, crate::core::tenant::Org::SCHEMA, q.page).await {
             Ok(p) => p,
-            Err(e) => return server_error("operator_console", &e),
+            Err(e) => return registry_fault("operator_console", &e),
         };
     let page = crate::core::tenant::Org::objects()
         .order_by(&[("slug", false)])
@@ -1868,7 +1868,7 @@ async fn orgs_list(
     // A row with a bad stored value is listed apart, raw, so it can be fixed.
     let (rows, bad) = match crate::core::tenant::Org::fetch_reporting(page, &state.registry).await {
         Ok(r) => r,
-        Err(e) => return server_error("operator_console", &e),
+        Err(e) => return registry_fault("operator_console", &e),
     };
     let bad_view: Vec<_> = bad
         .iter()
@@ -1979,7 +1979,7 @@ async fn org_edit_form(
         .await
     {
         Ok(r) => r,
-        Err(e) => return server_error("operator_console", &e),
+        Err(e) => return registry_fault("operator_console", &e),
     };
     let Some(org_row) = rows.into_iter().next() else {
         return (StatusCode::NOT_FOUND, format!("org `{slug}` not found")).into_response();

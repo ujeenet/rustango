@@ -217,7 +217,7 @@ async fn auth_middleware(
             }
             // A failed lookup is an outage, not a bad credential: a 401
             // would make clients drop a valid token.
-            Err(e @ (AuthError::Database(_) | AuthError::Exec(_))) => {
+            Err(e @ (AuthError::Database(_) | AuthError::Exec(_) | AuthError::Revocations(_))) => {
                 error_response = Some(ApiError::outage("require_auth", e).into_response());
                 break;
             }

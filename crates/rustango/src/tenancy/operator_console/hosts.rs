@@ -79,7 +79,7 @@ pub(super) async fn org_hosts_view(
 
     let hosts = match org_host::list_for_org(&state.registry, &slug).await {
         Ok(h) => h,
-        Err(e) => return super::server_error("operator_console", &e),
+        Err(e) => return super::registry_fault("operator_console", &e),
     };
 
     let mut ctx = Context::new();

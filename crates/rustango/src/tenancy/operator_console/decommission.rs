@@ -203,14 +203,14 @@ async fn open_run(
     {
         Ok(Some(org)) => org,
         Ok(None) => return Err(back_to_orgs(None, Some(&format!("no tenant `{slug}`")))),
-        Err(e) => return Err(super::server_error("could not read the tenant", &e)),
+        Err(e) => return Err(super::registry_fault("could not read the tenant", &e)),
     };
     let run = match store::open_operation_run(&state.registry, kind, &org, Some(&op.username)).await
     {
         Ok(run) => run,
         // Another purge or password change is running: say so.
         Err(TenancyError::Validation(why)) => return Err(back_to_orgs(None, Some(&why))),
-        Err(e) => return Err(super::server_error("could not open a run", &e)),
+        Err(e) => return Err(super::registry_fault("could not open a run", &e)),
     };
     let run_id = run.id.require().map_err(super::unsaved_response)?;
     let mut extra = serde_json::Map::new();
