@@ -1461,20 +1461,8 @@ async fn shutdown_is_not_held_by_a_slow_registry<DB: TenantDb>(tt: &TwoTenants<D
     register(&jobs).await;
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let lock = match tt.registry() {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => lock_pg(pg, "rustango_orgs".into()).await,
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => {
-            // Its own connection, closed on drop: the lock never goes back to the pool.
-            let mut conn = my.acquire().await.unwrap().detach();
-            rustango::sql::sqlx::raw_sql("LOCK TABLES rustango_orgs WRITE")
-                .execute(&mut conn)
-                .await
-                .unwrap();
-            Held::My(conn)
-        }
-        _ => return,
+    let Some(lock) = lock_orgs(tt).await else {
+        return;
     };
     // The list read now waits on the lock.
     rustango::tenancy::invalidate_org_cache();
@@ -1484,6 +1472,59 @@ async fn shutdown_is_not_held_by_a_slow_registry<DB: TenantDb>(tt: &TwoTenants<D
     let took = started.elapsed();
     drop(lock);
     assert!(took < Duration::from_millis(1700), "shutdown took {took:?}");
+}
+
+/// The registry's org table, locked until the guard is dropped, so a read of
+/// it hangs; `None` on SQLite, where a reader never waits.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(unreachable_code, unused_variables)
+)]
+async fn lock_orgs<DB: TenantDb>(tt: &TwoTenants<DB>) -> Option<Held> {
+    match tt.registry() {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(pg) => Some(lock_pg(pg, "rustango_orgs".into()).await),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(my) => {
+            // Its own connection, closed on drop: the lock never goes back to the pool.
+            let mut conn = my.acquire().await.unwrap().detach();
+            rustango::sql::sqlx::raw_sql("LOCK TABLES rustango_orgs WRITE")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            Some(Held::My(conn))
+        }
+        _ => None,
+    }
+}
+
+/// Workers need only the tenants' databases: while the registry does not
+/// answer, jobs start as fast as before.
+async fn jobs_run_on_while_the_registry_hangs<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row == Row::Sqlite {
+        return;
+    }
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&mark("before")).await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || !ran("before").is_empty()).await);
+    let lock = lock_orgs(tt).await;
+    let mut slowest = Duration::ZERO;
+    for n in 0..12 {
+        let (tag, sent) = (format!("m{n}"), Instant::now());
+        q.dispatch(&mark(&tag)).await.unwrap();
+        assert!(wait_until(Duration::from_secs(15), || !ran(&tag).is_empty()).await);
+        slowest = slowest.max(sent.elapsed());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    drop(lock);
+    workers.shutdown().await;
+    assert!(
+        slowest < Duration::from_secs(1),
+        "a job waited {slowest:?} for the registry"
+    );
 }
 
 /// A tenant login with no rights on the job tables is `denied`, on every
@@ -2431,6 +2472,7 @@ rows! {
     workers_never_set_up_a_tenant_role: "0",
     waiting_turn_never_sets_up_a_role: "0",
     shutdown_is_not_held_by_a_slow_registry: "0",
+    jobs_run_on_while_the_registry_hangs: "1",
     login_without_job_rights_is_denied: "0",
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",

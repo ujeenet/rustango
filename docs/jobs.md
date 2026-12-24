@@ -1400,7 +1400,8 @@ one who arrives at midnight. The rules:
 - The org list is read again when this process writes `rustango_orgs`, when
   the registry fingerprint moves (every `RUSTANGO_HOST_GEN_CHECK_SECS`, 5 s by
   default), and at least every 10 s (30 s with the poll off), so an edited
-  `database_url` or schema reaches the workers too.
+  `database_url` or schema reaches the workers too. These reads run beside the
+  jobs: while the registry does not answer, the known tenants' jobs run on.
 
 | Job dispatched by | Picked up after |
 |---|---|
