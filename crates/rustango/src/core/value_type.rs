@@ -55,11 +55,12 @@ impl ValueType {
 
     /// The type of `self <op> other`.
     fn combine(self, op: BinOp, other: Self) -> Option<Self> {
-        if !matches!(
-            op,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-        ) {
-            return None;
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {}
+            _ if op.is_bitwise() => {
+                return (self.is_int() && other.is_int()).then(|| Self::plain(FieldType::I64));
+            }
+            _ => return None,
         }
         let number = |t: Self| t.is_int() || t.is_float() || t.ty == FieldType::Decimal;
         if !number(self) || !number(other) {
@@ -121,6 +122,14 @@ fn function_type(kind: ScalarFn, args: &[Expr], column: FindColumn<'_>) -> Optio
     match kind {
         F::Abs | F::NullIf => value_type(args.first()?, column),
         F::Coalesce | F::Greatest | F::Least => shared(args.iter(), column),
+        F::Floor | F::Ceil => {
+            let t = value_type(args.first()?, column)?;
+            match t.ty {
+                FieldType::Decimal => Some(ValueType::decimal(Some(0))),
+                _ if t.is_float() => Some(ValueType::plain(FieldType::F64)),
+                _ => t.is_int().then_some(ValueType::plain(FieldType::I64)),
+            }
+        }
         // PostgreSQL rounds an integer to a float, so only the others are told.
         F::Round => {
             let t = value_type(args.first()?, column)?;

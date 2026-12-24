@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Errors
 
 - `QueryError::UnknownField`: a wrong string name, found when the query is compiled or run.
-- `SqlError::Arithmetic`: a `Decimal` with a float, or `/` on a `Decimal`, in a total. Use `cast`, or `decimal_div(a, b)`: `NULL` for a zero divisor.
+- `SqlError::Arithmetic`: a `Decimal` with a float, `/` on a `Decimal`, or `%` on anything but whole numbers, in a total. Use `cast`, or `decimal_div(a, b)`: `NULL` for a zero divisor. A constant may be a `Decimal`: `price * dec!(1.2)`.
 
 ## Traps
 

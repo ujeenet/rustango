@@ -78,6 +78,15 @@ pub enum BinOp {
     InnerProduct,
 }
 
+impl BinOp {
+    pub(crate) fn is_bitwise(self) -> bool {
+        matches!(
+            self,
+            Self::BitAnd | Self::BitOr | Self::BitXor | Self::BitShl | Self::BitShr
+        )
+    }
+}
+
 /// Distance metric for pgvector similarity search — what you pass to
 /// [`crate::query::QuerySet::order_by_distance`] and
 /// [`k_nearest`](crate::query::QuerySet::k_nearest). Each one maps to
@@ -693,7 +702,7 @@ macro_rules! expr_from_primitive {
 expr_from_primitive! {
     i16, i32, i64, f32, f64, bool, String, &'static str,
     chrono::DateTime<chrono::Utc>, chrono::NaiveDate, uuid::Uuid,
-    serde_json::Value,
+    serde_json::Value, rust_decimal::Decimal,
 }
 
 // ---------- F() public sugar ----------

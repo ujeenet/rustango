@@ -837,14 +837,14 @@ Order::objects()
 
 | Builder | PG | MySQL | SQLite |
 |---|---|---|---|
-| `now()` | `NOW()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
-| `now_plus_secs(n)` | `NOW() + make_interval(secs => n)` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
-| `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
-| `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, range 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, from the week's Thursday |
-| `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
-| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
+| `now()` | `statement_timestamp()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
+| `now_plus_secs(n)` | `(statement_timestamp() + make_interval(secs => CAST(n AS double precision)))` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
+| `extract_year(x)` | `CAST(EXTRACT(YEAR FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
+| `extract_week(x)` | `CAST(EXTRACT(WEEK FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` — ISO 8601, range 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, from the week's Thursday |
+| `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
+| `extract_quarter(x)` | `CAST(EXTRACT(QUARTER FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
 | `bucket(x, DateKind::Day)` | `DATE((x AT TIME ZONE 'UTC'))` | `DATE(x)` | `date(x)` |
-| `bucket(x, DateKind::Month)` | `DATE_TRUNC('month', (x AT TIME ZONE 'UTC'))::date` | `DATE(DATE_FORMAT(x, '%Y-%m-01'))` | `date(strftime('%Y-%m-01', x))` |
+| `bucket(x, DateKind::Month)` | `DATE_TRUNC('month', (x AT TIME ZONE 'UTC'))::date` | `DATE(CONCAT(LPAD(YEAR(x), 4, '0'), '-', LPAD(MONTH(x), 2, '0'), '-01'))` | `date(strftime('%Y-%m-01', x))` |
 
 **Caveats specific to date/time:**
 
@@ -852,7 +852,7 @@ Order::objects()
 - **`extract_weekday` is normalized to 0 = Sunday** across all three dialects. MySQL's native `DAYOFWEEK()` returns 1=Sunday, so the writer subtracts 1.
 - **`extract_week` and `__week` are the ISO 8601 week** (Monday start, 1–53) on all three dialects: 2023-01-01 is week 52.
 - **`extract_quarter` on SQLite** has no native quarter token, so the writer computes it from the month: `((month + 2) / 3)`. It works on all three dialects.
-- **Time-zone handling**: PG `EXTRACT` operates in the column's timezone; MySQL `YEAR()` operates in the session timezone (`SET time_zone = ...`); SQLite has no real TZ support — treat everything as UTC. Use `TIMESTAMPTZ` on PG, `DATETIME` on MySQL with the session TZ set, ISO-8601 strings on SQLite.
+- **Everything is read in UTC**, on every database: PostgreSQL gets `AT TIME ZONE 'UTC'`, and MySQL and SQLite store the times in UTC. The time zone of the session changes nothing. For the days of another place, use `bucket(…).zone(…)`.
 
 ### CASE WHEN expressions
 
@@ -1103,6 +1103,9 @@ Good to know:
 - **A `NULL` in the formula leaves that row out** of the total.
 - **Too big is an error.** A whole number past `i64`, in one row or in the total, fails the query. You never get a wrong number.
 - **Decimals keep their digits.** Two places times three places gives five. SQLite stores decimals as floats, so there about 15 digits are exact.
+- **`floor` and `ceil` keep the kind of number**: a `Decimal` stays a `Decimal`, a float is an `F64`, a whole number is an `I64`. `&`, `|`, `<<` and `>>` on whole numbers give an `I64`.
+- **A constant may be a `Decimal`**: `sum(Sale::price.f() * Sale::qty * dec!(1.2))` adds the tax and loses no cent. `* 1.2` is a float, so it is refused.
+- **`%` takes only whole numbers** in a total or a group key, else it is refused. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
 - **A `Decimal` with a float is refused** (`SqlError::Arithmetic`), because it loses cents. Turn one of them into the other first: `cast(F("weight"), FieldType::Decimal)`.
 
 **Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
