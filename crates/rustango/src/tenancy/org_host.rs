@@ -634,26 +634,27 @@ async fn held_elsewhere(
         .any(|r| r.id.get().copied() != own_row && except != Some(r.org_id)))
 }
 
-/// Insert a new `org`, claiming its host, path prefix and port in the same
-/// transaction.
+/// Insert a new `org`, claiming its host, path prefix and port and linking
+/// the run that makes it in the same transaction.
 ///
 /// # Errors
-/// The first value another tenant holds, or the INSERT's driver failure.
+/// The first value another tenant holds, or a write's driver failure.
 /// Returns the new row's id.
 pub(crate) async fn insert_org(
     registry: &Pool,
     org: &mut crate::core::tenant::Org,
+    run_id: Option<i64>,
 ) -> Result<i64, super::TenancyError> {
     let keys = routing_keys(org);
-    if keys.is_empty() {
-        org.insert(registry).await?;
-        return Ok(org.id.require()?);
-    }
-    let tx = claim_routing(registry, &keys, Claimant::NewOrg(org))
+    let mut tx = claim_routing(registry, &keys, Claimant::NewOrg(org))
         .await
         .map_err(ClaimError::into_tenancy)?;
+    let id = org.id.require()?;
+    if let Some(run_id) = run_id {
+        super::provision_store::attach_org_tx(&mut tx, run_id, id).await?;
+    }
     tx.commit().await?;
-    Ok(org.id.require()?)
+    Ok(id)
 }
 
 /// The routing values `org` holds alone.

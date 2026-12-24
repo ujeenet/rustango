@@ -405,6 +405,31 @@ impl Env {
             .collect()
     }
 
+    /// Make linking a run to its tenant take a while.
+    async fn slow_run_links(&self) {
+        let sql: &[&str] = match self.backend() {
+            BackendKind::Postgres => &[
+                "CREATE FUNCTION tp_slow() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$",
+                "CREATE TRIGGER tp_slow BEFORE UPDATE OF org_id ON rustango_provisioning_runs \
+                 FOR EACH ROW EXECUTE FUNCTION tp_slow()",
+            ],
+            BackendKind::MySql => &["CREATE TRIGGER tp_slow \
+                 BEFORE UPDATE ON rustango_provisioning_runs FOR EACH ROW BEGIN \
+                 IF NOT (NEW.org_id <=> OLD.org_id) THEN DO SLEEP(0.5); END IF; END"],
+            // No sleep in SQLite: count instead.
+            _ => &[
+                "CREATE TRIGGER tp_slow BEFORE UPDATE OF org_id ON rustango_provisioning_runs \
+                 BEGIN SELECT (WITH RECURSIVE c(x) AS \
+                 (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000000) \
+                 SELECT max(x) FROM c); END",
+            ],
+        };
+        for s in sql {
+            exec_text(&self.registry, s).await;
+        }
+    }
+
     /// Refuse every new `rustango_orgs` row, or allow them again.
     async fn refuse_org_inserts(&self, on: bool) {
         let sql: &[&str] = match (self.backend(), on) {
@@ -3359,6 +3384,53 @@ async fn a_name_skips_a_slug_whose_host_is_taken(pool: &Pool) {
     assert_eq!(slugs.1.expect("completed").slug, a);
 }
 
+/// The tenant's row and its run's link appear together: a process killed
+/// between them would leave a tenant no run can resume.
+async fn a_new_tenant_is_never_seen_without_its_run(pool: &Pool) {
+    use rustango::tenancy::provision_store::ProvisioningRun;
+    if Needs::TenantDatabases
+        .unmet(pool, "a_new_tenant_is_never_seen_without_its_run")
+        .await
+    {
+        return;
+    }
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("linked");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    env.slow_run_links().await;
+
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let request = ProvisionRequest::on_server(&a, "main");
+    let dir = env.dir("good");
+    let create = async {
+        let made = env.provision(&dir, &request).await;
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        made
+    };
+    let watch = async {
+        let mut unlinked = false;
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(org) = env.org(&a).await {
+                let run = ProvisioningRun::objects()
+                    .where_(ProvisioningRun::org_id.eq(org.id.get().copied()))
+                    .first(&env.registry)
+                    .await
+                    .unwrap();
+                unlinked |= run.is_none();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        unlinked
+    };
+    let (made, unlinked) = tokio::join!(create, watch);
+    env.clean(&[&a]).await;
+    made.expect("provision");
+    assert!(!unlinked, "a tenant row with no run");
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -3406,5 +3478,6 @@ tri_dialect_test! {
         a_panic_closes_the_purge_run,
         a_too_long_display_name_makes_nothing,
         a_name_skips_a_slug_whose_host_is_taken,
+        a_new_tenant_is_never_seen_without_its_run,
     ],
 }

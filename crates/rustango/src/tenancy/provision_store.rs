@@ -773,13 +773,31 @@ pub(crate) async fn append_note(
 /// # Errors
 /// A registry write failure.
 pub async fn attach_org(registry: &Pool, run_id: i64, org_id: i64) -> Result<(), TenancyError> {
+    crate::sql::update_pool(&attach_query(run_id, org_id)?, registry).await?;
+    Ok(())
+}
+
+/// [`attach_org`] in the transaction that inserts the tenant, so a process
+/// killed between the two leaves neither.
+pub(crate) async fn attach_org_tx(
+    tx: &mut crate::sql::PoolTx<'_>,
+    run_id: i64,
+    org_id: i64,
+) -> Result<(), crate::sql::ExecError> {
+    crate::sql::update_tx(&attach_query(run_id, org_id)?, tx).await?;
+    Ok(())
+}
+
+fn attach_query(
+    run_id: i64,
+    org_id: i64,
+) -> Result<crate::core::UpdateQuery, crate::sql::ExecError> {
     ProvisioningRun::objects()
         .where_(ProvisioningRun::id.eq(run_id))
         .update()
         .set("org_id", org_id)
-        .execute(registry)
-        .await?;
-    Ok(())
+        .compile()
+        .map_err(crate::sql::ExecError::from)
 }
 
 impl ProvisioningEvent {
