@@ -1,6 +1,9 @@
 //! The tables people make in the admin. `rustango-dynmodels` does the work.
 
+use std::sync::Arc;
+
 use rustango::sql::Pool;
+use rustango::storage::LocalStorage;
 use rustango_dynmodels::{
     Console, DynModel, DynModelError, DynSpecs, DynTable, ReflectOptions, TableRules,
 };
@@ -9,6 +12,9 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 /// Every table made in the admin starts with it, so no other can be named.
 const PREFIX: &str = "ud_";
+/// Where the files wait that people import. A folder is enough for one
+/// computer; with more, use a storage that all of them reach, such as S3.
+const FILES: &str = "var/files";
 
 /// # Errors
 /// A prefix the crate refuses.
@@ -16,12 +22,12 @@ pub fn rules() -> Result<TableRules, DynModelError> {
     TableRules::new(PREFIX)
 }
 
-/// The admin page "Tables", and the pages of their rows.
+/// The admin page "Warehouse", and the pages of the rows.
 ///
 /// # Errors
 /// As [`rules`].
 pub fn console() -> Result<Console, DynModelError> {
-    Console::with_rules(rules()?)
+    Ok(Console::with_rules(rules()?)?.storage(Arc::new(LocalStorage::new(FILES.into()))))
 }
 
 /// # Errors

@@ -48,11 +48,13 @@ The password of all four is `password`. It is in `.env`, for this local demo onl
    other columns.
 2. Make a second table with a column of the type "Link to a table". When you add a row, you pick the other row from a
    list. On the page of the table you can also add, change, rename and drop columns.
-3. **CSV imports**, then "First orders", then **Start import**. A job reads the file. Load the page again to see how many
+3. Open the rows of a table and click **Import**. Choose a CSV file and say which column goes where. A job saves the
+   rows, and a second file can change them.
+4. **CSV imports**, then "First orders", then **Start import**. A job reads the file. Load the page again to see how many
    lines are done and which ones are bad.
-4. **Summaries**, open one, then **Build summary**. The result is in **Summary lines**. It runs again every night: see
+5. **Summaries**, open one, then **Build summary**. The result is in **Summary lines**. It runs again every night: see
    **Schedules**.
-5. **Jobs** shows what ran, and what failed.
+6. **Jobs** shows what ran, and what failed.
 
 The rows are also there as JSON:
 
@@ -64,5 +66,7 @@ curl -u viewer http://acme.localhost:8099/api/tables/ud_orders
 
 - An import saves 200 lines at a time, together with how far it got. If the server dies, the job goes on from there after
   about a minute. No line is lost and none is there twice.
+- Files that people import wait in the folder `var/files`. Do you run more than one server? Then give
+  `Console::storage` a place that all of them reach.
 - Table names must start with `ud_`, so nobody can reach the app's own tables.
 - To run the jobs in a process of their own: `cargo run -- run-workers`.

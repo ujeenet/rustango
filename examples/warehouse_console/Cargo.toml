@@ -18,7 +18,7 @@ description = "A data warehouse for three tenants, inside the rustango admin."
 # Serializer / embed_migrations / main), so you do NOT need to depend
 # on `rustango-macros` directly. Use `rustango::Model` etc.
 rustango = { path = "../../crates/rustango", default-features = false, features = ["batteries", "tenancy"] }
-rustango-dynmodels = { path = "../../crates/rustango-dynmodels", features = ["console", "tenancy"] }
+rustango-dynmodels = { path = "../../crates/rustango-dynmodels", features = ["console", "schedules", "tenancy"] }
 rustango-schedules = { path = "../../crates/rustango-schedules", features = ["admin", "tenancy"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }

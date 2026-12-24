@@ -12,7 +12,7 @@ use rustango::jobs::{
 use rustango::prelude::*;
 use rustango::sql::{atomic, ExecError, ForeignKey, Pool};
 use rustango_dynmodels::aggregates::{avg, count_all, sum};
-use rustango_dynmodels::{DynModel, DynModelError};
+use rustango_dynmodels::{DynModel, DynModelError, RefreshSummary};
 use rustango_schedules::{Schedule, Schedules};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
@@ -63,11 +63,12 @@ tenant_job!(
     RefreshSummaries "refresh_summaries" {} => |_: &Self, ctx, pool| refresh(ctx, pool)
 );
 
-/// The queue of every tenant, and the daily summaries.
+/// The queue of every tenant, the daily summaries, and the admin page
+/// "Warehouse", whose imports and refreshes run in that queue.
 ///
 /// # Errors
-/// A schedule the crate refuses.
-pub async fn workers() -> Result<TenantJobs, rustango_schedules::Error> {
+/// A schedule or a page the crates refuse.
+pub async fn workers() -> Result<TenantJobs, Box<dyn std::error::Error>> {
     let jobs = TenantJobs::new()
         .run_history(RunHistory::new())
         // The job of a killed process starts again after a minute.
@@ -76,11 +77,14 @@ pub async fn workers() -> Result<TenantJobs, rustango_schedules::Error> {
     jobs.register::<BuildSummary>().await;
     jobs.register::<RefreshSummaries>().await;
     let nightly = Schedule::cron("0 3 * * *").spread(Duration::from_secs(3600));
-    Schedules::new()
+    let schedules = Schedules::new()
         .task::<RefreshSummaries>()
-        .seed("daily-summaries", nightly, &RefreshSummaries {})
-        .install_tenant(&jobs)
-        .await?;
+        .task::<RefreshSummary>()
+        .seed("daily-summaries", nightly, &RefreshSummaries {});
+    let console = tables::console()?.schedules(&schedules);
+    console.jobs(&jobs).await;
+    console.install()?;
+    schedules.install_tenant(&jobs).await?;
     Ok(jobs)
 }
 
