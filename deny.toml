@@ -81,8 +81,10 @@ skip = [
     { crate = "r-efi:^6", reason = "follows getrandom 0.4" },
     { crate = "hashbrown:^0.16", reason = "hashlink (sqlx-core) is on 0.16; indexmap is on 0.17" },
     { crate = "syn:^2", reason = "syn 3 is new: tracing-attributes, async-stream, zerocopy and our macros are still on 2" },
-    # Windows-only: ring on windows-sys 0.52, the rest 0.61.
+    # Windows-only: ring on windows-sys 0.52, tokio and fs4 on 0.101, the rest 0.61.
     { crate = "windows-sys:^0.52", reason = "ring is on 0.52" },
+    { crate = "windows-sys:^0.101", reason = "fs4 moved to 0.101; rustix, socket2 and others are on 0.61" },
+    { crate = "windows-link:^0.101", reason = "tokio and windows-sys 0.101 moved; chrono, jiff and others are on 0.2" },
 ]
 
 [sources]
