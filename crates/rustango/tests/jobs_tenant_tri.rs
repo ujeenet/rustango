@@ -1461,20 +1461,8 @@ async fn shutdown_is_not_held_by_a_slow_registry<DB: TenantDb>(tt: &TwoTenants<D
     register(&jobs).await;
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let lock = match tt.registry() {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => lock_pg(pg, "rustango_orgs".into()).await,
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => {
-            // Its own connection, closed on drop: the lock never goes back to the pool.
-            let mut conn = my.acquire().await.unwrap().detach();
-            rustango::sql::sqlx::raw_sql("LOCK TABLES rustango_orgs WRITE")
-                .execute(&mut conn)
-                .await
-                .unwrap();
-            Held::My(conn)
-        }
-        _ => return,
+    let Some(lock) = lock_orgs(tt).await else {
+        return;
     };
     // The list read now waits on the lock.
     rustango::tenancy::invalidate_org_cache();
@@ -1484,6 +1472,107 @@ async fn shutdown_is_not_held_by_a_slow_registry<DB: TenantDb>(tt: &TwoTenants<D
     let took = started.elapsed();
     drop(lock);
     assert!(took < Duration::from_millis(1700), "shutdown took {took:?}");
+}
+
+/// The registry's org table, locked until the guard is dropped, so a read of
+/// it hangs; `None` on SQLite, where a reader never waits.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(unreachable_code, unused_variables)
+)]
+async fn lock_orgs<DB: TenantDb>(tt: &TwoTenants<DB>) -> Option<Held> {
+    match tt.registry() {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(pg) => Some(lock_pg(pg, "rustango_orgs".into()).await),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(my) => {
+            // Its own connection, closed on drop: the lock never goes back to the pool.
+            let mut conn = my.acquire().await.unwrap().detach();
+            rustango::sql::sqlx::raw_sql("LOCK TABLES rustango_orgs WRITE")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            Some(Held::My(conn))
+        }
+        _ => None,
+    }
+}
+
+/// Workers need only the tenants' databases: while the registry does not
+/// answer, jobs start as fast as before.
+async fn jobs_run_on_while_the_registry_hangs<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row == Row::Sqlite {
+        return;
+    }
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&mark("before")).await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || !ran("before").is_empty()).await);
+    let lock = lock_orgs(tt).await;
+    let mut slowest = Duration::ZERO;
+    for n in 0..12 {
+        let (tag, sent) = (format!("m{n}"), Instant::now());
+        q.dispatch(&mark(&tag)).await.unwrap();
+        assert!(wait_until(Duration::from_secs(15), || !ran(&tag).is_empty()).await);
+        slowest = slowest.max(sent.elapsed());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    drop(lock);
+    workers.shutdown().await;
+    assert!(
+        slowest < Duration::from_secs(1),
+        "a job waited {slowest:?} for the registry"
+    );
+}
+
+/// Many tenants on a server that takes connections and never answers: the
+/// jobs of a healthy tenant still start at once.
+// SQLite has no server to hang; schema tenants share the registry's.
+async fn silent_tenants_hold_no_other_tenant<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row == Row::Sqlite || row.schema() {
+        return;
+    }
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let accepting = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok(conn) = silent.accept().await {
+            open.push(conn);
+        }
+    });
+    let url = tt.org(Side::A).database_url.clone().unwrap();
+    let (login, rest) = url.rsplit_once('@').unwrap();
+    let (_, db) = rest.split_once('/').unwrap();
+    for n in 0..24 {
+        let mut org = tt.org(Side::A).clone();
+        // Past the kit's own ids, which a sequence would run into.
+        org.id = rustango::sql::Auto::Set(100_000 + n);
+        org.slug = format!("silent{n}");
+        org.host_pattern = None;
+        org.database_url = Some(format!("{login}@127.0.0.1:{port}/{db}"));
+        org.insert(&tt.registry()).await.expect("insert org");
+    }
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut slowest = Duration::ZERO;
+    for n in 0..12 {
+        let (tag, sent) = (format!("m{n}"), Instant::now());
+        q.dispatch(&mark(&tag)).await.unwrap();
+        assert!(wait_until(Duration::from_secs(60), || !ran(&tag).is_empty()).await);
+        slowest = slowest.max(sent.elapsed());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    workers.shutdown().await;
+    accepting.abort();
+    assert!(
+        slowest < Duration::from_secs(2),
+        "a job waited {slowest:?} for tenants that do not answer"
+    );
 }
 
 /// A tenant login with no rights on the job tables is `denied`, on every
@@ -1723,6 +1812,41 @@ async fn named_queue_runs_beside_a_full_one<DB: TenantDb>(tt: &TwoTenants<DB>, _
     HOLD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
     workers.shutdown().await;
     assert!(both, "the named queue waited for the unnamed one");
+}
+
+/// A queue with no place left holds up its own jobs only: one dispatched to
+/// another queue of the tenant still starts at once, not at the next look.
+async fn dispatch_beside_a_waiting_queue_starts_at_once<DB: TenantDb>(
+    tt: &TwoTenants<DB>,
+    _row: Row,
+) {
+    let jobs = TenantJobs::new()
+        .idle_poll_max(Duration::from_secs(60))
+        .shutdown_grace(Duration::from_secs(1))
+        .queue(rustango::jobs::QueueLimits::new(bulk()));
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let id = q.tenant().unwrap().org_id;
+    let named = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let named = named.queue(bulk());
+    named.dispatch(&Hold).await.unwrap();
+    named.dispatch(&mark("second")).await.unwrap();
+    let blocked = wait_until(Duration::from_secs(10), || {
+        jobs.phase_of(id) == Some("blocked")
+    })
+    .await;
+    // The wait between two looks has grown to seconds by now.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let sent = Instant::now();
+    q.dispatch(&mark("quick")).await.unwrap();
+    let quick = wait_until(Duration::from_secs(10), || !ran("quick").is_empty()).await;
+    let took = sent.elapsed();
+    HOLD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    let second = wait_until(Duration::from_secs(10), || !ran("second").is_empty()).await;
+    workers.shutdown().await;
+    assert!(blocked && quick && second);
+    assert!(took < Duration::from_secs(1), "it waited {took:?}");
 }
 
 /// Two processes, 4 places each: a key limited to 2 never runs 3 at once.
@@ -2396,10 +2520,13 @@ rows! {
     workers_never_set_up_a_tenant_role: "0",
     waiting_turn_never_sets_up_a_role: "0",
     shutdown_is_not_held_by_a_slow_registry: "0",
+    jobs_run_on_while_the_registry_hangs: "1",
+    silent_tenants_hold_no_other_tenant: "0",
     login_without_job_rights_is_denied: "0",
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",
     named_queue_runs_beside_a_full_one: "0",
+    dispatch_beside_a_waiting_queue_starts_at_once: "0",
     key_limit_holds_over_two_supervisors: "0",
     cluster_limit_holds_over_two_supervisors: "0",
     database_queue_honours_a_key_limit: "0",

@@ -1400,11 +1400,13 @@ one who arrives at midnight. The rules:
 - The org list is read again when this process writes `rustango_orgs`, when
   the registry fingerprint moves (every `RUSTANGO_HOST_GEN_CHECK_SECS`, 5 s by
   default), and at least every 10 s (30 s with the poll off), so an edited
-  `database_url` or schema reaches the workers too.
+  `database_url` or schema reaches the workers too. These reads run beside the
+  jobs: while the registry does not answer, the known tenants' jobs run on.
 
 | Job dispatched by | Picked up after |
 |---|---|
 | this process (`on`, `for_org`) | at once |
+| this process, while another queue or limit key of the tenant is full | 250 ms |
 | another process, tenant busy | the current slice |
 | another process, tenant idle | up to `idle_poll_max` |
 | anyone, with `dispatch_at(when)` | `when` |
@@ -1425,7 +1427,8 @@ default, that is about 3 reads a second in total.
   its rights, is logged with the fix, `ensure-tenant-roles --tenant <slug>`.
   Workers never set up a role themselves.
 - A tenant that fails to connect backs off from 1 s to 5 minutes. Each step
-  takes 5 s at most, so one broken tenant never holds up the others.
+  takes 5 s at most. A tenant that is slow or failing is checked on slots of
+  its own, so a hung database server never holds up the tenants on the others.
 - To remove a tenant: deactivate it, wait 10 s (30 s with the fingerprint poll
   off) plus `shutdown_grace`, then purge its storage. Workers never create a
   tenant's storage again.
