@@ -78,6 +78,21 @@ mod b_7ee646a5 {
     }
 }
 
+// use rustango_dynmodels::{Console, DynModelError, ReflectOptions};
+mod b_d327d238 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{Console, DynModelError, ReflectOptions};
+
+    pub fn pages_with_options() -> Result<(), DynModelError> {
+        let options = ReflectOptions::default()
+            .skip(&["old_code"])         // on no page
+            .secret(&["card_token"])     // on no page, as a password
+            .read_only(&["created_at"])  // shown, but nobody types it
+            .soft_delete("deleted_at");  // a deleted row goes to the trash
+        Console::new("ud_")?.options(options).install()
+    }
+}
+
 // use rustango_dynmodels::{DynColumn, DynIdent, DynModelError, DynModelSpec};
 mod b_d0e7303b {
     use crate::prelude::*;

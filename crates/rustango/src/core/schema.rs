@@ -3324,4 +3324,27 @@ mod tests {
         let table = std::hint::black_box("tmp_real");
         let _ = super::ModelSchema::new("Real", table);
     }
+
+    /// Rows of a query's answer have no key, so its own order breaks a tie.
+    #[test]
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+    fn a_sort_ends_with_the_key_or_the_default_order() {
+        use super::{FieldSchema, FieldType, ModelSchema};
+        use crate::core::OrderItem;
+        let field = |name, pk| {
+            let mut f = FieldSchema::new(name, name, FieldType::I64);
+            f.primary_key = pk;
+            f
+        };
+        let order = |pk: bool| {
+            let mut model = ModelSchema::new("Sold", "sold");
+            model.fields = vec![field("id", pk), field("town", false), field("n", false)].leak();
+            model.default_order = &[("n", true), ("town", false), ("gone", false)];
+            let sorted = model.with_pk_tiebreak(vec![OrderItem::column("town", true)]);
+            let names = sorted.iter().map(|o| o.column_name().unwrap());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(order(true), ["town", "id"]);
+        assert_eq!(order(false), ["town", "n"]);
+    }
 }

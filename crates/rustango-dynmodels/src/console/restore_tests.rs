@@ -35,10 +35,9 @@ async fn send(pool: &Pool, method: &str, uri: &str, form: &str) -> (u16, String)
 async fn rows_go_to_the_trash_and_come_back() {
     let _g = live_lock().lock().await;
     let rules = TableRules::new("ud_").unwrap();
-    let mut console = Console::with_rules(rules.clone()).unwrap();
+    let console = Console::with_rules(rules.clone()).unwrap();
     let opts = ReflectOptions::default().soft_delete("gone_at");
-    console.specs = console.specs.options(opts.clone());
-    console.install().unwrap();
+    console.options(opts.clone()).install().unwrap();
     for b in [Backend::Postgres, Backend::MySql, Backend::Sqlite] {
         let Some(pool) = b.pool().await else {
             b.skip_arm("rows_go_to_the_trash_and_come_back");

@@ -26,6 +26,9 @@ impl From<ExecError> for Stuck {
 }
 
 impl Queue {
+    /// The app's own queue comes first: it wakes a worker at once. Wrapped in
+    /// another type it is not found, and what [`Console::jobs`] was given for
+    /// the admin's database stands in.
     pub(super) fn of(page: &Page) -> Option<Self> {
         let known = &page.parts.extensions;
         #[cfg(feature = "tenancy")]
@@ -34,8 +37,11 @@ impl Queue {
             queue.tenant()?;
             return Some(Self::Tenant(Box::new(queue)));
         }
-        let queue = known.get::<Arc<rustango::jobs::DatabaseJobQueue>>()?;
-        Some(Self::One(Arc::clone(queue)))
+        let own = known.get::<Arc<rustango::jobs::DatabaseJobQueue>>();
+        let queue = own.cloned();
+        queue
+            .or_else(|| page.console.workers.on(page.pool()))
+            .map(Self::One)
     }
 
     async fn push(&self, job: &impl Job) -> Result<(), String> {

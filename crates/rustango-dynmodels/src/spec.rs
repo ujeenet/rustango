@@ -628,17 +628,35 @@ impl ReflectOptions {
         self
     }
 
-    /// These options for the answer of a query: what they say about the
-    /// columns it has. Its query decided which rows count.
+    /// What these options say about the columns `spec` has. A column that
+    /// cannot mark a row as deleted is a plain one.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
-    pub(crate) fn for_answer(mut self, spec: &DynModelSpec) -> Self {
+    pub(crate) fn fitting(mut self, spec: &DynModelSpec) -> Self {
         let has = |c: &String| spec.column(c).is_some();
         self.secret.retain(|c, _| has(c));
         self.skip.retain(has);
         self.read_only.retain(has);
         self.ty.retain(|c, _| has(c));
-        self.soft_delete = None;
+        let marks = |c: &DynColumn| c.nullable && c.ty == DynType::DateTime;
+        self.soft_delete = self
+            .soft_delete
+            .filter(|c| spec.column(c).is_some_and(marks));
         self
+    }
+
+    /// [`Self::fitting`] for the answer of a query, which decided which rows
+    /// count.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn for_answer(self, spec: &DynModelSpec) -> Self {
+        let mut out = self.fitting(spec);
+        out.soft_delete = None;
+        out
+    }
+
+    /// No page shows a column `name`: it is skipped, or marked as a secret.
+    #[cfg(feature = "console")]
+    pub(crate) fn hides(&self, name: &str) -> bool {
+        self.skip.contains(name) || self.secret.get(name) == Some(&true)
     }
 
     /// Every column the options name.

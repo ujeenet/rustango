@@ -28,6 +28,13 @@ The first version as a crate of its own. It needs rustango 0.99.
   export, and no page that writes.
 - A summary table is refreshed on its page: now, after an import, or every hour, day or week with the feature `schedules`
   and `Console::schedules`. The page tells the last refresh and why one failed. `Console::jobs` runs the refreshes too.
+- `Console::options` takes `ReflectOptions` for the admin: `skip`, `secret`, `read_only` and `soft_delete` hold in lists,
+  search, forms, exports, imports and questions. Tables without such a column are served as they are, and nobody renames
+  or drops such a column on the pages.
+- The form of a new table has "Only these texts" too, one text on each line, so a text may hold a comma. A column form
+  that is saved as it was changes nothing.
+- Imports and refreshes are also queued when the app wraps its queue, such as in `traced_queue`: what `Console::jobs` was
+  given stands in.
 - The start page "Warehouse" lists tables, views, summary tables and the newest imports, with what runs or failed on top.
 - The admin exports the rows a list shows as a CSV file, safe to open in a spreadsheet. It is sent while it is read.
 - A wrong row of a `CsvReport` says why in plain words, not in those of the database.

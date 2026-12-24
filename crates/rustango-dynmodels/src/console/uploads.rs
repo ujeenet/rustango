@@ -214,7 +214,8 @@ impl Console {
 
     /// Give the imports and refreshes of the admin to the workers of `queue`. Call it in
     /// every process that runs jobs, before the queue starts. An import runs
-    /// in the queue of its own database, or of its own tenant.
+    /// in the queue of its own database, or of its own tenant. Pass the queue
+    /// itself, not a wrapper around it; the app may wrap it afterwards.
     ///
     /// ```no_run
     /// # use rustango::jobs::JobRegistry;
@@ -235,6 +236,7 @@ impl Console {
         };
         queue.register_with::<ImportRows, _, _>(run).await;
         queue.register::<RefreshSummary>().await;
+        self.workers.keep(queue).await;
     }
 
     async fn import(&self, upload: i64, ctx: &JobCtx) -> Result<(), JobError> {

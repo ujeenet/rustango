@@ -129,10 +129,12 @@ under the heading **Data** in the side menu.
 2. Give it a name, such as Parts.
 3. Fill in one line for each column: a name and a type. You do not make the key, the table gets its `id` by itself.
 4. For a link to another table, choose the type "Link to a table". Then choose the table.
-5. Look at **Who may see and edit this**. Nobody else sees the table until you say so.
-6. Press **Create table**.
+5. May a text be only one of a few, such as new, paid and sent? Write them under **Only these texts**, one on each line.
+   The form of a row then shows a list.
+6. Look at **Who may see and edit this**. Nobody else sees the table until you say so.
+7. Press **Create table**.
 
-[![The New table form with three columns and the choice who may see the table](img/warehouse-new-light.png)](img/warehouse-new-light.png)
+[![The New table form with four columns and the choice who may see the table](img/warehouse-new-light.png)](img/warehouse-new-light.png)
 
 The admin also has a dark mode:
 
@@ -315,6 +317,9 @@ pub async fn with_imports(queue: &impl JobRegistry, disk: BoxedStorage) -> Resul
 `queue` is your `DatabaseJobQueue`, or `TenantJobs` in an app with tenants. `Cli::jobs` and `Cli::tenant_jobs` also show it
 to the admin. If you build the router yourself, add the queue as an `Extension`.
 
+Do you wrap the queue, for example in `traced_queue`? Give `console.jobs` the queue itself first, and wrap it afterwards.
+A worker then takes an import at its next poll.
+
 | Option | What it does | Default |
 |---|---|---|
 | `storage(disk)` | Where the files wait, in the folder `dyn-imports/`. | None: the page says that it is missing |
@@ -397,6 +402,29 @@ pub async fn list_the_rights(console: &Console, pool: &Pool) -> Result<(), Tenan
 ```
 
 **A column with a secret**, such as a password, is on none of these pages. Nobody can see it or write it there.
+
+**Your code can hide or lock more columns.** Say it once, and it holds in the list, the search, the form, the files that
+go in and out, and the questions:
+
+```rust
+use rustango_dynmodels::{Console, DynModelError, ReflectOptions};
+
+pub fn pages_with_options() -> Result<(), DynModelError> {
+    let options = ReflectOptions::default()
+        .skip(&["old_code"])         // on no page
+        .secret(&["card_token"])     // on no page, as a password
+        .read_only(&["created_at"])  // shown, but nobody types it
+        .soft_delete("deleted_at");  // a deleted row goes to the trash
+    Console::new("ud_")?.options(options).install()
+}
+```
+
+- The options are for every table. A table without such a column is served as it is.
+- Nobody can rename or drop these columns on the pages, because your code finds them by name. If your code renames one,
+  change the options too. Nobody can give a new column the name of a hidden one either.
+- Give the same options to `DynSpecs::options` for REST. There a table without such a column is an error.
+- Such a table with `soft_delete` in the options takes no question: a view cannot know the rule. Use
+  [the mark in the spec](#deleted-rows) for that.
 
 ### Try it
 

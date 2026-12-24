@@ -244,7 +244,7 @@ async fn columns_are_added_changed_and_dropped<DB: TenantDb>(tt: &TwoTenants<DB>
     maker.post("/ud_cities", "name=Rome").await.saved();
 
     maker.ok(&format!("{at}/new-column")).await;
-    let line = "name=State&kind=text&size=20&choices=open%2C+closed&default=open&required=on";
+    let line = "name=State&kind=text&size=20&choices=open%0D%0Aclosed&default=open&required=on";
     change(&maker, &at, "new-column", line).await.saved();
     let c = column_of(&t, "ud_cities", "state").await.unwrap();
     assert_eq!((c.choices.len(), c.nullable), (2, false));
@@ -314,6 +314,45 @@ async fn columns_are_added_changed_and_dropped<DB: TenantDb>(tt: &TwoTenants<DB>
     }
     let log = maker.get("/audit?entity_table=dyn_table").await;
     assert!(log.status == 403 || log.body.contains("Dropped the column state"));
+}
+
+/// A choice may hold a comma; the form of a new table takes the choices too.
+async fn a_choice_may_hold_a_comma<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let t = tenant(tt).await;
+    let (maker, _) = person(tt, &t.pool, "maker", &ALL).await;
+    let form = maker.ok("/dyn_table/new").await;
+    assert!(form.contains("name=\"c0_choices\""), "{form}");
+    let new =
+        "label=Bills&c0_name=Status&c0_kind=text&c0_choices=Paid%2C+in+part%0D%0APaid&_save=1";
+    let at = make(&maker, new).await;
+    let choices = || async { column_of(&t, "ud_bills", "status").await.unwrap().choices };
+    assert_eq!(choices().await, ["Paid, in part", "Paid"]);
+    let form = maker.ok(&format!("{at}/column/status")).await;
+    assert!(form.contains(">Paid, in part\nPaid</textarea>"), "{form}");
+    // Saved as it is: nothing changes, not even the version.
+    let version = t.tables.get("ud_bills").await.unwrap().version;
+    let same = "kind=text&size=200&choices=Paid%2C+in+part%0D%0APaid";
+    change(&maker, &at, "column/status", same).await.saved();
+    assert_eq!(choices().await, ["Paid, in part", "Paid"]);
+    assert_eq!(t.tables.get("ud_bills").await.unwrap().version, version);
+    maker
+        .post("/ud_bills", "status=Paid%2C+in+part")
+        .await
+        .saved();
+    // One more, and the old one stays whole.
+    let more = "kind=text&size=200&choices=Paid%2C+in+part%0D%0APaid%0D%0ASent";
+    change(&maker, &at, "column/status", more).await.saved();
+    assert_eq!(choices().await, ["Paid, in part", "Paid", "Sent"]);
+    // Typed for a number, they are shown again with the reason.
+    let bad = maker
+        .post("/dyn_table/new", &new.replace("kind=text", "kind=number"))
+        .await;
+    assert_eq!(bad.status, 422);
+    assert!(
+        bad.body.contains("only a text has choices") && bad.body.contains("Paid, in part"),
+        "{}",
+        bad.body
+    );
 }
 
 async fn a_table_is_renamed_and_dropped<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -916,6 +955,7 @@ rustango::two_tenants_test! {
         rights_are_saved_all_or_none,
         a_long_list_says_it_is_cut,
         columns_are_added_changed_and_dropped,
+        a_choice_may_hold_a_comma,
         a_table_is_renamed_and_dropped,
         an_unfinished_change_is_finished_or_taken_back,
         a_losing_change_is_not_finished_by_anyone,

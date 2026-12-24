@@ -9,6 +9,7 @@ mod restore_tests;
 mod rights;
 mod uploads;
 mod words;
+mod workers;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -26,7 +27,7 @@ use rustango::core::ModelSchema;
 use rustango::sql::Pool;
 use rustango::storage::BoxedStorage;
 
-use super::{DynModelError, DynSpecs, DynTable, TableRules};
+use super::{DynModelError, DynSpecs, DynTable, ReflectOptions, TableRules};
 
 /// The console of this process, once [`Console::install`] ran.
 static INSTALLED: OnceLock<Console> = OnceLock::new();
@@ -52,6 +53,8 @@ pub struct Console {
     /// Where the files of an import wait.
     files: Option<BoxedStorage>,
     max_upload: usize,
+    /// What [`Console::jobs`] was given.
+    workers: workers::Workers,
     /// Those that refresh summary tables.
     #[cfg(feature = "schedules")]
     schedules: Option<rustango_schedules::Schedules>,
@@ -86,6 +89,7 @@ impl Console {
             rules,
             files: None,
             max_upload: 20 << 20,
+            workers: workers::Workers::default(),
             #[cfg(feature = "schedules")]
             schedules: None,
         })
@@ -105,6 +109,16 @@ impl Console {
     #[must_use]
     pub fn max_upload(mut self, bytes: usize) -> Self {
         self.max_upload = bytes;
+        self
+    }
+
+    /// Options from your code for the columns of every table: `skip`, `secret`,
+    /// `read_only` and `soft_delete` hold on all pages, in an import and in a
+    /// file. A table without such a column is served as it is. Give
+    /// [`DynSpecs::options`] the same, so REST does as the pages do.
+    #[must_use]
+    pub fn options(mut self, opts: ReflectOptions) -> Self {
+        self.specs = self.specs.lenient(opts);
         self
     }
 

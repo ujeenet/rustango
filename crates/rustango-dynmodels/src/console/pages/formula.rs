@@ -351,7 +351,7 @@ async fn try_save(
     if page.only_looks() {
         // Its type must fit this database too; the name can wait.
         let any = name.unwrap_or_else(|_| DynIdent::column("result").expect("a name"));
-        let new = t.spec.clone().calculated(any, formula.clone());
+        let new = t.stored.clone().calculated(any, formula.clone());
         let new = new.map_err(|e| page.explain(&e))?;
         let kind = page.pool().dialect().kind();
         new.validate(kind).map_err(|e| page.explain(&e))?;
@@ -363,6 +363,9 @@ async fn try_save(
     if was.is_none() && t.spec.column(name.as_str()).is_some() {
         let why = format!("The table has a column `{name}` already. Choose another name.");
         return Err(unfit(why));
+    }
+    if was.is_none() {
+        page.free([&name])?;
     }
     let made = page.tables.set_formula(&t.spec.table, &name, formula);
     made.await.map(Some).map_err(|e| page.explain(&e))

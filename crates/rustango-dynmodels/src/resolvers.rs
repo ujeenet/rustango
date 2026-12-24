@@ -165,6 +165,9 @@ pub struct DynSpecs {
     label: Option<&'static str>,
     gate: Gate,
     opts: ReflectOptions,
+    /// A table may lack a column the options name.
+    #[cfg(feature = "console")]
+    lenient: bool,
     hook: Option<ViewHook>,
 }
 
@@ -203,6 +206,8 @@ impl DynSpecs {
                 changing: S::changing,
             },
             opts: ReflectOptions::default(),
+            #[cfg(feature = "console")]
+            lenient: false,
             hook: None,
         })
     }
@@ -295,6 +300,8 @@ impl DynSpecs {
     fn options_of(&self, spec: &DynModelSpec) -> ReflectOptions {
         match spec.source {
             Some(_) => self.opts.clone().for_answer(spec),
+            #[cfg(feature = "console")]
+            None if self.lenient => self.opts.clone().fitting(spec),
             None => self.opts.clone(),
         }
     }
@@ -413,7 +420,7 @@ pub(crate) struct ForAdmin {
     pub(crate) linked: Vec<&'static rustango::core::ModelSchema>,
 }
 
-/// `e` without the name of a secret column: a person reads it.
+/// `e` without the name of a hidden column of `spec`: a person reads it.
 #[cfg(feature = "console")]
 fn without_secrets(spec: &DynModelSpec, e: DynModelError) -> DynModelError {
     match e {
@@ -432,6 +439,28 @@ fn without_secrets(spec: &DynModelSpec, e: DynModelError) -> DynModelError {
 /// What the admin's pages read.
 #[cfg(feature = "console")]
 impl DynSpecs {
+    /// Options for tables that people make: each table takes those for the
+    /// columns it has.
+    #[must_use]
+    pub(crate) fn lenient(mut self, opts: ReflectOptions) -> Self {
+        self.opts = opts;
+        self.lenient = true;
+        self
+    }
+
+    pub(crate) fn opts(&self) -> &ReflectOptions {
+        &self.opts
+    }
+
+    /// `spec` as a person may read it: a column the options hide is marked as
+    /// a secret one. Never store it, the options are code.
+    pub(crate) fn marked(&self, mut spec: DynModelSpec) -> DynModelSpec {
+        for c in &mut spec.columns {
+            c.secret |= self.opts.hides(c.name.as_str());
+        }
+        spec
+    }
+
     /// The model whose rows are the specs.
     pub(crate) fn lister(&self) -> &'static rustango::core::ModelSchema {
         self.model
@@ -469,7 +498,7 @@ impl DynSpecs {
             Ok(model) => model,
             Err(e) => match self.explain(&row, e, pool).await {
                 e if e.is_unknown_table() => return Ok(None),
-                e => return Err(without_secrets(&row.spec, e)),
+                e => return Err(without_secrets(&self.marked(row.spec), e)),
             },
         };
         let mut targets = Vec::new();
@@ -477,7 +506,7 @@ impl DynSpecs {
             if r.spec.source.is_some() || !linked(r.spec.table.as_str()) {
                 continue;
             }
-            match DynModel::as_target(&r.spec, &self.opts, pool) {
+            match DynModel::as_target(&r.spec, &self.options_of(&r.spec), pool) {
                 Ok(target) => targets.push(target.schema()),
                 Err(e) => {
                     let table = r.spec.table.as_str();

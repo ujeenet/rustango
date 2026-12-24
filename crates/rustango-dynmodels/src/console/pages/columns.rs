@@ -25,7 +25,8 @@ pub(super) async fn create(page: Page) -> Answer {
     let specs: Vec<DynModelSpec> = page.targets().await?.into_iter().map(|(_, s)| s).collect();
     let column = page
         .fresh(&t.row)
-        .and_then(|()| line.column(&specs).map_err(|why| unfit(first_up(&why))));
+        .and_then(|()| line.column(&specs).map_err(|why| unfit(first_up(&why))))
+        .and_then(|c| page.free([&c.name]).map(|()| c));
     let made = match column {
         Ok(c) => {
             let made = page.tables.add_column(&t.spec.table, c).await;
@@ -160,10 +161,13 @@ pub(super) async fn rename(page: Page) -> Answer {
         Ok(to) if to == was.name => {
             return Ok(Redirect::to(&page.url_of(&t.row, "")).into_response());
         }
-        Ok(to) => {
-            let moved = page.tables.rename_column(&t.spec.table, &was.name, &to);
-            moved.await.map_err(|e| page.explain(&e))
-        }
+        Ok(to) => match page.loose(&was.name).and_then(|()| page.free([&to])) {
+            Ok(()) => {
+                let moved = page.tables.rename_column(&t.spec.table, &was.name, &to);
+                moved.await.map_err(|e| page.explain(&e))
+            }
+            Err(wrong) => Err(wrong),
+        },
         Err(wrong) => Err(wrong),
     };
     match moved {
@@ -207,7 +211,7 @@ pub(super) async fn drop_it(page: Page) -> Answer {
         let why = "Nothing was dropped. Tick the box to say that you are sure.";
         return show_drop(&page, &t, c, Some(unfit(why.to_owned())));
     }
-    if let Err(wrong) = page.fresh(&t.row) {
+    if let Err(wrong) = page.fresh(&t.row).and_then(|()| page.loose(&c.name)) {
         return show_drop(&page, &t, c, Some(wrong));
     }
     let gone = page

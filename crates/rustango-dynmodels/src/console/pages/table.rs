@@ -45,12 +45,17 @@ pub(super) async fn create(page: Page) -> Answer {
         return show(&page, &form, &targets, None).await;
     }
     let specs: Vec<DynModelSpec> = targets.iter().map(|(_, s)| s.clone()).collect();
-    let made = match form.spec(page.console.rules.prefix(), &specs) {
+    let spec = form.spec(page.console.rules.prefix(), &specs);
+    let spec = spec.map_err(unfit).and_then(|spec| {
+        page.free(spec.columns.iter().map(|c| &c.name))?;
+        Ok(spec)
+    });
+    let made = match spec {
         Ok(spec) => {
             let made = page.tables.create(&spec, &form.label).await;
             made.map_err(|e| page.explain(&e))
         }
-        Err(why) => Err(unfit(why)),
+        Err(wrong) => Err(wrong),
     };
     match made {
         Ok(row) => page.made(&row).await,
@@ -86,7 +91,7 @@ pub(super) async fn detail(page: Page) -> Answer {
     let (row, all) = page.row().await?;
     let label = page.label(&row);
     let ready = row.state == DynState::Ready;
-    let spec = row.table_spec().map_err(|e| page.refused(&e))?;
+    let spec = page.spec_of(&row).map_err(|e| page.refused(&e))?;
     let may = |right: &str| ready && page.ctx.holds(TABLE, right);
     let link = |c: &DynColumn| {
         let to = c.references.as_ref()?;

@@ -103,8 +103,9 @@ impl Rows {
         }
         if Queue::of(&self.page).is_none() {
             return Some(
-                "The app has no workers for this yet: give `Console::jobs` its job queue, and the \
-                 admin the queue as an `Extension`.",
+                "The app has no workers for this yet: give `Console::jobs` its job queue itself, \
+                 not a wrapper around it. With tenants, give the admin the queue as an \
+                 `Extension` too.",
             );
         }
         None

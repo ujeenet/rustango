@@ -124,7 +124,10 @@ struct Page {
 /// The ready table a page changes.
 struct Table {
     row: DynTable,
+    /// With the columns marked that the app hides in code: only to read.
     spec: DynModelSpec,
+    /// As it is stored.
+    stored: DynModelSpec,
 }
 
 impl Page {
@@ -251,8 +254,38 @@ impl Page {
                        \"Try again\" first.";
             return Err(alert(&self.ctx, StatusCode::CONFLICT, why));
         }
-        let spec = row.table_spec().map_err(|e| self.refused(&e))?;
-        Ok(Table { row, spec })
+        let stored = row.table_spec().map_err(|e| self.refused(&e))?;
+        let spec = self.console.specs.marked(stored.clone());
+        Ok(Table { row, spec, stored })
+    }
+
+    /// The spec of `t` as a person may read it.
+    fn spec_of(&self, t: &DynTable) -> Result<DynModelSpec, DynModelError> {
+        Ok(self.console.specs.marked(t.table_spec()?))
+    }
+
+    /// Whether a column may get one of `names`: not one the app hides in code.
+    fn free<'n>(&self, names: impl IntoIterator<Item = &'n DynIdent>) -> Result<(), Wrong> {
+        let opts = self.console.specs.opts();
+        let kept = names.into_iter().find(|n| opts.hides(n.as_str()));
+        let why = |n| {
+            format!(
+                "The app keeps this name for itself, and no page would show the column `{n}`. \
+                 Choose another name."
+            )
+        };
+        kept.map_or(Ok(()), |n| Err(unfit(why(n))))
+    }
+
+    /// Whether the column `name` may go or get another name: the options of
+    /// the app would not find it any more, and what they hide would be seen.
+    fn loose(&self, name: &DynIdent) -> Result<(), Wrong> {
+        let mut used = self.console.specs.opts().named();
+        if !used.any(|n| n == name.as_str()) {
+            return Ok(());
+        }
+        let why = format!("The code of the app uses the column `{name}`, so its name must stay.");
+        Err((StatusCode::CONFLICT, why))
     }
 
     /// Whether what was posted was typed for `row` as it is now.
@@ -281,7 +314,7 @@ impl Page {
     async fn targets(&self) -> Result<Vec<(String, DynModelSpec)>, Response> {
         let all = self.all().await?;
         let ready = all.iter().filter(|t| t.state == DynState::Ready);
-        let spec = |t: &DynTable| Some((self.label(t), t.table_spec().ok()?));
+        let spec = |t: &DynTable| Some((self.label(t), self.spec_of(t).ok()?));
         // The rows of a summary table are other ones after each refresh.
         let kept = |(_, spec): &(String, DynModelSpec)| spec.source.is_none();
         Ok(ready.filter_map(spec).filter(kept).collect())

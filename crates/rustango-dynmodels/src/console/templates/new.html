@@ -8,6 +8,8 @@
 <button type="submit" name="_save" value="1" class="sr-only" tabindex="-1" aria-hidden="true">Create table</button>
 <style nonce="{{ nonce }}">
 @supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }
+.only-text textarea { min-height: 0; field-sizing: content; }
 </style>
 <div class="record-main">
 <fieldset class="form-fieldset">
@@ -26,6 +28,7 @@
     <div class="field f-2"><div class="field-head"><label for="c{{ i }}_kind">Type</label></div><select id="c{{ i }}_kind" name="c{{ i }}_kind">{% for k in kinds %}<option value="{{ k[0] }}"{% if l.kind == k[0] %} selected{% endif %}>{{ k[1] }}</option>{% endfor %}</select></div>
     <div class="field f-2"><div class="field-head"><label for="c{{ i }}_size">Length or digits</label></div><input type="text" id="c{{ i }}_size" name="c{{ i }}_size" maxlength="10" value="{{ l.size }}" placeholder="Text 200, decimal 12,2"></div>
     <div class="field f-2 only-link"><div class="field-head"><label for="c{{ i }}_target">Links to</label></div><select id="c{{ i }}_target" name="c{{ i }}_target"><option value="">{% if targets | length == 0 %}No other table yet{% else %}No table{% endif %}</option>{% for t in targets %}<option value="{{ t.name }}"{% if l.target == t.name %} selected{% endif %}>{{ t.label }}</option>{% endfor %}</select></div>
+    <div class="field f-2 only-text"><div class="field-head"><label for="c{{ i }}_choices">Only these texts</label></div><textarea id="c{{ i }}_choices" name="c{{ i }}_choices" rows="2" placeholder="Optional, one on each line">{{ l.choices }}</textarea></div>
     <div class="field f-2"><div class="field-head"><label for="c{{ i }}_default">Default</label></div><input type="text" id="c{{ i }}_default" name="c{{ i }}_default" maxlength="200" value="{{ l.default }}" placeholder="Used when a row leaves it empty"></div>
     <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c{{ i }}_required"{% if l.required %} checked{% endif %}> Required</label> <label><input type="checkbox" name="c{{ i }}_unique"{% if l.unique %} checked{% endif %}> No two the same</label> <button type="submit" name="_remove" value="{{ i }}" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column {{ loop.index }}">Remove</button></div></div>
   </div>

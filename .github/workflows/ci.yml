@@ -2097,6 +2097,8 @@ jobs:
           binary(=console_queries_tri) |
           binary(=console_own_rights_tri) |
           binary(=console_views_tri) |
+          binary(=console_options_tri) |
+          binary(=console_queue_tri) |
           binary(=schedules_tenants_tri) |
           binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |

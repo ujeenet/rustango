@@ -630,6 +630,8 @@ shows each click with pictures.
   again. A deleted table is a 404. When the table changed and the spec did not, the
   page answers 409 and names the column.
 - **One console per process.** A second `install` is `DynModelError::ConsoleInstalled`.
+- **Hide or lock columns from code**: `Console::options(ReflectOptions::default().read_only(&["created_at"]))`
+  holds on all these pages. [More about it](data-warehouse.md#a-login-for-the-pages).
 - `DynSpecs::view` shapes the REST views only, not these pages. An admin with
   `show_only` serves only the tables it names.
 

@@ -1,6 +1,7 @@
 {% if not column %}
 <style nonce="{{ nonce }}">
 @supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }
 </style>
 {% endif %}
 {% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
@@ -27,7 +28,7 @@
     <div class="field f-3"><div class="field-head"><label for="default">Default</label><small>Optional</small></div><input type="text" id="default" name="default" maxlength="200" value="{{ l.default }}"><p class="help-text">{% if column %}For new rows. The rows you have stay as they are.{% else %}The rows you have get it too. For a date and time, write <code>now</code> for the time of the insert.{% endif %}</p></div>
     {% endif %}
     {% if is_text %}
-    <div class="field"><div class="field-head"><label for="choices">Only these texts</label><small>Optional, for a text</small></div><input type="text" id="choices" name="choices" value="{{ l.choices }}" placeholder="new, paid, sent"><p class="help-text">Split by commas. The form of a row then shows them as a list.</p></div>
+    <div class="field only-text"><div class="field-head"><label for="choices">Only these texts</label><small>Optional, for a text</small></div><textarea id="choices" name="choices" rows="4" placeholder="new">{{ l.choices }}</textarea><p class="help-text">One on each line, such as new, paid and sent. The form of a row then shows them as a list.</p></div>
     {% endif %}
     <div class="field"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="required"{% if l.required %} checked{% endif %}> Required</label> <label><input type="checkbox" name="unique"{% if l.unique %} checked{% endif %}> No two the same</label></div></div>
     {% if lossy %}

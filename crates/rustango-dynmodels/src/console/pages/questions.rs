@@ -60,7 +60,7 @@ impl Page {
             specs: Vec::new(),
         };
         for t in self.all().await? {
-            let Ok(spec) = t.table_spec() else { continue };
+            let Ok(spec) = self.spec_of(&t) else { continue };
             if t.state == DynState::Ready && !spec.is_view() && self.may_ask(&t.name) {
                 out.labels.push(self.label(&t));
                 out.specs.push(spec);
@@ -284,8 +284,14 @@ async fn posted(
     }
 }
 
-async fn look(page: &Page, form: &Question, sources: &Sources) -> Result<DynPreview, Refused> {
+fn query_of(page: &Page, form: &Question, sources: &Sources) -> Result<DynQuerySpec, Refused> {
     let q = form.query(&sources.specs).map_err(Refused::Field)?;
+    page.free(q.outputs.iter().map(|o| &o.name))?;
+    Ok(q)
+}
+
+async fn look(page: &Page, form: &Question, sources: &Sources) -> Result<DynPreview, Refused> {
+    let q = query_of(page, form, sources)?;
     let reader = page.reader(&q).await?;
     let look = page.tables.preview(&q, &reader).await;
     look.map_err(|e| match e {
@@ -323,7 +329,7 @@ async fn save(
             name.map_err(|why| at("name", why))?
         }
     };
-    let q = form.query(&sources.specs).map_err(Refused::Field)?;
+    let q = query_of(page, form, sources)?;
     let reader = page.reader(&q).await?;
     let (tables, label) = (&page.tables, &form.label);
     let saved = match (was, &*form.keep) {

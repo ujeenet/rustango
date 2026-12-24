@@ -149,17 +149,17 @@ async fn try_rule(
     page.fresh(&t.row)?;
     let taken = |name: &str| part_is_taken(name, &t.spec.table, rows);
     let check = form.check(&t.spec, condition, &taken).map_err(unfit)?;
-    let new = t.spec.clone().check(check);
-    let made = page.tables.apply(&t.spec, &new, DataLoss::Refuse).await;
+    let new = t.stored.clone().check(check);
+    let made = page.tables.apply(&t.stored, &new, DataLoss::Refuse).await;
     made.map(Some).map_err(|e| page.explain(&e))
 }
 
 pub(super) async fn drop_rule(page: Page) -> Answer {
     let t = page.table().await?;
     let name = part(&page, &t, "check")?;
-    let mut new = t.spec.clone();
+    let mut new = t.stored.clone();
     new.checks.retain(|c| c.name != name);
-    let gone = page.tables.apply(&t.spec, &new, DataLoss::Refuse).await;
+    let gone = page.tables.apply(&t.stored, &new, DataLoss::Refuse).await;
     let row = gone.map_err(|e| page.refused(&e))?;
     page.done(&row, AuditOp::Update).await
 }
