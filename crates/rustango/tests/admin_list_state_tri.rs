@@ -692,7 +692,7 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let to = res.headers()["location"].to_str().unwrap().to_owned();
     assert_eq!(
         to,
-        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc?_notice=created")
+        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc/edit?_notice=created")
     );
     // The encoded segment routes back to the row (404 otherwise).
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;

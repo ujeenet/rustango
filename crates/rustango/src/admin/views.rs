@@ -2161,9 +2161,9 @@ fn list_order_by(
 // arrives as a form key:
 //
 //   _save        → the list view
-//   _continue    → back to the detail page
-//   _addanother  → an empty add form
-pub(crate) fn post_save_redirect(
+//   _continue    → the edit form again, or the detail page without `can_edit`
+//   _addanother  → an empty add form, or the list without `can_add`
+fn post_save_redirect(
     admin_prefix: &str,
     table: &str,
     pk_value: &str,
@@ -2172,10 +2172,12 @@ pub(crate) fn post_save_redirect(
     if form.contains_key("_continue") {
         // Encoded: a raw CR/LF in a string PK panics `Redirect::to`.
         let pk = crate::http::url_codec::url_encode(pk_value);
-        format!("{admin_prefix}/{table}/{pk}")
-    } else if form.contains_key("_addanother") {
+        let edit = if can_edit { "/edit" } else { "" };
+        format!("{admin_prefix}/{table}/{pk}{edit}")
+    } else if form.contains_key("_addanother") && can_add {
         // `/new`, not `/add` — that is the route `urls.rs` mounts.
         format!("{admin_prefix}/{table}/{CREATE_SEGMENT}")
+    (can_edit, can_add): (bool, bool),
     } else {
         format!("{admin_prefix}/{table}")
     }
@@ -2887,7 +2889,12 @@ pub(crate) async fn create_submit(
         },
     )
     .await;
-    let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_value, &form);
+    // A `change` hook judges the row, which is not read back here.
+    let can_edit = !state.is_read_only(model.table)
+        && !crate::auth::object_permissions::Hooks::All.judges(model.table, Some("change"));
+    let may = (can_edit, may_add(&state, &parts, model.table));
+    let prefix = &state.config.admin_prefix;
+    let target = post_save_redirect(prefix, model.table, &pk_value, &form, may);
     Ok(Redirect::to(&Notice::Created.on(&target)).into_response())
 }
 
@@ -3649,7 +3656,9 @@ pub(crate) async fn update_submit(
         row.send(false, &state).await;
     }
 
-    let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_raw, &form);
+    let may = (true, may_add(&state, &parts, model.table));
+    let prefix = &state.config.admin_prefix;
+    let target = post_save_redirect(prefix, model.table, &pk_raw, &form, may);
     Ok(Redirect::to(&Notice::Saved.on(&target)).into_response())
 }
 
@@ -4616,7 +4625,7 @@ mod tests {
     }
 
     // Post-save redirect routing:
-    //   _continue   → detail page
+    //   _continue   → edit form
     //   _addanother → empty add form
     //   anything else, including _save → list view
 
@@ -4643,7 +4652,7 @@ mod tests {
 
     #[test]
     fn default_save_redirects_to_list_view() {
-        let url = post_save_redirect("/__admin", "post", "42", &form_with("_save"));
+        let url = post_save_redirect("/__admin", "post", "42", &form_with("_save"), (true, true));
         assert_eq!(url, "/__admin/post");
     }
 
@@ -4651,19 +4660,38 @@ mod tests {
     fn save_with_no_button_name_redirects_to_list_view() {
         // Some clients submit without the button name, such as a
         // JS-driven `form.submit()`. The default is the list.
-        let url = post_save_redirect("/__admin", "post", "42", &HashMap::new());
+        let url = post_save_redirect("/__admin", "post", "42", &HashMap::new(), (true, true));
         assert_eq!(url, "/__admin/post");
     }
 
     #[test]
-    fn continue_redirects_to_detail() {
-        let url = post_save_redirect("/__admin", "post", "42", &form_with("_continue"));
-        assert_eq!(url, "/__admin/post/42");
+    fn continue_redirects_to_the_edit_form() {
+        let url = post_save_redirect(
+            "/__admin",
+            "post",
+            "42",
+            &form_with("_continue"),
+            (true, true),
+        );
+        assert_eq!(url, "/__admin/post/42/edit");
+    }
+
+    #[test]
+    fn a_button_the_user_may_not_follow_lands_on_a_page_they_may_see() {
+        let to = |b| post_save_redirect("/a", "post", "42", &form_with(b), (false, false));
+        assert_eq!(to("_continue"), "/a/post/42");
+        assert_eq!(to("_addanother"), "/a/post");
     }
 
     #[test]
     fn addanother_redirects_to_create_form() {
-        let url = post_save_redirect("/__admin", "post", "42", &form_with("_addanother"));
+        let url = post_save_redirect(
+            "/__admin",
+            "post",
+            "42",
+            &form_with("_addanother"),
+            (true, true),
+        );
         // Spelled out rather than built from `CREATE_SEGMENT`: against the
         // const this would pass whatever the const said. This used to
         // assert `/add`, which no route has ever served (#1635).
@@ -4676,8 +4704,8 @@ mod tests {
         // safer choice: stay on the record just saved.
         let mut form = form_with("_continue");
         form.insert("_addanother".to_owned(), "1".to_owned());
-        let url = post_save_redirect("/__admin", "post", "42", &form);
-        assert_eq!(url, "/__admin/post/42");
+        let url = post_save_redirect("/__admin", "post", "42", &form, (true, true));
+        assert_eq!(url, "/__admin/post/42/edit");
     }
 
     fn order_cols(order: &[crate::core::OrderItem]) -> Vec<(&'static str, bool)> {
@@ -4769,7 +4797,13 @@ mod tests {
     fn admin_prefix_is_honored() {
         // An app that mounts the admin at `/manage` instead of the
         // default `/__admin` gets the right base path everywhere.
-        let url = post_save_redirect("/manage", "post", "42", &form_with("_continue"));
-        assert_eq!(url, "/manage/post/42");
+        let url = post_save_redirect(
+            "/manage",
+            "post",
+            "42",
+            &form_with("_continue"),
+            (true, true),
+        );
+        assert_eq!(url, "/manage/post/42/edit");
     }
 }

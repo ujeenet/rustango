@@ -157,6 +157,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A slug made from a name skips slugs of open runs and names the schema or database checks refuse; a webhook retry whose slug was taken makes a new one.
 - `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
 - `on_first_admin` gets `FirstAdminRequest::is_rerun` on a resume, and the app's admin gets an audit entry.
+- Admin: **Save and continue editing** opens the edit form again, not the detail page.
 - ViewSets: a `PUT` found by `lookup_field`, or with `upsert_on_put()`, answers a `400` when the body names another key than the URL, as the docs say. Before, it renamed the row, or ignored the key. See UPGRADING.md.
 
 ## [0.98.0] — 2026-12-21
