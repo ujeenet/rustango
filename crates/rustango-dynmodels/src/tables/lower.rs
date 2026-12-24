@@ -2,10 +2,10 @@
 //! spec. A step that already ran is left out, so a change can run twice.
 
 use rustango::__dynmodels::{
-    column_slot, fk_constraint_name, unique_constraint_name, DdlTarget, LiveColumn, LiveIndex,
-    LiveTable, TableChange,
+    column_slot, fk_constraint_name, unique_constraint_name, DdlTarget, Found, LiveColumn,
+    LiveIndex, LiveTable, TableChange,
 };
-use rustango::core::{DecimalSpec, FieldType};
+use rustango::core::{DecimalSpec, Expr, FieldType};
 use rustango::migrate::{IndexSnapshot, SchemaChange, SchemaSnapshot};
 use rustango::sql::DialectKind;
 use serde_json::{json, Value};
@@ -34,6 +34,9 @@ impl Lower<'_> {
         let after = self.snapshot(new)?;
         let mut changes = Vec::new();
         for step in steps {
+            // A summary table with a new query is dropped first.
+            let again = *step == DynStep::CreateTable && steps.contains(&DynStep::DropTable);
+            let live = live.filter(|_| !again);
             self.step(step, steps, old, new, live, &after, &mut changes)?;
         }
         if let (Some(old), Some(new), Some(live)) = (old, new, live) {
@@ -82,6 +85,7 @@ impl Lower<'_> {
             before: self.snapshot(old)?,
             after,
             changes,
+            views: Vec::new(),
         })
     }
 
@@ -283,7 +287,7 @@ impl Lower<'_> {
                     .as_ref()
                     .map(|r| r.on_delete.sql().to_owned()),
             }),
-            DynStep::ChangeRules(_) => {}
+            DynStep::ChangeRules(_) | DynStep::ChangeSoftDelete | DynStep::ChangeQuery => {}
             DynStep::AddIndex(i) => {
                 if !has_index(i.as_str()) || all.contains(&DynStep::DropIndex(i.clone())) {
                     push_index(i, out);
@@ -402,12 +406,12 @@ impl Lower<'_> {
 }
 
 /// `spec`'s columns as the engine writes them, each by its place.
-fn sources(spec: &DynModelSpec) -> impl Fn(&str) -> Option<Source> + '_ {
-    |name| {
+fn sources(spec: &DynModelSpec) -> impl Fn(Option<&str>, &str) -> Option<Source> + '_ {
+    |join, name| {
         let place = spec.columns.iter().position(|c| c.name.as_str() == name)?;
-        let holds = spec.source(name)?.holds;
-        let name = column_slot(place, holds.ty.field_type())?;
-        Some(Source { name, holds })
+        let holds = spec.source(join, name)?.holds;
+        let sql = Expr::Column(column_slot(place, holds.ty.field_type())?);
+        Some(Source { sql, holds })
     }
 }
 
@@ -438,6 +442,22 @@ fn type_name(c: &DynColumn) -> String {
         },
     };
     plain.to_owned()
+}
+
+/// Why `found` is not what `spec` describes; `None` when it is.
+pub(super) fn differs(
+    found: Option<&Found>,
+    spec: &DynModelSpec,
+    kind: DialectKind,
+) -> Option<String> {
+    match (found, spec.is_view()) {
+        (None, false) => Some("the table is not there".to_owned()),
+        (None, true) => Some("the view is not there".to_owned()),
+        (Some(f), false) if f.is_view => Some("it is a view".to_owned()),
+        (Some(f), true) if !f.is_view => Some("it is no view".to_owned()),
+        (Some(_), true) => None,
+        (Some(f), false) => difference(&f.table, spec, kind),
+    }
 }
 
 /// Why `live` is not the table `spec` describes; `None` when it is.

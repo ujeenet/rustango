@@ -26,6 +26,8 @@ You need the [add-on crate](addon-crates.md) `rustango-dynmodels`, with its feat
 - [Indexes and rules](#indexes-and-rules)
 - [Calculate](#calculate)
 - [Join two tables](#join-two-tables)
+- [Save a question as a view](#save-a-question-as-a-view)
+- [Keep the answer in a summary table](#keep-the-answer-in-a-summary-table)
 - [Recipes](#recipes)
 - [Import a CSV](#import-a-csv)
 - [Export a CSV](#export-a-csv)
@@ -68,8 +70,8 @@ rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tabl
 ```
 
 **2. Make its own tables.** `dyn_table` holds the specs, `dyn_change` the history, `dyn_import` how
-far an import is, and `dyn_upload` the files that people import in the admin. The first command copies the crate's migrations into your project. The second one
-runs them, also for each tenant:
+far an import is, `dyn_upload` the files that people import in the admin, and `dyn_refresh` how old a summary table is.
+The first command copies the crate's migrations into your project. The second one runs them, also for each tenant:
 
 ```bash
 cargo run -- dynmodels sync
@@ -577,6 +579,9 @@ pub async fn size_of_a_sale(tables: &TableEditor) -> Result<DynTable, DynModelEr
 | `a / b` | A decimal with 10 places. Empty when `b` is 0. |
 | `a % b` | What is left of a division of whole numbers. |
 | `round(a, 2)`, `abs(a)` | A rounded number, a number without its minus. |
+| `ceil(a)`, `floor(a)` | The next whole number up, or down. `floor(-1.2)` is -2. |
+| `greatest(a, b, ..)`, `least(a, b, ..)` | The largest or the smallest of numbers, dates or times. Empty when one of them is empty. |
+| `length(a)` | How many characters a text has. `length('漢字')` is 2. |
 | `concat(a, b, ..)` | Texts and whole numbers in one text. |
 | `upper(a)`, `lower(a)`, `trim(a)`, `replace(a, 'x', 'y')`, `substr(a, 1, 3)`, `text(a)` | Text. `substr` counts from 1, and `text` turns a whole number into text. |
 | `year(d)`, `quarter(d)`, `month(d)`, `week(d)`, `weekday(d)`, `day(d)`, `hour(t)`, `minute(t)` | A number. Sunday is 0, and weeks are the ISO weeks. |
@@ -595,6 +600,7 @@ text. `name + 1` says "it calculates with text: join texts with `concat(a, b)`".
 
 - The text never goes to the database. It becomes data first, and the ORM writes the SQL. `price; drop table x` is only a
   formula that does not read.
+- There is no "now". A calculated column is stored, so a "now" in it would be the moment of the last write.
 - **Empty stays empty.** `price * qty` is empty when one of them is. Write `coalesce(qty, 0)` if you want a zero.
 - All dates are in UTC. A sale at half past midnight in Paris belongs to the day before.
 - A formula reads the plain columns of its own row. It cannot read another calculated column, the key that the database
@@ -640,6 +646,249 @@ Each row has the keys `id`, `total` and `customer.name`.
 - You can join only along a relation, and only tables of one database.
 
 A row has one customer, but a customer has many orders. So start from the table with the relation, the orders.
+
+## Save a question as a view
+
+<!-- screenshot: the query builder with its preview, light and dark -->
+
+The top ten customers again, for the third time this week. Save the question. A **view** is a saved question that looks
+like a table: you read it, filter it and give it a REST address. It holds no rows of its own. The database asks the
+question anew each time, so the answer is never old.
+
+A picture: a view is a window. What you see through it is the garden as it is now.
+
+```rust
+use rustango_dynmodels::{DynExpr, DynIdent, DynJoin, DynModelError, DynQuerySpec, DynTotal};
+
+/// What each customer spent, the most first.
+pub fn spent_by_customer() -> Result<DynQuerySpec, DynModelError> {
+    let customer = DynJoin::new(
+        DynIdent::new("customer")?,       // what the formulas call it
+        DynIdent::column("customer_id")?, // the relation to follow
+        DynIdent::new("ud_customers")?,
+    );
+    Ok(DynQuerySpec::new(DynIdent::new("ud_orders")?)
+        .join(customer)
+        .show(DynIdent::column("name")?, DynExpr::parse("customer.name")?)
+        .count(DynIdent::column("orders")?)
+        .total(DynIdent::column("spent")?, DynTotal::Sum, DynExpr::parse("total")?)
+        .order_by(DynIdent::column("spent")?, true))
+}
+```
+
+Look at the answer first, then save it:
+
+```rust
+use rustango_dynmodels::{DynIdent, DynModelError, DynPreview, DynQuerySpec, DynReader, DynTable};
+use rustango_dynmodels::TableEditor;
+
+/// The columns and the first 20 rows. Nothing is saved.
+pub async fn look(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynPreview, DynModelError> {
+    tables.preview(q, &DynReader::app()).await
+}
+
+pub async fn save(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynTable, DynModelError> {
+    let name = DynIdent::new("ud_best_customers")?;
+    tables.create_view(&name, q, "Best customers", &DynReader::app()).await
+}
+```
+
+`DynReader::app()` says: this question comes from the app itself. Does it come from a person? Then read
+[Who may ask, who may read](#who-may-ask-who-may-read) first.
+
+**The parts of a question:**
+
+| Part | What it does |
+|---|---|
+| `new(table)` | The table it starts from. |
+| `join(DynJoin::new(name, column, table))` | Follows a relation. `.left()` keeps the rows without one, `.through(name)` goes on from another join. |
+| `show(name, formula)` | One column of the answer: a column, `customer.city`, or any [formula](#calculate). |
+| `total(name, what, formula)`, `count(name)` | One number for a group: `Count`, `CountDistinct`, `Sum`, `Avg`, `Min` or `Max`. The columns of `show` are then the groups. |
+| `only(question)` | Which rows count: `total > 10 and customer.city = 'Rome'`. |
+| `having(question)` | Which groups stay. It asks by the names in the answer: `spent > 100`. |
+| `order_by(name, true)`, `limit(10)` | The largest first, and only ten. A limit needs an order, or it would pick any ten. |
+| `with_deleted()` | Deleted rows count too, see [below](#deleted-rows). On a `DynJoin` it is for the joined table. |
+
+The whole question is data, a `DynQuerySpec`. A form can send it as JSON, and the ORM writes the SQL.
+
+**Good to know:**
+
+- A view is only to read. A write answers `ReadOnly`.
+- A question shows 50 columns at most.
+- **Groups of text follow the database.** On MySQL and MariaDB the usual sorting rules do not see capital letters and
+  accents: `Rome`, `rome` and `Rómé` are one group there, and one value for `CountDistinct`. PostgreSQL and SQLite make
+  three. Do you want one group everywhere? Show `lower(city)`; it does not change accents. The rules are those of the
+  database your tables are in.
+- A secret column cannot be shown, and no filter may ask about it.
+- A view reads tables, not other views. A view may read a summary table.
+- For a REST address a view needs a key: show the `id` of its own table, without totals. Without one your code can read
+  it, and REST answers 404. A summary table always has a key.
+
+### Deleted rows
+
+Many tables do not really delete a row. They write the time of the delete into a column, and all reads leave that row out.
+This is a **soft delete**: the row is in the bin, not in the fire. Say in the spec which column it is:
+
+```rust
+use rustango_dynmodels::{DataLoss, DynColumn, DynIdent, DynModelError, DynTable, DynType, TableEditor};
+
+pub async fn use_a_bin(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+    let gone = DynIdent::column("deleted_at")?;
+    let old = tables.get("ud_orders").await?.table_spec()?;
+    let mut new = old.clone().soft_delete(gone.clone());
+    new.columns.push(DynColumn::new(gone, DynType::DateTime).nullable());
+    tables.apply(&old, &new, DataLoss::Refuse).await
+}
+```
+
+From now on `delete` only fills `deleted_at`. The rows are gone for every read: your code, the REST API, previews, views
+and the refresh of a summary table. The views of the table change at once, a summary table with its next refresh.
+
+- A deleted row of a joined table counts as not there. With `.left()` you keep the order, without the name of its customer.
+- Do you need them? `DynQuerySpec::with_deleted()` counts the deleted rows of the first table, and
+  `DynJoin::with_deleted()` those of a joined one. "The customer is deleted, but show the name on the old order" is
+  the second one.
+- `ReflectOptions::soft_delete` in your code does not reach a view: the database knows nothing of it. For a table with
+  views put the column in the spec.
+
+### Who may ask, who may read
+
+There are two rights, and they are easy to mix up:
+
+- **Who may read the answer?** Whoever has the right to the view, such as `ud_best_customers.view`. They need no right to
+  the tables behind it. That is useful: show the total of the salaries, and not one salary.
+- **Who may ask the question?** Only a person who may read all of it. Otherwise Bo writes a view over the salaries,
+  gives himself the right to *his* view, and knows them all.
+
+So `preview`, `create_view`, `create_summary` and `change_query` want a `DynReader`. It says what the one who asks may
+read. For a person, build it from the tables they may see:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynModelError, DynQuerySpec, DynReader, DynSpecs};
+
+/// `may` tells if the person has a permission; `api` is what your REST API serves.
+pub async fn reader_for(
+    query: &DynQuerySpec,
+    api: &DynSpecs,
+    may: impl Fn(&str) -> bool,
+    pool: &Pool,
+) -> Result<DynReader, DynModelError> {
+    let mut reader = DynReader::person();
+    for table in query.tables() {
+        if may(&format!("{table}.view")) {
+            if let Some(view) = api.served(table.as_str(), pool).await? {
+                reader = reader.may_view(&view);
+            }
+        }
+    }
+    Ok(reader)
+}
+```
+
+- A table you did not name, or a column your API hides with `secret` or `skip`, gives `Forbidden`. Its text can be shown.
+- Does your API show each person other rows, with `owned_by` or a filter? Then no person can ask over that table: a view
+  would show the rows of everyone.
+- Deleted rows need `.may_view_deleted()` too.
+- `DynReader::app()` may read everything but secret columns. Use it for questions you wrote yourself, never for one that
+  came from a form.
+- The right is checked when the question is given. A view does not close when its maker loses a right; drop it, or take
+  away the right to the view.
+
+## Keep the answer in a summary table
+
+A view asks each time. With a million orders that takes a while, and a page with ten numbers asks ten times. A **summary
+table** keeps the answer. Reading it is fast. The answer is as old as the last **refresh**.
+
+A picture: the view is the window, the summary table is a photo. Quick to look at, and now and then you take a new one.
+
+```rust
+use rustango_dynmodels::{DynIdent, DynModelError, DynQuerySpec, DynReader, DynRefresh, TableEditor};
+
+pub async fn keep(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynRefresh, DynModelError> {
+    let name = DynIdent::new("ud_spent")?;
+    tables.create_summary(&name, q, "Spent by customer", &DynReader::app()).await?;
+    // It is empty until the first refresh.
+    tables.refresh(&name).await
+}
+```
+
+The editor adds a key called `id`, so no column of your answer may have that name. The numbers of `id` change with each
+refresh: do not keep them, and no relation can point to them. You may add an index with `add_index`, as on any table.
+
+**View or summary table?**
+
+| | View | Summary table |
+|---|---|---|
+| How old is the answer | never old | as old as the last refresh |
+| Reading a large question | slow each time | fast |
+| Takes space | no | yes |
+| Good for | small tables, numbers of this minute | reports, a page with many numbers |
+
+### Refresh it at night
+
+`RefreshSummary` is a ready [job](jobs.md). It needs the feature `jobs` of the crate:
+
+```toml
+rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy", "tables", "jobs"] }
+```
+
+Register it on your queue. On a queue for tenants, each job fills the table of its own tenant:
+
+```rust
+use rustango::jobs::{JobError, JobRegistry, JobSink};
+use rustango_dynmodels::RefreshSummary;
+
+pub async fn refresh_later<Q: JobRegistry + JobSink>(queue: &Q) -> Result<(), JobError> {
+    queue.register::<RefreshSummary>().await;
+    queue.dispatch(&RefreshSummary::new("ud_spent")).await
+}
+```
+
+For "each night at three" add it to the [schedules](https://crates.io/crates/rustango-schedules) of your app:
+
+```text
+Schedules::new()
+    .task::<RefreshSummary>()
+    .seed("nightly-spent", Schedule::cron("0 3 * * *"), &RefreshSummary::new("ud_spent"))
+```
+
+**What you can count on:**
+
+- **Nobody sees a half-full table.** Readers get the old rows until all the new ones are there.
+- **A refresh that fails changes nothing.** The old rows stay. `last_refresh(name)` has `finished_at`, the age of the
+  rows, and `failed_at` with `error`, when the last try went wrong.
+- **Two at once do not mix.** The second one waits for the first.
+- **Twice is fine.** A job that is repeated after a crash gives the same rows.
+- **It has an end.** After 10 minutes the database stops the refresh, and you get `TooSlow`. On SQLite after one, because
+  nobody else can write meanwhile. It also stops when the server that asked for it is gone; only on MySQL it then runs to
+  its end.
+- **A change waits for it, but not long.** You change the summary table, or a table it reads, while it is refreshed? Then you
+  get `Busy` after some seconds.
+
+### When a table below changes
+
+You rename `total` to `price` in `ud_orders`. The views and summary tables that read it follow, and so does a new name of
+the whole table. You drop `total`? Then you get `StillUsed` with the names of those who need it. Change their question
+first, or drop them.
+
+```rust
+use rustango_dynmodels::{DataLoss, DynExpr, DynIdent, DynModelError, DynQuerySpec, DynReader};
+use rustango_dynmodels::TableEditor;
+
+pub async fn change_the_view(tables: &TableEditor) -> Result<(), DynModelError> {
+    let view = DynIdent::new("ud_best_customers")?;
+    let orders = DynIdent::new("ud_orders")?;
+    let q = DynQuerySpec::new(orders).count(DynIdent::column("orders")?);
+    tables.change_query(&view, &q, &DynReader::app()).await?;
+    // It holds no rows, so there is nothing to lose.
+    tables.drop_table(&view, DataLoss::Refuse).await?;
+    Ok(())
+}
+```
+
+A summary table that gets a question with other columns is empty until its next refresh. With the same columns it keeps
+the old rows until then.
 
 ## Recipes
 
@@ -728,8 +977,73 @@ pub async fn names_by_email(tables: &TableEditor) -> Result<u64, DynModelError> 
   because the database could change the wrong row.
 - Does a [soft-deleted](runtime-models.md) row have the key? Then you get `Row` with `Deleted` inside. The row stays
   deleted and unchanged: bring it back first if you want it.
-- One change for many rows: `objects().filter("status", "open").update(&patch, pool)`.
+- One change for many rows: `objects().filter("status", "open").update(&patch, pool)`. It gives back how many rows
+  matched. The new value can be a formula too, see [below](#take-three-from-stock).
 - A wrong row gives `Row` with its number, and nothing is written.
+
+### Take three from stock
+
+Two people want the last pen at the same moment. If your code first reads the stock, then thinks, then writes, both see
+"1 left" and both buy it. So let the database do it in **one statement**: "take 3 away, if there are at least 3".
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynCondition, DynExpr, DynModel, DynModelError};
+
+/// `true` when the shop had enough.
+pub async fn take(goods: &DynModel, id: i64, n: i64, pool: &Pool) -> Result<bool, DynModelError> {
+    let set = [
+        ("stock", DynExpr::parse(&format!("stock - {n}"))?),
+        ("sold", DynExpr::parse(&format!("sold + {n}"))?),
+    ];
+    let changed = goods
+        .objects()
+        .filter("id", id)
+        .where_(DynCondition::parse(&format!("stock >= {n}"))?)
+        .update(&set, pool)
+        .await?;
+    Ok(changed == 1)
+}
+```
+
+The number you get back is the answer. `1`: the pens are yours. `0`: there were not enough, and nothing changed. The
+database lets one buyer in after the other, like a shop with one till.
+
+- `update` takes a JSON object of plain values, or a list of columns with a [formula](#calculate) for each.
+- Every formula reads the row as it was before: `stock` in the second line is still the old number.
+- The result must fit the column. A decimal is rounded to its places. For a whole number from a decimal use `floor` or
+  `ceil`, for a text that can be too long `substr`. Else you get `InvalidSpec` and nothing is written. A number that is
+  too large for its column is an error of the database, and nothing is written either.
+- `where_` works in every query, also before `fetch` and `count`. It reads the columns of this table.
+- Secret columns are not read and not set. A column with `choices` takes only a plain value.
+
+Do you also write an order? Then the two must succeed or fail together. Inside [`atomic`](transactions.md) every call on
+the same pool belongs to one transaction, runtime tables and your own models alike. With a transaction you opened
+yourself, call `update_on(&set, &mut tx)`.
+
+```rust
+use rustango::sql::{atomic, Pool};
+use rustango_dynmodels::{DynExpr, DynModel, DynModelError};
+use serde_json::json;
+
+/// `false` when no pen is left; then no order is written.
+pub async fn buy_a_pen(goods: &DynModel, orders: &DynModel, pool: &Pool) -> Result<bool, DynModelError> {
+    let (goods, orders, on) = (goods.clone(), orders.clone(), pool.clone());
+    atomic(pool, move |_tx| {
+        Box::pin(async move {
+            let set = [("stock", DynExpr::parse("stock - 1")?)];
+            let pens = goods.objects().filter("id", 1_i64).filter("stock__gte", 1_i64);
+            if pens.update(&set, &on).await? == 0 {
+                return Ok(false);
+            }
+            let order = json!({"goods_id": 1, "qty": 1});
+            orders.insert(order.as_object().unwrap(), &on).await?;
+            Ok(true)
+        })
+    })
+    .await
+}
+```
 
 ## Import a CSV
 
@@ -875,6 +1189,7 @@ Tables change, and the rows in them should live through it. Each change has its 
 | Drop a column | `drop_column` |
 | Rename a column or a table | `rename_column`, `rename_table` |
 | Add or drop an index | `add_index`, `drop_index` |
+| Give a view or a summary table another question | `change_query` |
 | Add a calculated column, or give it a new formula | `set_formula` |
 | Make several changes in one go | `apply(&old, &new, ..)` |
 | Look at the steps before you do them | `plan(&old, &new)` |
@@ -913,7 +1228,7 @@ pub async fn change_customers(tables: &TableEditor) -> Result<(), DynModelError>
   `Stale`, and their change stays.
 - **Nothing in use disappears.** A table that another one points to, or that a view reads, is not dropped.
 - **No surprise from outside.** Did somebody change the table by hand, with a database tool? Then you get `Drifted`, and
-  the editor does not touch it.
+  the editor does not touch it. `check(name)` looks without changing anything.
 
 **A rename is a small rebuild.** Indexes, rules and links that got their name from the table get the new name too, so
 the old name is free for a new table. The database makes them again, which takes a while on a big table. A name that you
@@ -998,7 +1313,34 @@ order: each number gets the same answer, so nobody can find out which customers 
 Do not forget `.require_auth(..)`. It finds out who is calling. Without it nobody is signed in, so every answer is a
 refusal.
 
-A table whose last change is not finished answers 503 until you finish it.
+### While a table changes
+
+Somebody adds a column while others read. What do the readers see? The table as it was, as long as the database still
+has it like that. For the short moment in between they get a **503** with `Retry-After: 1`: "come back in a second".
+They never get a 404, which would tell a browser or a search engine that the table is gone. The admin does the same.
+
+On MySQL and MariaDB a change can stop [half way](#a-half-done-change). Then the 503 stays until you finish it.
+
+In your own code, ask the error:
+
+```rust
+use rustango::sql::Pool;
+use rustango_dynmodels::{DynModel, DynModelError, DynRow, DynSpecs, ReflectOptions};
+
+pub async fn all_goods(specs: &DynSpecs, pool: &Pool) -> Result<Vec<DynRow>, DynModelError> {
+    let Some((spec, _version)) = specs.load("ud_goods", pool).await? else {
+        return Ok(Vec::new()); // There is no such table.
+    };
+    let goods = DynModel::from_spec(&spec, ReflectOptions::default(), pool).await?;
+    match goods.objects().fetch(pool).await {
+        // The table changed since `load`: load it again, or answer 503.
+        Err(e) if e.table_changed() => Err(e),
+        rows => rows,
+    }
+}
+```
+
+With `?` in a handler such an error becomes the 503 by itself.
 
 ## What went wrong
 
@@ -1014,11 +1356,13 @@ can show it.
 | `Exists` | A table, view or index has this name. | Choose another name, or change the table that is there. |
 | `NameUsedBefore` | A dropped table had this name, and your app's own permission source may still give rights to it. | Choose another name. |
 | `Limit` | Too many tables, or too many changes in 24 hours. | Drop a table you do not need, wait, or raise the limit in `TableRules`. |
-| `Busy` | A migration, another change or a long query holds the table. | Try again in a moment. |
+| `Busy` | A migration, another change, a refresh or a long query holds the table, or it changes right now. `table_changed()` is `true`. | Try again in a moment. |
+| `TenantLimit` | One tenant changed its tables so often that its part of the server's memory is full. Its tables go on working as they are, and so do all other tenants. | Start the server again: that makes room. Then lower `max_changes_per_day` in `TableRules`. |
+| `Forbidden` | The person may not read a table, a column or the deleted rows the question asks for. | Show the text. See [Who may ask](#who-may-ask-who-may-read). |
 | `WouldLoseData` | The change drops or shortens data. `steps` says where. | Ask the user. Then call again with `DataLoss::Allow`. |
 | `StillUsed` | A table, a view, an index, a check or a formula uses it. `by` says which. | Change or drop those first. |
 | `Stale` | Somebody changed the table after you read it. | Read it again, and look if your change still makes sense. |
-| `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. |
+| `Drifted` | Somebody changed the table outside of the editor. | Put it back by hand. The text says what differs. A formula comes back with `set_formula`. |
 | `HalfDone` | A change stopped in the middle. | `resume` or `undo`, see below. |
 | `Ddl` | The database refused the change, for example a new `unique` column with equal rows. The text has its reason. | Correct the rows or the spec. |
 | `NoTarget` | This login may not change tables. | See [Several tenants](#several-tenants). |
@@ -1029,6 +1373,8 @@ can show it.
 | `Join` | A join follows no relation, or you named a column of a table that is not joined. | Look at the relations of the spec. |
 | `NotUnique` | `upsert_many` cannot tell the rows apart by these columns. | Add a unique index, or use another key. |
 | `Deleted` | The key is the one of a soft-deleted row. | Bring that row back first, or use another key. |
+| `ReadOnly` | A write to a view or a summary table. | Write to the tables it reads. |
+| `TooSlow` | A preview took more than 10 seconds, or a refresh too many minutes. | Ask for fewer rows with `only`, or add an index. |
 | `Row` | One of many rows is wrong. `row` is its number, from 1. | Correct it and send all again. Nothing was written. |
 
 ### A half-done change
@@ -1098,7 +1444,11 @@ What each database cannot do:
 - The key of a table does not change, and a relation does not move to another table.
 - Not there yet: indexes that sort down (`desc`) and `gist` indexes. The spec has a place for them, and the editor
   refuses them with a clear text.
-- `Drifted` does not see a formula that somebody changed by hand: each database writes a formula in its own way.
+- The check for a formula that somebody changed by hand starts anew after an update of the database server, because the
+  new version may write the same formula in another way. The next change of the table notes the new text.
+- `check` reads a view, it does not compare its question. A view that somebody made anew by hand comes back with
+  `change_query`.
+- A view of PostgreSQL 14 or older reads its tables with the rights of the login that made it.
 - A trigger you wrote by hand is not looked at. If it names a column you drop, it breaks.
 - `choices` are checked by forms, REST and the runtime model. A program that writes to the database by itself can store
   another text. Use a check to stop that too.
@@ -1106,7 +1456,7 @@ What each database cannot do:
 ## Backups and `manage` commands
 
 - Back up the database as you always do. The tables, the specs and the history are all in it.
-- `manage dumpdata` and `loaddata` leave `dyn_table`, `dyn_change` and `dyn_import` out. A spec without its table would promise
+- `manage dumpdata` and `loaddata` leave the four tables of the crate (`dyn_table`, `dyn_change`, `dyn_import`, `dyn_refresh`) out. A spec without its table would promise
   something that is not there.
 - `manage flush` does not empty them, for the same reason.
 - `makemigrations` and `dbmigrate make` do not see the tables your users made. They will never write a migration that
@@ -1121,10 +1471,11 @@ cd crates/rustango-dynmodels
 cargo run --example create_table --features sqlite,tables
 cargo run --example link_tables --features sqlite,tables
 cargo run --example change_table --features sqlite,tables
-cargo run --example console --features sqlite,admin-staff
 cargo run --example calculate --features sqlite,tables
 cargo run --example join_tables --features sqlite,tables
 cargo run --example import_csv --features sqlite,tables
+cargo run --example summary_table --features sqlite,tables
+cargo run --example console --features sqlite,admin-staff
 ```
 
 [Read their code](https://github.com/ujeenet/rustango/tree/main/crates/rustango-dynmodels/examples).

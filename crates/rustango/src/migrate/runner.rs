@@ -6065,10 +6065,21 @@ async fn apply_atomic_pool(
 pub(crate) async fn change_table(
     pool: &crate::sql::Pool,
     table: &str,
+    first: Vec<String>,
     changes: Vec<super::SchemaChange>,
+    last: Vec<String>,
     before: &SchemaSnapshot,
     after: SchemaSnapshot,
 ) -> Result<(), MigrateError> {
+    let sql = |sql| {
+        Operation::Data(super::DataOp {
+            sql,
+            reverse_sql: None,
+            reversible: false,
+        })
+    };
+    let first = first.into_iter().map(sql);
+    let changes = changes.into_iter().map(Operation::Schema);
     let mig = Migration {
         name: table.to_owned(),
         created_at: String::new(),
@@ -6078,7 +6089,10 @@ pub(crate) async fn change_table(
         replaces: Vec::new(),
         merges: Vec::new(),
         snapshot: after,
-        forward: changes.into_iter().map(Operation::Schema).collect(),
+        forward: first
+            .chain(changes)
+            .chain(last.into_iter().map(sql))
+            .collect(),
     };
     apply_atomic_pool(pool, &mig, before, None, None).await
 }

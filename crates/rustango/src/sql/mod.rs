@@ -107,8 +107,6 @@ pub(crate) use executor::{
 pub(crate) use writers::compile_insert_if_changed;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use writers::compile_insert_lock;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use writers::inline_condition;
 #[cfg(all(
     test,
     feature = "jobs-postgres",
@@ -118,9 +116,12 @@ pub(crate) use writers::inline_condition;
 pub(crate) use writers::queue::compile_value_rows;
 #[doc(hidden)]
 pub use writers::DeletePlan;
-pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 #[cfg(feature = "_dynmodels")]
-pub(crate) use writers::{inline_expr, COLUMN_SLOT};
+pub(crate) use writers::{
+    compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
+    inline_query, COLUMN_SLOT,
+};
+pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
@@ -334,8 +335,6 @@ pub use mysql::MySql;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use pool::tenant_schema_of;
 #[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
 pub(crate) use pool::within;
 pub(crate) use pool::PoolId;
@@ -348,6 +347,8 @@ pub(crate) use pool::STEP_TIMEOUT;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
+#[cfg(feature = "_dynmodels")]
+pub(crate) use pool::{tenant_of, tenant_schema_of};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

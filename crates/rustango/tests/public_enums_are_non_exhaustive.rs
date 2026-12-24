@@ -23,8 +23,16 @@ const CLOSED: &[(&str, &str)] = &[
         "hidden, for one crate; a new answer must be handled there",
     ),
     (
-        "src/__dynmodels/ddl.rs:ObjectChange",
+        "src/__dynmodels/ddl.rs:ViewChange",
         "hidden, for one crate, which only builds it",
+    ),
+    (
+        "src/__dynmodels/limit.rs:Asks",
+        "hidden, for one crate, which only builds it",
+    ),
+    (
+        "src/__dynmodels/limit.rs:Stopped",
+        "hidden, for one crate; a new end must be handled there",
     ),
     (
         "src/__dynmodels/ddl.rs:ChangeError",

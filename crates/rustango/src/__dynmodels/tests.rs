@@ -6,11 +6,14 @@ use super::*;
 /// core: add it here only when that crate cannot do without it.
 const NAMES: &[&str] = &[
     "enum AdminTableError",
+    "enum Asks",
     "enum CallerNeed",
     "enum ChangeError",
-    "enum ObjectChange",
     "enum RequestRefused",
+    "enum Stopped",
+    "enum ViewChange",
     "fn admin_rows",
+    "fn answer_cell",
     "fn app_keeps_rights",
     "fn apply_change",
     "fn check_cursor_field",
@@ -19,19 +22,25 @@ const NAMES: &[&str] = &[
     "fn fk_constraint_name",
     "fn install_admin_tables",
     "fn is_credential_name",
+    "fn is_lock_wait",
     "fn is_lookup",
     "fn is_reserved_table",
+    "fn is_stale_table",
     "fn leaked_bytes",
     "fn mount",
     "fn not_found",
     "fn ordered_or_by_pk",
     "fn owner_column",
     "fn pool_addr",
+    "fn query_slot",
     "fn queryset",
     "fn refused_values",
+    "fn server_version",
+    "fn table_slot",
     "fn unfit_value",
     "fn unique_constraint_name",
     "fn viewset",
+    "fn within",
     "struct AdminButton",
     "struct AdminRows",
     "struct AdminTableName",
@@ -51,6 +60,7 @@ const NAMES: &[&str] = &[
     "struct Pinned",
     "struct RegisterOfTables",
     "struct RequestPin",
+    "struct StoredQuery",
     "struct TableChange",
     "struct TablePlace",
     "struct TenantPin",
@@ -82,6 +92,7 @@ fn the_seam_has_these_names_and_no_other() {
         include_str!("web.rs"),
         include_str!("admin.rs"),
         include_str!("ddl.rs"),
+        include_str!("limit.rs"),
     ];
     let mut found: Vec<String> = files.into_iter().flat_map(public_items).collect();
     found.sort();
@@ -89,7 +100,7 @@ fn the_seam_has_these_names_and_no_other() {
     // Re-exported from its own files only, so no other module leaks in through a `use`.
     let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
     assert!(
-        uses.iter().all(|u| ["web", "admin", "ddl"]
+        uses.iter().all(|u| ["web", "admin", "ddl", "limit"]
             .iter()
             .any(|m| u.starts_with(&format!("pub use {m}::")))),
         "{uses:?}"

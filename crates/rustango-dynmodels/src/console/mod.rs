@@ -150,6 +150,9 @@ impl AdminTables for Console {
         Box::pin(async move {
             let found = self.specs.for_admin(table, pool).await;
             let found = found.map_err(|e| match e {
+                DynModelError::Busy { .. } | DynModelError::HalfDone { .. } => {
+                    AdminTableError::Changing
+                }
                 DynModelError::SpecMismatch { column, why } if why.is_drift() => {
                     AdminTableError::Shown(format!(
                         "The table `{table}` has changed and no longer fits its description. \

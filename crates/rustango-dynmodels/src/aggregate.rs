@@ -8,6 +8,8 @@ use super::join::{self, Joined, Place};
 use super::model::Refused;
 use super::query::{no_plain_use, Unbound};
 use super::{DynIdent, DynModel, DynModelError, DynQuerySet, TotalsError};
+#[cfg(feature = "tables")]
+use super::{DynResult, DynType};
 use rustango::__dynmodels as seam;
 use rustango::core::{
     AggFunc, AggregateExpr, AggregateQuery, Expr, FieldType, GroupExpr, NullsOrder, Op, OrderItem,
@@ -18,9 +20,9 @@ use rustango::sql::{ExecError, Pool, SqlExecutor};
 
 /// The totals a runtime model takes, for [`DynAggregateBuilder::annotate`](super::DynAggregateBuilder::annotate).
 pub mod aggregates {
-    use super::{DynAggregate, Func};
+    use super::{DynAggregate, DynTotal};
 
-    fn of(func: Func, column: impl Into<String>) -> DynAggregate {
+    fn of(func: DynTotal, column: impl Into<String>) -> DynAggregate {
         DynAggregate {
             func,
             column: Some(column.into()),
@@ -31,7 +33,7 @@ pub mod aggregates {
     #[must_use]
     pub fn count_all() -> DynAggregate {
         DynAggregate {
-            func: Func::Count,
+            func: DynTotal::Count,
             column: None,
         }
     }
@@ -39,50 +41,53 @@ pub mod aggregates {
     /// The number of rows where `column` is not NULL.
     #[must_use]
     pub fn count(column: impl Into<String>) -> DynAggregate {
-        of(Func::Count, column)
+        of(DynTotal::Count, column)
     }
 
     /// The number of different values in `column`, NULL left out.
     #[must_use]
     pub fn count_distinct(column: impl Into<String>) -> DynAggregate {
-        of(Func::CountDistinct, column)
+        of(DynTotal::CountDistinct, column)
     }
 
     /// The sum of a number column.
     #[must_use]
     pub fn sum(column: impl Into<String>) -> DynAggregate {
-        of(Func::Sum, column)
+        of(DynTotal::Sum, column)
     }
 
     /// The average of a number column, always an `F64`.
     #[must_use]
     pub fn avg(column: impl Into<String>) -> DynAggregate {
-        of(Func::Avg, column)
+        of(DynTotal::Avg, column)
     }
 
     /// The largest value; not for a bool or a UUID column.
     #[must_use]
     pub fn max(column: impl Into<String>) -> DynAggregate {
-        of(Func::Max, column)
+        of(DynTotal::Max, column)
     }
 
     /// The smallest value; not for a bool or a UUID column.
     #[must_use]
     pub fn min(column: impl Into<String>) -> DynAggregate {
-        of(Func::Min, column)
+        of(DynTotal::Min, column)
     }
 }
 
 /// One total, made by a function of [`aggregates`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynAggregate {
-    func: Func,
+    func: DynTotal,
     /// `None` only for `count_all`.
     column: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Func {
+/// What a total of a stored query calculates; see [`aggregates`] for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynTotal {
     Count,
     CountDistinct,
     Sum,
@@ -91,7 +96,36 @@ enum Func {
     Min,
 }
 
-impl Func {
+#[cfg(feature = "tables")]
+impl DynTotal {
+    /// Of whole rows.
+    pub(crate) fn of_rows(self) -> Result<(AggregateExpr, DynResult), String> {
+        match self {
+            Self::Count => Ok((AggregateExpr::CountAll, DynResult::plain(DynType::I64))),
+            _ => Err("it needs a value: only `count` counts rows".to_owned()),
+        }
+    }
+
+    /// Of `arg`, which `holds` a type.
+    pub(crate) fn of_value(
+        self,
+        arg: Expr,
+        holds: DynResult,
+    ) -> Result<(AggregateExpr, DynResult), String> {
+        if !self.takes(holds.ty.field_type()) {
+            return Err(format!("this total does not take {}", holds.kind()));
+        }
+        let is = match self {
+            Self::Count | Self::CountDistinct => DynResult::plain(DynType::I64),
+            Self::Avg => DynResult::plain(DynType::F64),
+            Self::Sum => holds.summed(),
+            Self::Max | Self::Min => holds,
+        };
+        Ok((self.over(arg), is))
+    }
+}
+
+impl DynTotal {
     /// The column types this takes, the same on every backend.
     fn takes(self, ty: FieldType) -> bool {
         use FieldType as T;

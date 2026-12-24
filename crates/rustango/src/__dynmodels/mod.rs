@@ -28,6 +28,7 @@ use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError
 #[cfg(feature = "admin")]
 mod admin;
 mod ddl;
+mod limit;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod web;
 #[cfg(feature = "admin")]
@@ -38,9 +39,11 @@ pub use admin::{
     AdminTableName, AdminTables,
 };
 pub use ddl::{
-    apply_change, column_slot, fk_constraint_name, unique_constraint_name, ChangeError, Changer,
-    DdlTarget, Found, ObjectChange, TableChange,
+    answer_cell, apply_change, column_slot, fk_constraint_name, query_slot, server_version,
+    table_slot, unique_constraint_name, ChangeError, Changer, DdlTarget, Found, StoredQuery,
+    TableChange, ViewChange,
 };
+pub use limit::{is_lock_wait, is_stale_table, within, Asks, Stopped};
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -59,6 +62,8 @@ pub struct TenantPin {
     pool: PoolRef,
     kind: DialectKind,
     schema: Option<Arc<str>>,
+    /// The tenant whose share of an [`Interner`] its shapes take.
+    owner: Option<Arc<str>>,
 }
 
 impl TenantPin {
@@ -68,6 +73,7 @@ impl TenantPin {
             pool: PoolRef::of(pool),
             kind: pool.dialect().kind(),
             schema: crate::sql::tenant_schema_of(pool).map(Arc::from),
+            owner: crate::sql::tenant_of(pool).map(Arc::from),
         }
     }
 
@@ -117,6 +123,15 @@ impl Cell<'static> {
     }
 }
 
+fn row_cells<'a>(cells: &[Cell<'a>]) -> Vec<RowCell<'a>> {
+    let cell = |c: &Cell<'a>| RowCell {
+        field: c.field,
+        label: c.label,
+        key: c.key,
+    };
+    cells.iter().map(cell).collect()
+}
+
 /// An executor on the pin's own pool. Each statement names the tenant's schema.
 pub struct Pinned<E> {
     exec: E,
@@ -133,16 +148,48 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         query: &SelectQuery,
         cells: &[Cell<'_>],
     ) -> Result<Vec<Value>, ExecError> {
-        let cells: Vec<_> = cells
-            .iter()
-            .map(|c| RowCell {
-                field: c.field,
-                label: c.label,
-                key: c.key,
-            })
-            .collect();
-        let run = crate::sql::cells_as_json_strict_on(self.exec, query, &cells);
+        let cells = row_cells(cells);
+        let run =
+            crate::sql::cells_as_json_strict_on(self.exec, |d| d.compile_select(query), &cells);
         in_tenant_schema(self.schema, run).await
+    }
+
+    /// The first rows of a view's or a summary table's query, before it is saved.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn answer(
+        self,
+        query: &AggregateQuery,
+        cells: &[Cell<'_>],
+        limit: std::time::Duration,
+    ) -> Result<Vec<Value>, ExecError> {
+        let cells = row_cells(cells);
+        let render = |d: &dyn crate::sql::Dialect| crate::sql::compile_answer(d, query, limit);
+        let run = crate::sql::cells_as_json_strict_on(self.exec, render, &cells);
+        in_tenant_schema(self.schema, run).await
+    }
+
+    /// Insert every row `query` gives into `target`; returns how many.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn fill(
+        self,
+        target: &'static ModelSchema,
+        columns: &[&str],
+        query: &AggregateQuery,
+        limit: std::time::Duration,
+    ) -> Result<u64, ExecError> {
+        in_tenant_schema(self.schema, async move {
+            let render = |d: &dyn crate::sql::Dialect| {
+                crate::sql::compile_fill(d, target, columns, query, limit)
+            };
+            let stmt = self.exec.render(render)?;
+            let (sql, params) = stmt.into_parts();
+            crate::sql::executor::write_on(self.exec, &sql, params).await
+        })
+        .await
     }
 
     /// # Errors
@@ -237,9 +284,7 @@ impl TablePlace {
             (Some(physical), Some(logical.to_owned()))
         } else {
             let own = pin.schema.as_deref().map(str::to_owned);
-            let mark = own
-                .is_some()
-                .then(|| schema_alias::TENANT_SCHEMA_MARK.to_owned());
+            let mark = own.is_some().then(|| schema_alias::mark().to_owned());
             (own, mark)
         };
         Ok(Self {
@@ -297,10 +342,10 @@ impl TablePlace {
             named.unwrap_or_default().as_bytes(),
             shape,
         ]);
-        let schema = interner.built(key, |leak| {
+        let schema = interner.built(self.pin.owner.as_deref(), key, |leak| {
             let mut schema = build(leak);
-            let shape = crate::hex::hex_encode(&key[..6]);
-            schema.runtime_shape = Some(leak.str(&shape));
+            // Hex only: it goes in a comment.
+            schema.shape = Some(leak.str(&crate::hex::hex_encode(&key[..6])));
             schema.table = leak.str(&self.at.table);
             schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
             schema
@@ -309,10 +354,21 @@ impl TablePlace {
     }
 }
 
-/// The interner is full: a new shape was not built.
+/// The interner, or the tenant's share of it, is full: a new shape was not built.
 #[derive(Debug, Clone, Copy)]
 pub struct BudgetSpent {
     pub bytes: usize,
+    /// What the tenant has, when only its share is spent.
+    pub share: Option<usize>,
+}
+
+impl From<intern::Full> for BudgetSpent {
+    fn from(full: intern::Full) -> Self {
+        Self {
+            bytes: full.cap,
+            share: full.share,
+        }
+    }
 }
 
 /// Why the live catalog could not be read.
@@ -338,19 +394,20 @@ impl Interner {
         key: &[&[u8]],
         build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
     ) -> Result<&'static ModelSchema, BudgetSpent> {
-        self.built(intern::key(key), build)
+        self.built(None, intern::key(key), build)
     }
 
     fn built(
         &self,
+        owner: Option<&str>,
         key: [u8; 32],
         build: impl FnOnce(&mut Leak<'_>) -> ModelSchema,
     ) -> Result<&'static ModelSchema, BudgetSpent> {
         let build =
             |leak: &mut intern::Leak| Ok::<_, std::convert::Infallible>(build(&mut Leak(leak)));
-        match self.0.get_or_build(key, build) {
+        match self.0.get_or_build_for(owner, key, build) {
             Ok(schema) => Ok(schema),
-            Err(intern::InternError::Full(full)) => Err(BudgetSpent { bytes: full.cap }),
+            Err(intern::InternError::Full(full)) => Err(full.into()),
             Err(intern::InternError::Build(never)) => match never {},
         }
     }
@@ -361,10 +418,13 @@ impl Interner {
         self.0.used()
     }
 
-    /// Whether `bytes` more still fit under the cap.
-    #[must_use]
-    pub fn has_room(&self, bytes: usize) -> bool {
-        self.0.has_room(bytes)
+    /// Whether the tenant of `pool` may add a shape of `bytes`.
+    ///
+    /// # Errors
+    /// [`BudgetSpent`] when not.
+    pub fn has_room(&self, pool: &Pool, bytes: usize) -> Result<(), BudgetSpent> {
+        let owner = crate::sql::tenant_of(pool);
+        Ok(self.0.has_room(owner.as_deref(), bytes)?)
     }
 
     /// Set the cap for a test; returns the old one.
@@ -475,6 +535,17 @@ pub struct MappedType {
 }
 
 impl LiveTable {
+    /// Nothing but a name, of a view.
+    fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            fks: Vec::new(),
+            checks: Vec::new(),
+        }
+    }
+
     fn of(kind: DialectKind, t: catalog::LiveTable) -> Self {
         let indexes = t.indexes;
         let unique = |c: &catalog::LiveColumn| {

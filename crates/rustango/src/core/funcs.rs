@@ -39,8 +39,8 @@
 //! - **`greatest` / `least`** emit SQLite's scalar `MAX(a, b, …)` /
 //!   `MIN(a, b, …)`. A single argument errors on SQLite, where it
 //!   would mean the aggregate instead.
-//! - **`length`** counts chars on PG and on SQLite `TEXT`, but bytes
-//!   on MySQL. Same answer for ASCII, different for other text.
+//! - **`length`** counts characters on every database; it emits
+//!   `CHAR_LENGTH` on MySQL.
 //! - **`round(x, n)`** wants a numeric on PG; a float needs a cast.
 //!   MySQL and SQLite cast for you.
 //! - **`now()`** emits `NOW()` on PG, `UTC_TIMESTAMP(6)` on MySQL and an RFC3339
@@ -97,7 +97,7 @@ pub fn upper(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Upper, arg)
 }
 
-/// `LENGTH(arg)`. See module docs for char-vs-byte semantics.
+/// How many characters `arg` has: `LENGTH(arg)`, on MySQL `CHAR_LENGTH(arg)`.
 #[must_use]
 pub fn length(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Length, arg)
@@ -127,7 +127,7 @@ pub fn abs(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Abs, arg)
 }
 
-/// `CEIL(arg)` — ceiling. Emits `CEIL` on all three; SQLite needs 3.35+.
+/// `CEIL(arg)` — ceiling. SQLite has no `CEIL` in every build, so it gets `ROUND`.
 #[must_use]
 pub fn ceil(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Ceil, arg)

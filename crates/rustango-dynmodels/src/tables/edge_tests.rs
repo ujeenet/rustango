@@ -249,6 +249,7 @@ async fn a_formula_calculates_in_its_own_type() {
                 col("qty", DynType::I32).nullable(),
                 col("rate", DynType::F32).nullable(),
                 col("day", DynType::Date).nullable(),
+                col("at", DynType::DateTime).nullable(),
             ],
         );
         for (name, formula) in [
@@ -261,6 +262,9 @@ async fn a_formula_calculates_in_its_own_type() {
             ("y", "start_of_year(day)"),
             ("q", "start_of_quarter(day)"),
             ("m", "start_of_month(day)"),
+            ("ym", "start_of_year(at)"),
+            ("qm", "start_of_quarter(at)"),
+            ("mm", "start_of_month(at)"),
         ] {
             spec = spec.calculated(id(name), f(formula)).unwrap();
         }
@@ -290,11 +294,16 @@ async fn a_formula_calculates_in_its_own_type() {
             ("2024-02-29", ["2024-01-01", "2024-01-01", "2024-02-01"]),
             ("9999-12-31", ["9999-01-01", "9999-10-01", "9999-12-01"]),
         ] {
-            let one = row(json!({"day": day}));
+            let time = format!("{day}T23:59:59Z");
+            let one = row(json!({"day": day, "at": time}));
             let saved = wide.insert(&one, e.pool()).await;
             let saved = saved.unwrap_or_else(|x| panic!("{at} {day}: {x}"));
             let got = ["y", "q", "m"].map(|c| saved.get(c).unwrap().clone());
             assert_eq!(got, starts.map(Value::from), "{at} {day}");
+            let got = ["ym", "qm", "mm"].map(|c| saved.get(c).unwrap().clone());
+            assert_eq!(got, starts.map(Value::from), "{at} {time}");
+            let back = saved.get("at").unwrap().as_str().unwrap();
+            assert!(back.starts_with(&time[..19]), "{at}: {back} for {time}");
         }
     }
 }

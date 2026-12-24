@@ -7,6 +7,7 @@ use super::check::invalid;
 use super::expr::{DynCondition, DynExpr, DynValue};
 use super::formula::DynResult;
 use super::names::{self, MadeOf};
+use super::saved::DynSource;
 use super::{DynIdent, DynModelError};
 use rustango::core::{FieldSchema, FieldType};
 
@@ -53,8 +54,8 @@ impl DynType {
     }
 }
 
-/// A table's declared shape. No schema, soft-delete or not-secret field:
-/// those are code decisions ([`ReflectOptions`]).
+/// A table's declared shape. No schema or not-secret field: those are code
+/// decisions ([`ReflectOptions`]).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -65,6 +66,13 @@ pub struct DynModelSpec {
     pub indexes: Vec<DynIndex>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<DynCheck>,
+    /// Rows with this empty date and time set are deleted: no read, view or
+    /// refresh sees them unless it asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_delete: Option<DynIdent>,
+    /// The query of a view or a summary table; a plain table has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DynSource>,
 }
 
 impl DynModelSpec {
@@ -75,7 +83,16 @@ impl DynModelSpec {
             columns,
             indexes: Vec::new(),
             checks: Vec::new(),
+            soft_delete: None,
+            source: None,
         }
+    }
+
+    /// Mark deleted rows in `column`, a nullable `DateTime`: a delete sets it.
+    #[must_use]
+    pub fn soft_delete(mut self, column: DynIdent) -> Self {
+        self.soft_delete = Some(column);
+        self
     }
 
     #[must_use]
@@ -130,6 +147,11 @@ impl DynModelSpec {
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&DynColumn> {
         self.columns.iter().find(|c| c.name.as_str() == name)
+    }
+
+    /// It has rows of its own only as the answer of its query.
+    pub(crate) fn is_view(&self) -> bool {
+        self.source.as_ref().is_some_and(DynSource::is_view)
     }
 
     /// The first key column.
@@ -442,7 +464,7 @@ impl DynColumn {
     }
 
     /// What a formula gives; empty when a part of it is.
-    fn take_result(&mut self, is: DynResult) {
+    pub(crate) fn take_result(&mut self, is: DynResult) {
         self.ty = is.ty;
         self.max_length = is.max_length;
         self.decimal = is.decimal;
@@ -596,6 +618,19 @@ impl ReflectOptions {
     #[must_use]
     pub fn in_schema(mut self, logical: &str) -> Self {
         self.in_schema = Some(logical.to_owned());
+        self
+    }
+
+    /// These options for the answer of a query: what they say about the
+    /// columns it has. Its query decided which rows count.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn for_answer(mut self, spec: &DynModelSpec) -> Self {
+        let has = |c: &String| spec.column(c).is_some();
+        self.secret.retain(|c, _| has(c));
+        self.skip.retain(has);
+        self.read_only.retain(has);
+        self.ty.retain(|c, _| has(c));
+        self.soft_delete = None;
         self
     }
 

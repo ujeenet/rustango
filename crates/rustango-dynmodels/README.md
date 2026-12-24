@@ -14,6 +14,7 @@ same queries, the same writes and the same REST endpoints, and you write no SQL.
 - The rows in the admin's own pages, with rights and an audit log (feature `console`)
 - Each tenant sees only its own tables
 - Your users make and change their own tables, with relations, indexes, rules, calculated columns and a history (feature `tables`)
+- Saved questions as views, and summary tables that a job refreshes (features `tables` and `jobs`)
 - PostgreSQL, MySQL, MariaDB and SQLite
 
 ## Start
@@ -77,7 +78,7 @@ It also adds, renames and drops columns, asks before data is lost, and keeps a h
 `manage dynmodels sync` and `manage dbmigrate apply`, which make the crate's own tables.
 
 Small programs to try, no server needed: `cargo run --example create_table --features sqlite,tables`, and the same with
-`link_tables`, `change_table`, `calculate`, `join_tables` and `import_csv`.
+`link_tables`, `change_table`, `calculate`, `join_tables`, `import_csv` and `summary_table`.
 
 ## Let people make tables in the admin
 
@@ -100,7 +101,7 @@ Try it: `cargo run --example console --features sqlite,admin-staff`. Then open <
 ## More
 
 - [Build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md): tables, relations,
-  safe changes, and what each error means
+  views, summary tables, safe changes, and what each error means
 - [The guide](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): specs, permissions, tenants and every
   error
 - [Changelog](https://github.com/ujeenet/rustango/blob/main/crates/rustango-dynmodels/CHANGELOG.md)

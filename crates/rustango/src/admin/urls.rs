@@ -1160,9 +1160,16 @@ pub(crate) async fn mark_admin_request(
     req.extensions_mut().insert(users);
     #[cfg(feature = "_dynmodels")]
     let tenant_schema = super::runtime::tenant_schema(&source, &req);
+    #[cfg(feature = "_dynmodels")]
+    let served = super::runtime::Served::default();
+    #[cfg(feature = "_dynmodels")]
+    req.extensions_mut().insert(served.clone());
     let run = super::access::REQUEST_USERS.scope(users, next.run(req));
     #[cfg(feature = "_dynmodels")]
-    let run = crate::sql::schema_alias::in_tenant_schema(tenant_schema, run);
+    return served
+        .check(crate::sql::schema_alias::in_tenant_schema(tenant_schema, run).await)
+        .await;
+    #[cfg(not(feature = "_dynmodels"))]
     run.await
 }
 

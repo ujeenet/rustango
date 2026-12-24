@@ -100,6 +100,11 @@ impl DynValue {
 #[non_exhaustive]
 pub enum DynExpr {
     Column(DynIdent),
+    /// A column of a joined row, `customer.city`: only in a query.
+    Joined {
+        join: DynIdent,
+        column: DynIdent,
+    },
     Value(DynValue),
     Math {
         left: Box<DynExpr>,
@@ -191,47 +196,87 @@ impl DynExpr {
         DynCondition::IsNull(self)
     }
 
-    /// Every column it names.
+    /// `column` of the row that the join `join` follows, in a [`crate::DynQuerySpec`].
     #[must_use]
-    pub fn columns(&self) -> Vec<&DynIdent> {
+    pub fn joined(join: DynIdent, column: DynIdent) -> Self {
+        Self::Joined { join, column }
+    }
+
+    /// Show `see` every column it names, with its join. All that asks what a
+    /// formula uses goes through here.
+    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
         match self {
-            Self::Column(c) => vec![c],
-            Self::Value(_) => Vec::new(),
+            Self::Column(c) => see(None, c),
+            Self::Joined { join, column } => see(Some(join), column),
+            Self::Value(_) => {}
             Self::Math { left, right, .. } => {
-                [left, right].iter().flat_map(|e| e.columns()).collect()
+                left.visit(see);
+                right.visit(see);
             }
-            Self::Call { args, .. } => args.iter().flat_map(Self::columns).collect(),
+            Self::Call { args, .. } => args.iter().for_each(|a| a.visit(see)),
             Self::Case { when, otherwise } => {
-                let branches = when
-                    .iter()
-                    .flat_map(|w| w.condition.columns().into_iter().chain(w.then.columns()));
-                branches
-                    .chain(otherwise.iter().flat_map(|e| e.columns()))
-                    .collect()
+                for w in when {
+                    w.condition.visit(see);
+                    w.then.visit(see);
+                }
+                if let Some(e) = otherwise {
+                    e.visit(see);
+                }
             }
         }
     }
 
-    /// The one rewrite of a renamed column.
+    /// [`Self::visit`], where `see` may write another name: the one rewrite of
+    /// a renamed column.
     #[cfg_attr(not(feature = "tables"), allow(dead_code))]
-    pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
+    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
         match self {
-            Self::Column(c) if c == from => c.clone_from(to),
-            Self::Column(_) | Self::Value(_) => {}
+            Self::Column(c) => see(None, c),
+            Self::Joined { join, column } => see(Some(join), column),
+            Self::Value(_) => {}
             Self::Math { left, right, .. } => {
-                left.rename_column(from, to);
-                right.rename_column(from, to);
+                left.visit_mut(see);
+                right.visit_mut(see);
             }
-            Self::Call { args, .. } => args.iter_mut().for_each(|a| a.rename_column(from, to)),
+            Self::Call { args, .. } => args.iter_mut().for_each(|a| a.visit_mut(see)),
             Self::Case { when, otherwise } => {
                 for w in when {
-                    w.condition.rename_column(from, to);
-                    w.then.rename_column(from, to);
+                    w.condition.visit_mut(see);
+                    w.then.visit_mut(see);
                 }
                 if let Some(e) = otherwise {
-                    e.rename_column(from, to);
+                    e.visit_mut(see);
                 }
             }
+        }
+    }
+
+    /// Every column of its own table it names.
+    #[must_use]
+    pub fn columns(&self) -> Vec<&DynIdent> {
+        let mut out = Vec::new();
+        self.visit(&mut |join, c| out.extend(join.is_none().then_some(c)));
+        out
+    }
+
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
+        self.visit_mut(&mut own_name(from, to));
+    }
+}
+
+/// Gets the join and the name of a column.
+type See<'s, 'e> = dyn FnMut(Option<&'e DynIdent>, &'e DynIdent) + 's;
+type SeeMut<'s> = dyn FnMut(Option<&DynIdent>, &mut DynIdent) + 's;
+
+#[cfg_attr(not(feature = "tables"), allow(dead_code))]
+fn own_name<'a>(
+    from: &'a DynIdent,
+    to: &'a DynIdent,
+) -> impl FnMut(Option<&DynIdent>, &mut DynIdent) + 'a {
+    move |join, c| {
+        if join.is_none() && c == from {
+            c.clone_from(to);
         }
     }
 }
@@ -284,17 +329,38 @@ impl DynCondition {
         Self::Not(Box::new(self))
     }
 
-    /// Every column it names. All that asks what a condition uses goes through here.
-    #[must_use]
-    pub fn columns(&self) -> Vec<&DynIdent> {
+    /// As [`DynExpr::visit`].
+    pub(crate) fn visit<'e>(&'e self, see: &mut See<'_, 'e>) {
         match self {
             Self::Compare { left, right, .. } => {
-                left.columns().into_iter().chain(right.columns()).collect()
+                left.visit(see);
+                right.visit(see);
             }
-            Self::IsNull(e) => e.columns(),
-            Self::And(xs) | Self::Or(xs) => xs.iter().flat_map(Self::columns).collect(),
-            Self::Not(x) => x.columns(),
+            Self::IsNull(e) => e.visit(see),
+            Self::And(xs) | Self::Or(xs) => xs.iter().for_each(|x| x.visit(see)),
+            Self::Not(x) => x.visit(see),
         }
+    }
+
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) fn visit_mut(&mut self, see: &mut SeeMut<'_>) {
+        match self {
+            Self::Compare { left, right, .. } => {
+                left.visit_mut(see);
+                right.visit_mut(see);
+            }
+            Self::IsNull(e) => e.visit_mut(see),
+            Self::And(xs) | Self::Or(xs) => xs.iter_mut().for_each(|x| x.visit_mut(see)),
+            Self::Not(x) => x.visit_mut(see),
+        }
+    }
+
+    /// Every column of its own table it names.
+    #[must_use]
+    pub fn columns(&self) -> Vec<&DynIdent> {
+        let mut out = Vec::new();
+        self.visit(&mut |join, c| out.extend(join.is_none().then_some(c)));
+        out
     }
 
     pub(crate) fn reads(&self, column: &str) -> bool {
@@ -303,14 +369,6 @@ impl DynCondition {
 
     #[cfg_attr(not(feature = "tables"), allow(dead_code))]
     pub(crate) fn rename_column(&mut self, from: &DynIdent, to: &DynIdent) {
-        match self {
-            Self::Compare { left, right, .. } => {
-                left.rename_column(from, to);
-                right.rename_column(from, to);
-            }
-            Self::IsNull(e) => e.rename_column(from, to),
-            Self::And(xs) | Self::Or(xs) => xs.iter_mut().for_each(|x| x.rename_column(from, to)),
-            Self::Not(x) => x.rename_column(from, to),
-        }
+        self.visit_mut(&mut own_name(from, to));
     }
 }

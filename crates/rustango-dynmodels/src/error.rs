@@ -44,6 +44,19 @@ pub enum DynModelError {
     #[error("the runtime schema budget ({bytes} bytes) is spent")]
     #[non_exhaustive]
     InternLimit { bytes: usize },
+    /// The tenant took its share of that budget: at most as much as is still
+    /// free. Its known shapes and every other tenant go on.
+    #[error(
+        "this tenant's tables took {share} of the {bytes} bytes for table shapes, and one tenant \
+         gets no more than is still free: its tables go on working as they are, a restart of the \
+         server makes room for new shapes, and changing tables less often keeps it"
+    )]
+    #[non_exhaustive]
+    TenantLimit { share: usize, bytes: usize },
+    /// The person may not read a table or a column the query names.
+    #[error("a query over `{table}`: {why}")]
+    #[non_exhaustive]
+    Forbidden { table: String, why: String },
     /// Reading the live catalog failed.
     #[error(transparent)]
     Catalog(CatalogFailure),
@@ -93,6 +106,14 @@ pub enum DynModelError {
     #[error("row {row}: {why}")]
     #[non_exhaustive]
     Row { row: usize, why: Box<DynModelError> },
+    /// The rows of a view or a summary table come from its query.
+    #[error("`{table}` is made from a query: change the rows of the tables it reads")]
+    #[non_exhaustive]
+    ReadOnly { table: String },
+    /// A refresh or a preview was stopped; nothing changed.
+    #[error("the query of `{table}` took longer than {seconds} seconds")]
+    #[non_exhaustive]
+    TooSlow { table: String, seconds: u64 },
     /// Rows cannot be matched by these columns.
     #[error("`{table}`: {why}")]
     #[non_exhaustive]
@@ -237,6 +258,21 @@ impl DynModelError {
     }
 }
 
+impl DynModelError {
+    /// The table is being changed, or changed after its model was read: load the
+    /// model again, or answer 503. Nothing was written.
+    #[must_use]
+    pub fn table_changed(&self) -> bool {
+        match self {
+            Self::Busy { .. } | Self::HalfDone { .. } => true,
+            Self::SpecMismatch { why, .. } => why.is_drift(),
+            Self::Exec(e) => rustango::__dynmodels::is_stale_table(e),
+            Self::Row { why, .. } => why.table_changed(),
+            _ => false,
+        }
+    }
+}
+
 /// How a spec or option disagrees with the live column.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -275,7 +311,6 @@ pub enum SpecMismatchKind {
 
 impl SpecMismatchKind {
     /// The live table moved away from its spec.
-    #[cfg(feature = "console")]
     pub(crate) fn is_drift(&self) -> bool {
         use SpecMismatchKind as K;
         matches!(

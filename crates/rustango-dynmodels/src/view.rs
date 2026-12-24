@@ -10,15 +10,15 @@ impl DynModel {
     /// # Errors
     /// [`DynModelError::UnknownField`] or [`DynModelError::CredentialField`]
     /// for a name in `fields`; [`DynModelError::NoSinglePrimaryKey`] for a
-    /// table without one.
+    /// table without one. A view or a summary table is read only.
     pub fn viewset(&self, fields: &[&str]) -> Result<ViewSet, DynModelError> {
         self.key()?;
         self.check_fields(fields)?;
-        Ok(rustango::__dynmodels::viewset(
-            self.schema,
-            fields,
-            &self.pin,
-        ))
+        let set = rustango::__dynmodels::viewset(self.schema, fields, &self.pin);
+        Ok(match self.read_only {
+            true => set.read_only(),
+            false => set,
+        })
     }
 
     /// Every name is a column a list may be ordered by.

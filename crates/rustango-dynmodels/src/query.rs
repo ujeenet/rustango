@@ -1,9 +1,10 @@
 //! Queries over a [`DynModel`]: the derived-model `QuerySet` run on the
 //! interned schema, rows decoded strictly into [`DynRow`]s.
 
+use super::formula::lower_condition;
 use super::join::{self, Joined, Place};
 use super::model::Refused;
-use super::{DynModel, DynModelError, DynRow};
+use super::{DynCondition, DynModel, DynModelError, DynPatch, DynRow};
 use rustango::__dynmodels as seam;
 use rustango::core::{
     CountQuery, DeleteQuery, FieldSchema, FieldType, JoinKind, Model, ModelSchema, Op,
@@ -223,6 +224,38 @@ impl DynQuerySet {
             self.touched.get_or_insert((self.model.table(), name));
         }
         self.qs = self.qs.where_raw(expr);
+        self
+    }
+
+    /// Rows where `condition` is true: `DynCondition::parse("stock >= 3")?`. It
+    /// names columns of this table only; `filter` reaches a joined one.
+    #[must_use]
+    pub fn where_(mut self, condition: DynCondition) -> Self {
+        let of = |join: Option<&str>, name: &str| match join {
+            None => self.model.source_of(name),
+            Some(_) => None,
+        };
+        let lowered = lower_condition(&condition, &of);
+        for name in condition.columns() {
+            // A name of another table is refused above.
+            if let Ok(f) = self.model.field_of(name.as_str()) {
+                let kind = self.model.pin.kind();
+                let plain = match f.ty {
+                    FieldType::Uuid if not_filterable(kind, f.ty) => Err(Refused::NotFilterable {
+                        field: name.to_string(),
+                    }),
+                    _ => Ok(f),
+                };
+                self.check(plain, |f| Some(*f));
+            }
+        }
+        match lowered {
+            Ok(test) => self.qs = self.qs.where_raw(test),
+            Err(why) => {
+                let table = self.model.table().to_owned();
+                self.error.get_or_insert(Refused::Condition { table, why });
+            }
+        }
         self
     }
 
@@ -493,30 +526,59 @@ impl DynQuerySet {
     /// The rows a write touches, as a delete of them.
     fn compile_write(mut self) -> Result<DeleteQuery, DynModelError> {
         self.refusal()?;
+        self.model.check_writable()?;
         if self.search.is_some() {
             return Err(DynModelError::SearchOnDelete);
         }
         Ok(self.qs.compile_delete()?)
     }
 
-    /// Set the columns of `patch` in every matching row; returns how many
-    /// matched. MySQL and MariaDB count them too when nothing changes.
+    /// Set the columns of `patch` in every matching row, in one statement;
+    /// returns how many matched, also those that change nothing. `patch` is a
+    /// JSON object of plain values, or `&[("stock", formula)]`.
     ///
     /// # Errors
-    /// As [`DynModel::update`] and [`Self::delete`].
-    pub async fn update(
+    /// As [`DynModel::update`] and [`Self::delete`], and
+    /// [`DynModelError::InvalidSpec`] for a formula that does not fit its column.
+    pub async fn update(self, patch: impl DynPatch, pool: &Pool) -> Result<u64, DynModelError> {
+        let query = self.compile_update(patch)?;
+        Self::run_update(query, pool).await
+    }
+
+    /// [`Self::update`] on an executor that knows its pool, such as the
+    /// transaction of your other models.
+    ///
+    /// # Errors
+    /// As [`Self::update`].
+    pub async fn update_on<'c, E: SqlExecutor<'c>>(
         self,
-        patch: &serde_json::Map<String, serde_json::Value>,
-        pool: &Pool,
+        patch: impl DynPatch,
+        exec: E,
     ) -> Result<u64, DynModelError> {
-        let run = self.model.on(pool)?;
-        let set = self.model.assignments(patch)?;
-        if set.is_empty() {
+        let query = self.compile_update(patch)?;
+        Self::run_update(query, exec).await
+    }
+
+    async fn run_update<'c, E: SqlExecutor<'c>>(
+        (model, query): (DynModel, UpdateQuery),
+        exec: E,
+    ) -> Result<u64, DynModelError> {
+        let run = model.on(exec)?;
+        if query.set.is_empty() {
             return Ok(0);
         }
-        let model = self.model.schema();
+        Ok(run.update(&query).await?)
+    }
+
+    /// The `UPDATE` that sets `patch` in the matching rows.
+    fn compile_update(
+        self,
+        patch: impl DynPatch,
+    ) -> Result<(DynModel, UpdateQuery), DynModelError> {
+        let model = self.model.clone();
+        let set = patch.assignments(&model)?;
         let rows = self.compile_write()?.where_clause;
-        Ok(run.update(&UpdateQuery::new(model, set, rows)).await?)
+        Ok((model.clone(), UpdateQuery::new(model.schema(), set, rows)))
     }
 }
 

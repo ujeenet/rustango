@@ -50,6 +50,26 @@ The first version as a crate of its own. It needs rustango 0.99.
   to open in a spreadsheet. The new table `dyn_import` keeps how far an import is.
 - `DynModel::insert_many`, `upsert_many` by a unique key, and `DynQuerySet::update` write many rows in one call. An
   `upsert_many` never writes to a soft-deleted row: it answers `DynModelError::Deleted`.
+- `DynQuerySet::update` also takes formulas: `update(&[("stock", DynExpr::parse("stock - 3")?)], pool)` with
+  `where_(DynCondition::parse("stock >= 3")?)` is one statement and gives how many rows changed. `update_on` runs it in a
+  transaction.
+- A table that changes answers with its old shape as long as it can, else 503 with `Retry-After`, in REST and in the
+  admin, never 404. App code asks `DynModelError::table_changed`.
+- `DynModel::schema()` works in the ORM's own queries for schema tenants too.
+- Views and summary tables: `TableEditor::create_view` and `create_summary` make them from a `DynQuerySpec`, a question as
+  data with joins, formulas, totals, filters, order and limit. `preview` shows its first rows and `change_query` changes it.
+  They follow a renamed table or column, and what they read is not dropped (`StillUsed`).
+- `DynReader`: `preview`, `create_view`, `create_summary` and `change_query` ask what the caller may read. A person sees
+  only the tables and columns that `DynSpecs::served` shows them, else `DynModelError::Forbidden`.
+- `DynModelSpec::soft_delete` marks deleted rows. Reads, joins, previews, views and refreshes leave them out, unless the
+  query says `with_deleted`.
+- One tenant can fill at most half of the memory for table shapes: `DynModelError::TenantLimit`. Its known tables and the
+  other tenants go on.
+- The database itself stops a preview after 10 seconds and a refresh after 10 minutes, one on SQLite.
+- `TableEditor::refresh`, `refresh_summary` and the job `RefreshSummary` (feature `jobs`) fill a summary table. Readers see
+  the old rows until the new ones are all there, a failed refresh keeps them, and `last_refresh` tells its age and error.
+- `length`, `ceil`, `floor`, `greatest` and `least` in formulas, the same on every database.
+- `TableEditor::check` tells whether a table is still what its spec says, also its formulas. `set_formula` repairs one.
 - `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
 - `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
   and `checks`. A spec saved before still reads.

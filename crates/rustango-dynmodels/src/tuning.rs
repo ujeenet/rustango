@@ -20,6 +20,7 @@ pub struct DynTuning {
     model: DynModel,
     fields: Vec<String>,
     steps: Vec<Step>,
+    pub(crate) filters_rows: bool,
     error: Option<DynModelError>,
 }
 
@@ -37,6 +38,7 @@ impl DynTuning {
             model: model.clone(),
             fields: fields.to_vec(),
             steps: Vec::new(),
+            filters_rows: false,
             error: None,
         }
     }
@@ -169,6 +171,7 @@ impl DynTuning {
     /// Serve only the rows this filter allows. It adds to `owned_by` and to
     /// earlier filters. A write that would leave a row outside it answers 403.
     pub fn filter_backend(&mut self, backend: impl ViewSetFilter + Clone) -> &mut Self {
+        self.filters_rows = true;
         self.step(move |vs| vs.filter_backend(backend.clone()))
     }
 }

@@ -33,6 +33,10 @@ pub enum DynStep {
     DropIndex(DynIdent),
     AddCheck(DynIdent),
     DropCheck(DynIdent),
+    /// Which column marks deleted rows, which no database holds.
+    ChangeSoftDelete,
+    /// The query of a view or a summary table.
+    ChangeQuery,
 }
 
 #[cfg(feature = "console")]
@@ -40,7 +44,11 @@ impl DynStep {
     /// The columns, indexes and checks it names.
     pub(crate) fn names(&self) -> Vec<&DynIdent> {
         match self {
-            Self::CreateTable | Self::DropTable | Self::RenameTable { .. } => Vec::new(),
+            Self::CreateTable
+            | Self::DropTable
+            | Self::RenameTable { .. }
+            | Self::ChangeSoftDelete
+            | Self::ChangeQuery => Vec::new(),
             Self::RenameColumn { from, to } => vec![from, to],
             Self::AddColumn(n)
             | Self::DropColumn(n)
@@ -77,6 +85,8 @@ impl std::fmt::Display for DynStep {
             Self::DropIndex(i) => write!(f, "drop index `{i}`"),
             Self::AddCheck(c) => write!(f, "add check `{c}`"),
             Self::DropCheck(c) => write!(f, "drop check `{c}`"),
+            Self::ChangeSoftDelete => f.write_str("change which column marks deleted rows"),
+            Self::ChangeQuery => f.write_str("change the query"),
         }
     }
 }
@@ -166,7 +176,13 @@ pub fn plan(old: &DynModelSpec, new: &DynModelSpec) -> Result<DynPlan, DynModelE
             old.table
         ));
     }
+    if old.source != new.source {
+        return bad("a query is changed with its own call".to_owned());
+    }
     let mut p = DynPlan::default();
+    if old.soft_delete != new.soft_delete {
+        p.push(DynStep::ChangeSoftDelete, false);
+    }
     // No server changes a formula, or a column that one reads: the calculated
     // column goes first and comes back last, with all that uses it.
     let again: Vec<&DynColumn> = new

@@ -6,10 +6,12 @@
 
 use std::path::Path;
 
+use chrono::{DateTime, Utc};
 use rustango::manage::migrate::run_with_writer;
 use rustango::sql::Pool;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 use rustango::testkit::matrix::{Backend, Needs, ScratchDb};
+use rustango::Auto;
 use rustango_dynmodels::{
     sync_migrations, DynColumn, DynIdent, DynModelSpec, ReflectOptions, TableEditor, TableRules,
 };
@@ -58,6 +60,74 @@ async fn a_synced_project_makes_tables(pool: &Pool) {
     a_table_is_made(pool, &dir, &["dbmigrate", "make", "--check"]).await;
 }
 
+/// `dyn_table` as the first two files make it.
+#[derive(rustango::Model)]
+#[rustango(table = "dyn_table", app = "old", managed = false)]
+pub struct OldTable {
+    #[rustango(primary_key)]
+    id: Auto<i64>,
+    #[rustango(max_length = 63)]
+    name: String,
+    #[rustango(max_length = 16)]
+    kind: String,
+    format: i32,
+    #[rustango(max_length = 100)]
+    label: String,
+    #[rustango(max_length = 16)]
+    state: String,
+    version: i64,
+    spec: serde_json::Value,
+    query: Option<serde_json::Value>,
+    pending: Option<serde_json::Value>,
+    #[rustango(auto_now_add)]
+    created_at: Auto<DateTime<Utc>>,
+    #[rustango(auto_now)]
+    updated_at: Auto<DateTime<Utc>>,
+}
+
+/// A database made with the first two files, with a table in it, takes the
+/// rest and keeps the table.
+async fn an_older_database_moves_on(pool: &Pool) {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join("migrations");
+    let written = sync_migrations(&dir, pool).await.unwrap().written;
+    let newer = |p: &&std::path::PathBuf| {
+        let name = p.file_name().unwrap().to_string_lossy();
+        name.ends_with(".json") && name.starts_with("000") && *name >= *"0003"
+    };
+    let newer: Vec<_> = written.iter().filter(newer).collect();
+    assert!(!newer.is_empty(), "{written:?}");
+    for file in newer {
+        std::fs::remove_file(file).unwrap();
+    }
+    manage(pool, &dir, &["dbmigrate", "apply"]).await;
+    let id = DynColumn::id(DynIdent::column("id").unwrap());
+    let spec = DynModelSpec::new(DynIdent::new("ud_old").unwrap(), vec![id]);
+    let mut old = OldTable {
+        id: Auto::default(),
+        name: "ud_old".into(),
+        kind: "table".into(),
+        format: 1,
+        label: "Old".into(),
+        state: "ready".into(),
+        version: 1,
+        spec: serde_json::to_value(&spec).unwrap(),
+        query: None,
+        pending: None,
+        created_at: Auto::default(),
+        updated_at: Auto::default(),
+    };
+    old.insert(pool).await.unwrap();
+
+    sync_migrations(&dir, pool).await.unwrap();
+    manage(pool, &dir, &["dbmigrate", "apply"]).await;
+    let e = TableEditor::new(&TableRules::new("ud_").unwrap(), pool).unwrap();
+    let kept = e.get("ud_old").await.unwrap();
+    assert_eq!((kept.label.as_str(), kept.version), ("Old", 1));
+    assert_eq!(kept.table_spec().unwrap(), spec);
+    a_table_is_made(pool, &dir, &["dbmigrate", "make", "--check"]).await;
+}
+
 /// The way on MariaDB, which has no engine v2: `makemigrations` makes the
 /// tables from the crate's models.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -86,6 +156,14 @@ async fn a_synced_project_makes_tables_on_sqlite() {
     a_synced_project_makes_tables(&Pool::connect(&url).await.unwrap()).await;
 }
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn an_older_database_moves_on_on_sqlite() {
+    let file = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}?mode=rwc", file.path().join("app.db").display());
+    an_older_database_moves_on(&Pool::connect(&url).await.unwrap()).await;
+}
+
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn on_a_server(backend: Backend) {
     let test = "a_synced_project_makes_tables";
@@ -96,6 +174,10 @@ async fn on_a_server(backend: Backend) {
     let pool = Pool::connect(db.url()).await.unwrap();
     if !Needs::EngineV2.unmet(&pool, test).await {
         a_synced_project_makes_tables(&pool).await;
+        pool.close().await;
+        let db = ScratchDb::create(&url, "tapi_chain_old").await;
+        let pool = Pool::connect(db.url()).await.unwrap();
+        an_older_database_moves_on(&pool).await;
     }
     pool.close().await;
     let db = ScratchDb::create(&url, "tapi_chain_v1").await;

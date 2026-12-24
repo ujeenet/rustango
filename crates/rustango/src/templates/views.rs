@@ -5636,6 +5636,7 @@ mod tests {
             name: "Post",
             table: "posts",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([
                 crate::core::FieldSchema {
                     name: "id",
@@ -5713,7 +5714,6 @@ mod tests {
             verbose_name: None,
             verbose_name_plural: None,
             managed: true,
-            runtime_shape: None,
             db_table_comment: None,
             default_related_name: None,
             base_manager_name: None,
@@ -5737,6 +5737,7 @@ mod tests {
             name: "Post",
             table: "posts",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([
                 crate::core::FieldSchema {
                     name: "id",
@@ -5842,7 +5843,6 @@ mod tests {
             verbose_name: None,
             verbose_name_plural: None,
             managed: true,
-            runtime_shape: None,
             db_table_comment: None,
             default_related_name: None,
             base_manager_name: None,
@@ -6250,6 +6250,7 @@ mod tests {
             name: "Audit",
             table: "audits",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "msg",
                 column: "msg",
@@ -6297,7 +6298,6 @@ mod tests {
             verbose_name: None,
             verbose_name_plural: None,
             managed: true,
-            runtime_shape: None,
             db_table_comment: None,
             default_related_name: None,
             base_manager_name: None,
@@ -6829,6 +6829,7 @@ mod tests {
             name: "Doc",
             table: "docs",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "id",
                 column: "id",
@@ -6876,7 +6877,6 @@ mod tests {
             verbose_name: None,
             verbose_name_plural: None,
             managed: true,
-            runtime_shape: None,
             db_table_comment: None,
             default_related_name: None,
             base_manager_name: None,
@@ -6906,6 +6906,7 @@ mod tests {
             name: "Slug",
             table: "slugs",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "slug",
                 column: "slug",
@@ -6953,7 +6954,6 @@ mod tests {
             verbose_name: None,
             verbose_name_plural: None,
             managed: true,
-            runtime_shape: None,
             db_table_comment: None,
             default_related_name: None,
             base_manager_name: None,

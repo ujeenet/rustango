@@ -337,8 +337,7 @@ pub enum ScalarFn {
     Lower,
     /// `UPPER(s)` — uppercase a string.
     Upper,
-    /// `LENGTH(s)` — string length. Chars on PG and on SQLite `TEXT`,
-    /// but bytes on MySQL, where `CHAR_LENGTH` counts chars.
+    /// `LENGTH(s)`, on MySQL `CHAR_LENGTH(s)` — how many characters.
     Length,
     /// `CONCAT(a, b, …)` — string concatenation. SQLite emits
     /// `a || b || …`, the only form that works before 3.44. All three

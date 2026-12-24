@@ -2,7 +2,7 @@
 //! saved: for a calculated column, a rule, and an index over some rows.
 
 use rustango::__dynmodels::admin_rows;
-use rustango::core::{Op, SqlValue};
+use rustango::core::{Expr, Op, SqlValue};
 
 use super::super::form::column_name;
 use super::super::words::{function_help, kind_of};
@@ -148,11 +148,11 @@ impl FormulaBox {
             );
             return Ok(());
         }
-        let source = |n: &str| {
+        let source = |_: Option<&str>, n: &str| {
             let holds = DynResult::of(t.spec.column(n)?);
             let f = model.columns().find(|f| f.column == n)?;
-            let name = f.column;
-            Some(Source { name, holds })
+            let sql = Expr::Column(f.column);
+            Some(Source { sql, holds })
         };
         let (value, is) = lower(e, &source).map_err(unfit)?;
         let key = model.key().map_err(broke)?.name;
@@ -266,7 +266,7 @@ fn fits(page: &Page, t: &Table, of: For, piece: Asked<'_>) -> Result<(), String>
             return Err(format!("`{name}` is {why}"));
         }
     }
-    let source = |n: &str| t.spec.source(n);
+    let source = |join: Option<&str>, n: &str| t.spec.source(join, n);
     match piece {
         Asked::Value(e) => lower(e, &source).map(|_| ()),
         Asked::Test(c) => lower_condition(c, &source).map(|_| ()),

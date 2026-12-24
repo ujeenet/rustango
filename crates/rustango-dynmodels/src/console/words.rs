@@ -136,6 +136,11 @@ pub(super) fn function_help(f: DynFunction) -> (&'static str, &'static str) {
         F::StartOfWeek => ("start_of_week(day)", "Its Monday"),
         F::StartOfMonth => ("start_of_month(day)", "The first day of its month"),
         F::StartOfQuarter => ("start_of_quarter(day)", "The first day of its quarter"),
+        F::Length => ("length(text)", "How many letters it has"),
+        F::Ceil => ("ceil(number)", "The next whole number up"),
+        F::Floor => ("floor(number)", "The next whole number down"),
+        F::Greatest => ("greatest(a, b)", "The largest one"),
+        F::Least => ("least(a, b)", "The smallest one"),
         F::StartOfYear => ("start_of_year(day)", "The first of January"),
     }
 }
@@ -160,6 +165,8 @@ pub(super) fn step_text(step: &DynStep) -> String {
         S::DropIndex(i) => format!("Dropped the index {i}"),
         S::AddCheck(c) => format!("Added the rule {c}"),
         S::DropCheck(c) => format!("Dropped the rule {c}"),
+        S::ChangeSoftDelete => "Changed how rows are deleted".to_owned(),
+        S::ChangeQuery => "Changed the query".to_owned(),
     }
 }
 
@@ -235,6 +242,15 @@ pub(super) fn explain(e: &DynModelError) -> (StatusCode, String) {
                     .to_owned(),
             )
         }
+        E::TenantLimit { .. } => {
+            tracing::warn!(target: "rustango::dynmodels", error = %e, "table page");
+            conflict(
+                "You have changed your tables very often. They go on working, but no more changes \
+                 fit until the person who runs the server starts it again."
+                    .to_owned(),
+            )
+        }
+        E::Forbidden { why, .. } => (StatusCode::FORBIDDEN, plain(why)),
         E::UnknownFormat { .. } => conflict(
             "A newer version of the app made this table. This one cannot show it.".to_owned(),
         ),

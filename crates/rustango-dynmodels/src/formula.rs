@@ -3,8 +3,8 @@
 
 use rustango::core::funcs as f;
 use rustango::core::{
-    BinOp, CaseBranch, ColumnFilter, DateKind, Expr, FieldType, Filter, Op, SqlValue, WeekStart,
-    WhereExpr,
+    BinOp, CaseBranch, ColumnFilter, DateKind, Expr, FieldSchema, FieldType, Filter, Op, SqlValue,
+    WeekStart, WhereExpr,
 };
 
 use super::check::{invalid, MAX_DIGITS, MAX_TEXT};
@@ -18,6 +18,8 @@ const MAX_PARTS: usize = 100;
 pub(crate) const MAX_DEPTH: usize = 25;
 /// The most places a formula keeps.
 const MAX_PLACES: u32 = 12;
+/// Functions that write what they read more than once, inside each other.
+const MAX_AGAIN: usize = 3;
 /// The places of `/`.
 const DIV_PLACES: u32 = 10;
 
@@ -63,6 +65,18 @@ functions! {
     Abs = "abs",
     /// `round(number, places)`
     Round = "round",
+    /// `length(text)`: how many characters.
+    Length = "length",
+    /// `ceil(number)`: the next whole number up.
+    Ceil = "ceil",
+    /// `floor(number)`: the next whole number down.
+    Floor = "floor",
+    /// `greatest(a, b, …)`: the largest number or the last date; empty when
+    /// one is empty.
+    Greatest = "greatest",
+    /// `least(a, b, …)`: the smallest number or the first date; empty when one
+    /// is empty.
+    Least = "least",
     /// `coalesce(a, b, …)`: the first that is not empty.
     Coalesce = "coalesce",
     /// `nullif(a, b)`: empty when both are the same, else `a`.
@@ -117,7 +131,7 @@ impl std::fmt::Display for DynResult {
 }
 
 impl DynResult {
-    const fn plain(ty: DynType) -> Self {
+    pub(crate) const fn plain(ty: DynType) -> Self {
         Self {
             ty,
             max_length: None,
@@ -130,6 +144,33 @@ impl DynResult {
             ty: c.ty,
             max_length: c.max_length,
             decimal: c.decimal,
+        }
+    }
+
+    pub(crate) fn of_field(f: &FieldSchema) -> Self {
+        use FieldType as F;
+        Self {
+            ty: match f.ty {
+                F::I16 => DynType::I16,
+                F::I32 => DynType::I32,
+                F::I64 => DynType::I64,
+                F::F32 => DynType::F32,
+                F::F64 => DynType::F64,
+                F::Bool => DynType::Bool,
+                F::String => DynType::String,
+                F::DateTime => DynType::DateTime,
+                F::Date => DynType::Date,
+                F::Time => DynType::Time,
+                F::Uuid => DynType::Uuid,
+                F::Decimal => DynType::Decimal,
+                // No formula reads one.
+                _ => DynType::Json,
+            },
+            max_length: f.max_length,
+            decimal: f.decimal.map(|d| DynDecimal {
+                digits: d.max_digits(),
+                places: d.decimal_places(),
+            }),
         }
     }
 
@@ -197,6 +238,16 @@ impl DynResult {
         }
     }
 
+    /// What a sum of many gives.
+    #[cfg(feature = "tables")]
+    pub(crate) fn summed(self) -> Self {
+        match self.decimal {
+            Some(d) => Self::decimal(MAX_DIGITS, d.places),
+            None if self.is_whole() => Self::plain(DynType::I64),
+            None => Self::plain(DynType::F64),
+        }
+    }
+
     /// The type that holds both.
     fn both(self, other: Self) -> Option<Self> {
         if self.ty == DynType::String && other.ty == DynType::String {
@@ -220,7 +271,7 @@ impl DynResult {
     }
 
     /// In words, for a message.
-    fn kind(self) -> &'static str {
+    pub(crate) fn kind(self) -> &'static str {
         match self.ty {
             _ if self.is_number() => "a number",
             DynType::String => "text",
@@ -234,15 +285,19 @@ impl DynResult {
     }
 }
 
-/// A column as a formula sees it, with a name that lasts.
-#[derive(Clone, Copy)]
+/// What a name in a formula stands for: a column, or an output of a query.
+#[derive(Clone)]
 pub(crate) struct Source {
-    pub(crate) name: &'static str,
+    pub(crate) sql: Expr,
     pub(crate) holds: DynResult,
 }
 
-/// Finds a column by its name.
-pub(crate) type ColumnOf<'a> = &'a dyn Fn(&str) -> Option<Source>;
+/// Finds a column by its join and its name.
+pub(crate) type ColumnOf<'a> = &'a dyn Fn(Option<&str>, &str) -> Option<Source>;
+
+const fn is_column(e: &Expr) -> bool {
+    matches!(e, Expr::Column(_) | Expr::AliasedColumn { .. })
+}
 
 struct Typed {
     sql: Expr,
@@ -260,7 +315,7 @@ impl Typed {
     /// Rounded to its places: SQLite calculates decimals as floats.
     fn settled(self) -> Expr {
         match self.is.decimal {
-            Some(d) if !matches!(self.sql, Expr::Literal(_) | Expr::Column(_)) => {
+            Some(d) if !(matches!(self.sql, Expr::Literal(_)) || is_column(&self.sql)) => {
                 f::round_to(self.sql, small(d.places))
             }
             _ => self.sql,
@@ -277,7 +332,7 @@ impl Typed {
         };
         match self.sql {
             Expr::BinOp { .. } => self.sql,
-            Expr::Column(_) if self.is.ty == to => self.sql,
+            _ if is_column(&self.sql) && self.is.ty == to => self.sql,
             _ => f::cast(self.sql, to.field_type()),
         }
     }
@@ -294,6 +349,8 @@ struct Walk<'a> {
     parts: usize,
     /// The `start_of…` around this place: each writes what it reads twice.
     start: Option<DynFunction>,
+    /// How many functions around this place write what they read again.
+    again: usize,
 }
 
 impl<'a> Walk<'a> {
@@ -302,6 +359,7 @@ impl<'a> Walk<'a> {
             column,
             parts: 0,
             start: None,
+            again: 0,
         }
     }
 }
@@ -311,6 +369,48 @@ pub(crate) fn lower(e: &DynExpr, column: ColumnOf<'_>) -> Result<(Expr, DynResul
     let typed = Walk::new(column).expr(e, 0)?;
     let is = typed.is;
     Ok((typed.settled(), is))
+}
+
+/// `e` as the new value of a column that holds `to`.
+pub(crate) fn lower_into(e: &DynExpr, to: DynResult, column: ColumnOf<'_>) -> Result<Expr, String> {
+    if let DynExpr::Value(v) = e {
+        let v = fit(v, to.ty).ok_or("the value does not fit the column")?;
+        return Ok(Expr::Literal(v));
+    }
+    let (sql, is) = lower(e, column)?;
+    let unlike = || format!("the column holds {:?}, and the formula gives {is}", to.ty);
+    if to.is_whole() {
+        return match is.decimal {
+            _ if is.is_whole() => Ok(sql),
+            Some(d) if d.places == 0 => Ok(f::cast(sql, FieldType::I64)),
+            _ if is.is_number() => Err(format!("{}: use `floor` or `ceil`", unlike())),
+            _ => Err(unlike()),
+        };
+    }
+    match to.ty {
+        DynType::Decimal if is.is_whole() => Ok(sql),
+        DynType::Decimal => match (is.decimal, to.decimal) {
+            (Some(is), Some(to)) if is.places > to.places => Ok(f::round_to(sql, small(to.places))),
+            (Some(_), _) => Ok(sql),
+            (None, _) => Err(unlike()),
+        },
+        DynType::F32 | DynType::F64 if is.is_number() => Ok(sql),
+        DynType::String if is.ty == DynType::String => {
+            let longer = match (is.max_length, to.max_length) {
+                (_, None) => false,
+                (None, Some(_)) => true,
+                (Some(is), Some(to)) => is > to,
+            };
+            match (longer, to.max_length) {
+                (true, Some(n)) => Err(format!(
+                    "the text can be longer than the {n} letters of the column: use `substr`"
+                )),
+                _ => Ok(sql),
+            }
+        }
+        _ if is.ty == to.ty => Ok(sql),
+        _ => Err(unlike()),
+    }
 }
 
 /// `c` as the ORM's own condition.
@@ -334,6 +434,17 @@ pub(crate) fn fit(v: &DynValue, ty: DynType) -> Option<SqlValue> {
 }
 
 impl Walk<'_> {
+    /// The function `name` writes what it reads more than once.
+    fn writes_again(&mut self, name: &str) -> Result<(), String> {
+        self.again += 1;
+        if self.again > MAX_AGAIN {
+            return Err(format!(
+                "`{name}` stands too deep inside others: put a part in a column of its own"
+            ));
+        }
+        Ok(())
+    }
+
     fn part(&mut self, depth: usize) -> Result<(), String> {
         self.parts += 1;
         if self.parts > MAX_PARTS || depth > MAX_DEPTH {
@@ -342,9 +453,16 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn named(&self, c: &DynIdent) -> Result<Source, String> {
-        let source =
-            (self.column)(c.as_str()).ok_or_else(|| format!("there is no column `{c}`"))?;
+    fn found(&self, join: Option<&DynIdent>, c: &DynIdent) -> Result<Source, String> {
+        let source = (self.column)(join.map(DynIdent::as_str), c.as_str());
+        source.ok_or_else(|| match join {
+            None => format!("there is no column `{c}`"),
+            Some(j) => format!("there is no column `{j}.{c}` here"),
+        })
+    }
+
+    fn named(&self, join: Option<&DynIdent>, c: &DynIdent) -> Result<Source, String> {
+        let source = self.found(join, c)?;
         if matches!(source.holds.ty, DynType::Json | DynType::Binary) {
             return Err(format!("`{c}` is JSON or binary, which no formula reads"));
         }
@@ -353,11 +471,12 @@ impl Walk<'_> {
 
     fn expr(&mut self, e: &DynExpr, depth: usize) -> Result<Typed, String> {
         self.part(depth)?;
+        if let Some((join, c)) = place(e) {
+            let source = self.named(join, c)?;
+            return Ok(Typed::new(source.sql, source.holds));
+        }
         match e {
-            DynExpr::Column(c) => {
-                let source = self.named(c)?;
-                Ok(Typed::new(Expr::Column(source.name), source.holds))
-            }
+            DynExpr::Column(_) | DynExpr::Joined { .. } => unreachable!("a place"),
             DynExpr::Value(v) => {
                 let is = DynResult::value(v);
                 let v = fit(v, is.ty).ok_or("a value in it cannot be written")?;
@@ -524,6 +643,35 @@ impl Walk<'_> {
                 _ => Typed::new(f::coalesce(all.into_iter().map(|t| t.sql)), is),
             });
         }
+        if matches!(function, F::Greatest | F::Least) {
+            takes(2..=usize::MAX)?;
+            self.writes_again(name)?;
+            let (all, is) = self.alike(name, args.iter(), depth)?;
+            self.again -= 1;
+            if !(is.is_number() || is.is_day() || is.ty == DynType::Time) {
+                // Each database sorts texts its own way.
+                return Err(format!(
+                    "`{name}` takes numbers or dates, not {}",
+                    is.kind()
+                ));
+            }
+            // PostgreSQL leaves an empty value out, the others do not.
+            let sql: Vec<Expr> = all.into_iter().map(Typed::wide).collect();
+            let empty = sql.iter().filter(|e| !matches!(e, Expr::Literal(_)));
+            let empty = empty.map(|e| WhereExpr::ExprCompare {
+                lhs: e.clone(),
+                op: Op::IsNull,
+                rhs: Expr::Literal(SqlValue::Bool(false)),
+            });
+            let there = WhereExpr::And(empty.collect());
+            let picked = match function {
+                F::Greatest => f::greatest(sql),
+                _ => f::least(sql),
+            };
+            let branches = vec![CaseBranch::new(there, picked)];
+            let default = None;
+            return Ok(Typed::new(Expr::Case { branches, default }, is));
+        }
         let first = args
             .first()
             .ok_or_else(|| format!("`{name}` needs a value"))?;
@@ -540,7 +688,13 @@ impl Walk<'_> {
             }
             self.start = Some(function);
         }
+        // SQLite has neither, so the writer makes them of three rounds.
+        let again = matches!(function, F::Ceil | F::Floor);
+        if again {
+            self.writes_again(name)?;
+        }
         let x = self.expr(first, depth + 1)?;
+        self.again -= usize::from(again);
         self.start = around;
         let length = x.is.max_length;
         let int = DynResult::plain(DynType::I32);
@@ -617,6 +771,30 @@ impl Walk<'_> {
                 wants(&x, x.is.is_number(), "a number")?;
                 Typed::new(f::abs(x.sql), kept)
             }
+            F::Length => {
+                takes(1..=1)?;
+                wants(&x, x.is.ty == DynType::String, "text")?;
+                Typed::new(f::length(x.sql), int)
+            }
+            F::Ceil | F::Floor => {
+                takes(1..=1)?;
+                wants(&x, x.is.is_number(), "a number")?;
+                if x.is.is_whole() {
+                    return Ok(x);
+                }
+                let is = match x.is.decimal {
+                    // A round up can need one more digit.
+                    Some(d) => DynResult::decimal(d.digits - d.places + 1, 0),
+                    None => kept,
+                };
+                // A decimal has its places first: SQLite calculates with floats.
+                let x = x.settled();
+                let sql = match function {
+                    F::Ceil => f::ceil(x),
+                    _ => f::floor(x),
+                };
+                Typed::new(sql, is)
+            }
             F::Round => {
                 takes(1..=2)?;
                 wants(&x, x.is.is_number(), "a number")?;
@@ -671,26 +849,22 @@ impl Walk<'_> {
         Ok(match c {
             DynCondition::Compare { left, op, right } => {
                 // A column against a value keeps the ORM's plain filter.
-                match (left, right) {
-                    (DynExpr::Column(c), DynExpr::Value(v)) => {
-                        let source = self.named(c)?;
+                match (place(left), right) {
+                    (Some((join, c)), DynExpr::Value(v)) => {
+                        let source = self.named(join, c)?;
                         if let Some(v) = fit(v, source.holds.ty) {
-                            return Ok(WhereExpr::Predicate(Filter::new(source.name, op.op(), v)));
+                            return Ok(compared(source.sql, op.op(), v));
                         }
                         // `5.5` against a whole number still compares.
                         if !(source.holds.is_number() && DynResult::value(v).is_number()) {
                             return Err(format!("the value does not fit `{c}`"));
                         }
                     }
-                    (DynExpr::Column(a), DynExpr::Column(b)) => {
-                        let (a, b) = (self.named(a)?, self.named(b)?);
-                        if a.holds.ty == b.holds.ty {
-                            let right = Expr::Column(b.name);
-                            return Ok(WhereExpr::ColumnCompare(ColumnFilter::new(
-                                a.name,
-                                op.op(),
-                                right,
-                            )));
+                    (Some((None, a)), DynExpr::Column(b)) => {
+                        let (a, b) = (self.named(None, a)?, self.named(None, b)?);
+                        if let (Expr::Column(name), true) = (&a.sql, a.holds.ty == b.holds.ty) {
+                            let test = ColumnFilter::new(name, op.op(), b.sql);
+                            return Ok(WhereExpr::ColumnCompare(test));
                         }
                     }
                     _ => {}
@@ -705,18 +879,14 @@ impl Walk<'_> {
                     rhs,
                 }
             }
-            DynCondition::IsNull(DynExpr::Column(c)) => {
-                // JSON and binary too: only whether it is there.
-                let source = (self.column)(c.as_str());
-                let source = source.ok_or_else(|| format!("there is no column `{c}`"))?;
-                let yes = SqlValue::Bool(true);
-                WhereExpr::Predicate(Filter::new(source.name, Op::IsNull, yes))
+            DynCondition::IsNull(e) => {
+                let sql = match place(e) {
+                    // JSON and binary too: only whether it is there.
+                    Some((join, c)) => self.found(join, c)?.sql,
+                    None => self.expr(e, depth + 1)?.sql,
+                };
+                compared(sql, Op::IsNull, SqlValue::Bool(true))
             }
-            DynCondition::IsNull(e) => WhereExpr::ExprCompare {
-                lhs: self.expr(e, depth + 1)?.sql,
-                op: Op::IsNull,
-                rhs: Expr::Literal(SqlValue::Bool(true)),
-            },
             DynCondition::And(xs) => WhereExpr::And(self.all(xs, depth)?),
             DynCondition::Or(xs) => WhereExpr::Or(self.all(xs, depth)?),
             DynCondition::Not(x) => WhereExpr::Not(Box::new(self.condition(x, depth + 1)?)),
@@ -731,6 +901,27 @@ impl Walk<'_> {
     }
 }
 
+/// The name `e` is, when it is nothing but one.
+fn place(e: &DynExpr) -> Option<(Option<&DynIdent>, &DynIdent)> {
+    match e {
+        DynExpr::Column(c) => Some((None, c)),
+        DynExpr::Joined { join, column } => Some((Some(join), column)),
+        _ => None,
+    }
+}
+
+/// `sql <op> value`; a column keeps the ORM's plain filter.
+fn compared(sql: Expr, op: Op, value: SqlValue) -> WhereExpr {
+    match sql {
+        Expr::Column(name) => WhereExpr::Predicate(Filter::new(name, op, value)),
+        lhs => WhereExpr::ExprCompare {
+            lhs,
+            op,
+            rhs: Expr::Literal(value),
+        },
+    }
+}
+
 impl DynExpr {
     /// The type this formula gives over `spec`'s columns.
     ///
@@ -742,14 +933,18 @@ impl DynExpr {
     }
 
     pub(crate) fn typed(&self, spec: &DynModelSpec) -> Result<DynResult, String> {
-        lower(self, &|n| spec.source(n)).map(|(_, is)| is)
+        lower(self, &|j, n| spec.source(j, n)).map(|(_, is)| is)
     }
 }
 
 impl DynModelSpec {
     /// A column as a formula sees it, for a check alone: its name is not kept.
-    pub(crate) fn source(&self, name: &str) -> Option<Source> {
-        let holds = DynResult::of(self.column(name)?);
-        Some(Source { name: "", holds })
+    /// A table has no joined columns.
+    pub(crate) fn source(&self, join: Option<&str>, name: &str) -> Option<Source> {
+        let column = self.column(name).filter(|_| join.is_none())?;
+        Some(Source {
+            sql: Expr::Column(""),
+            holds: DynResult::of(column),
+        })
     }
 }

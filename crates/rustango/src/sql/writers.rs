@@ -377,8 +377,9 @@ impl<'d> Sql<'d> {
     /// A column of the current scope, under its qualifier if one is set.
     fn write_scope_col(&mut self, col: &str) {
         let table = self.qualify_alias(col);
+        let table = table.as_deref().map(|t| named(self.columns, t));
         let col = named(self.columns, col);
-        push_qualified(self.d, &mut self.sql, table.as_deref(), col);
+        push_qualified(self.d, &mut self.sql, table, col);
     }
 
     /// [`Self::write_ident`] for a table a query reads: every FROM and JOIN
@@ -395,10 +396,9 @@ impl<'d> Sql<'d> {
         self.write_shape(model);
     }
 
-    /// A server with a statement prepared for the old column types must not
-    /// use it for the new ones.
+    /// See [`ModelSchema::shape`].
     fn write_shape(&mut self, model: &'static ModelSchema) {
-        if let Some(shape) = model.runtime_shape {
+        if let Some(shape) = model.shape {
             self.sql.push_str(" /*");
             self.sql.push_str(shape);
             self.sql.push_str("*/");
@@ -460,8 +460,10 @@ impl<'d> Sql<'d> {
                 }
                 None => {
                     self.alias_error
-                        .get_or_insert(super::SchemaAliasError::NoTenant {
-                            logical: format!("{name}'s tenant schema"),
+                        .get_or_insert(super::SchemaAliasError::Unsupported {
+                            logical: format!("the tenant schema of the runtime table {name}"),
+                            reason: "this connection names no schema-mode tenant: run the query \
+                                     on the tenant's pool, or in a transaction of it",
                         });
                 }
             },
@@ -1114,20 +1116,25 @@ pub(super) fn write_insert_select(
             });
         }
     }
+    write_insert_head(b, query.model, &query.columns);
+    b.scope_stack.push(Scope::plain(query.model));
+    let r = write_select(b, &query.source);
+    b.scope_stack.pop();
+    r
+}
+
+/// `INSERT INTO <target> (<columns>) `
+fn write_insert_head(b: &mut Sql<'_>, target: &'static ModelSchema, columns: &[&str]) {
     b.sql.push_str("INSERT INTO ");
-    b.write_model_target(query.model);
+    b.write_model_target(target);
     b.sql.push_str(" (");
-    for (i, column) in query.columns.iter().enumerate() {
+    for (i, column) in columns.iter().enumerate() {
         if i > 0 {
             b.sql.push_str(", ");
         }
         b.write_ident(column);
     }
     b.sql.push_str(") ");
-    b.scope_stack.push(Scope::plain(query.model));
-    let r = write_select(b, &query.source);
-    b.scope_stack.pop();
-    r
 }
 
 // ---- SELECT ----
@@ -2342,12 +2349,15 @@ fn write_aggregate_body(
             b.sql.push_str(" AS ");
             b.write_ident(alias);
         }
+        // A value here may be made of totals, such as a rounded sum.
+        let prev = std::mem::replace(&mut b.aggregate_allowed, true);
         for (alias, expr) in &query.aggregates {
             comma(b);
             write_aggregate_expr(b, expr, query.model)?;
             b.sql.push_str(" AS ");
             b.write_ident(alias.as_ref());
         }
+        b.aggregate_allowed = prev;
         Ok::<_, SqlError>(())
     })?;
 
@@ -3684,7 +3694,8 @@ fn write_expr(
                     // The current table, written under its FROM name.
                     let alias = b.scope_stack.last().map_or(*alias, |s| s.rename(alias));
                     let alias = b.alias_ref(alias);
-                    push_qualified(b.d, &mut b.sql, Some(&alias), column);
+                    let (alias, column) = (named(b.columns, &alias), named(b.columns, column));
+                    push_qualified(b.d, &mut b.sql, Some(alias), column);
                 }
             }
             Ok(())
@@ -4616,6 +4627,8 @@ fn write_function(
         // -------- text: simple FN(arg) — unary, arity-checked --------
         F::Lower => write_call_unary(b, "LOWER", args),
         F::Upper => write_call_unary(b, "UPPER", args),
+        // MySQL's own `LENGTH` counts bytes.
+        F::Length if b.d.kind() == DialectKind::Mysql => write_call_unary(b, "CHAR_LENGTH", args),
         F::Length => write_call_unary(b, "LENGTH", args),
         F::Trim => write_call_unary(b, "TRIM", args),
         F::LTrim => write_call_unary(b, "LTRIM", args),
@@ -4697,8 +4710,9 @@ fn write_function(
 
         // -------- math: simple unary, arity-checked --------
         F::Abs => write_call_unary(b, "ABS", args),
+        F::Floor if b.d.kind() == DialectKind::Sqlite => write_sqlite_whole(b, " - ", " > ", args),
+        F::Ceil if b.d.kind() == DialectKind::Sqlite => write_sqlite_whole(b, " + ", " < ", args),
         F::Floor => write_call_unary(b, "FLOOR", args),
-        // `CEIL` works on all three; SQLite needs 3.35+.
         F::Ceil => write_call_unary(b, "CEIL", args),
         F::Round => {
             // Takes 1 or 2 arguments, spelled the same everywhere.
@@ -5961,6 +5975,25 @@ fn write_call_unary(
     write_call(b, name, args)
 }
 
+/// `FLOOR` and `CEIL` for SQLite, whose bundled build has no math functions:
+/// the nearest whole number, and one step back when it went the wrong way.
+fn write_sqlite_whole(
+    b: &mut Sql<'_>,
+    step: &str,
+    past: &str,
+    args: &[crate::core::Expr],
+) -> Result<(), SqlError> {
+    b.sql.push('(');
+    write_call_unary(b, "ROUND", args)?;
+    b.sql.push_str(step);
+    b.sql.push('(');
+    write_call_unary(b, "ROUND", args)?;
+    b.sql.push_str(past);
+    write_expr(b, &args[0], None)?;
+    b.sql.push_str("))");
+    Ok(())
+}
+
 // ---- DELETE ----
 
 pub(super) fn write_delete(b: &mut Sql<'_>, query: &DeleteQuery) -> Result<(), SqlError> {
@@ -6341,6 +6374,94 @@ pub(crate) fn inline_expr(
     columns: &[&str],
 ) -> Result<String, String> {
     inline(d, model, columns, |b| write_expr(b, expr, None))
+}
+
+/// `query` with its values inline and the names of `columns`, for a view.
+///
+/// # Errors
+/// As [`inline_condition`].
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn inline_query(
+    d: &dyn Dialect,
+    query: &AggregateQuery,
+    columns: &[&str],
+) -> Result<String, String> {
+    let sql = inline(d, query.model, columns, |b| {
+        write_aggregate_as(b, query, Scope::plain(query.model))
+    })?;
+    // SQLite takes a view with any name in it and fails at the first read.
+    match sql.contains(COLUMN_SLOT) {
+        true => Err("a column of the query has no name".to_owned()),
+        false => Ok(sql),
+    }
+}
+
+/// `INSERT INTO <target> (<columns>) <query>`.
+///
+/// # Errors
+/// What the writer refuses.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn compile_fill(
+    d: &dyn Dialect,
+    target: &'static ModelSchema,
+    columns: &[&str],
+    query: &AggregateQuery,
+    limit: std::time::Duration,
+) -> Result<CompiledStatement, SqlError> {
+    let mut b = Sql::new(d);
+    b.limit_run_time(Some(limit));
+    write_insert_head(&mut b, target, columns);
+    write_aggregate_as(&mut b, query, Scope::plain(query.model))?;
+    b.finish()
+}
+
+/// `query`, stopped by MySQL and MariaDB after `limit`.
+///
+/// # Errors
+/// What the writer refuses.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn compile_answer(
+    d: &dyn Dialect,
+    query: &AggregateQuery,
+    limit: std::time::Duration,
+) -> Result<CompiledStatement, SqlError> {
+    let mut b = Sql::new(d);
+    b.limit_run_time(Some(limit));
+    write_aggregate(&mut b, query)?;
+    b.finish()
+}
+
+/// `query` as the view `name` of `columns`, in statements to run in this order. `invoker`:
+/// a PostgreSQL server knows `security_invoker`, so the reader's rights count.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn create_view(
+    d: &dyn Dialect,
+    name: &str,
+    columns: &[String],
+    query: &str,
+    invoker: bool,
+) -> Vec<String> {
+    let view = d.quote_ident(name);
+    let columns: Vec<String> = columns.iter().map(|c| d.quote_ident(c)).collect();
+    let columns = columns.join(", ");
+    match d.kind() {
+        DialectKind::Mysql => vec![format!(
+            "CREATE OR REPLACE SQL SECURITY INVOKER VIEW {view} ({columns}) AS {query}"
+        )],
+        DialectKind::Postgres if invoker => vec![format!(
+            "CREATE VIEW {view} ({columns}) WITH (security_invoker = true) AS {query}"
+        )],
+        DialectKind::Postgres => vec![format!("CREATE VIEW {view} ({columns}) AS {query}")],
+        DialectKind::Sqlite => vec![
+            drop_view(d, name),
+            format!("CREATE VIEW {view} ({columns}) AS {query}"),
+        ],
+    }
+}
+
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn drop_view(d: &dyn Dialect, name: &str) -> String {
+    format!("DROP VIEW IF EXISTS {}", d.quote_ident(name))
 }
 
 #[cfg(feature = "_dynmodels")]
@@ -7264,12 +7385,9 @@ fn render_qualified_col(b: &Sql<'_>, column: &str) -> String {
 
 /// [`render_qualified_col`] appended to `out`.
 fn push_qualified_col(b: &Sql<'_>, out: &mut String, column: &str) {
-    push_qualified(
-        b.d,
-        out,
-        b.qualify_alias(column).as_deref(),
-        named(b.columns, column),
-    );
+    let table = b.qualify_alias(column);
+    let table = table.as_deref().map(|t| named(b.columns, t));
+    push_qualified(b.d, out, table, named(b.columns, column));
 }
 
 /// `[<table>.]<column>` quoted and appended to `out`.

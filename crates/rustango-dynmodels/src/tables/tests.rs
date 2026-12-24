@@ -21,17 +21,17 @@ pub(super) struct Place {
     pub(super) label: &'static str,
     pub(super) editor: TableEditor,
     /// A neighbour on the same server: the other tenant, when there is one.
-    other: Option<TableEditor>,
+    pub(super) other: Option<TableEditor>,
     /// The same database from another server, with connections of its own.
     pub(super) server: Option<TableEditor>,
     /// For raw DDL in tests.
-    ddl: Pool,
+    pub(super) ddl: Pool,
     _keep: Box<dyn Any + Send>,
 }
 
 /// Raw DDL. SQLite runs a cached `ALTER TABLE` as it was first read, so each
 /// text is new.
-async fn raw(sql: &str, pool: &Pool) {
+pub(super) async fn raw(sql: &str, pool: &Pool) {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let sql = format!("{sql} /* {n} */");
@@ -52,6 +52,9 @@ async fn own(label: &'static str, pool: Pool, keep: Box<dyn Any + Send>) -> Plac
     rustango::testkit::create_tables_for::<DynImport>(&pool)
         .await
         .unwrap();
+    rustango::testkit::create_tables_for::<DynRefresh>(&pool)
+        .await
+        .unwrap();
     Place {
         label,
         editor: TableEditor::new(&rules(), &pool).unwrap(),
@@ -70,9 +73,14 @@ async fn tenant<DB: rustango::tenancy::TenantDb>(
     use rustango::core::Model as _;
     use rustango::testkit::two_tenants::Side;
     let tt = tt?;
-    tt.create_tables(&[DynTable::SCHEMA, DynChange::SCHEMA, DynImport::SCHEMA])
-        .await
-        .unwrap();
+    tt.create_tables(&[
+        DynTable::SCHEMA,
+        DynChange::SCHEMA,
+        DynImport::SCHEMA,
+        DynRefresh::SCHEMA,
+    ])
+    .await
+    .unwrap();
     let on = async |s| {
         TableEditor::for_tenant(&rules(), tt.pools(), tt.org(s))
             .await
@@ -882,7 +890,7 @@ async fn a_used_table_is_not_dropped() {
 }
 
 /// Leave `name`'s row as a crash would: a change began, and did not end.
-async fn crash(
+pub(super) async fn crash(
     e: &TableEditor,
     name: &str,
     old: Option<&DynModelSpec>,
@@ -936,7 +944,8 @@ async fn a_half_done_change_is_finished_or_taken_back() {
             #[cfg(feature = "tenancy")]
             {
                 let specs = crate::DynSpecs::new::<DynTable>("ud_").unwrap();
-                assert!(specs.load(&name, e.pool()).await.unwrap().is_none(), "{at}");
+                let (spec, _) = specs.load(&name, e.pool()).await.unwrap().unwrap();
+                assert_eq!(spec, old, "{at}: the old shape");
             }
             let done = if undo {
                 e.undo(&t).await
@@ -1183,7 +1192,7 @@ async fn an_unknown_format_is_left_alone() {
         let (e, at) = (&p.editor, p.label);
         let t = id("ud_t");
         e.create(&table("ud_t", vec![]), "").await.unwrap();
-        for (kind, format) in [("table", 2), ("view", 1)] {
+        for (kind, format) in [("table", 2), ("function", 1)] {
             let mut r = e.get("ud_t").await.unwrap();
             r.kind = kind.to_owned();
             r.format = format;
@@ -1541,8 +1550,6 @@ async fn a_calculated_column_lives_with_its_table() {
     }
 }
 
-/// MySQL drops a formula to rename a column it reads: a crash after each step
-/// is finished or taken back.
 /// A new formula and an index that fails: where each step stays, the table is
 /// not served with the old spec over the new formula.
 #[tokio::test]
@@ -1581,6 +1588,8 @@ async fn a_new_formula_is_not_forgotten_when_a_later_step_fails() {
     }
 }
 
+/// MySQL drops a formula to rename a column it reads: a crash after each step
+/// is finished or taken back.
 #[tokio::test]
 async fn a_rename_under_a_formula_goes_on_after_a_crash() {
     let _g = live_lock().lock().await;

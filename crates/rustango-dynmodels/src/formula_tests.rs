@@ -219,7 +219,7 @@ fn a_wrong_piece_has_its_place() {
     use crate::text::Asked;
     let spec = sales();
     let fits = |piece: Asked<'_>| {
-        let source = |n: &str| spec.source(n);
+        let source = |join: Option<&str>, n: &str| spec.source(join, n);
         match piece {
             Asked::Value(e) => crate::formula::lower(e, &source).map(|_| ()),
             Asked::Test(c) => crate::formula::lower_condition(c, &source).map(|_| ()),

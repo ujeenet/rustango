@@ -240,6 +240,125 @@ mod b_9e0eaf82 {
     }
 }
 
+// use rustango_dynmodels::{DynExpr, DynIdent, DynJoin, DynModelError, DynQuerySpec, DynTotal};
+mod b_c8133779 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynExpr, DynIdent, DynJoin, DynModelError, DynQuerySpec, DynTotal};
+
+    /// What each customer spent, the most first.
+    pub fn spent_by_customer() -> Result<DynQuerySpec, DynModelError> {
+        let customer = DynJoin::new(
+            DynIdent::new("customer")?,       // what the formulas call it
+            DynIdent::column("customer_id")?, // the relation to follow
+            DynIdent::new("ud_customers")?,
+        );
+        Ok(DynQuerySpec::new(DynIdent::new("ud_orders")?)
+            .join(customer)
+            .show(DynIdent::column("name")?, DynExpr::parse("customer.name")?)
+            .count(DynIdent::column("orders")?)
+            .total(DynIdent::column("spent")?, DynTotal::Sum, DynExpr::parse("total")?)
+            .order_by(DynIdent::column("spent")?, true))
+    }
+}
+
+// use rustango_dynmodels::{DynIdent, DynModelError, DynPreview, DynQuerySpec, DynReader, DynTable};
+mod b_e9c30712 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynIdent, DynModelError, DynPreview, DynQuerySpec, DynReader, DynTable};
+    use rustango_dynmodels::TableEditor;
+
+    /// The columns and the first 20 rows. Nothing is saved.
+    pub async fn look(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynPreview, DynModelError> {
+        tables.preview(q, &DynReader::app()).await
+    }
+
+    pub async fn save(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynTable, DynModelError> {
+        let name = DynIdent::new("ud_best_customers")?;
+        tables.create_view(&name, q, "Best customers", &DynReader::app()).await
+    }
+}
+
+// use rustango_dynmodels::{DataLoss, DynColumn, DynIdent, DynModelError, DynTable, DynType, TableEditor};
+mod b_246dd40e {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DataLoss, DynColumn, DynIdent, DynModelError, DynTable, DynType, TableEditor};
+
+    pub async fn use_a_bin(tables: &TableEditor) -> Result<DynTable, DynModelError> {
+        let gone = DynIdent::column("deleted_at")?;
+        let old = tables.get("ud_orders").await?.table_spec()?;
+        let mut new = old.clone().soft_delete(gone.clone());
+        new.columns.push(DynColumn::new(gone, DynType::DateTime).nullable());
+        tables.apply(&old, &new, DataLoss::Refuse).await
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_ab303544 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{DynModelError, DynQuerySpec, DynReader, DynSpecs};
+
+    /// `may` tells if the person has a permission; `api` is what your REST API serves.
+    pub async fn reader_for(
+        query: &DynQuerySpec,
+        api: &DynSpecs,
+        may: impl Fn(&str) -> bool,
+        pool: &Pool,
+    ) -> Result<DynReader, DynModelError> {
+        let mut reader = DynReader::person();
+        for table in query.tables() {
+            if may(&format!("{table}.view")) {
+                if let Some(view) = api.served(table.as_str(), pool).await? {
+                    reader = reader.may_view(&view);
+                }
+            }
+        }
+        Ok(reader)
+    }
+}
+
+// use rustango_dynmodels::{DynIdent, DynModelError, DynQuerySpec, DynReader, DynRefresh, TableEditor};
+mod b_ff418843 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynIdent, DynModelError, DynQuerySpec, DynReader, DynRefresh, TableEditor};
+
+    pub async fn keep(tables: &TableEditor, q: &DynQuerySpec) -> Result<DynRefresh, DynModelError> {
+        let name = DynIdent::new("ud_spent")?;
+        tables.create_summary(&name, q, "Spent by customer", &DynReader::app()).await?;
+        // It is empty until the first refresh.
+        tables.refresh(&name).await
+    }
+}
+
+// use rustango::jobs::{JobError, JobRegistry, JobSink};
+mod b_47e36fc4 {
+    use crate::prelude::*;
+    use rustango::jobs::{JobError, JobRegistry, JobSink};
+    use rustango_dynmodels::RefreshSummary;
+
+    pub async fn refresh_later<Q: JobRegistry + JobSink>(queue: &Q) -> Result<(), JobError> {
+        queue.register::<RefreshSummary>().await;
+        queue.dispatch(&RefreshSummary::new("ud_spent")).await
+    }
+}
+
+// use rustango_dynmodels::{DataLoss, DynExpr, DynIdent, DynModelError, DynQuerySpec, DynReader};
+mod b_63717e87 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DataLoss, DynExpr, DynIdent, DynModelError, DynQuerySpec, DynReader};
+    use rustango_dynmodels::TableEditor;
+
+    pub async fn change_the_view(tables: &TableEditor) -> Result<(), DynModelError> {
+        let view = DynIdent::new("ud_best_customers")?;
+        let orders = DynIdent::new("ud_orders")?;
+        let q = DynQuerySpec::new(orders).count(DynIdent::column("orders")?);
+        tables.change_query(&view, &q, &DynReader::app()).await?;
+        // It holds no rows, so there is nothing to lose.
+        tables.drop_table(&view, DataLoss::Refuse).await?;
+        Ok(())
+    }
+}
+
 // use rustango_dynmodels::{aggregates, DynModelError, ReflectOptions, TableEditor};
 mod b_c838ae20 {
     use crate::prelude::*;
@@ -304,6 +423,54 @@ mod b_44b73bcf {
             .collect();
         // `email` is unique, so it can tell who is who.
         customers.upsert_many(&rows, &["email"], tables.pool()).await
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_26d37b47 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{DynCondition, DynExpr, DynModel, DynModelError};
+
+    /// `true` when the shop had enough.
+    pub async fn take(goods: &DynModel, id: i64, n: i64, pool: &Pool) -> Result<bool, DynModelError> {
+        let set = [
+            ("stock", DynExpr::parse(&format!("stock - {n}"))?),
+            ("sold", DynExpr::parse(&format!("sold + {n}"))?),
+        ];
+        let changed = goods
+            .objects()
+            .filter("id", id)
+            .where_(DynCondition::parse(&format!("stock >= {n}"))?)
+            .update(&set, pool)
+            .await?;
+        Ok(changed == 1)
+    }
+}
+
+// use rustango::sql::{atomic, Pool};
+mod b_bc694185 {
+    use crate::prelude::*;
+    use rustango::sql::{atomic, Pool};
+    use rustango_dynmodels::{DynExpr, DynModel, DynModelError};
+    use serde_json::json;
+
+    /// `false` when no pen is left; then no order is written.
+    pub async fn buy_a_pen(goods: &DynModel, orders: &DynModel, pool: &Pool) -> Result<bool, DynModelError> {
+        let (goods, orders, on) = (goods.clone(), orders.clone(), pool.clone());
+        atomic(pool, move |_tx| {
+            Box::pin(async move {
+                let set = [("stock", DynExpr::parse("stock - 1")?)];
+                let pens = goods.objects().filter("id", 1_i64).filter("stock__gte", 1_i64);
+                if pens.update(&set, &on).await? == 0 {
+                    return Ok(false);
+                }
+                let order = json!({"goods_id": 1, "qty": 1});
+                orders.insert(order.as_object().unwrap(), &on).await?;
+                Ok(true)
+            })
+        })
+        .await
     }
 }
 
@@ -452,6 +619,25 @@ mod b_53d5fb2c {
         // GET /api/tables/ud_customers, with the permission `ud_customers.view`.
         let specs = DynSpecs::new::<DynTable>("ud_")?;
         Ok(DynRouter::new(specs).tenant_router("/api/tables").require_auth(logins))
+    }
+}
+
+// use rustango::sql::Pool;
+mod b_a90a0ce4 {
+    use crate::prelude::*;
+    use rustango::sql::Pool;
+    use rustango_dynmodels::{DynModel, DynModelError, DynRow, DynSpecs, ReflectOptions};
+
+    pub async fn all_goods(specs: &DynSpecs, pool: &Pool) -> Result<Vec<DynRow>, DynModelError> {
+        let Some((spec, _version)) = specs.load("ud_goods", pool).await? else {
+            return Ok(Vec::new()); // There is no such table.
+        };
+        let goods = DynModel::from_spec(&spec, ReflectOptions::default(), pool).await?;
+        match goods.objects().fetch(pool).await {
+            // The table changed since `load`: load it again, or answer 503.
+            Err(e) if e.table_changed() => Err(e),
+            rows => rows,
+        }
     }
 }
 

@@ -1405,6 +1405,10 @@ pub struct ModelSchema {
     /// # fn main() {}
     /// ```
     pub table_schema: Option<&'static str>,
+    /// A short hash of a runtime model's columns, written beside its table: a
+    /// server with a statement prepared for the old column types must not use
+    /// it for the new ones.
+    pub(crate) shape: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     /// App label from `#[rustango(app = "blog")]`. When `None`,
@@ -1527,9 +1531,6 @@ pub struct ModelSchema {
     /// another team, pipeline or legacy database that you want to
     /// query but not re-create.
     pub managed: bool,
-    /// Only a model made at run time has one: a short hash of its columns,
-    /// hex digits, written beside the table in SQL.
-    pub(crate) runtime_shape: Option<&'static str>,
     /// `db_table_comment`: free text attached to
     /// the table, from `#[rustango(db_table_comment = "free text")]`.
     /// The migration writer emits it per dialect:
@@ -1788,6 +1789,7 @@ impl ModelSchema {
             name,
             table,
             table_schema: None,
+            shape: None,
             fields: &[],
             display: None,
             app_label: None,
@@ -1808,7 +1810,6 @@ impl ModelSchema {
             verbose_name: None,
             verbose_name_plural: None,
             managed: true,
-            runtime_shape: None,
             db_table_comment: None,
             default_related_name: None,
             base_manager_name: None,
@@ -3163,6 +3164,7 @@ impl ModelSchema {
             name,
             table,
             table_schema,
+            shape: None,
             fields,
             display,
             app_label,
@@ -3183,7 +3185,6 @@ impl ModelSchema {
             verbose_name,
             verbose_name_plural,
             managed,
-            runtime_shape: None,
             db_table_comment,
             default_related_name,
             base_manager_name,

@@ -1,15 +1,24 @@
-//! The stored models: an object's spec, what changed when, and the imports.
+//! The stored models: an object's spec, what changed when, and how far a job is.
 
 use chrono::{DateTime, Utc};
 use rustango::{Auto, Model, TextEnum};
 use serde_json::Value;
 
-use crate::{DynModelError, DynModelSpec};
+use crate::{DynModelError, DynModelSpec, DynSource};
 
 /// The one format this version writes and reads.
 pub(crate) const FORMAT: i32 = 1;
-/// The one kind of object this version knows.
-pub(crate) const TABLE: &str = "table";
+/// The kinds of objects this version knows: a table, a view, a summary table.
+pub(crate) const KINDS: [&str; 3] = ["table", "view", "summary"];
+
+/// The kind of what `spec` describes.
+pub(crate) fn kind_of(spec: &DynModelSpec) -> &'static str {
+    match &spec.source {
+        None => KINDS[0],
+        Some(DynSource::View(_)) => KINDS[1],
+        Some(DynSource::Summary(_)) => KINDS[2],
+    }
+}
 
 /// Where an object stands.
 #[derive(TextEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +27,8 @@ pub(crate) const TABLE: &str = "table";
 pub enum DynState {
     /// The table exists, as its spec says.
     Ready,
-    /// A change began and did not end; the table is not served.
+    /// A change began and did not end. The old shape is served while the table
+    /// still has it, else the answer is 503.
     Pending,
     /// The table is gone; the row keeps its version number.
     Dropped,
@@ -41,7 +51,7 @@ pub struct DynTable {
     pub id: Auto<i64>,
     #[rustango(max_length = 63, unique)]
     pub name: String,
-    /// `table`; a text, so a newer version's kind still reads.
+    /// `table`, `view` or `summary`; a text, so a newer version's kind still reads.
     #[rustango(max_length = 16)]
     pub kind: String,
     /// The format of [`Self::spec`], read before it.
@@ -54,8 +64,8 @@ pub struct DynTable {
     pub version: i64,
     /// A [`DynModelSpec`].
     pub spec: Value,
-    /// For a kind made from a query; a table has none.
-    pub query: Option<Value>,
+    /// The server's own text of each formula, to see one changed by hand.
+    pub formulas: Option<Value>,
     /// The change that began, until it ends.
     pub pending: Option<Value>,
     #[rustango(auto_now_add)]
@@ -70,13 +80,13 @@ impl DynTable {
         Self {
             id: Auto::default(),
             name: name.to_owned(),
-            kind: TABLE.to_owned(),
+            kind: KINDS[0].to_owned(),
             format: FORMAT,
             label: String::new(),
             state: DynState::Dropped,
             version: 0,
             spec: Value::Object(serde_json::Map::new()),
-            query: None,
+            formulas: None,
             pending: None,
             created_at: Auto::default(),
             updated_at: Auto::default(),
@@ -97,7 +107,7 @@ impl DynTable {
 
 /// The one test of a stored kind and format, made before the spec is read.
 fn known(table: &str, kind: &str, format: i64) -> Result<(), DynModelError> {
-    if kind == TABLE && format == i64::from(FORMAT) {
+    if KINDS.contains(&kind) && format == i64::from(FORMAT) {
         return Ok(());
     }
     Err(DynModelError::UnknownFormat {
@@ -110,7 +120,7 @@ impl crate::DynSpecSource for DynTable {
     const LABEL_FIELD: Option<&'static str> = Some("label");
     const GATE_FIELDS: &'static [&'static str] = &["state", "kind", "format"];
 
-    /// Only a ready table is served, and none of an unknown format.
+    /// Every table that was not dropped, and none of an unknown format.
     fn servable(name: &str, row: &serde_json::Map<String, Value>) -> Result<bool, DynModelError> {
         use rustango::core::TextEnum as _;
         let text = |f: &str| row.get(f).and_then(Value::as_str).unwrap_or_default();
@@ -119,7 +129,12 @@ impl crate::DynSpecSource for DynTable {
         }
         let format = row.get("format").and_then(Value::as_i64);
         known(name, text("kind"), format.unwrap_or_default())?;
-        Ok(text("state") == DynState::Ready.as_str())
+        Ok(true)
+    }
+
+    fn changing(row: &serde_json::Map<String, Value>) -> bool {
+        use rustango::core::TextEnum as _;
+        row.get("state").and_then(Value::as_str) == Some(DynState::Pending.as_str())
     }
 }
 
@@ -228,8 +243,30 @@ pub struct DynUpload {
     pub updated_at: Auto<DateTime<Utc>>,
 }
 
+/// The last refresh of one summary table.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "dyn_refresh", app = "dyn", access = "never")]
+#[non_exhaustive]
+pub struct DynRefresh {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    /// The id of its [`DynTable`].
+    #[rustango(unique)]
+    pub summary_id: i64,
+    /// When the last one began.
+    pub started_at: Option<DateTime<Utc>>,
+    /// When the rows that are there were written; `None` when none are.
+    pub finished_at: Option<DateTime<Utc>>,
+    pub row_count: Option<i64>,
+    /// Set while the last refresh is a failed one; the older rows are kept.
+    pub failed_at: Option<DateTime<Utc>>,
+    #[rustango(max_length = 500)]
+    pub error: Option<String>,
+}
+
 // Their rows stay when `flush` empties the app: the live tables do too.
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_table"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_change"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_import"));
 rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_upload"));
+rustango::inventory::submit!(rustango::__dynmodels::RegisterOfTables::new("dyn_refresh"));

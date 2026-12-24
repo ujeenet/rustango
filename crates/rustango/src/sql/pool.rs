@@ -1930,6 +1930,24 @@ pub(crate) fn tenant_schema_of(pool: &Pool) -> Option<String> {
     })
 }
 
+/// The tenant a pool belongs to, from its tag: its schema or database. No tag
+/// tells a tenant's SQLite file from another, so each file counts as one.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn tenant_of(pool: &Pool) -> Option<String> {
+    #[cfg(feature = "sqlite")]
+    #[allow(irrefutable_let_patterns)]
+    if let Pool::Sqlite(p) = pool {
+        let options = p.connect_options();
+        return Some(format!("file {}", options.get_filename().display()));
+    }
+    pool.with_role(|r| match r {
+        #[cfg(feature = "postgres")]
+        Some(PoolRole::Tenant(TenantPlace::Schema(s))) => Some(format!("schema {s}")),
+        Some(PoolRole::Tenant(TenantPlace::Database(d))) => Some(format!("database {d}")),
+        _ => None,
+    })
+}
+
 impl TenantPlace {
     /// The schema or database name.
     pub(crate) fn name(&self) -> &str {

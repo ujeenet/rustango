@@ -166,14 +166,15 @@ A model is built in this order, and stops at the first refusal:
    [query-only](#tables-without-a-single-key-column).
 4. **Interning.** Each distinct shape becomes one `&'static ModelSchema`,
    shared by every pool with the same shape. New shapes stop at a 16 MiB
-   budget (`InternLimit`); known shapes keep serving.
+   budget (`InternLimit`), and one tenant's stop when it has as much as is still
+   free (`TenantLimit`); known shapes keep serving.
 
 ## From a spec
 
 A **spec** is a description of a table, written as data. Use it when your
 customers design their own tables: you keep one spec per table as a row in your
-database. A spec has no schema, soft-delete or "not secret" field; those are
-code decisions.
+database. A spec has no schema or "not secret" field; those are code decisions.
+`soft_delete` names the column that marks deleted rows, as the option does.
 
 ```rust
 use rustango_dynmodels::{DynModel, DynModelSpec, ReflectOptions};
@@ -264,6 +265,11 @@ async fn work(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
   is an error. Send a fractional decimal as a string (`"12.50"`).
 - `insert_many`, `upsert_many` and `objects().filter(…).update(&patch, pool)`
   write [many rows at once](data-warehouse.md#many-rows-at-once).
+- "Take 3 from stock if there are at least 3", in one statement:
+  `objects().where_(DynCondition::parse("stock >= 3")?).update(&[("stock", DynExpr::parse("stock - 3")?)], pool)`
+  gives how many rows changed ([the whole story](data-warehouse.md#take-three-from-stock)).
+- `model.schema()` works in the ORM's own queries (`UpdateQuery`, `SelectQuery`) on the tenant's pool or a transaction
+  of it, with a database or a schema for each tenant.
 - `join` and `left_join` read [columns of a related table](data-warehouse.md#join-two-tables).
 - Soft-deleted rows are hidden. Only `DynModel::delete(pk)` (and the REST
   DELETE) stamps the column; `DynQuerySet::delete` removes the matching rows
@@ -306,7 +312,8 @@ async fn split(orders: &DynModel, pool: &Pool) -> Result<(), Box<dyn std::error:
 
 In your own handler, `?` turns a `DynModelError` into an `ApiError`: a missing
 table is a 404, an unknown field or a bad value is a 400, too many different
-tables and fields in one process (`InternLimit`) is a 503, and the rest is a 500
+tables and fields in one process (`InternLimit`, `TenantLimit`) is a 503, a table that changes right now
+(`e.table_changed()`) is a 503 with `Retry-After`, and the rest is a 500
 with no detail for the client.
 
 ```rust
@@ -755,6 +762,7 @@ codenames of every table in `rustango_permissions`. You may call it again.
 | `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`, `KeyType`). |
 | `UnknownField` | A field the model does not have. |
 | `InternLimit` | The 16 MiB budget for new shapes is spent. |
+| `TenantLimit` | One tenant has its share of that budget. Its known shapes and the other tenants go on; a restart makes room. |
 | `NotFilterable` | A plain filter, order or group on a JSON, binary or PostgreSQL-only column, or a total that does not take the column's type, such as `sum` of text. |
 | `Totals { why }` | Totals that cannot be built (`why` is a `TotalsError`): `NoGroupColumn` (`values(&[])`), `NoTotal` (no `annotate`), `DuplicateName`, `UnknownOrderKey`, `UnknownAlias`, `Having` (the operator or value does not fit the total). |
 | `WrongTarget` | The pool is not the one the model was read from. |
@@ -766,7 +774,8 @@ codenames of every table in `rustango_permissions`. You may call it again.
 | `Undecided` | A view with an action that has no codename and is not public. |
 | `ConsoleInstalled` | A second `Console::install` in one process. |
 | `SearchOnDelete` | `delete` on a query set that uses `search`. |
-| `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
+| `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl`, `TooSlow` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
+| `ReadOnly` | A write to a view or a summary table: its rows come from a query. |
 | `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |
 
 Over REST, a refused or unknown table is the same 404 as a path nothing
