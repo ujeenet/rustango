@@ -6,10 +6,11 @@ use std::sync::Arc;
 use axum::extract::{FromRequestParts as _, RawPathParams};
 use axum::http::request::Parts;
 
+use super::app_heading::heading_of;
 use super::errors::AdminError;
 use super::urls::{AppState, StateSource};
 use crate::__dynmodels::{admin_tables, AdminTableError, AdminTableName, AdminTables};
-use crate::core::{ModelSchema, Relation};
+use crate::core::{FieldSchema, ModelSchema, Relation};
 
 /// What the add-on found for one request; empty for a registered table.
 #[derive(Clone, Default)]
@@ -34,6 +35,22 @@ impl RuntimeTables {
         self.page.map(|(_, lister)| lister)
     }
 
+    /// The links of `model`, this page's runtime table, to a table the user
+    /// may not view.
+    pub(crate) fn hidden_links(&self, model: &ModelSchema, state: &AppState) -> Vec<&'static str> {
+        let Some((page, _)) = self.page.filter(|(m, _)| m.table == model.table) else {
+            return Vec::new();
+        };
+        let hidden = |f: &&FieldSchema| match f.relation {
+            Some(Relation::Fk { to, .. } | Relation::O2O { to, .. }) => !state.is_visible(to),
+            _ => false,
+        };
+        page.scalar_fields()
+            .filter(hidden)
+            .map(|f| f.name)
+            .collect()
+    }
+
     /// Add the tables this user may view to the sidebar, under the lister's
     /// heading, which a user without the lister's page has too.
     pub(crate) fn list_in(
@@ -42,21 +59,20 @@ impl RuntimeTables {
         state: &AppState,
         active: Option<&str>,
     ) {
-        let Some(heading) = admin_tables().map(AdminTables::heading) else {
+        let Some(lister) = finder(state).map(AdminTables::listed_by) else {
             return;
         };
+        let heading = heading_of(lister.app_label.unwrap_or_default());
         let seen = self.names.iter().filter(|t| state.is_visible(&t.name));
-        let entries: Vec<_> = seen
-            .take(SIDEBAR)
-            .map(|t| {
-                serde_json::json!({
-                    "name": t.label,
-                    "label": t.label,
-                    "table": t.name,
-                    "active": active == Some(t.name.as_str()),
-                })
-            })
+        let mut entries: Vec<_> = seen
+            .map(|t| entry(&t.label, &t.name, active == Some(t.name.as_str())))
             .collect();
+        // Cut only for who has the page with the rest.
+        if entries.len() > SIDEBAR && state.is_visible(lister.table) {
+            let more = format!("{} more: see all tables", entries.len() - SIDEBAR);
+            entries.truncate(SIDEBAR);
+            entries.push(entry(&more, lister.table, false));
+        }
         if entries.is_empty() {
             return;
         }
@@ -91,12 +107,24 @@ impl RuntimeTables {
 /// The most tables the sidebar lists; the page "Tables" has them all.
 const SIDEBAR: usize = 50;
 
-/// The heading of the group `models` is in, when it holds the tables' lister.
-pub(crate) fn heading(models: &[&'static crate::core::ModelEntry]) -> Option<&'static str> {
-    let tables = admin_tables()?;
-    let lister = tables.listed_by().table;
-    let here = models.iter().any(|e| e.schema.table == lister);
-    here.then(|| tables.heading())
+fn entry(label: &str, table: &str, active: bool) -> serde_json::Value {
+    serde_json::json!({ "name": label, "label": label, "table": table, "active": active })
+}
+
+/// The codenames of the runtime tables on `pool`, for a command.
+#[cfg(feature = "admin-staff")]
+pub(crate) async fn codenames_on(
+    pool: &crate::sql::Pool,
+) -> Result<std::collections::BTreeSet<String>, AdminTableError> {
+    let Some(tables) = admin_tables() else {
+        return Ok(std::collections::BTreeSet::new());
+    };
+    let names = tables.names(pool).await?.into();
+    let found = RuntimeTables {
+        names,
+        ..RuntimeTables::default()
+    };
+    Ok(found.codenames(|_| true))
 }
 
 /// The add-on's finder, when this admin's database has its tables.

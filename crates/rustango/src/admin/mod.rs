@@ -42,6 +42,7 @@
 pub mod access;
 mod account_guard;
 mod action;
+mod app_heading;
 mod audit;
 mod auth;
 pub mod computed_fields;
@@ -68,6 +69,7 @@ mod notice;
 pub mod queryset_hooks;
 #[cfg(feature = "_dynmodels")]
 mod runtime;
+mod runtime_links;
 pub mod session;
 /// OpenID Connect and social-OAuth login for the admin. The core is
 /// shared with the tenant admin. It signs in by `(provider, sub)` link and
@@ -96,6 +98,7 @@ mod views;
 
 pub use crate::auth::object_permissions::{AdminSuperuserFields, AdminWrite, ObjectPermissionFn};
 pub use action::{ActionCtx, ActionFn};
+pub use app_heading::AdminAppHeading;
 pub use auth::{protect_with_basic_auth, protect_with_csrf};
 pub use computed_fields::{ComputedField, ComputedFieldLinkFn, ComputedFieldRenderFn};
 pub use custom_views::{AdminCustomView, CustomViewFuture, CustomViewHandler};

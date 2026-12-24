@@ -58,6 +58,22 @@ pub struct Shelf {
     pub name: String,
 }
 
+/// Every kind of bulk action.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "ast_draft",
+    admin(actions = "delete_selected, restore_selected, publish, purge")
+)]
+#[allow(dead_code)]
+pub struct Draft {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+    #[rustango(soft_delete)]
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// Goes with its shelf.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "ast_book")]
@@ -211,6 +227,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Own>(pool).await;
     fresh_table::<Pointer>(pool).await;
     fresh_table::<Shelf>(pool).await;
+    fresh_table::<Draft>(pool).await;
     fresh_table::<Book>(pool).await;
 }
 
@@ -1191,6 +1208,54 @@ async fn own_pages_close_the_generic_ones(pool: &Pool) {
     assert!(viewset.is_err(), "a ViewSet served it");
 }
 
+/// The bulk menu has what the server takes from this user, and nothing else.
+async fn the_bulk_menu_offers_only_what_its_user_may_do(pool: &Pool) {
+    use rustango::admin::ActionPerm;
+    let mut draft = Draft {
+        id: Auto::default(),
+        title: "d".into(),
+        deleted_at: None,
+    };
+    draft.insert(pool).await.expect("draft");
+    let id = *draft.id.get().expect("pk");
+    let app = builder(pool)
+        .console_access(ConsoleAccess::AccessAdmin)
+        .register_action("ast_draft", "publish", ActionPerm::Change, |_| {
+            Box::pin(async { Ok(()) })
+        })
+        .register_action("ast_draft", "purge", ActionPerm::Delete, |_| {
+            Box::pin(async { Ok(()) })
+        })
+        .build();
+    let all = ["restore_selected", "publish", "purge", "delete_selected"];
+    // `purge` also needs `change`, as the server has it.
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&["ast_draft.view"], &[]),
+        (&["ast_draft.view", "ast_draft.change"], &all[..2]),
+        (&["ast_draft.view", "ast_draft.delete"], &all[3..]),
+        (
+            &["ast_draft.view", "ast_draft.change", "ast_draft.delete"],
+            &all,
+        ),
+    ];
+    for (rights, offered) in cases {
+        let cookie = login(&app, &staff(pool, "bulk", rights).await).await;
+        let list = get(&app, "/ast_draft", &cookie).await.body;
+        for action in all {
+            let shown = list.contains(&format!(r#"value="{action}""#));
+            assert_eq!(shown, offered.contains(&action), "{rights:?}: {action}");
+            let form = format!("_csrf=t&action={action}&_selected={id}");
+            let sent = send(&app, "POST", "/ast_draft/__action", &form, &cookie).await;
+            assert_eq!(
+                sent.status != StatusCode::FORBIDDEN,
+                shown,
+                "{rights:?}: {action}"
+            );
+        }
+        assert_eq!(list.contains("_selected"), !offered.is_empty(), "{list}");
+    }
+}
+
 /// The edit form shows only what the save takes: no blank inline row without
 /// `add`, no Delete box without `delete`, no way to a page that is refused.
 async fn a_form_offers_only_what_its_user_may_do(pool: &Pool) {
@@ -1253,6 +1318,7 @@ tri_dialect_test!(
     setup: setup,
     scenarios: [
         a_form_offers_only_what_its_user_may_do,
+        the_bulk_menu_offers_only_what_its_user_may_do,
         strict_default_refuses_staff,
         access_admin_needs_the_codename,
         nothing_shared_shows_the_empty_state,

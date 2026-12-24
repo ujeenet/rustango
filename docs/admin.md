@@ -599,11 +599,14 @@ audit log. Without the add-on, nothing changes.
   `ud_parts.change` and `ud_parts.delete`, like any model. Without
   `ud_parts.view` the page is a 404, as if there were no such table.
 - **Sidebar.** The group "Data" has the page **Tables** and up to 50 tables that this
-  person may view. The page **Tables** lists them all.
-- **Links.** The form shows the rows of the linked table by name, if this person may view it.
+  person may view. With more, a last line leads to the page **Tables**, which lists them all.
+- **Links.** The form shows the rows of the linked table by name. If this person may not view
+  that table, the field is closed and says why.
+- **Cost.** Each admin page reads the names of the tables once. Without the console it reads nothing.
 - **`show_only` hides them.** The admin then serves only the tables you name. Name
   each runtime table too, or do not use `show_only`.
-- **Staff.** With `admin-staff`, the permission forms list the codenames of these tables.
+- **Staff.** With `admin-staff`, the permission forms list the codenames of these tables, and
+  `create-admin-role --perm ud_parts.view` takes them.
 
 ---
 
