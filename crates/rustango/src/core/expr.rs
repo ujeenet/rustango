@@ -340,6 +340,9 @@ pub enum ScalarFn {
     /// `LENGTH(s)` — string length. Chars on PG and on SQLite `TEXT`,
     /// but bytes on MySQL, where `CHAR_LENGTH` counts chars.
     Length,
+    /// The characters of a text on every database; for `__dynmodels`.
+    #[doc(hidden)]
+    CharLength,
     /// `CONCAT(a, b, …)` — string concatenation. SQLite emits
     /// `a || b || …`, the only form that works before 3.44. All three
     /// dialects return NULL when any operand is NULL.

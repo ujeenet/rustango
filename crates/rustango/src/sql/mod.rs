@@ -118,7 +118,9 @@ pub(crate) use writers::queue::compile_value_rows;
 pub use writers::DeletePlan;
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 #[cfg(feature = "_dynmodels")]
-pub(crate) use writers::{inline_condition, inline_expr, COLUMN_SLOT};
+pub(crate) use writers::{
+    compile_fill, create_view, drop_view, inline_condition, inline_expr, inline_query, COLUMN_SLOT,
+};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};

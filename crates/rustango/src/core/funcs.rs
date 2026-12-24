@@ -127,7 +127,7 @@ pub fn abs(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Abs, arg)
 }
 
-/// `CEIL(arg)` — ceiling. Emits `CEIL` on all three; SQLite needs 3.35+.
+/// `CEIL(arg)` — ceiling. SQLite has no `CEIL` in every build, so it gets `ROUND`.
 #[must_use]
 pub fn ceil(arg: impl Into<Expr>) -> Expr {
     unary(ScalarFn::Ceil, arg)

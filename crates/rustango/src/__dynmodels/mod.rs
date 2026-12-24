@@ -29,7 +29,8 @@ mod ddl;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod web;
 pub use ddl::{
-    apply_change, column_slot, ChangeError, Changer, DdlTarget, Found, ObjectChange, TableChange,
+    answer_cell, apply_change, char_length, column_slot, query_slot, server_version, table_slot,
+    ChangeError, Changer, DdlTarget, Found, StoredQuery, TableChange, ViewChange,
 };
 #[cfg(feature = "tenancy")]
 pub use web::owner_column;
@@ -107,6 +108,15 @@ impl Cell<'static> {
     }
 }
 
+fn row_cells<'a>(cells: &[Cell<'a>]) -> Vec<RowCell<'a>> {
+    let cell = |c: &Cell<'a>| RowCell {
+        field: c.field,
+        label: c.label,
+        key: c.key,
+    };
+    cells.iter().map(cell).collect()
+}
+
 /// An executor on the pin's own pool. Each statement names the tenant's schema.
 pub struct Pinned<E> {
     exec: E,
@@ -123,16 +133,45 @@ impl<'c, E: SqlExecutor<'c>> Pinned<E> {
         query: &SelectQuery,
         cells: &[Cell<'_>],
     ) -> Result<Vec<Value>, ExecError> {
-        let cells: Vec<_> = cells
-            .iter()
-            .map(|c| RowCell {
-                field: c.field,
-                label: c.label,
-                key: c.key,
-            })
-            .collect();
-        let run = crate::sql::cells_as_json_strict_on(self.exec, query, &cells);
+        let cells = row_cells(cells);
+        let run =
+            crate::sql::cells_as_json_strict_on(self.exec, |d| d.compile_select(query), &cells);
         in_tenant_schema(self.schema, run).await
+    }
+
+    /// The first rows of a view's or a summary table's query, before it is saved.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn answer(
+        self,
+        query: &AggregateQuery,
+        cells: &[Cell<'_>],
+    ) -> Result<Vec<Value>, ExecError> {
+        let cells = row_cells(cells);
+        let run =
+            crate::sql::cells_as_json_strict_on(self.exec, |d| d.compile_aggregate(query), &cells);
+        in_tenant_schema(self.schema, run).await
+    }
+
+    /// Insert every row `query` gives into `target`; returns how many.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn fill(
+        self,
+        target: &'static ModelSchema,
+        columns: &[&str],
+        query: &AggregateQuery,
+    ) -> Result<u64, ExecError> {
+        in_tenant_schema(self.schema, async move {
+            let render =
+                |d: &dyn crate::sql::Dialect| crate::sql::compile_fill(d, target, columns, query);
+            let stmt = self.exec.render(render)?;
+            let (sql, params) = stmt.into_parts();
+            crate::sql::executor::write_on(self.exec, &sql, params).await
+        })
+        .await
     }
 
     /// # Errors
@@ -454,6 +493,17 @@ pub struct MappedType {
 }
 
 impl LiveTable {
+    /// Nothing but a name, of a view.
+    fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            fks: Vec::new(),
+            checks: Vec::new(),
+        }
+    }
+
     fn of(kind: DialectKind, t: catalog::LiveTable) -> Self {
         let indexes = t.indexes;
         let unique = |c: &catalog::LiveColumn| {

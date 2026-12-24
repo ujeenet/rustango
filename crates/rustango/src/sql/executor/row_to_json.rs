@@ -544,14 +544,17 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
     .await
 }
 
-/// Rows of `query` as `cells` on any executor; a bad cell is an error.
+/// The rows of the statement `render` gives as `cells`, on any executor; a bad
+/// cell is an error.
 #[cfg(feature = "_dynmodels")]
 pub(crate) async fn cells_as_json_strict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
-    query: &SelectQuery,
+    render: impl FnOnce(
+        &dyn crate::sql::Dialect,
+    ) -> Result<crate::sql::CompiledStatement, crate::sql::SqlError>,
     cells: &[Cell<'_>],
 ) -> Result<Vec<serde_json::Value>, ExecError> {
-    let stmt = exec.render(|d| d.compile_select(query))?;
+    let stmt = exec.render(render)?;
     run_on(exec, &stmt.sql, stmt.params, move |row| {
         let cells = cells.iter().copied();
         match row {
