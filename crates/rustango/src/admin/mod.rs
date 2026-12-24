@@ -66,6 +66,8 @@ mod login_view;
 mod manage_admin;
 mod notice;
 pub mod queryset_hooks;
+#[cfg(feature = "_dynmodels")]
+mod runtime;
 pub mod session;
 /// OpenID Connect and social-OAuth login for the admin. The core is
 /// shared with the tenant admin. It signs in by `(provider, sub)` link and

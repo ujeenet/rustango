@@ -549,7 +549,9 @@ impl DynRouter {
             // Refused looks like unknown: no table oracle.
             Ok(None) => return seam::not_found(),
             Err(e) if e.is_unknown_table() => return seam::not_found(),
-            Err(e @ DynModelError::InternLimit { .. }) => return ApiError::from(e).into_response(),
+            Err(e @ (DynModelError::InternLimit { .. } | DynModelError::UnknownFormat { .. })) => {
+                return ApiError::from(e).into_response()
+            }
             // A resolver's or a view's failure is the server's, never the client's.
             Err(e) => {
                 return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e).into_response();
@@ -695,7 +697,7 @@ async fn pin_of(source: &Source, parts: &Parts) -> Result<RequestPin, Response> 
 }
 
 #[cfg(feature = "tenancy")]
-fn refused(why: seam::RequestRefused) -> Response {
+pub(crate) fn refused(why: seam::RequestRefused) -> Response {
     match why {
         seam::RequestRefused::Answer(resp) => resp,
         seam::RequestRefused::Untagged { tenant } => {
@@ -710,9 +712,10 @@ impl From<DynModelError> for ApiError {
     fn from(e: DynModelError) -> Self {
         match e {
             e if e.is_unknown_table() => Self::not_found("not found"),
-            DynModelError::InternLimit { .. } => {
-                Self::logged(StatusCode::SERVICE_UNAVAILABLE, LOG, e)
-            }
+            DynModelError::InternLimit { .. }
+            | DynModelError::UnknownFormat { .. }
+            | DynModelError::HalfDone { .. }
+            | DynModelError::Busy { .. } => Self::logged(StatusCode::SERVICE_UNAVAILABLE, LOG, e),
             // Fixed text: the field list is the server's, and the table name is not the client's to learn.
             DynModelError::UnknownField { .. } => Self::bad_request("unknown field"),
             DynModelError::Form(_) | DynModelError::NotFilterable { .. } => {

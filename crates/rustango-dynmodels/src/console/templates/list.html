@@ -1,0 +1,32 @@
+<section class="card list-card" aria-label="Tables">
+  <div class="card-head">
+    <h2>Tables <span class="count-badge">{{ rows | length }}</span></h2>
+    {% if may_add %}<a class="btn btn-primary btn-sm ml-auto" href="{{ base }}/new">New table</a>{% endif %}
+  </div>
+  {% if rows | length == 0 %}
+  <div class="empty">
+    <h2>No tables yet</h2>
+    <p>Make a table for anything you want to keep: customers, orders, parts. You choose its columns, then add rows.</p>
+    {% if may_add %}<div class="actions"><a class="btn btn-primary" href="{{ base }}/new">Make the first table</a></div>{% endif %}
+  </div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">Table</th><th scope="col">Name in the database</th><th scope="col">Columns</th><th scope="col">State</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    {% for t in rows %}
+      <tr>
+        <td data-label="Table"><a href="{{ base }}/{{ t.id }}">{{ t.label }}</a></td>
+        <td data-label="Name in the database"><code>{{ t.name }}</code></td>
+        <td data-label="Columns">{% if t.columns is number %}{{ t.columns }}{% else %}<span class="faint">Unknown</span>{% endif %}</td>
+        <td data-label="State">{% if t.ready %}<span class="badge b-success">Ready</span>{% else %}<span class="badge b-warning">Not finished</span>{% endif %}</td>
+        <td class="col-actions">{% if t.rows_url %}<a class="btn-row-action" href="{{ t.rows_url }}">Rows</a>{% endif %} <a class="btn-row-action" href="{{ base }}/{{ t.id }}">Open</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>

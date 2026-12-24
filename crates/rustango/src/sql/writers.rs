@@ -97,6 +97,9 @@ pub(super) struct Sql<'d> {
     in_list: Option<(&'static str, usize)>,
     /// Binds spent on short `IN` lists; see [`Dialect::short_in_list`].
     short_in: usize,
+    /// Set for DDL, which takes no binds: values go inline, and this holds
+    /// why the first one could not.
+    literals: Option<Option<&'static str>>,
     /// The model whose columns open the result set; see [`super::compiled::LeadingColumns`].
     leading: Option<&'static ModelSchema>,
 }
@@ -188,6 +191,7 @@ impl<'d> Sql<'d> {
             alias_error: None,
             in_list: None,
             short_in: 0,
+            literals: None,
             leading: None,
         }
     }
@@ -216,6 +220,7 @@ impl<'d> Sql<'d> {
             alias_error: None,
             in_list: None,
             short_in: 0,
+            literals: None,
             leading: None,
         }
     }
@@ -480,12 +485,31 @@ impl<'d> Sql<'d> {
             SqlValue::Decimal(_) => Some(|d, s, p| d.write_decimal_param(s, p)),
             _ => None,
         };
-        self.params.push(value);
-        let n = self.params.len();
-        match wrap {
-            None => self.d.push_placeholder(&mut self.sql, n),
-            Some(wrap) => wrap(self.d, &mut self.sql, &self.d.placeholder(n)),
+        if wrap.is_none() && self.literals.is_none() {
+            self.params.push(value);
+            self.d.push_placeholder(&mut self.sql, self.params.len());
+            return;
         }
+        let p = self.bind_bare(value);
+        match wrap {
+            None => self.sql.push_str(&p),
+            Some(wrap) => wrap(self.d, &mut self.sql, &p),
+        }
+    }
+
+    /// Add `value` to the bind list and return its bare placeholder, or its
+    /// text when values go inline.
+    pub(super) fn bind_bare(&mut self, value: SqlValue) -> String {
+        if let Some(refused) = &mut self.literals {
+            match super::literal::write(self.d, &value) {
+                Ok(text) => return text,
+                Err(why) => {
+                    refused.get_or_insert(why);
+                }
+            }
+        }
+        self.params.push(value);
+        self.d.placeholder(self.params.len())
     }
 
     /// [`Self::push_param_typed`] with no cast, for values whose
@@ -6101,8 +6125,7 @@ pub(super) fn write_where_with_search(
             if i > 0 {
                 b.sql.push_str(" OR ");
             }
-            b.params.push(SqlValue::String(pattern.clone()));
-            let placeholder = b.d.placeholder(b.params.len());
+            let placeholder = b.bind_bare(SqlValue::String(pattern.clone()));
             let qualified = render_qualified_col(b, col);
             let ty = model.and_then(|m| m.field_by_column(col)).map(|f| f.ty);
             b.d.write_ilike_typed(&mut b.sql, &qualified, ty, &placeholder, false);
@@ -6166,6 +6189,26 @@ fn like_to_glob(pattern: &str, escaped: bool) -> String {
         }
     }
     out
+}
+
+/// `expr` with its values inline, for DDL. Every value goes through
+/// [`Sql::bind_bare`], so one that stays a bind fails here.
+///
+/// # Errors
+/// Why a value cannot be written, or what the writer refuses.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn inline_condition(
+    d: &dyn Dialect,
+    expr: &WhereExpr,
+    model: &'static ModelSchema,
+) -> Result<String, String> {
+    let mut b = Sql::new(d);
+    b.literals = Some(None);
+    write_where_expr(&mut b, expr, Some(model)).map_err(|e| e.to_string())?;
+    match (b.literals.flatten(), b.params.is_empty()) {
+        (None, true) => Ok(b.sql),
+        (why, _) => Err(why.unwrap_or("a value stayed a bind").to_owned()),
+    }
 }
 
 pub(super) fn write_where_expr(
@@ -6523,8 +6566,7 @@ fn write_expr_compare(
                     dialect: b.d.name(),
                 });
             };
-            b.params.push(v.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(v.clone());
             let ty = expr_type(b, lhs);
             b.d.write_ilike_typed(&mut b.sql, &lhs_str, ty, &p, matches!(op, Op::NotILike));
             if matches!(op, Op::ILikeEscaped) {
@@ -6806,8 +6848,7 @@ fn write_lhs_op(
                 simple_op(b, &qualified_col, " = ", value.clone(), cast);
                 b.sql.push_str(" AND ");
             }
-            b.params.push(value.clone());
-            let ph = b.d.placeholder(b.params.len());
+            let ph = b.bind_bare(value.clone());
             let eq = b.d.exact_text_eq(qualified_col, &ph);
             b.sql.push_str(&eq);
             if by_index {
@@ -6844,8 +6885,7 @@ fn write_lhs_op(
                     op
                 },
             )?;
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             b.d.write_ilike_typed(
                 &mut b.sql,
                 &qualified_col,
@@ -6860,8 +6900,7 @@ fn write_lhs_op(
         Op::Regex | Op::NotRegex | Op::IRegex | Op::NotIRegex => {
             // The builder already checked the pattern is a string.
             require_op(b.d, op)?;
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             b.d.write_regex(
                 &mut b.sql,
                 &qualified_col,
@@ -6873,8 +6912,7 @@ fn write_lhs_op(
         Op::TrigramSimilar | Op::TrigramWordSimilar => {
             // pg_trgm's `%` and `%>`. Postgres only.
             require_op(b.d, op)?;
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             b.d.write_trigram_similar(
                 &mut b.sql,
                 &qualified_col,
@@ -6887,8 +6925,7 @@ fn write_lhs_op(
             // FTS to the schema, so a bare column cannot be searched
             // and they reject this.
             require_op(b.d, op)?;
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             b.d.write_search(&mut b.sql, &qualified_col, &p)?;
         }
         Op::ArrayContains | Op::ArrayContainedBy | Op::ArrayOverlap => {
@@ -6900,8 +6937,7 @@ fn write_lhs_op(
                 return Err(SqlError::ArrayOpRequiresArray);
             }
             require_op(b.d, op)?;
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             let op_str: &'static str = match op {
                 Op::ArrayContains => "@>",
                 Op::ArrayContainedBy => "<@",
@@ -6931,8 +6967,7 @@ fn write_lhs_op(
             } else {
                 None
             };
-            b.params.push(value.clone());
-            let mut p = b.d.placeholder(b.params.len());
+            let mut p = b.bind_bare(value.clone());
             if let Some(ty) = range_cast {
                 p.push_str("::");
                 p.push_str(ty);
@@ -6999,8 +7034,7 @@ fn write_lhs_op(
             let SqlValue::Json(_) = value else {
                 return Err(SqlError::JsonOpRequiresJson);
             };
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             b.d.write_json_contains(&mut b.sql, &qualified_col, &p);
         }
         Op::JsonContainedBy => {
@@ -7008,8 +7042,7 @@ fn write_lhs_op(
             let SqlValue::Json(_) = value else {
                 return Err(SqlError::JsonOpRequiresJson);
             };
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             b.d.write_json_contained_by(&mut b.sql, &qualified_col, &p);
         }
         Op::JsonHasKey => {
@@ -7017,8 +7050,7 @@ fn write_lhs_op(
             let SqlValue::String(_) = value else {
                 return Err(SqlError::JsonKeyRequiresString);
             };
-            b.params.push(value.clone());
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(value.clone());
             b.d.write_json_has_key(&mut b.sql, &qualified_col, &p);
         }
         Op::JsonHasAnyKey | Op::JsonHasAllKeys => {
@@ -7046,12 +7078,13 @@ fn try_json_eq(b: &mut Sql<'_>, lhs: &str, op: Op, value: &SqlValue) -> bool {
     let (Op::Eq | Op::Ne, SqlValue::Json(_)) = (op, value) else {
         return false;
     };
-    let p = b.d.placeholder(b.params.len() + 1);
+    let binds = b.params.len();
+    let p = b.bind_bare(value.clone());
     let mut out = String::new();
     if !b.d.write_json_eq(&mut out, lhs, &p, matches!(op, Op::Ne)) {
+        b.params.truncate(binds);
         return false;
     }
-    b.params.push(value.clone());
     b.sql.push_str(&out);
     true
 }
@@ -7096,8 +7129,7 @@ fn push_qualified(d: &dyn Dialect, out: &mut String, table: Option<&str>, column
 fn bind_param_list(b: &mut Sql<'_>, values: &[SqlValue]) -> Vec<String> {
     let mut out = Vec::with_capacity(values.len());
     for v in values {
-        b.params.push(v.clone());
-        out.push(b.d.placeholder(b.params.len()));
+        out.push(b.bind_bare(v.clone()));
     }
     out
 }

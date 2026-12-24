@@ -1646,8 +1646,7 @@ fn write_mysql_bulk_update(
             " UNION ALL SELECT "
         });
         for (i, val) in row.enumerate() {
-            b.params.push(val);
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(val);
             let sep = if i > 0 { ", " } else { "" };
             my.push_str(sep);
             my.push_str(&p);

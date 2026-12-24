@@ -36,6 +36,7 @@ and module-scope registration macros.
 - [Inlines](#inlines) · [Bulk actions](#bulk-actions) · [Audit trail](#audit-trail)
 - [Computed columns & custom filters](#computed-columns-and-custom-filters)
 - [Custom views, querysets & permissions](#custom-views-querysets-and-permissions)
+- [Tables made at run time](#tables-made-at-run-time)
 - [Authentication](#authentication) · [Staff access](#staff-access) · [Theming & branding](#theming-and-branding)
 - [`Builder` reference](#builder-reference) · [Routes reference](#routes-reference)
 - [The model reference (`__docs`)](#the-model-reference) · [Try the example](#try-the-example)
@@ -586,6 +587,24 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
 
 ---
 
+## Tables made at run time
+
+Your customers may make tables that your code does not know: see
+[runtime models](runtime-models.md#pages-in-the-admin). With the add-on crate
+`rustango-dynmodels` and its feature `console`, the admin shows the rows of such
+a table in its normal pages: the list, the form, delete, bulk delete and the
+audit log. Without the add-on, nothing changes.
+
+- **Rights.** A table `ud_parts` needs `ud_parts.view`, `ud_parts.add`,
+  `ud_parts.change` and `ud_parts.delete`, like any model. Without
+  `ud_parts.view` the page is a 404, as if there were no such table.
+- **Sidebar.** All these tables share one entry: the model that describes them.
+- **`show_only` hides them.** The admin then serves only the tables you name. Name
+  each runtime table too, or do not use `show_only`.
+- **Staff.** With `admin-staff`, the permission forms list the codenames of these tables.
+
+---
+
 ## Authentication
 
 By default the admin is **open** — anyone who can reach it can use it. Gate it in
@@ -905,7 +924,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `audit_url(u)` | Path of the activity/audit view. Default `/__audit`. |
 | `static_url(u)` | Prefix for embedded assets (favicon, logo). Default `/__static__`. The bare admin serves a path prefix under its mount. |
 | `change_password_url(u)` | Path of the self-serve password-change page (adds the sidebar link). |
-| `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden. |
+| `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden, [tables made at run time](#tables-made-at-run-time) too. |
 | `read_only([tables])` | Render those tables but forbid create/edit/delete. |
 | `read_only_all()` | Mark **every** table read-only. |
 | `count_cap(n)` | Most rows a list or the audit log counts (default 10 000); above it, "N+ rows". |

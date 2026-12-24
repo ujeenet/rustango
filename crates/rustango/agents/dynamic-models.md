@@ -6,7 +6,7 @@ A dynamic model, also called a runtime model, queries, writes and serves a table
 
 - Use it when customers add their own tables or fields, or for a table of another program.
 - Don't build SQL strings with table or column names: this feature checks the names for you.
-- Don't use it when you know the columns: a normal [model](models.md) is checked by the compiler and has migrations and admin pages. For a legacy table that never changes, `manage inspectdb` writes the struct.
+- Don't use it when you know the columns: a normal [model](models.md) is checked by the compiler and has migrations. For a legacy table that never changes, `manage inspectdb` writes the struct.
 
 ## Cargo feature
 
@@ -16,7 +16,7 @@ Add the crate, with the database your app uses:
 rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
 ```
 
-`viewset` and `DynRouter` need its feature `admin` or `tenancy`.
+`viewset` and `DynRouter` need its feature `admin` or `tenancy`; admin pages need `console`.
 
 ## Example
 
@@ -59,9 +59,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Options
 
 - `ReflectOptions`: `.secret(..)` (never shown, filtered or written), `.read_only(..)`, `.soft_delete("deleted_at")`.
-- No table yet? Create it yourself (`raw_execute_pool`, names through `DynIdent`), then describe it with a `DynModelSpec` and `DynModel::from_spec`. rustango does not create the table: see the guide.
+- No table yet? `TableEditor` makes it from a `DynModelSpec`: see [runtime tables](runtime-tables.md).
 - `DynView::customize(|t| t.page_size(50).cursor_pagination_desc("id"))`: pages, order, throttles, write routes and row filters of a table behind a `DynRouter`.
 - Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
+- Admin pages: once at start `Console::new("ud_")?.install()?`. Page "Tables" makes tables (`dyn_table.view`, `.add`); the maker gets the new table's `{table}.view`, `.add`, `.change`, `.delete`; `sync_permissions(&pool)` lists those of tables made in code.
 - Totals: `values(&[..])` (per group) or `aggregate()` (one row), then `annotate`, `having`, `order_by`, `limit`, `fetch`. Rust only, no REST.
 
 ## Errors
@@ -70,10 +71,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Traps
 
-- Reflect after the migrations ran. A model does not see a later `ALTER TABLE`: reflect again.
-- Writes over HTTP need permission codenames and the crate's `tenancy` feature; without them only a read-only router builds.
+- Reflect after the migrations ran, and again after an `ALTER TABLE`. No signals; a relation is served as its id.
+- Writes over HTTP need permission codenames and the crate's `tenancy` feature; without them only a read-only router builds. A `DynRouter` also needs `.require_auth(..)`, else signed-in admins get 401.
 - In a multi-tenant app pass the tenant's pool, and reflect per tenant if their tables differ.
-- No signals, no admin pages and no relations.
 
 ## Full guide
 

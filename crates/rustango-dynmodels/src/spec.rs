@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::DynIdent;
-use rustango::core::FieldType;
+use super::expr::{DynCondition, DynExpr, DynValue};
+use super::{DynIdent, DynModelError};
+use rustango::core::{FieldSchema, FieldType};
 
 /// The portable field types a spec may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -51,23 +52,238 @@ impl DynType {
 
 /// A table's declared shape. No schema, soft-delete or not-secret field:
 /// those are code decisions ([`ReflectOptions`]).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct DynModelSpec {
     pub table: DynIdent,
     pub columns: Vec<DynColumn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<DynIndex>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<DynCheck>,
 }
 
 impl DynModelSpec {
     #[must_use]
     pub fn new(table: DynIdent, columns: Vec<DynColumn>) -> Self {
-        Self { table, columns }
+        Self {
+            table,
+            columns,
+            indexes: Vec::new(),
+            checks: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn index(mut self, index: DynIndex) -> Self {
+        self.indexes.push(index);
+        self
+    }
+
+    #[must_use]
+    pub fn check(mut self, check: DynCheck) -> Self {
+        self.checks.push(check);
+        self
+    }
+
+    /// The column named `name`.
+    #[must_use]
+    pub fn column(&self, name: &str) -> Option<&DynColumn> {
+        self.columns.iter().find(|c| c.name.as_str() == name)
+    }
+
+    /// The first key column.
+    #[must_use]
+    pub fn key(&self) -> Option<&DynColumn> {
+        self.columns.iter().find(|c| c.primary_key)
     }
 }
 
-/// One declared column; a live column it does not name is left out.
+/// Digits of a decimal column, and how many of them come after the point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DynDecimal {
+    pub digits: u32,
+    pub places: u32,
+}
+
+/// What a row does when the row it points to is deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynOnDelete {
+    /// The delete is refused.
+    Restrict,
+    /// This row is deleted too.
+    Cascade,
+    /// The column becomes empty; it must be nullable.
+    SetNull,
+}
+
+impl DynOnDelete {
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) const fn sql(self) -> &'static str {
+        match self {
+            Self::Restrict => "RESTRICT",
+            Self::Cascade => "CASCADE",
+            Self::SetNull => "SET NULL",
+        }
+    }
+}
+
+/// A foreign key to the primary key of another runtime table. With `unique`
+/// on its column it is a one-to-one relation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DynRef {
+    pub table: DynIdent,
+    pub on_delete: DynOnDelete,
+}
+
+impl DynRef {
+    #[must_use]
+    pub fn new(table: DynIdent, on_delete: DynOnDelete) -> Self {
+        Self { table, on_delete }
+    }
+}
+
+/// What a column holds when an insert does not name it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynDefault {
+    Value(DynValue),
+    /// The time of the insert, for a `DateTime`.
+    Now,
+}
+
+/// How an index is built. Only PostgreSQL has more than `Btree`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DynIndexMethod {
+    #[default]
+    Btree,
+    Hash,
+    Gin,
+    Gist,
+    Brin,
+}
+
+impl DynIndexMethod {
+    #[cfg_attr(not(feature = "tables"), allow(dead_code))]
+    pub(crate) const fn sql(self) -> &'static str {
+        match self {
+            Self::Btree => "btree",
+            Self::Hash => "hash",
+            Self::Gin => "gin",
+            Self::Gist => "gist",
+            Self::Brin => "brin",
+        }
+    }
+}
+
+/// One column of an index.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DynIndexColumn {
+    pub name: DynIdent,
+    /// Kept in the format; no database gets it yet, so it is refused.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub desc: bool,
+}
+
+/// An index over one or more columns.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DynIndex {
+    /// Unique among the names of its database, as PostgreSQL and SQLite want.
+    pub name: DynIdent,
+    pub columns: Vec<DynIndexColumn>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unique: bool,
+    #[serde(default, skip_serializing_if = "is_btree")]
+    pub method: DynIndexMethod,
+    /// Only the rows that match; not on MySQL and MariaDB.
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub only: Option<DynCondition>,
+    /// Columns kept in the index and not searched by; PostgreSQL only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<DynIdent>,
+}
+
+impl DynIndex {
+    #[must_use]
+    pub fn new(name: DynIdent, columns: Vec<DynIdent>) -> Self {
+        let column = |name| DynIndexColumn { name, desc: false };
+        Self {
+            name,
+            columns: columns.into_iter().map(column).collect(),
+            unique: false,
+            method: DynIndexMethod::Btree,
+            only: None,
+            include: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn unique(mut self) -> Self {
+        self.unique = true;
+        self
+    }
+
+    #[must_use]
+    pub fn method(mut self, method: DynIndexMethod) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Only the rows that match `condition`.
+    #[must_use]
+    pub fn only(mut self, condition: DynCondition) -> Self {
+        self.only = Some(condition);
+        self
+    }
+
+    #[must_use]
+    pub fn include(mut self, columns: Vec<DynIdent>) -> Self {
+        self.include = columns;
+        self
+    }
+}
+
+/// A rule the database checks on every write.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DynCheck {
+    pub name: DynIdent,
+    pub condition: DynCondition,
+}
+
+impl DynCheck {
+    #[must_use]
+    pub fn new(name: DynIdent, condition: DynCondition) -> Self {
+        Self { name, condition }
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_btree(v: &DynIndexMethod) -> bool {
+    *v == DynIndexMethod::Btree
+}
+
+/// One declared column; a live column it does not name is left out.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct DynColumn {
@@ -82,6 +298,23 @@ pub struct DynColumn {
     /// Add-only: `true` hides the column; `false` keeps the name check.
     #[serde(default)]
     pub secret: bool,
+    /// The server numbers it: only an `I32` or `I64` key.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unique: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<DynDefault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal: Option<DynDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<DynRef>,
+    /// The only texts a form or REST write may give a `String`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// Kept in the format; a table with one is refused for now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<DynExpr>,
 }
 
 fn column_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DynIdent, D::Error> {
@@ -100,7 +333,80 @@ impl DynColumn {
             primary_key: false,
             max_length: None,
             secret: false,
+            auto: false,
+            unique: false,
+            default: None,
+            decimal: None,
+            references: None,
+            choices: Vec::new(),
+            generated: None,
         }
+    }
+
+    /// The usual key: an `I64` the server numbers.
+    #[must_use]
+    pub fn id(name: DynIdent) -> Self {
+        Self::new(name, DynType::I64).primary_key().auto()
+    }
+
+    #[must_use]
+    pub fn auto(mut self) -> Self {
+        self.auto = true;
+        self
+    }
+
+    #[must_use]
+    pub fn unique(mut self) -> Self {
+        self.unique = true;
+        self
+    }
+
+    #[must_use]
+    pub fn default(mut self, value: impl Into<DynValue>) -> Self {
+        self.default = Some(DynDefault::Value(value.into()));
+        self
+    }
+
+    /// Default to the time of the insert.
+    #[must_use]
+    pub fn default_now(mut self) -> Self {
+        self.default = Some(DynDefault::Now);
+        self
+    }
+
+    #[must_use]
+    pub fn decimal(mut self, digits: u32, places: u32) -> Self {
+        self.decimal = Some(DynDecimal { digits, places });
+        self
+    }
+
+    /// `text`, as typed in a form, as a value of this column's type, for
+    /// [`Self::default`] or a condition.
+    ///
+    /// # Errors
+    /// [`DynModelError::Form`] or [`DynModelError::Query`] when the text does
+    /// not fit the type.
+    pub fn value_from_text(&self, text: &str) -> Result<DynValue, DynModelError> {
+        let mut field = FieldSchema::new("value", "value", self.ty.field_type());
+        field.max_length = self.max_length;
+        let value = rustango::forms::parse_form_value(&field, Some(text))?;
+        rustango::core::validate_value("spec", &field, &value)?;
+        DynValue::of(value).ok_or(DynModelError::NotFilterable {
+            field: self.name.to_string(),
+        })
+    }
+
+    /// Point to the key of `table`; the column needs that key's type.
+    #[must_use]
+    pub fn references(mut self, table: DynIdent, on_delete: DynOnDelete) -> Self {
+        self.references = Some(DynRef::new(table, on_delete));
+        self
+    }
+
+    #[must_use]
+    pub fn choices(mut self, choices: Vec<String>) -> Self {
+        self.choices = choices;
+        self
     }
 
     #[must_use]

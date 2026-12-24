@@ -9,6 +9,19 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Added
 
+- `Console` (feature `console`): people make tables on the admin page "Tables", with typed columns and links to other
+  tables, and work with the rows in the admin's own pages. The maker gets the new table's four codenames. Each write is in
+  the audit log, and secret columns are on no page. `Console::sync_permissions` lists the codenames of tables made in code.
+  The feature `admin-staff` adds staff logins.
+- The feature `tables`: `TableEditor` makes and changes real tables while the app runs, with columns, relations, link
+  tables, indexes and checks. A change that may lose data is refused without `DataLoss::Allow`. Each change is in a history,
+  and a change that stopped half way on MySQL or MariaDB can go on (`resume`) or go back (`undo`).
+- `manage dynmodels sync` writes the crate's migrations for its models `DynTable` and `DynChange` into the project.
+- `DynColumn` takes `auto`, `unique`, `default`, `decimal`, `references` and `choices`, and `DynModelSpec` takes `indexes`
+  and `checks`. A spec saved before still reads.
+- `DynModelSpec::validate` checks a spec without a database, and `plan` gives the steps between two specs.
+- `DynModel::value_from_text` reads a text from a form or a CSV file as the column's type.
+- `DynSpecs::load` is public. A `DynSpecSource` may say which rows are served (`servable`).
 - Totals and groups: `DynQuerySet::values(&[..])` or `aggregate()`, then `annotate` with a function of `aggregates`
   (`count_all`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`), `having`, `order_by`, `limit` and `offset`. The
   value types are the same on every database, and a total that does not fit is an error. Rust only, no REST endpoint.
@@ -31,6 +44,7 @@ The first version as a crate of its own. It needs rustango 0.99.
 
 ### Changed
 
+- An error that names the model says the table's name. It was an internal name such as `__dyn:orders@1a2b3c`.
 - The code moved here from `rustango::dynmodel` (feature `dyn_models`). Names stay the same.
 - `DynModel::pk` returns an `Option`: `None` for a query-only model. The reflection of such a table was an error.
 - `insert_on`, `update_on` and `delete_on` return a boxed future.

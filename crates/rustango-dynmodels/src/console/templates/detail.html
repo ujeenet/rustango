@@ -1,0 +1,42 @@
+{% if not ready %}
+<div class="alert alert-warning" role="alert"><p><strong>The last change of this table is not finished.</strong> Its rows cannot be opened until it is.</p></div>
+{% endif %}
+<div class="action-row">
+  {% if add_url %}<a class="btn btn-primary btn-sm" href="{{ add_url }}">Add row</a>{% endif %}
+  {% if rows_url %}<a class="btn btn-secondary btn-sm" href="{{ rows_url }}">See the rows</a>{% endif %}
+</div>
+{% if ready and not rows_url %}
+<div class="alert alert-info"><p>You may not see the rows of this table. A superuser can give you the right <code>{{ name }}.view</code> on the permission pages.</p></div>
+{% endif %}
+<div class="record-layout">
+<div class="record-main">
+  <section class="card list-card" aria-label="Columns">
+    <div class="card-head"><h2>Columns <span class="count-badge">{{ columns | length }}</span></h2></div>
+    <div class="table-wrap">
+    <table class="table list-table">
+      <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">No two the same</th><th scope="col">Default</th></tr></thead>
+      <tbody>
+      {% for c in columns %}
+      <tr>
+        <td data-label="Name"><code>{{ c.name }}</code>{% if c.key %} <span class="badge plain">Key</span>{% endif %}</td>
+        <td data-label="Type">{{ c.kind }}{% if c.link %} to <a href="{{ c.link.url }}">{{ c.link.label }}</a>{% endif %}</td>
+        <td data-label="Required">{% if c.key %}Numbered by itself{% elif c.required %}Yes{% else %}No{% endif %}</td>
+        <td data-label="No two the same">{% if c.unique %}Yes{% else %}No{% endif %}</td>
+        <td data-label="Default">{% if c.default %}{{ c.default }}{% else %}<span class="faint">None</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+</div>
+<aside class="record-side">
+  <section class="card side-card">
+    <div class="card-head"><h2>Details</h2></div>
+    <dl class="facts">
+      <dt>Name in the database</dt><dd class="mono">{{ name }}</dd>
+      <dt>Version</dt><dd>{{ version }}</dd>
+    </dl>
+  </section>
+</aside>
+</div>
