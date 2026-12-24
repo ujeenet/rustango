@@ -530,6 +530,11 @@ mod into_response {
         ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "RustangoError", err)
     }
 
+    /// A failed database call: 503 when it can work later, else 409 or 500.
+    fn database_fault(e: &crate::sql::ExecError) -> ApiError {
+        ApiError::database("RustangoError", e, StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
     /// Pick an HTTP status and JSON body for an error: 404 for no row, 409
     /// for a duplicate, 503 for a lost conflict, 422 for validation, 401 for auth, 400 for bad input, 5xx for server faults.
     fn map_to_api_error(err: RustangoError) -> ApiError {
@@ -538,16 +543,19 @@ mod into_response {
             // A row that is not there is the client's; a query the database
             // refuses is the handler's own fault.
             RustangoError::Sql(e) if e.is_not_found() => ApiError::not_found("not found"),
-            RustangoError::Sql(e) => {
-                ApiError::database("RustangoError", &e, StatusCode::INTERNAL_SERVER_ERROR)
-            }
+            RustangoError::Sql(e) => database_fault(&e),
 
             // Server faults first, so a client arm below never shows their text.
             #[cfg(feature = "tenancy")]
-            RustangoError::Auth(
-                crate::tenancy::auth_backends::AuthError::Database(_)
-                | crate::tenancy::auth_backends::AuthError::Exec(_),
-            ) => server_fault(&err),
+            RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Database(e)) => {
+                database_fault(&crate::sql::ExecError::Driver(e))
+            }
+            #[cfg(feature = "tenancy")]
+            RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Exec(e)) => {
+                database_fault(&e)
+            }
+            #[cfg(feature = "jobs")]
+            RustangoError::Job(crate::jobs::JobError::Store(e)) => database_fault(&e),
             #[cfg(feature = "auth_flows")]
             RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(_)) => {
                 server_fault(&err)
@@ -638,6 +646,34 @@ mod into_response {
             let r = RustangoError::from(e).into_response();
             assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "1");
+        }
+
+        /// A database that is away: a 503 with `Retry-After`, also from the
+        /// job queue and the login, and never the driver's text.
+        #[tokio::test]
+        async fn a_database_that_is_away_is_a_503() {
+            let away = || {
+                crate::sql::ExecError::Driver(sqlx::Error::Io(std::io::Error::other(
+                    "pg-prod-01:5432 refused",
+                )))
+            };
+            #[allow(unused_mut)]
+            let mut cases: Vec<RustangoError> = vec![
+                away().into(),
+                crate::sql::ExecError::Driver(sqlx::Error::PoolClosed).into(),
+            ];
+            #[cfg(feature = "jobs")]
+            cases.push(crate::jobs::JobError::Store(away()).into());
+            #[cfg(feature = "tenancy")]
+            cases.push(crate::tenancy::auth_backends::AuthError::Exec(away()).into());
+            for err in cases {
+                assert!(!crate::sql::RetryError::is_transient(&err), "{err}");
+                let r = err.into_response();
+                assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "1");
+                let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+                assert!(!String::from_utf8_lossy(&b).contains("pg-prod-01"));
+            }
         }
 
         /// Server faults are 5xx and withhold their text (#1955).

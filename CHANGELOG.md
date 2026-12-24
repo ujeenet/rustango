@@ -100,6 +100,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.
 - Tenant workers start a job for a free queue within 250 ms when another queue of the tenant, or a limit key, is full. Before, a job dispatched in that state waited up to 5 s.
 - A registry database that does not answer no longer slows tenant jobs down. The workers read the org list beside the jobs. Before, every tenant's jobs waited up to 10 s each while the registry hung.
 - Many tenants on one database server that hangs no longer hold up the jobs of tenants on other servers. Slow and failing tenants are checked on slots of their own. Before, a healthy tenant's job could wait half a minute or more.

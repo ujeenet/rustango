@@ -851,6 +851,22 @@ impl ExecError {
     pub fn is_transient(&self) -> bool {
         matches!(self, Self::Driver(e) if is_transient_driver(e))
     }
+
+    /// The database is away: a refused or lost connection, a server that
+    /// stops or starts, or one without free connections. Not
+    /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
+    pub(crate) fn is_outage(&self) -> bool {
+        match self {
+            Self::Driver(sqlx::Error::Io(_) | sqlx::Error::PoolClosed) => true,
+            // MySQL has SQLSTATEs of class 08 for these too. 08P01 is a
+            // client's protocol fault.
+            Self::Driver(sqlx::Error::Database(db)) => db.code().is_some_and(|c| {
+                matches!(&*c, "57P01" | "57P02" | "57P03" | "53300")
+                    || (c.len() == 5 && c.starts_with("08") && c != "08P01")
+            }),
+            _ => false,
+        }
+    }
 }
 
 /// [`ExecError::is_deadlock`] on the driver's error.

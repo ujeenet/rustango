@@ -216,7 +216,8 @@ impl ApiError {
     }
 
     /// A failed database call: a lost conflict (deadlock, lock timeout,
-    /// serialization failure, `SQLITE_BUSY`, no free connection) is a `503`, a
+    /// serialization failure, `SQLITE_BUSY`, no free connection) or a database
+    /// that is away is a `503`, a
     /// duplicate key a `409`, any other value or constraint the database
     /// refuses `rejected`, the rest a `500`. Driver text is logged, not sent.
     #[must_use]
@@ -225,6 +226,10 @@ impl ApiError {
         if e.is_transient() || e.is_lock_wait() {
             tracing::warn!(target: "rustango::error", context, error = %e, "lost a conflict; answered 503");
             return Self::unavailable("conflict, try again", 1);
+        }
+        if e.is_outage() {
+            tracing::error!(target: "rustango::error", context, error = %e, "database away; answered 503");
+            return Self::unavailable("the database is not available, try again", 1);
         }
         let status = if e.is_unique_violation() {
             StatusCode::CONFLICT
