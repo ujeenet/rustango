@@ -27,13 +27,15 @@ Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustang
 
 ### 0.99.1 (2026-12-25)
 
-A small release that repairs upgrades of apps with tenants, and two problems of background jobs. Nothing in your code changes. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0991) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.1)
+A small release that repairs upgrades of apps with tenants, two problems of background jobs, and some wrong server errors. Nothing in your code changes. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0991) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.1)
 
 - **Old tenant projects upgrade again.** From a version before 0.96, `dbmigrate apply` failed on a missing column. *For apps with tenants on migrations engine v2.*
+- **Tenants with their own database login upgrade the first time.** From 0.96–0.98, the first migrate to 0.99.0 failed for each of these tenants, and only a second one worked. *For tenants made on a saved database server, on migrations engine v2.*
 - **SQLite and MySQL tenants are no longer refused.** An old row could say `postgres`. Migrating corrects it. *For apps with tenants on SQLite or MySQL.*
 - **A clear message at start.** If the registry database is not migrated yet, the app says so and names the command. *For every app with tenants.*
 - **One dead database server no longer slows the others.** Jobs of a tenant whose database is a bit slow could wait a minute behind tenants whose database did not answer at all. *For apps with one database per customer and background jobs.*
 - **SQLite: migrate while workers run.** A worker could lose its connection when `migrate` added columns to the job table, and its job waited. *For job queues on SQLite.*
+- **"Try again" in place of a server error.** A write that another one got in the way of, or a database that is away for a moment, now answers 503 with `Retry-After` in three more cases. Newer MariaDB servers report such a conflict in a new way, and `atomic_retry` knows it now. *For APIs, audited models and MariaDB.*
 
 ### 0.99.0 (2026-12-24)
 

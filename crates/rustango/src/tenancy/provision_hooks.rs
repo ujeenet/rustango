@@ -764,6 +764,8 @@ struct Inner {
     tenant_url: Option<String>,
     events: tokio::sync::mpsc::UnboundedSender<HookEvent>,
     undo: Mutex<Vec<Undo>>,
+    /// Held for reading by each running [`ProvisionContext::create_database`].
+    creating: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl std::fmt::Debug for ProvisionContext {
@@ -787,6 +789,9 @@ pub(crate) struct ContextParts {
     pub(crate) tenant_url: Option<String>,
 }
 
+/// How long a run waits for a create its hook gave up on.
+const CREATE_SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
+
 impl ProvisionContext {
     pub(crate) fn new(
         parts: ContextParts,
@@ -804,6 +809,7 @@ impl ProvisionContext {
                 tenant_url: parts.tenant_url,
                 events: tx,
                 undo: Mutex::new(Vec::new()),
+                creating: Arc::default(),
             }),
         };
         (ctx, rx)
@@ -915,7 +921,7 @@ impl ProvisionContext {
         }
         let step = super::provision::ProvisionStep::AppDatabase.as_str();
         self.emit(step, StepStatus::Started, String::new(), None);
-        match self.create_inner(access, &db).await {
+        match self.create_to_the_end(&db).await {
             Ok(made) => {
                 let what = if made { "created" } else { "already there" };
                 self.emit(
@@ -975,6 +981,22 @@ impl ProvisionContext {
         }
         out.push_str(rest);
         Ok(out)
+    }
+
+    /// [`Self::create_inner`] in a task of its own: a hook may give up on it
+    /// (a timeout, a `try_join!`) while the server goes on creating.
+    /// [`Self::take_undos`] waits for it.
+    async fn create_to_the_end(&self, db: &DatabaseName) -> Result<bool, HookError> {
+        let busy = Arc::clone(&self.inner.creating).read_owned().await;
+        let (ctx, db) = (self.clone(), db.clone());
+        tokio::spawn(async move {
+            let _busy = busy;
+            match &ctx.inner.server {
+                Some(access) => ctx.create_inner(access, &db).await,
+                None => Err("the tenant has no saved server".into()),
+            }
+        })
+        .await?
     }
 
     /// `true` when this call made it, `false` when the tenant had it.
@@ -1138,8 +1160,13 @@ impl ProvisionContext {
         });
     }
 
-    /// Take the undos registered so far, newest first.
-    pub(crate) fn take_undos(&self) -> Vec<Undo> {
+    /// Take the undos registered so far, newest first, with those of a
+    /// database still being created.
+    pub(crate) async fn take_undos(&self) -> Vec<Undo> {
+        let running = tokio::time::timeout(CREATE_SETTLES_WITHIN, self.inner.creating.write());
+        if running.await.is_err() {
+            tracing::error!(target: "rustango::tenancy::provision", org = %self.inner.org.slug, "the server is still creating a database the setup asked for; it is recorded, but this run cannot undo it");
+        }
         let mut undo = std::mem::take(
             &mut *self
                 .inner
@@ -1152,8 +1179,8 @@ impl ProvisionContext {
     }
 
     /// Forget the undos: the run kept what the hooks made.
-    pub(crate) fn keep(&self) {
-        drop(self.take_undos());
+    pub(crate) async fn keep(&self) {
+        drop(self.take_undos().await);
     }
 }
 

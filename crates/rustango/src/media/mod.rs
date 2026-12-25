@@ -113,6 +113,10 @@ pub(crate) const UPLOAD_URL_MAX_TTL: Duration = Duration::from_secs(3600);
 /// Slack on top of [`UPLOAD_URL_MAX_TTL`] for a slow PUT and clock skew.
 const UPLOAD_PURGE_MARGIN: Duration = Duration::from_secs(15 * 60);
 
+/// A row younger than this and still [`unconfirmed`] may get its object yet.
+const UPLOAD_MAY_LAND: Duration =
+    Duration::from_secs(UPLOAD_URL_MAX_TTL.as_secs() + UPLOAD_PURGE_MARGIN.as_secs());
+
 /// Default cap on a direct upload's declared size: 100 MiB.
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 100 << 20;
 
@@ -832,7 +836,8 @@ impl MediaManager {
     /// Hard-delete soft-deleted Media rows older than `older_than`,
     /// removing the storage object as we go. Pages through the rows in id
     /// order, passing over any it fails on, and stops once it has purged
-    /// `PURGE_PENDING_BATCH`. Returns the count of rows purged.
+    /// `PURGE_PENDING_BATCH`. Returns the count of rows purged. An upload
+    /// that was never confirmed stays 1 h 15 min, as in [`Self::purge_pending`].
     ///
     /// Run from the [`crate::scheduler`] (e.g. nightly) to keep
     /// orphan storage objects from accumulating.
@@ -919,7 +924,12 @@ impl MediaManager {
         use crate::sql::FetcherPool as _;
         let mut q = Media::objects()
             .where_(Media::deleted_at.is_not_null())
-            .where_(Media::deleted_at.lt(cutoff));
+            .where_(Media::deleted_at.lt(cutoff))
+            .where_(
+                Media::status
+                    .not_in(unconfirmed())
+                    .or(Media::uploaded_at.lt(cutoff_before(UPLOAD_MAY_LAND))),
+            );
         if let Some(id) = after {
             q = q.where_(Media::id.gt(id));
         }
@@ -952,14 +962,12 @@ impl MediaManager {
     /// The first failure, after trying every row.
     pub async fn purge_pending(&self, older_than: Duration) -> Result<u64, MediaError> {
         use crate::sql::FetcherPool as _;
-        let cutoff = cutoff_before(older_than.max(UPLOAD_URL_MAX_TTL + UPLOAD_PURGE_MARGIN));
+        let cutoff = cutoff_before(older_than.max(UPLOAD_MAY_LAND));
         let (mut purged, mut after) = (0u64, None);
         let mut first_err: Option<MediaError> = None;
         loop {
-            let unconfirmed =
-                [MediaStatus::Pending, MediaStatus::Failed].map(|s| s.as_str().to_owned());
             let mut q = Media::objects()
-                .where_(Media::status.is_in(unconfirmed))
+                .where_(Media::status.is_in(unconfirmed()))
                 .where_(Media::uploaded_at.lt(cutoff));
             if let Some(id) = after {
                 q = q.where_(Media::id.gt(id));
@@ -2046,6 +2054,11 @@ async fn lock_subtree_tx(
         level = next;
     }
     Ok(ids)
+}
+
+/// The statuses of an upload nobody confirmed.
+fn unconfirmed() -> [String; 2] {
+    [MediaStatus::Pending, MediaStatus::Failed].map(|s| s.as_str().to_owned())
 }
 
 /// `now - age`, computed in Rust so no per-dialect `NOW() - INTERVAL`.
