@@ -321,7 +321,7 @@ gelaufen ist. Gut zu wissen, bevor du ein grünes Ergebnis als Abdeckung liest.
 
 | Variable | Suites | Was sie brauchen |
 |---|---:|---|
-| *(keine)* | 237 | Nichts — eine In-Memory- oder temporäre Datei-SQLite. Laufen immer. |
+| *(keine)* | 238 | Nichts — eine In-Memory- oder temporäre Datei-SQLite. Laufen immer. |
 | `DATABASE_URL` | 278 | Ein erreichbarer PostgreSQL-Server. |
 | `MYSQL_TEST_URL` | 211 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 3 | Ein erreichbares Redis. |
