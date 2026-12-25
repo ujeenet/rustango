@@ -2461,7 +2461,7 @@ jobs:
         run: |
           if [ -n "$PR" ] && [ "$RELEASE" != true ]; then
             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
-            paths='^(crates/rustango-telemetry/|examples/telemetry_demo/|crates/rustango/src/(cache|email|http|jobs|middleware|scheduler|sql|storage)/|crates/rustango/src/observe\.rs$|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+            paths='^(crates/rustango-telemetry/|examples/telemetry_demo/|crates/rustango/src/(cache|email|http|jobs|middleware|scheduler|server|sql|storage)/|crates/rustango/src/(observe|manage/cli)\.rs$|Cargo\.lock$|\.github/workflows/ci\.yml$)'
             grep -qE "$paths" <<< "$files" || { echo "no"; exit 0; }
           fi
           echo "yes=true" >> "$GITHUB_OUTPUT"

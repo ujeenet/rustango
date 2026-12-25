@@ -163,6 +163,8 @@ untouched.
   2. Wait until all older jobs are gone, also delayed and failed ones.
   3. Upgrade. From then on one deploy is enough, forwards and back.
 
+  Two more things change. A job queue that is not rustango's has no spans any more: put `rustango_telemetry::task` around the work in its worker. And cache calls count against `max_queries` together with the queries, 200 for one request: raise it with `Setup::max_queries` if a page now says that spans are missing.
+
   There is no migration, unless your `rustango_jobs` table is older than 0.60.1 and has no `context` column.
 - A runtime table's REST API (`DynAccess::Codenames`) lets a caller set a link only when they hold `{target}.view`. Give your writers that codename; sending back the stored value still works.
 - `rustango-dynmodels` has two more tables, `dyn_upload` and `dyn_refresh`. Run `manage dynmodels sync`, then `manage dbmigrate apply` (on MariaDB `makemigrations`, then `migrate`). Its feature `console` now also turns on `jobs-postgres` and `uploads` of rustango.

@@ -633,8 +633,9 @@ A file that is not there is `storage.hit=false`, and the span is not red.
 
 - Only calls inside a request, a job or a task make a span.
 - They count together with the [queries](#database-queries): 200 for one request.
-- What protects your app is never in a trace: rate limits, locked accounts, used tokens and login limits. Their calls would
-  tell who was here.
+- What protects your app is never in a trace: rate limits, locked accounts, used tokens, login limits, sessions, and links
+  that work once (a password reset, a magic link, a passkey). Their calls would tell who was here.
+- The [idempotency](middleware.md) layer uses your cache as your own code does, so its calls are there. Its keys are not.
 
 ### Sign-ins
 
@@ -1076,7 +1077,7 @@ Most things need nothing. These do:
 | ``nothing is traced: the value of `init()` is gone already`` | You wrote `let _ = rustango_telemetry::init()?;`. Write `let _telemetry = ...` |
 | ``nothing is traced: call `rustango_telemetry::init()` before `trace()` `` | `init()` must come before the line with `trace()` |
 | ``call `rustango_telemetry::init()` first in `main` `` … `was built before it` | A cache, a disk, a mailer or the routes were made before `init()`. They have no spans. Move `init()` up |
-| `OTEL_EXPORTER_OTLP_ENDPOINT is set, but nothing is traced` | This program never calls `init()`. Often it is a worker, with a `main` of its own. Did you call it? Then your build has two versions of rustango: look at `cargo tree -d` |
+| `OTEL_… is set, but nothing is traced` | This program never calls `init()`. Often it is a worker, with a `main` of its own. Did you call it? Then your build has two versions of rustango: look at `cargo tree -d` |
 | Requests are there, jobs are not | The worker is another program. Give it `init()` and the variables too |
 | A job has no link to its request | It was sent outside a request, or by a program without `init()` |
 | `logging setup ignored: a tracing subscriber is already installed` | `.with_logging()` or `logging::setup()` is still there. Remove it |
