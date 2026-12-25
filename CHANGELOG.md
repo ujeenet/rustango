@@ -12,16 +12,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cache::observed`, `storage::observed` and `email::observed` do the same for a cache, a disk or a mailer you build yourself. Rate limits, lockouts, used tokens and sessions are never told.
 - The start of a server or a worker warns when an address such as `OTEL_EXPORTER_OTLP_ENDPOINT` is set and nothing sends traces, and says what is traced otherwise.
 
-### Fixed
-
-- **Tenant jobs: a tenant whose database answers late no longer waits behind
-  tenants whose database never answers.** Its first job could wait a minute
-  when many tenants were on a server that hangs. Now the two kinds wait in
-  lines of their own, first come, first served.
-- **SQLite: a job claim no longer fails when `migrate` adds columns to the job
-  table under running workers.** The connection was lost, and the job waited
-  until its lock ran out.
-
 ## [0.99.1] — 2026-12-25
 
 ### Fixed
@@ -29,6 +19,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Upgrading a tenancy project on migrations engine v2 from a version before 0.96 failed: `dbmigrate apply` and the migration at start read the tenants before they added the new column `login_generation`.
 - An app started on a registry that is not migrated yet stops with "the registry database is older than this app: run `migrate`" (the new `TenancyError::RegistryBehind`). Before, it stopped or failed later with a database error about a missing column.
 - An old tenant row can say `postgres` on a SQLite or MySQL registry, and 0.99 refuses such a tenant. Migrating the tenants now corrects the row when the tenant's database URL is of the registry's kind. `repair-tenant` does so too; before, it refused.
+- Tenant jobs: a tenant whose database answers late no longer waits behind tenants whose database never answers. Its first job could wait a minute when many tenants were on a server that hangs. Now the two kinds wait in lines of their own, first come, first served.
+- SQLite: a job claim no longer fails when `migrate` adds columns to the job table under running workers. The connection was lost, and the job waited until its lock ran out.
 
 ## [0.99.0] — 2026-12-24
 
