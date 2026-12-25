@@ -4,6 +4,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.1] — 2026-12-25
+
+### Fixed
+
+- Upgrading a tenancy project on migrations engine v2 from a version before 0.96 failed: `dbmigrate apply` and the migration at start read the tenants before they added the new column `login_generation`.
+- An app started on a registry that is not migrated yet stops with "the registry database is older than this app: run `migrate`" (the new `TenancyError::RegistryBehind`). Before, it stopped or failed later with a database error about a missing column.
+- An old tenant row can say `postgres` on a SQLite or MySQL registry, and 0.99 refuses such a tenant. Migrating the tenants now corrects the row when the tenant's database URL is of the registry's kind. `repair-tenant` does so too; before, it refused.
+
 ## [0.99.0] — 2026-12-24
 
 ### Breaking changes

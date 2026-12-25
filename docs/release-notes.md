@@ -25,6 +25,14 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
+### 0.99.1 (2026-12-25)
+
+A small release that repairs upgrades of apps with tenants. Nothing in your code changes. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0991) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.1)
+
+- **Old tenant projects upgrade again.** From a version before 0.96, `dbmigrate apply` failed on a missing column. *For apps with tenants on migrations engine v2.*
+- **SQLite and MySQL tenants are no longer refused.** An old row could say `postgres`. Migrating corrects it. *For apps with tenants on SQLite or MySQL.*
+- **A clear message at start.** If the registry database is not migrated yet, the app says so and names the command. *For every app with tenants.*
+
 ### 0.99.0 (2026-12-24)
 
 This is the last release that may break your code before 1.0. API errors become clear and the same everywhere, you can trace slow requests, and runtime models move to their own crate. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0990) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.99.0)

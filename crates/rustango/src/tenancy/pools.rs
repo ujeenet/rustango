@@ -2147,6 +2147,13 @@ impl<DB: TenantDb> TenantPools<DB> {
         self.tenant_urls().pool_login(org).await
     }
 
+    /// The backend `org`'s database URL is of; `None` when it does not say.
+    pub(crate) async fn url_backend(&self, org: &Org) -> Option<BackendKind> {
+        let urls = self.tenant_urls();
+        let reference = urls.database_url_ref(org).ok()?;
+        BackendKind::of_url(&self.secrets.resolve(&reference).await.ok()?)
+    }
+
     /// Open a pool on `login`; when the server refuses its password, on the
     /// previous secret's.
     async fn open_database_pool(
