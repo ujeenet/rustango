@@ -656,10 +656,10 @@ fn postgres_test_declares_only_postgis_missing() {
 
 /// `postgres_test` and `mysql_live` run the `tests_compile` archive in N
 /// partitions. A matrix that skips a number, a filter on the PostgreSQL
-/// run, a parallel profile or another archive would leave suites unrun or
-/// racing, with every partition green.
+/// run, more threads than servers or another archive would leave suites
+/// unrun or racing, with every partition green.
 #[test]
-fn partitioned_jobs_run_the_archive_serially() {
+fn partitioned_jobs_run_the_archive_soundly() {
     let path = repo_root().join(".github/workflows/ci.yml");
     let yaml = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
@@ -771,6 +771,7 @@ fn partition_problems(job: &str, compile_job: &str, filtered: bool) -> Vec<Strin
             "--workspace-remap",
             "--extract-to",
             "--partition",
+            "--test-threads",
         ];
         let mut rest = tok.iter().skip_while(|t| **t != "run").skip(1);
         let mut flags: BTreeMap<&str, &str> = BTreeMap::new();
@@ -782,7 +783,22 @@ fn partition_problems(job: &str, compile_job: &str, filtered: bool) -> Vec<Strin
             }
         }
         if flags.get("--profile") != Some(&"live") {
-            out.push("not `--profile live`: the suites share the partition's database".into());
+            out.push("not `--profile live`: the suites share one database per server".into());
+        }
+        if let Some(threads) = flags.get("--test-threads") {
+            // Each slot needs its own server, and the runner that picks it.
+            let servers = cmds
+                .iter()
+                .find_map(|c| c.split_once("db-slots.sh ").map(|(_, args)| args))
+                .and_then(|args| args.split_whitespace().last());
+            if servers != Some(*threads) {
+                out.push(format!("{threads} tests at once on {servers:?} servers"));
+            }
+            if !job.contains(
+                "_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/scripts/db-slot-runner.sh",
+            ) {
+                out.push("`db-slot-runner.sh` is not the target runner".into());
+            }
         }
         let archive = flags.get("--archive-file").copied().unwrap_or("");
         let file = archive.rsplit('/').next().unwrap_or("");
@@ -792,21 +808,21 @@ fn partition_problems(job: &str, compile_job: &str, filtered: bool) -> Vec<Strin
             ));
         }
 
-        // `count:${{ matrix.partition }}/N` against `partition: [1, …, N]`.
+        // `slice:${{ matrix.partition }}/N` against `partition: [1, …, N]`.
         let spec = flags.get("--partition").copied().unwrap_or("");
         let Some(n) = spec
-            .strip_prefix("count:${{matrix.partition}}/")
+            .strip_prefix("slice:${{matrix.partition}}/")
             .and_then(|n| n.parse::<u32>().ok())
         else {
             out.push(format!(
-                "`--partition {spec}` is not `count:${{{{ matrix.partition }}}}/N`"
+                "`--partition {spec}` is not `slice:${{{{ matrix.partition }}}}/N`"
             ));
             continue;
         };
         let want: Vec<u32> = (1..=n).collect();
         if listed.as_ref() != Some(&want) {
             out.push(format!(
-                "matrix `partition:` is {listed:?}, but `count:…/{n}` needs {want:?}"
+                "matrix `partition:` is {listed:?}, but `slice:…/{n}` needs {want:?}"
             ));
         }
     }
@@ -1080,12 +1096,15 @@ jobs:
     strategy:
       matrix:
         partition: [1, 2, 3]
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/scripts/db-slot-runner.sh
     steps:
+      - run: .github/scripts/db-slots.sh postgres 5
       - run: >-
-          cargo nextest run --profile live
+          cargo nextest run --profile live --test-threads 5
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
           --workspace-remap ${{ github.workspace }}
-          --partition count:${{ matrix.partition }}/3
+          --partition slice:${{ matrix.partition }}/3
 ";
     const TC: &str = "      - run: cargo nextest archive --workspace --all-features --archive-file ${{ runner.temp }}/nextest-archive.tar.zst\n";
 
@@ -1103,6 +1122,12 @@ jobs:
             ("/3", "/4", "count raised without the matrix"),
             ("--profile live", "--profile ci", "parallel on one database"),
             ("--partition", "-E 'test(x)' --partition", "a filter"),
+            (
+                "--test-threads 5",
+                "--test-threads 6",
+                "more tests than servers",
+            ),
+            ("db-slot-runner.sh", "other.sh", "every slot on one server"),
             (
                 "nextest-archive.tar.zst\n          --workspace",
                 "other.tar.zst\n          --workspace",
@@ -1133,14 +1158,14 @@ jobs:
       - run: >-
           cargo nextest run --profile live
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
-          --partition count:${{ matrix.partition }}/2
+          --partition slice:${{ matrix.partition }}/2
           -E 'binary(=alpha_tri) |
             binary(=beta_mysql_live)'
       - run: >-
           MYSQL_TEST_URL=mysql://root@x/y
           cargo nextest run --profile live
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
-          --partition count:${{ matrix.partition }}/2
+          --partition slice:${{ matrix.partition }}/2
           -E 'binary(=gamma_tri)'
       - run: cargo nextest run --profile live -p rustango --features sqlite --test delta_tri
 ";
