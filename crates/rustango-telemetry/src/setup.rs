@@ -22,7 +22,7 @@ use tracing_subscriber::{EnvFilter, Layer as _};
 use crate::console;
 use crate::export;
 use crate::layer;
-use crate::observer::Spans;
+use crate::observer::{CacheRoom, Spans};
 use crate::queries::{self, holds_sql, Limit, Queries};
 use crate::request::{is_the_request, Numbers, Pages, Requests, Rules};
 use crate::resource;
@@ -228,7 +228,7 @@ impl Setup {
                     .with_error_fields_to_exceptions(events)
                     .with_error_records_to_exceptions(events)
                     .with_tracer(traces.tracer("rustango_telemetry"))
-                    .with_filter(filter.and(ours))
+                    .with_filter(filter.and(ours).and(CacheRoom(Arc::clone(&rules.limit))))
                     .boxed(),
             );
         }

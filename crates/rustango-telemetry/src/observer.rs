@@ -8,9 +8,13 @@ use opentelemetry::trace::{
 };
 use opentelemetry::Context;
 use rustango::observe::{End, Facts, Observer, TenantLabel, TraceLink, Work};
-use tracing::Span;
+use tracing::subscriber::Interest;
+use tracing::{Metadata, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+use tracing_subscriber::layer::{Context as Scope, Filter};
 
+use crate::layer;
+use crate::queries::Limit;
 use crate::request::{self, Rules};
 use crate::wrap::{cancelled, close, failed, part_span};
 
@@ -19,7 +23,7 @@ pub(crate) struct Spans(pub(crate) Arc<Rules>);
 
 impl Observer for Spans {
     fn begin(&self, work: &Work<'_>) -> Span {
-        if self.0.tracer.is_none() {
+        if self.0.tracer.is_none() || layer::is_stopped() {
             return Span::none();
         }
         match *work {
@@ -29,7 +33,7 @@ impl Observer for Spans {
                 tenant,
                 ..
             } => self.job(name, sender, tenant),
-            Work::Cache { op, .. } if self.shows_cache() => {
+            Work::Cache { op, .. } if is_recorded() => {
                 part_span!("cache", "internal", format!("cache.{op}").as_str())
             }
             Work::Storage { op, .. } => {
@@ -62,6 +66,10 @@ impl Observer for Spans {
     fn routes(&self, router: axum::Router) -> axum::Router {
         crate::trace(router)
     }
+
+    fn is_tracing(&self) -> bool {
+        self.0.tracer.is_some()
+    }
 }
 
 impl Spans {
@@ -90,17 +98,38 @@ impl Spans {
         }
         span
     }
+}
 
-    /// Only inside something recorded: a cache is also used between requests,
-    /// and would fill the traces. It shares the request's limit of queries.
-    fn shows_cache(&self) -> bool {
-        Context::map_current(|cx| cx.span().span_context().is_sampled())
-            && self.0.limit.take(request::current().as_deref())
+/// A cache is also used between requests, and would fill the traces.
+fn is_recorded() -> bool {
+    Context::map_current(|cx| cx.span().span_context().is_sampled())
+}
+
+/// Cache calls share the request's limit of queries. A filter, and the last one
+/// of its layer: a call that another filter refused takes no room.
+pub(crate) struct CacheRoom(pub(crate) Arc<Limit>);
+
+impl<S> Filter<S> for CacheRoom {
+    fn enabled(&self, meta: &Metadata<'_>, _: &Scope<'_, S>) -> bool {
+        !is_cache(meta) || self.0.take(request::current().as_deref())
+    }
+
+    /// Asks again for each cache call, and never for the rest.
+    fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
+        if is_cache(meta) {
+            Interest::sometimes()
+        } else {
+            Interest::always()
+        }
     }
 }
 
+fn is_cache(meta: &Metadata<'_>) -> bool {
+    meta.is_span() && meta.target() == "rustango_telemetry::cache"
+}
+
 fn done(span: &Span, facts: Facts) {
-    let (hit, bytes) = match span.metadata().map(tracing::Metadata::name) {
+    let (hit, bytes) = match span.metadata().map(Metadata::name) {
         Some("cache") => ("cache.hit", "cache.bytes"),
         Some("storage") => ("storage.hit", "storage.bytes"),
         _ => return,

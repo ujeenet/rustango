@@ -27,6 +27,7 @@ Version 0.2.0. `init()` alone now traces the whole app: the wrappers of 0.1 are 
 - What rustango builds from `[cache]`, `[mail]` and the disks of the settings has spans too.
 - The admin under your own `[admin] url_prefix` is named by that prefix.
 - `init` warns when something was built before it and has no spans.
+- `let _ = init()` is also said in a process that only runs jobs.
 
 ### Fixed
 
