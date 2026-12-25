@@ -264,12 +264,25 @@ async fn panicking_on_commit_runs_the_rest(pool: &Pool) {
     assert_eq!(ids(pool).await, vec![1]);
 }
 
+/// Drop `slow` as soon as it has set `wrote`, however long that takes.
+async fn drop_once<T>(wrote: &AtomicBool, slow: impl Future<Output = T>) {
+    tokio::select! {
+        _ = slow => panic!("the block ended by itself"),
+        () = async {
+            while !wrote.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+}
+
 async fn cancelled_nested_block_rolls_back(pool: &Pool) {
     let p = one_conn(pool).await;
     let q = p.clone();
     let wrote = Arc::new(AtomicBool::new(false));
     let fired = Arc::new(AtomicUsize::new(0));
     let (w, f) = (Arc::clone(&wrote), Arc::clone(&fired));
+    let ran = Arc::clone(&wrote);
     within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
         let slow = rustango::atomic!(&q, |sp| {
@@ -281,9 +294,7 @@ async fn cancelled_nested_block_rolls_back(pool: &Pool) {
             tokio::time::sleep(Duration::from_secs(30)).await;
             Ok::<_, ExecError>(())
         });
-        assert!(tokio::time::timeout(Duration::from_millis(300), slow)
-            .await
-            .is_err());
+        drop_once(&ran, slow).await;
         put(tx, 3).await?;
         Ok::<_, ExecError>(())
     }))
@@ -305,7 +316,7 @@ async fn cancelled_nested_block_last_is_not_committed(pool: &Pool) {
     let p = one_conn(pool).await;
     let q = p.clone();
     let wrote = Arc::new(AtomicBool::new(false));
-    let w = Arc::clone(&wrote);
+    let (w, ran) = (Arc::clone(&wrote), Arc::clone(&wrote));
     within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
         let slow = rustango::atomic!(&q, |sp| {
@@ -314,7 +325,7 @@ async fn cancelled_nested_block_last_is_not_committed(pool: &Pool) {
             tokio::time::sleep(Duration::from_secs(30)).await;
             Ok::<_, ExecError>(())
         });
-        let _ = tokio::time::timeout(Duration::from_millis(300), slow).await;
+        drop_once(&ran, slow).await;
         // Nothing touches `tx` again before the commit.
         Ok::<_, ExecError>(())
     }))

@@ -46,8 +46,8 @@ final-status-level = "slow"
 #
 #   cargo nextest run --profile live --workspace --all-features
 #
-# This makes the run correct, not fast. Moving every suite onto the
-# per-slot database is what buys back the parallelism.
+# This makes the run correct, not fast. CI passes `--test-threads` with one
+# server per slot (`.github/scripts/db-slots.sh`), so its tests run side by side.
 test-threads = 1
 slow-timeout = { period = "60s", terminate-after = 10 }
 fail-fast = false
