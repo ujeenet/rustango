@@ -291,6 +291,8 @@ pub mod text;
 
 pub mod metrics;
 
+pub mod observe;
+
 #[cfg(any(
     feature = "_http_layers",
     feature = "webhook-delivery",

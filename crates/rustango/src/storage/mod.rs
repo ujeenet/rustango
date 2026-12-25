@@ -49,7 +49,9 @@ pub mod azure;
 #[cfg(any(feature = "storage-s3", feature = "storage-azure"))]
 mod transport;
 
+mod observed;
 pub mod registry;
+pub use observed::observed;
 pub use registry::StorageRegistry;
 
 use std::collections::HashMap;
@@ -420,6 +422,12 @@ pub trait Storage: Send + Sync + 'static {
         Err(StorageError::Io(format!(
             "this backend cannot list objects (prefix `{prefix}`)"
         )))
+    }
+
+    /// `true` when [`observed()`] is in it already.
+    #[doc(hidden)]
+    fn is_observed(&self) -> bool {
+        false
     }
 }
 

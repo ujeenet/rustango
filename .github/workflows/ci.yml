@@ -1335,12 +1335,7 @@ jobs:
               cargo check -p rustango-telemetry --features sqlite --all-targets &&
               cargo check -p rustango-telemetry --features postgres --all-targets &&
               cargo check -p rustango-telemetry --features mysql --all-targets &&
-              cargo check -p rustango-telemetry --features sqlite,jobs --all-targets &&
-              cargo check -p rustango-telemetry --features sqlite,cache --all-targets &&
-              cargo check -p rustango-telemetry --features sqlite,storage --all-targets &&
-              cargo check -p rustango-telemetry --features sqlite,email --all-targets &&
-              cargo check -p rustango-telemetry --features sqlite,login --all-targets &&
-              cargo test -p rustango-telemetry --features sqlite,tenancy,jobs,cache,storage,email,login
+              cargo test -p rustango-telemetry --features sqlite,tenancy
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1885,6 +1880,7 @@ jobs:
           binary(=schedules_engine_tri) |
           binary(=schedules_pages_tri) |
           binary(=telemetry_jobs_tri) |
+          binary(=observe_jobs_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
           binary(=tenant_migrated_hook_tri) |
@@ -2455,8 +2451,8 @@ jobs:
       RELEASE: ${{ startsWith(github.head_ref || github.ref_name, 'release/') || startsWith(github.base_ref, 'release/') }}
     steps:
       - uses: actions/checkout@v7
-      # The spans hang on what sqlx, the queue, the HTTP client and the request
-      # layers do, so a change there counts as well. Any other PR skips.
+      # The spans hang on what sqlx, the queue, the cache, the HTTP client and the
+      # request layers do, so a change there counts as well. Any other PR skips.
       - name: Does this change touch telemetry?
         id: touched
         env:
@@ -2465,7 +2461,7 @@ jobs:
         run: |
           if [ -n "$PR" ] && [ "$RELEASE" != true ]; then
             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
-            paths='^(crates/rustango-telemetry/|examples/telemetry_demo/|crates/rustango/src/(sql|jobs|http|middleware)/|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+            paths='^(crates/rustango-telemetry/|examples/telemetry_demo/|crates/rustango/src/(cache|email|http|jobs|middleware|scheduler|sql|storage)/|crates/rustango/src/observe\.rs$|Cargo\.lock$|\.github/workflows/ci\.yml$)'
             grep -qE "$paths" <<< "$files" || { echo "no"; exit 0; }
           fi
           echo "yes=true" >> "$GITHUB_OUTPUT"

@@ -590,6 +590,8 @@ all of them.
 
 ## See also
 
+- [Telemetry](telemetry.md#jobs-cache-files-mail-and-sign-ins) — the time and the hits of each cache call in a trace. For a cache you build
+  yourself: `cache::observed(cache)`.
 - [Background jobs](jobs.md) — the other half of keeping requests fast (defer
   work instead of caching its result).
 - [Sessions](auth-sessions.md) — a server-side store built on `Cache`.

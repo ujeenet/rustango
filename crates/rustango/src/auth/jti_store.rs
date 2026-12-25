@@ -385,7 +385,10 @@ mod cache_store {
 
         fn checked(cache: BoxedCache, space: KeySpace) -> Result<Self, UnfitJtiCache> {
             match crate::cache::Weakness::of(cache.as_ref()) {
-                None => Ok(Self { cache, space }),
+                None => Ok(Self {
+                    cache: crate::cache::unobserved(cache),
+                    space,
+                }),
                 Some(crate::cache::Weakness::ProcessLocal) => Err(UnfitJtiCache::ProcessLocal),
                 Some(crate::cache::Weakness::StoresNothing) => Err(UnfitJtiCache::StoresNothing),
             }

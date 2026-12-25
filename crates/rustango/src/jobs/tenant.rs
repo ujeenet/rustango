@@ -746,6 +746,7 @@ impl TenantJobs {
             }
             tracing::error!(target: "rustango::jobs::tenant", "{}", problem.message);
         }
+        crate::observe::announce();
         let (tx, rx) = mpsc::unbounded_channel();
         {
             let mut wake = self

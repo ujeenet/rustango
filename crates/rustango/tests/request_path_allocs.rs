@@ -471,3 +471,49 @@ fn the_cli_stack_allocation_budget() {
         "the Cli stack allocated {extra} times ({extra_bytes} bytes) per request"
     );
 }
+
+/// Without an observer a job is queued and run with the allocations it had
+/// before there were any (measured then: the numbers here).
+#[cfg(feature = "jobs")]
+#[test]
+fn a_job_without_an_observer_allocation_budget() {
+    use rustango::jobs::{
+        InMemoryJobQueue, Job, JobError, JobQueue as _, JobRegistry as _, JobSink as _,
+    };
+    static RAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Small;
+    impl Job for Small {
+        const NAME: &'static str = "small";
+        async fn run(&self) -> Result<(), JobError> {
+            RAN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let _serial = serial();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let queue = InMemoryJobQueue::with_workers(1);
+    rt.block_on(async {
+        queue.register::<Small>().await;
+        queue.start().await;
+    });
+    let job = || {
+        rt.block_on(async {
+            queue.dispatch(&Small).await.unwrap();
+            let before = RAN.load(std::sync::atomic::Ordering::SeqCst);
+            while RAN.load(std::sync::atomic::Ordering::SeqCst) == before {
+                tokio::task::yield_now().await;
+            }
+        });
+    };
+    (0..64).for_each(|_| job());
+    let (n, ()) = allocs(|| (0..64).for_each(|_| job()));
+    assert!(n <= JOB_ALLOCS * 64, "{n} allocations for 64 jobs");
+}
+
+/// Per job, queued and run on the in-memory queue.
+#[cfg(feature = "jobs")]
+const JOB_ALLOCS: usize = 4;

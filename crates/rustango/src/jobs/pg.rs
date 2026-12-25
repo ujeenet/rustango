@@ -1144,6 +1144,7 @@ impl JobQueue for PgJobQueue {
             assert!(!problem.refuse, "job queue start: {}", problem.message);
             tracing::error!(target: "rustango::jobs::pg", "{}", problem.message);
         }
+        crate::observe::announce();
         let (mut run, stop) = Running::new();
         super::local_wake::add_queue(&self.notify);
         let sink = Arc::new(self.sink());
@@ -1258,7 +1259,9 @@ impl QueueCore {
         ];
         let columns = shape.get(pool).await?;
         // The target's alias names, not the caller's: the job runs there.
-        let context = crate::core::task_context::TaskContext::capture().on_pool(pool);
+        let context = crate::core::task_context::TaskContext::capture()
+            .on_pool(pool)
+            .with_trace(crate::observe::link());
         if let Some(ctx) = context.to_stored() {
             if columns.context {
                 cols.push("context");
@@ -2772,7 +2775,9 @@ async fn run_one(
     // `attempt` already counts this run; the row outlives its retries.
     let (loss, lease) = LeaseLoss::new();
     let id = JobId::of_row(job.id, job.created_at);
-    let ctx = JobCtx::new(id, runs, stop.clone(), origin.clone()).with_lease(lease);
+    let ctx = JobCtx::new(id, runs, stop.clone(), origin.clone())
+        .with_lease(lease)
+        .with_sender(job.context.trace());
     // The stored context outside, the running pool's scope inside: stored
     // alias names never override the tenant the job runs on.
     let stored = Stored::Row {

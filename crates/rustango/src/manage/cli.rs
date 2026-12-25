@@ -265,12 +265,14 @@ async fn start_services(
     services: Option<super::app_services::AppServices>,
 ) -> Result<(Router, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>> {
     let Some(services) = services else {
+        crate::observe::announce();
         return Ok((app, None));
     };
     let mut running = services
         .start(pool)
         .await
         .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+    crate::observe::announce();
     Ok((running.layer(app), Some(running)))
 }
 
@@ -1250,6 +1252,8 @@ impl Cli {
             #[cfg(not(feature = "config"))]
             None => None,
         };
+        // Outside `[mail] allow_recipients`, so a mail it refuses shows too.
+        let mailer = mailer.map(crate::email::observed);
         if let Some(m) = &mailer {
             crate::weak_store::require_shared(
                 crate::weak_store::SecurityStore::Mailer,
@@ -2456,9 +2460,17 @@ impl Cli {
         &mut self,
         pool: crate::sql::Pool,
     ) -> Result<Router, Box<dyn std::error::Error>> {
-        let mut api = std::mem::take(&mut self.api);
+        // The app's routes, before every layer and page of ours.
+        let mut api = crate::observe::routes(std::mem::take(&mut self.api));
+        let admin = self.admin_prefix();
         for (path, build) in std::mem::take(&mut self.nested) {
             let router = build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+            // The admin is known by its prefix: its routes would name tables.
+            let router = if path.trim_end_matches('/') == admin {
+                router
+            } else {
+                crate::observe::routes(router)
+            };
             api = api.nest(&path, router);
             api = with_trailing_slash_redirect(api, &path);
         }
@@ -2520,6 +2532,19 @@ impl Cli {
         self.mount_observability(api)
     }
 
+    /// Where an admin given to [`Cli::nest_with`] is, without a trailing slash.
+    fn admin_prefix(&self) -> String {
+        #[cfg(feature = "config")]
+        if let Some(prefix) = self
+            .settings_for_layers
+            .as_ref()
+            .and_then(crate::config::Settings::admin_prefix)
+        {
+            return prefix.to_owned();
+        }
+        "/admin".to_owned()
+    }
+
     /// The layered router `runserver` serves, for the request-path
     /// allocation tests. Skips the boot gate and the app services, so it
     /// is not a way to serve; `testkit` only.
@@ -2575,7 +2600,8 @@ impl Cli {
             builder = builder.header_resolver(h.clone());
         }
         if let Some(r) = &self.unresolved_tenant {
-            builder = builder.unresolved_tenant(self.with_api_layers(r.clone()));
+            builder = builder
+                .observed_unresolved(self.with_api_layers(crate::observe::routes(r.clone())));
         }
         if let Some(s) = &self.brand_storage {
             builder = builder.brand_storage(s.clone());
@@ -3013,6 +3039,7 @@ impl Cli {
             ),
             None => None,
         };
+        crate::observe::announce();
         let stop = stop_services(running);
         super::workers::run_until_stopped(&on_signal.flag(), probes, pool, Vec::new(), stop).await;
         run_shutdown_hook(self.on_shutdown.take()).await;
@@ -3100,7 +3127,7 @@ impl Cli {
         };
         // `take` rather than a move: `mount_observability` below needs
         // `&self`, and moving the field out would partially move `self`.
-        let api = std::mem::take(&mut self.api);
+        let api = crate::observe::routes(std::mem::take(&mut self.api));
         #[cfg(feature = "_http_layers")]
         let api = if self.welcome_page {
             try_mount_welcome(api)
@@ -3135,7 +3162,7 @@ impl Cli {
             .as_ref()
             .map_or_else(|| registry_pool.clone(), |(p, _)| DB::into_pool(p.clone()));
         let mut builder =
-            crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).api(api);
+            crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).observed_api(api);
         if let Some(apex) = apex_flag {
             builder = builder.with_apex(apex);
         }

@@ -403,7 +403,12 @@ impl<DB: TenantDb> Builder<DB> {
     /// # }
     /// ```
     #[must_use]
-    pub fn unresolved_tenant(mut self, router: ApiRouter) -> Self {
+    pub fn unresolved_tenant(self, router: ApiRouter) -> Self {
+        self.observed_unresolved(crate::observe::routes(router))
+    }
+
+    /// [`Self::unresolved_tenant`] for a router the observer has already.
+    pub(crate) fn observed_unresolved(mut self, router: ApiRouter) -> Self {
         self.unresolved = Some(router);
         self
     }
@@ -875,7 +880,12 @@ impl<DB: TenantDb> Builder<DB> {
     /// not state. Users with their own state can call
     /// `.with_state(...)` on their router before passing it here.
     #[must_use]
-    pub fn api(mut self, router: ApiRouter) -> Self {
+    pub fn api(self, router: ApiRouter) -> Self {
+        self.observed_api(crate::observe::routes(router))
+    }
+
+    /// [`Self::api`] for a router the observer has already.
+    pub(crate) fn observed_api(mut self, router: ApiRouter) -> Self {
         self.api = Some(router);
         self
     }
@@ -885,7 +895,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// failed login is counted and a logout kept.
     #[must_use]
     pub fn auth_routes(mut self, router: ApiRouter) -> Self {
-        self.auth_routes = Some(router);
+        self.auth_routes = Some(crate::observe::routes(router));
         self
     }
 
@@ -1196,6 +1206,7 @@ impl<DB: TenantDb> Builder<DB> {
         let brand_storage = self
             .brand_storage
             .unwrap_or_else(crate::tenancy::branding::default_brand_storage);
+        let brand_storage = crate::storage::observed(brand_storage);
         tenant_admin_builder = tenant_admin_builder.brand_storage(brand_storage.clone());
         if !self.show_only.is_empty() {
             tenant_admin_builder = tenant_admin_builder.show_only(self.show_only.clone());
@@ -1964,6 +1975,7 @@ impl<DB: TenantDb> PendingJobs<DB> {
                 return Err(e);
             }
         }
+        crate::observe::announce();
         Ok((app, served))
     }
 }

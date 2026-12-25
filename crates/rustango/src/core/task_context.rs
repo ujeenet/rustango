@@ -19,6 +19,7 @@
 //! | `signals::SUPPRESS_SIGNALS` | **no** | `save_quietly` must not silence a job days later |
 //! | `admin::session::CURRENT_SESSION`, `CURRENT_CSRF_TOKEN` | **no** | belong to one request |
 //! | `tenant_log::TENANT` | **no** | a log label for one request |
+//! | the trace ([`crate::observe`]) | only by the job queues | a run links to its sender; a tick or a spawned task has none |
 //!
 //! A value that was never set is not copied as a default: the work sees
 //! "no scope", exactly as its caller did.
@@ -44,6 +45,7 @@
 //! it ran deferred needs its own column rather than a prefix on the
 //! token, which would break the exact-match filters that read it: #1385.
 
+use crate::observe::TraceLink;
 use crate::orm::audit::{AuditSource, CapturedSource};
 
 tokio::task_local! {
@@ -67,6 +69,9 @@ pub struct TaskContext {
     source: Option<CapturedSource>,
     offset: Option<chrono::FixedOffset>,
     names: Option<crate::sql::SchemaNames>,
+    /// Where a job was queued. Only the queues set it, see [`Self::with_trace`].
+    #[cfg_attr(not(feature = "jobs"), allow(dead_code))]
+    trace: Option<TraceLink>,
 }
 
 impl TaskContext {
@@ -77,7 +82,23 @@ impl TaskContext {
             source: CapturedSource::capture(),
             offset: active_override(),
             names: crate::sql::schema_alias::ambient_names(),
+            trace: None,
         }
+    }
+
+    /// This context with the place a job was queued at. Not part of
+    /// [`Self::capture`]: a scheduler or a spawned task is no job.
+    #[cfg(feature = "jobs")]
+    #[must_use]
+    pub(crate) fn with_trace(mut self, trace: Option<TraceLink>) -> Self {
+        self.trace = trace;
+        self
+    }
+
+    /// What [`Self::with_trace`] put there.
+    #[cfg(feature = "jobs")]
+    pub(crate) fn trace(&self) -> Option<&TraceLink> {
+        self.trace.as_ref()
     }
 
     /// The audit source this context carries, if one was set.
@@ -116,7 +137,11 @@ impl TaskContext {
             .names
             .as_ref()
             .and_then(|n| n.tenant().map(str::to_owned));
-        if self.source.is_none() && self.offset.is_none() && schema_tenant.is_none() {
+        if self.source.is_none()
+            && self.offset.is_none()
+            && schema_tenant.is_none()
+            && self.trace.is_none()
+        {
             return None;
         }
         let stored = Stored {
@@ -127,6 +152,7 @@ impl TaskContext {
                 .and_then(|s| s.tenant().map(str::to_owned)),
             offset: self.offset.map(|o| o.local_minus_utc()),
             schema_tenant,
+            trace: self.trace.as_ref().map(|t| t.as_str().into()),
         };
         serde_json::to_value(stored).ok()
     }
@@ -139,6 +165,7 @@ impl TaskContext {
             source: None,
             offset: None,
             names: None,
+            trace: None,
         };
         let Some(value) = value else { return empty };
         let Ok(stored) = serde_json::from_value::<Stored>(value) else {
@@ -155,6 +182,11 @@ impl TaskContext {
                 .schema_tenant
                 .as_deref()
                 .map(crate::sql::schema_alias::names_for_tenant),
+            trace: stored
+                .trace
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .and_then(TraceLink::new),
         }
     }
 
@@ -290,6 +322,9 @@ struct Stored {
     /// The database name the job's schema names resolve from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     schema_tenant: Option<String>,
+    /// Any JSON, so a bad link costs only the link and never the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace: Option<serde_json::Value>,
 }
 
 /// Stored format: additive; an unknown kind runs the job as `system`.

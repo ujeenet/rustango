@@ -72,7 +72,7 @@ impl StorageRegistry {
     #[must_use]
     pub fn set(self, name: impl Into<String>, storage: BoxedStorage) -> Self {
         let mut inner = (*self.inner).rebuild();
-        inner.disks.insert(name.into(), storage);
+        inner.disks.insert(name.into(), super::observed(storage));
         Self {
             inner: Arc::new(inner),
         }

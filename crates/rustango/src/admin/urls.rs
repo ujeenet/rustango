@@ -289,12 +289,7 @@ impl Builder {
     #[cfg(feature = "config")]
     #[must_use]
     pub fn settings_prefix(settings: &crate::config::Settings) -> Option<&str> {
-        settings
-            .admin
-            .url_prefix
-            .as_deref()
-            .or(settings.routes.admin_url.as_deref())
-            .map(|p| p.trim_end_matches('/'))
+        settings.admin_prefix()
     }
 
     /// Build from a parsed [`crate::config::Settings`].

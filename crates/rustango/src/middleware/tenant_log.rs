@@ -40,17 +40,7 @@
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
-/// The resolved tenant, as logs should name it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TenantLabel {
-    /// `Org.slug`. Often a customer name, so treat logs holding it as
-    /// customer data. See [`crate::middleware::access_log::TenantField`] to log the
-    /// id instead.
-    pub slug: String,
-    /// `Org.id`. `None` only for an unsaved org, because `Auto<i64>` is
-    /// optional; no request path produces that.
-    pub id: Option<i64>,
-}
+pub use crate::observe::TenantLabel;
 
 tokio::task_local! {
     /// Per-request slot for the resolved tenant.

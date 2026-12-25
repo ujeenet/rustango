@@ -303,6 +303,8 @@ enum RootId {
 
 impl Root {
     fn of(root: &BoxedCache) -> Self {
+        // A cache is the same one with and without an observer.
+        let root = root.as_observed().unwrap_or(root);
         match root.as_database() {
             // A wrapper reports the database behind it, but has its own keys.
             Some(db) if std::ptr::addr_eq(db, Arc::as_ptr(root)) => Self::Table {

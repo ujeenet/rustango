@@ -557,6 +557,11 @@ OpenTelemetry layer does not join the trace from them. To send traces to a
 collector and to join them, use the add-on crate
 [`rustango-telemetry`](telemetry.md).
 
+Two lines at the start come from the target `rustango::observe`. `traced` says
+which parts of the app are watched. `OTEL_EXPORTER_OTLP_ENDPOINT is set, but
+nothing is traced` says that you named a collector, but this program does not
+use the crate.
+
 Status, body size and duration are recorded when the response comes back,
 after the request's events are already written. The `fmt` subscriber prints
 span fields only on events, so it never shows those three. Read them from the

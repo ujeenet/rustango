@@ -57,7 +57,9 @@ use async_trait::async_trait;
 
 #[cfg(any(test, not(feature = "email-smtp")))]
 mod address;
+mod observed;
 mod recipients;
+pub use observed::observed;
 pub use recipients::RecipientAllowList;
 
 #[cfg(feature = "email-smtp")]
@@ -481,6 +483,12 @@ pub trait Mailer: Send + Sync + 'static {
     /// `true` when mail stays in this process (printed or captured), so it
     /// never reaches anyone. The prod tier refuses such a mailer in `Cli`.
     fn is_process_local(&self) -> bool {
+        false
+    }
+
+    /// `true` when [`observed()`] is in it already.
+    #[doc(hidden)]
+    fn is_observed(&self) -> bool {
         false
     }
 }
@@ -969,7 +977,8 @@ fn from_settings_on_tier(
             )))
         }
     };
-    limit_recipients(s, mailer)
+    // Outside the list, so a mail the list refuses shows too.
+    limit_recipients(s, mailer).map(observed)
 }
 
 /// `mailer` behind `[mail] allow_recipients`, when it is set.

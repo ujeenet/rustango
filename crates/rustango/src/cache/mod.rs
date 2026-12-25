@@ -63,6 +63,7 @@ pub mod redis_backend;
 pub use db_backend::DatabaseCache;
 
 pub(crate) mod keyspace;
+mod observed;
 #[cfg(feature = "tenancy")]
 mod scope;
 pub mod scoped;
@@ -70,6 +71,9 @@ pub mod semaphore;
 mod shared;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 mod stamped;
+pub use observed::observed;
+#[allow(unused_imports)] // each is used under some feature set
+pub(crate) use observed::unobserved;
 #[cfg(feature = "tenancy")]
 pub use scope::CacheScope;
 pub use scoped::{ScopedCache, TENANT_PREFIX};
@@ -213,6 +217,18 @@ pub trait Cache: Send + Sync + 'static {
     #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
     #[doc(hidden)]
     fn as_database(&self) -> Option<&DatabaseCache> {
+        None
+    }
+
+    /// The cache inside [`observed()`], itself and no wrapper around it.
+    #[doc(hidden)]
+    fn as_observed(&self) -> Option<&BoxedCache> {
+        None
+    }
+
+    /// This cache with no [`observed()`] in it; `None` when it has none.
+    #[doc(hidden)]
+    fn without_observer(&self) -> Option<BoxedCache> {
         None
     }
 
@@ -524,7 +540,7 @@ fn settings_backend(s: &crate::config::CacheSettings) -> Result<SettingsBackend<
 #[cfg(feature = "config")]
 #[must_use]
 pub fn from_settings(s: &crate::config::CacheSettings) -> BoxedCache {
-    match settings_backend(s) {
+    let cache: BoxedCache = match settings_backend(s) {
         // Like `redis` and `db` below: a per-process stand-in would void
         // every protection that needs a shared cache.
         Err(e) => panic!("{e}; fix [cache] or use `from_settings_async`, which returns it"),
@@ -558,7 +574,8 @@ pub fn from_settings(s: &crate::config::CacheSettings) -> BoxedCache {
              every protection that depends on the cache being shared across replicas."
         ),
         Ok(SettingsBackend::Memory) => Arc::new(InMemoryCache::new()),
-    }
+    };
+    observed(cache)
 }
 
 /// A [`FileCache`] at `dir` with the `[cache]` caps.
@@ -616,9 +633,9 @@ pub async fn from_settings_async(
                     ms(s.redis_connect_timeout_ms, defaults.connect),
                     ms(s.redis_command_timeout_ms, defaults.response),
                 );
-                Ok(Arc::new(
+                Ok(observed(Arc::new(
                     redis_backend::RedisCache::with_timeouts(url, None, timeouts).await?,
-                ))
+                )))
             }
             #[cfg(not(feature = "cache-redis"))]
             {

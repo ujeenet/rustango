@@ -540,6 +540,7 @@ A channel without a payload (`None`) is skipped. A payload for a channel you did
 
 ## See also
 
+- [Telemetry](telemetry.md#jobs-cache-files-mail-and-sign-ins) — the time of each mail in a trace.
 - [Background jobs](jobs.md) — deliver email off the request with retries.
 - [Account flows](auth-flows.md) — password-reset / verification / magic-link
   emails built on this.

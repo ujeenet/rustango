@@ -133,6 +133,10 @@ impl Mailer for AllowListMailer {
     fn is_process_local(&self) -> bool {
         self.mailer.is_process_local()
     }
+
+    fn is_observed(&self) -> bool {
+        self.mailer.is_observed()
+    }
 }
 
 #[cfg(test)]

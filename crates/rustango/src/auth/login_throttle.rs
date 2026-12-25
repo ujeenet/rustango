@@ -365,6 +365,7 @@ impl Store {
     }
 
     fn on_cache(limits: LoginLimits, cache: BoxedCache) -> Self {
+        let cache = crate::cache::unobserved(cache);
         let ip = CacheRateLimitLayer::new(cache.clone(), limits.ip_limit.max(1), limits.ip_window);
         let global = CacheRateLimitLayer::new(
             cache.clone(),

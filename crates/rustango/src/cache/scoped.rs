@@ -164,6 +164,14 @@ impl Cache for ScopedCache {
         self.inner.as_database()
     }
 
+    fn without_observer(&self) -> Option<BoxedCache> {
+        let inner = self.inner.without_observer()?;
+        Some(Arc::new(Self {
+            inner,
+            ..self.clone()
+        }))
+    }
+
     async fn incr(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
         self.inner.incr(&self.k(key), by, ttl).await
     }
