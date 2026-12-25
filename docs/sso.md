@@ -432,8 +432,13 @@ Differences from the admin flow:
   (parity with the admin session).
 - **Logout.** `member_auth::logout(&pool, &user)` ends the member's
   sessions on every device and returns the `Set-Cookie` value that clears
-  the cookie. On a path-prefix tenant use `logout_at`, which clears the
-  cookie on the prefix path.
+  the cookie. That clears a cookie on `/`.
+- **Your own login page.** `member_session::mint_cookie_for(&secret, &user,
+  &org, request_path, ttl)` returns the `Set-Cookie` value of a new session.
+  It picks the cookie's path: `/`, or the prefix of a path-prefix tenant
+  (`/acme`), so two tenants on one host do not overwrite each other's cookie.
+  Clear such a cookie with `logout_at` and the same `org` and path. `mint_cookie`
+  always uses `/`; pair it with `logout`.
 
 Read the current member in a handler with the **`CurrentMember`**
 extractor — the member analogue of `SessionUser`. It's infallible
@@ -441,7 +446,7 @@ extractor — the member analogue of `SessionUser`. It's infallible
 so it composes with public routes:
 
 ```rust
-use rustango::tenancy::member_auth::CurrentMember;
+use rustango::tenancy::CurrentMember;
 
 async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response::IntoResponse {
     match member {
@@ -450,6 +455,10 @@ async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response:
     }
 }
 ```
+
+The session itself needs no `sso` feature: the cookie, `CurrentMember` and
+`logout` live in `rustango::tenancy::member_session`. An app with its own
+password form uses them with the `tenancy` feature alone.
 
 By default member SSO offers the tenant's own `SsoProvider` rows on the
 `member` page. `MemberAuthConfig::shared_providers = true` also offers the

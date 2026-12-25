@@ -2,7 +2,7 @@
 
 use crate::core::{ModelSchema, SqlValue};
 
-use super::{Dialect, SqlError};
+use super::{Dialect, DialectKind, SqlError};
 
 /// A parameterized statement ready to hand to a driver.
 ///
@@ -107,6 +107,17 @@ impl CompiledStatement {
         })
     }
 
+    /// The statement whose rows tell the column types of now. On SQLite a
+    /// connection keeps those it knew before somebody changed the table, so
+    /// there it looks at the catalog first and prepares the statement again.
+    pub(crate) fn with_types_of_now(mut self, d: DialectKind) -> Self {
+        if d == DialectKind::Sqlite {
+            self.sql.insert_str(0, crate::sql::sqlite::LOAD_CATALOG_SQL);
+            self.params.anew = true;
+        }
+        self
+    }
+
     /// A statement whose binds are all text, which every backend takes.
     pub(crate) fn with_text(
         sql: impl Into<String>,
@@ -117,6 +128,7 @@ impl CompiledStatement {
             params: BindParams {
                 values: params.into_iter().map(SqlValue::String).collect(),
                 temps: Vec::new(),
+                anew: false,
             },
             leading: None,
         }
@@ -151,6 +163,8 @@ pub struct BindParams {
     values: Vec<SqlValue>,
     /// Each temp-table reference, repeats kept (MySQL refuses a second).
     temps: Vec<&'static str>,
+    /// See [`CompiledStatement::with_types_of_now`].
+    anew: bool,
 }
 
 impl BindParams {
@@ -169,6 +183,7 @@ impl BindParams {
             None => Ok(Self {
                 values,
                 temps: Vec::new(),
+                anew: false,
             }),
         }
     }
@@ -183,6 +198,11 @@ impl BindParams {
     pub(crate) fn naming(mut self, temps: Vec<&'static str>) -> Self {
         self.temps = temps;
         self
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn is_prepared_anew(&self) -> bool {
+        self.anew
     }
 
     /// The values to bind, once `held` (the running connection's temp

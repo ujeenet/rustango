@@ -34,7 +34,7 @@ codenames. Before 0.99 this code was a module of rustango, `dynmodel`:
 | It is legacy, but it never changes | Run [`manage inspectdb`](manage.md#migrations-and-schema) once. It writes the structs for you |
 
 Prefer the normal model when you can. The compiler then checks your column
-names, and you also get migrations, admin pages, signals and relations. A
+names, and you also get migrations, signals and relations. A
 dynamic model has none of these: a typo in a column name is an error when the
 code runs, not when it builds.
 
@@ -166,14 +166,15 @@ A model is built in this order, and stops at the first refusal:
    [query-only](#tables-without-a-single-key-column).
 4. **Interning.** Each distinct shape becomes one `&'static ModelSchema`,
    shared by every pool with the same shape. New shapes stop at a 16 MiB
-   budget (`InternLimit`); known shapes keep serving.
+   budget (`InternLimit`), and one tenant's stop when it has as much as is still
+   free (`TenantLimit`); known shapes keep serving.
 
 ## From a spec
 
 A **spec** is a description of a table, written as data. Use it when your
 customers design their own tables: you keep one spec per table as a row in your
-database. A spec has no schema, soft-delete or "not secret" field; those are
-code decisions.
+database. A spec has no schema or "not secret" field; those are code decisions.
+`soft_delete` names the column that marks deleted rows, as the option does.
 
 ```rust
 use rustango_dynmodels::{DynModel, DynModelSpec, ReflectOptions};
@@ -194,8 +195,12 @@ is the live key (or a unique NOT NULL column). `secret: true` hides a
 column; a spec cannot un-hide one. Live columns the spec does not list are
 left out.
 
-A spec does not create the table. You run that `CREATE TABLE` yourself. Pass
-every name through `DynIdent` first, so a customer cannot put SQL into it:
+A spec does not create the table by itself. The editor does that, and also
+changes the table later and keeps a history: see
+[Build a data warehouse](data-warehouse.md). It needs the feature `tables`.
+
+Do you want to run the `CREATE TABLE` yourself? Then pass every name through
+`DynIdent` first, so a customer cannot put SQL into it:
 
 ```rust
 use rustango_dynmodels::DynIdent;
@@ -258,6 +263,14 @@ async fn work(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
 - Writes take JSON values as typed (`""` stays an empty string). Read-only,
   generated, credential and auto key columns are never written; naming one
   is an error. Send a fractional decimal as a string (`"12.50"`).
+- `insert_many`, `upsert_many` and `objects().filter(…).update(&patch, pool)`
+  write [many rows at once](data-warehouse.md#many-rows-at-once).
+- "Take 3 from stock if there are at least 3", in one statement:
+  `objects().where_(DynCondition::parse("stock >= 3")?).update(&[("stock", DynExpr::parse("stock - 3")?)], pool)`
+  gives how many rows changed ([the whole story](data-warehouse.md#take-three-from-stock)).
+- `model.schema()` works in the ORM's own queries (`UpdateQuery`, `SelectQuery`) on the tenant's pool or a transaction
+  of it, with a database or a schema for each tenant.
+- `join` and `left_join` read [columns of a related table](data-warehouse.md#join-two-tables).
 - Soft-deleted rows are hidden. Only `DynModel::delete(pk)` (and the REST
   DELETE) stamps the column; `DynQuerySet::delete` removes the matching rows
   for real, even on a soft-delete model.
@@ -299,7 +312,8 @@ async fn split(orders: &DynModel, pool: &Pool) -> Result<(), Box<dyn std::error:
 
 In your own handler, `?` turns a `DynModelError` into an `ApiError`: a missing
 table is a 404, an unknown field or a bad value is a 400, too many different
-tables and fields in one process (`InternLimit`) is a 503, and the rest is a 500
+tables and fields in one process (`InternLimit`, `TenantLimit`) is a 503, a table that changes right now
+(`e.table_changed()`) is a 503 with `Retry-After`, and the rest is a 500
 with no detail for the client.
 
 ```rust
@@ -491,8 +505,21 @@ A **codename** is the name of a right, such as `orders.view`. By default a
 | `PUT`, `PATCH` | `{table}.change` |
 | `DELETE` | `{table}.delete` |
 
-A caller without a session gets 401. A signed-in caller without the codename gets
-403. `migrate` makes the codenames of your normal models, not of runtime tables,
+**Add a login to the router.** A `DynRouter` does not read a login by itself:
+without one, a user who is signed in to the admin gets 401 too. Put
+`.require_auth(backends)` on it ([how](auth-backends.md#gating-routes-require_auth)).
+
+| Who calls | Answer |
+|---|---|
+| Nobody is signed in | 401 |
+| Signed in, may not view the table and lacks this right | 404, as if there were no such table |
+| Signed in, may view the table and lacks this right | 403 |
+
+**Links ask too.** Deleting a customer may delete the orders behind it, or empty their
+link. So `DELETE` also needs `orders.delete`, or `orders.change` when the link is only
+emptied, over any number of links. Without it the answer is 403, and nothing is deleted.
+
+`migrate` makes the codenames of your normal models, not of runtime tables,
 so grant these yourself:
 
 ```bash
@@ -565,6 +592,97 @@ with the reason in the log. Everything you can set is in
   does not decode) also drops the entry. `invalidate` reaches only this
   process: other replicas see a new table within 5 seconds.
 
+### Pages in the admin
+
+People can make tables in the [admin](admin.md), and work with their rows in the
+same pages as any model: a list with search, sorting and pages, a form, delete and
+bulk delete. Turn on the feature `console` of `rustango-dynmodels`, and
+[make its two own tables](data-warehouse.md#set-it-up). Then one call turns it on:
+
+```rust
+use rustango_dynmodels::{Console, DynModelError};
+
+/// Call it once, before the server starts.
+pub fn admin_pages() -> Result<(), DynModelError> {
+    // Every table made here gets a name that starts with `ud_`.
+    Console::new("ud_")?.install()
+}
+```
+
+The sidebar now has the entry **Warehouse**, under **Data**. Click **New table**, name it, fill
+in one line for each column, and press **Create table**. The page of the new table has the
+button **Add row**. Its rows are at `/admin/ud_parts`. On the same page people change, share,
+rename and drop the table. [The warehouse guide](data-warehouse.md#in-the-admin-click-a-table-together)
+shows each click with pictures.
+
+- **Who may make a table**: a user with `dyn_table.view` and `dyn_table.add`. That user
+  gets the four rights of the new table at once. Nobody else has them, until the maker
+  shares the table with a role: "Who may see and edit this".
+- **A table you may not see** is not in the list, and its page is a 404. Changes need
+  `dyn_table.change`, and dropping needs `dyn_table.delete`.
+- **Links**: the form shows a list of the other table's rows, by name. Someone who may not
+  see that table gets no names from it.
+- **Rights on the rows** are the four codenames of the table above. Without `ud_parts.view`
+  the page is a 404. A table that your code makes with `TableEditor` works here too. Then
+  `console.sync_permissions(&pool)` puts its codenames on the tenant's list of permissions.
+  In an admin with `admin-staff` (a feature of this crate too) the permission form lists
+  them by itself.
+- **Your own limits**: `Console::with_rules(TableRules::new("ud_")?.max_tables(50))`.
+- **The name on the page** is the one a person typed. Without one, `ud_spare_parts`
+  becomes "Spare parts".
+- **Every change of a row is in the [audit log](admin.md#audit-trail)**, saved in the same
+  transaction: if the entry cannot be written, the change is undone.
+- **A CSV import** writes one entry for the whole file, together with its last rows. Do you
+  want one entry for each row? Turn on [the audit of the tables](#who-changed-what):
+  `Console::options(ReflectOptions::default().audit_all())`.
+- **A change of the table itself**, such as a new column, is made first. Its entry follows, in
+  the transaction that ends the change. If the entry cannot be written, the column is there,
+  but the table says "Not finished", and **Try again** on its page writes the entry.
+- **Deleting asks for the links too.** When rows of another table go along or lose their link,
+  the person needs the right to delete or change those. The page of "Delete selected" says
+  how many rows of which table that are.
+- **Secret columns** are on no page, and a form that names one by hand does not
+  write it. That is each column with `secret: true`, and each with a name such as
+  `password` or `api_key`. If such a column is required, a new row needs your own code.
+- **Always the current table.** Each page reads the spec row and the columns
+  again. A deleted table is a 404. When the table changed and the spec did not, the
+  page answers 409 and names the column.
+- **One console per process.** A second `install` is `DynModelError::ConsoleInstalled`.
+- **Hide or lock columns from code**: `Console::options(ReflectOptions::default().read_only(&["created_at"]))`
+  holds on all these pages. [More about it](data-warehouse.md#a-login-for-the-pages).
+- `DynSpecs::view` shapes the REST views only, not these pages. An admin with
+  `show_only` serves only the tables it names.
+
+### Who changed what
+
+The admin writes each change of a row to the [audit log](admin.md#audit-trail): who, when, and which
+values. Your code and REST do not, until you ask for it. It is one word in the options:
+
+```rust
+use rustango_dynmodels::{DynIdent, DynModel, DynModelError, ReflectOptions};
+
+pub async fn parts(pool: &rustango::sql::Pool) -> Result<DynModel, DynModelError> {
+    // Log the price and the stock. `audit_all()` logs every column.
+    let options = ReflectOptions::default().audit(&["price", "stock"]);
+    DynModel::reflect_with(&DynIdent::new("parts")?, options, pool).await
+}
+```
+
+Now `insert`, `insert_many`, `upsert_many`, `update`, `update_many` and `delete` write one entry for each
+row, and so does REST. The entry and the row are saved together: both or none.
+
+- **Where to say it**: `reflect_with`, `from_spec`, `TableEditor::model`, and `options(..)` of
+  `DynTables`, `DynSpecs` and `Console`.
+- **Secrets stay secret.** Of a secret column the entry says `[set]` or `[changed]`.
+- **Rows behind a link** get an entry too when they are deleted or lose their link, if their
+  own table is audited. `DynTables`, `DynSpecs` and `Console` know that from their options. In
+  plain code, load the model of the other table with its options once, at start-up.
+- **The table needs a key of one column.** Without one the model is refused with
+  `NoSinglePrimaryKey`.
+- **It costs time.** An update first reads the old values, and each row writes one row more.
+  A delete first asks the database which tables link to this one. To delete many rows, use one
+  `objects().filter(..).delete(..)`, not a loop.
+
 ## Tenancy
 
 - **Database mode**: the tenant pool is the tenant's database.
@@ -579,17 +697,19 @@ with the reason in the log. Everything you can set is in
   their own model: never keep one `DynModel` for all tenants. `DynRouter` does
   this for you.
 
-**Limits.** A runtime model has no migrations, no admin pages, no signals, no
-audit trail and no OpenAPI entry. It does not take database views or
-relation spans (`author__name`), `select_related` or `prefetch_related`. A
-foreign key is served as its id. An update of many rows at once is not there
-either: use [raw SQL](orm.md#raw-sql-escape-hatch). [Totals](#totals-and-groups)
-have no REST endpoint.
+**Limits.** A runtime model has no migrations, no signals and no OpenAPI entry.
+It does not take
+a database view that you made by hand (use [the editor](data-warehouse.md#save-a-question-as-a-view)),
+relation spans (`author__name`), `select_related` or `prefetch_related`: use
+`join`, whose columns are `author.name`. Over REST a foreign key is served as its
+id, and [totals](#totals-and-groups) have no endpoint.
 
 ## Reference
 
 **Features** of `rustango-dynmodels`: `postgres`, `mysql`, `sqlite` (name your
-database), `admin` and `tenancy`. `DynRouter`, `DynView`, `DynTables`,
+database), `admin`, `tenancy`, `tables`, `console` ([pages in the admin](#pages-in-the-admin))
+and `admin-staff` (the same, with staff logins). `TableEditor`, `TableRules`,
+`DynTable` and `DynChange` need `tables`. `DynRouter`, `DynView`, `DynTables`,
 `DynSpecs` and `DynModel::viewset` need `admin` or `tenancy`;
 `DynRouter::tenant_router` and `DynView::owned_by` need `tenancy`.
 
@@ -604,17 +724,54 @@ tenant data):
 | `read_only(&[..])` | Never write these columns. |
 | `soft_delete(col)` | Rows with this nullable timestamp set count as deleted. |
 | `ty(col, FieldType)` | Read `col` as this type, when its live type can hold it. |
+| `audit(&[..])` | Write each change of these columns to the [audit log](#who-changed-what). |
+| `audit_all()` | The same for every column. |
 | `in_schema(logical)` | Read the table in a logical schema (schema aliases). |
 
 **Spec types** (`DynType`, written in snake case in JSON): `i16`, `i32`,
 `i64`, `f32`, `f64`, `bool`, `string`, `date_time`, `date`, `time`, `uuid`,
 `json`, `decimal`, `binary`. A `DynColumn` has `nullable`, `primary_key`,
-`max_length` and `secret`.
+`max_length`, `secret`, `choices` and `validators` (names such as `email` and `url`). For
+a table the editor makes it also has `auto`, `unique`, `default`, `decimal` and
+`references`; the spec then also has `indexes` and `checks`. All of these may be left out.
 
-**`DynQuerySet`**: `filter`, `exclude`, `filter_op`, `where_raw`, `search`,
-`order_by_asc`, `order_by_desc`, `limit`, `offset`, `with_secrets`, then
-`fetch`, `first`, `count`, `exists` or `delete` (each with an `_on` form).
-`DynModel` adds `get`, `insert`, `update` and `delete` by key.
+A check is kept by the database only. So a spec for a table that you made
+yourself may name a check only when the table has one with that name, else the model is a
+`MissingRule`.
+
+SQLite keeps no length of a text. So a model from a spec checks the length
+there, and a model from `reflect` does not.
+
+**`DynQuerySet`** (`model.objects()`). These build the query:
+
+| Method | What it does |
+|---|---|
+| `filter(key, value)`, `exclude(key, value)` | `stock__gte`, `joined__year` for a part of a date, `data__color` for a JSON key. |
+| `filter_op(field, op, value)`, `where_(condition)`, `where_raw(expr)` | An operator, a text such as `stock >= 3`, or a tree of tests. |
+| `search(&[..], term)` | Rows where one of these texts contains the term. Reads only. |
+| `join(column, &other)`, `left_join(column, &other)` | Follow a foreign key. The columns of the other table are then `customer.city`, in every call here. `left_join` keeps the rows that have none. |
+| `columns(&[..])` | Read only these columns, also of a joined table. |
+| `defer(&[..])` | Read every column but these, such as a long text that a list does not show. |
+| `order_by_asc`, `order_by_desc`, `limit`, `offset` | Order and part of the rows. |
+| `with_secrets()` | Read and match credential columns too. |
+| `values(&[..])`, `aggregate()` | Totals, see below. |
+
+And these run it: `fetch`, `first`, `count`, `exists`, `update(&patch, pool)` (one change for all
+matching rows, plain values or formulas) and `delete`. Each has an `_on` form.
+
+**`DynModel`** writes rows. Each call has an `_on` form for your own transaction:
+
+| Method | What it does |
+|---|---|
+| `get`, `insert`, `update`, `delete` | One row, by its key. |
+| `get_or_create(&by, &defaults, pool)` | The row with this unique key, or a new one. `true` when it is new. |
+| `update_or_create(&by, &values, pool)` | The same, and a row that is there gets the values. |
+| `insert_many(&rows, pool)` | All rows, or none. |
+| `insert_missing(&rows, &["email"], pool)` | Only the rows that are not there yet. |
+| `upsert_many(&rows, &["email"], pool)` | Insert, or update the row with this unique key. |
+| `update_many(&rows, pool)` | Each row has its key and its own new values. |
+
+[The warehouse guide](data-warehouse.md#many-rows-at-once) shows them.
 
 **Totals** (`DynAggregateBuilder`, from `DynQuerySet::values(&[..])` or
 `aggregate()`):
@@ -668,7 +825,12 @@ you build it, so keep such views in your resolver and return clones.
 `DynTables::allow`, `all_columns` (every non-credential column, new ones too)
 and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 `DynSpecSource` reads the fields `name`, `spec` and `version`; override
-`NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names.
+`NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names, and set
+`LABEL_FIELD` (default `None`) to the text field with the name people read.
+
+**`Console`** (feature `console`): `new(prefix)`, `with_rules(TableRules)`, `install()` (once per
+process), and `sync_permissions(&pool)` (feature `tenancy`), which lists the four
+codenames of every table in `rustango_permissions`. You may call it again.
 
 **Errors** (`DynModelError`, `#[non_exhaustive]`):
 
@@ -682,6 +844,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`, `KeyType`). |
 | `UnknownField` | A field the model does not have. |
 | `InternLimit` | The 16 MiB budget for new shapes is spent. |
+| `TenantLimit` | One tenant has its share of that budget. Its known shapes and the other tenants go on; a restart makes room. |
 | `NotFilterable` | A plain filter, order or group on a JSON, binary or PostgreSQL-only column, or a total that does not take the column's type, such as `sum` of text. |
 | `Totals { why }` | Totals that cannot be built (`why` is a `TotalsError`): `NoGroupColumn` (`values(&[])`), `NoTotal` (no `annotate`), `DuplicateName`, `UnknownOrderKey`, `UnknownAlias`, `Having` (the operator or value does not fit the total). |
 | `WrongTarget` | The pool is not the one the model was read from. |
@@ -691,12 +854,22 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `JsonPath` | A bad JSON key path. |
 | `Cursor` | A column a view cannot page by with a cursor. |
 | `Undecided` | A view with an action that has no codename and is not public. |
-| `SearchOnDelete` | `delete` on a query set that uses `search`. |
+| `ConsoleInstalled` | A second `Console::install` in one process. |
+| `SearchOnDelete` | `update` or `delete` on a query set that uses `search`. |
+| `BrokenRule { columns, why }` | The values break a check of the table. |
+| `MissingRule { rule }` | The spec has a check that the live table does not have. |
+| `StillReferenced` | A delete of a row that other rows point to. |
+| `Row { row, why }` | One of many rows is wrong. `row` is its number, from 1. |
+| `NotUnique`, `Deleted` | A call by a unique key without a unique index, or with the key of a deleted row. |
+| `Join` | A join that follows no foreign key, or a column of a table that is not joined. |
+| `InvalidSpec`, `Prefix`, `NoTarget`, `Exists`, `Busy`, `Limit`, `HalfDone`, `WouldLoseData`, `StillUsed`, `Drifted`, `Stale`, `UnknownFormat`, `Ddl`, `TooSlow` | Making or changing a table: see [What went wrong](data-warehouse.md#what-went-wrong). |
+| `ReadOnly` | A write to a view or a summary table: its rows come from a query. |
 | `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |
 
 Over REST, a refused or unknown table is the same 404 as a path nothing
-serves, and a cell that does not decode is a 500, both in the app's
-[error format](api-conventions.md#one-error-format).
+serves, and a cell that does not decode is a 500 (a 503 while the table changes), both in the app's
+[error format](api-conventions.md#one-error-format). With `?` in your own handler an error gives
+[the same answer](data-warehouse.md#what-went-wrong) as `DynRouter`.
 
 **Backends.**
 

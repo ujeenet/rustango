@@ -1,0 +1,43 @@
+<section class="card record-fields" aria-label="The question">
+  <div class="card-head"><h2>The question</h2>{% if may_change and question.open %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ id }}/query">Change the question</a>{% endif %}</div>
+  {%- if question.hidden %}
+  <div class="alert alert-warning" role="alert"><p>{{ question.hidden }}</p></div>
+  {%- endif %}
+  <dl>
+    <dt>It reads</dt><dd>{% for t in question.tables %}{% if t %}<a href="{{ t.url }}">{{ t.label }}</a>{% else %}a table you may not see{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+    {% if question.open %}
+    <dt>It shows</dt><dd>{% for c in question.columns %}<code>{{ c.name }}</code> <small class="faint">{{ c.says }}</small>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+    {% if question.only[0] %}<dt>Only rows with</dt><dd>{% for t in question.only %}<code>{{ t }}</code>{% if not loop.last %} and {% endif %}{% endfor %}</dd>{% endif %}
+    {% if question.having[0] %}<dt>Only groups with</dt><dd>{% for t in question.having %}<code>{{ t }}</code>{% if not loop.last %} and {% endif %}{% endfor %}</dd>{% endif %}
+    {% if question.order[0].name %}<dt>Sorted by</dt><dd>{% for o in question.order %}<code>{{ o.name }}</code>{% if o.desc %}, the largest first{% endif %}{% if not loop.last %}, then {% endif %}{% endfor %}</dd>{% endif %}
+    {% if question.limit %}<dt>Only the first</dt><dd>{{ question.limit }} rows</dd>{% endif %}
+    {% if question.with_deleted %}<dt>Deleted rows</dt><dd>Count too</dd>{% endif %}
+    {% endif %}
+    {% if question.keep == "view" %}<dt>How old</dt><dd>Never old: it asks anew each time</dd>{% endif %}
+  </dl>
+</section>
+{% if question.refresh %}{% set r = question.refresh %}
+<section class="card record-fields" id="refresh" aria-label="Refresh">
+  <div class="card-head"><h2>Refresh</h2>{% if may_change and r.state != "runs" %}<form method="post" action="{{ base }}/{{ id }}/refresh">{{ csrf | safe }}<button type="submit" class="btn btn-secondary btn-sm">Refresh now</button></form>{% endif %}</div>
+  {% if r.state == "runs" %}<p class="card-body">It is being refreshed since {{ r.began }}. Until then everyone sees the older rows. Open this page again in a minute.</p>
+  {% elif r.state == "lost" %}<div class="alert alert-warning" role="alert"><p>A refresh began at {{ r.began }} and did not end. Is a worker running? The older rows are shown. Refresh it again.</p></div>
+  {% elif r.state == "failed" %}<div class="alert alert-warning" role="alert"><p>The refresh at {{ r.failed }} failed, and the older rows are shown.{% if r.error %} The reason: {{ r.error }}{% endif %}</p></div>
+  {% elif r.state == "never" %}<p class="card-body">It is empty until its first refresh.</p>{% endif %}
+  {% if r.at %}<dl><dt>Last refresh</dt><dd>{{ r.at }}</dd><dt>Rows</dt><dd>{{ r.rows }}</dd></dl>{% endif %}
+  {% if may_change and r.may_import or may_change and r.times %}
+  <form method="post" action="{{ base }}/{{ id }}/when">
+  {{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">
+  <div class="form-grid">
+    {% if r.times %}{% set w = r.times %}
+    <div class="field f-3"><div class="field-head"><label for="every">Refresh by itself</label></div><select id="every" name="every">{% if w.own %}<option value="own" selected>At times of its own</option>{% endif %}{% for e in w.all %}<option value="{{ e[0] }}"{% if not w.own and w.every == e[0] %} selected{% endif %}>{{ e[1] }}</option>{% endfor %}</select>{% if w.next %}<p class="help-text">Next: {{ w.next }}.{% if w.url %} <a href="{{ w.url }}">Its schedule</a>{% endif %}</p>{% elif w.every != "never" and not w.on %}<p class="help-text">Its schedule is switched off.</p>{% endif %}</div>
+    <div class="field f-3"><div class="field-head"><label for="time">At</label><small>Every day or week</small></div><input type="time" id="time" name="time" value="{{ w.time }}"></div>
+    <div class="field f-3"><div class="field-head"><label for="day">On</label><small>Every week</small></div><select id="day" name="day">{% for d in w.days %}<option value="{{ loop.index0 }}"{% if w.day == loop.index0 %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></div>
+    <div class="field f-3"><div class="field-head"><label for="zone">Time zone</label></div><input type="text" id="zone" name="zone" maxlength="60" value="{{ w.zone }}"><p class="help-text">Such as Europe/Berlin.</p></div>
+    {% endif %}
+    {% if r.may_import %}<div class="field"><label><input type="checkbox" name="after_import" value="1"{% if r.after_import %} checked{% endif %}> Also after each import into a table it reads</label></div>{% endif %}
+  </div>
+  <div class="card-body"><button type="submit" class="btn btn-secondary btn-sm">Save when to refresh</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endif %}

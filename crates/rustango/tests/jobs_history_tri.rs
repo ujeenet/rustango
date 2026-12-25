@@ -8,7 +8,8 @@
     feature = "testkit"
 ))]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -41,6 +42,31 @@ enum Do {
     Fatal,
     Panic,
     Sleep(u64),
+    /// Go on until [`Away::wakes`] names this number, one of [`number`].
+    Until(u64),
+}
+
+/// The [`Do::Until`] jobs that run or ran, and those told to end.
+static BEGUN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static WOKEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// A number no other [`Do::Until`] job has.
+fn number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Wait until `jobs` run. Their claim in the database is not enough: a job
+/// that was only picked when the stop comes goes back, with no run to record.
+async fn until_running(jobs: &[u64]) {
+    let started = Instant::now();
+    while !jobs.iter().all(|job| BEGUN.lock().unwrap().contains(job)) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "not all of {jobs:?} run"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 async fn act(what: Do, attempt: u32) -> Result<(), JobError> {
@@ -52,6 +78,13 @@ async fn act(what: Do, attempt: u32) -> Result<(), JobError> {
         Do::Panic => panic!("boom"),
         Do::Sleep(ms) => {
             tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(())
+        }
+        Do::Until(job) => {
+            BEGUN.lock().unwrap().push(job);
+            while !WOKEN.lock().unwrap().contains(&job) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             Ok(())
         }
     }
@@ -264,19 +297,39 @@ async fn a_long_error_is_cut(pool: &Pool) {
 
 // ------------------------------------------------------------ lost runs
 
-/// Claim a sleeping job, as a worker that is about to die holds it.
-async fn held_by_a_worker(pool: &Pool, job: &impl Job) -> DatabaseJobQueue {
+/// A worker that looks dead: in the middle of a job, without a heartbeat.
+struct Away {
+    q: DatabaseJobQueue,
+    job: u64,
+}
+
+impl Away {
+    /// Its job ends now.
+    fn wakes(&self) {
+        WOKEN.lock().unwrap().push(self.job);
+    }
+
+    /// Its job ends and it stops, both late.
+    async fn comes_back(self) {
+        self.wakes();
+        self.q.shutdown().await;
+    }
+}
+
+/// The job `kind` builds, claimed by a worker that ends it only when told to.
+async fn held_by_a_worker<J: Job>(pool: &Pool, kind: impl FnOnce(Do) -> J) -> Away {
+    let job = number();
     let q = recording(pool).await.heartbeat_interval(DAY);
-    q.dispatch(job).await.unwrap();
+    q.dispatch(&kind(Do::Until(job))).await.unwrap();
     q.start().await;
-    wait_count(pool, "rustango_jobs WHERE started_at IS NOT NULL", 1).await;
-    q
+    until_running(&[job]).await;
+    Away { q, job }
 }
 
 /// A worker that died leaves one `lost` row, and what comes back late from
 /// it writes nothing.
 async fn a_dead_workers_run_is_lost_once(pool: &Pool) {
-    let old = held_by_a_worker(pool, &Plain(Do::Sleep(400))).await;
+    let old = held_by_a_worker(pool, Plain).await;
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
     assert_eq!(freed.unwrap(), 1);
     // Held again by someone else, so the late worker's lease is gone.
@@ -289,7 +342,7 @@ async fn a_dead_workers_run_is_lost_once(pool: &Pool) {
     assert_eq!(outcomes(&got), ["lost"], "{got:#?}");
     assert!(got[0].finished_at >= got[0].started_at);
     assert!(got[0].error.is_some());
-    old.shutdown().await;
+    old.comes_back().await;
     assert_eq!(rows(pool).await.len(), 1, "a lost lease wrote a row");
     // That claim stored no start: its reclaim has nothing to record.
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
@@ -300,13 +353,13 @@ async fn a_dead_workers_run_is_lost_once(pool: &Pool) {
 /// Dying on the last try: the row is `lost`, and no run is made up for the
 /// move to the dead jobs.
 async fn a_crash_on_the_last_try_is_lost_not_failed(pool: &Pool) {
-    let old = held_by_a_worker(pool, &OneTry(Do::Sleep(300))).await;
+    let old = held_by_a_worker(pool, OneTry).await;
     DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO)
         .await
         .unwrap();
     let new = recording(pool).await;
     drain(&new, pool).await;
-    old.shutdown().await;
+    old.comes_back().await;
     assert_eq!(outcomes(&rows(pool).await), ["lost"]);
     assert_eq!(count(pool, "rustango_jobs_failed").await, 1);
 }
@@ -315,14 +368,53 @@ async fn a_stopped_workers_run_is_lost(pool: &Pool) {
     let q = recording(pool)
         .await
         .shutdown_grace(Duration::from_millis(50));
-    q.dispatch(&Plain(Do::Sleep(30_000))).await.unwrap();
+    let job = number();
+    q.dispatch(&Plain(Do::Until(job))).await.unwrap();
     q.start().await;
-    wait_count(pool, "rustango_jobs WHERE started_at IS NOT NULL", 1).await;
+    until_running(&[job]).await;
     q.shutdown().await;
     let got = rows(pool).await;
     assert_eq!(outcomes(&got), ["lost"], "{got:#?}");
     let free = "rustango_jobs WHERE locked_by IS NULL AND started_at IS NULL";
     assert_eq!(count(pool, free).await, 1, "the job did not go back");
+}
+
+/// A history that needs a while for each row, as on a busy server, still gets
+/// every run a stop cut off.
+async fn a_slow_history_still_records_a_stop(pool: &Pool) {
+    let slow: &[&str] = match pool.dialect().kind() {
+        DialectKind::Postgres => &[
+            "CREATE OR REPLACE FUNCTION history_short_nap() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN PERFORM pg_sleep(0.4); RETURN NEW; END $$",
+            "CREATE TRIGGER nap BEFORE INSERT ON rustango_job_runs \
+             FOR EACH ROW EXECUTE FUNCTION history_short_nap()",
+        ],
+        DialectKind::Mysql => &["CREATE TRIGGER nap BEFORE INSERT ON rustango_job_runs \
+                                 FOR EACH ROW DO SLEEP(0.4)"],
+        // No trigger can wait there.
+        _ => return,
+    };
+    let mut conn = pool.acquire().await.expect("a connection");
+    for sql in slow {
+        run_text(&mut conn, sql).await;
+    }
+    drop(conn);
+    let q = DatabaseJobQueue::with_workers(pool.clone(), 3)
+        .poll_interval(Duration::from_millis(20))
+        .shutdown_grace(Duration::from_millis(50))
+        .run_history(RunHistory::new());
+    register(&q).await;
+    let jobs = [number(), number(), number()];
+    for job in jobs {
+        q.dispatch(&Plain(Do::Until(job))).await.unwrap();
+    }
+    q.start().await;
+    until_running(&jobs).await;
+    q.shutdown().await;
+    let free = "rustango_jobs WHERE locked_by IS NULL AND started_at IS NULL";
+    assert_eq!(count(pool, free).await, 3, "a job did not go back");
+    let got = rows(pool).await;
+    assert_eq!(outcomes(&got), ["lost"; 3], "{got:#?}");
 }
 
 /// The move to the dead jobs fails: still one `failed` row, and the reclaim
@@ -386,32 +478,25 @@ async fn every_ending_works(pool: &Pool, q: &DatabaseJobQueue) {
     assert!(took < NO_WAIT, "waited: {took:?}");
     exec(pool, "DELETE FROM rustango_jobs_failed").await;
 
-    let old = held_or_plain(pool).await;
+    let old = held_by_a_worker(pool, Plain).await;
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
     assert_eq!(freed.unwrap(), 1, "the reclaim stopped");
     exec(pool, "DELETE FROM rustango_jobs").await;
-    old.shutdown().await;
+    old.comes_back().await;
 
     let stopped = recording(pool)
         .await
         .shutdown_grace(Duration::from_millis(50));
-    stopped.dispatch(&Plain(Do::Sleep(30_000))).await.unwrap();
+    let job = number();
+    stopped.dispatch(&Plain(Do::Until(job))).await.unwrap();
     stopped.start().await;
-    wait_count(pool, "rustango_jobs WHERE locked_by IS NOT NULL", 1).await;
+    until_running(&[job]).await;
     let started = Instant::now();
     stopped.shutdown().await;
     assert!(started.elapsed() < NO_WAIT);
     let free = "rustango_jobs WHERE locked_by IS NULL";
     assert_eq!(count(pool, free).await, 1, "a stop kept the job");
     exec(pool, "DELETE FROM rustango_jobs").await;
-}
-
-async fn held_or_plain(pool: &Pool) -> DatabaseJobQueue {
-    let q = recording(pool).await.heartbeat_interval(DAY);
-    q.dispatch(&Plain(Do::Sleep(200))).await.unwrap();
-    q.start().await;
-    wait_count(pool, "rustango_jobs WHERE locked_by IS NOT NULL", 1).await;
-    q
 }
 
 async fn jobs_run_without_the_table(pool: &Pool) {
@@ -458,8 +543,22 @@ async fn lock_runs(pool: &Pool) -> Lock {
     lock_with(pool, pool.acquire().await.expect("a connection")).await
 }
 
+/// Run `sql` as text: MySQL cannot prepare a table lock or a trigger.
+async fn run_text(conn: &mut rustango::sql::PoolConn, sql: &'static str) {
+    use rustango::sql::{sqlx, PooledConn};
+    let done = match conn.conn() {
+        #[cfg(feature = "postgres")]
+        PooledConn::Postgres(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
+        #[cfg(feature = "mysql")]
+        PooledConn::Mysql(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
+        #[cfg(feature = "sqlite")]
+        PooledConn::Sqlite(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
+        _ => unreachable!("three backends"),
+    };
+    done.unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
 async fn lock_with(pool: &Pool, mut conn: rustango::sql::PoolConn) -> Lock {
-    use rustango::sql::{sqlx, PoolConn, PooledConn};
     let (take, give) = match pool.dialect().kind() {
         DialectKind::Postgres => (
             "BEGIN; LOCK TABLE rustango_job_runs IN ACCESS EXCLUSIVE MODE",
@@ -468,23 +567,11 @@ async fn lock_with(pool: &Pool, mut conn: rustango::sql::PoolConn) -> Lock {
         DialectKind::Mysql => ("LOCK TABLES rustango_job_runs WRITE", "UNLOCK TABLES"),
         _ => ("BEGIN IMMEDIATE", "ROLLBACK"),
     };
-    async fn run(conn: &mut PoolConn, sql: &'static str) {
-        let done = match conn.conn() {
-            #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
-            #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
-            #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
-            _ => unreachable!("three backends"),
-        };
-        done.unwrap_or_else(|e| panic!("{sql}: {e}"));
-    }
-    run(&mut conn, take).await;
+    run_text(&mut conn, take).await;
     let (free, wait) = tokio::sync::oneshot::channel();
     let held = tokio::spawn(async move {
         let _ = wait.await;
-        run(&mut conn, give).await;
+        run_text(&mut conn, give).await;
     });
     Lock { free, held }
 }
@@ -570,9 +657,9 @@ async fn a_locked_history_holds_no_job(pool: &Pool) {
     assert_eq!(TURNS.load(Ordering::SeqCst), 2);
     assert_eq!(rows(pool).await.len(), 0);
 
-    let old = held_by_a_worker(pool, &Plain(Do::Sleep(300))).await;
+    let old = held_by_a_worker(pool, Plain).await;
     exec(pool, "UPDATE rustango_jobs SET locked_by = 'gone'").await;
-    old.shutdown().await;
+    old.comes_back().await;
     let lock = lock_runs(pool).await;
     let started = Instant::now();
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
@@ -584,8 +671,9 @@ async fn a_locked_history_holds_no_job(pool: &Pool) {
 
 /// One wait for the write lock (5 s), not a second one for the history.
 async fn a_locked_file_is_waited_for_once(pool: &Pool) {
-    let old = held_by_a_worker(pool, &Plain(Do::Sleep(200))).await;
+    let old = held_by_a_worker(pool, Plain).await;
     let lock = lock_runs(pool).await;
+    old.wakes();
     let started = Instant::now();
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
     assert!(freed.is_err(), "{freed:?}");
@@ -593,7 +681,7 @@ async fn a_locked_file_is_waited_for_once(pool: &Pool) {
     lock.free().await;
     // The worker's own ending waited too, and is written once.
     wait_count(pool, "rustango_jobs", 0).await;
-    old.shutdown().await;
+    old.comes_back().await;
     assert_eq!(outcomes(&rows(pool).await), ["ok"]);
 }
 
@@ -620,10 +708,10 @@ async fn a_late_commit_is_the_ending(pool: &Pool) {
         assert_eq!(outcomes(&got), ["ok", "retry"][..=n], "{got:#?}");
     }
     exec(pool, "DELETE FROM rustango_job_runs").await;
-    let old = held_by_a_worker(pool, &Plain(Do::Sleep(300))).await;
+    let old = held_by_a_worker(pool, Plain).await;
     exec(pool, "UPDATE rustango_jobs SET locked_by = 'gone'").await;
     // Stopped first, or it runs the freed job again.
-    old.shutdown().await;
+    old.comes_back().await;
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
     assert_eq!(
         freed.unwrap(),
@@ -1292,6 +1380,7 @@ tri_dialect_test!(
         a_dead_workers_run_is_lost_once,
         a_crash_on_the_last_try_is_lost_not_failed,
         a_stopped_workers_run_is_lost,
+        a_slow_history_still_records_a_stop,
         a_failed_move_is_one_failed_row,
         jobs_run_without_the_table,
         jobs_run_when_the_insert_is_refused,

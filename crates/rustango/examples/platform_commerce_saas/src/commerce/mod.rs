@@ -9,6 +9,7 @@
 
 pub mod job_pool;
 pub mod jobs;
+pub mod ledger;
 pub mod models;
 pub mod probes;
 pub mod serializers;

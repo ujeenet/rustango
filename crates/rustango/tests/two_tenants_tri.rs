@@ -6,10 +6,12 @@
 use rustango::auth::User;
 use rustango::core::Model as _;
 use rustango::sql::Auto;
-use rustango::tenancy::TenantDb;
+use rustango::tenancy::{TenantDb, TenantPools};
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use rustango::testkit::matrix::Backend;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -91,12 +93,52 @@ async fn the_heir_takes_the_slug_under_a_new_id<DB: TenantDb>(tt: &TwoTenants<DB
     assert_eq!(bodies, strings(&["kept"]));
 }
 
+/// `create-user` names a taken name or email; any other unique key keeps the
+/// database's own error.
+async fn create_user_says_which_key_refused_it<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let dir = tempfile::tempdir().expect("dir");
+    let create = |name: &'static str, email: &'static str| {
+        let args = ["create-user", tt.slug(Side::A), name, "--email", email];
+        let rest = ["--skip-validation", "--password", "pw"];
+        let args: Vec<String> = args.iter().chain(&rest).map(|a| (*a).to_owned()).collect();
+        let dir = dir.path().to_owned();
+        async move {
+            let (pools, url) = (tt.pools(), tt.registry_url());
+            rustango::tenancy::manage::run_with_writer(pools, url, &dir, args, &mut Vec::new())
+                .await
+                .map_err(|e| e.to_string())
+        }
+    };
+    create("bob", "bob@x.test").await.expect("bob");
+    let taken = create("bob", "other@x.test").await.expect_err("name");
+    assert!(taken.contains("user `bob` already exists"), "{taken}");
+    let taken = create("rob", "bob@x.test").await.expect_err("email");
+    assert!(taken.contains("the email `bob@x.test` already"), "{taken}");
+
+    // A key of the app's own, over a column the command sets itself.
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.expect("pool");
+    rustango::sql::raw_execute_pool(
+        "CREATE UNIQUE INDEX tt_one_active ON rustango_users (active)",
+        Vec::new(),
+        &ddl,
+    )
+    .await
+    .expect("index");
+    let other = create("rob", "rob@x.test").await.expect_err("the index");
+    assert!(!other.contains("already exists in tenant"), "{other}");
+    assert!(
+        other.to_lowercase().contains("unique") || other.contains("Duplicate"),
+        "{other}"
+    );
+}
+
 rustango::two_tenants_test! {
     scenarios: [
         rows_stay_in_their_tenant,
         users_stay_in_their_tenant,
         orgs_are_distinct,
         the_heir_takes_the_slug_under_a_new_id,
+        create_user_says_which_key_refused_it,
     ],
 }
 
@@ -119,4 +161,57 @@ async fn schema_tenants_path_is_their_schema_then_public() {
     }
     tt.assert_not_in_registry(Note::SCHEMA.table).await;
     tt.assert_not_in_registry(User::SCHEMA.table).await;
+}
+
+/// Whether `pool` still hands out connections.
+async fn opens(pool: &rustango::sql::Pool) -> bool {
+    let tx = rustango::sql::atomic(pool, |_tx| {
+        Box::pin(async { Ok::<_, rustango::sql::ExecError>(()) })
+    });
+    tx.await.is_ok()
+}
+
+/// Closing a tenant's DDL pool never closes the pool its requests share.
+async fn closing_the_ddl_pool_leaves_requests_alone<DB: TenantDb>(url: &str) {
+    let pools = TenantPools::<DB>::new(DB::connect_registry(url).await.expect("registry"));
+    let org = rustango::testkit::org_with(|o| {
+        o.slug = "ddl-close".into();
+        o.backend_kind = DB::BACKEND;
+        o.database_url = Some(url.to_owned());
+    });
+    let requests = pools.scoped_pool(&org).await.expect("tenant pool");
+    let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
+    assert_eq!(ddl.scope_key(), requests.scope_key(), "one database");
+    ddl.close().await;
+    assert!(opens(&requests).await, "the shared pool is open");
+    let again = pools.scoped_pool(&org).await.expect("tenant pool");
+    assert!(opens(&again).await, "the cached pool is open");
+    let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
+    assert!(opens(&ddl).await, "a second DDL pool is open");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn closing_the_ddl_pool_leaves_requests_alone_postgres() {
+    let name = "closing_the_ddl_pool_leaves_requests_alone_postgres";
+    if let Some(url) = Backend::Postgres.admin_url(name) {
+        closing_the_ddl_pool_leaves_requests_alone::<sqlx::Postgres>(&url).await;
+    }
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn closing_the_ddl_pool_leaves_requests_alone_mysql() {
+    let name = "closing_the_ddl_pool_leaves_requests_alone_mysql";
+    if let Some(url) = Backend::MySql.admin_url(name) {
+        closing_the_ddl_pool_leaves_requests_alone::<sqlx::MySql>(&url).await;
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn closing_the_ddl_pool_leaves_requests_alone_sqlite() {
+    let dir = tempfile::tempdir().expect("dir");
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
+    closing_the_ddl_pool_leaves_requests_alone::<sqlx::Sqlite>(&url).await;
 }

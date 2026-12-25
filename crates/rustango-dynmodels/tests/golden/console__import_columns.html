@@ -1,0 +1,74 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+<form method="post" action="/" class="change-form">
+<input type="hidden" name="was_split" value="comma">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>&lt;b&gt;, 1 KB</legend>
+  <div class="form-grid">
+    <div class="field f-6"><div class="field-head"><label for="split">Between two cells</label></div><select id="split" name="split"><option value="comma" selected>Comma</option><option value="semicolon">Semicolon (Excel in many countries)</option><option value="tab">Tab</option></select><p class="help-text">When you change this, press "Look at the rows" first.</p></div>
+  </div>
+</fieldset>
+
+<section class="card list-card" aria-label="Columns">
+  <div class="card-head"><h2>Which column goes where</h2></div>
+  <div class="table-wrap"><table class="table list-table">
+  <thead><tr><th scope="col">In the file</th><th scope="col">Such as</th><th scope="col">In the table</th></tr></thead>
+  <tbody><tr>
+    <td data-label="In the file"><label for="c0"><strong>&lt;b&gt;</strong></label></td>
+    <td data-label="Such as">&lt;b&gt;</td>
+    <td data-label="In the table"><select id="c0" name="c0"><option value="">Leave it out</option><option value="city" selected>city (required)</option></select></td>
+  </tr></tbody>
+  </table></div>
+</section>
+<fieldset class="form-fieldset">
+  <legend>How to save</legend>
+  <div class="form-grid">
+    
+    <div class="field f-6"><div class="field-head"><label for="by">When a row is there already</label></div><select id="by" name="by"><option value="">Add every row as a new one</option><option value="a,b" selected>Update the row with the same a and b</option></select></div>
+    
+    <div class="field"><div class="field-head"><label>When a row is wrong</label></div>
+      <label><input type="radio" name="rows" value="all" checked> Save nothing: all rows or none</label>
+      <label><input type="radio" name="rows" value="good"> Save the good rows, and show me the others</label></div>
+  </div>
+</fieldset>
+
+
+<p><strong>Wrong rows: 1 of 2.</strong> <span class="faint">The rules of the database, and values that must not be there twice, are checked when the rows are saved.</span></p>
+
+<section class="card list-card" aria-label="Wrong rows">
+  <div class="card-head"><h2>What is wrong</h2></div>
+  <div class="table-wrap"><table class="table list-table">
+  <thead><tr><th scope="col">Line</th><th scope="col">Column</th><th scope="col">Why</th></tr></thead>
+  <tbody><tr><td data-label="Line">3</td><td data-label="Column">&lt;b&gt;</td><td data-label="Why">&lt;b&gt;</td></tr></tbody>
+  </table></div>
+</section>
+
+
+
+</div>
+<div class="action-row form-submit-row">
+  <button type="submit" name="act" value="drop" class="btn btn-ghost">Throw the file away</button>
+  <button type="submit" name="act" value="look" class="btn btn-secondary">Look at the rows</button>
+  <button type="submit" name="act" value="run" class="btn btn-primary">Import</button>
+</div>
+</form>

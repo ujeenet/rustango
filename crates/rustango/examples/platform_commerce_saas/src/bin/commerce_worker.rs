@@ -5,9 +5,8 @@
 //! server cannot disagree about which job types exist. A tenant
 //! provisioned later gets workers without a restart.
 //!
-//! Not wired into the soak's compose fleet today: the SaaS instances
-//! run their workers in-process. It exists because a reader who wants a
-//! separate worker tier needs to see how little the split takes.
+//! The soak runs one beside each web process on PostgreSQL and MySQL, so
+//! two processes compete for the same rows, and kills it in the middle.
 
 use std::sync::Arc;
 

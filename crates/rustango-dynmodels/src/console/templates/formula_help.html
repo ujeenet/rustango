@@ -1,0 +1,12 @@
+<div class="formula-help">
+<details open><summary>Columns</summary>{% if box.columns | length == 0 %}<p class="faint">This table has no column to use yet.</p>{% endif %}<ul>{% for c in box.columns %}<li><code>{{ c.name }}</code> <small class="faint">{{ c.kind }}</small></li>{% endfor %}</ul></details>
+<details><summary>Functions</summary><ul>{% for f in box.functions %}<li><code>{{ f[0] }}</code> <small class="faint">{{ f[1] }}</small></li>{% endfor %}</ul></details>
+<details><summary>How to write it</summary><ul>
+<li><code>+ - * /</code> <small class="faint">Calculate. A number divided by zero is empty.</small></li>
+<li><code>'text'</code> <small class="faint">A text stands between two '</small></li>
+<li><code>= &lt;&gt; &lt; &lt;= &gt; &gt;=</code> <small class="faint">Compare</small></li>
+<li><code>and or not</code> <small class="faint">Join two comparisons, or turn one around</small></li>
+<li><code>price is null</code> <small class="faint">The column is empty</small></li>
+<li><code>if(paid, price, 0)</code> <small class="faint">One of two values</small></li>
+</ul></details>
+</div>

@@ -4,9 +4,10 @@
 //! a pass-through that ensures a fresh CSRF token cookie is set on
 //! the response. On unsafe methods (`POST`, `PUT`, `PATCH`,
 //! `DELETE`) the layer enforces that the request carries an
-//! `X-CSRF-Token` header (or `_csrf` form field, when the body is
-//! `application/x-www-form-urlencoded`) whose value matches the
-//! `rustango_csrf` cookie. Mismatch / missing → `403 Forbidden`.
+//! `X-CSRF-Token` header or a `_csrf` form field whose value matches
+//! the `rustango_csrf` cookie. An upload form (`multipart/form-data`)
+//! needs the field within its first 64 KiB, so before the file.
+//! Mismatch / missing → `403 Forbidden`.
 //!
 //! The cookie is `HttpOnly = false` (the SPA / form code MUST be
 //! able to read it) and `SameSite = Lax`. `Secure` comes from
@@ -60,8 +61,8 @@ const CSRF_HEADER: &str = "X-CSRF-Token";
 /// The 403 body when the submitted token does not match the cookie.
 const TOKEN_REFUSED: &str = "CSRF token missing or mismatched";
 
-/// Form-field name the middleware looks for on
-/// `application/x-www-form-urlencoded` bodies. Templates render it as
+/// Form-field name the middleware looks for in urlencoded and
+/// multipart bodies. Templates render it as
 /// a hidden input carrying the same token as the cookie.
 pub const CSRF_FORM_FIELD: &str = "_csrf";
 
@@ -846,6 +847,13 @@ async fn check_request(
         }
         return Ok(req);
     }
+    if let Some(boundary) = multipart_boundary(&req) {
+        let (form_token, req) = read_multipart_token(req, boundary).await?;
+        if !tokens_match(expected, form_token.as_deref()) {
+            return Err(reject.respond(CsrfFailure::Token));
+        }
+        return Ok(req);
+    }
     if !is_form_encoded(&req) {
         // Neither header nor form body — reject.
         return Err(reject.respond(CsrfFailure::Token));
@@ -860,12 +868,78 @@ async fn check_request(
     cap_an_unbounded_read(&mut limited);
     let bytes = axum::RequestExt::extract::<axum::body::Bytes, _>(limited)
         .await
-        .map_err(axum::response::IntoResponse::into_response)?;
+        .map_err(|r| crate::http::api_errors::ApiError::refused_body(r.status(), &r.body_text()))?;
     let form_token = read_form_field(&bytes, CSRF_FORM_FIELD);
     if !tokens_match(expected, form_token.as_deref()) {
         return Err(reject.respond(CsrfFailure::Token));
     }
     Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
+/// How much of an upload is read to find `_csrf`.
+const MULTIPART_TOKEN_CAP: usize = 64 * 1024;
+
+/// The boundary of a `multipart/form-data` request.
+fn multipart_boundary(req: &Request<Body>) -> Option<String> {
+    let ct = req.headers().get(axum::http::header::CONTENT_TYPE)?;
+    multer::parse_boundary(ct.to_str().ok()?).ok()
+}
+
+/// `_csrf` from the first [`MULTIPART_TOKEN_CAP`] bytes of an upload, and
+/// the request with its body whole. What was not read yet still streams, so
+/// the handler's own limit counts it all. A failed read is the error, such
+/// as the 413 of an outer body limit.
+async fn read_multipart_token(
+    req: Request<Body>,
+    boundary: String,
+) -> Result<(Option<String>, Request<Body>), Response<Body>> {
+    use axum::response::IntoResponse as _;
+    use http_body::Body as _;
+    let (parts, mut rest) = req.into_parts();
+    let (mut seen, mut read, mut failed) = (Vec::<axum::body::Bytes>::new(), 0, None);
+    let head = futures_util::stream::poll_fn(|cx| loop {
+        if read >= MULTIPART_TOKEN_CAP || failed.is_some() {
+            return Poll::Ready(None);
+        }
+        match std::task::ready!(Pin::new(&mut rest).poll_frame(cx)) {
+            Some(Ok(frame)) => {
+                let Ok(chunk) = frame.into_data() else {
+                    continue;
+                };
+                let head = chunk.slice(..chunk.len().min(MULTIPART_TOKEN_CAP - read));
+                read += chunk.len();
+                seen.push(chunk);
+                return Poll::Ready(Some(Ok::<_, Infallible>(head)));
+            }
+            Some(Err(e)) => failed = Some(e),
+            None => return Poll::Ready(None),
+        }
+    });
+    let mut form = multer::Multipart::new(head, boundary);
+    let mut token = None;
+    while let Ok(Some(field)) = form.next_field().await {
+        if field.name() == Some(CSRF_FORM_FIELD) {
+            if field.file_name().is_none() {
+                token = field.text().await.ok();
+            }
+            break;
+        }
+    }
+    drop(form);
+    if let Some(e) = failed {
+        return Err(if crate::http::body::over_cap(&e) {
+            crate::http::api_errors::ApiError::refused_body(StatusCode::PAYLOAD_TOO_LARGE, "")
+        } else {
+            StatusCode::BAD_REQUEST.into_response()
+        });
+    }
+    // One chunk goes on as is; copying it would double a big one.
+    let head = match seen.len() {
+        0 | 1 => seen.pop(),
+        _ => Some(seen.concat().into()),
+    };
+    let body = Body::new(crate::http::body::Prefixed { head, rest });
+    Ok((token, Request::from_parts(parts, body)))
 }
 
 /// The form read's cap when nothing outside bounds it.
@@ -947,10 +1021,7 @@ fn read_csrf_cookie_from_headers(headers: &axum::http::HeaderMap, name: &str) ->
     crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
-/// `true` when the request body is `application/x-www-form-urlencoded`
-/// — the only format the CSRF middleware knows how to scan for the
-/// `_csrf` field. Multipart uploads use a different MIME and are
-/// expected to send the token via the `X-CSRF-Token` header.
+/// `true` when the request body is `application/x-www-form-urlencoded`.
 fn is_form_encoded(req: &Request<Body>) -> bool {
     media_type(req).as_deref() == Some("application/x-www-form-urlencoded")
 }
@@ -2082,6 +2153,144 @@ mod tests {
             .body_limit(BodyLimitLayer::new(8 << 10))
             .body_limit(BodyLimitLayer::new(1 << 10));
         assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::OK);
+    }
+
+    /// A browser upload form: `parts` in order, then a file of `file` bytes.
+    fn upload(parts: &[(&str, &str)], file: usize) -> String {
+        let mut body = String::new();
+        for (name, value) in parts {
+            body += &format!(
+                "--XX\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            );
+        }
+        body + "--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.csv\"\r\n\r\n"
+            + &"a".repeat(file)
+            + "\r\n--XX--\r\n"
+    }
+
+    /// Post `body` as multipart; the handler echoes the body it got.
+    async fn post_upload(body: impl Into<Body>) -> (StatusCode, axum::body::Bytes) {
+        use tower::ServiceExt as _;
+        let app = axum::Router::new()
+            .route(
+                "/save",
+                axum::routing::post(|b: axum::body::Bytes| async move { b }),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(8 << 20))
+            .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()));
+        let req = Request::builder()
+            .method("POST")
+            .uri("/save")
+            .header("cookie", "rustango_csrf=tok")
+            .header("content-type", "multipart/form-data; boundary=XX")
+            .body(body.into())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, body)
+    }
+
+    /// An upload form needs no JavaScript, and the handler gets every byte.
+    #[tokio::test]
+    async fn an_upload_form_passes_with_its_csrf_field() {
+        let form = upload(&[("title", "x"), ("_csrf", "tok")], 3 << 20);
+        let (status, got) = post_upload(form.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(got == form, "the handler got another body");
+        // In small pieces, as a socket delivers it.
+        let pieces: Vec<Result<Vec<u8>, Infallible>> = form
+            .as_bytes()
+            .chunks(1000)
+            .map(|c| Ok(c.to_vec()))
+            .collect();
+        let body = Body::from_stream(futures_util::stream::iter(pieces));
+        let (status, got) = post_upload(body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(got == form, "the handler got another body");
+    }
+
+    #[tokio::test]
+    async fn an_upload_form_without_the_right_token_is_refused() {
+        for form in [
+            upload(&[], 10),
+            upload(&[("_csrf", "")], 10),
+            upload(&[("_csrf", "bad")], 10),
+            upload(&[("_csrf", "bad"), ("_csrf", "tok")], 10),
+            // A file, or text inside one, is no token.
+            upload(&[("_csrf\"; filename=\"t", "tok")], 10),
+            upload(&[], 10).replace("aaaa", "_csrf=tok"),
+            // Cut off inside the token.
+            upload(&[("_csrf", "tok")], 10)[..60].to_owned(),
+            // Past what the layer reads.
+            upload(&[("pad", &"a".repeat(65 << 10)), ("_csrf", "tok")], 10),
+        ] {
+            let (status, _) = post_upload(form.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{:.200}", form);
+        }
+    }
+
+    /// The token check reads the start of an upload, never the whole file.
+    #[cfg(feature = "_http_layers")]
+    #[tokio::test]
+    async fn an_upload_is_not_buffered_by_the_token_check() {
+        use tower::ServiceExt as _;
+        for (token, want) in [("tok", StatusCode::OK), ("bad", StatusCode::FORBIDDEN)] {
+            let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let body = Body::new(Counted {
+                data: upload(&[("_csrf", token)], 3 << 20).into(),
+                frame: 8 << 10,
+                read: Arc::clone(&read),
+            });
+            let app = axum::Router::new()
+                .route("/save", axum::routing::post(|| async { "unread" }))
+                .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
+                .layer(axum::extract::DefaultBodyLimit::disable());
+            let req = Request::builder()
+                .method("POST")
+                .uri("/save")
+                .header("cookie", "rustango_csrf=tok")
+                .header("content-type", "multipart/form-data; boundary=XX")
+                .body(body)
+                .unwrap();
+            assert_eq!(app.oneshot(req).await.unwrap().status(), want);
+            let read = read.load(std::sync::atomic::Ordering::SeqCst);
+            assert!(read <= 72 << 10, "CSRF read {read} bytes");
+        }
+    }
+
+    /// An upload over the body limit gets 413, not a CSRF 403, whether the
+    /// token check or the handler reads past it.
+    #[cfg(feature = "_http_layers")]
+    #[tokio::test]
+    async fn an_upload_over_the_body_limit_is_a_413() {
+        use crate::middleware::body_limit::{BodyLimitLayer, BodyLimitRouterExt as _};
+        use tower::ServiceExt as _;
+        for cap in [1 << 10, 100 << 10] {
+            let app = axum::Router::new()
+                .route(
+                    "/save",
+                    axum::routing::post(|_: axum::body::Bytes| async { "saved" }),
+                )
+                .layer(with_config(CsrfConfig::default().allow_insecure_for_dev()))
+                .body_limit(BodyLimitLayer::new(cap));
+            let body = Body::new(Counted {
+                data: upload(&[("_csrf", "tok")], 300 << 10).into(),
+                frame: 256,
+                read: Arc::default(),
+            });
+            let req = Request::builder()
+                .method("POST")
+                .uri("/save")
+                .header("cookie", "rustango_csrf=tok")
+                .header("content-type", "multipart/form-data; boundary=XX")
+                .body(body)
+                .unwrap();
+            let status = app.oneshot(req).await.unwrap().status();
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "cap {cap}");
+        }
     }
 
     #[test]

@@ -60,10 +60,8 @@ fi
 #
 # Nothing to do here, deliberately.
 #
-# rustango does NOT create tenant databases — `provision.rs` says
-# "database-mode tenants bring their own database", and preflight
-# *creates and drops a table* to prove migrations can run, so a missing
-# database is a hard provisioning failure rather than a warning.
+# The fixed tenants bring their own database (`create-tenant
+# --database-url`), so it must exist before they are created.
 #
 # But this container is the app image: debian-slim with curl and the two
 # app binaries. Shipping psql and the MySQL client into a
@@ -97,6 +95,22 @@ app create-operator soakops --password "${SOAK_OPERATOR_PASSWORD:-soak-operator-
 for op in lockops pwops; do
     app create-operator "$op" --password "soak-${op}-pw" 2>/dev/null || log "operator $op already exists"
 done
+
+# ------------------------------------------------------------- saved server
+#
+# Where a tenant made from its name alone goes: a new database on MySQL and
+# SQLite. PostgreSQL saves none, so such a tenant gets a schema.
+case "${DATABASE_URL}" in
+mysql://*)
+    app add-db-server main --host my --port 3306 --user root --tls require \
+        --password-env SOAK_DB_ADMIN_PASSWORD || log "saved server already there"
+    app test-db-server main
+    ;;
+sqlite:*)
+    mkdir -p /data/tenants
+    app add-db-server main --sqlite-dir /data/tenants || log "saved server already there"
+    ;;
+esac
 
 # ----------------------------------------------------------------- tenants
 #
@@ -170,6 +184,12 @@ for pair in "t03 sso-user" "t03 sso-staff" "t03 sso-other" "t04 lockprobe" "t06 
     app create-user "$slug" "$user" --password "soak-${user}-pw" 2>/dev/null \
         || log "user $user on $slug already exists"
 done
+
+# The browser suite's users on t01; see its `TENANT_USERS`.
+app create-user t01 pw-sso-super --password soak-pw-sso-super-pw --superuser 2>/dev/null \
+    || log "user pw-sso-super already exists"
+app create-user t01 pw-sso-staff --password soak-pw-sso-staff-pw 2>/dev/null \
+    || log "user pw-sso-staff already exists"
 
 # The REST API takes a Bearer token and each model's codenames. `soakapi`
 # is the driver's API user on every tenant, granted them all; where it is

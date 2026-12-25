@@ -414,6 +414,7 @@ async fn handle(
     }
 
     // A name alone: the slug the first delivery made, or a free one.
+    let mut picked = None;
     if payload.slug.trim().is_empty() {
         let name = payload
             .display_name
@@ -430,14 +431,20 @@ async fn handle(
         };
         payload.slug = match kept {
             Some(slug) => slug,
-            None => super::provision_hooks::free_slug(&registry, name, host)
-                .await
-                .map_err(Refusal::from)?,
+            None => {
+                let new = super::provision_hooks::PickedSlug::first(&registry, name, host)
+                    .await
+                    .map_err(Refusal::from)?;
+                let slug = new.slug().to_owned();
+                picked = Some(new);
+                slug
+            }
         };
     }
 
     // ---- 5. Build the request under the URL policy ----
-    let request = build_request(&state.config, &payload)?;
+    let mut request = build_request(&state.config, &payload)?;
+    request.picked = picked;
     // The default server, for a policy that names none.
     let request = state
         .provisioner

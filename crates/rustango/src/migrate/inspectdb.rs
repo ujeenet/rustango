@@ -1115,7 +1115,6 @@ fn rust_type_for(m: Option<&Mapped>) -> (&'static str, Option<&'static str>) {
 
 /// A MySQL `COLUMN_DEFAULT` as SQL, read as the v2 catalog reads it, without
 /// the `_utf8mb4` introducer MySQL adds to each string in an expression.
-#[cfg(any(feature = "mysql", test))]
 pub(crate) fn mysql_default_sql(default: &str, data_type: &str, extra: &str) -> String {
     let sql = super::v2::norm::mysql_catalog_default_sql(default, data_type, extra);
     drop_utf8mb4_introducers(&sql)
@@ -1123,7 +1122,6 @@ pub(crate) fn mysql_default_sql(default: &str, data_type: &str, extra: &str) -> 
 
 /// `_utf8mb4'x'` as `'x'`: the connection charset's introducer, which only
 /// MySQL parses. Other charsets change the value, so they stay.
-#[cfg(any(feature = "mysql", test))]
 fn drop_utf8mb4_introducers(sql: &str) -> String {
     use super::v2::norm::{tokenize, Tok};
     let Ok(toks) = tokenize(crate::sql::DialectKind::Mysql, sql) else {
@@ -1145,8 +1143,7 @@ fn drop_utf8mb4_introducers(sql: &str) -> String {
 
 /// A MariaDB `COLUMN_DEFAULT` as SQL: literals come quoted, no default is
 /// `NULL`, and an expression is bare with no `DEFAULT_GENERATED` flag.
-#[cfg(any(feature = "mysql", test))]
-fn mariadb_default_sql(default: &str, data_type: &str) -> Option<String> {
+pub(crate) fn mariadb_default_sql(default: &str, data_type: &str) -> Option<String> {
     if default == "NULL" {
         return None;
     }

@@ -422,6 +422,14 @@ fn server_error(context: &str, e: &dyn std::fmt::Display) -> Response<Body> {
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
 }
 
+/// A failed registry call: a `503` when it is busy or away, else a logged `500`.
+fn registry_fault<E>(context: &str, e: &E) -> Response<Body>
+where
+    E: crate::sql::RetryError + std::fmt::Display,
+{
+    crate::http::api_errors::ApiError::page_fault(context, e)
+}
+
 /// Operator text for a failure whose cause is logged, not shown.
 /// The log line names the org, so the operator can find it.
 fn withheld(context: &str, slug: &str, what: &str, e: &dyn std::fmt::Display) -> String {
@@ -1156,8 +1164,7 @@ fn render(state: &ConsoleState, template: &str, ctx: &Context) -> Response<Body>
     if !ctx.contains_key("login_facts") {
         ctx.insert("login_facts", &Vec::<serde_json::Value>::new());
     }
-    // `csrf_token` is for scripts that send `X-CSRF-Token` (fetch, and
-    // the multipart branding form, whose body the layer cannot read).
+    // `csrf_token` is for scripts that send `X-CSRF-Token`.
     if let Some(token) = crate::admin::session::current_csrf_token() {
         ctx.insert("csrf_input", &crate::forms::csrf::csrf_input_html(&token));
         ctx.insert("csrf_token", &token);
@@ -1255,10 +1262,7 @@ async fn require_session(
             }
             resp
         }
-        Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "registry lookup");
-            (StatusCode::INTERNAL_SERVER_ERROR, "registry lookup failed").into_response()
-        }
+        Err(e) => registry_fault("operator_console: registry lookup", &e),
     }
 }
 
@@ -1438,6 +1442,19 @@ struct LoginSubmit {
     next: Option<String>,
 }
 
+/// The operator sign-in's door. Operators live in the registry, outside any tenant.
+fn login_door(
+    extensions: &axum::http::Extensions,
+    headers: &axum::http::HeaderMap,
+    path: &str,
+) -> crate::auth::login_throttle::LoginDoor {
+    crate::auth::login_throttle::LoginDoor {
+        source: "operator",
+        request: crate::orm::signals::auth::meta_from_parts(extensions, headers, Some(path)),
+        tenant: None,
+    }
+}
+
 async fn login_submit(
     State(state): State<ConsoleState>,
     ip: crate::auth::login_throttle::ClientIp,
@@ -1446,30 +1463,26 @@ async fn login_submit(
     crate::http::Form(form): crate::http::Form<LoginSubmit>,
 ) -> Response<Body> {
     use crate::auth::login_throttle::{LoginRefused, LoginScope};
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
-    let meta = meta_from_parts(&extensions, &headers, Some("/login"));
+    use crate::orm::signals::auth::AuthFailureReason;
+    let door = login_door(&extensions, &headers, "/login");
     let next = sanitize_next(form.next.as_deref());
 
     // Rate limits and the account lock, before the lookup.
-    let mut attempt = match crate::auth::login_throttle::shared()
-        .begin(&LoginScope::Operator, &ip, &form.username)
-        .await
-    {
+    let scope = LoginScope::Operator;
+    let mut attempt = match door.begin(&scope, &ip, &form.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
     let found = match auth::find_operator(&state.registry, &form.username).await {
         Ok(op) => op,
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response();
+            return registry_fault("operator_console: login", &e);
         }
     };
     if let Some(op) = &found {
-        if let Err(refused) = attempt.resolve(&op.username).await {
-            return refused.into_response();
+        let stored = &op.username;
+        if let Err(refused) = door.resolve(&mut attempt, &form.username, stored).await {
+            return refused;
         }
     }
 
@@ -1477,23 +1490,15 @@ async fn login_submit(
         Ok(Some(op)) => op,
         Ok(None) => {
             attempt.failed().await;
-            send_user_login_failed(UserLoginFailedContext {
-                source: "operator",
-                attempted_username: Some(form.username.clone()),
-                reason: AuthFailureReason::InvalidCredentials,
-                request: meta,
-                // Operators live in the registry, outside any tenant.
-                tenant: None,
-            })
-            .await;
+            door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+                .await;
             let to = format!("/login?next={}", urlencoding_lite(&next));
             let resp = flash::redirect(&to, flash::Flash::Error("Invalid credentials"));
             return flash::keep_username(resp, &form.username, "/");
         }
         Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response();
+            return registry_fault("operator_console: login", &e);
         }
     };
     // An enrolled operator, or any under a required policy, owes a code:
@@ -1517,7 +1522,7 @@ async fn login_submit(
     }
     let principal = verified.complete(&state.registry).await;
     attempt.succeeded().await;
-    start_session(&state, &principal, &next, meta).await
+    start_session(&state, &principal, &next, door.request).await
 }
 
 /// Sign `op` in: the session cookie, a redirect to `next` and the signal.
@@ -1581,8 +1586,7 @@ async fn logout(
         Err(e) => Err(e),
     };
     if let Err(e) = revoked {
-        tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "logout revoke");
-        return (StatusCode::INTERNAL_SERVER_ERROR, "logout failed").into_response();
+        return registry_fault("operator_console: logout", &e);
     }
     let mut resp = Redirect::to("/login").into_response();
     resp.headers_mut().append(
@@ -1761,8 +1765,7 @@ async fn change_password_submit(
             }
         },
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "change-password lookup");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "lookup failed").into_response();
+            return registry_fault("operator_console: change-password lookup", &e);
         }
     };
     let verify = async {
@@ -1813,8 +1816,7 @@ async fn change_password_submit(
         Ok(true) => {}
         Ok(false) => return redir_err("Your password changed meanwhile; please try again."),
         Err(e) => {
-            tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "change-password update");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "update failed").into_response();
+            return registry_fault("operator_console: change-password update", &e);
         }
     }
     emit_registry_audit(
@@ -1859,7 +1861,7 @@ async fn orgs_list(
     let paged =
         match Paged::of_model(&state.registry, crate::core::tenant::Org::SCHEMA, q.page).await {
             Ok(p) => p,
-            Err(e) => return server_error("operator_console", &e),
+            Err(e) => return registry_fault("operator_console", &e),
         };
     let page = crate::core::tenant::Org::objects()
         .order_by(&[("slug", false)])
@@ -1868,7 +1870,7 @@ async fn orgs_list(
     // A row with a bad stored value is listed apart, raw, so it can be fixed.
     let (rows, bad) = match crate::core::tenant::Org::fetch_reporting(page, &state.registry).await {
         Ok(r) => r,
-        Err(e) => return server_error("operator_console", &e),
+        Err(e) => return registry_fault("operator_console", &e),
     };
     let bad_view: Vec<_> = bad
         .iter()
@@ -1979,7 +1981,7 @@ async fn org_edit_form(
         .await
     {
         Ok(r) => r,
-        Err(e) => return server_error("operator_console", &e),
+        Err(e) => return registry_fault("operator_console", &e),
     };
     let Some(org_row) = rows.into_iter().next() else {
         return (StatusCode::NOT_FOUND, format!("org `{slug}` not found")).into_response();
@@ -2014,7 +2016,15 @@ async fn org_edit_form(
                 Some(database_url_hint(&prefill)),
             )
         } else {
-            (render::render_input(field, &prefill, false), None::<String>)
+            let mark = crate::admin::shown::hidden_input(
+                crate::core::tenant::Org::SCHEMA,
+                field,
+                &prefill,
+                "",
+                None,
+            );
+            let input = render::render_input(field, &prefill, false);
+            (input + &mark, None::<String>)
         };
         editable_rows.push(serde_json::json!({
             "name": field.name,
@@ -2152,6 +2162,11 @@ async fn org_edit_submit(
     if !database_url_supplied {
         skip.push(DATABASE_URL_FIELD);
     }
+    // Left as shown: another operator's edit meanwhile stays.
+    let org = crate::core::tenant::Org::SCHEMA;
+    let untouched =
+        |f: &&'static crate::core::FieldSchema| crate::admin::shown::untouched(org, f, &form);
+    skip.extend(org.scalar_fields().filter(untouched).map(|f| f.name));
     // An unticked checkbox is absent from the form; `collect_values`
     // reads it as `false` for a NOT NULL bool (`active`), NULL if nullable.
 
@@ -2161,6 +2176,9 @@ async fn org_edit_submit(
             Err(e) => return redirect_with_error(&slug, &e.to_string()),
         };
     if collected.is_empty() {
+        if crate::admin::shown::marked(org, &form) {
+            return redirect_with_notice(&slug, "nothing to change");
+        }
         return redirect_with_error(&slug, "no editable fields supplied");
     }
 
@@ -2215,9 +2233,13 @@ async fn org_edit_submit(
     } else {
         format!("updated `{slug}`")
     };
+    redirect_with_notice(&slug, &notice)
+}
+
+fn redirect_with_notice(slug: &str, msg: &str) -> Response<Body> {
     flash::redirect(
-        &format!("/orgs/{}/edit", urlencoding_lite(&slug)),
-        flash::Flash::Notice(&notice),
+        &format!("/orgs/{}/edit", urlencoding_lite(slug)),
+        flash::Flash::Notice(msg),
     )
 }
 

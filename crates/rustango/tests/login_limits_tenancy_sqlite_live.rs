@@ -480,6 +480,82 @@ async fn auth_signals<F: std::future::Future<Output = ()>>(
     seen
 }
 
+/// A sign-in the account lock refuses is reported as `Locked`, on every page.
+#[tokio::test]
+async fn a_locked_sign_in_is_reported() {
+    use rustango::orm::signals::auth as sig;
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let (name, bare) = (unique("lk"), unique("lkb"));
+    env.user(&name).await;
+    env.operator(&name).await;
+    let admins = Pool::connect("sqlite::memory:").await.unwrap();
+    rustango::testkit::create_tables_for::<rustango::admin::AdminUser>(&admins)
+        .await
+        .unwrap();
+    let bare_admin = rustango::admin::Builder::new(admins)
+        .admin_prefix("")
+        .with_session_auth(rustango::tenancy::session::SessionSecret::from_bytes(
+            vec![7; 32],
+        ))
+        .build();
+    let bare_login = |name: String| {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/login")
+            .header(header::COOKIE, "rustango_csrf=t")
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "username={name}&password=wrong&_csrf=t"
+            )))
+            .unwrap();
+        let app = &bare_admin;
+        async move { send(app, &next_ip(), req).await }
+    };
+    let wrong = secrets::password("wrong");
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let (to, mine) = (seen.clone(), [name.clone(), bare.clone()]);
+    let id = sig::connect_user_login_failed(move |c| {
+        if c.attempted_username.is_some_and(|u| mine.contains(&u)) {
+            to.lock()
+                .unwrap()
+                .push(format!("{}:{:?}:{:?}", c.source, c.reason, c.tenant));
+        }
+        async {}
+    });
+    for _ in 0..5 {
+        env.console_login(&next_ip(), &name, &wrong).await;
+        env.admin_login(&next_ip(), &name, &wrong).await;
+        bare_login(bare.clone()).await;
+    }
+    seen.lock().unwrap().clear();
+    for r in [
+        env.console_login(&next_ip(), &name, &wrong).await,
+        env.admin_login(&next_ip(), &name, &wrong).await,
+        env.jwt_login(&next_ip(), &name, &wrong).await,
+        bare_login(bare.clone()).await,
+    ] {
+        assert!(is_429(&r), "{}", r.status());
+    }
+    sig::disconnect_user_login_failed(id);
+    let tenant = seen.lock().unwrap()[1]
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    assert!(tenant.starts_with("Some("), "{tenant}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "operator:Locked:None".to_owned(),
+            format!("tenant_admin:Locked:{tenant}"),
+            format!("jwt:Locked:{tenant}"),
+            "admin:Locked:None".to_owned(),
+        ]
+    );
+}
+
 /// A tenant admin sign-in, a refused one and a logout name the tenant.
 #[tokio::test]
 async fn tenant_admin_login_signals_name_the_tenant() {

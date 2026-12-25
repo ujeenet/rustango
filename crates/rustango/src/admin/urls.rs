@@ -130,7 +130,7 @@ pub(crate) enum AdminDatabase {
 
 impl AdminDatabase {
     /// Whether this database holds `schema`'s table.
-    fn holds(self, schema: &crate::core::ModelSchema) -> bool {
+    pub(crate) fn holds(self, schema: &crate::core::ModelSchema) -> bool {
         use crate::core::ModelScope;
         use crate::migrate::snapshot::in_system_chain;
         match self {
@@ -873,11 +873,7 @@ impl Builder {
         let audit_path = self.config.audit_url.clone();
         let session_secret = self.config.session_secret.clone();
         let admin_prefix = self.config.admin_prefix.clone();
-        let state = AppState {
-            pool: self.pool,
-            config: Arc::new(self.config),
-            grant: AdminGrant::none(),
-        };
+        let state = AppState::new(self.pool, Arc::new(self.config), AdminGrant::none());
         let protected = protected_routes(&audit_path, StateSource::Fixed(state.clone()), &|t| {
             state.serves(t)
         });
@@ -956,11 +952,11 @@ impl Builder {
     /// This builder's settings as one request's state, for a
     /// [`per_request_router`].
     pub(crate) fn into_request_state(self) -> RequestState {
-        RequestState(AppState {
-            pool: self.pool,
-            config: Arc::new(self.config),
-            grant: AdminGrant::none(),
-        })
+        RequestState(AppState::new(
+            self.pool,
+            Arc::new(self.config),
+            AdminGrant::none(),
+        ))
     }
 }
 
@@ -978,7 +974,7 @@ pub(crate) enum StateSource {
 /// One request's admin state: its pool, user perms and branding.
 #[cfg(feature = "tenancy")]
 #[derive(Clone)]
-pub(crate) struct RequestState(AppState);
+pub(crate) struct RequestState(pub(super) AppState);
 
 impl axum::extract::FromRequestParts<StateSource> for AppState {
     type Rejection = AdminError;
@@ -1002,7 +998,10 @@ impl axum::extract::FromRequestParts<StateSource> for AppState {
             .get::<AdminGrant>()
             .cloned()
             .ok_or_else(|| AdminError::Internal("admin request carries no access grant".into()))?;
-        Ok(Self { grant, ..base })
+        let state = Self { grant, ..base };
+        #[cfg(feature = "_dynmodels")]
+        let state = super::runtime::find(state, parts).await?;
+        Ok(state)
     }
 }
 
@@ -1068,6 +1067,11 @@ fn protected_routes(
         )
         .route("/{table}/{pk}/edit", get(views::edit_form))
         .route("/{table}/{pk}/delete", post(views::delete_submit));
+    #[cfg(feature = "_dynmodels")]
+    let routes = routes.route(
+        "/{table}/__data/{*page}",
+        axum::routing::any(super::runtime::data_page),
+    );
     // Extra routes a model registers for itself. Each inventory
     // entry is checked against the built-in routes, then mounted
     // on the same protected router.
@@ -1154,9 +1158,19 @@ pub(crate) async fn mark_admin_request(
         req.extensions_mut().insert(grant);
     }
     req.extensions_mut().insert(users);
-    super::access::REQUEST_USERS
-        .scope(users, next.run(req))
-        .await
+    #[cfg(feature = "_dynmodels")]
+    let tenant_schema = super::runtime::tenant_schema(&source, &req);
+    #[cfg(feature = "_dynmodels")]
+    let served = super::runtime::Served::default();
+    #[cfg(feature = "_dynmodels")]
+    req.extensions_mut().insert(served.clone());
+    let run = super::access::REQUEST_USERS.scope(users, next.run(req));
+    #[cfg(feature = "_dynmodels")]
+    return served
+        .check(crate::sql::schema_alias::in_tenant_schema(tenant_schema, run).await)
+        .await;
+    #[cfg(not(feature = "_dynmodels"))]
+    run.await
 }
 
 /// Per-request state: the pool plus the resolved `Config`. It is
@@ -1168,6 +1182,9 @@ pub(crate) struct AppState {
     pub(crate) config: Arc<Config>,
     /// What this request may do, from its extensions.
     pub(crate) grant: AdminGrant,
+    /// The tables an add-on found for this request.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) runtime: super::runtime::RuntimeTables,
 }
 
 /// The bare admin's login tables: its users and, with `admin-staff`, their grants.
@@ -1238,6 +1255,45 @@ impl Config {
 }
 
 impl AppState {
+    pub(crate) fn new(pool: Pool, config: Arc<Config>, grant: AdminGrant) -> Self {
+        Self {
+            pool,
+            config,
+            grant,
+            #[cfg(feature = "_dynmodels")]
+            runtime: super::runtime::RuntimeTables::default(),
+        }
+    }
+
+    /// What people call `model`: one row, and all of them.
+    pub(crate) fn labels(&self, model: &'static crate::core::ModelSchema) -> (String, String) {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return (label.to_owned(), label.to_owned());
+        }
+        let label = model.display_label().to_owned();
+        (label, model.display_label_plural().to_owned())
+    }
+
+    /// The name of `model` in an error.
+    pub(crate) fn name<'a>(&'a self, model: &'static crate::core::ModelSchema) -> &'a str {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(label) = self.runtime.label(model.table) {
+            return label;
+        }
+        model.name
+    }
+
+    /// `model` for a template: `label` and `label_plural` are for headings and
+    /// breadcrumbs, `table` for routing.
+    pub(crate) fn named(&self, model: &'static crate::core::ModelSchema) -> serde_json::Value {
+        let (label, label_plural) = self.labels(model);
+        serde_json::json!({
+            "name": self.name(model), "table": model.table, "label": label,
+            "label_plural": label_plural,
+        })
+    }
+
     /// Fields this user may not write on `action`.
     pub(crate) fn locked_fields(
         &self,
@@ -1252,6 +1308,10 @@ impl AppState {
         crate::auth::object_permissions::LockedFields {
             readonly: super::helpers::admin_config_or_default(model).readonly_fields,
             superuser_only,
+            #[cfg(feature = "_dynmodels")]
+            hidden_links: self.runtime.hidden_links(model, self),
+            #[cfg(not(feature = "_dynmodels"))]
+            hidden_links: Vec::new(),
         }
     }
 
@@ -1285,7 +1345,10 @@ impl AppState {
     /// Every codename a staff grant written in this admin may name.
     #[cfg(feature = "admin-staff")]
     pub(crate) fn codename_catalog(&self) -> std::collections::BTreeSet<String> {
-        super::staff::admin_codenames(|t| self.serves(t))
+        let all = super::staff::admin_codenames(|t| self.serves(t));
+        #[cfg(feature = "_dynmodels")]
+        let all = &all | &self.runtime.codenames(|t| self.serves(t));
+        all
     }
 
     /// No staff grant tables without the feature: nothing to name.
@@ -1353,7 +1416,7 @@ impl AppState {
     /// Why a write to `table` is refused: read-only for everyone, else the
     /// `{table}.{action}` a signed-in user lacks.
     pub(crate) fn write_refused(&self, table: &str, action: &'static str) -> AdminError {
-        if self.config.read_only(table) || !self.grant.is_scoped() {
+        if self.read_only(table) || !self.grant.is_scoped() {
             return AdminError::ReadOnly {
                 table: table.to_owned(),
             };
@@ -1364,10 +1427,20 @@ impl AppState {
         }
     }
 
+    /// Read-only for everyone: by the admin's settings, or a runtime table
+    /// whose rows come from a query.
+    pub(crate) fn read_only(&self, table: &str) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        if self.runtime.read_only(table) {
+            return true;
+        }
+        self.config.read_only(table)
+    }
+
     /// `true` when the table's edit and update routes are blocked: the
     /// read-only flags, else `{table}.change` not held.
     pub(crate) fn is_read_only(&self, table: &str) -> bool {
-        self.config.read_only(table) || !self.holds(table, "change")
+        self.read_only(table) || !self.holds(table, "change")
     }
 
     /// See [`Builder::count_cap`].
@@ -1389,7 +1462,7 @@ impl AppState {
 
     /// `true` when the user may create rows in `table`.
     pub(crate) fn can_add(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.holds(table, "add")
+        !self.read_only(table) && self.holds(table, "add")
     }
 
     /// Whether this request may use `perm` on the Jobs page: its codename,
@@ -1409,7 +1482,7 @@ impl AppState {
 
     /// `true` when the user may delete rows from `table`.
     pub(crate) fn can_delete(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.holds(table, "delete")
+        !self.read_only(table) && self.holds(table, "delete")
     }
 
     /// `true` when the user holds `{table}.<perm>`: `view`, `change`,
@@ -1589,11 +1662,11 @@ mod scope_filter_tests {
     fn state_with(database: AdminDatabase) -> AppState {
         let mut cfg = Config::default();
         cfg.database = database;
-        AppState {
-            pool: Pool::Postgres(lazy_pg_pool()),
-            config: Arc::new(cfg),
-            grant: AdminGrant::Full,
-        }
+        AppState::new(
+            Pool::Postgres(lazy_pg_pool()),
+            Arc::new(cfg),
+            AdminGrant::Full,
+        )
     }
 
     /// Codename, read-only and the staff limit each decide; the allow list does not.
@@ -1603,10 +1676,8 @@ mod scope_filter_tests {
         use crate::auth::grants::Effective;
         use crate::jobs::admin_ops::JobsPerm;
         let all = || JobsPerm::ALL.map(JobsPerm::codename).to_vec();
-        let with = |grant: AdminGrant, cfg: Config| AppState {
-            pool: Pool::Postgres(lazy_pg_pool()),
-            config: Arc::new(cfg),
-            grant,
+        let with = |grant: AdminGrant, cfg: Config| {
+            AppState::new(Pool::Postgres(lazy_pg_pool()), Arc::new(cfg), grant)
         };
         let shown_only = Config {
             allowed_tables: Some(["post".to_owned()].into_iter().collect()),
@@ -1729,11 +1800,11 @@ mod scope_filter_tests {
         cfg.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
             vec![0u8; 32],
         ));
-        let state = AppState {
-            pool: Pool::Postgres(lazy_pg_pool()),
-            config: Arc::new(cfg),
-            grant: AdminGrant::Full,
-        };
+        let state = AppState::new(
+            Pool::Postgres(lazy_pg_pool()),
+            Arc::new(cfg),
+            AdminGrant::Full,
+        );
         assert!(state.is_visible("rustango_admin_users"));
         // Raw TOTP secrets never show in the generic admin.
         #[cfg(feature = "totp")]
@@ -1757,11 +1828,11 @@ mod scope_filter_tests {
     async fn skip_count_for_marks_tables_and_checker_reads_them() {
         let pool = lazy_pg_pool();
         let b = Builder::new(pool).skip_count_for(["audit_log", "events"]);
-        let state = AppState {
-            pool: Pool::Postgres(lazy_pg_pool()),
-            config: Arc::new(b.config),
-            grant: AdminGrant::Full,
-        };
+        let state = AppState::new(
+            Pool::Postgres(lazy_pg_pool()),
+            Arc::new(b.config),
+            AdminGrant::Full,
+        );
         assert!(state.count_skipped_for_table("audit_log"));
         assert!(state.count_skipped_for_table("events"));
         assert!(!state.count_skipped_for_table("post"));
@@ -1776,11 +1847,11 @@ mod scope_filter_tests {
         let b = Builder::new(pool)
             .skip_count_for(["audit_log"])
             .skip_count_for(["events"]);
-        let state = AppState {
-            pool: Pool::Postgres(lazy_pg_pool()),
-            config: Arc::new(b.config),
-            grant: AdminGrant::Full,
-        };
+        let state = AppState::new(
+            Pool::Postgres(lazy_pg_pool()),
+            Arc::new(b.config),
+            AdminGrant::Full,
+        );
         assert!(state.count_skipped_for_table("audit_log"));
         assert!(state.count_skipped_for_table("events"));
     }

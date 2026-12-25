@@ -44,6 +44,19 @@ pub enum DynModelError {
     #[error("the runtime schema budget ({bytes} bytes) is spent")]
     #[non_exhaustive]
     InternLimit { bytes: usize },
+    /// The tenant took its share of that budget: at most as much as is still
+    /// free. Its known shapes and every other tenant go on.
+    #[error(
+        "this tenant's tables took {share} of the {bytes} bytes for table shapes, and one tenant \
+         gets no more than is still free: its tables go on working as they are, a restart of the \
+         server makes room for new shapes, and changing tables less often keeps it"
+    )]
+    #[non_exhaustive]
+    TenantLimit { share: usize, bytes: usize },
+    /// The person may not read a table or a column the query names.
+    #[error("a query over `{table}`: {why}")]
+    #[non_exhaustive]
+    Forbidden { table: String, why: String },
     /// Reading the live catalog failed.
     #[error(transparent)]
     Catalog(CatalogFailure),
@@ -66,14 +79,14 @@ pub enum DynModelError {
     CredentialField { table: String, fields: Vec<String> },
     /// A value is missing or does not fit its column.
     #[error(transparent)]
-    Form(#[from] rustango::forms::FormError),
+    Form(Box<rustango::forms::FormError>),
     /// A shared alias schema is read-only: mark every column read-only.
     #[error("schema `{logical}` is shared; a model in it must be read-only")]
     #[non_exhaustive]
     SharedSchemaWrite { logical: String },
     /// The schema alias cannot be resolved here.
     #[error(transparent)]
-    SchemaAlias(#[from] rustango::sql::SchemaAliasError),
+    SchemaAlias(Box<rustango::sql::SchemaAliasError>),
     /// A JSON key path a view would refuse.
     #[error("JSON path `{path}`: {why}")]
     #[non_exhaustive]
@@ -86,20 +99,178 @@ pub enum DynModelError {
     #[error("{why}")]
     #[non_exhaustive]
     Undecided { why: String },
+    /// The values break a rule of the table; `columns` are those it is about.
+    #[error("{why}")]
+    #[non_exhaustive]
+    BrokenRule { columns: Vec<String>, why: String },
+    /// The rows of a delete that others point to.
+    #[error("rows of other tables point to a row of `{table}`: delete or change those first")]
+    #[non_exhaustive]
+    StillReferenced { table: String },
+    /// The database does not have a rule of the spec, so nothing would keep it.
+    #[error(
+        "the database has no rule `{rule}` on `{table}`: add it there, or take it out of the spec"
+    )]
+    #[non_exhaustive]
+    MissingRule { table: String, rule: String },
     /// `search` narrows reads only.
-    #[error("a delete cannot use `search`; filter instead")]
+    #[error("an update or a delete cannot use `search`; filter instead")]
     SearchOnDelete,
+    /// One row of many is wrong; none was written.
+    #[error("row {row}: {why}")]
+    #[non_exhaustive]
+    Row { row: usize, why: Box<DynModelError> },
+    /// The rows of a view or a summary table come from its query.
+    #[error("`{table}` is made from a query: change the rows of the tables it reads")]
+    #[non_exhaustive]
+    ReadOnly { table: String },
+    /// A refresh or a preview was stopped; nothing changed.
+    #[error("the query of `{table}` took longer than {seconds} seconds")]
+    #[non_exhaustive]
+    TooSlow { table: String, seconds: u64 },
+    /// Rows cannot be matched by these columns.
+    #[error("`{table}`: {why}")]
+    #[non_exhaustive]
+    NotUnique { table: String, why: String },
+    /// The key is one of a deleted row, which an update does not bring back.
+    #[error("`{table}`: the row with this key is deleted; restore it first")]
+    #[non_exhaustive]
+    Deleted { table: String },
+    /// A CSV file that cannot be read or written; `line` counts from 1.
+    #[error("the CSV file, line {line}: {why}")]
+    #[non_exhaustive]
+    Csv { line: u64, why: String },
+    /// Some rows of a CSV file are wrong, so none was saved.
+    #[cfg(feature = "tables")]
+    #[error("nothing was imported: {} rows are wrong{}", .0.refused, .0.first())]
+    NotImported(Box<crate::CsvReport>),
+    /// A join that follows no relation, or a name of one that is not joined.
+    #[error("a query of `{table}`: {why}")]
+    #[non_exhaustive]
+    Join { table: String, why: String },
     /// Totals with a wrong alias, group, order key or `having`.
     #[error("totals of `{table}`: {why}")]
     #[non_exhaustive]
     Totals { table: String, why: TotalsError },
+    /// [`Console::install`](crate::Console::install) ran twice in one process.
+    #[cfg(feature = "console")]
+    #[error("a console is installed already; one process has one")]
+    ConsoleInstalled,
+    /// A spec that no table can have; nothing ran.
+    #[error("table `{table}`: {why}")]
+    #[non_exhaustive]
+    InvalidSpec { table: String, why: String },
+    /// A text formula that does not read; `at` counts its letters from 1.
+    #[error("the formula at letter {at}: {why}")]
+    #[non_exhaustive]
+    Formula { at: usize, why: String },
+    /// The table's name does not start with the prefix of runtime tables.
+    #[error("`{table}`: a table made at runtime is named `{prefix}…`")]
+    #[non_exhaustive]
+    Prefix { table: String, prefix: String },
+    /// No login here may change tables: no tenant is known, or it is the
+    /// registry's pool, or a schema tenant's own.
+    #[error("cannot change tables here: {why}")]
+    #[non_exhaustive]
+    NoTarget { why: String },
+    /// A table, view or index with this name is there.
+    #[error("`{table}` exists")]
+    #[non_exhaustive]
+    Exists { table: String },
+    /// A dropped table had this name, and the app's own permission source may
+    /// still give rights to it: use another name.
+    #[error("`{table}` was the name of a dropped table, and the app may still give rights to it")]
+    #[non_exhaustive]
+    NameUsedBefore { table: String },
+    /// A migration or another change runs, or the table is in use.
+    #[error("`{table}` is busy: try again")]
+    #[non_exhaustive]
+    Busy { table: String },
+    /// The limit of tables, or of changes per day, is reached.
+    #[error("the limit of {limit} {what} is reached")]
+    #[non_exhaustive]
+    Limit { what: &'static str, limit: u64 },
+    /// The change ran in part, on a server that keeps each step. Not served
+    /// until it is finished with `resume` or taken back with `undo`.
+    #[error("the last change of `{table}` is not finished: {why}")]
+    #[non_exhaustive]
+    HalfDone { table: String, why: String },
+    /// These steps may lose data, and the caller did not allow it.
+    #[error("`{table}` may lose data: {}", steps.join(", "))]
+    #[non_exhaustive]
+    WouldLoseData { table: String, steps: Vec<String> },
+    /// Something still uses the table or the column; nothing ran.
+    #[error("`{what}` is used by {}", by.join(", "))]
+    #[non_exhaustive]
+    StillUsed { what: String, by: Vec<String> },
+    /// Another table, view or summary table has an index or a rule of this name,
+    /// or is called so; nothing ran.
+    #[error("the name `{name}` is used by {by}")]
+    #[non_exhaustive]
+    NameTaken { name: String, by: String },
+    /// The query of a view or a summary table would not fit the table after this
+    /// change; nothing ran.
+    #[error("`{table}`: {by} could not read it: {why}")]
+    #[non_exhaustive]
+    Breaks {
+        table: String,
+        by: String,
+        why: String,
+    },
+    /// The query of a summary table made before reads a column that the options
+    /// of the app hide now; its rows stay as they were.
+    #[error("`{table}`: its question reads `{column}`, which the app hides now")]
+    #[non_exhaustive]
+    HiddenColumn { table: String, column: String },
+    /// A summary table was refreshed while its rows were read in parts, so they
+    /// do not fit together: read them again.
+    #[error("`{table}` was refreshed while it was read: read it again")]
+    #[non_exhaustive]
+    Refreshed { table: String },
+    /// The live table is not what its stored spec says; nothing ran.
+    #[error("`{table}` was changed outside: {why}")]
+    #[non_exhaustive]
+    Drifted { table: String, why: String },
+    /// The stored spec changed since the caller read it.
+    #[error("`{table}` changed since you read it")]
+    #[non_exhaustive]
+    Stale { table: String },
+    /// A newer version of this crate wrote the row; this one leaves it alone.
+    #[error("`{table}` is stored in a format this version does not know")]
+    #[non_exhaustive]
+    UnknownFormat { table: String },
+    /// The database refused the change; nothing stays of it.
+    #[error("`{table}` was not changed: {why}")]
+    #[non_exhaustive]
+    Ddl { table: String, why: String },
     /// Building the query failed.
     #[error(transparent)]
-    Query(#[from] rustango::core::QueryError),
+    Query(Box<rustango::core::QueryError>),
     /// Running it failed.
     #[error(transparent)]
-    Exec(#[from] rustango::sql::ExecError),
+    Exec(Box<rustango::sql::ExecError>),
 }
+
+/// The framework's errors are boxed, so a `Result` of this one stays small.
+macro_rules! boxed {
+    ($($variant:ident($inner:ty)),* $(,)?) => {$(
+        impl From<$inner> for DynModelError {
+            fn from(e: $inner) -> Self {
+                Self::$variant(Box::new(e))
+            }
+        }
+    )*};
+}
+
+boxed! {
+    Form(rustango::forms::FormError),
+    SchemaAlias(rustango::sql::SchemaAliasError),
+    Query(rustango::core::QueryError),
+    Exec(rustango::sql::ExecError),
+}
+
+// Clippy warns at 128 bytes, in every app that returns it.
+const _: () = assert!(std::mem::size_of::<DynModelError>() <= 96);
 
 /// `atomic_retry` sees a conflict inside it.
 impl rustango::sql::RetryError for DynModelError {
@@ -122,6 +293,21 @@ impl DynModelError {
                 | Self::RegisteredTable { .. }
                 | Self::ReservedTable { .. }
         )
+    }
+}
+
+impl DynModelError {
+    /// The table is being changed, or changed after its model was read: load the
+    /// model again, or answer 503. Nothing was written.
+    #[must_use]
+    pub fn table_changed(&self) -> bool {
+        match self {
+            Self::Busy { .. } | Self::HalfDone { .. } | Self::MissingRule { .. } => true,
+            Self::SpecMismatch { why, .. } => why.is_drift(),
+            Self::Exec(e) => rustango::__dynmodels::is_stale_table(e),
+            Self::Row { why, .. } => why.table_changed(),
+            _ => false,
+        }
     }
 }
 
@@ -159,6 +345,17 @@ pub enum SpecMismatchKind {
     /// No lookup can match a key of this type on this backend.
     #[error("a key of this type cannot be matched on this backend")]
     KeyType,
+}
+
+impl SpecMismatchKind {
+    /// The live table moved away from its spec.
+    pub(crate) fn is_drift(&self) -> bool {
+        use SpecMismatchKind as K;
+        matches!(
+            self,
+            K::Missing | K::Type { .. } | K::Nullable { .. } | K::PrimaryKey | K::MaxLength { .. }
+        )
+    }
 }
 
 /// Why totals were refused when they were built.

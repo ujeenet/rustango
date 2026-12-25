@@ -940,7 +940,7 @@ pub fn media_router_with<A: MediaAuthorizer>(manager: MediaManager, authorizer: 
                                         "refused: request body could not be read within the \
                                          gate's limit"
                                     );
-                                    let err = if crate::middleware::body_limit::over_cap(&e) {
+                                    let err = if crate::http::body::over_cap(&e) {
                                         ApiError::from_code(
                                             ErrorCode::PayloadTooLarge,
                                             "request body too large",

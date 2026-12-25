@@ -209,11 +209,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEVER_SKIP: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+          # Only `ci` on a PR into a feature branch starts a run; every other
+          # labelled PR already has one from its push.
+          IDLE_LABEL: >-
+            ${{ github.event.action == 'labeled'
+            && (github.event.label.name != 'ci'
+            || github.base_ref == 'main'
+            || github.base_ref == 'develop'
+            || contains(github.base_ref, 'release')) }}
         run: |
           tree=$(git rev-parse 'HEAD^{tree}')
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
           if [ "$NEVER_SKIP" = true ]; then
             echo "$GITHUB_EVENT_NAME run: never skipped."
+            exit 0
+          fi
+          if [ "$IDLE_LABEL" = true ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::This label starts nothing; the run of the push counts."
             exit 0
           fi
           if ! hit=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ci-green-$tree&per_page=100" --jq '
@@ -353,7 +366,7 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
       # Prebuilt, latest nextest.
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # No DATABASE_URL / MYSQL_TEST_URL is set here on purpose: under
@@ -562,7 +575,7 @@ jobs:
           shared-key: all-features
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo nextest archive --workspace --all-features --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
@@ -596,12 +609,12 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
       # The `not(feature = "postgres")` family; `windows_test` runs it too.
-      - run: cargo test -p rustango --no-default-features --features sqlite,tenancy --no-run
+      # Checked, not linked: `windows_test` and `sqlite_litmus` run such builds.
+      - run: cargo check -p rustango --no-default-features --features sqlite,tenancy --tests --examples
       # The integration tests' gates must hold on the guards job's lib row too.
-      - run: cargo test -p rustango --no-default-features --features sqlite,tenancy,sso --tests --no-run
-      # PG suites gated on `postgres` alone that import more (#1835).
-      - run: cargo test -p rustango --no-default-features --features postgres,sqlite,tenancy --no-run
-      # Two backends at once: tenancy extractors name their backend (`tenant_two_backends_compile`).
+      - run: cargo check -p rustango --no-default-features --features sqlite,tenancy,sso --tests
+      # PG suites gated on `postgres` alone that import more (#1835), and two backends
+      # at once: tenancy extractors name their backend (`tenant_two_backends_compile`).
       - run: cargo check -p rustango --no-default-features --features postgres,sqlite,tenancy --tests --examples
       # `oauth2_router_standalone`, gated on `not(feature = "admin")`. The
       # only shape that compiles it, so it runs here too.
@@ -706,7 +719,7 @@ jobs:
           swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # The archive is ~8 GB and a download sometimes fails after its own
@@ -722,6 +735,13 @@ jobs:
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
+      - name: Do not wait for the disk (a test database need not survive a crash)
+        run: |
+          psql "$DATABASE_URL" \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "SELECT pg_reload_conf()"
       # Extracted into the checkout so `target/` sits where it was built:
       # `env!("CARGO_BIN_EXE_…")` paths are fixed at compile time.
       - run: >-
@@ -776,7 +796,7 @@ jobs:
         with:
           shared-key: all-features
           save-if: false
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo test --workspace --all-features --doc
@@ -813,7 +833,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           # A stale skip would hide the next duplicate. Root only: the
           # examples share `deny.toml` but pull fewer crates.
@@ -837,6 +857,7 @@ jobs:
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
           - examples/telemetry_demo/Cargo.toml
+          - examples/warehouse_console/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -848,7 +869,7 @@ jobs:
           - crates/rustango/examples/tenant_user_extension/Cargo.toml
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: ${{ matrix.manifest }}
 
@@ -871,6 +892,7 @@ jobs:
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
           - examples/telemetry_demo/Cargo.toml
+          - examples/warehouse_console/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -948,6 +970,11 @@ jobs:
         if: matrix.backend == 'postgres'
         working-directory: examples/telemetry_demo
         run: cargo check --locked --all-targets
+      # PostgreSQL only: two of its tenants are in schema mode.
+      - name: warehouse_console
+        if: matrix.backend == 'postgres'
+        working-directory: examples/warehouse_console
+        run: cargo test --locked
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce
         # `--lib --bins`, not `--bins`. Every test in these examples lives
@@ -1235,7 +1262,7 @@ jobs:
           shared-key: feature-combos-${{ startsWith(matrix.features, 'mysql') && 'mysql' || startsWith(matrix.features, 'postgres') && 'postgres' || 'sqlite' }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }}
@@ -1243,9 +1270,10 @@ jobs:
       # that is exactly where a gate mismatch hides — a test module can outlive
       # the gated item it exercises without the library ever noticing.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features ${{ matrix.features }} --lib
-      # Build `tests/**` on every row: a test gated on a feature the row lacks
+      # Check `tests/**` on every row: a test gated on a feature the row lacks
       # leaves dead code or a wrong `#![cfg]` that no other job sees (#2328).
-      - run: cargo test -p rustango --no-default-features --features ${{ matrix.features }} --tests --no-run
+      # Nothing runs here, so nothing is linked.
+      - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }} --tests
       - name: Failed tests as annotations
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
@@ -1290,9 +1318,17 @@ jobs:
               cargo check -p rustango-dynmodels --features postgres --all-targets &&
               cargo check -p rustango-dynmodels --features mysql --all-targets &&
               cargo check -p rustango-dynmodels --features sqlite,admin --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,console --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,schedules --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql,admin-staff --all-targets &&
+              cargo check -p rustango-dynmodels --features postgres,tenancy,console --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql,tenancy,schedules --all-targets &&
               cargo check -p rustango-dynmodels --features postgres,tenancy --all-targets &&
               cargo check -p rustango-dynmodels --features mysql,tenancy --all-targets &&
               cargo check -p rustango-dynmodels --features sqlite,tenancy --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,tables --all-targets &&
+              cargo check -p rustango-dynmodels --features postgres,tenancy,tables --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql,jobs --all-targets &&
               cargo test -p rustango-dynmodels --features sqlite,admin,rustango/tenancy
           - name: telemetry
             run: >-
@@ -1313,7 +1349,7 @@ jobs:
           shared-key: no-warnings-${{ matrix.name }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-hack
       - run: ${{ matrix.run }}
@@ -1343,7 +1379,7 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo build -p rustango --no-default-features --features sqlite,tenancy
@@ -1431,7 +1467,7 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo check -p rustango --no-default-features --features sqlite,tenancy
@@ -1456,7 +1492,7 @@ jobs:
       # The `rust` fences of `docs/orm.md`, `docs/runtime-models.md` and the
       # cookbook, generated by the `docs_compile` guard, must compile without Postgres.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test docs_compile --test docs_compile_orm --test docs_compile_cookbook
-      - run: cargo nextest run --profile ci -p rustango-dynmodels --features sqlite,tenancy
+      - run: cargo nextest run --profile ci -p rustango-dynmodels --features sqlite,tenancy,jobs,admin-staff,schedules
       # Gated `not(postgres)`: only the narrow build compiled it; nothing ran it.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_decorators_non_pg_build
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_fk_no_postgres
@@ -1533,7 +1569,7 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # `--profile ci`, parallel: every suite here uses `:memory:` or its own
@@ -1607,7 +1643,7 @@ jobs:
           shared-key: live-default
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_incr_live
@@ -1668,7 +1704,7 @@ jobs:
           shared-key: live-default
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # MinIO withdrew its public images — `quay.io/minio/minio`, the `mc`
@@ -1686,7 +1722,7 @@ jobs:
       #
       # Pulled from the GHCR mirror (#1688), falling back to Bitnami with
       # retries if the mirror copy is missing.
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1762,10 +1798,9 @@ jobs:
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
         # and the replica harness are skipped, all but the one that checks it
         # refuses the server and the engine v1 FK repair test that lives there.
-        # Runtime models are untested on MariaDB yet: their lib tests skip too.
         include:
           - db: mariadb
-            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri) - package(=rustango-dynmodels)"
+            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
     services:
       mysql:
         # GHCR mirror, see `postgres_test`.
@@ -1802,7 +1837,7 @@ jobs:
           swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # The archive is ~8 GB and a download sometimes fails after its own
@@ -1827,6 +1862,11 @@ jobs:
           mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
             GRANT ALL PRIVILEGES ON *.* TO 'rustango'@'%' WITH GRANT OPTION;
             FLUSH PRIVILEGES;"
+      - name: Do not wait for the disk (a test database need not survive a crash)
+        run: |
+          mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
+            SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+            SET GLOBAL sync_binlog = 0;"
       # Every suite with a MySQL arm, from the `--all-features` archive
       # `tests_compile` built; `every_live_suite_runs_in_ci` checks the list.
       # `live` runs one test at a time: the suites share this database.
@@ -1894,6 +1934,7 @@ jobs:
           binary(=orm_flavours_tri) |
           binary(=orm_claim_lock_tri) |
           binary(=orm_core_counts_tri) |
+          binary(=orm_aggregate_exprs_tri) |
           binary(=pool_conn_tri) |
           binary(=orm_dialect_tri) |
           binary(=atomic_savepoints_tri) |
@@ -1966,7 +2007,6 @@ jobs:
           (binary(=rustango) & test(/^migrate::v2::alias_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::typemap::live_tests::/)) |
-          package(=rustango-dynmodels) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
           (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
           (binary(=rustango) & test(/^sql::logins::live_tests::/)) |
@@ -2081,6 +2121,17 @@ jobs:
           --partition count:${{ matrix.partition }}/3
           -E 'binary(=server_tenant_tri) |
           binary(=schedules_chain_tri) |
+          binary(=dyn_chain_tri) |
+          package(=rustango-dynmodels) |
+          binary(=console_tri) |
+          binary(=console_tables_tri) |
+          binary(=console_import_tri) |
+          binary(=console_staff_tri) |
+          binary(=console_queries_tri) |
+          binary(=console_own_rights_tri) |
+          binary(=console_views_tri) |
+          binary(=console_options_tri) |
+          binary(=console_queue_tri) |
           binary(=schedules_tenants_tri) |
           binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |
@@ -2175,7 +2226,7 @@ jobs:
           swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # The archive is ~8 GB and a download sometimes fails after its own
@@ -2251,7 +2302,7 @@ jobs:
           shared-key: live-default
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test gis_geometry_postgis_live

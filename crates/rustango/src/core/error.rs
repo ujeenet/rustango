@@ -243,6 +243,11 @@ pub enum QueryError {
     #[non_exhaustive]
     RelationPathTooDeep { path: String, max: usize },
 
+    /// `.group_by_expr(name, …)` with a `name` that is a column, or used twice.
+    #[error("`{name}` on `{model}` is a column or another output; name the group key differently")]
+    #[non_exhaustive]
+    GroupNameTaken { model: &'static str, name: String },
+
     /// A grouped aggregate over a derived table (distinct, union, limit, ...)
     /// named a joined column the derived rows cannot carry.
     #[error(

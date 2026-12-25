@@ -75,7 +75,8 @@ impl IntoResponse for Message {
     feature = "admin",
     feature = "template_views",
     feature = "tenancy",
-    feature = "admin-sso"
+    feature = "admin-sso",
+    feature = "csrf"
 ))]
 pub(crate) const MAX_MESSAGE_BYTES: usize = 2048;
 
@@ -115,6 +116,7 @@ impl IntoResponseParts for KeepBody {
 #[cfg(any(
     feature = "admin",
     feature = "template_views",
+    feature = "tenancy",
     feature = "_http_layers"
 ))]
 pub(crate) fn with_page_words(mut res: Response) -> Response {

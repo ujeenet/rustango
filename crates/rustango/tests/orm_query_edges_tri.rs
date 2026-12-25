@@ -805,6 +805,27 @@ async fn generic_reads_apply_global_scopes(pool: &Pool) {
     assert_eq!(seen, [Some(1)], "for_each_row_of_ct read a scoped-out row");
 }
 
+/// `length` counts characters, not bytes, on every backend.
+async fn length_counts_characters(pool: &Pool) {
+    use rustango::core::{funcs, F};
+    let texts = ["ab", "é", "漢字", "a😀b", ""];
+    for text in texts {
+        let token = Token {
+            id: uuid::Uuid::new_v4(),
+            label: Some(text.into()),
+            rank: -1,
+        };
+        token.insert(pool).await.expect("token");
+    }
+    let every = Token::objects().update();
+    let every = every.set_expr("rank", funcs::length(F("label")));
+    every.execute(pool).await.expect("length");
+    for t in Token::objects().fetch(pool).await.expect("tokens") {
+        let text = t.label.unwrap();
+        assert_eq!(t.rank as usize, text.chars().count(), "{text}");
+    }
+}
+
 /// `__week` is the ISO 8601 week on every backend.
 async fn week_is_iso(pool: &Pool) {
     let days = [
@@ -1998,10 +2019,34 @@ async fn calls_after_a_set_operation(pool: &Pool) {
     assert_eq!(docs.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 3]);
 }
 
+/// Dates a MySQL `TIMESTAMP` cannot hold are stored, and found again: MariaDB
+/// made them NULL.
+async fn dates_outside_1970_to_2038_are_kept(pool: &Pool) {
+    let days =
+        [1905, 1969, 2024, 2039, 2150].map(|y| Utc.with_ymd_and_hms(y, 7, 3, 4, 5, 6).unwrap());
+    for (id, at) in (1..).zip(days) {
+        let ev = Ev {
+            id,
+            at: Some(at),
+            d: None,
+        };
+        ev.insert(pool).await.expect("insert");
+        let found = Ev::objects().where_(Ev::at.eq(Some(at))).fetch(pool).await;
+        let found: Vec<_> = found.expect("fetch").iter().map(|e| (e.id, e.at)).collect();
+        assert_eq!(found, [(id, Some(at))]);
+    }
+    let late = Ev::objects()
+        .where_(Ev::at.gt(Some(days[2])))
+        .count(pool)
+        .await;
+    assert_eq!(late.expect("count"), 2);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
         week_is_iso,
+        length_counts_characters,
         f32_json_is_not_widened,
         fk_get_follows_the_on_column,
         ad_hoc_alias_clashing_a_relation_filter,
@@ -2020,6 +2065,7 @@ tri_dialect_test! {
         page_past_the_end_keeps_its_total,
         date_buckets_are_utc,
         date_buckets_skip_nulls,
+        dates_outside_1970_to_2038_are_kept,
         window_columns_beside_a_join,
         like_lookups_match_case,
         concat_with_null_is_null,

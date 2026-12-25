@@ -1022,6 +1022,7 @@ mod tests {
             name: "Post",
             table: "posts",
             table_schema: None,
+            shape: None,
             fields: FIELDS,
             display: None,
             app_label: None,

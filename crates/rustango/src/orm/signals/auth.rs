@@ -30,9 +30,10 @@
 //! - `user_logged_out`: on any logout. `user_id` and `username` are
 //!   optional, because some logout endpoints run with no session, for
 //!   example on a stale-cookie probe.
-//! - `user_login_failed`: on a wrong credential or an inactive
-//!   account. `attempted_username` is `None` when the form was too
-//!   malformed to read it.
+//! - `user_login_failed`: on a wrong credential, an inactive account, a
+//!   refusal by a login limit or lock, or a failed handshake with an identity
+//!   provider. `attempted_username` is `None` when nobody named one. A busy
+//!   server or an outage refuses nobody, so it sends nothing.
 //!
 //! Receivers run one at a time, in registration order, each with its
 //! own clone of the context. To run work in parallel, or to keep a

@@ -4,15 +4,49 @@
 use std::sync::Arc;
 
 use axum::http::request::Parts;
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt as _;
 
-use super::TenantPin;
-use crate::api::viewset::{PinnedRequest, StaleSchema, ThrottleStore, ViewSet};
+use super::{DdlTarget, FindLinks, RuleText, TenantPin};
+use crate::api::viewset::{PinnedRequest, RuntimePin, StaleSchema, ThrottleStore, ViewSet};
 use crate::auth::access::{check_codenames, Caller, Need, Outcome, RequestPerms};
-use crate::core::{JsonAs, ModelSchema};
-use crate::sql::Pool;
+use crate::core::{JsonAs, ModelSchema, QueryError};
+use crate::http::api_errors::ApiError;
+use crate::sql::{ExecError, Pool};
+
+/// The answer to a failed statement, as a REST view gives it: a lost conflict or
+/// an outage is a `503`, a double value a `409`, a refused one a `400`.
+#[must_use]
+pub fn database_answer(context: &str, e: &ExecError) -> ApiError {
+    ApiError::database(context, e, StatusCode::BAD_REQUEST)
+}
+
+/// The answer to a delete of a row that others point to.
+#[must_use]
+pub fn still_referenced_answer() -> ApiError {
+    ApiError::conflict(crate::sql::STILL_REFERENCED)
+}
+
+/// The answer to a value a field refuses; `None` when `e` is another error.
+#[must_use]
+pub fn refused_value_answer(e: &QueryError) -> Option<ApiError> {
+    let (field, message) = e.value_rejection()?;
+    Some(ApiError::field(field, message))
+}
+
+/// The answer to a broken rule over `columns`.
+#[must_use]
+pub fn broken_rule_answer(columns: &[String], message: String) -> ApiError {
+    ApiError::broken_rule(columns, message, StatusCode::BAD_REQUEST)
+}
+
+/// `e` with `prefix` before its message, such as the number of a row.
+#[must_use]
+pub fn with_prefix(e: ApiError, prefix: &str) -> ApiError {
+    e.map_message(|m| format!("{prefix}{m}"))
+}
 
 /// One request's pool and its tenant, found together.
 pub struct RequestPin(PinnedRequest);
@@ -45,6 +79,7 @@ impl RequestPin {
     pub fn fixed(pool: Pool) -> Self {
         Self(PinnedRequest {
             pool,
+            closed_links: Vec::new(),
             #[cfg(feature = "tenancy")]
             org: None,
         })
@@ -81,6 +116,7 @@ impl RequestPin {
         }
         Ok(Self(PinnedRequest {
             pool,
+            closed_links: Vec::new(),
             org: Some(org),
         }))
     }
@@ -106,6 +142,22 @@ impl RequestPin {
         &self.0.pool
     }
 
+    /// Where this request may change tables: its tenant, or the pool fixed
+    /// at mount.
+    ///
+    /// # Errors
+    /// The request has no tenant context, or the pool names no tenant.
+    pub fn ddl_target(&self, parts: &Parts) -> Result<DdlTarget, String> {
+        #[cfg(feature = "tenancy")]
+        if let Some(org) = &self.0.org {
+            let mounted = crate::tenancy::extractors::MountedTenantContext::of(&parts.extensions)
+                .ok_or("the request has no tenant context")?;
+            return DdlTarget::of_tenant(mounted.pools(), org, self.0.pool.clone());
+        }
+        let _ = parts;
+        DdlTarget::own(&self.0.pool)
+    }
+
     /// The tenant's slug, when the request has a tenant.
     #[must_use]
     pub fn slug(&self) -> Option<&str> {
@@ -128,11 +180,40 @@ impl RequestPin {
     /// The refusal for a caller without `need`; `None` lets them through.
     /// The view's own check reuses the codenames read here.
     pub async fn refusal(&self, parts: &mut Parts, need: CallerNeed<'_>) -> Option<Response> {
+        self.outcome(parts, need).await.refusal()
+    }
+
+    /// [`Self::refusal`] of `{table}.{action}`, which tells a signed-in caller
+    /// without `{table}.view` no more than that nothing is there.
+    pub async fn refusal_on(
+        &self,
+        parts: &mut Parts,
+        table: &str,
+        action: &str,
+    ) -> Option<Response> {
+        // A token of another tenant: the same answer for every table.
+        if let Err(refused) = self.caller(parts) {
+            return refused.refusal();
+        }
+        let name = format!("{table}.{action}");
+        let refused = self.outcome(parts, CallerNeed::Codename(&name)).await;
+        if !matches!(refused, Outcome::Forbidden) {
+            return refused.refusal();
+        }
+        let view = format!("{table}.view");
+        match self.outcome(parts, CallerNeed::Codename(&view)).await {
+            Outcome::Allow => refused.refusal(),
+            Outcome::Forbidden => Some(not_found()),
+            other => other.refusal(),
+        }
+    }
+
+    async fn outcome(&self, parts: &mut Parts, need: CallerNeed<'_>) -> Outcome {
         let caller = match self.caller(parts) {
             Ok(c) => c,
-            Err(refused) => return refused.refusal(),
+            Err(refused) => return refused,
         };
-        let outcome = match need {
+        match need {
             CallerNeed::SignedIn if caller.is_some() => Outcome::Allow,
             CallerNeed::SignedIn => Outcome::Unauthenticated,
             CallerNeed::Codename(name) => {
@@ -144,8 +225,13 @@ impl RequestPin {
                 let perms = RequestPerms::install(&mut parts.extensions);
                 check_codenames(need, caller.as_ref(), &self.0.pool, &perms).await
             }
-        };
-        outcome.refusal()
+        }
+    }
+
+    /// The caller may set no new value for these link columns: every key gets
+    /// one answer, whether or not the other table has it.
+    pub fn close_links(&mut self, columns: Vec<String>) {
+        self.0.closed_links = columns;
     }
 
     /// Run `router`, from [`mount`], on this request's pool and tenant. A
@@ -174,11 +260,23 @@ impl Throttle {
 }
 
 /// A ViewSet over a runtime schema. It mounts only on the pin's pool, decodes
-/// strictly and refuses unknown body keys.
+/// strictly and refuses unknown body keys. `rules` are those of its table, and
+/// `links` finds what a delete of its rows also takes.
 #[must_use]
-pub fn viewset(schema: &'static ModelSchema, fields: &[&str], pin: &TenantPin) -> ViewSet {
+pub fn viewset(
+    schema: &'static ModelSchema,
+    fields: &[&str],
+    pin: &TenantPin,
+    rules: Arc<[RuleText]>,
+    links: Arc<dyn FindLinks>,
+) -> ViewSet {
     ViewSet::for_model(schema, fields)
-        .pinned(pin.pool.clone(), pin.schema.clone())
+        .pinned(RuntimePin {
+            pool: pin.pool.clone(),
+            schema: pin.schema.clone(),
+            rules,
+            links,
+        })
         .strict_bodies(true)
 }
 

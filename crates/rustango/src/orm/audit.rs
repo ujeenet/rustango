@@ -29,6 +29,8 @@
 use serde_json::{Map, Value};
 
 pub(crate) mod cascade;
+#[cfg(feature = "_dynmodels")]
+pub(crate) mod runtime;
 
 use crate::sql::sqlx;
 use crate::sql::ExecError;
@@ -1723,7 +1725,16 @@ pub type AuditedUpdateRecord = for<'a, 't> fn(
 /// audit entry (#2010). Absent for a model whose audit runs only on a pool.
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 #[derive(Clone, Copy)]
-pub(crate) struct TxUpdate(Option<AuditedUpdateRecord>);
+pub(crate) struct TxUpdate(Option<UpdateRecorder>);
+
+/// Who records an update in its transaction.
+#[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+#[derive(Clone, Copy)]
+enum UpdateRecorder {
+    Derived(AuditedUpdateRecord),
+    #[cfg(feature = "_dynmodels")]
+    Runtime(&'static crate::core::ModelSchema),
+}
 
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 impl TxUpdate {
@@ -1735,6 +1746,10 @@ impl TxUpdate {
         model: &'static crate::core::ModelSchema,
         rechecks: bool,
     ) -> Result<Option<Self>, crate::sql::ExecError> {
+        #[cfg(feature = "_dynmodels")]
+        if runtime::audits(model) {
+            return Ok(Some(Self(Some(UpdateRecorder::Runtime(model)))));
+        }
         let entry = crate::core::ModelEntry::for_schema(model);
         Self::for_entry(entry, model.table, rechecks)
     }
@@ -1748,7 +1763,7 @@ impl TxUpdate {
             return Ok(Some(Self(None)));
         };
         match (entry.audited_update_record(), entry.audited_update()) {
-            (Some(record), _) => Ok(Some(Self(Some(record)))),
+            (Some(record), _) => Ok(Some(Self(Some(UpdateRecorder::Derived(record))))),
             (None, Some(_)) if rechecks => Err(crate::sql::ExecError::AuditUnsupported {
                 table,
                 reason: "a scoped or hooked update needs an in-transaction audit",
@@ -1768,6 +1783,10 @@ impl TxUpdate {
         query: &crate::core::UpdateQuery,
         pk: crate::core::SqlValue,
     ) -> Result<u64, crate::sql::ExecError> {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(UpdateRecorder::Runtime(_)) = self.0 {
+            return runtime::update(tx, query).await;
+        }
         let n = crate::sql::update_tx(query, tx).await?;
         if n > 0 {
             self.record(tx, query.model.table, pk).await?;
@@ -1788,12 +1807,17 @@ impl TxUpdate {
         let Some(record) = self.0 else {
             return Ok(());
         };
-        record(tx, pk)
-            .await
-            .map_err(|e| crate::sql::ExecError::AuditWrite {
-                table,
-                source: Box::new(e),
-            })
+        let recorded = match record {
+            UpdateRecorder::Derived(record) => record(tx, pk).await,
+            #[cfg(feature = "_dynmodels")]
+            UpdateRecorder::Runtime(model) => {
+                runtime::record(tx, model, &[pk], AuditOp::Update).await
+            }
+        };
+        recorded.map_err(|e| crate::sql::ExecError::AuditWrite {
+            table,
+            source: Box::new(e),
+        })
     }
 }
 
@@ -1826,7 +1850,12 @@ fn entry_outside_tx(
 
 /// The reader an audited delete of `entry` in a transaction needs; `None`
 /// when deletes are not audited.
-#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+#[cfg(any(
+    feature = "admin",
+    feature = "tenancy",
+    feature = "template_views",
+    feature = "_dynmodels"
+))]
 fn cascade_reader(
     entry: Option<&crate::core::ModelEntry>,
     table: &'static str,
@@ -1843,6 +1872,39 @@ fn cascade_reader(
     }
 }
 
+/// Reads the rows an audited delete takes, with their entries.
+#[derive(Clone, Copy)]
+pub(crate) enum CascadeReader {
+    Derived(AuditedCascade),
+    #[cfg(feature = "_dynmodels")]
+    Runtime(&'static crate::core::ModelSchema),
+}
+
+impl CascadeReader {
+    /// `None` when deletes of `model` are not audited.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "_dynmodels"))]
+    fn of(model: &'static crate::core::ModelSchema) -> Result<Option<Self>, crate::sql::ExecError> {
+        #[cfg(feature = "_dynmodels")]
+        if runtime::audits(model) {
+            return Ok(Some(Self::Runtime(model)));
+        }
+        let entry = crate::core::ModelEntry::for_schema(model);
+        Ok(cascade_reader(entry, model.table)?.map(Self::Derived))
+    }
+
+    async fn read(
+        self,
+        tx: &mut crate::sql::PoolTx<'_>,
+        rows: crate::core::WhereExpr,
+    ) -> Result<Vec<(crate::core::SqlValue, PendingEntry)>, crate::sql::ExecError> {
+        match self {
+            Self::Derived(read) => read(tx, rows).await,
+            #[cfg(feature = "_dynmodels")]
+            Self::Runtime(model) => runtime::cascade_rows(tx, model, rows).await,
+        }
+    }
+}
+
 /// Delete, or soft delete by `stamp`, the rows `row` selects in the caller's
 /// `tx`, audited as [`delete`] and [`update_as`] audit them.
 /// `by_pk` re-reads the rows after a soft delete, which leaves their scope;
@@ -1851,18 +1913,18 @@ fn cascade_reader(
 /// # Errors
 /// As the write and the emit; an audited model with no in-transaction
 /// reader is [`crate::sql::ExecError::AuditUnsupported`].
-#[cfg(any(feature = "admin", feature = "template_views"))]
+#[cfg(any(feature = "admin", feature = "template_views", feature = "_dynmodels"))]
 pub(crate) async fn remove_rows_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     model: &'static crate::core::ModelSchema,
     (row, by_pk): (crate::core::WhereExpr, crate::core::WhereExpr),
     stamp: Option<&crate::core::UpdateQuery>,
 ) -> Result<u64, crate::sql::ExecError> {
-    let reader = cascade_reader(crate::core::ModelEntry::for_schema(model), model.table)?;
+    let reader = CascadeReader::of(model)?;
     let (n, entries) = match stamp {
         None => {
             let entries = match reader {
-                Some(read) => read(tx, row.clone()).await?,
+                Some(r) => r.read(tx, row.clone()).await?,
                 None => Vec::new(),
             };
             let q = crate::core::DeleteQuery {
@@ -1875,7 +1937,8 @@ pub(crate) async fn remove_rows_tx(
             // The rows the stamp will change, by its own WHERE: a selected
             // row already trashed or out of scope is not audited.
             let stamped: Vec<crate::core::SqlValue> = match reader {
-                Some(read) => read(tx, stamp.where_clause.clone())
+                Some(r) => r
+                    .read(tx, stamp.where_clause.clone())
                     .await?
                     .into_iter()
                     .map(|(pk, _)| pk)
@@ -1884,7 +1947,7 @@ pub(crate) async fn remove_rows_tx(
             };
             let n = crate::sql::update_tx(stamp, tx).await?;
             let mut entries = match reader {
-                Some(read) if n > 0 => read(tx, by_pk).await?,
+                Some(r) if n > 0 => r.read(tx, by_pk).await?,
                 _ => Vec::new(),
             };
             entries.retain(|(pk, _)| stamped.contains(pk));
@@ -1974,14 +2037,21 @@ where
     not(any(feature = "admin", feature = "tenancy", feature = "forms")),
     allow(dead_code)
 )]
-fn audited_create(query: &crate::core::InsertQuery) -> Option<AuditedCreate> {
-    crate::core::ModelEntry::for_schema(query.model).and_then(|e| e.audited_create())
+fn audited_create(model: &crate::core::ModelSchema) -> Option<AuditedCreate> {
+    crate::core::ModelEntry::for_schema(model).and_then(|e| e.audited_create())
 }
 
 /// `true` when inserts on `model` write a `create` audit row.
-#[cfg_attr(not(feature = "template_views"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "admin", feature = "tenancy", feature = "forms")),
+    allow(dead_code)
+)]
 pub(crate) fn audits_creates(model: &crate::core::ModelSchema) -> bool {
-    crate::core::ModelEntry::for_schema(model).is_some_and(|e| e.audited_create().is_some())
+    #[cfg(feature = "_dynmodels")]
+    if runtime::audits(model) {
+        return true;
+    }
+    audited_create(model).is_some()
 }
 
 /// Run `query` and return the new row's PK, writing a `create` audit row
@@ -2017,7 +2087,7 @@ pub(crate) async fn insert_returning(
     query: &crate::core::InsertQuery,
     pk_field: &crate::core::FieldSchema,
 ) -> Result<(crate::core::SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
-    if audited_create(query).is_none() {
+    if !audits_creates(query.model) {
         let returning = crate::sql::insert_returning_pool(query, pool).await?;
         let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
         return Ok((pk, returning));
@@ -2053,7 +2123,12 @@ pub(crate) async fn insert_returning_tx(
 ) -> Result<(crate::core::SqlValue, crate::sql::InsertReturningPool), crate::sql::ExecError> {
     let returning = crate::sql::insert_returning_tx(query, tx).await?;
     let pk = crate::sql::inserted_pk(query, &returning, pk_field)?;
-    if let Some(record) = audited_create(query) {
+    #[cfg(feature = "_dynmodels")]
+    if runtime::audits(query.model) {
+        let new = std::slice::from_ref(&pk);
+        runtime::record(tx, query.model, new, AuditOp::Create).await?;
+    }
+    if let Some(record) = audited_create(query.model) {
         record(tx, pk.clone())
             .await
             .map_err(|e| crate::sql::ExecError::AuditWrite {
@@ -2085,6 +2160,13 @@ pub async fn update_as(
     query: &crate::core::UpdateQuery,
     op: AuditOp,
 ) -> Result<u64, crate::sql::ExecError> {
+    #[cfg(feature = "_dynmodels")]
+    if runtime::audits(query.model) {
+        let mut tx = crate::sql::write_tx(pool).await?;
+        let n = runtime::update(&mut tx, query).await?;
+        tx.commit().await?;
+        return Ok(n);
+    }
     match crate::core::ModelEntry::for_schema(query.model).and_then(|e| e.audited_update()) {
         Some(run) => run(pool, query, op).await,
         None => crate::sql::update_pool(query, pool).await,

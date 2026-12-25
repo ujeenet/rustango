@@ -525,11 +525,6 @@ mod into_response {
         }
     }
 
-    /// A server fault: logged, and its text withheld from the body.
-    fn server_fault(err: &RustangoError) -> ApiError {
-        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "RustangoError", err)
-    }
-
     /// A failed database call: 503 when it can work later, else 409 or 500.
     fn database_fault(e: &crate::sql::ExecError) -> ApiError {
         ApiError::database("RustangoError", e, StatusCode::INTERNAL_SERVER_ERROR)
@@ -554,11 +549,15 @@ mod into_response {
             RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Exec(e)) => {
                 database_fault(&e)
             }
+            #[cfg(feature = "tenancy")]
+            RustangoError::Auth(crate::tenancy::auth_backends::AuthError::Revocations(e)) => {
+                ApiError::outage("RustangoError", e)
+            }
             #[cfg(feature = "jobs")]
             RustangoError::Job(crate::jobs::JobError::Store(e)) => database_fault(&e),
             #[cfg(feature = "auth_flows")]
-            RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(_)) => {
-                server_fault(&err)
+            RustangoError::AuthFlow(crate::auth::flows::AuthFlowError::Database(e)) => {
+                e.answer("RustangoError")
             }
             #[cfg(feature = "passwords")]
             RustangoError::Password(crate::auth::passwords::PasswordError::Busy) => {
@@ -586,7 +585,7 @@ mod into_response {
             RustangoError::IpFilter(_) => ApiError::bad_request(msg),
 
             // Server-side: 500. Hashing, JWT issue and env errors are the server's.
-            other => server_fault(&other),
+            other => ApiError::fault("RustangoError", &other),
         }
     }
 
@@ -666,6 +665,8 @@ mod into_response {
             cases.push(crate::jobs::JobError::Store(away()).into());
             #[cfg(feature = "tenancy")]
             cases.push(crate::tenancy::auth_backends::AuthError::Exec(away()).into());
+            #[cfg(feature = "auth_flows")]
+            cases.push(crate::auth::flows::AuthFlowError::from(away()).into());
             for err in cases {
                 assert!(!crate::sql::RetryError::is_transient(&err), "{err}");
                 let r = err.into_response();
@@ -707,7 +708,7 @@ mod into_response {
             ]);
             #[cfg(feature = "auth_flows")]
             cases.push((
-                crate::auth::flows::AuthFlowError::Database(LEAK.into()).into(),
+                crate::auth::flows::AuthFlowError::Database(LEAK.to_owned().into()).into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ));
             #[cfg(feature = "passwords")]

@@ -128,7 +128,7 @@ use tokio::sync::{Mutex, Notify};
 use super::run_list::{self, JobRun, RunFilter, RunPage, RunSummary};
 use super::runs::{
     clear_start, end_run, runs_here, EndedRun, OpenRun, Retention, RunHistory, RunOutcome, Stamp,
-    RUNS,
+    HISTORY_LIMIT, RUNS,
 };
 use super::sealed::{Aad, Stored};
 use super::tables::{
@@ -1190,12 +1190,13 @@ impl JobQueue for PgJobQueue {
             sweeper.abort();
         }
         let aborted = run.stop(self.shutdown_grace).await;
-        // Hand the aborted jobs back now rather than at the next reclaim.
-        let release = async {
-            for n in aborted {
-                release_worker_rows(&self.pool, &self.worker(n), None).await;
-            }
-        };
+        // Hand the aborted jobs back now rather than at the next reclaim. All
+        // at once, so a slow history costs one wait, not one per worker.
+        let aborted: Vec<Worker> = aborted.into_iter().map(|n| self.worker(n)).collect();
+        let release = aborted
+            .iter()
+            .map(|worker| release_worker_rows(&self.pool, worker, None));
+        let release = futures_util::future::join_all(release);
         if tokio::time::timeout(STEP_TIMEOUT, release).await.is_err() {
             tracing::warn!(target: "rustango::jobs::pg", "handing aborted jobs back timed out; a reclaim frees them");
         }
@@ -1839,22 +1840,8 @@ async fn claim_next(
     }
 }
 
-/// Most time one step of the queue's own bookkeeping may take.
-pub(super) const STEP_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// `step` for [`STEP_TIMEOUT`] past the wait for a connection: a database that
-/// went silent with its connections open never answers.
-async fn within<T>(
-    pool: &Pool,
-    step: impl std::future::Future<Output = T>,
-) -> Result<T, ExecError> {
-    let limit = pool.acquire_timeout().saturating_add(STEP_TIMEOUT);
-    tokio::time::timeout(limit, step).await.map_err(|_| {
-        let late = format!("the database did not answer in {limit:?}");
-        let late = std::io::Error::new(std::io::ErrorKind::TimedOut, late);
-        ExecError::Driver(sqlx::Error::Io(late))
-    })
-}
+use crate::sql::within;
+pub(super) use crate::sql::STEP_TIMEOUT;
 
 /// Whether a claim that failed with `e` may still have taken a job: the
 /// connection went quiet or broke before the server's answer.
@@ -3042,7 +3029,10 @@ fn unlock(start: Option<Assignment>) -> Vec<Assignment> {
 }
 
 /// Most time the history may take of a stop: past it the rows go back alone.
-const RELEASE_HISTORY: Duration = Duration::from_millis(200);
+/// More than a locked history gets, so the server ends that wait and keeps no
+/// lock on the job's row.
+pub(super) const RELEASE_HISTORY: Duration =
+    HISTORY_LIMIT.saturating_add(Duration::from_millis(500));
 
 /// Unlock every row `worker` still holds; a run the history records ends as lost.
 pub(crate) async fn release_worker_rows(pool: &Pool, worker: &Worker, tenant: Option<&str>) {

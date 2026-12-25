@@ -1,0 +1,49 @@
+{% include "style.html" %}
+{% if error %}
+<div class="error error-summary" role="alert"><div><strong>The table was not made.</strong> {{ error }}</div></div>
+{% endif %}
+<form method="post" action="{{ base }}/new" class="change-form" id="table-form">
+{{ csrf | safe }}
+{# Enter in a field presses the first button: it must be the one that saves. #}
+<button type="submit" name="_save" value="1" class="sr-only" tabindex="-1" aria-hidden="true">Create table</button>
+<style nonce="{{ nonce }}">
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=link]:checked)) .only-link { display: none; } }
+@supports selector(:has(*)) { .dyn-line:not(:has(option[value=text]:checked, option[value=long_text]:checked)) .only-text:has(textarea:placeholder-shown) { display: none; } }
+.only-text textarea { min-height: 0; field-sizing: content; }
+</style>
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Table</legend>
+  <div class="form-grid">
+    <div class="field f-3"><div class="field-head"><label for="label">Name</label></div><input type="text" id="label" name="label" maxlength="200" required value="{{ f.label }}"><p class="help-text">Such as Customers.</p></div>
+    <div class="field f-3"><div class="field-head"><label for="name">Name in the database</label><small>Optional</small></div><input type="text" id="name" name="name" maxlength="60" value="{{ f.name }}" autocapitalize="off" spellcheck="false"><p class="help-text">Leave it empty to make it from the name. It starts with <code>{{ prefix }}</code>.</p></div>
+  </div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Columns</legend>
+  <p class="help-text empty-note">One line is one column. The table gets its key, <code>id</code>, by itself. An empty line is left out.</p>
+  {% for l in f.lines %}{% set i = loop.index0 %}
+  <div class="form-grid dyn-line" role="group" aria-label="Column {{ loop.index }}">
+    <div class="field f-2"><div class="field-head"><label for="c{{ i }}_name">Column {{ loop.index }}</label></div><input type="text" id="c{{ i }}_name" name="c{{ i }}_name" maxlength="60" value="{{ l.name }}" placeholder="Name"></div>
+    <div class="field f-2"><div class="field-head"><label for="c{{ i }}_kind">Type</label></div><select id="c{{ i }}_kind" name="c{{ i }}_kind">{% for k in kinds %}<option value="{{ k[0] }}"{% if l.kind == k[0] %} selected{% endif %}>{{ k[1] }}</option>{% endfor %}</select></div>
+    <div class="field f-2"><div class="field-head"><label for="c{{ i }}_size">Length or digits</label></div><input type="text" id="c{{ i }}_size" name="c{{ i }}_size" maxlength="10" value="{{ l.size }}" placeholder="Text 200, decimal 12,2"></div>
+    <div class="field f-2 only-link"><div class="field-head"><label for="c{{ i }}_target">Links to</label></div><select id="c{{ i }}_target" name="c{{ i }}_target"><option value="">{% if targets | length == 0 %}No other table yet{% else %}No table{% endif %}</option>{% for t in targets %}<option value="{{ t.name }}"{% if l.target == t.name %} selected{% endif %}>{{ t.label }}</option>{% endfor %}</select></div>
+    <div class="field f-2 only-text"><div class="field-head"><label for="c{{ i }}_choices">Only these texts</label></div><textarea id="c{{ i }}_choices" name="c{{ i }}_choices" rows="2" placeholder="Optional, one on each line">{{ l.choices }}</textarea></div>
+    <div class="field f-2"><div class="field-head"><label for="c{{ i }}_default">Default</label></div><input type="text" id="c{{ i }}_default" name="c{{ i }}_default" maxlength="200" value="{{ l.default }}" placeholder="Used when a row leaves it empty"></div>
+    <div class="field f-2"><div class="field-head"><label>Rules</label></div><div class="action-row"><label><input type="checkbox" name="c{{ i }}_required"{% if l.required %} checked{% endif %}> Required</label> <label><input type="checkbox" name="c{{ i }}_unique"{% if l.unique %} checked{% endif %}> No two the same</label> <button type="submit" name="_remove" value="{{ i }}" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column {{ loop.index }}">Remove</button></div></div>
+  </div>
+  {% endfor %}
+  <div class="card-body"><button type="submit" name="_add_line" value="1" class="btn btn-secondary btn-sm" formnovalidate>Add a column</button></div>
+</fieldset>
+{% if sharing %}
+<fieldset class="form-fieldset">
+  <legend>Who may see and edit this</legend>
+  {% include "sharing.html" %}
+</fieldset>
+{% endif %}
+</div>
+<div class="action-row form-submit-row savebar">
+  <a class="btn btn-ghost" href="{{ base }}">Cancel</a>
+  <button type="submit" name="_save" value="1" class="btn btn-primary">Create table</button>
+</div>
+</form>

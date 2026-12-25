@@ -152,7 +152,8 @@ fn may_add(state: &AppState, parts: &axum::http::request::Parts, table: &str) ->
 
 pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) -> Html<String> {
     // Project apps first; the framework's own tables come after, folded.
-    let groups_ctx: Vec<serde_json::Value> = super::helpers::app_groups(&state)
+    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
+    let mut groups_ctx: Vec<serde_json::Value> = super::helpers::app_groups(&state)
         .into_iter()
         .map(|g| {
             let models_ctx: Vec<serde_json::Value> = g
@@ -171,6 +172,11 @@ pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) ->
             serde_json::json!({ "app": g.label, "framework": g.framework, "models": models_ctx })
         })
         .collect();
+
+    #[cfg(feature = "_dynmodels")]
+    state.runtime.tiles_in(&mut groups_ctx, &state, |table| {
+        may_add(&state, &parts, table)
+    });
 
     // Flat `models` list kept for custom templates that still iterate
     // `models`. The bundled template renders from `groups`.
@@ -229,6 +235,7 @@ pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) ->
         // Signed-in pages only: the login page names no version.
         "rustango_version": env!("CARGO_PKG_VERSION"),
         "backend": state.pool.backend_name(),
+        // Only a reader is told: the admin always writes the log.
         "audit_on": state.audit_reader().is_some(),
         // An empty index means "nothing shared with you yet" for a scoped user.
         "scoped": state.grant.is_scoped(),
@@ -352,6 +359,178 @@ fn nul_free(value: &str) -> Result<&str, AdminError> {
     crate::query::list_params::reject_nul(value).map_err(|e| AdminError::BadRequest(e.to_string()))
 }
 
+/// The rows the query of a list page picks, for the page and for a copy of its rows.
+pub(crate) struct ListSelection {
+    q: Option<String>,
+    search_columns: Vec<&'static str>,
+    pub(crate) search: Option<SearchClause>,
+    field_filters: Vec<(&'static str, Filter)>,
+    /// The URL pairs of the field filters in force.
+    active_field_filters: Vec<(String, String)>,
+    active_custom_filters: Vec<(&'static str, String)>,
+    /// Every other filter, the row scope and the "view" hook with them.
+    filters: Vec<Filter>,
+    trashed: bool,
+    date_sel: crate::admin::date_hierarchy::DateSelection,
+    /// The "view" hook judges more rows than it may read: they are in here still.
+    pub(crate) aggregates_withheld: bool,
+}
+
+impl ListSelection {
+    pub(crate) fn where_clause(&self) -> WhereExpr {
+        WhereExpr::and_predicates(
+            self.field_filters
+                .iter()
+                .map(|(_, f)| f.clone())
+                .chain(self.filters.iter().cloned())
+                .collect(),
+        )
+    }
+
+    pub(crate) async fn read(
+        state: &AppState,
+        parts: &axum::http::request::Parts,
+        model: &'static crate::core::ModelSchema,
+        params: &HashMap<String, String>,
+    ) -> Result<Self, AdminError> {
+        let admin_cfg = &admin_config_or_default(model);
+        let q = params
+            .get("q")
+            .map(|s| nul_free(s))
+            .transpose()?
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        // Build per-field filters from extra query params. Unknown fields
+        // and unparseable values are dropped: a bad URL should not 500.
+        // Field filters stay apart so a facet can count without its own (#2004).
+        let mut field_filters: Vec<(&'static str, Filter)> = Vec::new();
+        let mut filters: Vec<Filter> = Vec::new();
+        // The URL pairs of the field filters in force.
+        let mut active_field_filters: Vec<(String, String)> = Vec::new();
+        // Names claimed by custom list filters, so `?status=draft` is not
+        // also read as a field filter on a column of the same name.
+        let custom_filter_names: Vec<&'static str> =
+            crate::admin::list_filters::for_table(model.table)
+                .map(|f| f.parameter_name)
+                .collect();
+        for (key, value) in params {
+            if RESERVED_PARAMS.contains(&key.as_str()) {
+                continue;
+            }
+            if custom_filter_names.contains(&key.as_str()) {
+                continue;
+            }
+            if value.is_empty() {
+                continue;
+            }
+            let (name, lookup) = FieldLookup::parse(key);
+            // Only fields the list shows or filters on (#2031).
+            let Some(field) = model
+                .field(name)
+                .filter(|f| url_filterable(model, admin_cfg, f))
+            else {
+                continue;
+            };
+            nul_free(value)?;
+            if lookup != FieldLookup::Eq && value != "1" {
+                continue;
+            }
+            let (op, v) = match lookup {
+                FieldLookup::IsNull => (Op::IsNull, SqlValue::Bool(true)),
+                FieldLookup::IsEmpty if field.ty == crate::core::FieldType::String => {
+                    (Op::Eq, SqlValue::String(String::new()))
+                }
+                FieldLookup::IsEmpty => continue,
+                FieldLookup::Eq => {
+                    let Ok(v) = forms::parse_form_value(field, Some(value)) else {
+                        continue;
+                    };
+                    (Op::Eq, v)
+                }
+            };
+            field_filters.push((
+                field.name,
+                Filter {
+                    column: field.column,
+                    op,
+                    value: v,
+                },
+            ));
+            active_field_filters.push((lookup.key(field.name), value.clone()));
+        }
+        active_field_filters.sort();
+
+        // Custom list filters: a named filter with its own choices. When
+        // a filter's parameter is present in the URL, call its predicate
+        // function and add the predicates it returns.
+        let mut active_custom_filters: Vec<(&'static str, String)> = Vec::new();
+        for cf in crate::admin::list_filters::for_table(model.table) {
+            if let Some(value) = params.get(cf.parameter_name) {
+                if value.is_empty() {
+                    continue;
+                }
+                filters.extend((cf.to_filters)(nul_free(value)?));
+                active_custom_filters.push((cf.parameter_name, value.clone()));
+            }
+        }
+
+        // Queryset hooks only add WHERE conjuncts, so they compose with
+        // search, facets, the date hierarchy and pagination.
+        let trashed = model.soft_delete_column.is_some()
+            && params.get("trashed").map(String::as_str) == Some("1");
+        let scope = if trashed {
+            RowScope::trashed(model, parts)
+        } else {
+            RowScope::of(model, parts)
+        };
+        filters.extend(scope.filters().iter().cloned());
+
+        // Date hierarchy. With `admin(date_hierarchy = "field")` set and
+        // `?year[&month[&day]]` in the URL, add the half-open `[lo, hi)`
+        // range predicates and keep the selection for the strip.
+        let date_sel = crate::admin::date_hierarchy::DateSelection::parse(&params);
+        if !admin_cfg.date_hierarchy.is_empty() {
+            filters.extend(crate::admin::date_hierarchy::predicates(
+                model,
+                admin_cfg.date_hierarchy,
+                date_sel,
+            ));
+        }
+
+        let search_columns = search_columns(model, admin_cfg);
+        let search = q.as_ref().map(|qstr| SearchClause {
+            columns: search_columns.clone(),
+            query: qstr.clone(),
+        });
+
+        // The "view" hook as a PK filter, so totals, pages, facets, date
+        // buckets and search all leave its denied rows out. Every list query
+        // shares `filters` and the search, so the scan reads only those rows.
+        let aggregates_withheld =
+            match view_hook_rows(state, parts, model, &filters, search.as_ref()).await? {
+                ViewHookRows::All => false,
+                ViewHookRows::Only(f) => {
+                    filters.push(f);
+                    false
+                }
+                ViewHookRows::TooMany => true,
+            };
+        Ok(Self {
+            q,
+            search_columns,
+            search,
+            field_filters,
+            active_field_filters,
+            active_custom_filters,
+            filters,
+            trashed,
+            date_sel,
+            aggregates_withheld,
+        })
+    }
+}
+
 #[allow(clippy::too_many_lines)] // mostly linear HTML emission; splitting hurts readability
 pub(crate) async fn table_view(
     parts: axum::http::request::Parts,
@@ -374,135 +553,20 @@ pub(crate) async fn table_view(
         ADMIN_MAX_OFFSET,
     )
     .map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let q = params
-        .get("q")
-        .map(|s| nul_free(s))
-        .transpose()?
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    // Build per-field filters from extra query params. Unknown fields
-    // and unparseable values are dropped: a bad URL should not 500.
-    // Field filters stay apart so a facet can count without its own (#2004).
-    let mut field_filters: Vec<(&'static str, Filter)> = Vec::new();
-    let mut filters: Vec<Filter> = Vec::new();
-    // The URL pairs of the field filters in force.
-    let mut active_field_filters: Vec<(String, String)> = Vec::new();
-    // Names claimed by custom list filters, so `?status=draft` is not
-    // also read as a field filter on a column of the same name.
-    let custom_filter_names: Vec<&'static str> = crate::admin::list_filters::for_table(model.table)
-        .map(|f| f.parameter_name)
-        .collect();
-    for (key, value) in &params {
-        if RESERVED_PARAMS.contains(&key.as_str()) {
-            continue;
-        }
-        if custom_filter_names.contains(&key.as_str()) {
-            continue;
-        }
-        if value.is_empty() {
-            continue;
-        }
-        let (name, lookup) = FieldLookup::parse(key);
-        // Only fields the list shows or filters on (#2031).
-        let Some(field) = model
-            .field(name)
-            .filter(|f| url_filterable(model, &admin_cfg, f))
-        else {
-            continue;
-        };
-        nul_free(value)?;
-        if lookup != FieldLookup::Eq && value != "1" {
-            continue;
-        }
-        let (op, v) = match lookup {
-            FieldLookup::IsNull => (Op::IsNull, SqlValue::Bool(true)),
-            FieldLookup::IsEmpty if field.ty == crate::core::FieldType::String => {
-                (Op::Eq, SqlValue::String(String::new()))
-            }
-            FieldLookup::IsEmpty => continue,
-            FieldLookup::Eq => {
-                let Ok(v) = forms::parse_form_value(field, Some(value)) else {
-                    continue;
-                };
-                (Op::Eq, v)
-            }
-        };
-        field_filters.push((
-            field.name,
-            Filter {
-                column: field.column,
-                op,
-                value: v,
-            },
-        ));
-        active_field_filters.push((lookup.key(field.name), value.clone()));
-    }
-    active_field_filters.sort();
-
-    // Custom list filters: a named filter with its own choices. When
-    // a filter's parameter is present in the URL, call its predicate
-    // function and add the predicates it returns.
-    let mut active_custom_filters: Vec<(&'static str, String)> = Vec::new();
-    for cf in crate::admin::list_filters::for_table(model.table) {
-        if let Some(value) = params.get(cf.parameter_name) {
-            if value.is_empty() {
-                continue;
-            }
-            filters.extend((cf.to_filters)(nul_free(value)?));
-            active_custom_filters.push((cf.parameter_name, value.clone()));
-        }
-    }
-
-    // Queryset hooks only add WHERE conjuncts, so they compose with
-    // search, facets, the date hierarchy and pagination.
-    let trashed = model.soft_delete_column.is_some()
-        && params.get("trashed").map(String::as_str) == Some("1");
-    let scope = if trashed {
-        RowScope::trashed(model, &parts)
-    } else {
-        RowScope::of(model, &parts)
-    };
-    filters.extend(scope.filters().iter().cloned());
-
-    // Date hierarchy. With `admin(date_hierarchy = "field")` set and
-    // `?year[&month[&day]]` in the URL, add the half-open `[lo, hi)`
-    // range predicates and keep the selection for the strip.
-    let date_sel = crate::admin::date_hierarchy::DateSelection::parse(&params);
-    if !admin_cfg.date_hierarchy.is_empty() {
-        filters.extend(crate::admin::date_hierarchy::predicates(
-            model,
-            admin_cfg.date_hierarchy,
-            date_sel,
-        ));
-    }
-
-    let search_columns = search_columns(model, &admin_cfg);
-    let search = q.as_ref().map(|qstr| SearchClause {
-        columns: search_columns.clone(),
-        query: qstr.clone(),
-    });
-
-    // The "view" hook as a PK filter, so totals, pages, facets, date
-    // buckets and search all leave its denied rows out. Every list query
-    // shares `filters` and the search, so the scan reads only those rows.
-    let aggregates_withheld =
-        match view_hook_rows(&state, &parts, model, &filters, search.as_ref()).await? {
-            ViewHookRows::All => false,
-            ViewHookRows::Only(f) => {
-                filters.push(f);
-                false
-            }
-            ViewHookRows::TooMany => true,
-        };
-
-    let where_clause = WhereExpr::and_predicates(
-        field_filters
-            .iter()
-            .map(|(_, f)| f.clone())
-            .chain(filters.iter().cloned())
-            .collect(),
-    );
+    let selection = ListSelection::read(&state, &parts, model, &params).await?;
+    let where_clause = selection.where_clause();
+    let ListSelection {
+        q,
+        search_columns,
+        search,
+        field_filters,
+        active_field_filters,
+        active_custom_filters,
+        filters,
+        trashed,
+        date_sel,
+        aggregates_withheld,
+    } = selection;
 
     // Skip `SELECT COUNT(*)` on big tables. Turned on per table by
     // `Builder::skip_count_for(...)`, or per request by `?count=skip`
@@ -1017,6 +1081,7 @@ pub(crate) async fn table_view(
         .actions
         .iter()
         .filter(|name| !trashed || **name == "restore_selected")
+        .filter(|name| BulkWrite::offered(&state, model, name))
         .map(|name| {
             let label = match *name {
                 "delete_selected" => "Delete selected".to_owned(),
@@ -1026,16 +1091,17 @@ pub(crate) async fn table_view(
         })
         .collect();
 
+    #[cfg_attr(not(feature = "_dynmodels"), allow(unused_mut))]
+    let mut view_links = state.view_links(model.table, None);
+    #[cfg(feature = "_dynmodels")]
+    view_links.extend(super::runtime::buttons(
+        &state,
+        &parts,
+        model,
+        &pager_suffix_str,
+    ));
     let mut ctx = serde_json::json!({
-        "model": {
-            "name": model.name,
-            "table": model.table,
-            // Captions from `#[rustango(verbose_name = "…",
-            // verbose_name_plural = "…")]`. Templates use these for
-            // headings and breadcrumbs, and `name` for routing.
-            "label": model.display_label(),
-            "label_plural": model.display_label_plural(),
-        },
+        "model": state.named(model),
         "total": total,
         "plural": if total == 1 { "" } else { "s" },
         // "24 rows", or "10,000+ rows" past the count cap.
@@ -1044,7 +1110,7 @@ pub(crate) async fn table_view(
         "read_only": read_only,
         "managed_elsewhere": crate::auth::grants::managed_elsewhere(model.table),
         "can_add": may_add(&state, &parts, model.table),
-        "view_links": state.view_links(model.table, None),
+        "view_links": view_links,
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.
         "search_help_text": admin_cfg.search_help_text,
@@ -2314,6 +2380,9 @@ pub(crate) async fn autocomplete_view(
     };
     // The column the asking FK stores (`on = "code"`), else the pk.
     let key_field = match params.get("from") {
+        // A link of a runtime table always stores the key.
+        #[cfg(feature = "_dynmodels")]
+        Some(_) if state.runtime.lister().is_some() => pk_field,
         Some(from) => autocomplete_key(model, from)
             .ok_or_else(|| AdminError::BadRequest("`from` is not an FK to this model".into()))?,
         None => pk_field,
@@ -2546,15 +2615,7 @@ pub(crate) async fn detail_view(
     let user_roles_ctx: Option<serde_json::Value> = None;
 
     let ctx = serde_json::json!({
-        "model": {
-            "name": model.name,
-            "table": model.table,
-            // Captions from `#[rustango(verbose_name = "…",
-            // verbose_name_plural = "…")]`. Templates use these for
-            // headings and breadcrumbs, and `name` for routing.
-            "label": model.display_label(),
-            "label_plural": model.display_label_plural(),
-        },
+        "model": state.named(model),
         // Links carry the key as one encoded segment or query value.
         "pk_path": pk_segment(&pk_text),
         "pk": pk_text,
@@ -2635,12 +2696,14 @@ pub(crate) async fn create_form(
     // empty list on failure falls back to the plain input.
     let gfk_cts = preload_gfk_cts(&state, model).await;
     let fk_choices = FkChoices::for_form(&state, &parts, model, false).await;
+    let locked = state.locked_fields(model, AdminWrite::Add);
+    let closed = super::runtime_links::no_new_row(model, &locked.hidden_links);
     Ok(Html(super::helpers::render_form_with_inlines_and_picker(
         &state,
         model,
         None,
         /* pk_locked */ false,
-        None,
+        closed.as_ref(),
         Vec::new(),
         &gfk_cts,
         &fk_choices,
@@ -2708,6 +2771,9 @@ pub(crate) async fn create_submit(
 
     let pk_field = primary_key_or_internal(model)?;
     settle_posted(model, &mut form, None);
+    // Locked fields are left out, so the column default applies.
+    let locked = state.locked_fields(model, AdminWrite::Add);
+    let closed = super::runtime_links::settle(model, &locked.hidden_links, &mut form, None);
     // A refused save shows the form again with what was typed.
     let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
     let refused = |why: FormRefusal| async move {
@@ -2716,8 +2782,9 @@ pub(crate) async fn create_submit(
     // `readonly_fields` are display-only, so they are not form input.
     // An auto PK never is; a `default_uuid_v7` one is stamped (#1725).
     let admin_cfg = admin_config_or_default(model);
-    // Locked fields are left out, so the column default applies.
-    let locked = state.locked_fields(model, AdminWrite::Add);
+    if let Some(why) = closed {
+        return Ok(refused(why).await);
+    }
     let mut skip: Vec<&str> = locked.all().collect();
     skip.extend(FormLayout::of(model, &admin_cfg, false).unrendered(model));
     // A defaulted field the form does not send, or sends blank where blank
@@ -2801,7 +2868,7 @@ pub(crate) async fn create_submit(
     let (mut tx, pk, deferred) = loop {
         let mut tx = match crate::sql::write_tx(&state.pool).await {
             Ok(tx) => tx,
-            Err(e) => return Ok(refused(write_error(model, &e)).await),
+            Err(e) => return Ok(refused(write_error(&state, model, &e)).await),
         };
         let written = crate::orm::audit::insert_one_with_entry_tx(
             &mut tx,
@@ -2827,7 +2894,7 @@ pub(crate) async fn create_submit(
                 if std::mem::take(&mut retry) && e.is_deadlock() {
                     continue;
                 }
-                return Ok(refused(write_error(model, &e)).await);
+                return Ok(refused(write_error(&state, model, &e)).await);
             }
         };
         #[cfg(feature = "tenancy")]
@@ -2836,7 +2903,7 @@ pub(crate) async fn create_submit(
             if std::mem::take(&mut retry) && e.is_deadlock() {
                 continue;
             }
-            return Ok(refused(claim_refusal(model, e)).await);
+            return Ok(refused(claim_refusal(&state, model, e)).await);
         }
         // Roles and grants: only what the user holds, never their own.
         #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
@@ -2883,11 +2950,11 @@ pub(crate) async fn create_submit(
         }
         Err(e) => {
             rollback_quietly(tx, model.table).await;
-            return Ok(refused(write_error(model, &e)).await);
+            return Ok(refused(write_error(&state, model, &e)).await);
         }
     }
     if let Err(e) = tx.commit().await {
-        return Ok(refused(write_error(model, &e.into())).await);
+        return Ok(refused(write_error(&state, model, &e.into())).await);
     }
     if let Some(entry) = deferred {
         super::audit::emit_best_effort(&state, &entry).await;
@@ -2916,6 +2983,7 @@ pub(crate) async fn create_submit(
 /// The form error for a routing claim another tenant holds.
 #[cfg(feature = "tenancy")]
 fn claim_refusal(
+    state: &AppState,
     model: &'static crate::core::ModelSchema,
     e: crate::tenancy::org_host::ClaimError,
 ) -> FormRefusal {
@@ -2924,13 +2992,17 @@ fn claim_refusal(
         ClaimError::Taken(key) => format!("{key} is already used by another tenant.").into(),
         ClaimError::Reserved(key) => format!("{key} is the central SSO host.").into(),
         ClaimError::HalfMade(why) => format!("{why}.").into(),
-        ClaimError::Driver(e) => write_error(model, &e),
+        ClaimError::Driver(e) => write_error(state, model, &e),
     }
 }
 
 /// The form error for a failed write. Never the driver's text: it holds
 /// table, constraint and SQL (#2345); that goes to the log under an id.
-fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecError) -> FormRefusal {
+fn write_error(
+    state: &AppState,
+    model: &'static crate::core::ModelSchema,
+    e: &crate::sql::ExecError,
+) -> FormRefusal {
     use crate::sql::Refusal;
     if super::errors::missing_table(e).is_some_and(|t| t == crate::orm::audit::AUDIT_TABLE) {
         return "audit table missing — run `manage migrate`"
@@ -2944,7 +3016,9 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
     let refusal = e.refusal();
     let id = super::errors::log_with_id("admin write refused", e, refusal.is_some());
     let msg = match refusal {
-        Some(Refusal::Unique) => FormRefusal::taken(model, &clashing_columns(model, e)),
+        Some(Refusal::Unique) => {
+            FormRefusal::taken(model, state.name(model), &e.clashing_columns(model))
+        }
         Some(Refusal::NotNull) => match e.not_null_column().and_then(|c| model.field_by_column(&c))
         {
             Some(f) => FormRefusal::about(f, " is required."),
@@ -2954,7 +3028,13 @@ fn write_error(model: &'static crate::core::ModelSchema, e: &crate::sql::ExecErr
             Some(f) => FormRefusal::about(f, " points to a row that does not exist."),
             None => Refusal::ForeignKey.message().to_owned().into(),
         },
-        Some(r) => r.message().to_owned().into(),
+        Some(r) => {
+            #[cfg(feature = "_dynmodels")]
+            let rule = state.runtime.broken_rule(model, e);
+            #[cfg(not(feature = "_dynmodels"))]
+            let rule: Option<FormRefusal> = None;
+            rule.unwrap_or_else(|| r.message().to_owned().into())
+        }
         None => "The change could not be saved.".to_owned().into(),
     };
     msg.with_error_id(&id)
@@ -2977,40 +3057,6 @@ fn dangling_field(
             let only = fks.next()?;
             fks.next().is_none().then_some(only)
         }
-    }
-}
-
-/// The columns of the unique key `e` names; empty when it is not one of `model`'s.
-fn clashing_columns(
-    model: &'static crate::core::ModelSchema,
-    e: &crate::sql::ExecError,
-) -> Vec<&'static str> {
-    use crate::sql::ViolatedKey;
-    let pk = || model.primary_key().map(|f| f.column);
-    match e.violated_key() {
-        Some(ViolatedKey::Columns(names)) => {
-            let known: Option<Vec<_>> = names
-                .iter()
-                .map(|c| model.field_by_column(c).map(|f| f.column))
-                .collect();
-            known.unwrap_or_default()
-        }
-        Some(ViolatedKey::Primary) => pk().into_iter().collect(),
-        Some(ViolatedKey::Named(name)) => {
-            if let Some(index) = model.indexes.iter().find(|i| i.unique && i.name == name) {
-                return index.columns.to_vec();
-            }
-            let of_field = model.fields.iter().find(|f| {
-                f.unique
-                    && crate::migrate::ddl::unique_constraint_name(model.table, f.column) == name
-            });
-            match of_field {
-                Some(f) => vec![f.column],
-                None if name == format!("{}_pkey", model.table) => pk().into_iter().collect(),
-                None => Vec::new(),
-            }
-        }
-        None => Vec::new(),
     }
 }
 
@@ -3118,19 +3164,6 @@ pub(super) async fn derive_and_check(
         return Err(msg);
     }
     Ok(())
-}
-
-/// On update: a lossy prefill the form echoed back as it was shown is not
-/// rewritten; other fields are, so a stale form still wins.
-/// `auto_now` columns are restamped.
-fn keep_unchanged(
-    model: &'static crate::core::ModelSchema,
-    form: &HashMap<String, String>,
-    before: Option<&serde_json::Value>,
-    values: &mut Vec<(&'static str, SqlValue)>,
-) {
-    keep_echoed_lossy(model, form, before, values);
-    crate::forms::stamp_auto_now(model, values);
 }
 
 /// `s` with every line break as LF.
@@ -3402,6 +3435,9 @@ pub(crate) async fn update_submit(
     }
 
     settle_posted(model, &mut form, pre_update_row.as_ref());
+    let locked = state.locked_fields(model, AdminWrite::Change);
+    let stored = pre_update_row.as_ref();
+    let closed = super::runtime_links::settle(model, &locked.hidden_links, &mut form, stored);
     // A refused save shows the form again with what was typed.
     let again_pk = (pk_value.clone(), pk_raw.clone());
     let (state_ref, parts_ref, form_ref, again_pk_ref) = (&state, &parts, &form, &again_pk);
@@ -3423,7 +3459,10 @@ pub(crate) async fn update_submit(
     // skipped on the server too.
     let admin_cfg = admin_config_or_default(model);
     let mut skip: Vec<&'static str> = vec![pk_field.name];
-    skip.extend(state.locked_fields(model, AdminWrite::Change).all());
+    if let Some(why) = closed {
+        return Ok(refused(why).await);
+    }
+    skip.extend(locked.all());
     // Fields the edit form hides are left as they are.
     skip.extend(FormLayout::of(model, &admin_cfg, true).unrendered(model));
     // An empty secret keeps the stored one.
@@ -3441,16 +3480,31 @@ pub(crate) async fn update_submit(
             .filter(|f| keeps_stored(&admin_cfg, f, &form, ""))
             .map(|f| f.name),
     );
+    // Left as shown: what is stored now stays, also another user's edit.
+    skip.extend(
+        model
+            .scalar_fields()
+            .filter(|f| super::shown::untouched(model, f, &form))
+            .map(|f| f.name),
+    );
     let mut collected = match forms::collect_values(model, &form, &skip) {
         Ok(v) => v,
         Err(e) => {
             return Ok(refused(FormRefusal::of_value(model, &e)).await);
         }
     };
-    keep_unchanged(model, &form, pre_update_row.as_ref(), &mut collected);
     let before = pre_update_row.as_ref();
-    if let Err(msg) = derive_and_check(&state, &parts, model, before, &mut collected).await {
-        return Ok(refused(msg.into()).await);
+    keep_echoed_lossy(model, &form, before, &mut collected);
+    // Nothing changed: only the inline rows are saved, as an untouched one is not.
+    let quiet = super::shown::marked(model, &form)
+        && before.is_some_and(|row| super::shown::unchanged(model, row, &collected));
+    if quiet {
+        collected.clear();
+    } else {
+        crate::forms::stamp_auto_now(model, &mut collected);
+        if let Err(msg) = derive_and_check(&state, &parts, model, before, &mut collected).await {
+            return Ok(refused(msg.into()).await);
+        }
     }
     let write = LinkedWrite {
         values: &collected,
@@ -3513,13 +3567,15 @@ pub(crate) async fn update_submit(
         }),
         table_lock_wait: None,
     };
-    crate::orm::signals::admin::send_admin_pre_save(crate::orm::signals::admin::AdminSaveContext {
+    let signal = (!quiet).then(|| crate::orm::signals::admin::AdminSaveContext {
         table: model.table,
         pk: pk_text.clone(),
         change: true,
         tenant: state.config.tenant.clone(),
-    })
-    .await;
+    });
+    if let Some(signal) = signal.clone() {
+        crate::orm::signals::admin::send_admin_pre_save(signal).await;
+    }
     // One signal per inline row too, as for bulk actions.
     for row in inline_plan.planned_rows() {
         row.send(true, &state).await;
@@ -3546,12 +3602,12 @@ pub(crate) async fn update_submit(
             .await
         {
             Ok(tx) => tx,
-            Err(e) => return Ok(refused(claim_refusal(model, e)).await),
+            Err(e) => return Ok(refused(claim_refusal(&state, model, e)).await),
         };
         #[cfg(not(feature = "tenancy"))]
         let mut tx = match crate::sql::write_tx(&state.pool).await {
             Ok(tx) => tx,
-            Err(e) => return Ok(refused(write_error(model, &e)).await),
+            Err(e) => return Ok(refused(write_error(&state, model, &e)).await),
         };
         // `change` judged again on the row locked here: the read above may be stale.
         if crate::auth::object_permissions::Hooks::All.judges(model.table, Some("change")) {
@@ -3623,7 +3679,7 @@ pub(crate) async fn update_submit(
                 if std::mem::take(&mut retry) && e.is_deadlock() {
                     continue;
                 }
-                return Ok(refused(write_error(model, &e)).await);
+                return Ok(refused(write_error(&state, model, &e)).await);
             }
         };
         #[cfg(feature = "tenancy")]
@@ -3632,7 +3688,7 @@ pub(crate) async fn update_submit(
             if std::mem::take(&mut retry) && e.is_deadlock() {
                 continue;
             }
-            return Ok(refused(claim_refusal(model, e)).await);
+            return Ok(refused(claim_refusal(&state, model, e)).await);
         }
         #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
         if let Err(e) = grants
@@ -3675,7 +3731,7 @@ pub(crate) async fn update_submit(
         }
         Err(e) => {
             rollback_quietly(tx, model.table).await;
-            return Ok(refused(write_error(model, &e)).await);
+            return Ok(refused(write_error(&state, model, &e)).await);
         }
     }
     let applied = match super::inlines::apply_plan_tx(&mut tx, &parts, inline_plan).await {
@@ -3685,7 +3741,7 @@ pub(crate) async fn update_submit(
             rollback_quietly(tx, model.table).await;
             let why = match e {
                 E::Write { child, error, at } => {
-                    let why = write_error(child, &error);
+                    let why = write_error(&state, child, &error);
                     match at {
                         Some(at) => why.in_row(child.name, &at),
                         // Its field is the child's: never marked on the parent's input.
@@ -3694,7 +3750,7 @@ pub(crate) async fn update_submit(
                 }
                 E::MaxNum { child } => format!("{} allows no more rows here.", child.name).into(),
                 #[cfg(feature = "tenancy")]
-                E::Claim { child, error } => claim_refusal(child, error),
+                E::Claim { child, error } => claim_refusal(&state, child, error),
                 E::Accounts(why) => why.into(),
                 E::Forbidden { child, action } => {
                     return Err(AdminError::Forbidden {
@@ -3713,7 +3769,7 @@ pub(crate) async fn update_submit(
         }
     };
     if let Err(e) = tx.commit().await {
-        return Ok(refused(write_error(model, &e.into())).await);
+        return Ok(refused(write_error(&state, model, &e.into())).await);
     }
     if let Some(entry) = deferred {
         super::audit::emit_best_effort(&state, &entry).await;
@@ -3721,15 +3777,9 @@ pub(crate) async fn update_submit(
     super::audit::emit_many_best_effort(&state, &applied.audit, "inline").await;
     // The `post_save` hook fires after the commit and the audit
     // emit. `change = true` marks this as an edit, not a create.
-    crate::orm::signals::admin::send_admin_post_save(
-        crate::orm::signals::admin::AdminSaveContext {
-            table: model.table,
-            pk: pk_text.clone(),
-            change: true,
-            tenant: state.config.tenant.clone(),
-        },
-    )
-    .await;
+    if let Some(signal) = signal {
+        crate::orm::signals::admin::send_admin_post_save(signal).await;
+    }
     for row in applied.signals {
         row.send(false, &state).await;
     }
@@ -3813,6 +3863,22 @@ async fn rollback_quietly(tx: crate::sql::WriteTx, table: &str) {
 pub(crate) async fn delete_submit(
     parts: axum::http::request::Parts,
     Path((table, pk_raw)): Path<(String, String)>,
+    state: AppState,
+) -> Result<Response, AdminError> {
+    let named = table.clone();
+    let delete = delete_row(parts, (table, pk_raw), state.clone());
+    #[cfg(feature = "_dynmodels")]
+    return super::runtime::with_links(&state, &named, delete).await;
+    #[cfg(not(feature = "_dynmodels"))]
+    {
+        let _ = (named, state);
+        delete.await
+    }
+}
+
+async fn delete_row(
+    parts: axum::http::request::Parts,
+    (table, pk_raw): (String, String),
     state: AppState,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
@@ -4056,17 +4122,13 @@ fn refused_delete(
     };
     let message = format!(
         "{} is still referenced by {by}; delete or change those first.",
-        model.name
+        state.name(model)
     );
     if crate::http::error_pages::accepts_html(&parts.headers)
         && !parts.headers.contains_key("hx-request")
     {
         let ctx = serde_json::json!({
-            "model": {
-                "name": model.name,
-                "table": model.table,
-                "label_plural": model.display_label_plural(),
-            },
+            "model": state.named(model),
             "message": format!("{message} (error id {id})"),
         });
         let html = render_with_chrome(
@@ -4177,21 +4239,18 @@ fn confirm_delete(
     rows: &[serde_json::Value],
     pk_field: &'static FieldSchema,
     list: &ListQuery,
+    along: &[String],
 ) -> String {
     let selected: Vec<String> = rows
         .iter()
         .filter_map(|row| render::read_value_as_string_json(row, pk_field))
         .collect();
     let ctx = serde_json::json!({
-        "model": {
-            "name": model.name,
-            "table": model.table,
-            "label": model.display_label(),
-            "label_plural": model.display_label_plural(),
-        },
+        "model": state.named(model),
         "count": selected.len(),
         "selected": selected,
         "soft": model.soft_delete_column.is_some(),
+        "along": along,
         "list_url": list.url(),
         "list_query": list.suffix(),
     });
@@ -4216,6 +4275,23 @@ fn confirm_delete(
 pub(crate) async fn action_submit(
     parts: axum::http::request::Parts,
     Path(table): Path<String>,
+    state: AppState,
+    body: axum::body::Bytes,
+) -> Result<Response, AdminError> {
+    let named = table.clone();
+    let action = run_action(parts, table, state.clone(), body);
+    #[cfg(feature = "_dynmodels")]
+    return super::runtime::with_links(&state, &named, action).await;
+    #[cfg(not(feature = "_dynmodels"))]
+    {
+        let _ = (named, state);
+        action.await
+    }
+}
+
+async fn run_action(
+    parts: axum::http::request::Parts,
+    table: String,
     state: AppState,
     body: axum::body::Bytes,
 ) -> Result<Response, AdminError> {
@@ -4312,7 +4388,14 @@ pub(crate) async fn action_submit(
 
     let is_delete = matches!(write, BulkWrite::Delete);
     if is_delete && ask {
-        let html = confirm_delete(&state, model, &before_rows, pk_field, &list);
+        #[cfg(feature = "_dynmodels")]
+        let along = {
+            let keys = Filter::new(pk_field.column, Op::In, SqlValue::List(pk_values.clone()));
+            super::runtime::goes_along(&state, model, WhereExpr::Predicate(keys)).await?
+        };
+        #[cfg(not(feature = "_dynmodels"))]
+        let along: [String; 0] = [];
+        let html = confirm_delete(&state, model, &before_rows, pk_field, &list, &along);
         return Ok(Html(html).into_response());
     }
     let audit_op = match (is_delete, model.soft_delete_column) {
@@ -4611,6 +4694,15 @@ enum BulkWrite {
 }
 
 impl BulkWrite {
+    /// Whether the menu has `action`: [`Self::plan`] takes it from this user.
+    /// One without a handler stays, so its error tells the developer.
+    fn offered(state: &AppState, model: &'static crate::core::ModelSchema, action: &str) -> bool {
+        match Self::plan(state, model, action) {
+            Ok(write) => write.is_some(),
+            Err(e) => matches!(e, AdminError::Internal(_)),
+        }
+    }
+
     /// `None` is a no-op: `restore_selected` on a model without soft delete.
     fn plan(
         state: &AppState,
@@ -4882,7 +4974,7 @@ mod tests {
                 "at",
                 crate::forms::parse_form_value(&FIELDS[0], Some(sent)).unwrap(),
             )];
-            keep_unchanged(M, &form, Some(&before), &mut values);
+            keep_echoed_lossy(M, &form, Some(&before), &mut values);
             assert_eq!(!values.is_empty(), kept, "{sent}");
         }
     }

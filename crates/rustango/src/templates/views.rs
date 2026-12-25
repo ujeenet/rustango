@@ -101,7 +101,7 @@ macro_rules! pk_or_404 {
         match $crate::templates::views::stored_pk($pool, $schema, $field, $raw).await {
             Ok(Some(v)) => v,
             Ok(None) => return not_found(),
-            Err(e) => return template_error(&format!("read key: {e}")),
+            Err(e) => return read_failed("read key", &e),
         }
     };
 }
@@ -153,7 +153,7 @@ async fn lock_row(
 ) -> Result<crate::sql::WriteTx, Response> {
     let tx = crate::sql::write_tx(pool)
         .await
-        .map_err(|e| template_error(&format!("begin write: {e}")))?;
+        .map_err(|e| read_failed("begin write", &e))?;
     #[cfg(feature = "admin")]
     let mut tx = tx;
     #[cfg(feature = "admin")]
@@ -162,7 +162,7 @@ async fn lock_row(
         if Hooks::All.judges(q.model.table, action) {
             let judged = match Hooks::All.judge_locked(&mut tx, parts, q, action).await {
                 Ok(v) => verdict(v),
-                Err(e) => Err(template_error(&format!("query row: {e}"))),
+                Err(e) => Err(read_failed("query row", &e)),
             };
             if let Err(resp) = judged {
                 let _ = tx.rollback().await;
@@ -273,7 +273,7 @@ async fn item_object(
     let key = match stored_pk(pool, schema, lookup, raw).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(not_found()),
-        Err(e) => return Err(template_error(&format!("read key: {e}"))),
+        Err(e) => return Err(read_failed("read key", &e)),
     };
     let q = SelectQuery::by_pk(schema, lookup.column, key).visible(parts);
     #[cfg(feature = "admin")]
@@ -283,7 +283,7 @@ async fn item_object(
             let all: Vec<_> = schema.scalar_fields().collect();
             let row = select_one_row_as_json(&q, &all, pool)
                 .await
-                .map_err(|e| template_error(&format!("query row: {e}")))?;
+                .map_err(|e| read_failed("query row", &e))?;
             let judged = row
                 .as_ref()
                 .map(|r| Hooks::All.judge(schema.table, parts, r, action));
@@ -300,7 +300,7 @@ async fn item_object(
     match select_one_row_as_json(&q, fields, pool).await {
         Ok(Some(r)) => Ok(r),
         Ok(None) => Err(not_found()),
-        Err(e) => Err(template_error(&format!("query row: {e}"))),
+        Err(e) => Err(read_failed("query row", &e)),
     }
 }
 
@@ -327,7 +327,7 @@ async fn hide_from_list(
                 "this list matches more rows than its \"view\" hook can scan; narrow it \
                  with filters, register a queryset scope, or raise view_hook_scan_cap",
             )),
-            Err(e) => Err(template_error(&format!("view hook rows: {e}"))),
+            Err(e) => Err(read_failed("view hook rows", &e)),
         }
     }
     #[cfg(not(feature = "admin"))]
@@ -1405,11 +1405,11 @@ async fn handle_list(
     let count_result = count_rows_pool(&count_q, &state.pool).await;
     let mut object_list: Vec<Value> = match rows_result {
         Ok(r) => r,
-        Err(e) => return template_error(&format!("query rows: {e}")),
+        Err(e) => return read_failed("query rows", &e),
     };
     let total = match count_result {
         Ok(c) => c,
-        Err(e) => return template_error(&format!("count rows: {e}")),
+        Err(e) => return read_failed("count rows", &e),
     };
     if state.vs.fk_display {
         resolve_fk_displays_pool(state.vs.schema, &state.pool, &mut object_list, &parts).await;
@@ -2879,7 +2879,7 @@ fn delete_failed(e: &crate::sql::ExecError) -> Response {
     if e.is_still_referenced() {
         return (StatusCode::CONFLICT, crate::sql::STILL_REFERENCED).into_response();
     }
-    template_error(&format!("delete row: {e}"))
+    read_failed("delete row", &e)
 }
 
 /// The CreateView INSERT shared by the static and tenant routers; returns
@@ -2974,7 +2974,7 @@ async fn create_insert(
         )),
         Err(e) => Err(match e.refusal() {
             Some(r) => refused_errors(r, &e),
-            None => WriteFailed::Error(template_error(&format!("insert row: {e}"))),
+            None => WriteFailed::Error(read_failed("insert row", &e)),
         }),
     }
 }
@@ -3056,9 +3056,7 @@ async fn hidden_fk(
             field.name.to_owned(),
             "no such object".to_owned(),
         )]))),
-        Err(e) => Err(WriteFailed::Error(template_error(&format!(
-            "check related rows: {e}"
-        )))),
+        Err(e) => Err(WriteFailed::Error(read_failed("check related rows", &e))),
     }
 }
 
@@ -3077,7 +3075,7 @@ async fn update_row(
     #[cfg(not(feature = "admin"))]
     let rechecks = false;
     let update = crate::orm::audit::TxUpdate::for_model(schema, rechecks)
-        .map_err(|e| WriteFailed::Error(template_error(&format!("update row: {e}"))))?;
+        .map_err(|e| WriteFailed::Error(read_failed("update row", &e)))?;
     let this_row = WhereExpr::Predicate(Filter::new(pk_field.column, Op::Eq, key.clone()));
     let mut stamped: Vec<(&'static str, SqlValue)> = columns
         .iter()
@@ -3154,7 +3152,7 @@ async fn update_outcome(
         )),
         Err(e) => Err(match e.refusal() {
             Some(r) => refused_errors(r, &e),
-            None => WriteFailed::Error(template_error(&format!("update row: {e}"))),
+            None => WriteFailed::Error(read_failed("update row", &e)),
         }),
     }
 }
@@ -4078,7 +4076,7 @@ async fn coerce_selected_pks(
     crate::sql::stored_keys(pool, schema, pk_field, keys)
         .await
         .map(|keys| keys.into_iter().flatten().collect())
-        .map_err(|e| template_error(&format!("read keys: {e}")))
+        .map_err(|e| read_failed("read keys", &e))
 }
 
 /// Resolve `_display` sibling fields for every FK column on the
@@ -4383,7 +4381,7 @@ async fn fetch_pks_as_objects_pool(
     };
     select_rows_as_json(&q, &fields, pool)
         .await
-        .map_err(|e| template_error(&format!("fetch confirm rows: {e}")))
+        .map_err(|e| read_failed("fetch confirm rows", &e))
 }
 
 /// The hook a custom bulk action's rows are judged by, besides its own.
@@ -4400,7 +4398,7 @@ async fn visible_pks_pool(
     pks: &[SqlValue],
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<SqlValue>, Response> {
-    let failed = |e: crate::sql::ExecError| template_error(&format!("scope selected rows: {e}"));
+    let failed = |e: crate::sql::ExecError| read_failed("scope selected rows", &e);
     let parsed = |v: &Value| {
         let raw = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         crate::forms::parse_pk_string(pk_field, &raw).ok()
@@ -4499,7 +4497,7 @@ async fn locked_pks(
     pks: &[SqlValue],
     (perm, named): (&'static str, Option<&str>),
 ) -> Result<Vec<SqlValue>, Response> {
-    let failed = |e: crate::sql::ExecError| template_error(&format!("scope selected rows: {e}"));
+    let failed = |e: crate::sql::ExecError| read_failed("scope selected rows", &e);
     if pks.is_empty() {
         return Ok(Vec::new());
     }
@@ -4538,7 +4536,7 @@ async fn run_tx_action(
 ) -> Result<Result<(), String>, Response> {
     let mut tx = crate::sql::write_tx(pool)
         .await
-        .map_err(|e| template_error(&format!("begin write: {e}")))?;
+        .map_err(|e| read_failed("begin write", &e))?;
     let pks = match locked_pks(&mut tx, model, parts, pks, rule).await {
         Ok(pks) => pks,
         Err(resp) => {
@@ -4551,7 +4549,7 @@ async fn run_tx_action(
             .commit()
             .await
             .map(Ok)
-            .map_err(|e| template_error(&format!("commit: {e}"))),
+            .map_err(|e| read_failed("commit", &e)),
         Err(msg) => {
             let _ = tx.rollback().await;
             Ok(Err(msg))
@@ -4574,7 +4572,7 @@ async fn run_delete_selected_pool(
     }
     let mut tx = crate::sql::write_tx(pool)
         .await
-        .map_err(|e| template_error(&format!("begin write: {e}")))?;
+        .map_err(|e| read_failed("begin write", &e))?;
     let pks = match locked_delete_pks(&mut tx, schema, pk_field, parts, pks).await {
         Ok(pks) if !pks.is_empty() => pks,
         other => {
@@ -4629,7 +4627,7 @@ async fn refuse_cascade(
                 cascade::refusal_message(table, how.perm()),
             )
                 .into_response()),
-            Err(e) => Err(template_error(&format!("check cascaded rows: {e}"))),
+            Err(e) => Err(read_failed("check cascaded rows", &e)),
         }
     }
     #[cfg(not(feature = "admin"))]
@@ -4743,6 +4741,11 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
                 .into_response()
         }
     }
+}
+
+/// A failed `what`: a `503` when the database is busy or away, else a logged `500`.
+fn read_failed(what: &str, e: &crate::sql::ExecError) -> Response {
+    crate::http::api_errors::ApiError::page_fault(&format!("rustango::template_views: {what}"), e)
 }
 
 /// A logged `500`; the body withholds `msg`, which may carry driver text (#1955).
@@ -5159,11 +5162,11 @@ mod tenant {
         let mut object_list = match crate::sql::select_rows_as_json(&select_q, &fields, &pool).await
         {
             Ok(r) => r,
-            Err(e) => return template_error(&format!("query rows: {e}")),
+            Err(e) => return read_failed("query rows", &e),
         };
         let total = match crate::sql::count_rows_pool(&count_q, &pool).await {
             Ok(c) => c,
-            Err(e) => return template_error(&format!("count rows: {e}")),
+            Err(e) => return read_failed("count rows", &e),
         };
         if state.vs.fk_display {
             super::resolve_fk_displays_pool(state.vs.schema, &pool, &mut object_list, &parts).await;
@@ -5633,6 +5636,7 @@ mod tests {
             name: "Post",
             table: "posts",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([
                 crate::core::FieldSchema {
                     name: "id",
@@ -5733,6 +5737,7 @@ mod tests {
             name: "Post",
             table: "posts",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([
                 crate::core::FieldSchema {
                     name: "id",
@@ -6245,6 +6250,7 @@ mod tests {
             name: "Audit",
             table: "audits",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "msg",
                 column: "msg",
@@ -6823,6 +6829,7 @@ mod tests {
             name: "Doc",
             table: "docs",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "id",
                 column: "id",
@@ -6899,6 +6906,7 @@ mod tests {
             name: "Slug",
             table: "slugs",
             table_schema: None,
+            shape: None,
             fields: Box::leak(Box::new([crate::core::FieldSchema {
                 name: "slug",
                 column: "slug",

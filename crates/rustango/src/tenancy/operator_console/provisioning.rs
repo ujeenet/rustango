@@ -45,7 +45,7 @@ use crate::tenancy::first_admin::{FirstAdmin, Handover};
 use crate::tenancy::form_once;
 use crate::tenancy::preflight::{self, Preflight};
 use crate::tenancy::provision::{self, DatabaseSource, ProvisionRequest, TenantStorage};
-use crate::tenancy::provision_hooks::HostFrom;
+use crate::tenancy::provision_hooks::{HostFrom, PickedSlug};
 use crate::tenancy::provision_store::{self as store, RunState};
 
 /// How often the stream looks for new events.
@@ -321,27 +321,27 @@ fn existing_database_url<'a>(
 }
 
 /// The form with a slug: the operator's, or one made from the name
-/// that no tenant uses yet.
+/// that no tenant uses yet, returned too.
 async fn with_slug(
     registry: &crate::sql::Pool,
     form: &HashMap<String, String>,
-) -> Result<HashMap<String, String>, String> {
+) -> Result<(HashMap<String, String>, Option<PickedSlug>), String> {
     let field = |k: &str| form.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
     let mut out = form.clone();
+    let mut picked = None;
     if field("slug").is_none() {
         if let Some(name) = field("display_name") {
             let given = |k: &str| field(k).map(ToOwned::to_owned);
             let host = HostFrom::of(&given("host_pattern"), &given("path_prefix"));
-            let slug = crate::tenancy::provision_hooks::free_slug(registry, name, host)
-                .await
-                .map_err(|e| {
-                    e.user_facing()
-                        .unwrap_or_else(|| "Could not check which slugs are taken.".to_owned())
-                })?;
-            out.insert("slug".to_owned(), slug);
+            let new = PickedSlug::first(registry, name, host).await.map_err(|e| {
+                e.user_facing()
+                    .unwrap_or_else(|| "Could not check which slugs are taken.".to_owned())
+            })?;
+            out.insert("slug".to_owned(), new.slug().to_owned());
+            picked = Some(new);
         }
     }
-    Ok(out)
+    Ok((out, picked))
 }
 
 /// Create the tenant, then redirect to its run.
@@ -362,14 +362,14 @@ pub(super) async fn org_new_submit(
     match form_once::earlier(&state.registry, key.as_deref()).await {
         Ok(None) => {}
         Ok(Some(run_id)) => return Redirect::to(&format!("provision/{run_id}")).into_response(),
-        Err(e) => return super::server_error("operator_console", &e),
+        Err(e) => return super::registry_fault("operator_console", &e),
     }
-    let filled = match with_slug(&state.registry, &form).await {
+    let (filled, picked) = match with_slug(&state.registry, &form).await {
         Ok(f) => f,
         Err(msg) => return render_form(&state, &op, &form, Some(&msg), None).await,
     };
     let request = match request_from_form(&filled, Some(&registry_url)) {
-        Ok(r) => r,
+        Ok(r) => ProvisionRequest { picked, ..r },
         Err(msg) => return render_form(&state, &op, &form, Some(&msg), None).await,
     };
     let handover = provisioner.first_admin_handover();
@@ -407,7 +407,12 @@ pub(super) async fn org_new_submit(
         }
         Err(_) => "create_failed",
     };
-    super::emit_op_audit(&state.registry, &request.slug, &op, verb, extra).await;
+    // The run may have gone on under another slug than the one made first.
+    let slug = match &outcome {
+        Ok((_, done)) => &done.slug,
+        Err(_) => &request.slug,
+    };
+    super::emit_op_audit(&state.registry, slug, &op, verb, extra).await;
     match outcome {
         Ok((run, outcome)) => {
             let run_id = match run.id.require() {
@@ -425,10 +430,12 @@ pub(super) async fn org_new_submit(
                     &e,
                 )
             });
-            match (
-                resumable_before,
-                resumable(&state.registry, &request.slug).await,
-            ) {
+            // A taken name is another create's: its run is not this one's to show.
+            let resume = match &e {
+                crate::tenancy::TenancyError::Taken(_) if resumable_before.is_none() => None,
+                _ => resumable(&state.registry, &request.slug).await,
+            };
+            match (resumable_before, resume) {
                 // The row landed and this run failed after it: show the run.
                 (None, Some(run_id)) => {
                     Redirect::to(&format!("provision/{run_id}")).into_response()
@@ -556,7 +563,7 @@ pub(super) async fn provision_resume(
     let run = match store::run_by_id(&state.registry, run_id).await {
         Ok(Some(r)) => r,
         Ok(None) => return (StatusCode::NOT_FOUND, format!("no run {run_id}")).into_response(),
-        Err(e) => return super::server_error("operator_console", &e),
+        Err(e) => return super::registry_fault("operator_console", &e),
     };
     let Some(slot) = ResumeSlot::take(&run.slug) else {
         return back("A resume of this tenant is already running.").await;
@@ -570,7 +577,7 @@ pub(super) async fn provision_resume(
         .await
     {
         Ok(rows) => rows.into_iter().next(),
-        Err(e) => return super::server_error("operator_console", &e),
+        Err(e) => return super::registry_fault("operator_console", &e),
     };
     let Some(org) = org else {
         return back("This run's tenant cannot be resumed any more.").await;
@@ -727,7 +734,7 @@ pub(super) async fn test_connection(
         });
     let resolved = if field("slug").is_some() || field("display_name").is_some() {
         // Everything a submit checks before it writes, dry.
-        let form = match with_slug(&state.registry, &form).await {
+        let (form, _) = match with_slug(&state.registry, &form).await {
             Ok(f) => f,
             Err(msg) => return probe_bad(&msg),
         };
@@ -898,13 +905,13 @@ pub(super) async fn provision_runs_index(
         {
             Ok(p) => p,
             Err(e) => {
-                return super::server_error("could not count the runs", &e);
+                return super::registry_fault("could not count the runs", &e);
             }
         };
     let runs = match store::recent_runs(&state.registry, paged.limit, paged.offset).await {
         Ok(r) => r,
         Err(e) => {
-            return super::server_error("could not read the run list", &e);
+            return super::registry_fault("could not read the run list", &e);
         }
     };
 
@@ -1002,7 +1009,7 @@ async fn render_run(
 ) -> Response<Body> {
     let Some(mut run) = (match store::run_by_id(&state.registry, run_id).await {
         Ok(r) => r,
-        Err(e) => return super::server_error("operator_console", &e),
+        Err(e) => return super::registry_fault("operator_console", &e),
     }) else {
         return (StatusCode::NOT_FOUND, format!("no run {run_id}")).into_response();
     };
@@ -1276,7 +1283,7 @@ pub(super) async fn rerun_setup(
     {
         Ok(Some(o)) => o,
         Ok(None) => return (StatusCode::NOT_FOUND, format!("no tenant `{slug}`")).into_response(),
-        Err(e) => return super::server_error("could not read the tenant", &e),
+        Err(e) => return super::registry_fault("could not read the tenant", &e),
     };
     let run = match store::open_operation_run(
         &state.registry,
@@ -1287,7 +1294,7 @@ pub(super) async fn rerun_setup(
     .await
     {
         Ok(r) => r,
-        Err(e) => return super::server_error("could not open a run", &e),
+        Err(e) => return super::registry_fault("could not open a run", &e),
     };
     let run_id = match run.id.require() {
         Ok(id) => id,

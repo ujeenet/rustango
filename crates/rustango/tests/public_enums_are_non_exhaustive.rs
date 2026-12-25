@@ -19,6 +19,34 @@ const CLOSED: &[(&str, &str)] = &[
     ),
     ("src/core/column.rs:Pk", "uninhabited marker type"),
     (
+        "src/__dynmodels/admin.rs:AdminTableError",
+        "hidden, for one crate; a new answer must be handled there",
+    ),
+    (
+        "src/__dynmodels/ddl.rs:ViewChange",
+        "hidden, for one crate, which only builds it",
+    ),
+    (
+        "src/__dynmodels/ddl.rs:TriggerChange",
+        "hidden, for one crate, which only builds it",
+    ),
+    (
+        "src/__dynmodels/ddl.rs:FunctionChange",
+        "hidden, for one crate, which only builds it",
+    ),
+    (
+        "src/__dynmodels/limit.rs:Asks",
+        "hidden, for one crate, which only builds it",
+    ),
+    (
+        "src/__dynmodels/limit.rs:Stopped",
+        "hidden, for one crate; a new end must be handled there",
+    ),
+    (
+        "src/__dynmodels/ddl.rs:ChangeError",
+        "hidden, for one crate; a new failure must be handled there",
+    ),
+    (
         "src/__dynmodels/web.rs:CallerNeed",
         "hidden, for one crate; a new access need must be handled there",
     ),

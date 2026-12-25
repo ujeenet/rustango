@@ -153,8 +153,28 @@ untouched.
 
 ---
 
+## Unreleased
+
+- A runtime table's REST API (`DynAccess::Codenames`) lets a caller set a link only when they hold `{target}.view`. Give your writers that codename; sending back the stored value still works.
+- `rustango-dynmodels` has two more tables, `dyn_upload` and `dyn_refresh`. Run `manage dynmodels sync`, then `manage dbmigrate apply` (on MariaDB `makemigrations`, then `migrate`). Its feature `console` now also turns on `jobs-postgres` and `uploads` of rustango.
+
 ## 0.99.0
 
+- **`funcs::length` counts characters on MySQL and MariaDB.** It wrote `LENGTH(x)` there, which counts bytes, so `é` was 2. Now it writes `CHAR_LENGTH(x)`, as PostgreSQL and SQLite always counted. Do you need the bytes? Read the text and use `str::len`. A MySQL index on the expression `LENGTH(x)` no longer helps such a filter: make it over `CHAR_LENGTH(x)`. Numbers you stored with `length` keep the old count until you write them again.
+- **`trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are gone: use `bucket`.** It gives a real date (`chrono::NaiveDate`) on every database. PostgreSQL gave a timestamp before, and MySQL and SQLite gave text, so a column you store it in should now be a `DATE`. `trunc_with_tz` stays.
+
+  | Before | After |
+  |---|---|
+  | `trunc_year(F("at"))` | `bucket(F("at"), DateKind::Year)` |
+  | `trunc_month(F("at"))` | `bucket(F("at"), DateKind::Month)` |
+  | `trunc_day(F("at"))`, `trunc_date(F("at"))` | `bucket(F("at"), DateKind::Day)` |
+
+  Import `rustango::core::funcs::bucket` and `rustango::core::DateKind`. Where an `Expr` is expected exactly, add `.into()`. `bucket` refuses a source that is not a known date or time: wrap it in `cast(…, FieldType::DateTime)`. The `ScalarFn` variants `TruncYear`, `TruncMonth` and `TruncDay` are gone too.
+- **`AggregateExpr` has one form for a total.** `AggregateExpr::Sum("price")`, `Count(None)` and the others still build one, so most code does not change. They are functions now, so a `match` or `matches!` on them does not compile: match `AggregateExpr::Agg { func: AggFunc::Sum, arg, .. }`, or `CountAll` for `COUNT(*)`; or compare with `==`.
+- **`AggregateQuery::group_by_exprs` holds `GroupExpr`.** Only for code that builds the query by hand: wrap each expression in `GroupExpr::hidden(expr)`, or `GroupExpr::named("key", expr)` to return its value.
+- **SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`**, as on PostgreSQL and MySQL. It was a `SqlValue::Decimal`, only in the rows of `.fetch()`.
+- **MySQL: `/` between two integers is a whole number in more places**, as on the other databases: also when one side is a `cast` to an integer, `length` or `extract_*`. Use `decimal_div` for the fraction.
+- **An admin save writes only the changed fields.** An `AdminDerivedField` hook gets only those in `values`, on the main form too: read the others from `before`. A save with no change sends no `admin_pre_save` or `admin_post_save` and runs no hook, also when only inline rows changed; those send their own signals. A form posted without the hidden `shown-<field>` inputs, such as from a script or your own `form.html` that does not print `input`, is written as before.
 - **Reset passwords that were typed in an admin inline row.** This matters only if you registered an inline whose child is a user table with a password field, such as a custom user model. Such a row stored the password as typed, so that user could not sign in: set a new password on the user's own page, and replace the old one wherever else it is used. The audit log never held it.
 - **OpenAPI request bodies no longer show the parent key of a nested ViewSet or the owner column of `OwnedBy`.** The server sets both, so a client generated again loses that property; drop it from your calls. With `OwnedBy::superuser_sees_all` it still shows. To hide the pins of your own `ViewSetFilter`, implement `pinned_fields`.
 - **`ModelForm::for_update` fails on a row that is gone.** `save` and `commit` return `ModelFormError::Database(e)` with `e.is_not_found()`, for example when another user deleted the row. Answer that with a `404`; before, they returned `Ok`.
@@ -311,6 +331,8 @@ untouched.
   4. A table name with `__` is no longer refused. If you relied on that rule, check the name yourself.
   5. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
   6. A `ViewSet` over a runtime model checks its filter backends on writes too. A `POST`, `PUT` or `PATCH` that would leave a row outside a filter answered 201 or 204 before; now it answers 403 and saves nothing. Other `ViewSet`s do not change.
+
+  7. A row that breaks a check about one column is a 422 with the field in `details`; it was a 400. A `DynModelError` that leaves your own handler with `?` has the answer of `DynRouter`; a refused value was a 500 there.
 
   If you had the feature through `batteries`, no feature name is wrong, so the build stops at the import:
 
@@ -472,7 +494,18 @@ untouched.
 - **Admin "Save and continue editing" redirects to `/<table>/<pk>/edit`**, not to the detail page. This matters only to a test or a script that reads the `Location`.
 - **Over-long role names and codenames fail with `GrantRefusal::TooLong`.** Before, a grant or a new role failed with `TenancyError::Exec`, and `revoke_role_perm` or `clear_user_perm` did nothing and returned `Ok`. Check with `max_codename_len()` and `max_role_name_len()` first.
 - **A tenant page whose database is down answers 503, not 500**: sign-in, admin, logout and `/api/auth`. An alert or a test that waits for the 500 must expect 503.
+- **More answers are a 503 with `Retry-After` during an outage.** ViewSet reads, the HTML views, the console and the cached session store answered 500. A Bearer token whose revocation store is down got a 401; the client should now retry and keep the token.
+- **New variants for an outage:** `AdminError::Unavailable` and `AuthError::Revocations`. Both enums are `#[non_exhaustive]`, so a `match` still compiles; map them to a 503.
+- **A tenant lookup ends after the pool's acquire timeout plus 5 seconds**, also in a resolver of your own. A resolver that needs longer must cache its answer.
 - **Setting `active` on a tenant whose create did not finish is refused** in the registry admin and with a 409 by a ViewSet over `rustango_orgs`. Resume the create instead.
+- **`TenantPools::ddl_pool(org)` opens a new small pool on every call**, also for a tenant with its own PostgreSQL or MySQL database. Take it for a table change, then call `close().await` on it. Do not use it for each request: `scoped_pool(org)` is the shared one.
+- **A taken tenant name is `TenancyError::Taken(TakenName)`.** Before, it was `Validation` with a text that said "drop it first". If you match that text, match the variant. Progress streams have a new `ProvisionEvent::SlugChanged`, sent when a slug made from a name was just taken and the next one is used, so read the final slug from the outcome.
+- **`AuthFlowError::Database` holds a `DatabaseFault`, not a `String`.** It still prints the same text. `is_try_later()` says whether to answer 503 or 500. `AuthFlowError::from(exec_error)` builds one.
+- **`JtiBlacklist::session_ended` returns a `Result`.** On an error refuse the request with a 503 and keep the cookie.
+- **A second factor or an SSO password rule that cannot be read is a 503**, not a 401 or a page with a wrong-code text. `ModelBackend` returns `AuthError::Exec` for it, and `authenticate_user` an error instead of `None`.
+- **`user_login_failed` comes more often.** It now also reports a sign-in that a rate limit or the account lock refuses (`AuthFailureReason::Locked`), a wrong authenticator code, and a sign-in that fails at the identity provider (`Other`, with no username). If you count these signals for an alarm, look at `reason`.
+- **Runtime models: a REST table the caller may not view is a 404.** Before, a signed-in caller without `{table}.view` got 403. Who may view it and lacks the right for the write still gets 403, and without a login it stays 401. A caller with only `{table}.add` can still add.
+- **Runtime models: a delete asks for the tables behind the links.** Give the role `{other}.delete` for a link with `CASCADE`, or `{other}.change` for `SET NULL`, or the delete is a 403.
 
 ## 0.98.0
 

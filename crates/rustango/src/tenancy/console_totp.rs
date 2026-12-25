@@ -18,11 +18,12 @@ use super::operator_console::flash;
 use super::routes::{RouteConfig, TenantPage};
 use super::session::SessionSecret;
 use super::user_totp::{self, Owner};
-use crate::auth::login_throttle::{CodeStep, LoginAttempt, LoginScope};
+use crate::auth::login_throttle::{CodeStep, LoginAttempt, LoginDoor, LoginScope};
 use crate::auth::signed_cookie::PendingSecondFactor;
 use crate::auth::totp::TotpSecret;
 use crate::core::tenant::{Org, TenantSlug};
 use crate::crypto::sealed::{Expiring, SealedToken};
+use crate::http::api_errors::ApiError;
 use crate::sql::Pool;
 
 const PENDING_COOKIE: &str = "rustango_tenant_totp";
@@ -102,6 +103,11 @@ pub(super) async fn prompt(
         return Ok(None);
     }
     let mut factor = PendingSecondFactor::new(s.secret, uid, &s.user.password_hash);
+    let new = s
+        .upgrade
+        .as_ref()
+        .map(crate::auth::passwords::Upgrade::hash);
+    factor.carry_upgrade(s.secret, &tag(s.tenant), new);
     factor.session_ttl = Some(s.ttl_secs);
     factor.next = Some(s.landing.clone());
     let pending = Pending {
@@ -133,14 +139,6 @@ fn restart(p: &Page<'_>) -> Response {
     )
 }
 
-fn unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "login temporarily unavailable",
-    )
-        .into_response()
-}
-
 async fn user_by_id(pool: &Pool, id: i64) -> Result<Option<User>, crate::sql::ExecError> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -155,13 +153,18 @@ async fn user_by_id(pool: &Pool, id: i64) -> Result<Option<User>, crate::sql::Ex
 /// The user behind a valid pending cookie, if every check a mint makes
 /// still holds: active, same password, no logout or device reset since,
 /// and (for a password) the tenant's SSO rules still allow one.
-async fn pending_user(p: &Page<'_>, parts: &Parts) -> Option<(Pending, User)> {
-    let pending = crate::http::cookies::cookie_from_headers(&parts.headers, PENDING_COOKIE)
-        .and_then(|v| open(p.secret, &p.tenant, v))?;
-    let user = user_by_id(p.pool, pending.factor.uid)
-        .await
-        .ok()
-        .flatten()?;
+async fn pending_user(
+    p: &Page<'_>,
+    parts: &Parts,
+) -> Result<Option<(Pending, User)>, crate::sql::ExecError> {
+    let Some(pending) = crate::http::cookies::cookie_from_headers(&parts.headers, PENDING_COOKIE)
+        .and_then(|v| open(p.secret, &p.tenant, v))
+    else {
+        return Ok(None);
+    };
+    let Some(user) = user_by_id(p.pool, pending.factor.uid).await? else {
+        return Ok(None);
+    };
     let holds = user.active
         && super::session::session_survives(
             p.secret,
@@ -172,14 +175,14 @@ async fn pending_user(p: &Page<'_>, parts: &Parts) -> Option<(Pending, User)> {
             user.sessions_revoked_at,
         );
     if !holds {
-        return None;
+        return Ok(None);
     }
     if matches!(pending.via, Via::Password)
-        && !super::auth::password_login_allowed(p.pool, Some(p.registry), &user).await
+        && !super::auth::password_login_allowed(p.pool, Some(p.registry), &user).await?
     {
-        return None;
+        return Ok(None);
     }
-    Some((pending, user))
+    Ok(Some((pending, user)))
 }
 
 fn render(p: &Page<'_>, template: &str, ctx: &Context) -> Response {
@@ -217,9 +220,11 @@ async fn read_form(body: Body) -> Option<CodeForm> {
 pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Response {
     match parts.method {
         Method::GET => {
-            let Some(_) = pending_user(&p, parts).await else {
-                return restart(&p);
-            };
+            match pending_user(&p, parts).await {
+                Ok(Some(_)) => {}
+                Ok(None) => return restart(&p),
+                Err(e) => return ApiError::page_outage("reading a pending sign-in", &e),
+            }
             let url = code_url(p.routes);
             let error = parts
                 .uri
@@ -240,9 +245,7 @@ pub(super) async fn code_step(mut p: Page<'_>, parts: &Parts, body: Body) -> Res
 }
 
 async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
+    use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
     let Some(form) = read_form(body).await else {
         return (StatusCode::BAD_REQUEST, "malformed form").into_response();
     };
@@ -253,13 +256,23 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
     ) {
         return (StatusCode::FORBIDDEN, "CSRF token missing or mismatched").into_response();
     }
-    let Some((pending, user)) = pending_user(p, parts).await else {
-        return restart(p);
+    let (pending, user) = match pending_user(p, parts).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return restart(p),
+        Err(e) => return ApiError::page_outage("reading a pending sign-in", &e),
     };
     let uid = pending.factor.uid;
     let owner = Owner::new(&p.tenant, uid);
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
-    let attempt = match begin(&p.tenant, &ip, &user).await {
+    let url = code_url(p.routes);
+    let door = LoginDoor {
+        source: pending.via.signal_source(),
+        request: meta_from_parts(&parts.extensions, &parts.headers, Some(url.as_str())),
+        tenant: Some(p.org.slug.clone()),
+    };
+    let scope = LoginScope::Tenant(p.tenant.clone());
+    let login = super::login_key(super::login_field(), &user);
+    let attempt = match door.begin(&scope, &ip, login).await {
         Ok(a) => a,
         Err(resp) => return resp,
     };
@@ -272,31 +285,25 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
             return restart(p);
         }
         Err(e) => {
-            warn!(target: LOG, slug = %p.org.slug, error = %e, "cannot read the user's TOTP device");
             drop(attempt);
-            return unavailable();
+            return ApiError::page_outage("cannot read the user's TOTP device", &e);
         }
     };
     let code = form.totp_code.as_deref().unwrap_or("").trim();
-    let accepted = !code.is_empty()
-        && user_totp::redeem(p.pool, owner, &device, code)
-            .await
-            .unwrap_or(false);
-    let url = code_url(p.routes);
-    let meta = meta_from_parts(&parts.extensions, &parts.headers, Some(url.as_str()));
+    let checked = attempt
+        .check_code(code, user_totp::redeem(p.pool, owner, &device, code))
+        .await;
+    let (attempt, accepted) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return ApiError::page_outage("redeeming a sign-in code", &e),
+    };
     if !accepted {
         attempt
             .settle_code(Some(false), code, CodeStep::SignIn)
             .await;
         if !code.is_empty() {
-            send_user_login_failed(UserLoginFailedContext {
-                source: pending.via.signal_source(),
-                attempted_username: Some(user.username.clone()),
-                reason: AuthFailureReason::InvalidCredentials,
-                request: meta,
-                tenant: Some(p.org.slug.clone()),
-            })
-            .await;
+            door.failed(&user.username, AuthFailureReason::InvalidCredentials)
+                .await;
         }
         let message = if code.is_empty() {
             "Enter the 6-digit code from your authenticator app."
@@ -320,13 +327,17 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
             cookie_path: p.cookie_path,
             rule: p.rule,
             user: &user,
+            upgrade: pending
+                .factor
+                .carried_upgrade(p.secret, &tag(&p.tenant))
+                .map(crate::auth::passwords::Upgrade::carried),
             ttl_secs: pending
                 .factor
                 .session_ttl
                 .unwrap_or_else(|| super::admin::route_ttl(p.routes)),
             landing,
             via: pending.via.clone(),
-            request: meta.clone(),
+            request: door.request.clone(),
         },
         attempt,
     )
@@ -360,14 +371,8 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
                 .await
             }
             _ => {
-                send_user_login_failed(UserLoginFailedContext {
-                    source: pending.via.signal_source(),
-                    attempted_username: Some(user.username.clone()),
-                    reason: AuthFailureReason::NoAccess,
-                    request: meta,
-                    tenant: Some(p.org.slug.clone()),
-                })
-                .await;
+                door.failed(&user.username, AuthFailureReason::NoAccess)
+                    .await;
                 let text = super::console_access::refusal_text(p.pool).await;
                 flash::signed_redirect(p.secret, &p.routes.login_url, flash::Flash::Error(&text))
             }
@@ -382,6 +387,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
 
 /// The tenant login's lock and limits, keyed by the stored login, so the
 /// form, the JWT login and the account page count one account's codes together.
+/// For the account page, which signs nobody in.
 async fn begin(
     tenant: &TenantSlug,
     ip: &crate::auth::login_throttle::ClientIp,
@@ -444,8 +450,7 @@ pub(super) async fn account(
                 .into_response();
         }
         Err(e) => {
-            warn!(target: LOG, slug = %p.org.slug, error = %e, "account lookup");
-            return unavailable();
+            return ApiError::page_outage("account lookup", &e);
         }
     };
     let owner = Owner::new(&p.tenant, session.user_id);
@@ -487,8 +492,7 @@ pub(super) async fn account(
             }
         }
         Err(e) => {
-            warn!(target: LOG, slug = %p.org.slug, error = %e, "cannot read the user's TOTP device");
-            return unavailable();
+            return ApiError::page_outage("cannot read the user's TOTP device", &e);
         }
     }
     let mut resp = render(&p, "tenant_totp.html", &p.ctx);
@@ -545,14 +549,24 @@ async fn confirm_submit(
         Err(resp) => return resp,
     };
     let code = form.totp_code.as_deref().unwrap_or("").trim();
-    let Ok(Some(pending)) = user_totp::pending(p.pool, owner).await else {
-        attempt.prompted().await;
-        return back(p, flash::Flash::Error("Start the setup again."));
+    let pending = match user_totp::pending(p.pool, owner).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            attempt.prompted().await;
+            return back(p, flash::Flash::Error("Start the setup again."));
+        }
+        Err(e) => {
+            attempt.prompted().await;
+            return ApiError::page_outage("reading a TOTP enrolment", &e);
+        }
     };
-    let ok = !code.is_empty()
-        && user_totp::confirm(p.pool, owner, &pending, code)
-            .await
-            .unwrap_or(false);
+    let checked = attempt
+        .check_code(code, user_totp::confirm(p.pool, owner, &pending, code))
+        .await;
+    let (attempt, ok) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return ApiError::page_outage("confirming a TOTP enrolment", &e),
+    };
     attempt.settle_code(Some(ok), code, CodeStep::Account).await;
     if !ok {
         if !code.is_empty() {
@@ -569,12 +583,7 @@ async fn confirm_submit(
     )
     .await
     {
-        warn!(target: LOG, slug = %p.org.slug, error = %e, "ending sessions after TOTP enrolment");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "could not end other sessions",
-        )
-            .into_response();
+        return ApiError::page_fault("ending sessions after TOTP enrolment", &e);
     }
     let mut resp = back(p, flash::Flash::Ok("Two-factor sign-in is now on."));
     // This session lives on, re-issued past the cut-off; it keeps its expiry.
@@ -622,15 +631,17 @@ async fn disable_submit(p: &Page<'_>, user: &User, parts: &Parts, body: Body) ->
         }
         Err(e) => {
             drop(attempt);
-            warn!(target: LOG, slug = %p.org.slug, error = %e, "cannot read the user's TOTP device");
-            return unavailable();
+            return ApiError::page_outage("cannot read the user's TOTP device", &e);
         }
     };
     let code = form.totp_code.as_deref().unwrap_or("").trim();
-    let ok = !code.is_empty()
-        && user_totp::redeem(p.pool, owner, &device, code)
-            .await
-            .unwrap_or(false);
+    let checked = attempt
+        .check_code(code, user_totp::redeem(p.pool, owner, &device, code))
+        .await;
+    let (attempt, ok) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return ApiError::page_outage("redeeming a TOTP code", &e),
+    };
     attempt.settle_code(Some(ok), code, CodeStep::Account).await;
     if !ok {
         if !code.is_empty() {
@@ -650,8 +661,7 @@ async fn disable_submit(p: &Page<'_>, user: &User, parts: &Parts, body: Body) ->
             )
         }
         Err(e) => {
-            warn!(target: LOG, slug = %p.org.slug, error = %e, "TOTP device removal");
-            return unavailable();
+            return ApiError::page_outage("TOTP device removal", &e);
         }
     }
     audit(p, user, "totp_disable").await;

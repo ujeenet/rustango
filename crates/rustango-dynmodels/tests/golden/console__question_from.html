@@ -1,0 +1,38 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<form method="get" action="/admin/dyn_table/new-view" class="change-form">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Which table do you ask?</legend>
+  <p class="help-text empty-note">Start from the table whose rows you want to count or list. For "what did each customer spend?" that is the orders: the next page can follow their link to the customers.</p>
+  <div class="form-grid">
+    
+    <div class="field f-3"><div class="field-head"><label for="from">Table</label></div><select id="from" name="from"><option value="ud_t">&lt;b&gt;</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="keep">Keep the answer?</label></div><select id="keep" name="keep"><option value="view">No, ask anew each time: a view</option><option value="summary" selected>Yes, until the next refresh: a summary table</option></select></div>
+    
+  </div>
+</fieldset>
+</div>
+<div class="action-row form-submit-row">
+  <a class="btn btn-ghost" href="/admin/dyn_table">Cancel</a>
+  <button type="submit" class="btn btn-primary">Next</button>
+</div>
+</form>

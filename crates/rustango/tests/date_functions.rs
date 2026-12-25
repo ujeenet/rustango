@@ -7,12 +7,11 @@
 //! gets the same value type back.
 
 use rustango::core::funcs::{
-    extract_day, extract_hour, extract_minute, extract_month, extract_quarter, extract_second,
-    extract_week, extract_weekday, extract_year, now, trunc_date, trunc_day, trunc_month,
-    trunc_year,
+    bucket, extract_day, extract_hour, extract_minute, extract_month, extract_quarter,
+    extract_second, extract_week, extract_weekday, extract_year, now,
 };
 use rustango::core::{
-    Assignment, Expr, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr, F,
+    Assignment, DateKind, Expr, Filter, Model as _, Op, SqlValue, UpdateQuery, WhereExpr, F,
 };
 use rustango::sql::{Dialect, MySql, Postgres, SqlError, Sqlite};
 use rustango::Model;
@@ -276,123 +275,27 @@ fn sqlite_extract_quarter_synthesizes_from_month() {
     );
 }
 
-// ---------- TruncDate — same SQL across all dialects ----------
+// ---------- Buckets: a DATE on every dialect ----------
 
 #[test]
-#[allow(non_snake_case)] // SQL keyword "DATE" preserved in test name for readability.
-fn trunc_date_emits_DATE_call_on_all_dialects() {
-    let q = update_set(trunc_date(F("created_at")));
-    for dialect in ["pg", "my", "sq"] {
-        let stmt = match dialect {
-            "pg" => Postgres.compile_update(&q).unwrap(),
-            "my" => MySql.compile_update(&q).unwrap(),
-            _ => Sqlite.compile_update(&q).unwrap(),
-        };
-        // PG/SQLite quote with "; MySQL with `. Match the function
-        // name + the open paren only.
-        assert!(stmt.sql.contains("DATE("), "{dialect}: {}", stmt.sql);
+fn a_bucket_can_be_stored_in_a_date_column() {
+    let q = update_set(bucket(F("created_at"), DateKind::Month).into());
+    for (sql, want) in [
+        (
+            Postgres.compile_update(&q).unwrap().sql,
+            r#"DATE_TRUNC('month', ("created_at" AT TIME ZONE 'UTC'))::date"#,
+        ),
+        (
+            MySql.compile_update(&q).unwrap().sql,
+            "DATE(CONCAT(LPAD(YEAR(`created_at`), 4, '0'), '-', LPAD(MONTH(`created_at`), 2, '0'), '-01'))",
+        ),
+        (
+            Sqlite.compile_update(&q).unwrap().sql,
+            r#"date(strftime('%Y-%m-01', "created_at"))"#,
+        ),
+    ] {
+        assert!(sql.contains(want), "{sql}");
     }
-}
-
-// ---------- Trunc family — diverges most ----------
-
-#[test]
-fn pg_trunc_year_emits_date_trunc_with_year_unit() {
-    let q = update_set(trunc_year(F("created_at")));
-    let stmt = Postgres.compile_update(&q).unwrap();
-    assert!(
-        stmt.sql
-            .contains(r#"DATE_TRUNC('year', "created_at", 'UTC')"#),
-        "got: {}",
-        stmt.sql
-    );
-}
-
-#[test]
-fn mysql_trunc_year_emits_date_format_with_year_template() {
-    let q = update_set(trunc_year(F("created_at")));
-    let stmt = MySql.compile_update(&q).unwrap();
-    assert!(
-        stmt.sql.contains("DATE_FORMAT(`created_at`, '%Y-01-01')"),
-        "got: {}",
-        stmt.sql
-    );
-}
-
-#[test]
-fn sqlite_trunc_year_emits_strftime_with_year_template() {
-    let q = update_set(trunc_year(F("created_at")));
-    let stmt = Sqlite.compile_update(&q).unwrap();
-    assert!(
-        stmt.sql.contains(r#"strftime('%Y-01-01', "created_at")"#),
-        "got: {}",
-        stmt.sql
-    );
-}
-
-#[test]
-fn pg_trunc_month_emits_date_trunc_with_month_unit() {
-    let q = update_set(trunc_month(F("created_at")));
-    let stmt = Postgres.compile_update(&q).unwrap();
-    assert!(stmt
-        .sql
-        .contains(r#"DATE_TRUNC('month', "created_at", 'UTC')"#));
-}
-
-#[test]
-fn mysql_trunc_month_emits_date_format_with_month_template() {
-    let q = update_set(trunc_month(F("created_at")));
-    let stmt = MySql.compile_update(&q).unwrap();
-    assert!(
-        stmt.sql.contains("DATE_FORMAT(`created_at`, '%Y-%m-01')"),
-        "got: {}",
-        stmt.sql
-    );
-}
-
-#[test]
-fn sqlite_trunc_month_emits_strftime_with_month_template() {
-    let q = update_set(trunc_month(F("created_at")));
-    let stmt = Sqlite.compile_update(&q).unwrap();
-    assert!(
-        stmt.sql.contains(r#"strftime('%Y-%m-01', "created_at")"#),
-        "got: {}",
-        stmt.sql
-    );
-}
-
-#[test]
-fn pg_trunc_day_emits_date_trunc() {
-    let q = update_set(trunc_day(F("created_at")));
-    let stmt = Postgres.compile_update(&q).unwrap();
-    assert!(stmt
-        .sql
-        .contains(r#"DATE_TRUNC('day', "created_at", 'UTC')"#));
-}
-
-#[test]
-fn mysql_trunc_day_collapses_to_date_function() {
-    // TruncDay on MySQL is identical to DATE(x) — no need for the
-    // verbose DATE_FORMAT shape. Same precision, cleaner emission.
-    let q = update_set(trunc_day(F("created_at")));
-    let stmt = MySql.compile_update(&q).unwrap();
-    assert!(stmt.sql.contains("DATE(`created_at`)"), "got: {}", stmt.sql);
-    assert!(
-        !stmt.sql.contains("DATE_FORMAT"),
-        "TruncDay should NOT use DATE_FORMAT on MySQL, got: {}",
-        stmt.sql
-    );
-}
-
-#[test]
-fn sqlite_trunc_day_collapses_to_date_function() {
-    let q = update_set(trunc_day(F("created_at")));
-    let stmt = Sqlite.compile_update(&q).unwrap();
-    assert!(
-        stmt.sql.contains(r#"date("created_at")"#),
-        "got: {}",
-        stmt.sql
-    );
 }
 
 // ---------- Composition with F() arithmetic ----------

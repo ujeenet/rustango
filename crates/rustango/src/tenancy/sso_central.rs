@@ -740,8 +740,9 @@ async fn finish_central(
         return Err(Bounce::Expired);
     };
     let scope = crate::auth::sso::policy::org_throttle_scope(org);
+    let door = super::sso::login_door(org, start.purpose.signal_source(), parts);
     let attempt =
-        crate::auth::sso::policy::throttle_begin(&scope, &parts.extensions, &parts.headers)
+        crate::auth::sso::policy::throttle_begin(&scope, &door, &parts.extensions, &parts.headers)
             .await
             .map_err(|_| Bounce::Expired)?;
     // One callback per flow on every replica.
@@ -761,7 +762,7 @@ async fn finish_central(
     crate::sql::schema_alias::request_scope(
         seed,
         admit_central(
-            org, start, flow, code, state, parts, session, registry, &pool, slug, attempt,
+            org, start, flow, code, state, parts, session, registry, &pool, slug, attempt, &door,
         ),
     )
     .await
@@ -794,6 +795,7 @@ async fn admit_central(
     pool: &Pool,
     slug: &str,
     attempt: crate::auth::login_throttle::LoginAttempt,
+    door: &crate::auth::login_throttle::LoginDoor,
 ) -> Result<Finish, Bounce> {
     let central = match sso_central_host() {
         Ok(Some(c)) => c,
@@ -831,6 +833,7 @@ async fn admit_central(
         Err(e) => {
             tracing::warn!(target: "rustango::tenancy::sso", "central handshake: {e}");
             attempt.failed().await;
+            door.handshake_failed(&e).await;
             return Err(Bounce::Handshake);
         }
     };

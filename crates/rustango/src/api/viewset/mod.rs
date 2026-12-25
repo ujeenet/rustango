@@ -1195,10 +1195,23 @@ pub struct ViewSet {
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
     prefetch: Vec<Prefetch>,
-    /// A runtime model's pool, the only one it serves, and its tenant
-    /// schema; its rows decode strictly.
+    /// Set for a runtime model; its rows decode strictly.
     #[cfg(feature = "_dynmodels")]
-    pinned: Option<(crate::sql::PoolRef, Option<Arc<str>>)>,
+    pinned: Option<RuntimePin>,
+}
+
+/// What a runtime model's ViewSet knows of its table.
+#[cfg(feature = "_dynmodels")]
+#[derive(Clone)]
+pub(crate) struct RuntimePin {
+    /// The only pool it serves.
+    pub(crate) pool: crate::sql::PoolRef,
+    /// Its tenant's schema.
+    pub(crate) schema: Option<Arc<str>>,
+    /// For the person whose row breaks one.
+    pub(crate) rules: Arc<[crate::__dynmodels::RuleText]>,
+    /// What a delete of its rows also takes.
+    pub(crate) links: Arc<dyn crate::__dynmodels::FindLinks>,
 }
 
 /// One relation [`ViewSet::prefetch_related`] loads.
@@ -1987,9 +2000,9 @@ impl ViewSet {
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
         let pool = pool.into();
         #[cfg(feature = "_dynmodels")]
-        if let Some((pin, _)) = &self.pinned {
+        if let Some(pin) = &self.pinned {
             assert!(
-                pin.is(&pool),
+                pin.pool.is(&pool),
                 "ViewSet `{}`: a runtime model serves only the pool it was read from",
                 self.schema.table
             );
@@ -2000,8 +2013,8 @@ impl ViewSet {
 
     /// A ViewSet over a runtime model, bound to its pool.
     #[cfg(feature = "_dynmodels")]
-    pub(crate) fn pinned(mut self, pool: crate::sql::PoolRef, schema: Option<Arc<str>>) -> Self {
-        self.pinned = Some((pool, schema));
+    pub(crate) fn pinned(mut self, pin: RuntimePin) -> Self {
+        self.pinned = Some(pin);
         self
     }
 
@@ -2182,13 +2195,13 @@ impl ViewSet {
         // A schema-mode tenant's runtime model names its schema in every
         // statement; an error from a moved table marks the response.
         #[cfg(feature = "_dynmodels")]
-        if let Some((_, schema)) = self.pinned {
+        if let Some(RuntimePin { schema, rules, .. }) = self.pinned {
             return router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
-                    let schema = schema.clone();
+                    let (schema, rules) = (schema.clone(), rules.clone());
                     async move {
                         let run = crate::sql::schema_alias::in_tenant_schema(schema, next.run(req));
-                        let (mut resp, stale) = crate::sql::watch_stale(run).await;
+                        let (mut resp, stale) = crate::sql::watch_stale(rules, run).await;
                         if stale {
                             resp.extensions_mut().insert(StaleSchema);
                         }
@@ -2230,6 +2243,8 @@ pub(crate) struct StaleSchema;
 #[derive(Clone)]
 pub(crate) struct PinnedRequest {
     pub(crate) pool: crate::sql::Pool,
+    /// Link columns whose target the caller may not view.
+    pub(crate) closed_links: Vec<String>,
     #[cfg(feature = "tenancy")]
     pub(crate) org: Option<Arc<crate::core::tenant::Org>>,
 }
@@ -2659,7 +2674,7 @@ impl ViewSetState {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
             #[cfg(feature = "_dynmodels")]
             (PoolSource::Pinned, _) => {
-                let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
+                let pin = self.vs.pinned.as_ref().map(|p| &p.pool);
                 match parts.extensions.get::<PinnedRequest>() {
                     Some(r) if pin.is_some_and(|p| p.is(&r.pool)) => r.pool.clone(),
                     _ => {
@@ -2882,6 +2897,31 @@ impl ViewSetState {
         }
     }
 
+    /// Run `delete`, which for a runtime model also follows the links of its
+    /// table: they are in the database only.
+    async fn with_links(
+        &self,
+        pool: &crate::sql::Pool,
+        delete: impl std::future::Future<Output = Response>,
+    ) -> Response {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(pin) = &self.vs.pinned {
+            if self.vs.schema.soft_delete_column.is_none() {
+                return match pin.links.links(pool).await {
+                    Ok(links) => links.scope(delete).await,
+                    Err(e) => crate::http::api_errors::ApiError::logged(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "viewset::destroy::links",
+                        &e,
+                    )
+                    .into_response(),
+                };
+            }
+        }
+        let _ = pool;
+        delete.await
+    }
+
     /// The tables a hard delete reaches whose codename for the reach the
     /// caller lacks; none when destroy names no codenames.
     async fn cascade_denied(
@@ -2950,10 +2990,11 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
     ApiError::logged(status, "viewset", msg).into_response()
 }
 
-/// A 500 whose cause is logged under `context`, not sent.
+/// A 500 whose cause is logged under `context`, not sent; a 503 when the
+/// database is busy or away.
 fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Response {
     if let Some(e) = (e as &dyn std::any::Any).downcast_ref::<crate::sql::ExecError>() {
-        crate::sql::note_stale(e);
+        return ApiError::fault(context, e).into_response();
     }
     ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e).into_response()
 }
@@ -2961,13 +3002,13 @@ fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Re
 /// A `422` from serializer validation, as every `validation_failed` is.
 /// `details` is `{"<field>": ["msg", …], …, "non_field_errors": [ … ]}`.
 fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
-    json_form_errors_msg("invalid input", errs)
+    ApiError::invalid(errs).into_response()
 }
 
 /// [`json_form_errors`] with its own message.
 fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
-    ApiError::validation(message)
-        .with_details(errs.to_details())
+    ApiError::invalid(errs)
+        .map_message(|_| message.to_owned())
         .into_response()
 }
 
@@ -3172,7 +3213,19 @@ fn fk_targets(
             .flat_map(|(_, backend)| backend.filter_with(parts, &no_params, model))
             .collect()
     };
-    fk_target::hooked_targets(writable.iter().copied(), (parts, state.vs.hooks), related)
+    #[cfg(feature = "_dynmodels")]
+    let closed = parts.extensions.get::<PinnedRequest>();
+    #[cfg(feature = "_dynmodels")]
+    let closed = closed.map_or(&[][..], |p| &p.closed_links);
+    #[cfg(not(feature = "_dynmodels"))]
+    let closed: &[String] = &[];
+    let (shut, open): (Vec<_>, Vec<_>) = writable
+        .iter()
+        .partition(|f| closed.iter().any(|c| c == f.column));
+    let mut targets = fk_target::hooked_targets(open, (parts, state.vs.hooks), related);
+    let schema = state.vs.schema;
+    targets.extend(shut.into_iter().map(|f| FkTarget::closed(schema, f)));
+    targets
 }
 
 /// The admin's superuser-only fields of `table`, unless the principal is a superuser.
@@ -3595,18 +3648,13 @@ impl Refusal {
     }
 }
 
-/// Unwrap, or return a `500` JSON error carrying the message.
-///
-/// `$expr` must be a `Result<_, E>` where `E: Display`.
+/// Unwrap a list read, or return its [`json_server_error`].
 macro_rules! or_500 {
     ($expr:expr) => {
         match $expr {
             ::core::result::Result::Ok(v) => v,
             ::core::result::Result::Err(e) => {
-                return json_error(
-                    ::axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    &::std::string::ToString::to_string(&e),
-                );
+                return json_server_error("viewset::list", &e);
             }
         }
     };
@@ -6414,18 +6462,29 @@ async fn handle_destroy(
     ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
-    let (parts, _body, mut acq) =
+    let (parts, _body, acq) =
         match enter(&state, req, state.vs.perms.destroy_need(), "destroy").await {
             Ok(x) => x,
             Err(resp) => return resp,
         };
-    let scope = scope_filters(&state, &parts, &HashMap::new());
+    let pool = acq.pool.clone();
+    let delete = destroy(&state, pk_raw.as_deref(), parts, acq);
+    state.with_links(&pool, delete).await
+}
 
-    let pk_field = match pk_field_or_500(&state) {
+async fn destroy(
+    state: &Arc<ViewSetState>,
+    pk_raw: Option<&str>,
+    parts: axum::http::request::Parts,
+    mut acq: AcquiredConn,
+) -> Response {
+    let scope = scope_filters(state, &parts, &HashMap::new());
+
+    let pk_field = match pk_field_or_500(state) {
         Ok(f) => f,
         Err(resp) => return resp,
     };
-    let pk_val = match item_key::item_pk(&state, &mut acq, &parts, pk_raw.as_deref()).await {
+    let pk_val = match item_key::item_pk(state, &mut acq, &parts, pk_raw).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -6440,9 +6499,9 @@ async fn handle_destroy(
             Err(refused) => return perm_refusal(refused, &parts),
         },
     };
-    let app = AppCode::of(&state, &acq, &parts, (None, crate::core::WriteKind::Update));
+    let app = AppCode::of(state, &acq, &parts, (None, crate::core::WriteKind::Update));
     let removal = Removal {
-        state: &state,
+        state,
         parts: &parts,
         scope: &scope,
         item: (pk_field, &pk_val),
@@ -6461,7 +6520,7 @@ async fn handle_destroy(
         let failed = match removal.attempt(&mut acq, &mut tx, &mut after).await {
             Ok(()) => match crate::sql::commit_then(&acq.pool, tx, after).await {
                 Ok(()) => {
-                    wrote(&state);
+                    wrote(state);
                     return no_content();
                 }
                 Err(e) => return destroy_failure(app.is_some(), &e).into_response(),
@@ -6823,7 +6882,7 @@ async fn read_capped(
         .map_err(|e| {
             // Our own cap or an outer `BodyLimitLayer` stream cap.
             #[cfg(feature = "_http_layers")]
-            if crate::middleware::body_limit::over_cap(&e) {
+            if crate::http::body::over_cap(&e) {
                 return BodyError::TooLarge;
             }
             BodyError::Bad(e.to_string())

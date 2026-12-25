@@ -1,0 +1,19 @@
+{% include "style.html" %}
+<form method="get" action="{{ base }}/new-view" class="change-form">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Which table do you ask?</legend>
+  <p class="help-text empty-note">Start from the table whose rows you want to count or list. For "what did each customer spend?" that is the orders: the next page can follow their link to the customers.</p>
+  <div class="form-grid">
+    {% if tables | length == 0 %}<p class="field">There is no table yet that you may ask. Make one first, or ask for the right to see one.</p>{% else %}
+    <div class="field f-3"><div class="field-head"><label for="from">Table</label></div><select id="from" name="from">{% for t in tables %}<option value="{{ t.name }}">{{ t.label }}</option>{% endfor %}</select></div>
+    <div class="field f-3"><div class="field-head"><label for="keep">Keep the answer?</label></div><select id="keep" name="keep"><option value="view">No, ask anew each time: a view</option><option value="summary"{% if keep == "summary" %} selected{% endif %}>Yes, until the next refresh: a summary table</option></select></div>
+    {% endif %}
+  </div>
+</fieldset>
+</div>
+<div class="action-row form-submit-row">
+  <a class="btn btn-ghost" href="{{ base }}">Cancel</a>
+  {% if tables | length > 0 %}<button type="submit" class="btn btn-primary">Next</button>{% endif %}
+</div>
+</form>

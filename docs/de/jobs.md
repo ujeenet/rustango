@@ -1245,7 +1245,7 @@ Lesezugriffe pro Sekunde.
   Registry.
 - Abfragen laufen auf 4 eigenen Plätzen, getrennt von `workers`: ein Tenant,
   der nicht antwortet, belegt nie den Platz eines Jobs.
-- Ein Shutdown dauert höchstens `shutdown_grace`, plus eine halbe Sekunde, um
+- Ein Shutdown dauert höchstens `shutdown_grace`, plus zwei Sekunden, um
   die abgebrochenen Jobs zurückzugeben.
 
 ### Benannte Queues

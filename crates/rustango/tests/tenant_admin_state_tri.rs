@@ -6,6 +6,9 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
 
+#[cfg(feature = "sso")]
+#[path = "support/browser_form.rs"]
+mod browser_form;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
@@ -576,6 +579,53 @@ async fn tenant_user_cannot_deactivate_themselves(pool: &Pool) {
     assert!(!env.active(&other).await);
 }
 
+/// The edit form posts only what changed, so the hook reads the domain from
+/// the stored invite.
+async fn a_domain_invite_keeps_a_limit_through_the_edit_form(pool: &Pool) {
+    #[cfg(not(feature = "sso"))]
+    let _ = pool;
+    #[cfg(feature = "sso")]
+    {
+        use rustango::auth::sso::policy::SsoInvite;
+        let _guard = BUILDS.lock().await;
+        let env = tenant(pool, true).await;
+        let boss = env.user(true).await;
+        let cookie = env.login(&boss).await;
+        let add = "_csrf=t&target=%40client.org&max_uses=5&uses=0";
+        let path = "/__admin/rustango_sso_invites";
+        let (status, body, _) = env.send("POST", path, add.into(), &cookie).await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        let stored = || async {
+            let mut rows = SsoInvite::objects().fetch(&env.db).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            rows.remove(0)
+        };
+        let uri = format!("{path}/{}", stored().await.id.get().unwrap());
+        let (status, page, _) = env
+            .send("GET", &format!("{uri}/edit"), String::new(), &cookie)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let form = browser_form::browser_form(&page).set("_csrf", "t");
+
+        let emptied = form.clone().set("max_uses", "").body();
+        let (status, body, _) = env.send("POST", &uri, emptied, &cookie).await;
+        assert_eq!(stored().await.max_uses, Some(5), "{status}");
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("needs max uses or an expiry"), "{body}");
+
+        let raised = form.clone().set("max_uses", "9").body();
+        let (status, body, _) = env.send("POST", &uri, raised, &cookie).await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        assert_eq!(stored().await.max_uses, Some(9));
+
+        // For one person an invite needs no limit.
+        let one = form.set("target", "ann@client.org").set("max_uses", "");
+        let (status, body, _) = env.send("POST", &uri, one.body(), &cookie).await;
+        assert!(status.is_redirection(), "{status}: {body}");
+        assert_eq!(stored().await.max_uses, None);
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -587,5 +637,6 @@ tri_dialect_test! {
         a_cascade_audits_its_grant_rows,
         managed_roles_are_superuser_only,
         the_pending_signups_link_needs_a_decider,
+        a_domain_invite_keeps_a_limit_through_the_edit_form,
     ],
 }

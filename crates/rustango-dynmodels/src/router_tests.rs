@@ -461,10 +461,9 @@ async fn sqlite_aliases_are_refused_without_sql() {
     .await;
     assert!(
         matches!(
-            res,
-            Err(DynModelError::SchemaAlias(
-                rustango::sql::SchemaAliasError::Unsupported { .. }
-            ))
+            &res,
+            Err(DynModelError::SchemaAlias(e))
+                if matches!(**e, rustango::sql::SchemaAliasError::Unsupported { .. })
         ),
         "{res:?}"
     );
@@ -1440,6 +1439,107 @@ mod tenants {
         id
     }
 
+    /// A delete that takes or empties rows of other tables, over two links
+    /// too, needs the rights there; one that takes none needs no more.
+    async fn a_delete_needs_the_rights_behind_its_links<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    ) {
+        use rustango::auth::permissions::{set_user_perm, Grantor};
+        use rustango::orm::audit;
+        use rustango::testkit::two_tenants::Side;
+        let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+        for table in ["dyn_l_note", "dyn_l_line", "dyn_l_order"] {
+            drop_table(&ddl, table).await;
+        }
+        let first = [("id", "BIGINT PRIMARY KEY")];
+        let held = ["dyn_l_pa.view", "dyn_l_pa.delete"];
+        let id = table_and_user(tt, Side::A, "dyn_l_pa", &first, &held).await;
+        audit::ensure_table(&ddl).await.unwrap();
+        let q = |s: &str| ddl.dialect().quote_ident(s);
+        for (table, parent, does) in [
+            ("dyn_l_order", "dyn_l_pa", "CASCADE"),
+            ("dyn_l_line", "dyn_l_order", "CASCADE"),
+            ("dyn_l_note", "dyn_l_order", "SET NULL"),
+        ] {
+            let sql = format!(
+                "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {up} BIGINT NULL, \
+                 FOREIGN KEY ({up}) REFERENCES {} ({}) ON DELETE {does})",
+                q(table),
+                q("id"),
+                q(parent),
+                q("id"),
+                up = q("up")
+            );
+            exec(&ddl, &sql).await;
+        }
+        let pool = tt.pool(Side::A).await.unwrap();
+        let read = async |table: &str| {
+            let table = DynIdent::parse("table", table.to_owned()).unwrap();
+            DynModel::reflect(&table, &pool).await.unwrap()
+        };
+        let row = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let parents = read("dyn_l_pa").await;
+        for n in [1, 2, 3] {
+            let one = row(serde_json::json!({"id": n}));
+            parents.insert(&one, &pool).await.unwrap();
+        }
+        for table in ["dyn_l_order", "dyn_l_line", "dyn_l_note"] {
+            let one = row(serde_json::json!({"id": 1, "up": 1}));
+            read(table).await.insert(&one, &pool).await.unwrap();
+        }
+        let names = ["dyn_l_pa", "dyn_l_order", "dyn_l_line", "dyn_l_note"];
+        let all: Vec<(&str, &[&str])> = names.iter().map(|n| (*n, &["id"][..])).collect();
+        let logged = ReflectOptions::default().audit_all();
+        let tables = DynTables::allow(&all).unwrap().options(logged);
+        let app = tenant_app(tt, &DynRouter::new(tables));
+        let a = tt.org(Side::A);
+        let who = Some((id, a, false));
+        let gone = async |n: i64| {
+            let uri = format!("/api/dyn_l_pa/{n}");
+            as_user(&app, "DELETE", &uri, a, who, None).await
+        };
+        assert_eq!(
+            gone(2).await.0,
+            StatusCode::NO_CONTENT,
+            "nothing links to it"
+        );
+        for (right, table) in [
+            ("dyn_l_order.delete", "dyn_l_order"),
+            ("dyn_l_line.delete", "dyn_l_line"),
+            ("dyn_l_note.change", "dyn_l_note"),
+        ] {
+            let (status, body) = gone(1).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "without {right}: {body}");
+            let left = read(table).await.objects().count(&pool).await.unwrap();
+            assert_eq!(left, 1, "without {right}");
+            let id = rustango::auth::UserId::new(id);
+            let given = set_user_perm(Grantor::System, id, right, true, &pool);
+            given.await.unwrap();
+        }
+        let (status, body) = gone(1).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let mut log = Vec::new();
+        for table in names {
+            let of = audit::AuditFilter::default().with_entity_table(Some(table.to_owned()));
+            for e in audit::list(&pool, &of, 100, 0).await.unwrap() {
+                log.push((table, e.operation, e.entity_pk));
+            }
+        }
+        log.sort();
+        let one = |t, op: &str, k: &str| (t, op.to_owned(), k.to_owned());
+        let want = [
+            one("dyn_l_line", "delete", "1"),
+            one("dyn_l_note", "update", "1"),
+            one("dyn_l_order", "delete", "1"),
+            one("dyn_l_pa", "delete", "1"),
+            one("dyn_l_pa", "delete", "2"),
+        ];
+        assert_eq!(log, want);
+        for table in ["dyn_l_note", "dyn_l_line", "dyn_l_order", "dyn_l_pa"] {
+            drop_table(&ddl, table).await;
+        }
+    }
+
     /// Anonymous callers, callers without the action's codename and foreign
     /// tokens are refused before the resolver runs; the codenames are read
     /// once per request, shared by the router and the view.
@@ -1470,16 +1570,16 @@ mod tenants {
         };
         let app = tenant_app(tt, &DynRouter::new(counted(&n)));
         let user = Some((id, a, false));
+        let nobody = Some((none, a, false));
         for (method, uri, who, want) in [
             ("GET", "/api/dyn_ac", None, StatusCode::UNAUTHORIZED),
             ("GET", "/api/dyn_nope", None, StatusCode::UNAUTHORIZED),
-            ("GET", "/api/dyn_nope", user, StatusCode::FORBIDDEN),
-            (
-                "GET",
-                "/api/dyn_ac",
-                Some((none, a, false)),
-                StatusCode::FORBIDDEN,
-            ),
+            // Who may not view a table gets the answer of a missing one.
+            ("GET", "/api/dyn_nope", user, StatusCode::NOT_FOUND),
+            ("GET", "/api/dyn_ac", nobody, StatusCode::NOT_FOUND),
+            ("POST", "/api/dyn_ac", nobody, StatusCode::NOT_FOUND),
+            ("DELETE", "/api/dyn_ac/1", nobody, StatusCode::NOT_FOUND),
+            // Who may view it is told that the rest is not theirs.
             ("POST", "/api/dyn_ac", user, StatusCode::FORBIDDEN),
             ("DELETE", "/api/dyn_ac/1", user, StatusCode::FORBIDDEN),
             (
@@ -1773,13 +1873,87 @@ mod tenants {
         }
     }
 
+    /// Writing a link must not tell which keys a table has that the caller
+    /// may not view: an existing and a missing key get one answer.
+    async fn a_link_tells_nothing_of_a_closed_table<DB: rustango::tenancy::TenantDb>(
+        tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    ) {
+        use rustango::testkit::two_tenants::Side;
+        let a = tt.org(Side::A);
+        let ddl = tt.pools().ddl_pool(a).await.unwrap();
+        drop_table(&ddl, "dyn_kid").await;
+        let id = [("id", "BIGINT PRIMARY KEY")];
+        let all = ["dyn_kid.view", "dyn_kid.add", "dyn_kid.change"];
+        let clerk = table_and_user(tt, Side::A, "dyn_par", &id, &all).await;
+        let d = ddl.dialect();
+        let [kid, par, key, link] =
+            ["dyn_kid", "dyn_par", "id", "par_id"].map(|n| d.quote_ident(n));
+        let columns = format!("{key} BIGINT PRIMARY KEY, {link} BIGINT NULL");
+        let fk = format!("FOREIGN KEY ({link}) REFERENCES {par} ({key})");
+        exec(&ddl, &format!("CREATE TABLE {kid} ({columns}, {fk})")).await;
+        let pool = tt.pool(Side::A).await.unwrap();
+        exec(&pool, &format!("INSERT INTO {par} VALUES (1), (2)")).await;
+        exec(&pool, &format!("INSERT INTO {kid} VALUES (1, 1)")).await;
+        let tables = DynTables::allow(&[("dyn_kid", &["id", "par_id"])]).unwrap();
+        let app = tenant_app(tt, &DynRouter::new(tables));
+        let write = |method: &'static str, uri: &'static str, body: serde_json::Value, su| {
+            let app = app.clone();
+            async move { as_user(&app, method, uri, a, Some((clerk, a, su)), Some(body)).await }
+        };
+        for (method, uri) in [("POST", "/api/dyn_kid"), ("PATCH", "/api/dyn_kid/1")] {
+            let to = |par: i64| match method {
+                "POST" => serde_json::json!({"id": 3, "par_id": par}),
+                _ => serde_json::json!({"par_id": par}),
+            };
+            let there = write(method, uri, to(2), false).await;
+            let gone = write(method, uri, to(9), false).await;
+            assert_eq!(
+                there, gone,
+                "{method}: a key that exists has its own answer"
+            );
+            assert_eq!(
+                there.0,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{method}: {}",
+                there.1
+            );
+        }
+        // What the row holds may be sent back, and no link is a link less.
+        for par in [serde_json::json!(1), serde_json::Value::Null] {
+            let same = serde_json::json!({"par_id": par});
+            let (s, body) = write("PATCH", "/api/dyn_kid/1", same, false).await;
+            assert_eq!(s, StatusCode::OK, "{body}");
+        }
+        let two = serde_json::json!({"id": 2, "par_id": 2});
+        let (s, body) = write("POST", "/api/dyn_kid", two.clone(), true).await;
+        assert_eq!(s, StatusCode::CREATED, "a superuser: {body}");
+        use rustango::auth::permissions::{set_user_perm, Grantor};
+        let who = rustango::auth::UserId::new(clerk);
+        let view = "dyn_par.view";
+        set_user_perm(Grantor::System, who, view, true, &pool)
+            .await
+            .unwrap();
+        let (s, body) = write(
+            "PATCH",
+            "/api/dyn_kid/1",
+            serde_json::json!({"par_id": 2}),
+            false,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "with {view}: {body}");
+        drop_table(&ddl, "dyn_kid").await;
+        drop_table(&ddl, "dyn_par").await;
+    }
+
     rustango::two_tenants_test! {
         scenarios: [
             tenant_router_checks_the_callers_tenant,
             access_is_checked_before_resolving,
+            a_delete_needs_the_rights_behind_its_links,
             owned_by_scopes_rows_to_the_caller,
             one_table_name_in_two_tenants_never_crosses,
             aliases_resolve_per_tenant,
+            a_link_tells_nothing_of_a_closed_table,
         ],
     }
 }

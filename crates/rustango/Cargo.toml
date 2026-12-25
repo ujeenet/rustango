@@ -413,7 +413,7 @@ cache-redis = ["cache", "dep:redis"]
 # axum middleware. Lives behind its own flag so `forms`-only users
 # (parsers without CSRF) don't pull cookie + rand + tower
 # transitively.
-csrf = ["forms", "_axum", "_base64", "dep:cookie", "dep:hmac", "_rand", "_tower"]
+csrf = ["forms", "_axum", "_base64", "dep:cookie", "dep:hmac", "dep:multer", "_rand", "_tower"]
 
 # Generic class-based views for HTML templates (`rustango::templates::views`)
 # — `ListView` / `DetailView` / `CreateView` / `UpdateView` /
@@ -656,6 +656,8 @@ tokio            = { workspace = true, features = ["time"] }
 # Already linked through sqlx; `check --deploy` walks tenants with `buffer_unordered`.
 futures-util     = { version = "0.3", default-features = false, features = ["alloc"] }
 tower            = { workspace = true, optional = true }
+# The parser axum's `Multipart` uses; CSRF finds an upload's token with it.
+multer           = { version = "3", default-features = false, optional = true }
 # Already linked through tokio; named futures for the hot request layers.
 pin-project-lite = "0.2"
 tokio-util       = { version = "0.7", features = ["io"], optional = true }

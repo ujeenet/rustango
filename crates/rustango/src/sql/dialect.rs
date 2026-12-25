@@ -19,7 +19,8 @@ use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
     FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
 };
-use crate::query::{DateKind, DateTimeKind};
+use crate::core::{DateKind, WeekStart};
+use crate::query::DateTimeKind;
 
 use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::{CompiledStatement, SqlError};
@@ -445,6 +446,12 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         self.current_timestamp_default()
     }
 
+    /// The time of one write, for a trigger: two writes of a transaction have two.
+    #[doc(hidden)]
+    fn write_time_sql(&self) -> String {
+        self.utc_now_sql()
+    }
+
     /// [`Self::utc_now_sql`] plus `secs` seconds. `secs` is SQL, for raw
     /// statements: a placeholder or a column, never a value from a user.
     /// The query builder's form is [`crate::core::funcs::now_plus_secs`].
@@ -611,12 +618,25 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Truncate the quoted `col` to a `DATE` bucket, for `.dates()`.
     #[doc(hidden)]
-    fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
-        match kind {
-            DateKind::Year => format!("DATE_TRUNC('year', {col})::date"),
-            DateKind::Month => format!("DATE_TRUNC('month', {col})::date"),
-            DateKind::Day => format!("DATE({col})"),
-        }
+    fn date_bucket_sql(&self, kind: DateKind, col: &str, offset_secs: i32) -> String {
+        let col = match offset_secs {
+            0 => col.to_owned(),
+            n => format!("({col} + INTERVAL '{n:+} seconds')"),
+        };
+        let unit = match kind {
+            DateKind::Year => "year",
+            DateKind::Quarter => "quarter",
+            DateKind::Month => "month",
+            DateKind::Week(WeekStart::Monday) => "week",
+            // PG weeks start on Monday, so shift one day there and back.
+            DateKind::Week(WeekStart::Sunday) => {
+                return format!(
+                    "(DATE_TRUNC('week', {col} + INTERVAL '1 day') - INTERVAL '1 day')::date"
+                )
+            }
+            DateKind::Day => return format!("DATE({col})"),
+        };
+        format!("DATE_TRUNC('{unit}', {col})::date")
     }
 
     /// Truncate the quoted `col` to a timestamp bucket that decodes as

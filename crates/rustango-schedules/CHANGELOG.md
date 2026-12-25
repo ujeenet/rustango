@@ -9,6 +9,10 @@ All notable changes to `rustango-schedules`. The format follows
 
 It needs rustango 0.99.
 
+### Changed
+
+- The admin's side menu has the pages under "Schedules". It said "sched".
+
 ### Fixed
 
 - A run whose job the database fails to store, for example on a lock timeout, is tried again by the next clock. Before, it was recorded as "Task missing" and skipped (needs rustango 0.99).

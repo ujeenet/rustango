@@ -134,6 +134,28 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
 
 // ---------- create-user (Slice 6) ----------
 
+/// The error of a refused new user: a taken name or email in words, by the key
+/// that refused it; any other error as it came.
+fn refused_user(
+    e: crate::sql::ExecError,
+    slug: &str,
+    username: &str,
+    email: Option<&str>,
+) -> TenancyError {
+    let model = <crate::auth::User as crate::core::Model>::SCHEMA;
+    let clash = if e.is_unique_violation() {
+        e.clashing_columns(model)
+    } else {
+        Vec::new()
+    };
+    let what = match (clash.as_slice(), email) {
+        (["username"], _) => format!("user `{username}`"),
+        (["email"], Some(email)) => format!("a user with the email `{email}`"),
+        _ => return e.into(),
+    };
+    TenancyError::Validation(format!("{what} already exists in tenant `{slug}`"))
+}
+
 pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -222,7 +244,13 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         email: email.as_deref(),
     }
     .insert(&scoped)
-    .await?;
+    .await;
+    let user = match user {
+        Err(TenancyError::Exec(e)) => {
+            return Err(refused_user(e, &slug, &username, email.as_deref()));
+        }
+        user => user?,
+    };
     let row_id: i64 = user.id.require()?;
     if auto_promoted {
         writeln!(

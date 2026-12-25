@@ -1225,7 +1225,7 @@ segundo en total.
   registro.
 - Los sondeos corren en 4 plazas propias, aparte de `workers`: un tenant que
   no responde nunca ocupa la plaza de un trabajo.
-- Un apagado tarda como mucho `shutdown_grace`, más medio segundo para
+- Un apagado tarda como mucho `shutdown_grace`, más dos segundos para
   devolver los trabajos abortados.
 
 ### Colas con nombre

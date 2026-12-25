@@ -52,13 +52,15 @@ impl<DB: Database> TenantConn<DB> {
     /// The names for `schema = "…"` on this connection: its schema's on a
     /// schema tenant (its pool may be the registry's), else its pool's.
     pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
-        if !crate::sql::schema_alias::schema_aliases_configured() {
-            return crate::sql::SchemaNames::logical();
-        }
-        match &self.schema {
-            Some(schema) => crate::sql::schema_alias::names_for_tenant(schema),
-            None => crate::sql::schema_alias::for_pool(self.pool.pool()),
-        }
+        use crate::sql::schema_alias::{for_pool, names_for_tenant, schema_aliases_configured};
+        let names = match &self.schema {
+            Some(schema) if schema_aliases_configured() => names_for_tenant(schema),
+            Some(_) => crate::sql::SchemaNames::logical(),
+            None => return for_pool(self.pool.pool()),
+        };
+        #[cfg(feature = "_dynmodels")]
+        let names = names.owning(|| self.schema.as_deref().map(Into::into));
+        names
     }
 
     /// The tenant's own schema, else its pool's tagged database.

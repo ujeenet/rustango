@@ -156,9 +156,6 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
 /// write one audit row carrying the real PK (#1675).
 pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     gate()?;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .map_err(internal)?;
     let mut row = Promotion {
         id: Auto::default(),
         code: format!("AUD-{}", nonce()),

@@ -1,6 +1,6 @@
 //! Admin hooks for invites and links: every write here is superuser-only.
 
-use crate::admin::derived_fields::{DeriveContext, DeriveFuture};
+use crate::admin::derived_fields::{text, DeriveContext, DeriveFuture};
 use crate::core::SqlValue;
 use crate::sql::Pool;
 
@@ -21,12 +21,10 @@ fn current_user_id() -> Option<i64> {
 pub(crate) fn admin_invite<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
     let DeriveContext { values, before, .. } = ctx;
     let out = (|| {
-        let mut domain = false;
         for (col, v) in values.iter_mut() {
             match (*col, &*v) {
                 ("target", SqlValue::String(raw)) => {
                     let t: InviteTarget = raw.parse().map_err(|e| format!("target: {e}"))?;
-                    domain = matches!(t, InviteTarget::Domain(_));
                     *v = SqlValue::String(t.to_string());
                 }
                 ("target", _) => return Err("target: expected an email or a domain".into()),
@@ -41,6 +39,10 @@ pub(crate) fn admin_invite<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
                 _ => {}
             }
         }
+        // An edit sends only the changed fields: the target may be the stored one.
+        let domain = text(values, before, "target")
+            .and_then(|t| t.parse().ok())
+            .is_some_and(|t| matches!(t, InviteTarget::Domain(_)));
         if domain
             && !has_value(values, before, "max_uses")
             && !has_value(values, before, "expires_at")
@@ -210,24 +212,18 @@ async fn bulk_post(
         Err(e) => return (StatusCode::BAD_REQUEST, Html(bulk_page(Some(&e)))).into_response(),
     };
     if let Err(e) = insert_all(&pool, invites).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body::server_error_body("add invites", &e),
-        )
-            .into_response();
+        return crate::http::api_errors::ApiError::page_fault("add invites", &e);
     }
     Redirect::to(".").into_response()
 }
 
 /// Insert every invite, or none.
-async fn insert_all(pool: &Pool, invites: Vec<SsoInvite>) -> Result<(), String> {
-    let mut tx = crate::sql::write_tx(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn insert_all(pool: &Pool, invites: Vec<SsoInvite>) -> Result<(), crate::sql::ExecError> {
+    let mut tx = crate::sql::write_tx(pool).await?;
     for mut i in invites {
-        i.insert_tx(&mut tx).await.map_err(|e| e.to_string())?;
+        i.insert_tx(&mut tx).await?;
     }
-    tx.commit().await.map_err(|e| e.to_string())
+    Ok(tx.commit().await?)
 }
 
 crate::register_admin_view!(

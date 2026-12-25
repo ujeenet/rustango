@@ -8,6 +8,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- MySQL and MariaDB: `funcs::length` counts characters (`CHAR_LENGTH`), as on PostgreSQL and SQLite. Before, it counted bytes. See UPGRADING.md.
+- `trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are replaced by `bucket(x, DateKind::Month)`, which gives a date on every database. Before, PostgreSQL gave a timestamp and the others text. See UPGRADING.md.
+- `AggregateExpr` has one form for a total, `Agg { func, arg, distinct }`, and `CountAll`. `AggregateExpr::Sum("col")` and the others are functions that build it. `AggregateQuery::group_by_exprs` holds `GroupExpr`. See UPGRADING.md.
+- SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`, as on the other databases.
 - A database queue that fails to store a job returns `JobError::Store`, not `JobError::Queue`, from `enqueue` and `dispatch`. So does a `cancel` whose database fails. `Queue` now only means a job the queue refused, such as one without a handler. Before this, a schedule whose job insert failed once, for example on a lock timeout, was recorded as "Task missing" and lost that run. Now the clock rolls back and tries again. See UPGRADING.md.
 - A ViewSet with a cursor on a `requires_perm` column, or a `many(writable)` over a link table with a soft delete or global scopes, does not mount. The cursor token carried the hidden value, or the pages failed; a hidden link row blocked a new link. See UPGRADING.md.
 - Runtime models moved to the new crate `rustango-dynmodels`. `rustango::dynmodel` and the feature `dyn_models` are gone, also from `batteries`. The log target is now `rustango_dynmodels`, and `DynModel::pk` returns an `Option`. See UPGRADING.md.
@@ -27,6 +31,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- The admin's form says "Your changes were not saved." above its errors.
 - API errors say what happened: a missing row is a 404, a duplicate a 409, and a lost conflict or an outage a 503 with `Retry-After`, in handlers, ViewSets, media and tenant lookups. A timeout has the code `gateway_timeout`. See the table in UPGRADING.md.
 - The text of a 5xx `ApiError` goes to the log and never to the client, also on a router without an error format.
 - A page load in a browser that ends in a 4xx or 5xx gets an HTML error page by default, in `server::Builder`, `AppBuilder` and `Cli`. API clients, `fetch`, htmx, `HEAD` and an app's own HTML errors do not change. `[errors] enabled = false` or `.error_pages(None)` turns it off. See UPGRADING.md.
@@ -69,9 +74,23 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The media router's permission check reads `POST /uploads/begin`, `POST /collections` and `POST /media/{id}/move` bodies the same way the handler does. Before, a body with a repeated key showed the check no `uploaded_by_id`, `collection_id` or `parent_id`, so a non-superuser could file an upload as another user, or into a collection they may not view.
 - Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
 - Jobs: with no dead-letter callback, the worker logs a dead sealed job's error as the dead row keeps it, its length and hash unless the job sets `HISTORY_ERRORS`. Before, the log had the full text.
+- A user linked to a shared "SSO only" provider can no longer sign in with a password in a build with `tenancy` and `sso` but without `admin-sso`. The rule was missing there.
+- The `next` address of a member sign-in on a path-prefix tenant must stay under that prefix, also after `..` is worked out, as in the tenant admin.
+- The tenant admin stores an upgraded password hash only after the second-factor code. Before, the password alone wrote it, which ended the user's other sessions.
+- Runtime models: deleting a row in the admin or over REST needs the rights on the rows of other tables that go along or lose their link, as for compiled models. Before, a `CASCADE` or `SET NULL` link changed them without asking.
+- `user_login_failed` is sent for each refused sign-in: with the reason `Locked` when a rate limit or the account lock refuses it, for a wrong authenticator code or a bad one-time code of an app sign-in, and for a sign-in that fails at the provider. A server that is busy or a database outage still sends nothing. If you count these signals, expect more of them.
 
 ### Added
 
+- A runtime table's form and REST API tell which rule a row breaks, by the rule's name and formula. Other tables get the general answer, as before.
+- The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. A view or a summary table is a list to read there, with sort, filters and export. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
+- Totals over a formula: `sum(Sale::price.f() * Sale::qty)`, also with a joined column. Whole numbers are 64 bits wide on every database, and past that an error; a `Decimal` stays exact. Mixing a `Decimal` with a float is refused.
+- `bucket(x, DateKind::Month)`: date buckets for day, week, month, quarter and year, in UTC or a fixed offset, with the first day of the week you name. `.dates()` takes weeks and quarters too.
+- `.group_by_expr("month", expr)` groups by an expression and returns its value.
+- `decimal_div(a, b)`: a decimal division with 10 places, the same on every database, and `NULL` for a zero divisor.
+- `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks, calculated columns and a history. Queries follow relations, and many rows are written in one call. CSV files are imported and exported. Saved questions are views, and summary tables keep an answer that a job refreshes. A formula can have a name, and the database can keep old versions of a row. People do all of it on the admin page "Warehouse", also the questions, in one form. New guide: `docs/data-warehouse.md`.
+- Runtime tables: a new definition of a named formula is checked against rows, limits and views before anything changes, old rows have the time of the write and never mix two columns or two tables.
+- Runtime tables: `get_or_create`, `update_or_create`, `insert_missing`, `update_many` and `defer`, the many-row calls in your own transaction (`_on`), and the named validators of a model (`email`, `url`, ...) on a runtime column.
 - `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
 - `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
 - `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
@@ -97,12 +116,34 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin: a labelled GET custom view gets a button in the top bar of its table's list page, or of a row's page for a `{param}/path` suffix.
 - `TenantProvisioner::complete`, `dry_run` (returns `DryRun`: slug, server, database name, host), `has_setup`, `tenant_status`, `database_name_rule`. The console's **Test connection** shows the names a create would use.
 - `ProvisionEvent::App` and `ProvisionEvent::DatabaseNamed`; `ProvisionStep::AppSetup`, `AppDatabase`, `AppRollback`; `OperationStep::AppCleanup`, `DropAppDatabases`; `TenancyError::ProvisionHook`; `decommission::Report::app_databases_dropped`; `TenantDatabase::made_by_app`.
+- `AdminAppHeading`: your own words over an app in the admin's side menu and home page. The schedules are under "Schedules", no longer "sched".
+- `create-admin-role --perm` takes the permissions of tables made at run time.
 
 ### Fixed
 
+- SQLite: a read of a runtime table right after another connection changed a column's type sees the new type. Before, a connection could still report the old one, so a changed table looked like a bad value.
+- SQLite: a delete in several statements on a connection you took yourself waits for another writer. Before, it could fail at once with "database is locked".
+- **Two tenants created with the same name at the same moment both succeed.** The second gets the next slug, with its own host, schema or database and login. When you chose the slug, schema or database name yourself, the second create is refused with the new `TenancyError::Taken`. It no longer suggests dropping what may belong to another create, and it never cleans up the other one's things.
+- **A second-factor code is no longer counted as wrong when the database fails.** The sign-in and account pages, the JWT login and SSO answer 503 with `Retry-After`. The try does not count against the lockout and the code stays good. The same goes for a password whose SSO rules cannot be read, also over HTTP Basic.
+- A password reset answers 503 with `Retry-After`, not 500, while the database is away or busy, and the set-password page does too. The link stays good. `AuthFlowError::Database` holds a `DatabaseFault` that tells the two apart.
+- An operator who is impersonating a tenant gets a 503, not the login page, when the store of ended sessions cannot be read. The session goes on afterwards.
+- A process that ends because `RUSTANGO_TENANT_ROLE_SECRET` is missing says so and how to make one. Before, a `main` that returns the error printed only `Login(Secret(Missing))`.
+- Requests no longer use up the tenant pool builds of the job workers. With the default `max_pool_builds_per_minute`, workers and sweeps have 600 a minute of their own. A limit you set stays one total for both.
+- The admin's detail page keeps the line breaks of a long text.
+- A run that a stop cuts off is recorded as `lost` also when the database needs up to a second for the row. Before, the row was missing after 0.2 seconds. On MySQL and MariaDB a locked history table no longer keeps such a job of a tenant waiting for the next reclaim. A shutdown takes at most two seconds more than `shutdown_grace`, before half a second.
+- The error for a login name that is taken says that a tenant database dropped by hand leaves its login behind, and when that login may be dropped.
+- **MariaDB keeps dates before 1970 and after January 2038.** A `DateTime<Utc>` outside that range was saved as NULL without an error, and a filter with one found nothing. MySQL, PostgreSQL and SQLite were not affected. Rows saved before this release stay NULL: check nullable date-time columns that can hold such dates.
+- The admin's bulk menu lists only the actions this user may run, by the rule that runs them. "Delete selected" was offered without the right to delete, and hidden from users who may delete but not change.
+- `flush`, `dumpdata` and `loaddata` leave the tables of `rustango-dynmodels` alone, because their rows describe tables that exist.
+- Totals and group keys: `floor`, `ceil` and the bit operators give one type on every database (a negative result of a bit operator was a huge number on MySQL), `%` on a `Decimal` or a float is refused with what to write instead (SQLite gave a wrong number), and a `Decimal` constant goes into a formula: `price * dec!(1.2)`.
+- `funcs::ceil` and `funcs::floor` work on SQLite. The bundled SQLite has no such functions, so a query with one failed.
+- On MariaDB a nullable column without a default is read as having none. It was read as the text `NULL` where runtime models compare a table with its spec.
 - **Tenant job workers start every job they find.** One look at a tenant started only one job, so a short job waited for a long one to end when another process had sent both, also in another queue or with a free place (`per_tenant`).
 - A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
 - A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.
+- The generated API, HTML views, admin and operator console answer 503 with `Retry-After` while their database is down. Lists and other reads answered 500 before.
+- A valid access, refresh or MCP token gets a 503 with `Retry-After` while the revocation store cannot be read. Before, it got a 401, so clients signed their users out. The request is still refused.
+- A request no longer hangs when the registry database goes silent during the tenant lookup. The lookup now has a time limit and answers 503.
 - A `DatabaseJobQueue` frees the limit seat a dead worker left in a queue that no process runs any more, for example after a rename, once its lock is over 5 minutes old. Before, that key had one seat less for good, so its jobs could wait for ever. `TenantJobs` already did this.
 - Job workers no longer hang for ever when the database host goes silent and the connections stay open. A claim, a heartbeat and a sweep now have a time limit, and a write of how a job ended gives its worker back after 30 minutes. A job that an unanswered claim had taken goes back with its attempt. Before, the workers took no new jobs until a restart, most of all on MySQL.
 - Tenant workers start a job for a free queue within 250 ms when another queue of the tenant, or a limit key, is full. Before, a job dispatched in that state waited up to 5 s.
@@ -188,6 +229,25 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Admin: a foreign key that the database refuses marks its input. SQLite does not say which key it was, so there only a model with one foreign key gets the mark.
 - Admin: an inline panel offers no more blank rows than `max_num` leaves.
 - Admin and operator console: a refused sign-in keeps the username.
+- The admin home no longer says "Audit Off" to a user who may not read the audit log. The line now shows only to a user who may.
+- A new project no longer holds references to rustango's own issues in its `docker-compose.yml` and `config/prod_settings.toml`.
+- `cargo rustango new --rustango-path ../rustango/crates/rustango` writes a relative path into `Cargo.toml`. Before, it wrote an absolute one, which breaks on another machine.
+- `TenantPools::ddl_pool(org)` always returns a pool of its own. Before, a PostgreSQL or MySQL tenant with its own database got the pool its requests share, so closing it broke them until the next restart. See UPGRADING.md.
+- A file upload form passes the CSRF check with `{{ csrf_input | safe }}`, without JavaScript, when the token comes before the file. Before, it always got a 403. The check reads at most the first 64 KiB and never holds the file in memory.
+- Saving an edit form in the admin no longer undoes another user's change. Only the fields you changed are written, as in inline rows, also on tables made at run time and on tenant users. If both of you changed the same field, the last save wins. A save without a change writes nothing: no audit entry, signal or hook call. Before, a form opened before a sale put the old stock back. See UPGRADING.md.
+- The operator console's tenant form and shared single sign-on form write only the fields you changed too, and their audit entries name only those.
+- `create-user` and `create-superuser` say that the username or the email is taken. Before, they printed the database's error.
+- A form or JSON body over the size limit is refused in plain words. Before, the page said "Failed to buffer the request body".
+- The admin home page lists tables made at run time, as the side menu does.
+- A read-only date and time in an admin form is no longer cut off.
+- `TenantQueue` is `Clone`.
+- The login session of an app's own users works without the `sso` feature: `tenancy::member_session` has the cookie, `CurrentMember` and `logout`. The names in `tenancy::member_auth` stay.
+- The example of the `querystring` template filter no longer gives a link with two question marks.
+- An SSO invite for a whole domain cannot be saved without "Max uses" from the edit form any more. The check read only the fields that changed, so it missed the domain.
+- A form over the size limit behind the CSRF check is refused in plain words too.
+- `create-user` names the username or the email only when that is what clashed. Another unique key, or an error of the primary key, prints the database's own error.
+- `member_session::mint_cookie_for` makes a member's session cookie with the right path for a path-prefix tenant. `mint_cookie` always used `/`, which `logout_at` does not clear there.
+- Two sign-ins at the same moment with an old password hash both work. Before, the second one was signed out at once.
 
 ## [0.98.0] — 2026-12-21
 

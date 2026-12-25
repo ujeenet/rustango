@@ -21,21 +21,34 @@ pub(crate) fn key(parts: &[&[u8]]) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// Bytes every interner of the process leaked, for a test.
+#[cfg(all(feature = "_dynmodels", feature = "testkit"))]
+pub(crate) static LEAKED: AtomicUsize = AtomicUsize::new(0);
+
 /// One consumer's interned schemas and leaked-byte budget.
 pub(crate) struct Interner {
     label: &'static str,
     cap: AtomicUsize,
     used: AtomicUsize,
     warned: AtomicBool,
-    cache: OnceLock<Mutex<HashMap<[u8; 32], &'static ModelSchema>>>,
+    cache: OnceLock<Mutex<Shapes>>,
 }
 
-/// A new shape would pass the interner's byte cap.
+#[derive(Default)]
+struct Shapes {
+    known: HashMap<[u8; 32], &'static ModelSchema>,
+    /// Bytes each owner's new shapes took.
+    by_owner: HashMap<String, usize>,
+}
+
+/// A new shape would pass the interner's byte cap, or its owner's share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the `{label}` schema interner is full ({cap} bytes)")]
 pub(crate) struct Full {
     pub(crate) label: &'static str,
     pub(crate) cap: usize,
+    /// What the owner has, when only its share is spent.
+    pub(crate) share: Option<usize>,
 }
 
 /// Leaks for one build, counting every byte.
@@ -87,6 +100,37 @@ impl Interner {
         self.used.load(Ordering::Relaxed)
     }
 
+    fn shapes(&self) -> std::sync::MutexGuard<'_, Shapes> {
+        let shapes = self.cache.get_or_init(Mutex::default);
+        shapes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `owner` may leak `bytes` more. An owner never has more than is
+    /// still free, so one alone fills half and leaves the others the rest.
+    fn room(&self, shapes: &Shapes, owner: Option<&str>, bytes: usize) -> Result<(), Full> {
+        let cap = self.cap.load(Ordering::Relaxed);
+        let free = cap.saturating_sub(self.used());
+        let full = |share| Full {
+            label: self.label,
+            cap,
+            share,
+        };
+        if free < bytes.max(1) {
+            return Err(full(None));
+        }
+        let has = owner.and_then(|o| shapes.by_owner.get(o).copied());
+        match has.filter(|has| has.saturating_add(bytes) > free) {
+            Some(has) => Err(full(Some(has))),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::room`] before a build that may take `bytes`.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn has_room(&self, owner: Option<&str>, bytes: usize) -> Result<(), Full> {
+        self.room(&self.shapes(), owner, bytes)
+    }
+
     /// The schema under `key`, built once. Check and add run under one
     /// lock; a full interner refuses new keys before `build` runs.
     pub(crate) fn get_or_build<E>(
@@ -94,24 +138,27 @@ impl Interner {
         key: [u8; 32],
         build: impl FnOnce(&mut Leak) -> Result<ModelSchema, E>,
     ) -> Result<&'static ModelSchema, InternError<E>> {
-        let mut cache = self
-            .cache
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(schema) = cache.get(&key) {
+        self.get_or_build_for(None, key, build)
+    }
+
+    /// [`Self::get_or_build`], where a new shape counts for `owner`.
+    pub(crate) fn get_or_build_for<E>(
+        &self,
+        owner: Option<&str>,
+        key: [u8; 32],
+        build: impl FnOnce(&mut Leak) -> Result<ModelSchema, E>,
+    ) -> Result<&'static ModelSchema, InternError<E>> {
+        let mut shapes = self.shapes();
+        if let Some(schema) = shapes.known.get(&key) {
             return Ok(schema);
         }
+        self.room(&shapes, owner, 0).map_err(InternError::Full)?;
         let cap = self.cap.load(Ordering::Relaxed);
-        if self.used() >= cap {
-            return Err(InternError::Full(Full {
-                label: self.label,
-                cap,
-            }));
-        }
         let mut leak = Leak { bytes: 0 };
         let schema = build(&mut leak).map_err(InternError::Build)?;
         let schema = leak.schema(schema);
+        #[cfg(all(feature = "_dynmodels", feature = "testkit"))]
+        LEAKED.fetch_add(leak.bytes, Ordering::Relaxed);
         let used = self.used.fetch_add(leak.bytes, Ordering::Relaxed) + leak.bytes;
         if used >= cap / 5 * 4 && !self.warned.swap(true, Ordering::Relaxed) {
             tracing::warn!(
@@ -122,7 +169,10 @@ impl Interner {
                 "schema interner is 80% full; new shapes are refused at the cap"
             );
         }
-        cache.insert(key, schema);
+        if let Some(owner) = owner {
+            *shapes.by_owner.entry(owner.to_owned()).or_default() += leak.bytes;
+        }
+        shapes.known.insert(key, schema);
         Ok(schema)
     }
 
@@ -182,6 +232,29 @@ mod tests {
             Err(InternError::Full(Full { label: "test", .. }))
         ));
         assert_eq!(I.used(), used, "a refused shape leaks nothing");
+    }
+
+    /// One owner stops at half; another, a known shape and a shape of nobody
+    /// go on.
+    #[test]
+    fn one_owner_leaves_room_for_the_others() {
+        static I: Interner = Interner::new("test", 100_000);
+        let add = |owner: &str, n: usize| {
+            let k = key(&[owner.as_bytes(), &n.to_le_bytes()]);
+            I.get_or_build_for::<()>(Some(owner), k, |l| Ok(shape(l, "t")))
+        };
+        let taken = (0..10_000).take_while(|n| add("heavy", *n).is_ok()).count();
+        assert!(taken > 1, "{taken}");
+        let Err(InternError::Full(full)) = add("heavy", taken) else {
+            panic!("the heavy owner took all of it");
+        };
+        assert!(full.share.is_some_and(|b| b >= 45_000), "{full:?}");
+        assert!(I.used() < 60_000, "{}", I.used());
+        assert!(add("heavy", 0).is_ok(), "a known shape");
+        assert!(add("light", 0).is_ok(), "another owner");
+        assert!(I
+            .get_or_build::<()>(key(&[b"x"]), |l| Ok(shape(l, "x")))
+            .is_ok());
     }
 
     #[test]

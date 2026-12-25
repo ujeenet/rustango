@@ -36,6 +36,7 @@ and module-scope registration macros.
 - [Inlines](#inlines) · [Bulk actions](#bulk-actions) · [Audit trail](#audit-trail)
 - [Computed columns & custom filters](#computed-columns-and-custom-filters)
 - [Custom views, querysets & permissions](#custom-views-querysets-and-permissions)
+  - [Tables made at run time](#tables-made-at-run-time)
 - [Authentication](#authentication) · [Staff access](#staff-access) · [Theming & branding](#theming-and-branding)
 - [`Builder` reference](#builder-reference) · [Routes reference](#routes-reference)
 - [The model reference (`__docs`)](#the-model-reference) · [Try the example](#try-the-example)
@@ -342,12 +343,17 @@ blank rows, and one without `delete` no Delete boxes. Inline rows pass the child
 secret fields are never shown, and an extra row with a typed natural PK inserts.
 A row is saved as on the child's own page: a typed password is checked and hashed.
 
-**Two people at once.** In an existing inline row only the fields you changed are saved.
-If a colleague edits a comment while you have its post open, your save of the post keeps
-their edit. If you both changed the same field, the last save wins. A row your colleague
-deleted meanwhile stops your save with a message. The page carries a digest of each shown
-value for this (`<prefix>-<n>-shown-<field>`, never for a secret). A script that posts the
-form without it writes every field it sends.
+**Two people at once.** Only the fields you changed are saved, on the edit form and in each
+existing inline row. Say you fix a typo in a product's text while a shop sells three pieces:
+your save writes the text, and the new stock stays. If you both changed the same field, the
+last save wins. A save with no change writes nothing: no audit entry, no signal and no hook
+call. An inline row your colleague deleted meanwhile stops your save with a message.
+
+The page carries a digest of each shown value for this (`shown-<field>`, in a row
+`<prefix>-<n>-shown-<field>`, never for a secret). A script that posts the form without it
+writes every field it sends. A hook of `AdminDerivedField` gets the changed fields in `values`;
+read the others from `before`. The operator console's tenant form and shared single sign-on
+form work the same way.
 
 [![A post's detail page: read-only fields, the Comments inline table, and the audit-trail card showing the create entry as a JSON diff](img/admin-detail.png)](img/admin-detail.png)
 
@@ -583,6 +589,30 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
   table. Ask it before you show a link to the history.
 - **`is_tenant_admin()`** (feature `tenancy`) says whether this is one tenant's
   admin. Pass the context to `TenantJobs::on(&ctx)` to queue a job for that tenant.
+
+---
+
+### Tables made at run time
+
+Your customers may make tables that your code does not know: see
+[runtime models](runtime-models.md#pages-in-the-admin). With the add-on crate
+`rustango-dynmodels` and its feature `console`, the admin shows the rows of such
+a table in its normal pages: the list, the form, delete, bulk delete and the
+audit log. Without the add-on, nothing changes.
+
+- **Rights.** A table `ud_parts` needs `ud_parts.view`, `ud_parts.add`,
+  `ud_parts.change` and `ud_parts.delete`, like any model. Without
+  `ud_parts.view` the page is a 404, as if there were no such table.
+- **Sidebar.** The group "Data" has the page **Warehouse** and up to 50 tables that this
+  person may view. With more, a last line leads to the page **Warehouse**, which lists them all.
+  The home page shows the same tables as tiles.
+- **Links.** The form shows the rows of the linked table by name. If this person may not view
+  that table, the field is closed and says why.
+- **Cost.** Each admin page reads the names of the tables once. Without the console it reads nothing.
+- **`show_only` hides them.** The admin then serves only the tables you name. Name
+  each runtime table too, or do not use `show_only`.
+- **Staff.** With `admin-staff`, the permission forms list the codenames of these tables, and
+  `create-admin-role --perm ud_parts.view` takes them.
 
 ---
 
@@ -905,7 +935,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `audit_url(u)` | Path of the activity/audit view. Default `/__audit`. |
 | `static_url(u)` | Prefix for embedded assets (favicon, logo). Default `/__static__`. The bare admin serves a path prefix under its mount. |
 | `change_password_url(u)` | Path of the self-serve password-change page (adds the sidebar link). |
-| `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden. |
+| `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden, [tables made at run time](#tables-made-at-run-time) too. |
 | `read_only([tables])` | Render those tables but forbid create/edit/delete. |
 | `read_only_all()` | Mark **every** table read-only. |
 | `count_cap(n)` | Most rows a list or the audit log counts (default 10 000); above it, "N+ rows". |

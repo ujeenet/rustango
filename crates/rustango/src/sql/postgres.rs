@@ -41,7 +41,6 @@ pub(crate) const SESSION_KEEPALIVE_SQL: &str = "SET tcp_keepalives_idle = 30; \
 
 /// A string literal whose meaning does not depend on
 /// `standard_conforming_strings`: `E'…'` once a `\` is present.
-#[cfg(feature = "tenancy")]
 pub(super) fn escape_string_literal(text: &str) -> String {
     let quoted = text.replace('\'', "''");
     if text.contains('\\') {
@@ -82,6 +81,10 @@ impl Dialect for Postgres {
     /// stamp at the end of a long transaction would lie about its age.
     fn utc_now_sql(&self) -> String {
         "statement_timestamp()".to_owned()
+    }
+
+    fn write_time_sql(&self) -> String {
+        "clock_timestamp()".to_owned()
     }
 
     fn utc_now_plus_secs_sql(&self, secs: &str) -> String {

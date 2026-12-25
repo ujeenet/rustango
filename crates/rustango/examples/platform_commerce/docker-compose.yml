@@ -7,7 +7,7 @@ services:
       POSTGRES_DB: platform_commerce_dev
     # Without this the data lives in the container's writable layer, so
     # `docker compose down` deletes your development database and `up`
-    # hands back an empty one, with nothing said either way (#1309).
+    # hands back an empty one, with nothing said either way.
     volumes:
       - postgres-data:/var/lib/postgresql/data
     ports:

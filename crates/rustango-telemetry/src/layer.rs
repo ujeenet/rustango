@@ -178,6 +178,8 @@ impl Drop for Closing {
         }
         if self.alone {
             self.request.end(self.status);
+        } else {
+            request::stay_inside(&self.request);
         }
     }
 }

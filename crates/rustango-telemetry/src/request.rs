@@ -545,8 +545,25 @@ pub(crate) fn is_the_request(meta: &Metadata<'_>) -> bool {
 pub(crate) struct Requests(pub(crate) Arc<Rules>);
 
 thread_local! {
-    /// The contexts of the requests this thread is inside of.
-    static INSIDE: RefCell<Vec<(Id, ContextGuard)>> = const { RefCell::new(Vec::new()) };
+    /// The contexts of the requests this thread is inside of. A second guard
+    /// when the request got its span in this step, see [`stay_inside`].
+    static INSIDE: RefCell<Vec<(Id, [Option<ContextGuard>; 2])>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The handler is over, and this step goes on outside of it: the access log and
+/// a caught panic write their lines now. When the span was made in this same
+/// step, the context around them does not know it yet.
+pub(crate) fn stay_inside(request: &Arc<Request>) {
+    let is_ours = current().is_some_and(|now| Arc::ptr_eq(&now, request));
+    let context = request.context();
+    if !is_ours || !context.has_active_span() || Context::map_current(Context::has_active_span) {
+        return;
+    }
+    INSIDE.with(|inside| {
+        if let Some((_, guards)) = inside.borrow_mut().last_mut() {
+            guards[1] = Some(context.attach());
+        }
+    });
 }
 
 impl Requests {
@@ -602,7 +619,7 @@ where
     fn on_enter(&self, id: &Id, scope: Scope<'_, S>) {
         if let Some(request) = Self::find(id, &scope) {
             let guard = request.context().attach();
-            INSIDE.with(|inside| inside.borrow_mut().push((id.clone(), guard)));
+            INSIDE.with(|inside| inside.borrow_mut().push((id.clone(), [Some(guard), None])));
         }
     }
 
@@ -613,7 +630,10 @@ where
             let guard = at.map(|at| inside.remove(at));
             (guard, inside.iter().any(|(inner, _)| inner == id))
         });
-        drop(guard);
+        if let Some((_, [first, second])) = guard {
+            drop(second);
+            drop(first);
+        }
         if is_still_inside {
             return;
         }

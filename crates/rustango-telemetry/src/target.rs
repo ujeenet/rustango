@@ -231,7 +231,7 @@ pub(crate) fn other_propagators() -> Option<String> {
     let asked = var("OTEL_PROPAGATORS")?;
     let mut names = asked.split(',').map(str::trim);
     names
-        .any(|n| !matches!(n, "" | "none" | "tracecontext" | "baggage"))
+        .any(|n| !matches!(n, "" | "none" | "tracecontext"))
         .then(|| {
             "OTEL_PROPAGATORS asks for another header than `traceparent`. This crate knows only that one (`tracecontext`)"
                 .to_owned()

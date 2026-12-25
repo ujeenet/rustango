@@ -78,6 +78,15 @@ pub enum BinOp {
     InnerProduct,
 }
 
+impl BinOp {
+    pub(crate) fn is_bitwise(self) -> bool {
+        matches!(
+            self,
+            Self::BitAnd | Self::BitOr | Self::BitXor | Self::BitShl | Self::BitShr
+        )
+    }
+}
+
 /// Distance metric for pgvector similarity search — what you pass to
 /// [`crate::query::QuerySet::order_by_distance`] and
 /// [`k_nearest`](crate::query::QuerySet::k_nearest). Each one maps to
@@ -337,8 +346,7 @@ pub enum ScalarFn {
     Lower,
     /// `UPPER(s)` — uppercase a string.
     Upper,
-    /// `LENGTH(s)` — string length. Chars on PG and on SQLite `TEXT`,
-    /// but bytes on MySQL, where `CHAR_LENGTH` counts chars.
+    /// `LENGTH(s)`, on MySQL `CHAR_LENGTH(s)` — how many characters.
     Length,
     /// `CONCAT(a, b, …)` — string concatenation. SQLite emits
     /// `a || b || …`, the only form that works before 3.44. All three
@@ -381,6 +389,9 @@ pub enum ScalarFn {
     Least,
     /// `NULLIF(a, b)` — `NULL` when `a == b`, else `a`. Universal.
     NullIf,
+    /// `a / b` as a decimal, NULL when `b` is zero. Built by
+    /// [`crate::core::funcs::decimal_div`].
+    DecimalDiv,
 
     // --- Date / time ---
     /// The server's wall-clock timestamp. 0-arg. `NOW()` on PG, `UTC_TIMESTAMP(6)`
@@ -417,16 +428,12 @@ pub enum ScalarFn {
     /// `DATE(x)` — drop the time part, returning a `DATE`. Same SQL
     /// on all three backends.
     TruncDate,
-    /// Start of the year. PG: `DATE_TRUNC('year', x)`. MySQL:
-    /// `DATE_FORMAT(x, '%Y-01-01')`. SQLite: `strftime('%Y-01-01', x)`.
-    /// **PG returns a timestamp, the other two text** — cast app-side
-    /// if you need a typed date.
-    TruncYear,
-    /// Start of the month. Same return-type split as `TruncYear`.
-    TruncMonth,
-    /// Start of the day. PG: `DATE_TRUNC('day', x)` (timestamp).
-    /// MySQL / SQLite: `DATE(x)` / `date(x)` (date).
-    TruncDay,
+    /// The first day of `unit` that holds the argument, a `DATE` on every
+    /// backend. 1-arg; built by [`crate::core::funcs::bucket`].
+    DateBucket {
+        unit: super::DateKind,
+        zone: super::Zone,
+    },
 
     // --- JSON helpers ---
     /// `JSON_ARRAY_LENGTH(x)` — element count of a JSON array.
@@ -608,6 +615,30 @@ pub enum ScalarFn {
 }
 
 impl Expr {
+    /// Collect the joined `(alias, column)`s that give this value.
+    pub(crate) fn joined_columns(&self, out: &mut Vec<(&'static str, &'static str)>) {
+        if let Self::AliasedColumn { alias, column } = self {
+            out.push((alias, column));
+        }
+        for part in self.value_parts() {
+            part.joined_columns(out);
+        }
+    }
+
+    /// The parts that give this value. A CASE condition is not one.
+    pub(crate) fn value_parts(&self) -> Vec<&Self> {
+        match self {
+            Self::BinOp { left, right, .. } => vec![left, right],
+            Self::Function { args, .. } => args.iter().collect(),
+            Self::Cast { expr, .. } | Self::JsonPath { source: expr, .. } => vec![expr],
+            Self::Case { branches, default } => {
+                let thens = branches.iter().map(|b| &b.then);
+                thens.chain(default.as_deref()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Build a column-reference expression. Sugar for `Expr::Column`.
     #[must_use]
     pub fn col(name: &'static str) -> Self {
@@ -671,7 +702,7 @@ macro_rules! expr_from_primitive {
 expr_from_primitive! {
     i16, i32, i64, f32, f64, bool, String, &'static str,
     chrono::DateTime<chrono::Utc>, chrono::NaiveDate, uuid::Uuid,
-    serde_json::Value,
+    serde_json::Value, rust_decimal::Decimal,
 }
 
 // ---------- F() public sugar ----------

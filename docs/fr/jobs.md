@@ -1239,7 +1239,7 @@ lectures par seconde au total.
   dans le registre.
 - Les sondes tournent sur 4 places à elles, à part des `workers` : un tenant
   qui ne répond pas ne tient jamais la place d'une tâche.
-- Un arrêt prend au plus `shutdown_grace`, plus une demi-seconde pour rendre
+- Un arrêt prend au plus `shutdown_grace`, plus deux secondes pour rendre
   les tâches interrompues.
 
 ### Files nommées

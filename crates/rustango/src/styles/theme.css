@@ -426,6 +426,7 @@ p.pager { display: flex; align-items: center; gap: var(--rg-s2); flex-wrap: wrap
 .record-main, .record-side { display: flex; flex-direction: column; gap: var(--rg-s4); min-width: 0; }
 .record-side { position: sticky; top: calc(64px + var(--rg-s4)); }
 .content .side-card dl, .content .record-fields dl { border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+.record-fields dd { white-space: pre-line; }
 .side-card .facts dd { text-align: right; }
 .side-card .facts dt, .side-card .facts dd { font-size: var(--rg-fs-md); padding: 10px var(--rg-s5); }
 .count-badge { display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 6px; margin-left: 6px; border-radius: 999px; background: var(--rg-surface-dim); border: 1px solid var(--rg-border); color: var(--rg-fg-muted); font: 500 var(--rg-fs-xs)/1 var(--rg-font-body); vertical-align: 2px; }

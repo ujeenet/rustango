@@ -490,6 +490,24 @@ impl PendingSecondFactor {
         }
     }
 
+    /// Carry the rehash of the password to the code step, encrypted for the
+    /// flow `tag`: stored now, it would end the user's sessions without a code.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn carry_upgrade(&mut self, secret: &SessionSecret, tag: &[u8], new: Option<&str>) {
+        self.upgrade = new.and_then(|new| {
+            crate::crypto::aead::encrypt_with(Some(&upgrade_key(secret)), new.as_bytes(), tag).ok()
+        });
+    }
+
+    /// What [`Self::carry_upgrade`] put in.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn carried_upgrade(&self, secret: &SessionSecret, tag: &[u8]) -> Option<String> {
+        let sealed = self.upgrade.as_deref()?;
+        let new =
+            crate::crypto::aead::decrypt_with(Some(&upgrade_key(secret)), sealed, tag).ok()?;
+        String::from_utf8(new).ok()
+    }
+
     pub(crate) fn seal(&self, secret: &SessionSecret, tag: &[u8]) -> String {
         SealedToken::seal(secret.key(), tag, self)
     }
@@ -498,6 +516,14 @@ impl PendingSecondFactor {
     pub(crate) fn open(secret: &SessionSecret, tag: &[u8], value: &str) -> Option<Self> {
         SealedToken::open(secret.key(), tag, value).ok()
     }
+}
+
+/// Key for the carried rehash, apart from the session MAC. The label is from
+/// the first flow that used it; the flow's tag tells them apart.
+#[cfg(all(feature = "totp", feature = "tenancy"))]
+fn upgrade_key(secret: &SessionSecret) -> String {
+    let key = sign(secret, b"rustango-op-totp-rehash-v1");
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key)
 }
 
 #[cfg(all(feature = "totp", any(feature = "admin-sso", feature = "tenancy")))]

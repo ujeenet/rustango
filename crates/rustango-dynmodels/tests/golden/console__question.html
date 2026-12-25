@@ -1,0 +1,138 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+<form method="post" action="/" class="change-form">
+
+
+<button type="submit" name="act" value="look" class="sr-only" tabindex="-1" aria-hidden="true">Look at the answer</button>
+<input type="hidden" name="from" value="ud_t"><input type="hidden" name="keep" value="summary">
+<input type="hidden" name="version" value="1">
+<datalist id="known"><option value="city">Text</option></datalist>
+<datalist id="shown"><option value="&lt;b&gt;"></option></datalist>
+<div class="record-main">
+
+<section class="card list-card" id="answer" aria-label="The answer">
+  <div class="card-head"><h2>The first rows of the answer</h2></div>
+  
+  <div class="table-wrap"><table class="table list-table">
+    <thead><tr><th scope="col">&lt;b&gt;<br><small class="faint">Text</small></th></tr></thead>
+    <tbody><tr><td data-label="&lt;b&gt;">&lt;b&gt;</td></tr><tr><td data-label="&lt;b&gt;"><span class="faint">Empty</span></td></tr></tbody>
+  </table></div>
+  <p class="card-body faint">At most 20 rows are here. Nothing is saved yet.</p>
+  
+</section>
+
+<fieldset class="form-fieldset">
+  <legend>The table: &lt;b&gt;</legend>
+  <p class="help-text empty-note">Follow a link to use the columns of another table too. One row stays one row: it gets the columns of the row it points to.</p>
+  
+  <div class="form-grid dyn-line" role="group" aria-label="Link 1">
+    <div class="field f-3"><div class="field-head"><label for="j0_path">Link 1</label></div><select id="j0_path" name="j0_path"><option value="">No link</option><option value="city_id" selected>&lt;b&gt; (by city_id)</option></select><input type="hidden" name="j0_name" value="city"><input type="hidden" name="j0_was" value=""><p class="help-text">Its columns are written <code>city.…</code></p></div>
+    <div class="field f-3"><div class="field-head"><label>Rows without one</label></div><div class="action-row"><label><input type="checkbox" name="j0_keep"> Keep them, with empty columns</label></div></div>
+    <div class="field"><div class="action-row"><button type="submit" name="_remove" value="links.0" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove link 1">Remove</button></div></div>
+  </div>
+  
+  <div class="card-body"><button type="submit" name="_add" value="links" class="btn btn-secondary btn-sm" formnovalidate>Follow a link</button></div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>What to show</legend>
+  <p class="help-text empty-note">One line is one column of the answer. A sum, a count or another total makes groups: the other columns say which rows go together. An empty line is left out.</p>
+  <div class="form-grid"><div class="field"><div class="formula-help">
+<details open><summary>Columns</summary><ul><li><code>city</code> <small class="faint">Text</small></li></ul></details>
+<details><summary>Functions</summary><ul><li><code>round(&lt;b&gt;)</code> <small class="faint">&lt;b&gt;</small></li></ul></details>
+<details><summary>How to write it</summary><ul>
+<li><code>+ - * /</code> <small class="faint">Calculate. A number divided by zero is empty.</small></li>
+<li><code>'text'</code> <small class="faint">A text stands between two '</small></li>
+<li><code>= &lt;&gt; &lt; &lt;= &gt; &gt;=</code> <small class="faint">Compare</small></li>
+<li><code>and or not</code> <small class="faint">Join two comparisons, or turn one around</small></li>
+<li><code>price is null</code> <small class="faint">The column is empty</small></li>
+<li><code>if(paid, price, 0)</code> <small class="faint">One of two values</small></li>
+</ul></details>
+</div>
+</div></div>
+  
+  <div class="form-grid dyn-line" role="group" aria-label="Column 1">
+    <div class="field f-2"><div class="field-head"><label for="c0_show">Show</label></div><select id="c0_show" name="c0_show"><option value="value">The value</option><option value="day">The day</option><option value="week">The week (its Monday)</option><option value="month">The month</option><option value="quarter">The quarter</option><option value="year">The year</option><option value="count">How many rows</option><option value="different">How many different</option><option value="sum" selected>Sum</option><option value="avg">Average</option><option value="min">Smallest</option><option value="max">Largest</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c0_of">Column or formula</label></div><input type="text" id="c0_of" name="c0_of" list="known" maxlength="4000" value="&lt;b&gt;" class="mono" autocapitalize="off" spellcheck="false" placeholder="price * amount" aria-invalid="true"></div>
+    <div class="field f-2"><div class="field-head"><label for="c0_name">Its name</label><small>Optional</small></div><input type="text" id="c0_name" name="c0_name" maxlength="60" value="&lt;b&gt;"></div>
+    <div class="field"><div class="action-row"><button type="submit" name="_remove" value="columns.0" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 1">Remove</button></div></div>
+  </div>
+  
+  <div class="form-grid dyn-line" role="group" aria-label="Column 2">
+    <div class="field f-2"><div class="field-head"><label for="c1_show">Show</label></div><select id="c1_show" name="c1_show"><option value="value">The value</option><option value="day">The day</option><option value="week">The week (its Monday)</option><option value="month">The month</option><option value="quarter">The quarter</option><option value="year">The year</option><option value="count">How many rows</option><option value="different">How many different</option><option value="sum">Sum</option><option value="avg">Average</option><option value="min">Smallest</option><option value="max">Largest</option></select></div>
+    <div class="field f-2"><div class="field-head"><label for="c1_of">Column or formula</label></div><input type="text" id="c1_of" name="c1_of" list="known" maxlength="4000" value="" class="mono" autocapitalize="off" spellcheck="false" placeholder="price * amount"></div>
+    <div class="field f-2"><div class="field-head"><label for="c1_name">Its name</label><small>Optional</small></div><input type="text" id="c1_name" name="c1_name" maxlength="60" value=""></div>
+    <div class="field"><div class="action-row"><button type="submit" name="_remove" value="columns.1" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column 2">Remove</button></div></div>
+  </div>
+  
+  <div class="card-body"><button type="submit" name="_add" value="columns" class="btn btn-secondary btn-sm" formnovalidate>Add a column</button></div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Only some rows, if you want</legend>
+  <p class="help-text empty-note">A row counts when every line is true for it, such as <code>total &gt; 10</code>.</p>
+  <div class="form-grid">
+  
+    <div class="field"><div class="field-head"><label for="w0_test">Filter 1</label></div><input type="text" id="w0_test" name="w0_test" maxlength="4000" value="" class="mono" autocapitalize="off" spellcheck="false"></div>
+  
+  <div class="field"><label><input type="checkbox" name="deleted"> Count deleted rows too</label></div>
+  </div>
+  <div class="card-body"><button type="submit" name="_add" value="only" class="btn btn-secondary btn-sm" formnovalidate>Add a filter</button></div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Only some groups, if you want</legend>
+  <p class="help-text empty-note">For an answer with totals. Ask by the names of its columns, such as <code>spent &gt; 100</code>.</p>
+  <div class="form-grid">
+  
+    <div class="field"><div class="field-head"><label for="h0_test">Filter of the groups 1</label></div><input type="text" id="h0_test" name="h0_test" maxlength="4000" value="" class="mono" autocapitalize="off" spellcheck="false"></div>
+  
+  </div>
+  <div class="card-body"><button type="submit" name="_add" value="having" class="btn btn-secondary btn-sm" formnovalidate>Add a filter of the groups</button></div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Order</legend>
+  <p class="help-text empty-note">By the names of the answer's columns. For "the top ten" choose the largest first, and 10 rows.</p>
+  <div class="form-grid">
+  
+    <div class="field f-3"><div class="field-head"><label for="o0_name">Sort by</label></div><input type="text" id="o0_name" name="o0_name" list="shown" maxlength="60" value=""></div>
+    <div class="field f-3"><div class="field-head"><label for="o0_desc">Which first</label></div><select id="o0_desc" name="o0_desc"><option value="0">The smallest, or A</option><option value="1">The largest, or the newest</option></select></div>
+  
+    <div class="field f-3"><div class="field-head"><label for="limit">Only the first rows</label><small>Optional</small></div><input type="text" inputmode="numeric" id="limit" name="limit" maxlength="9" value="" placeholder="All"></div>
+  </div>
+  <div class="card-body"><button type="submit" name="_add" value="order" class="btn btn-secondary btn-sm" formnovalidate>Sort by one more</button></div>
+</fieldset>
+
+<fieldset class="form-fieldset">
+  <legend>Save it as a summary table</legend>
+  <p class="help-text empty-note">It keeps the answer until the next refresh. Everyone you share it with sees the whole answer, also without a right to the tables behind it.</p>
+  <div class="form-grid">
+    <div class="field f-3"><div class="field-head"><label for="label">Name</label></div><input type="text" id="label" name="label" maxlength="200" value=""><p class="help-text">Such as Spent by customer.</p></div>
+    <div class="field f-3"><div class="field-head"><label for="name">Name in the database</label><small>Optional</small></div><input type="text" id="name" name="name" maxlength="60" value="" autocapitalize="off" spellcheck="false"><p class="help-text">Leave it empty to make it from the name. It starts with <code>ud_</code>.</p></div>
+  </div>
+</fieldset>
+
+
+</div>
+<div class="action-row form-submit-row">
+  <a class="btn btn-ghost" href="/">Cancel</a>
+  <button type="submit" name="act" value="look" class="btn btn-secondary">Look at the answer</button>
+  <button type="submit" name="act" value="save" class="btn btn-primary">Save it</button>
+</div>
+</form>

@@ -8,7 +8,7 @@
 
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Response};
 use axum::response::{IntoResponse as _, Redirect};
 use axum::Extension;
 use serde::Deserialize;
@@ -22,6 +22,7 @@ use crate::admin::totp_store::Stored;
 use crate::auth::login_throttle::CodeStep;
 use crate::auth::signed_cookie::PendingSecondFactor as Pending;
 use crate::auth::totp::TotpSecret;
+use crate::http::api_errors::ApiError;
 use crate::tenancy::{auth, operator_totp};
 
 const PENDING_COOKIE: &str = "rustango_op_totp";
@@ -131,13 +132,6 @@ fn code_url(next: &str) -> String {
     format!("/login/totp?next={}", urlencoding_lite(next))
 }
 
-/// Key for the rehash sealed in the pending cookie, apart from the session MAC.
-fn upgrade_key(state: &ConsoleState) -> String {
-    let key =
-        crate::auth::signed_cookie::sign(&state.session_secret, b"rustango-op-totp-rehash-v1");
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key)
-}
-
 /// The password matched: set the pending cookie and ask for the code.
 /// A rehash rides along encrypted; `code_submit` stores it.
 pub(super) fn challenge(
@@ -150,9 +144,7 @@ pub(super) fn challenge(
         Err(resp) => return resp,
     };
     let mut pending = Pending::new(&state.session_secret, oid, &op.password_hash);
-    pending.upgrade = op.upgrade().and_then(|new| {
-        crate::crypto::aead::encrypt_with(Some(&upgrade_key(state)), new.as_bytes(), TAG).ok()
-    });
+    pending.carry_upgrade(&state.session_secret, TAG, op.upgrade());
     let mut resp = Redirect::to(&code_url(next)).into_response();
     resp.headers_mut().append(
         header::SET_COOKIE,
@@ -166,27 +158,26 @@ pub(super) fn challenge(
 async fn pending_operator(
     state: &ConsoleState,
     headers: &HeaderMap,
-) -> Option<auth::PasswordVerified<auth::Operator>> {
+) -> Result<Option<auth::PasswordVerified<auth::Operator>>, crate::sql::ExecError> {
     use crate::core::Column as _;
-    use crate::sql::FetcherPool as _;
-    let pending = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
-        .and_then(|v| Pending::open(&state.session_secret, TAG, v))?;
-    let op = auth::Operator::objects()
+    let Some(pending) = crate::http::cookies::cookie_from_headers(headers, PENDING_COOKIE)
+        .and_then(|v| Pending::open(&state.session_secret, TAG, v))
+    else {
+        return Ok(None);
+    };
+    let Some(op) = auth::Operator::objects()
         .where_(auth::Operator::id.eq(pending.uid))
-        .fetch(&state.registry)
-        .await
-        .ok()?
-        .into_iter()
-        .next()?;
-    let upgrade = pending.upgrade.as_deref().and_then(|sealed| {
-        let new = crate::crypto::aead::decrypt_with(Some(&upgrade_key(state)), sealed, TAG).ok()?;
-        String::from_utf8(new).ok()
-    });
-    (op.active
+        .first(&state.registry)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let upgrade = pending.carried_upgrade(&state.session_secret, TAG);
+    let holds = op.active
         && pending
             .pwf
-            .matches(&state.session_secret, &op.password_hash))
-    .then(|| auth::PasswordVerified::resume(op, upgrade))
+            .matches(&state.session_secret, &op.password_hash);
+    Ok(holds.then(|| auth::PasswordVerified::resume(op, upgrade)))
 }
 
 fn expired(next: &str) -> Response<Body> {
@@ -276,8 +267,10 @@ pub(super) async fn code_form(
     messages: Option<Extension<flash::Messages>>,
 ) -> Response<Body> {
     let next = sanitize_next(q.next.as_deref());
-    let Some(op) = pending_operator(&state, &headers).await else {
-        return expired(&next);
+    let op = match pending_operator(&state, &headers).await {
+        Ok(Some(op)) => op,
+        Ok(None) => return expired(&next),
+        Err(e) => return ApiError::page_outage("operator_console::totp", &e),
     };
     let messages = messages.map(|Extension(m)| m).unwrap_or_default();
     let mut ctx = Context::new();
@@ -299,12 +292,7 @@ pub(super) async fn code_form(
         // Unenrolled meanwhile, under an optional policy: start over.
         Ok(Owed::Nothing) => return expired(&next),
         Err(e) => {
-            tracing::error!(target: LOG, error = %e, "cannot read the operator's TOTP device");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "login temporarily unavailable",
-            )
-                .into_response();
+            return ApiError::page_outage("cannot read the operator's TOTP device", &e);
         }
     }
     no_store(render(&state, "op_login_totp.html", &ctx))
@@ -326,77 +314,60 @@ pub(super) async fn code_submit(
     crate::http::Form(form): crate::http::Form<CodeInput>,
 ) -> Response<Body> {
     use crate::auth::login_throttle::LoginScope;
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
+    use crate::orm::signals::auth::AuthFailureReason;
     let next = sanitize_next(form.next.as_deref());
-    let Some(op) = pending_operator(&state, &headers).await else {
-        return expired(&next);
+    let op = match pending_operator(&state, &headers).await {
+        Ok(Some(op)) => op,
+        Ok(None) => return expired(&next),
+        Err(e) => return ApiError::page_outage("operator_console::totp", &e),
     };
     let oid = match super::operator_id(&op) {
         Ok(id) => id,
         Err(resp) => return resp,
     };
     // The same lock and limits as the password step.
-    let attempt = match crate::auth::login_throttle::shared()
-        .begin(&LoginScope::Operator, &ip, &op.username)
-        .await
-    {
+    let door = super::login_door(&extensions, &headers, "/login/totp");
+    let scope = LoginScope::Operator;
+    let attempt = match door.begin(&scope, &ip, &op.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
     let code = form.totp_code.as_deref().unwrap_or("").trim();
-    let (accepted, enrolled) = match owed(&state, &op).await {
+    let (checked, enrolled) = match owed(&state, &op).await {
         Ok(Owed::Code(device)) => {
-            let ok = !code.is_empty()
-                && operator_totp::redeem(&state.registry, oid, &device, code)
-                    .await
-                    .unwrap_or(false);
-            (ok, false)
+            let redeem = operator_totp::redeem(&state.registry, oid, &device, code);
+            (attempt.check_code(code, redeem).await, false)
         }
         Ok(Owed::Enrollment) => {
-            let pending = operator_totp::pending(&state.registry, oid)
-                .await
-                .ok()
-                .flatten();
-            let ok = match (&pending, code.is_empty()) {
-                (Some(s), false) => operator_totp::confirm(&state.registry, oid, s, code)
-                    .await
-                    .unwrap_or(false),
-                _ => false,
+            let confirm = async {
+                match operator_totp::pending(&state.registry, oid).await? {
+                    Some(s) => operator_totp::confirm(&state.registry, oid, &s, code).await,
+                    None => Ok(false),
+                }
             };
-            (ok, true)
+            (attempt.check_code(code, confirm).await, true)
         }
         Ok(Owed::Nothing) => {
             drop(attempt);
             return expired(&next);
         }
         Err(e) => {
-            tracing::error!(target: LOG, error = %e, "cannot read the operator's TOTP device");
             drop(attempt);
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "login temporarily unavailable",
-            )
-                .into_response();
+            return ApiError::page_outage("cannot read the operator's TOTP device", &e);
         }
     };
-    let meta = meta_from_parts(&extensions, &headers, Some("/login/totp"));
+    let (attempt, accepted) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return ApiError::page_outage("operator_console::totp", &e),
+    };
     attempt
         .settle_code(Some(accepted), code, CodeStep::SignIn)
         .await;
     if !accepted {
         if !code.is_empty() {
             audit(&state, &op, "totp_failed", "login").await;
-            send_user_login_failed(UserLoginFailedContext {
-                source: "operator",
-                attempted_username: Some(op.username.clone()),
-                reason: AuthFailureReason::InvalidCredentials,
-                request: meta,
-                // Operators live in the registry, outside any tenant.
-                tenant: None,
-            })
-            .await;
+            door.failed(&op.username, AuthFailureReason::InvalidCredentials)
+                .await;
         }
         let message = if code.is_empty() {
             "Enter the 6-digit code from your authenticator app."
@@ -409,7 +380,7 @@ pub(super) async fn code_submit(
         audit(&state, &op, "totp_enroll", "login").await;
     }
     let op = op.complete(&state.registry).await;
-    let mut resp = start_session(&state, &op, &next, meta).await;
+    let mut resp = start_session(&state, &op, &next, door.request).await;
     resp.headers_mut()
         .append(header::SET_COOKIE, pending_cookie("", 0));
     resp
@@ -459,7 +430,7 @@ pub(super) async fn account_form(
             Ok(secret) => account_page(&state, &op, false, Some(&secret), None, None),
             Err(msg) => account_page(&state, &op, false, None, Some(msg), None),
         },
-        Err(e) => super::server_error("operator_console::totp", &e),
+        Err(e) => ApiError::page_outage("operator_console::totp", &e),
     }
 }
 
@@ -499,14 +470,22 @@ pub(super) async fn account_confirm(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let Ok(Some(pending)) = operator_totp::pending(&state.registry, oid).await else {
-        attempt.prompted().await;
-        return account_form(State(state), Extension(op)).await;
+    let pending = match operator_totp::pending(&state.registry, oid).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            attempt.prompted().await;
+            return account_form(State(state), Extension(op)).await;
+        }
+        Err(e) => {
+            attempt.prompted().await;
+            return ApiError::page_outage("operator_console::totp", &e);
+        }
     };
-    let ok = !code.is_empty()
-        && operator_totp::confirm(&state.registry, oid, &pending, code)
-            .await
-            .unwrap_or(false);
+    let confirm = operator_totp::confirm(&state.registry, oid, &pending, code);
+    let (attempt, ok) = match attempt.check_code(code, confirm).await {
+        Ok(checked) => checked,
+        Err(e) => return ApiError::page_outage("operator_console::totp", &e),
+    };
     attempt.settle_code(Some(ok), code, CodeStep::Account).await;
     if !ok {
         if !code.is_empty() {
@@ -556,13 +535,14 @@ pub(super) async fn account_disable(
         }
         Err(e) => {
             drop(attempt);
-            return super::server_error("operator_console::totp", &e);
+            return ApiError::page_outage("operator_console::totp", &e);
         }
     };
-    let ok = !code.is_empty()
-        && operator_totp::redeem(&state.registry, oid, &device, code)
-            .await
-            .unwrap_or(false);
+    let redeem = operator_totp::redeem(&state.registry, oid, &device, code);
+    let (attempt, ok) = match attempt.check_code(code, redeem).await {
+        Ok(checked) => checked,
+        Err(e) => return ApiError::page_outage("operator_console::totp", &e),
+    };
     attempt.settle_code(Some(ok), code, CodeStep::Account).await;
     if !ok {
         if !code.is_empty() {
@@ -589,7 +569,7 @@ pub(super) async fn account_disable(
                 None,
             )
         }
-        Err(e) => return super::server_error("operator_console::totp", &e),
+        Err(e) => return ApiError::page_outage("operator_console::totp", &e),
     }
     audit(&state, &op, "totp_disable", "account").await;
     account_page(

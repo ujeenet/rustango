@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rustango
+      POSTGRES_PASSWORD: rustango
+      POSTGRES_DB: whc_registry
+    # Without this the data lives in the container's writable layer, so
+    # `docker compose down` deletes your development database and `up`
+    # hands back an empty one, with nothing said either way.
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      # Loopback only: the password above is public.
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rustango -d whc_registry"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+volumes:
+  postgres-data:

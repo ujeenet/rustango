@@ -21,7 +21,8 @@ default-run = "platform_commerce_saas"
 # Serializer / embed_migrations / main), so you do NOT need to depend
 # on `rustango-macros` directly. Use `rustango::Model` etc.
 rustango = { path = "../..", default-features = false, features = ["batteries", "tenancy", "admin-sso", "cache-redis", "cache-page"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net"] }
+rustango-telemetry = { path = "../../../rustango-telemetry" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net", "time"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "form", "query"] }
 tower = { version = "0.5", features = ["util"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,8 +43,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # e.g. `cargo run --no-default-features --features sqlite,mimalloc`.
 [features]
 default = ["postgres", "mimalloc"]
-postgres = ["rustango/postgres"]
-sqlite = ["rustango/sqlite"]
-mysql = ["rustango/mysql"]
+postgres = ["rustango/postgres", "rustango-telemetry/postgres"]
+sqlite = ["rustango/sqlite", "rustango-telemetry/sqlite"]
+mysql = ["rustango/mysql", "rustango-telemetry/mysql"]
 # mimalloc as the global allocator (src/main.rs); drop it to use the system one.
 mimalloc = ["dep:mimalloc"]

@@ -639,7 +639,7 @@ async fn an_existing_schema_is_not_adopted(pool: &Pool) {
             .await
             .expect_err("create_tenant adopted the schema");
         assert!(err.to_string().contains("already exists"), "{err}");
-        assert!(err.to_string().contains("DROP SCHEMA"), "{err}");
+        assert!(!err.to_string().contains("DROP"), "{err}");
         assert!(env.org("adopt").await.is_none());
 
         let r = typed!(env.registry, p => provision_tenant(&p, &env.url, &dir, &schema_request("adopt2", "app", None), None).await);

@@ -332,36 +332,77 @@ pub async fn upgrade_stored_hash(
     password: &str,
     stored: &str,
 ) -> String {
-    let upgrade = rehash_async(password, stored).await;
+    let upgrade = rehash_async(password, stored).await.map(|hash| Upgrade {
+        hash,
+        password: Some(password.to_owned()),
+    });
     store_upgrade(pool, model, id, stored, upgrade).await
 }
 
-/// Store a login's `upgrade` (from [`verify_login`]) over `stored` on row
-/// `id`; the hash now in force.
+/// A fresh hash a login stores over a weak one, once every factor has passed.
+/// No `Debug`: it holds the password, to judge a hash stored meanwhile.
+pub(crate) struct Upgrade {
+    hash: String,
+    /// `None` when the hash came back from a code step's cookie.
+    password: Option<String>,
+}
+
+impl Upgrade {
+    /// The upgrade [`verify_login`]'s `outcome` asks for, if any.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn of(
+        outcome: &crate::auth::password_hashers::VerifyOutcome,
+        password: &str,
+    ) -> Option<Self> {
+        outcome.rehash().map(|hash| Self {
+            hash: hash.to_owned(),
+            password: Some(password.to_owned()),
+        })
+    }
+
+    /// An upgrade carried across the code step, without the password.
+    #[cfg(all(feature = "totp", feature = "tenancy"))]
+    pub(crate) fn carried(hash: String) -> Self {
+        Self {
+            hash,
+            password: None,
+        }
+    }
+
+    #[cfg(all(feature = "tenancy", any(feature = "totp", feature = "postgres")))]
+    pub(crate) fn hash(&self) -> &str {
+        &self.hash
+    }
+}
+
+/// Store a login's `upgrade` over `stored` on row `id`; the hash now in force.
 pub(crate) async fn store_upgrade(
     pool: &crate::sql::Pool,
     model: &'static crate::core::ModelSchema,
     id: i64,
     stored: &str,
-    upgrade: Option<String>,
+    upgrade: Option<Upgrade>,
 ) -> String {
-    match upgrade {
-        Some(new) => store_rehash(pool, model, id, stored, new).await,
-        None => stored.to_owned(),
-    }
+    let Some(up) = upgrade else {
+        return stored.to_owned();
+    };
+    let q = rehash_update(model, id, stored, &up.hash, None);
+    let applied = crate::sql::update_pool(&q, pool).await;
+    rehash_applied(applied, stored_hash(pool, model, id), model, id, stored, up).await
 }
 
-/// Store `new` over `stored` on row `id`; the hash now in force.
-pub(crate) async fn store_rehash(
-    pool: &crate::sql::Pool,
+/// The password hash row `id` holds now.
+pub(crate) async fn stored_hash<'c, E: crate::sql::SqlExecutor<'c>>(
+    exec: E,
     model: &'static crate::core::ModelSchema,
     id: i64,
-    stored: &str,
-    new: String,
-) -> String {
-    let q = rehash_update(model, id, stored, &new, None);
-    let applied = crate::sql::update_pool(&q, pool).await;
-    rehash_applied(applied, model, id, stored, new)
+) -> Result<Option<String>, crate::sql::ExecError> {
+    let Some(field) = model.field_by_column("password_hash") else {
+        return Ok(None);
+    };
+    let q = crate::core::SelectQuery::by_pk(model, "id", crate::core::SqlValue::I64(id));
+    let row = crate::sql::one_row_as_json_on(exec, &q, &[field]).await?;
+    Ok(row.and_then(|r| r.get(field.name)?.as_str().map(str::to_owned)))
 }
 
 /// A password change: store `new` over `old` and stamp `password_changed_at`,
@@ -430,19 +471,39 @@ pub(crate) fn rehash_unsaved(e: crate::sql::UnsavedRow) {
     tracing::warn!(target: "rustango::passwords", error = %e, "cannot store the upgraded password hash");
 }
 
-/// The hash in force after running [`rehash_update`].
-pub(crate) fn rehash_applied<E: std::fmt::Display>(
+/// The hash in force after running [`rehash_update`]. Where another write came
+/// first, `now` reads what it stored: the hash of a login at the same time still
+/// fits the password. A changed password keeps `stored`, which signs nobody in.
+pub(crate) async fn rehash_applied<E: std::fmt::Display>(
     applied: Result<u64, E>,
+    now: impl std::future::Future<Output = Result<Option<String>, crate::sql::ExecError>>,
     model: &'static crate::core::ModelSchema,
     id: i64,
     stored: &str,
-    new: String,
+    up: Upgrade,
 ) -> String {
+    let warn = |e: &dyn std::fmt::Display, what: &str| {
+        tracing::warn!(target: "rustango::passwords", table = model.table, id, error = %e, "{what}");
+    };
     match applied {
-        Ok(1) => new,
-        Ok(_) => stored.to_owned(),
+        Ok(1) => return up.hash,
+        Ok(_) => {}
         Err(e) => {
-            tracing::warn!(target: "rustango::passwords", table = model.table, id, error = %e, "cannot store the upgraded password hash");
+            warn(&e, "cannot store the upgraded password hash");
+            return stored.to_owned();
+        }
+    }
+    let Some(password) = up.password else {
+        return stored.to_owned();
+    };
+    match now.await {
+        Ok(Some(now)) => match verify_login(&password, &now).await {
+            Ok(outcome) if outcome.is_match() => now,
+            _ => stored.to_owned(),
+        },
+        Ok(None) => stored.to_owned(),
+        Err(e) => {
+            warn(&e, "cannot read the password hash stored meanwhile");
             stored.to_owned()
         }
     }

@@ -3,7 +3,7 @@
 {% block breadcrumbs %}
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
-    <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
+    <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>{% if lister is defined and lister %}<li><a href="{{ admin_prefix }}/{{ lister.table }}">{{ lister.label }}</a></li>{% endif %}
   </ol>
 </nav>
 {% endblock breadcrumbs %}
@@ -53,7 +53,7 @@
     {% endfor %}
 {% endblock topbar_actions %}
 {% block body %}
-{% set selectable = actions and actions | length > 0 and not read_only %}
+{% set selectable = actions and actions | length > 0 %}
 {% set has_rail = (facets and facets | length > 0) or (custom_filters and custom_filters | length > 0) %}
 <div class="list-shell{% if not has_rail %} no-rail{% endif %}">
 <section class="card list-card list-main" aria-label="{{ model.label_plural | default(value=model.name) }}">

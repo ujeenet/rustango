@@ -37,12 +37,12 @@ mod compiled;
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
 mod dialect;
-mod error;
+pub(crate) mod error;
 pub(crate) mod executor;
 mod foreign_key;
 mod geometry;
 mod hstore;
-mod literal;
+pub(crate) mod literal;
 pub mod m2m;
 #[cfg(feature = "tenancy")]
 pub(crate) mod tenant_conn;
@@ -116,6 +116,11 @@ pub(crate) use writers::compile_insert_lock;
 pub(crate) use writers::queue::compile_value_rows;
 #[doc(hidden)]
 pub use writers::DeletePlan;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use writers::{
+    compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
+    inline_query, routines, COLUMN_SLOT,
+};
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
@@ -146,12 +151,13 @@ pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
 #[cfg(feature = "_axum")]
 pub(crate) use error::note_stale;
-#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
-pub(crate) use error::watch_stale;
 #[cfg(feature = "admin")]
 pub(crate) use error::ViolatedKey;
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use error::{broken_rule_here, watch_stale};
 pub(crate) use error::{
-    driver_message, from_driver, is_permission_denied, is_transient_driver, retry_error,
+    driver_message, from_driver, is_outage_driver, is_permission_denied, is_transient_driver,
+    retry_error,
 };
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
@@ -216,7 +222,7 @@ pub(crate) use executor::{commit_then, AfterCommit};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
 #[cfg(feature = "_dynmodels")]
-pub(crate) use executor::rows_as_json_strict_on;
+pub(crate) use executor::cells_as_json_strict_on;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
@@ -256,6 +262,8 @@ pub use executor::{
     MaybeSqliteScalar,
 };
 // For the framework modules that open joined writes or read through the executor.
+#[cfg(feature = "passwords")]
+pub(crate) use executor::one_row_as_json_on;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use executor::run_on;
 #[cfg(any(
@@ -329,16 +337,20 @@ pub use mysql::MySql;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
-#[cfg(feature = "_dynmodels")]
-pub(crate) use pool::tenant_schema_of;
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) use pool::within;
 pub(crate) use pool::PoolId;
 #[cfg(any(feature = "_dynmodels", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use pool::STEP_TIMEOUT;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
+#[cfg(feature = "_dynmodels")]
+pub(crate) use pool::{tenant_of, tenant_schema_of};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

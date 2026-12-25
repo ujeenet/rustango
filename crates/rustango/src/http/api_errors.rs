@@ -209,10 +209,25 @@ impl ApiError {
 
     /// A failed read of something the request needs: a [`logged`](Self::logged)
     /// `503` with `Retry-After: 1`.
-    #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
+    #[cfg(any(
+        feature = "admin",
+        feature = "template_views",
+        feature = "tenancy",
+        feature = "sessions"
+    ))]
     #[must_use]
     pub(crate) fn outage(context: &str, cause: impl std::fmt::Display) -> Self {
         Self::logged(StatusCode::SERVICE_UNAVAILABLE, context, cause).with_retry_after(1)
+    }
+
+    /// The same for a page. Used where a second factor cannot be checked: the
+    /// answer is always "try again", never a refusal of the code.
+    #[cfg(any(
+        feature = "tenancy",
+        all(feature = "admin", any(feature = "totp", feature = "sso"))
+    ))]
+    pub(crate) fn page_outage(context: &str, cause: impl std::fmt::Display) -> Response {
+        crate::http::error_pages::with_page_words(Self::outage(context, cause).into_response())
     }
 
     /// A failed database call: a lost conflict (deadlock, lock timeout,
@@ -222,14 +237,8 @@ impl ApiError {
     /// refuses `rejected`, the rest a `500`. Driver text is logged, not sent.
     #[must_use]
     pub(crate) fn database(context: &str, e: &crate::sql::ExecError, rejected: StatusCode) -> Self {
-        crate::sql::note_stale(e);
-        if e.is_transient() || e.is_lock_wait() {
-            tracing::warn!(target: "rustango::error", context, error = %e, "lost a conflict; answered 503");
-            return Self::unavailable("conflict, try again", 1);
-        }
-        if e.is_outage() {
-            tracing::error!(target: "rustango::error", context, error = %e, "database away; answered 503");
-            return Self::unavailable("the database is not available, try again", 1);
+        if let Some(later) = Self::try_later(context, e) {
+            return later;
         }
         let status = if e.is_unique_violation() {
             StatusCode::CONFLICT
@@ -241,10 +250,86 @@ impl ApiError {
         if status.is_server_error() {
             return Self::logged(status, context, e);
         }
-        Self::from_status(
-            status,
-            crate::error::body::client_error_body(context, e, true),
-        )
+        let logged = crate::error::body::client_error_body(context, e, true);
+        #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+        if let Some(rule) = crate::sql::broken_rule_here(e) {
+            return Self::broken_rule(&rule.columns, rule.message(), status);
+        }
+        Self::from_status(status, logged)
+    }
+
+    /// A value the client sent breaks a rule of the table. A rule of one column
+    /// is that field's error, as a refused choice is; else `status`.
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    pub(crate) fn broken_rule(columns: &[String], message: String, status: StatusCode) -> Self {
+        let [column] = columns else {
+            return Self::from_status(status, message);
+        };
+        Self::field(column, message)
+    }
+
+    /// The `422` for the errors of a form, by field.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn invalid(errs: &crate::forms::FormErrors) -> Self {
+        Self::validation("invalid input").with_details(errs.to_details())
+    }
+
+    /// [`Self::invalid`] with one error.
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    pub(crate) fn field(name: &str, message: String) -> Self {
+        let mut errs = crate::forms::FormErrors::default();
+        errs.add(name, message);
+        Self::invalid(&errs)
+    }
+
+    /// The `503` for an error that carries a lost conflict or a database that
+    /// is away; `None` for any other.
+    pub(crate) fn try_later<E>(context: &str, e: &E) -> Option<Self>
+    where
+        E: crate::sql::RetryError + std::fmt::Display,
+    {
+        let exec = e.exec_error();
+        if let Some(exec) = exec {
+            crate::sql::note_stale(exec);
+        }
+        if e.is_transient() || exec.is_some_and(crate::sql::ExecError::is_lock_wait) {
+            tracing::warn!(target: "rustango::error", context, error = %e, "lost a conflict; answered 503");
+            return Some(Self::unavailable("conflict, try again", 1));
+        }
+        if e.__is_outage() {
+            tracing::error!(target: "rustango::error", context, error = %e, "database away; answered 503");
+            return Some(Self::unavailable(
+                "the database is not available, try again",
+                1,
+            ));
+        }
+        None
+    }
+
+    /// A failure the client did not cause: [`Self::try_later`], else a logged `500`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn fault<E>(context: &str, e: &E) -> Self
+    where
+        E: crate::sql::RetryError + std::fmt::Display,
+    {
+        Self::try_later(context, e)
+            .unwrap_or_else(|| Self::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e))
+    }
+
+    /// The same for a page: its `500` is plain text.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
+    pub(crate) fn page_fault<E>(context: &str, e: &E) -> Response
+    where
+        E: crate::sql::RetryError + std::fmt::Display,
+    {
+        match Self::try_later(context, e) {
+            Some(later) => crate::http::error_pages::with_page_words(later.into_response()),
+            None => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body::server_error_body(context, e),
+            )
+                .into_response(),
+        }
     }
 
     /// Reword the message, such as to name the bulk entry it is about.
@@ -433,7 +518,7 @@ impl ApiError {
 
     /// An extractor's rejection: its plain-text body as before, tagged.
     /// The tag's message is capped, since it can quote the request.
-    #[cfg(any(feature = "admin", feature = "template_views"))]
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "csrf"))]
     pub(crate) fn rejection(status: StatusCode, text: &str) -> Response {
         let cap = crate::http::error_pages::MAX_MESSAGE_BYTES;
         let short = match text.char_indices().find(|(i, _)| *i >= cap) {
@@ -444,6 +529,17 @@ impl ApiError {
             (status, text.to_owned()).into_response(),
             Self::from_status(status, short.trim()),
         )
+    }
+
+    /// A request body that did not arrive; one over the limit is said in words
+    /// a visitor reads.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "csrf"))]
+    pub(crate) fn refused_body(status: StatusCode, text: &str) -> Response {
+        let text = match status {
+            StatusCode::PAYLOAD_TOO_LARGE => "This is too large to send. Send less at once.",
+            _ => text,
+        };
+        Self::rejection(status, text)
     }
 
     /// Render the error as JSON, without building a response.

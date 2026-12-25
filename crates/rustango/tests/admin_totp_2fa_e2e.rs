@@ -16,6 +16,8 @@ use rustango::admin::{totp_store, AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::auth::totp::TotpSecret;
 use rustango::sql::{FetcherPool as _, Pool};
+#[path = "support/refuse_updates.rs"]
+mod refuse_updates;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
@@ -472,6 +474,49 @@ async fn wrong_reenroll_codes_lock_the_account() {
         r.status(),
         StatusCode::TOO_MANY_REQUESTS,
         "a locked account must refuse even the right code"
+    );
+}
+
+/// A database that cannot check the code says "try again" at sign-in and on
+/// the account page: no lock, no audit row, and the code still works.
+#[tokio::test]
+async fn a_failing_database_does_not_judge_the_code() {
+    let (pool, _alice) = seed().await;
+    rustango::orm::audit::ensure_table(&pool).await.unwrap();
+    let (id, secret) = enrolled_user(&pool, "olga").await;
+    let app = router(pool.clone());
+    let csrf = fetch_csrf(&app).await;
+    let now = unix_now();
+    let first = rustango::auth::totp::generate_at(&secret, now, Default::default());
+    let session = session_cookie(&app, &csrf, "olga", &first).await;
+    let next = rustango::auth::totp::generate_at(&secret, now + 30, Default::default());
+    let password = secrets::password("correct horse");
+    let before = failed_rows(&pool, id).await;
+
+    refuse_updates::refuse_updates(&pool, "rustango_admin_totp", true).await;
+    for _ in 0..4 {
+        let (status, issued) = login(&app, &csrf, "olga", &password, &next).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!issued);
+    }
+    for (path, body) in [("/account/totp", "&reset=1"), ("/account/totp/disable", "")] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("{PREFIX}{path}"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("rustango_csrf={csrf}; {session}"))
+            .body(Body::from(format!("_csrf={csrf}{body}&totp_code={next}")))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(resp.headers().contains_key(header::RETRY_AFTER), "{path}");
+    }
+    refuse_updates::refuse_updates(&pool, "rustango_admin_totp", false).await;
+    assert_eq!(failed_rows(&pool, id).await, before);
+    let (status, issued) = login(&app, &csrf, "olga", &password, &next).await;
+    assert!(
+        issued,
+        "the code was burned or the account locked: {status}"
     );
 }
 

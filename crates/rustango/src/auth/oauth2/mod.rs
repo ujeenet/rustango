@@ -112,6 +112,16 @@ pub enum OAuthError {
 
 #[cfg(feature = "oauth2")]
 impl OAuthError {
+    /// The sign-in itself was bad, not the provider or its settings.
+    #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
+    pub(crate) fn is_refusal(&self) -> bool {
+        match self {
+            Self::StateMismatch | Self::FlowExpired | Self::MissingField(_) => true,
+            Self::BadStatus { status, .. } => matches!(status, 400..=499) && *status != 429,
+            _ => false,
+        }
+    }
+
     fn transport(e: &reqwest::Error) -> Self {
         Self::Http(crate::http::reqwest::chain(e))
     }

@@ -481,15 +481,23 @@ pub(crate) async fn reset_in<M: DeviceTable>(
     crate::sql::delete_pool(&del, pool).await
 }
 
-/// Fetch the device row for `user_id`, if any.
+/// Fetch the device row for `user_id`, if any. A failed read is `None` too,
+/// so never decide "no second factor" from it.
 pub async fn device(pool: &Pool, user_id: i64) -> Option<AdminTotp> {
+    device_checked(pool, user_id).await.ok().flatten()
+}
+
+/// The device row for `user_id`; a failed read is an error.
+pub(crate) async fn device_checked(
+    pool: &Pool,
+    user_id: i64,
+) -> Result<Option<AdminTotp>, crate::sql::ExecError> {
     use crate::sql::FetcherPool as _;
-    AdminTotp::objects()
+    let rows = AdminTotp::objects()
         .filter("user_id", user_id)
         .fetch(pool)
-        .await
-        .ok()
-        .and_then(|rows| rows.into_iter().next())
+        .await?;
+    Ok(rows.into_iter().next())
 }
 
 /// The user's confirmed TOTP secret, decoded. A read failure is an error rather than

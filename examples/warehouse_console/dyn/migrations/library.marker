@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "crate": "rustango-dynmodels",
+  "version": "0.1.0",
+  "app": "dyn",
+  "tables": {
+    "dyn_change": "0001_initial",
+    "dyn_function": "0004_create_table_dyn_function",
+    "dyn_import": "0002_create_table_dyn_import",
+    "dyn_refresh": "0003_views_and_uploads",
+    "dyn_table": "0001_initial",
+    "dyn_upload": "0003_views_and_uploads"
+  },
+  "files": [
+    {
+      "id": "0001_initial",
+      "checksum": "fc1cef193e42e7abc0f04ad4b3644087d8137be843219c591d1a8f6f9298689e"
+    },
+    {
+      "id": "0002_create_table_dyn_import",
+      "checksum": "cfa948c3b93b84f54f363ed7d314c7d0bc7293261da9cf34bc59d45da210ac08"
+    },
+    {
+      "id": "0003_views_and_uploads",
+      "checksum": "baa5adc579ef64a19ca6050452d733767bb730bbd598303f426bda5cdec68a13"
+    },
+    {
+      "id": "0004_create_table_dyn_function",
+      "checksum": "9621b4fdf5f2a8eae8b0c73cc514d12de3f02152f9af43e376bcf2d98cd9fd6e"
+    }
+  ]
+}

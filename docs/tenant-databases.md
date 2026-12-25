@@ -446,6 +446,11 @@ on, and names the database or schema checks refuse, such as `public` or
 `postgres`: `Public` becomes `public-2`. When the host comes from the slug, it
 also skips a slug whose host another tenant already has.
 
+Two people can create "Acme" in the same second. Both get a tenant: the second
+one's slug becomes `acme-2`, and the progress shows it. If you typed the slug
+yourself, the second create is refused as taken and nothing of the first is
+touched. In code, that is `TenancyError::Taken`.
+
 Code: `ProvisionRequest::named("Café Ünïon")`.
 
 **The default server.** A request that names no server uses:

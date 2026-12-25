@@ -320,3 +320,27 @@ mod b_a17e5da3 {
         Ok(DynTables::allow(&[("events", &["id", "status"])])?.view(events))
     }
 }
+
+// use rustango_dynmodels::{Console, DynModelError};
+mod b_e3a641c5 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{Console, DynModelError};
+
+    /// Call it once, before the server starts.
+    pub fn admin_pages() -> Result<(), DynModelError> {
+        // Every table made here gets a name that starts with `ud_`.
+        Console::new("ud_")?.install()
+    }
+}
+
+// use rustango_dynmodels::{DynIdent, DynModel, DynModelError, ReflectOptions};
+mod b_727f3954 {
+    use crate::prelude::*;
+    use rustango_dynmodels::{DynIdent, DynModel, DynModelError, ReflectOptions};
+
+    pub async fn parts(pool: &rustango::sql::Pool) -> Result<DynModel, DynModelError> {
+        // Log the price and the stock. `audit_all()` logs every column.
+        let options = ReflectOptions::default().audit(&["price", "stock"]);
+        DynModel::reflect_with(&DynIdent::new("parts")?, options, pool).await
+    }
+}

@@ -2,6 +2,26 @@
 
 use crate::core::QueryError;
 
+/// One rule of a table in words, for the person whose row breaks it. Passed
+/// with each request: a text that people type is never leaked.
+#[cfg(feature = "_dynmodels")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleText {
+    /// The constraint's name in the database.
+    pub name: String,
+    pub says: String,
+    /// The columns it is about.
+    pub columns: Vec<String>,
+}
+
+#[cfg(feature = "_dynmodels")]
+impl RuleText {
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!("This breaks the rule {}.", self.says)
+    }
+}
+
 /// Raised while lowering a `SelectQuery` to a parameterized statement.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -31,6 +51,16 @@ pub enum SqlError {
     #[error("typed JSON path: {reason}")]
     #[non_exhaustive]
     TypedJsonPath { reason: &'static str },
+
+    /// A total or group key whose arithmetic gives another result per backend.
+    #[error("total or group key: {reason}")]
+    #[non_exhaustive]
+    Arithmetic { reason: &'static str },
+
+    /// A [`bucket`](crate::core::funcs::bucket) over something it cannot cut.
+    #[error("date bucket: {reason}")]
+    #[non_exhaustive]
+    DateBucket { reason: &'static str },
 
     /// `Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`.
     #[error("`Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`")]
@@ -315,6 +345,14 @@ macro_rules! retry_error {
                     _ => false,
                 }
             }
+
+            fn __is_outage(&self) -> bool {
+                match self {
+                    $(Self::$v(e) => $crate::sql::RetryError::__is_outage(e),)+
+                    $(Self::$driver(e) => $crate::sql::is_outage_driver(e),)?
+                    _ => false,
+                }
+            }
         }
     };
 }
@@ -578,7 +616,12 @@ pub(crate) enum Refusal {
     Check,
 }
 
-#[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
+#[cfg(any(
+    feature = "template_views",
+    feature = "admin",
+    feature = "tenancy",
+    feature = "_dynmodels"
+))]
 impl Refusal {
     /// A plain message for the refused write; never the driver's text.
     pub(crate) const fn message(self) -> &'static str {
@@ -647,7 +690,54 @@ fn violated_key_in(msg: &str) -> Option<ViolatedKey> {
     }
 }
 
+/// The check in a SQLite (`CHECK constraint failed: x`), MySQL (`Check
+/// constraint 'x' is violated.`) or MariaDB (``CONSTRAINT `x` failed for …``) message.
+#[cfg(feature = "_dynmodels")]
+fn violated_check_in(msg: &str) -> Option<&str> {
+    if let Some(name) = msg.strip_prefix("CHECK constraint failed: ") {
+        return Some(name);
+    }
+    let (rest, end) = match msg.strip_prefix("Check constraint '") {
+        Some(rest) => (rest, '\''),
+        None => (msg.strip_prefix("CONSTRAINT `")?, '`'),
+    };
+    rest.split_once(end).map(|(name, _)| name)
+}
+
 impl ExecError {
+    /// The one of `rules` that refused the write.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn broken_rule<'r>(&self, rules: &'r [RuleText]) -> Option<&'r RuleText> {
+        if self.refusal() != Some(Refusal::Check) {
+            return None;
+        }
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return None;
+        };
+        let name = db
+            .constraint()
+            .or_else(|| violated_check_in(db.message()))?;
+        rules.iter().find(|r| r.name == name)
+    }
+
+    /// Why the values of a row were refused, for people; `None` for any other
+    /// error. `rules` are those of its table.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn refused_values(&self, rules: &[RuleText]) -> Option<String> {
+        if !self.is_refused_value() {
+            return None;
+        }
+        if let Some(rule) = self.broken_rule(rules) {
+            return Some(rule.message());
+        }
+        let words = self.refusal().map(Refusal::message);
+        Some(
+            words
+                .unwrap_or("A value does not fit its column.")
+                .to_owned(),
+        )
+    }
+
     /// For derive-generated code; not public API.
     #[doc(hidden)]
     #[must_use]
@@ -682,7 +772,12 @@ impl ExecError {
     }
 
     /// A delete refused because other rows still point at the row.
-    #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
+    #[cfg(any(
+        feature = "template_views",
+        feature = "admin",
+        feature = "tenancy",
+        feature = "_dynmodels"
+    ))]
     pub(crate) fn is_still_referenced(&self) -> bool {
         self.refusal() == Some(Refusal::ForeignKey)
     }
@@ -732,6 +827,44 @@ impl ExecError {
         match db.constraint() {
             Some(name) => Some(ViolatedKey::Named(name.to_owned())),
             None => violated_key_in(db.message()),
+        }
+    }
+
+    /// The columns of the unique key that refused the write; empty when it is
+    /// not one of `model`'s.
+    #[cfg(feature = "admin")]
+    pub(crate) fn clashing_columns(
+        &self,
+        model: &'static crate::core::ModelSchema,
+    ) -> Vec<&'static str> {
+        let pk = || model.primary_key().map(|f| f.column);
+        match self.violated_key() {
+            Some(ViolatedKey::Columns(names)) => {
+                let known: Option<Vec<_>> = names
+                    .iter()
+                    .map(|c| model.field_by_column(c).map(|f| f.column))
+                    .collect();
+                known.unwrap_or_default()
+            }
+            Some(ViolatedKey::Primary) => pk().into_iter().collect(),
+            Some(ViolatedKey::Named(name)) => {
+                if let Some(index) = model.indexes.iter().find(|i| i.unique && i.name == name) {
+                    return index.columns.to_vec();
+                }
+                // MySQL names an inline UNIQUE after its column.
+                let of_field = model.fields.iter().find(|f| {
+                    f.unique
+                        && (f.column == name
+                            || crate::migrate::ddl::unique_constraint_name(model.table, f.column)
+                                == name)
+                });
+                match of_field {
+                    Some(f) => vec![f.column],
+                    None if name == format!("{}_pkey", model.table) => pk().into_iter().collect(),
+                    None => Vec::new(),
+                }
+            }
+            None => Vec::new(),
         }
     }
 
@@ -785,8 +918,8 @@ impl ExecError {
     }
 
     /// The table or a column is not what the model was read as: a missing
-    /// table or column, or a cell that does not decode.
-    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+    /// table or column, a value of another type, or a cell that does not decode.
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn is_stale_schema(&self) -> bool {
         if self.is_row_decode()
             || matches!(
@@ -802,11 +935,23 @@ impl ExecError {
         // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
         matches!(
             db.code().as_deref(),
-            Some("42P01" | "42703" | "42S02" | "42S22")
-        ) || (db.code().as_deref() == Some("1")
-            && ["no such table", "no such column"]
-                .iter()
-                .any(|m| db.message().starts_with(m)))
+            Some("42P01" | "42703" | "42804" | "42S02" | "42S22")
+        ) || (db.code().as_deref() == Some("0A000") && db.message().starts_with("cached plan"))
+            || (db.code().as_deref() == Some("1")
+                && ["no such table", "no such column"]
+                    .iter()
+                    .any(|m| db.message().starts_with(m)))
+    }
+
+    /// A cell did not decode because its column has another type by now, not
+    /// because one row is wrong.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn is_other_type(&self) -> bool {
+        matches!(
+            self,
+            Self::Driver(sqlx::Error::ColumnDecode { source, .. })
+                if source.is::<super::executor::row_to_json::OtherType>()
+        )
     }
 
     /// A deadlock the database broke by aborting this transaction:
@@ -817,7 +962,7 @@ impl ExecError {
 
     /// The database refused the values of a write: the data and constraint
     /// classes only, so a timeout or a full disk is not one.
-    #[cfg(feature = "_axum")]
+    #[cfg(any(feature = "_axum", feature = "_dynmodels"))]
     pub(crate) fn is_refused_value(&self) -> bool {
         let Self::Driver(sqlx::Error::Database(db)) = self else {
             return false;
@@ -834,7 +979,7 @@ impl ExecError {
     }
 
     /// A lock another session holds: MySQL 1205 and 3572, PG 55P03.
-    #[cfg(any(feature = "_axum", feature = "jobs-postgres"))]
+    #[cfg(any(feature = "_axum", feature = "_dynmodels", feature = "jobs-postgres"))]
     pub(crate) fn is_lock_wait(&self) -> bool {
         matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
     }
@@ -857,18 +1002,22 @@ impl ExecError {
     /// The database is away: a refused or lost connection, a server that
     /// stops or starts, or one without free connections. Not
     /// [`Self::is_transient`]: a commit whose answer got lost may have landed.
-    #[cfg(feature = "_axum")]
     pub(crate) fn is_outage(&self) -> bool {
-        match self {
-            Self::Driver(sqlx::Error::Io(_) | sqlx::Error::PoolClosed) => true,
-            // MySQL has SQLSTATEs of class 08 for these too. 08P01 is a
-            // client's protocol fault.
-            Self::Driver(sqlx::Error::Database(db)) => db.code().is_some_and(|c| {
-                matches!(&*c, "57P01" | "57P02" | "57P03" | "53300")
-                    || (c.len() == 5 && c.starts_with("08") && c != "08P01")
-            }),
-            _ => false,
-        }
+        matches!(self, Self::Driver(e) if is_outage_driver(e))
+    }
+}
+
+/// [`ExecError::is_outage`] on the driver's error.
+pub(crate) fn is_outage_driver(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Io(_) | sqlx::Error::PoolClosed => true,
+        // MySQL has SQLSTATEs of class 08 for these too. 08P01 is a
+        // client's protocol fault.
+        sqlx::Error::Database(db) => db.code().is_some_and(|c| {
+            matches!(&*c, "57P01" | "57P02" | "57P03" | "53300")
+                || (c.len() == 5 && c.starts_with("08") && c != "08P01")
+        }),
+        _ => false,
     }
 }
 
@@ -922,20 +1071,26 @@ const fn transient_sqlite(code: i32) -> bool {
 
 /// SQLSTATE class 22 (data) or 23 (integrity), or a trigger's own PL/pgSQL
 /// `RAISE EXCEPTION` (P0001).
-#[cfg(any(feature = "_axum", test))]
+#[cfg(any(feature = "_axum", feature = "_dynmodels", test))]
 fn refused_value_sqlstate(state: &str) -> bool {
     state.starts_with("22") || state.starts_with("23") || state == "P0001"
 }
 
 /// The same classes, and those MySQL files under a general SQLSTATE: truncated
 /// (1265), no default (1364), wrong value (1366), a trigger's `SIGNAL` (1644), CHECK (3819).
-#[cfg(any(all(feature = "mysql", feature = "_axum"), test))]
+#[cfg(any(
+    all(feature = "mysql", any(feature = "_axum", feature = "_dynmodels")),
+    test
+))]
 fn refused_value_mysql(number: u16, state: Option<&str>) -> bool {
     matches!(number, 1265 | 1364 | 1366 | 1644 | 3819) || state.is_some_and(refused_value_sqlstate)
 }
 
 /// Any extended code of CONSTRAINT (19) or MISMATCH (20).
-#[cfg(any(all(feature = "sqlite", feature = "_axum"), test))]
+#[cfg(any(
+    all(feature = "sqlite", any(feature = "_axum", feature = "_dynmodels")),
+    test
+))]
 const fn refused_value_sqlite(code: i32) -> bool {
     matches!(code & 0xff, 19 | 20)
 }
@@ -1179,16 +1334,22 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
 
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 tokio::task_local! {
-    static STALE_SCHEMA: std::cell::Cell<bool>;
+    /// The rules of the runtime model a request serves, and whether the model
+    /// is out of date.
+    static SERVED: (std::sync::Arc<[RuleText]>, std::cell::Cell<bool>);
 }
 
-/// Run `fut`, and say whether it met an error [`ExecError::is_stale_schema`].
+/// Run `fut`, which serves a runtime model with `rules`, and say whether it met an
+/// error [`ExecError::is_stale_schema`].
 #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
-pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, bool) {
-    STALE_SCHEMA
-        .scope(std::cell::Cell::new(false), async {
+pub(crate) async fn watch_stale<F: std::future::Future>(
+    rules: std::sync::Arc<[RuleText]>,
+    fut: F,
+) -> (F::Output, bool) {
+    SERVED
+        .scope((rules, std::cell::Cell::new(false)), async {
             let out = fut.await;
-            (out, STALE_SCHEMA.with(std::cell::Cell::get))
+            (out, SERVED.with(|(_, stale)| stale.get()))
         })
         .await
 }
@@ -1196,12 +1357,19 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 /// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
 #[cfg(feature = "_axum")]
 pub(crate) fn note_stale(e: &ExecError) {
-    #[cfg(feature = "_dynmodels")]
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     if e.is_stale_schema() {
-        let _ = STALE_SCHEMA.try_with(|c| c.set(true));
+        let _ = SERVED.try_with(|(_, stale)| stale.set(true));
     }
-    #[cfg(not(feature = "_dynmodels"))]
     let _ = e;
+}
+
+/// [`ExecError::broken_rule`] of the runtime model [`watch_stale`] serves.
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+pub(crate) fn broken_rule_here(e: &ExecError) -> Option<RuleText> {
+    SERVED
+        .try_with(|(rules, _)| e.broken_rule(rules).cloned())
+        .ok()?
 }
 
 #[cfg(test)]

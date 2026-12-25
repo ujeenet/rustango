@@ -112,6 +112,17 @@ pub(super) async fn handle(
         Ok(k) => k,
         Err(resp) => return resp,
     };
+    let pool = acq.pool.clone();
+    let delete = destroy(&state, parts, acq, &keys);
+    state.with_links(&pool, delete).await
+}
+
+async fn destroy(
+    state: &Arc<ViewSetState>,
+    parts: axum::http::request::Parts,
+    acq: AcquiredConn,
+    keys: &[(SqlValue, Option<SqlValue>)],
+) -> Response {
     let schema = state.vs.schema;
     // Read before the transaction holds a connection.
     let denied = match schema.soft_delete_column {
@@ -121,13 +132,13 @@ pub(super) async fn handle(
             Err(refused) => return perm_refusal(refused, &parts),
         },
     };
-    let app = AppCode::of(&state, &acq, &parts, (None, crate::core::WriteKind::Update));
-    let scope = scope_filters(&state, &parts, &HashMap::new());
+    let app = AppCode::of(state, &acq, &parts, (None, crate::core::WriteKind::Update));
+    let scope = scope_filters(state, &parts, &HashMap::new());
     let bulk = Bulk {
-        state: &state,
+        state,
         parts: &parts,
         scope: &scope,
-        keys: &keys,
+        keys,
         denied: &denied,
         app: app.as_ref(),
     };
@@ -144,7 +155,7 @@ pub(super) async fn handle(
         let failed = match bulk.attempt(&mut tx, &mut after).await {
             Ok(missing) => match crate::sql::commit_then(&acq.pool, tx, after).await {
                 Ok(()) => {
-                    wrote(&state);
+                    wrote(state);
                     return bulk.answer(&missing);
                 }
                 Err(e) => return destroy_failure(app.is_some(), &e).into_response(),
