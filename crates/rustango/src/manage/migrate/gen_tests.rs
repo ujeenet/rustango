@@ -530,7 +530,7 @@ fn compiled_feature_matches_the_build() {
 /// The worker resolves the database URL, so it must load `.env` like main.rs.
 #[test]
 fn worker_loads_dotenv_before_reading_the_url() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app", false);
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", None);
     let dotenv = body
         .find("rustango::env::load_dotenv()")
         .expect("loads .env");
@@ -543,14 +543,20 @@ fn worker_loads_dotenv_before_reading_the_url() {
 /// `#[rustango::main]` already installs logging; a second setup only warns.
 #[test]
 fn worker_leaves_logging_to_the_main_macro() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app", false);
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", None);
     assert!(!body.contains("logging::setup"), "{body}");
 }
 
 /// With the add-on, the worker traces too, and only one of them sets up logs.
 #[test]
 fn worker_starts_telemetry_when_the_project_has_it() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app", true);
+    let body = worker_template(
+        "Mailer",
+        "mailer",
+        "rustango",
+        "my_app",
+        Some(&telemetry_init("")),
+    );
     let init = body
         .find("let _telemetry = rustango_telemetry::init()?;")
         .unwrap();
@@ -560,26 +566,52 @@ fn worker_starts_telemetry_when_the_project_has_it() {
     );
     assert!(body.find("load_dotenv()").unwrap() < init, "{body}");
     assert!(init < body.find("Pool::connect").unwrap(), "{body}");
-    let plain = worker_template("Mailer", "mailer", "rustango", "my_app", false);
+    let plain = worker_template("Mailer", "mailer", "rustango", "my_app", None);
     assert!(!plain.contains("telemetry"), "{plain}");
     assert!(plain.contains("#[rustango::main]\n"), "{plain}");
+}
+
+/// MariaDB has a `mysql://` address, so only `main.rs` knows it.
+#[test]
+fn worker_names_the_database_as_main_does() {
+    let main = "let _telemetry = rustango_telemetry::Setup::new()\n    \
+                .database_system(\"mariadb\")\n    .init()?;";
+    let body = worker_template(
+        "Mailer",
+        "mailer",
+        "rustango",
+        "my_app",
+        Some(&telemetry_init(main)),
+    );
+    assert!(
+        body.contains("Setup::new()\n        .database_system(\"mariadb\")\n        .init()?;"),
+        "{body}"
+    );
+    let comment = telemetry_init("// .database_system(\"mariadb\")");
+    assert_eq!(comment, "rustango_telemetry::init()?");
 }
 
 #[test]
 fn telemetry_is_read_from_the_dependencies_only() {
     for yes in [
         "[dependencies]\nrustango-telemetry = \"0.2\"\n",
-        "rustango-telemetry={ path = \"../t\" }",
-        "rustango-telemetry.workspace = true",
+        "[dependencies]\nrustango-telemetry={ path = \"../t\" } # optional = true",
+        "[dependencies]\nrustango-telemetry.workspace = true",
         "[dependencies.rustango-telemetry]\nversion = \"0.2\"",
+        "[dependencies]\nrustango-telemetry = \"0.2\"\n[dev-dependencies]\nrustango-telemetry = \"0.2\"",
     ] {
         assert!(has_telemetry(yes), "{yes}");
     }
     for no in [
         "",
-        "# rustango-telemetry = \"0.2\"",
-        "rustango-telemetry-extra = \"1\"",
+        "[dependencies]\n# rustango-telemetry = \"0.2\"",
+        "[dependencies]\nrustango-telemetry-extra = \"1\"",
         "[package]\nname = \"rustango-telemetry\"",
+        "[dependencies]\nserde = \"1\"\n\n[dev-dependencies]\nrustango-telemetry = \"0.2\"",
+        "[dev-dependencies.rustango-telemetry]\nversion = \"0.2\"",
+        "[build-dependencies]\nrustango-telemetry = \"0.2\"",
+        "[dependencies]\nrustango-telemetry = { version = \"0.2\", optional = true }",
+        "[dependencies.rustango-telemetry]\nversion = \"0.2\"\noptional = true",
     ] {
         assert!(!has_telemetry(no), "{no}");
     }
@@ -588,7 +620,7 @@ fn telemetry_is_read_from_the_dependencies_only() {
 /// A new project can say when a job ran without anyone turning it on.
 #[test]
 fn worker_records_its_runs() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app", false);
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", None);
     assert!(body.contains(".run_history(RunHistory::new())"), "{body}");
 }
 

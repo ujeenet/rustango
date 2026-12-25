@@ -1108,25 +1108,62 @@ pub(super) fn make_worker_cmd<W: Write>(args: &[String], w: &mut W) -> Result<()
     // `src/bin/*.rs` is its own crate, so job types must be named
     // through the project's library — `crate::` here would resolve to
     // the worker binary itself and never compile.
-    let manifest = std::fs::read_to_string("Cargo.toml").unwrap_or_default();
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let telemetry =
+        has_telemetry(&read("Cargo.toml")).then(|| telemetry_init(&read("src/main.rs")));
     let body = worker_template(
         &name,
         &snake,
         &crate_root,
         &project_crate_name(),
-        has_telemetry(&manifest),
+        telemetry.as_deref(),
     );
     write_generated_bin(w, &snake, body)
 }
 
-/// Whether the project uses the add-on `rustango-telemetry`.
+/// Whether each build of the project has the add-on `rustango-telemetry`: a
+/// dev-dependency or an optional one is not there for a worker.
 pub(super) fn has_telemetry(manifest: &str) -> bool {
-    manifest.lines().map(str::trim_start).any(|line| {
-        line.starts_with("[dependencies.rustango-telemetry]")
-            || line
-                .strip_prefix("rustango-telemetry")
-                .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
-    })
+    const NAME: &str = "rustango-telemetry";
+    let mut section = String::new();
+    let (mut found, mut optional) = (false, false);
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or_default().replace(' ', "");
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line.replace('"', "");
+            found |= section == format!("[dependencies.{NAME}]");
+            continue;
+        }
+        let own = if section == "[dependencies]" {
+            line.replace('"', "")
+                .strip_prefix(NAME)
+                .filter(|rest| rest.starts_with(['=', '.']))
+                .map(str::to_owned)
+        } else {
+            (section == format!("[dependencies.{NAME}]")).then(|| line.to_owned())
+        };
+        if let Some(own) = own {
+            found = true;
+            optional |= own.contains("optional=true");
+        }
+    }
+    found && !optional
+}
+
+/// The call that starts the telemetry in a worker, with the name of the database
+/// program that `main.rs` gives: an address does not tell MariaDB from MySQL.
+pub(super) fn telemetry_init(main_rs: &str) -> String {
+    let code = main_rs
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"));
+    let named = code.filter_map(|l| l.split_once(".database_system(\"")?.1.split_once('"'));
+    match named.map(|(name, _)| name).next() {
+        Some(name) => format!(
+            "rustango_telemetry::Setup::new()\n        .database_system(\"{name}\")\n        .init()?"
+        ),
+        None => "rustango_telemetry::init()?".to_owned(),
+    }
 }
 
 pub(super) fn worker_template(
@@ -1134,17 +1171,18 @@ pub(super) fn worker_template(
     snake: &str,
     crate_root: &str,
     app_crate: &str,
-    telemetry: bool,
+    telemetry: Option<&str>,
 ) -> String {
-    let (logging, init) = if telemetry {
-        (
+    let (logging, init) = match telemetry {
+        Some(init) => (
             "(logging = false)",
-            "    // Logs, traces and metrics. Keep the name: the value sends what is\n    \
-             // left when `main` ends.\n    \
-             let _telemetry = rustango_telemetry::init()?;\n",
-        )
-    } else {
-        ("", "")
+            format!(
+                "    // Logs, traces and metrics. Keep the name: the value sends what is\n    \
+                 // left when `main` ends.\n    \
+                 let _telemetry = {init};\n"
+            ),
+        ),
+        None => ("", String::new()),
     };
     format!(
         r#"//! Auto-scaffolded by `manage make:worker {name}`.

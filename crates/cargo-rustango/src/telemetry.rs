@@ -105,6 +105,8 @@ pub fn env_example(name: &str, env: &str) -> String {
 # write http://host.docker.internal:4318.
 # OTEL_SERVICE_NAME={name}
 # OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+# Jaeger takes traces only. Without this line the log says that metrics failed.
+# OTEL_METRICS_EXPORTER=none
 "
     )
 }
@@ -162,8 +164,9 @@ your first trace, start Jaeger:
 docker run --rm -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:2.23.0
 ```
 
-Set the two `OTEL_*` lines in `.env`, start the app, open a page, and look at
-<http://localhost:16686>. The guide:
+Remove the `#` before the three `OTEL_*` lines in `.env`, start the app, open a page, and
+look at <http://localhost:16686>. Jaeger takes no metrics, so the third line switches them
+off. Remove it when you have a collector that does. The guide:
 <https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md>
 
 ## Project layout\n",
