@@ -3271,7 +3271,10 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
     let any = seed.is_some() || before_serve.is_some();
     // The builder's hook gets the registry pool; ours take it as `Pool`.
     let hooks = move |registry: crate::sql::DbPool<DB>| async move {
-        run_boot_hooks(seed, before_serve, &DB::into_pool(registry)).await
+        let registry = DB::into_pool(registry);
+        // The hooks may read tenants.
+        crate::tenancy::upgrade::refuse_old_registry(&registry).await?;
+        run_boot_hooks(seed, before_serve, &registry).await
     };
     match fleet_boot {
         Some((dir, fleet, mode)) => {

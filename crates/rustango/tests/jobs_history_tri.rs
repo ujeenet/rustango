@@ -520,6 +520,8 @@ async fn jobs_run_when_the_insert_is_refused(pool: &Pool) {
     .await;
     every_ending_works(pool, &q).await;
     assert_eq!(count(pool, "rustango_job_runs").await, 0);
+    // The next suite on this server would take it for the real one.
+    drop_runs(pool).await;
 }
 
 /// One of the next jobs is recorded, once a clean-up has seen the change.

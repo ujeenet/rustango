@@ -42,7 +42,7 @@ on:
   # `labeled` is in `types:` so adding the opt-in label to an open PR
   # starts a run immediately rather than waiting for the next push.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   # Lets a run be triggered by hand against any branch, without
   # inventing a no-op commit or opening a throwaway PR — useful for
   # re-checking a branch after an advisory lands, since `deny` can go
@@ -270,8 +270,10 @@ jobs:
   # `already_green` dedupe.
   #
   # It runs on every push and dispatch, and on every PR into `main`,
-  # `develop` or a release branch. Only a PR into a feature branch (a
-  # stack) needs the `ci` label.
+  # `develop` or a release branch that is ready for review. A draft PR runs
+  # the quick checks only; GitHub cannot merge a draft, and marking it ready
+  # starts the full run. A draft, or a PR into a feature branch (a stack),
+  # gets the full run early with the `ci` label.
   #
   # PRs into `develop` used to need the label too, so an ordinary PR merged
   # with no live suite run — the main reason the v1 audit found so much
@@ -282,9 +284,10 @@ jobs:
     if: >-
       needs.already_green.outputs.skip != 'true'
       && (github.event_name != 'pull_request'
-      || github.base_ref == 'main'
+      || (!github.event.pull_request.draft
+      && (github.base_ref == 'main'
       || github.base_ref == 'develop'
-      || contains(github.base_ref, 'release')
+      || contains(github.base_ref, 'release')))
       || contains(github.event.pull_request.labels.*.name, 'ci'))
     steps:
       - name: Why this run is happening
@@ -640,9 +643,10 @@ jobs:
   # so each dialect has an explicitly-named job: `postgres_test`,
   # `mysql_live`, `sqlite_live`.
   #
-  # Runs the archive `tests_compile` built, split five ways. Each partition
-  # has its own database; `--profile live` keeps one test at a time inside
-  # it, because the suites drop and truncate shared tables.
+  # Runs the archive `tests_compile` built, split between runners. The suites
+  # drop and truncate shared tables, so two tests must never share a server:
+  # `db-slots.sh` starts one per nextest slot, `db-slot-runner.sh` points
+  # each test at its own. A free slot takes the next waiting test.
   postgres_test:
     # Service images come from the GHCR mirror (#1688).
     permissions:
@@ -653,54 +657,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Must be 1..N for the N in `count:…/N` below, or tests go unrun.
-        partition: [1, 2, 3, 4, 5]
-    services:
-      postgres:
-        # pgvector/pgvector:pg16 = postgres:16 + the `vector` extension
-        # preinstalled (issue #824 — the vector live tests run
-        # `CREATE EXTENSION vector`). A superset of the stock image, so
-        # every existing PG test runs unchanged.
-        #
-        # Every service image is a GHCR copy made by mirror-images.yml:
-        # anonymous Docker Hub and public.ecr.aws pulls hit rate limits (#1688).
-        image: ghcr.io/ujeenet/ci-pgvector:pg16
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_USER: rustango
-          POSTGRES_PASSWORD: rustango
-          POSTGRES_DB: rustango_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U rustango -d rustango_test"
-          --health-interval 2s
-          --health-timeout 2s
-          --health-retries 20
-      # PgBouncer in transaction mode in front of the same server: the
-      # migrate lock must refuse it.
-      pgbouncer:
-        image: ghcr.io/ujeenet/ci-pgbouncer:v1.26.1-p0
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          DB_HOST: postgres
-          DB_USER: rustango
-          DB_PASSWORD: rustango
-          POOL_MODE: transaction
-          AUTH_TYPE: scram-sha-256
-          MAX_PREPARED_STATEMENTS: "100"
-          LISTEN_PORT: "6432"
-        ports:
-          - 6432:6432
+        # Must be 1..N for the N in `slice:…/N` below, or tests go unrun.
+        partition: [1, 2, 3]
     env:
       DATABASE_URL: postgres://rustango:rustango@localhost:5432/rustango_test
       PGBOUNCER_TEST_URL: postgres://rustango:rustango@localhost:6432/rustango_test
       # A live arm whose URL went missing panics instead of passing skipped.
       RUSTANGO_REQUIRE_LIVE: postgres,pgbouncer
+      # One server per nextest slot, so tests side by side never share one.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/scripts/db-slot-runner.sh
       # In CI a missing extension fails its suite; this image has no PostGIS,
       # whose suites run in `postgis_live`.
       RUSTANGO_TEST_MISSING_PG_EXTENSIONS: postgis
@@ -718,6 +683,10 @@ jobs:
           docker-images: false
           swap-storage: false
       - uses: actions/checkout@v7
+      - name: Start a database server per slot
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          .github/scripts/db-slots.sh postgres 3
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
@@ -735,21 +704,14 @@ jobs:
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
-      - name: Do not wait for the disk (a test database need not survive a crash)
-        run: |
-          psql "$DATABASE_URL" \
-            -c "ALTER SYSTEM SET fsync = off" \
-            -c "ALTER SYSTEM SET full_page_writes = off" \
-            -c "ALTER SYSTEM SET synchronous_commit = off" \
-            -c "SELECT pg_reload_conf()"
       # Extracted into the checkout so `target/` sits where it was built:
       # `env!("CARGO_BIN_EXE_…")` paths are fixed at compile time.
       - run: >-
-          cargo nextest run --profile live
+          cargo nextest run --profile live --test-threads 3
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }}
-          --partition count:${{ matrix.partition }}/5
+          --partition slice:${{ matrix.partition }}/3
       - name: Failed tests as annotations
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
@@ -1178,6 +1140,9 @@ jobs:
       RUSTFLAGS: "-D warnings"
     strategy:
       fail-fast: false
+      # GitHub gives this repo 20 runners. Without a limit these fill them all,
+      # and the long database jobs wait for one when their archive is ready.
+      max-parallel: 10
       matrix:
         features:
           - sqlite                       # the bare ORM the manifest advertises
@@ -1786,8 +1751,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Must be 1..N for the N in `count:…/N` below, or tests go unrun.
-        partition: [1, 2, 3]
+        # Must be 1..N for the N in `slice:…/N` below, or tests go unrun.
+        partition: [1, 2]
         # MariaDB speaks the same protocol, but not the same SQL.
         db: [mysql, mariadb]
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
@@ -1796,28 +1761,11 @@ jobs:
         include:
           - db: mariadb
             v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
-    services:
-      mysql:
-        # GHCR mirror, see `postgres_test`.
-        image: ${{ matrix.db == 'mariadb' && 'ghcr.io/ujeenet/ci-mariadb:11.4' || 'ghcr.io/ujeenet/ci-mysql:8.0' }}
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          MYSQL_ROOT_PASSWORD: rustango
-          MYSQL_DATABASE: rustango_test
-          MYSQL_USER: rustango
-          MYSQL_PASSWORD: rustango
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "${{ matrix.db == 'mariadb' && 'healthcheck.sh --connect --innodb_initialized' || 'mysqladmin ping -h 127.0.0.1 -u rustango -prustango' }}"
-          --health-interval 2s
-          --health-timeout 2s
-          --health-retries 30
     env:
       MYSQL_TEST_URL: mysql://rustango:rustango@127.0.0.1:3306/rustango_test
       RUSTANGO_REQUIRE_LIVE: mysql
+      # See `postgres_test`.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/scripts/db-slot-runner.sh
     steps:
       # Same disk reason and SHA pin as `postgres_test`.
       - name: Free disk space
@@ -1831,6 +1779,10 @@ jobs:
           docker-images: false
           swap-storage: false
       - uses: actions/checkout@v7
+      - name: Start a database server per slot
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          .github/scripts/db-slots.sh ${{ matrix.db }} 3
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
@@ -1848,29 +1800,15 @@ jobs:
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
-      # Suites make their own databases (`rustango_*`, `rgo-own-*`, engine v2's
-      # scratch ones), logins and roles, grant table rights to them, and read
-      # `performance_schema`: the server-wide rights a local test server has.
-      # `Backend::pool` runs each nextest slot on `rustango-test-s<N>`.
-      - name: Grant the test user
-        run: |
-          mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
-            GRANT ALL PRIVILEGES ON *.* TO 'rustango'@'%' WITH GRANT OPTION;
-            FLUSH PRIVILEGES;"
-      - name: Do not wait for the disk (a test database need not survive a crash)
-        run: |
-          mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
-            SET GLOBAL innodb_flush_log_at_trx_commit = 0;
-            SET GLOBAL sync_binlog = 0;"
       # Every suite with a MySQL arm, from the `--all-features` archive
       # `tests_compile` built; `every_live_suite_runs_in_ci` checks the list.
-      # `live` runs one test at a time: the suites share this database.
+      # Each test at the same time has its own server, see `postgres_test`.
       - run: >-
-          cargo nextest run --profile live
+          cargo nextest run --profile live --test-threads 3
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }}
-          --partition count:${{ matrix.partition }}/3
+          --partition slice:${{ matrix.partition }}/2
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
           binary(=jobs_clock_chain_tri) |
@@ -2110,11 +2048,11 @@ jobs:
       # is already extracted by the step above.
       - run: >-
           MYSQL_TEST_URL=mysql://root:rustango@127.0.0.1:3306/rustango_test
-          cargo nextest run --profile live
+          cargo nextest run --profile live --test-threads 3
           --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }} --extract-overwrite
-          --partition count:${{ matrix.partition }}/3
+          --partition slice:${{ matrix.partition }}/2
           -E 'binary(=server_tenant_tri) |
           binary(=schedules_chain_tri) |
           binary(=dyn_chain_tri) |
@@ -2160,9 +2098,9 @@ jobs:
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
 
-  # The other server jobs run one test at a time, so every test lands on
-  # slot 0. This one runs suites on `Backend::pool` in parallel, so the
-  # per-slot databases and their concurrent first create are exercised.
+  # The other server jobs give every slot its own server. This one runs
+  # suites on `Backend::pool` in parallel against one server, so the per-slot
+  # databases and their concurrent first create are exercised.
   live_parallel:
     # Service images come from the GHCR mirror, see `postgres_test`.
     permissions:

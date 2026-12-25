@@ -663,6 +663,7 @@ async fn migrate_tenants_opts(
         .map(|m| m.len())
         .unwrap_or(0);
 
+    super::upgrade::correct_backends(pools, None).await?;
     let (orgs, unreadable) = Org::fetch_reporting(
         Org::objects().where_(Org::active.eq(true)),
         &pools.registry_pool(),
@@ -905,6 +906,7 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
 
     let registry_pool = pools.registry_pool();
+    super::upgrade::correct_backends(pools, None).await?;
     let (orgs, unreadable) =
         Org::fetch_reporting(Org::objects().where_(Org::active.eq(true)), &registry_pool).await?;
 

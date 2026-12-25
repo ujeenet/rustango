@@ -183,6 +183,7 @@ pub mod server_tenant;
 mod table_policy_tests;
 pub mod tenant_console;
 mod unresolved;
+pub(crate) mod upgrade;
 pub mod used_jti;
 pub use crate::sql::schema_alias::{install_schema_aliases, NoTenant, SchemaAliasRule};
 #[cfg(feature = "mcp")]

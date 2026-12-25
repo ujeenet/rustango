@@ -166,11 +166,18 @@ untouched.
   Two more things change. A job queue that is not rustango's has no spans any more: put `rustango_telemetry::task` around the work in its worker. And cache calls count against `max_queries` together with the queries, 200 for one request: raise it with `Setup::max_queries` if a page now says that spans are missing.
 
   There is no migration, unless your `rustango_jobs` table is older than 0.60.1 and has no `context` column.
-- A runtime table's REST API (`DynAccess::Codenames`) lets a caller set a link only when they hold `{target}.view`. Give your writers that codename; sending back the stored value still works.
-- `rustango-dynmodels` has two more tables, `dyn_upload` and `dyn_refresh`. Run `manage dynmodels sync`, then `manage dbmigrate apply` (on MariaDB `makemigrations`, then `migrate`). Its feature `console` now also turns on `jobs-postgres` and `uploads` of rustango.
+
+## 0.99.1
+
+Nothing in your code changes. Run your migrations as usual: `dbmigrate apply` (engine v1: `migrate`).
+
+- **Are you on engine v2 with tenants, and coming from a version before 0.96?** Skip 0.99.0 and go to 0.99.1: `dbmigrate apply` failed there with a missing column, `login_generation`.
+- **Did 0.99.0 refuse a SQLite or MySQL tenant because it "is configured for backend `postgres`"?** Migrate again. The row is corrected from the tenant's own database URL.
 
 ## 0.99.0
 
+- A runtime table's REST API (`DynAccess::Codenames`) lets a caller set a link only when they hold `{target}.view`. Give your writers that codename; sending back the stored value still works.
+- `rustango-dynmodels` has two more tables, `dyn_upload` and `dyn_refresh`. Run `manage dynmodels sync`, then `manage dbmigrate apply` (on MariaDB `makemigrations`, then `migrate`). Its feature `console` now also turns on `jobs-postgres` and `uploads` of rustango.
 - **`funcs::length` counts characters on MySQL and MariaDB.** It wrote `LENGTH(x)` there, which counts bytes, so `é` was 2. Now it writes `CHAR_LENGTH(x)`, as PostgreSQL and SQLite always counted. Do you need the bytes? Read the text and use `str::len`. A MySQL index on the expression `LENGTH(x)` no longer helps such a filter: make it over `CHAR_LENGTH(x)`. Numbers you stored with `length` keep the old count until you write them again.
 - **`trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are gone: use `bucket`.** It gives a real date (`chrono::NaiveDate`) on every database. PostgreSQL gave a timestamp before, and MySQL and SQLite gave text, so a column you store it in should now be a `DATE`. `trunc_with_tz` stays.
 

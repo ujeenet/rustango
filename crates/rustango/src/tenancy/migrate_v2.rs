@@ -775,14 +775,16 @@ async fn fleet_orgs(
     if !crate::migrate::try_table_exists_here(registry, Org::SCHEMA.table).await? {
         return Ok((Vec::new(), Vec::new()));
     }
-    let (orgs, unreadable) =
-        Org::fetch_reporting(Org::objects().order_by(&[("slug", false)]), registry)
-            .await
-            .map_err(crate::migrate::MigrateError::from)?;
-    let mut unknown: Vec<String> = unreadable
-        .iter()
-        .map(|r| format!("{} (unreadable)", r.id))
-        .collect();
+    let all = Org::objects().order_by(&[("slug", false)]);
+    let (orgs, mut unknown) = match Org::fetch_reporting(all, registry).await {
+        // The registry chain, which runs after this read, adds the column.
+        Err(e) if e.is_missing_column() => super::upgrade::orgs_before_migration(registry).await?,
+        read => {
+            let (orgs, bad) = read.map_err(crate::migrate::MigrateError::from)?;
+            let bad = bad.iter().map(|r| format!("{} (unreadable)", r.id));
+            (orgs, bad.collect())
+        }
+    };
     if !unknown.is_empty() {
         tracing::warn!(
             target: "rustango::tenancy",
@@ -912,7 +914,7 @@ async fn fleet_work<DB: TenantDb>(
     // Every target's state from the files, before any tenant is read.
     crate::migrate::v2::load::replay(project).map_err(|e| migrate_err(run::RunError::Load(e)))?;
     let k = fo.parallel.max(1);
-    let (surveyed, unreachable) =
+    let (mut surveyed, unreachable) =
         survey_all(pools, &orgs, registry_url, fo.migrator.as_ref(), project, k).await;
     unknown.extend(
         unreachable
@@ -975,6 +977,24 @@ async fn fleet_work<DB: TenantDb>(
     if ran.stopped.is_some() {
         report.shutdown = true;
         return Ok(());
+    }
+    let corrected = super::upgrade::correct_backends(pools, None).await?;
+    // The rows as they are now: hooks get them.
+    if !corrected.is_empty() || !report.registry.is_empty() {
+        let mut now: std::collections::HashMap<String, Org> = fleet_orgs(registry, fo)
+            .await?
+            .0
+            .into_iter()
+            .map(|o| (o.slug.clone(), o))
+            .collect();
+        for s in &mut surveyed {
+            if let Some(org) = now.remove(&s.org.slug) {
+                if let Some(t) = &mut s.target {
+                    t.org = org.clone();
+                }
+                s.org = org;
+            }
+        }
     }
     // Every tenant's names claimed before any tenant runs (the claims
     // table is the registry chain's, as are the schemas the taken set reads).

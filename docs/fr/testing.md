@@ -325,7 +325,7 @@ couverture.
 
 | Variable | Suites | Ce dont elles ont besoin |
 |---|---:|---|
-| *(aucune)* | 237 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
+| *(aucune)* | 238 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
 | `DATABASE_URL` | 278 | Un serveur PostgreSQL joignable. |
 | `MYSQL_TEST_URL` | 211 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 3 | Un Redis joignable. |

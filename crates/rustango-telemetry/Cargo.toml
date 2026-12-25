@@ -27,7 +27,7 @@ sqlite = ["rustango/sqlite"]
 tenancy = ["rustango/tenancy"]
 
 [dependencies]
-rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["config", "http-client", "manage", "signals"] }
+rustango = { path = "../rustango", version = "0.99.1", default-features = false, features = ["config", "http-client", "manage", "signals"] }
 axum = { workspace = true, features = ["matched-path"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 ipnet = "2"
@@ -50,7 +50,7 @@ flate2 = "1"
 log = "0.4"
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
 prost = "0.14"
-rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["_aead", "cache", "email", "jobs-postgres", "scheduler", "storage", "testkit"] }
+rustango = { path = "../rustango", version = "0.99.1", default-features = false, features = ["_aead", "cache", "email", "jobs-postgres", "scheduler", "storage", "testkit"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 stats_alloc = "0.1"

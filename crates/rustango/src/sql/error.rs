@@ -917,6 +917,17 @@ impl ExecError {
         )
     }
 
+    /// A statement names a column its table does not have.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn is_missing_column(&self) -> bool {
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return false;
+        };
+        // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
+        matches!(db.code().as_deref(), Some("42703" | "42S22"))
+            || (db.code().as_deref() == Some("1") && db.message().starts_with("no such column"))
+    }
+
     /// The table or a column is not what the model was read as: a missing
     /// table or column, a value of another type, or a cell that does not decode.
     #[cfg(feature = "_dynmodels")]

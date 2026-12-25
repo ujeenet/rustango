@@ -1134,6 +1134,7 @@ impl<DB: TenantDb> Builder<DB> {
             return Err(problem.into());
         }
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        crate::tenancy::upgrade::refuse_old_registry(&self.pools.registry_pool()).await?;
         // Checked before the dispatcher routes anything to it.
         #[cfg(feature = "sso")]
         let central_host = {
@@ -1857,6 +1858,7 @@ impl<DB: TenantDb> Builder<DB> {
             registry.close().await;
         }
         let registry = self.pools.registry_pool();
+        crate::tenancy::upgrade::refuse_old_registry(&registry).await?;
         let jobs = self.pending_jobs();
         let served = jobs.start(Router::new()).await?.1;
         let loops = served.pulses();

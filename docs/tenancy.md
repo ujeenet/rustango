@@ -358,7 +358,7 @@ A tenant pool opens a SQLite file and never creates one, even with `mode=rwc`
 in the URL or template: provisioning and the tenant's migrations create it. A
 missing file (such as a purged tenant's) fails with `TenancyError::DatabaseMissing`.
 
-A database tenant whose `backend_kind` is not the backend of the pools is refused with `TenancyError::BackendMismatch`; fix the row with `repair-tenant --backend` or route the tenant to a matching server. A pool that cannot connect fails with `PoolError::Connect`, which carries a `ConnectDiagnosis`: it names what to change and never shows the password. A SQLite tenant file that stays busy or locked past the acquire timeout gets that diagnosis.
+A database tenant whose `backend_kind` is not the backend of the pools is refused with `TenancyError::BackendMismatch`. Migrating the tenants corrects a row whose own database URL says otherwise, and so does `repair-tenant <slug>`. Else route the tenant to a matching server. A pool that cannot connect fails with `PoolError::Connect`, which carries a `ConnectDiagnosis`: it names what to change and never shows the password. A SQLite tenant file that stays busy or locked past the acquire timeout gets that diagnosis.
 
 ### Tenant pools in a background task
 
@@ -670,4 +670,5 @@ cargo run -- repair-tenant globex                         # rewrites an old spel
 ```
 
 `repair-tenant` reads the row as raw text and only fixes a value that cannot
-be read or is an old spelling; it never moves a tenant to another mode.
+be read, is an old spelling, or names another backend than the tenant's own
+database URL. It never moves a tenant to another mode or backend.

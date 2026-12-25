@@ -4,8 +4,8 @@
 //! ## Why this exists
 //!
 //! The integration suite is shaped by dialect rather than by feature.
-//! Of 214 `*_sqlite_live.rs` files, 17 stems have a sibling
-//! file for another backend and **196 have no MySQL or PG counterpart at
+//! Of 215 `*_sqlite_live.rs` files, 17 stems have a sibling
+//! file for another backend and **197 have no MySQL or PG counterpart at
 //! all** — not because those features are SQLite-only, but because
 //! writing the second and third copy by hand costs more than it returns.
 //! The `orm_*` scenario files already solved this for eight features;
@@ -536,19 +536,13 @@ pub async fn drop_table(pool: &Pool, table: &str) {
 /// A database of one test's own on `pool`'s server, for a lib test whose
 /// table name is fixed: nextest runs each test in its own process, so
 /// [`live_lock`] cannot keep two of them off one table. Dropped with it.
-#[cfg(all(
-    test,
-    any(feature = "sqlite", all(feature = "tenancy", feature = "totp"))
-))]
+#[cfg(all(test, any(feature = "sqlite", feature = "tenancy")))]
 pub(crate) struct OwnDatabase {
     pub(crate) pool: Pool,
     drop: Option<(String, String)>,
 }
 
-#[cfg(all(
-    test,
-    any(feature = "sqlite", all(feature = "tenancy", feature = "totp"))
-))]
+#[cfg(all(test, any(feature = "sqlite", feature = "tenancy")))]
 impl OwnDatabase {
     /// SQLite's in-memory pool is already private, so it is used as is.
     pub(crate) async fn on(pool: &Pool) -> Self {
@@ -593,10 +587,7 @@ impl OwnDatabase {
     }
 }
 
-#[cfg(all(
-    test,
-    any(feature = "sqlite", all(feature = "tenancy", feature = "totp"))
-))]
+#[cfg(all(test, any(feature = "sqlite", feature = "tenancy")))]
 impl Drop for OwnDatabase {
     fn drop(&mut self) {
         let Some((admin_url, sql)) = self.drop.take() else {
