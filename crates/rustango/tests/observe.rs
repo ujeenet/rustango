@@ -317,6 +317,51 @@ async fn the_security_stores_are_never_told() {
     attempt.expect("the second try").succeeded().await;
     assert_eq!(over(), NOTHING, "the login limits");
 
+    #[cfg(feature = "auth_flows")]
+    {
+        use rustango::auth::flows::{
+            EmailVerification, LinkScope, MagicLink, PasswordReset, SingleDb,
+        };
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let link = LinkScope::audience(SingleDb::new(&pool), "app");
+        let (at, key, hour) = (
+            "https://app.example.com/x",
+            b"key",
+            Duration::from_secs(3600),
+        );
+        let url = PasswordReset::issue(&link, at, 42, key, hour);
+        let used = || PasswordReset::verify_single_use(&link, &url, key, &cache);
+        assert_eq!(used().await.unwrap(), 42);
+        assert!(used().await.is_err(), "used");
+        let url = EmailVerification::issue(&link, at, 42, "zz@example.com", key, hour);
+        let done = EmailVerification::verify_single_use(&link, &url, key, &cache).await;
+        done.unwrap();
+        let url = MagicLink::issue(&link, at, "zz@example.com", key, hour);
+        let done = MagicLink::verify_single_use(&link, &url, key, &cache).await;
+        done.unwrap();
+        assert_eq!(over(), NOTHING, "the links that work once");
+    }
+
+    #[cfg(feature = "passkey")]
+    {
+        use rustango::auth::passkey::{open_challenge, seal_challenge, CeremonyPurpose};
+        let purpose = CeremonyPurpose::Registration;
+        let sealed = seal_challenge(b"challenge", purpose, b"eve", b"key");
+        let open = || open_challenge(&sealed, purpose, b"key", &*cache);
+        assert!(open().await.is_some());
+        assert!(open().await.is_none(), "used");
+        assert_eq!(over(), NOTHING, "the passkey challenges");
+    }
+
+    #[cfg(feature = "sessions")]
+    {
+        use rustango::auth::session_store::{Session, SessionStore};
+        let sessions = SessionStore::new(cache.clone());
+        let id = sessions.save(&Session::new()).await.unwrap();
+        assert!(sessions.load(&id).await.unwrap().is_some());
+        assert_eq!(over(), NOTHING, "the sessions");
+    }
+
     // The control: the same cache in the app's own hands.
     let app_cache = cache::shared().unwrap();
     app_cache.get("anything").await.unwrap();

@@ -980,6 +980,7 @@ async fn consume_single_use(
     cache: &std::sync::Arc<dyn crate::cache::Cache>,
 ) -> Result<(), AuthFlowError> {
     let sig = extract_query(url, "signature").ok_or(AuthFlowError::Malformed)?;
+    let cache = crate::cache::unobserved(cache.clone());
     if cache.stores_nothing() {
         tracing::error!(
             target: "rustango::auth_flows",

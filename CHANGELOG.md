@@ -9,8 +9,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cargo rustango new --telemetry` makes a project that sends traces and metrics with the add-on crate `rustango-telemetry`. The menus ask for it too. Nothing is sent until you set an address. `make:worker` in such a project writes a worker that does the same.
 - With the add-on crate `rustango-telemetry` 0.2, `init()` alone traces requests, jobs, scheduled tasks, the cache, files, mail and sign-ins. No wrappers, and also for what rustango builds from the settings. A job links back to the request that sent it: the link is in the `context` column, not in the job. See UPGRADING.md.
 - The module `rustango::observe`: an `Observer` hears when such work begins and ends. Without one nothing changes and nothing is slower. It may change before 1.0.
-- `cache::observed`, `storage::observed` and `email::observed` do the same for a cache, a disk or a mailer you build yourself. Rate limits, lockouts and used tokens are never told.
-- The start of a server or a worker warns when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and nothing sends traces, and says what is traced otherwise.
+- `cache::observed`, `storage::observed` and `email::observed` do the same for a cache, a disk or a mailer you build yourself. Rate limits, lockouts, used tokens and sessions are never told.
+- The start of a server or a worker warns when an address such as `OTEL_EXPORTER_OTLP_ENDPOINT` is set and nothing sends traces, and says what is traced otherwise.
 
 ## [0.99.0] — 2026-12-24
 

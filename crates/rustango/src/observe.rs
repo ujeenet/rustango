@@ -48,6 +48,7 @@
 )]
 
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -94,8 +95,7 @@ pub enum Work<'a> {
 }
 
 impl<'a> Work<'a> {
-    #[must_use]
-    pub fn job(
+    pub(crate) fn job(
         name: &'static str,
         attempt: u32,
         sender: Option<&'a TraceLink>,
@@ -109,23 +109,19 @@ impl<'a> Work<'a> {
         }
     }
 
-    #[must_use]
-    pub fn cache(op: &'static str) -> Self {
+    pub(crate) fn cache(op: &'static str) -> Self {
         Self::Cache { op }
     }
 
-    #[must_use]
-    pub fn storage(op: &'static str) -> Self {
+    pub(crate) fn storage(op: &'static str) -> Self {
         Self::Storage { op }
     }
 
-    #[must_use]
-    pub fn email(bytes: u64) -> Self {
+    pub(crate) fn email(bytes: u64) -> Self {
         Self::Email { bytes }
     }
 
-    #[must_use]
-    pub fn task(name: &'a str) -> Self {
+    pub(crate) fn task(name: &'a str) -> Self {
         Self::Task { name }
     }
 }
@@ -207,7 +203,8 @@ impl TraceLink {
 }
 
 /// Opens and closes a span for each piece of work. Every method runs on the
-/// path of the work itself, so keep them fast.
+/// path of the work itself, so keep them fast. One that panics is said once in
+/// the log, and its work goes on without a span.
 pub trait Observer: Send + Sync + 'static {
     /// The span `work` runs in; [`Span::none`] leaves this one out.
     fn begin(&self, work: &Work<'_>) -> Span;
@@ -218,6 +215,12 @@ pub trait Observer: Send + Sync + 'static {
     /// Where the running code is, to be stored with a job it queues.
     fn link(&self) -> Option<TraceLink> {
         None
+    }
+
+    /// Whether any span leaves. With `false` the start does not say what is
+    /// traced.
+    fn is_tracing(&self) -> bool {
+        true
     }
 
     /// Called once for each router of the app, before rustango's own layers.
@@ -261,8 +264,19 @@ pub fn install(observer: impl Observer) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn observer() -> Option<&'static dyn Observer> {
-    OBSERVER.get().map(AsRef::as_ref)
+/// What `call` gets from the observer. Every call of one goes through here:
+/// `None` without one, and when it panicked, because the work must go on.
+fn ask<T>(call: impl FnOnce(&'static dyn Observer) -> T) -> Option<T> {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let observer = OBSERVER.get()?.as_ref();
+    let answer = catch_unwind(AssertUnwindSafe(|| call(observer)));
+    if answer.is_err() && !SAID.swap(true, Ordering::Relaxed) {
+        tracing::error!(
+            target: "rustango::observe",
+            "the observer panicked; the app goes on, and some of its work is not traced"
+        );
+    }
+    answer.ok()
 }
 
 pub(crate) fn is_on() -> bool {
@@ -306,7 +320,6 @@ pub(crate) fn note_job(name: &'static str) {
 /// Work that is being observed. Dropped without [`Watch::finish`] it panicked
 /// or was cut off.
 pub(crate) struct Watch {
-    observer: &'static dyn Observer,
     span: Span,
     ended: bool,
 }
@@ -318,7 +331,7 @@ impl Watch {
 
     fn end(&mut self, end: &End) {
         if !std::mem::replace(&mut self.ended, true) {
-            self.observer.end(&self.span, end);
+            ask(|observer| observer.end(&self.span, end));
         }
     }
 }
@@ -335,14 +348,9 @@ impl Drop for Watch {
 
 /// `None` without an observer, or when it leaves this work out.
 pub(crate) fn begin(work: &Work<'_>) -> Option<Watch> {
-    let observer = observer()?;
-    let span = observer.begin(work);
+    let span = ask(|observer| observer.begin(work))?;
     // Not `then_some`: a `Watch` that is made and dropped says "cancelled".
-    (!span.is_disabled()).then(|| Watch {
-        observer,
-        span,
-        ended: false,
-    })
+    (!span.is_disabled()).then(|| Watch { span, ended: false })
 }
 
 /// Run `work` under `watch`; `end` says how it went. Without one it is the
@@ -363,7 +371,7 @@ pub(crate) async fn watched<F: Future>(
 
 /// Where the running code is, for a job it queues.
 pub(crate) fn link() -> Option<TraceLink> {
-    observer()?.link()
+    ask(|observer| observer.link())?
 }
 
 /// The app's own `router`, observed. Each router goes through here once.
@@ -372,10 +380,7 @@ pub(crate) fn routes(router: axum::Router) -> axum::Router {
     if !wants(Part::Routes) {
         return router;
     }
-    match observer() {
-        Some(observer) => observer.routes(router),
-        None => router,
-    }
+    ask(|observer| observer.routes(router.clone())).unwrap_or(router)
 }
 
 /// When the server or the workers start: what is observed, or that nobody
@@ -384,14 +389,17 @@ pub(crate) fn announce() {
     static WARNED: AtomicBool = AtomicBool::new(false);
     static SAID: Mutex<Option<(u8, String)>> = Mutex::new(None);
     if !is_on() {
-        if names_a_collector(|name| std::env::var(name).ok())
-            && !WARNED.swap(true, Ordering::Relaxed)
-        {
-            tracing::warn!(
-                target: "rustango::observe",
-                "OTEL_EXPORTER_OTLP_ENDPOINT is set, but nothing is traced: add the crate `rustango-telemetry` and call `rustango_telemetry::init()` first in `main`"
-            );
+        if let Some(name) = names_a_collector(|name| std::env::var(name).ok()) {
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    target: "rustango::observe",
+                    "{name} is set, but nothing is traced: add the crate `rustango-telemetry` and call `rustango_telemetry::init()` first in `main`"
+                );
+            }
         }
+        return;
+    }
+    if ask(|observer| observer.is_tracing()) == Some(false) {
         return;
     }
     let parts = PARTS.load(Ordering::Relaxed);
@@ -419,11 +427,20 @@ pub(crate) fn announce() {
     );
 }
 
-/// The variables of OpenTelemetry ask for an export.
-fn names_a_collector(var: impl Fn(&str) -> Option<String>) -> bool {
-    let off = var("OTEL_SDK_DISABLED").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-    let endpoint = var("OTEL_EXPORTER_OTLP_ENDPOINT");
-    !off && endpoint.is_some_and(|e| !e.trim().is_empty())
+/// The variable of OpenTelemetry that asks for an export: the common address, or
+/// that of one signal.
+fn names_a_collector(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    if var("OTEL_SDK_DISABLED").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
+        return None;
+    }
+    [
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    ]
+    .into_iter()
+    .find(|name| var(name).is_some_and(|address| !address.trim().is_empty()))
 }
 
 #[cfg(test)]
@@ -440,17 +457,20 @@ mod tests {
     }
 
     #[test]
-    fn a_collector_is_named_by_its_address_unless_the_sdk_is_off() {
-        let env = |endpoint: &'static str, off: &'static str| {
+    fn a_collector_is_named_by_an_address_unless_the_sdk_is_off() {
+        let env = |set: &'static str, address: &'static str, off: &'static str| {
             names_a_collector(move |name| match name {
-                "OTEL_EXPORTER_OTLP_ENDPOINT" => Some(endpoint.to_owned()),
                 "OTEL_SDK_DISABLED" => Some(off.to_owned()),
-                _ => None,
+                _ => (name == set).then(|| address.to_owned()),
             })
         };
-        assert!(env("http://localhost:4318", ""));
-        assert!(!env("http://localhost:4318", "TRUE"));
-        assert!(!env(" ", ""));
-        assert!(!names_a_collector(|_| None));
+        for signal in ["", "TRACES_", "METRICS_", "LOGS_"] {
+            let name = format!("OTEL_EXPORTER_OTLP_{signal}ENDPOINT");
+            let name: &'static str = name.leak();
+            assert_eq!(env(name, "http://localhost:4318", ""), Some(name));
+            assert_eq!(env(name, "http://localhost:4318", "TRUE"), None);
+            assert_eq!(env(name, " ", ""), None);
+        }
+        assert_eq!(names_a_collector(|_| None), None);
     }
 }

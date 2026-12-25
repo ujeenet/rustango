@@ -307,7 +307,7 @@ impl SessionStore {
     #[must_use]
     pub fn new(cache: BoxedCache) -> Self {
         Self {
-            cache,
+            cache: crate::cache::unobserved(cache),
             space: crate::cache::keyspace::KeySpace::Global,
             ttl: Arc::new(Duration::from_secs(DEFAULT_TTL_SECS)),
             owners: Arc::default(),
