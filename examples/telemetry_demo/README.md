@@ -53,7 +53,7 @@ rm secrets/.env
 Each query is there without a line in the app, such as `SELECT comment`. You never see its SQL, or a value from it. The
 steps with names like `load_comments` are the app's own spans.
 
-## The lesson: a few lines in `main.rs`
+## The lesson: two lines in `main.rs`
 
 Without telemetry:
 
@@ -82,14 +82,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _telemetry = rustango_telemetry::init()?;       // new
     rustango::manage::Cli::new()
         .tenancy()
-        .api(rustango_telemetry::trace(urls::api()?))   // changed
+        .api(urls::api()?)
         .run()
         .await
 }
 ```
 
 Where to send it is not in the code. It is in two variables in `docker-compose.yml`: `OTEL_SERVICE_NAME` and
-`OTEL_EXPORTER_OTLP_ENDPOINT`. The rest is normal `tracing`: `.instrument(tracing::info_span!("load_comments"))`.
+`OTEL_EXPORTER_OTLP_ENDPOINT`. The background job needs nothing either. The rest is normal `tracing`: `.instrument(tracing::info_span!("load_comments"))`.
 
 ## Check it
 

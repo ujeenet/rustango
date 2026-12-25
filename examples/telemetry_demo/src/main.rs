@@ -31,9 +31,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _telemetry = rustango_telemetry::init()?;
     let jobs = jobs::workers().await;
     let site = urls::api()?.layer(axum::Extension(jobs.clone()));
-    let mut cli = rustango::manage::Cli::new()
-        .tenancy()
-        .api(rustango_telemetry::trace(site));
+    let mut cli = rustango::manage::Cli::new().tenancy().api(site);
     // The site only queues jobs. A process of its own runs them.
     if std::env::args().nth(1).as_deref() == Some("run-workers") {
         cli = cli.tenant_jobs(jobs);
