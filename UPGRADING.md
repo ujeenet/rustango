@@ -158,6 +158,7 @@ untouched.
 Nothing in your code changes. Run your migrations as usual: `dbmigrate apply` (engine v1: `migrate`).
 
 - **Are you on engine v2 with tenants, and coming from a version before 0.96?** Skip 0.99.0 and go to 0.99.1: `dbmigrate apply` failed there with a missing column, `login_generation`.
+- **Are you on engine v2, with tenants that have their own database login (made with `--server`), and coming from 0.96–0.98?** Skip 0.99.0 too: its first `dbmigrate apply` failed for these tenants with "column made_by_app does not exist". If you already saw that, run it again.
 - **Did 0.99.0 refuse a SQLite or MySQL tenant because it "is configured for backend `postgres`"?** Migrate again. The row is corrected from the tenant's own database URL.
 
 ## 0.99.0
@@ -491,7 +492,7 @@ Nothing in your code changes. Run your migrations as usual: `dbmigrate apply` (e
 - **The registry admin's Organizations page has New tenant and Tenant actions** when tenant provisioning is on. To hide them from a user, do not grant `rustango_orgs.add`, `change` or `delete`.
 - **`DatabaseName` accepts `_`** (`app_0a1b2c3d4e5f_web`); it still needs a letter or digit at each end. Code that relied on `_` being refused must check itself.
 - **Typed naming errors.** `DatabaseNameTemplate::parse` returns `TemplateError` (was `String`). A name-only create returns `TenancyError::Naming(NamingError::…)` for no name, no free slug, no free database name or no default server; match it instead of `Validation`. `provision::default_server` returns `DefaultServer` instead of `Option<String>`: use `.name()`.
-- **`migrate` adds a column to `rustango_tenant_databases`.** `made_by_app` is on for a database an app's setup made, and off for every row you have now: those are the tenants' own databases. Run `migrate` (engine v1: `makemigrations`, then `migrate`) on the registry before you start the new version. It adds one column with a default and changes no row. Without the column, creating or purging a tenant on a saved server fails.
+- **`migrate` adds a column to `rustango_tenant_databases`.** `made_by_app` is on for a database an app's setup made, and off for every row you have now: those are the tenants' own databases. Run `migrate` (engine v1: `makemigrations`, then `migrate`) on the registry before you start the new version. It adds one column with a default and changes no row. Without the column, creating or purging a tenant on a saved server fails. From 0.99.1 the app does not start without it, and names the command to run.
 - **Two saved servers and no default refuse a name-only create.** Set `[tenancy.provision] default_server`, keep one server active, or name a server. Only a registry with no saved server falls back to schema mode.
 
 - **A ViewSet `PUT` no longer renames its row.** With `lookup_field` or `upsert_on_put()`, a body that names another key than the URL is a `400`. Before, `PUT /pages/about` with `"slug": "team"` moved the page, and another primary key was ignored. Rename with `PATCH`, or leave the key out.
