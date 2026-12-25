@@ -54,6 +54,17 @@ fail-fast = false
 # CI's database jobs run this profile; repeat failures after the summary.
 failure-output = "immediate-final"
 
+# These fail when something else keeps the machine busy: they check how soon a
+# job starts, and which error belongs to a query that ended 10 ms ago. Each
+# takes every slot, so it runs alone, as with one thread.
+[[profile.live.overrides]]
+filter = """
+binary(=query_spans_live)
+| test(/::silent_tenants_hold_no_other_tenant$/)
+| test(/::jobs_run_on_while_the_registry_hangs$/)
+"""
+threads-required = "num-test-threads"
+
 [profile.live.junit]
 # Read by `.github/scripts/junit-annotate.py`, which turns failures into
 # annotations: those stay readable when a job log can't be fetched.
