@@ -1140,6 +1140,9 @@ jobs:
       RUSTFLAGS: "-D warnings"
     strategy:
       fail-fast: false
+      # GitHub gives this repo 20 runners. Without a limit these fill them all,
+      # and the long database jobs wait for one when their archive is ready.
+      max-parallel: 10
       matrix:
         features:
           - sqlite                       # the bare ORM the manifest advertises
