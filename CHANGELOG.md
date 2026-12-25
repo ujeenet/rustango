@@ -20,6 +20,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - ViewSet: a create on a model with an object-permission hook or a queryset scope answers 503 when the database is away or the write lost a conflict, and 409 for a duplicate the database finds at commit. Before, both could be a 500.
 - A tenant setup hook that gives up on `create_database`, by a timeout or a `try_join!`, no longer leaves the database behind. The run waits for it and its rollback drops it. Before, a retry for the same tenant was refused until someone dropped it by hand.
 - `MediaManager::purge_orphans` keeps the row of an unconfirmed upload for 1 h 15 min, as `purge_pending` does. Before, a short age could remove the row while its upload URL still worked, and a file sent later was never cleaned up.
+- PostgreSQL: `migrate-tenant-storage --to schema` refuses a tenant whose database has tables in a schema besides `public`, and names it. Before, only `public` moved, the command reported success, and it told you to drop the old database with the rest still in it.
 
 ## [0.99.0] — 2026-12-24
 
