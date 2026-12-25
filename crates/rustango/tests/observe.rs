@@ -304,12 +304,16 @@ async fn the_security_stores_are_never_told() {
     let throttle = LoginThrottle::with_cache(LoginLimits::default(), cache.clone());
     assert!(!throttle.is_process_local());
     let scope = rustango::auth::login_throttle::LoginScope::Admin;
-    let client = rustango::auth::login_throttle::ClientIp::from_parts(
-        &axum::http::Extensions::new(),
-        &axum::http::HeaderMap::new(),
-    );
+    // With an address, so a good sign-in is remembered in the cache.
+    let mut from = axum::http::Extensions::new();
+    let address = std::net::SocketAddr::from(([203, 0, 113, 9], 1));
+    from.insert(axum::extract::ConnectInfo(address));
+    let headers = axum::http::HeaderMap::new();
+    let client = rustango::auth::login_throttle::ClientIp::from_parts(&from, &headers);
     let attempt = throttle.begin(&scope, &client, "eve").await;
     attempt.expect("the first try").failed().await;
+    let attempt = throttle.begin(&scope, &client, "eve").await;
+    attempt.expect("the second try").succeeded().await;
     assert_eq!(over(), NOTHING, "the login limits");
 
     // The control: the same cache in the app's own hands.
@@ -424,4 +428,21 @@ async fn each_router_of_the_app_is_observed_once_and_the_admin_is_not() {
     };
     drop(rustango::server::AppBuilder::from_pool(pool).api(router()));
     assert_eq!(routers(), 1);
+}
+
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn each_router_of_a_tenancy_server_is_observed() {
+    use rustango::sql::sqlx::Sqlite;
+    let _one = listen().await;
+    let router = || Router::new().route("/x", get(|| async { "ok" }));
+    let url = "sqlite::memory:";
+    let registry = rustango::sql::SqlitePool::connect(url).await.unwrap();
+    let server = rustango::server::Builder::<Sqlite>::from_pool(registry, url, "localhost");
+    let server = server.api(router());
+    assert_eq!(routers(), 1, "the api");
+    let server = server.auth_routes(router());
+    assert_eq!(routers(), 2, "the login pages of the app");
+    drop(server.unresolved_tenant(router()));
+    assert_eq!(routers(), 3, "the pages without a tenant");
 }
