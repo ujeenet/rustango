@@ -49,13 +49,14 @@ Check which one you have with `cargo rustango --version`. Upgrading later is the
 ```sh
 cargo rustango new <name> [--template api|fullstack|tenant]
                           [--backend postgres|sqlite|mysql|mariadb]
-                          [--features <list>]
+                          [--features <list>] [--telemetry]
 ```
 
 - **`<name>`** — the project (and crate) name. It must be a valid Cargo crate name (`[A-Za-z_][A-Za-z0-9_-]*`), and the target directory must not already exist.
 - **`--template` / `-t`** — which starter to scaffold (default: **fullstack**).
 - **`--backend` / `-b`** — which database the project runs on (default: **postgres**). `mariadb` builds with the `mysql` driver and runs a MariaDB dev server; a MariaDB project stays on migrations engine v1 (`makemigrations`, `migrate`), as engine v2 needs MySQL 8.0.16+.
 - **`--features` / `-F`** — extra **Rustango** features, comma- or space-separated.
+- **`--telemetry`** — send traces and metrics with the add-on crate `rustango-telemetry` (see [Traces and metrics](#traces-and-metrics---telemetry)).
 - **`--alias rgo`** — name the dependency `rgo` instead of `rustango` (see [A shorter name](#a-shorter-name-rgo)).
 - **`--interactive` / `-i`** — pick from menus instead. A bare `cargo rustango new` on a terminal does the same.
 - **`--help` / `-h`**, **`--version`** — usage and version.
@@ -85,6 +86,8 @@ Run it with no arguments and it asks:
      2) sso          OIDC single sign-on for application users
      …
   > 1 2
+
+  Traces and metrics (rustango-telemetry)? [y/N]
 
   Same thing without the wizard:
     cargo rustango new shop --template tenant --backend postgres --features csrf,sso
@@ -156,6 +159,18 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 With `csrf`, the generated `main.rs` calls `.with_csrf()`, which covers every route: a Bearer or JSON client without a CSRF cookie gets `403`. Replace it with `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (your API prefix) so those calls need no token. See [Security](security.md#protecting-against-csrf).
 
 `--features tenancy` alone picks `--template tenant`; with another template it is refused, because only the tenant `main.rs` serves tenancy. `cargo rustango new --help` prints this list. Backends are **not** valid here — pass `--backend` instead; naming one as a feature is refused, because it would pin that backend on for good, out of reach of the project's `[features]` switch.
+
+### Traces and metrics: `--telemetry`
+
+```sh
+cargo rustango new shop --telemetry
+```
+
+The project comes ready to show where the time of a slow request goes. The generator adds the add-on crate `rustango-telemetry`, calls `rustango_telemetry::init()` in `main.rs`, and puts two `OTEL_*` lines in `.env.example`. Without an address nothing is sent, so you can leave it in and decide later.
+
+To see your first trace, follow "Telemetry" in the project's own `README.md`: start Jaeger, set the two lines in `.env`, open a page. A worker from `make:worker` sends its traces too. The guide is [Telemetry](telemetry.md).
+
+With `--rustango-path` the crate `rustango-telemetry` must be in the folder next to `rustango`, as in the rustango repository.
 
 ### A shorter name: `rgo`
 

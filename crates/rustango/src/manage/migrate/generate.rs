@@ -1108,8 +1108,25 @@ pub(super) fn make_worker_cmd<W: Write>(args: &[String], w: &mut W) -> Result<()
     // `src/bin/*.rs` is its own crate, so job types must be named
     // through the project's library — `crate::` here would resolve to
     // the worker binary itself and never compile.
-    let body = worker_template(&name, &snake, &crate_root, &project_crate_name());
+    let manifest = std::fs::read_to_string("Cargo.toml").unwrap_or_default();
+    let body = worker_template(
+        &name,
+        &snake,
+        &crate_root,
+        &project_crate_name(),
+        has_telemetry(&manifest),
+    );
     write_generated_bin(w, &snake, body)
+}
+
+/// Whether the project uses the add-on `rustango-telemetry`.
+pub(super) fn has_telemetry(manifest: &str) -> bool {
+    manifest.lines().map(str::trim_start).any(|line| {
+        line.starts_with("[dependencies.rustango-telemetry]")
+            || line
+                .strip_prefix("rustango-telemetry")
+                .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
+    })
 }
 
 pub(super) fn worker_template(
@@ -1117,7 +1134,18 @@ pub(super) fn worker_template(
     snake: &str,
     crate_root: &str,
     app_crate: &str,
+    telemetry: bool,
 ) -> String {
+    let (logging, init) = if telemetry {
+        (
+            "(logging = false)",
+            "    // Logs, traces and metrics. Keep the name: the value sends what is\n    \
+             // left when `main` ends.\n    \
+             let _telemetry = rustango_telemetry::init()?;\n",
+        )
+    } else {
+        ("", "")
+    };
     format!(
         r#"//! Auto-scaffolded by `manage make:worker {name}`.
 //!
@@ -1134,11 +1162,11 @@ use {crate_root}::sql::Pool;
 // Uncomment with the `queue.register` line below:
 // use {crate_root}::jobs::JobRegistry as _;
 
-#[{crate_root}::main]
+#[{crate_root}::main{logging}]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     // A worker never runs main.rs, so it loads `.env` itself.
     {crate_root}::env::load_dotenv();
-    // The DB_* variables, or DATABASE_URL; the error names both.
+{init}    // The DB_* variables, or DATABASE_URL; the error names both.
     let url = {crate_root}::env::database_url_from_env().map_err(|e| {{
         format!("{{e}}. Set it in your shell, or copy '.env.example' to '.env'.")
     }})?;

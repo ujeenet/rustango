@@ -270,6 +270,20 @@ fn rgo_alias_compiles() {
     assert_compiles_with("fullstack", &["--alias", "rgo"], &[], "alias-fullstack");
 }
 
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn telemetry_compiles_in_the_tenant_template() {
+    assert_compiles_with("tenant", &["--telemetry"], &[], "telemetry-tenant");
+}
+
+/// MariaDB gets its own `init()` line, the alias its own macro path.
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn telemetry_compiles_on_mariadb_with_the_alias() {
+    let flags = ["--telemetry", "--backend", "mariadb", "--alias", "rgo"];
+    assert_compiles_with("api", &flags, &[], "telemetry-api");
+}
+
 // ------------------------------------------------------------ run it
 
 /// Status line and headers of a signed-out `GET path` on the apex.
@@ -445,4 +459,85 @@ fn fullstack_project_starts_on_engine_v2() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(text.contains("Applied 0001_initial"), "{text}");
+}
+
+/// A `--telemetry` project sends a trace to the address in its environment,
+/// and `make:worker` writes a worker that does the same.
+#[test]
+#[ignore = "compiles rustango; run with --ignored"]
+fn telemetry_project_sends_a_trace() {
+    use std::io::{Read, Write};
+    if !in_repo() {
+        eprintln!("skipping: crates/rustango not alongside — not a repo checkout");
+        return;
+    }
+    let flags = ["--backend", "sqlite", "--telemetry", "--features", "jobs"];
+    let (work, root) = generate("fullstack", &flags, "telemetry-run");
+    let cargo = |args: &[&str]| {
+        let done = Command::new(env!("CARGO"))
+            .current_dir(&root)
+            .args(args)
+            .env("CARGO_TARGET_DIR", scaffold_target())
+            .env("CARGO_INCREMENTAL", "0")
+            .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
+            .status()
+            .expect("run cargo");
+        assert!(done.success(), "cargo {args:?} failed");
+    };
+    cargo(&["run", "--", "make:worker", "Mailer"]);
+    let worker = std::fs::read_to_string(root.join("src/bin/mailer.rs")).expect("worker");
+    assert!(worker.contains("rustango_telemetry::init()"), "{worker}");
+    cargo(&["build", "--bins"]);
+
+    // A collector that only notes which addresses are asked for.
+    let collector = std::net::TcpListener::bind("127.0.0.1:0").expect("collector");
+    let endpoint = format!("http://{}", collector.local_addr().expect("address"));
+    let (seen, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in collector.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+            let mut request = Vec::new();
+            let _ = stream.read_to_end(&mut request);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let text = String::from_utf8_lossy(&request);
+            let _ = seen.send(text.lines().next().unwrap_or_default().to_owned());
+        }
+    });
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("free port")
+        .port();
+    let log = work.join("server.log");
+    let mut server = Command::new(scaffold_target().join("debug").join("probe"))
+        .current_dir(&root)
+        .env("DATABASE_URL", "sqlite://./probe_dev.db?mode=rwc")
+        .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+        .env("OTEL_BSP_SCHEDULE_DELAY", "200")
+        .stdout(std::fs::File::create(&log).expect("log file"))
+        .stderr(std::fs::File::create(work.join("server.err")).expect("log file"))
+        .spawn()
+        .expect("start the server");
+    // Any page will do: ask until a trace arrives.
+    let traced = (0..300).any(|_| {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            let _ = get_head(port, "/");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        asked
+            .try_iter()
+            .any(|line| line.starts_with("POST /v1/traces"))
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    let logs = format!(
+        "{}{}",
+        std::fs::read_to_string(&log).unwrap_or_default(),
+        std::fs::read_to_string(work.join("server.err")).unwrap_or_default()
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(traced, "no trace arrived:\n{logs}");
 }

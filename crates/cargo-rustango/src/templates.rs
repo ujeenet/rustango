@@ -42,7 +42,7 @@ const AXUM_WITH_MULTIPART: &str = r#""query", "multipart"]"#;
 
 /// Every crate a generated `Cargo.toml` can name, `rustango` included.
 pub fn dependency_names() -> impl Iterator<Item = &'static str> {
-    ["rustango"]
+    ["rustango", "rustango-telemetry"]
         .into_iter()
         .chain(DEPENDENCIES.iter().map(|(n, _)| *n))
 }

@@ -55,6 +55,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+mod telemetry;
 mod templates;
 mod wizard;
 
@@ -111,6 +112,7 @@ fn print_help() {
     println!("  -b, --backend <name>     postgres | sqlite | mysql | mariadb (default: postgres)");
     println!("  -F, --features <list>    extra rustango features, comma-separated");
     println!("  -i, --interactive        pick from numbered menus instead");
+    println!("      --telemetry          send traces and metrics with rustango-telemetry");
     println!("      --rustango-path <d>  depend on a local rustango checkout");
     println!("                           instead of the published crate;");
     println!("                           relative to the current directory");
@@ -144,6 +146,7 @@ fn print_help() {
     println!("  cargo rustango new shop --template tenant");
     println!("  cargo rustango new edge --backend sqlite");
     println!("  cargo rustango new saas --template tenant --features csrf,sso,cache-redis");
+    println!("  cargo rustango new shop --telemetry");
     println!("  cargo rustango new ex1 --rustango-path ../rustango/crates/rustango");
     println!("  cargo rgo new short --alias rgo");
 }
@@ -564,6 +567,8 @@ struct NewArgs {
     rustango_path: Option<String>,
     /// `--alias rgo`: what the project calls the dependency.
     dep: DepName,
+    /// `--telemetry`: set up with `rustango-telemetry`.
+    telemetry: bool,
 }
 
 /// `new`'s command line before defaults. `None` = the flag was absent, so the
@@ -576,6 +581,7 @@ struct NewFlags {
     features: Vec<String>,
     rustango_path: Option<String>,
     dep: DepName,
+    telemetry: bool,
     /// `-i` / `--interactive`, or a bare `new` on a terminal: ask the rest.
     interactive: bool,
 }
@@ -589,6 +595,7 @@ impl NewFlags {
             features: self.features,
             rustango_path: self.rustango_path,
             dep: self.dep,
+            telemetry: self.telemetry,
         }
     }
 }
@@ -631,6 +638,9 @@ fn cmd_new(args: &[String]) -> Result<(), NewError> {
         .and_then(|()| validate_name(&parsed.name))
         .and_then(|()| validate_alias(&parsed.name, parsed.dep))
         .map_err(NewError::usage)?;
+    if let (true, Some(path)) = (parsed.telemetry, &parsed.rustango_path) {
+        telemetry::check_beside(path).map_err(NewError::usage)?;
+    }
     // Only now: the wizard echoes the path as it was typed.
     parsed.rustango_path = parsed.rustango_path.map(|p| from_project(&p));
 
@@ -701,6 +711,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
     let mut features: Vec<String> = Vec::new();
     let mut rustango_path: Option<String> = None;
     let mut dep = DepName::default();
+    let mut telemetry = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -767,6 +778,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
             _ if arg.starts_with("--alias=") => {
                 dep = DepName::parse(&arg["--alias=".len()..])?;
             }
+            "--telemetry" => telemetry = true,
             // Consumed by the caller, which decides before parsing whether a
             // terminal is available; accepted here so it isn't "unknown".
             "--interactive" | "-i" => {}
@@ -819,6 +831,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
         features,
         rustango_path,
         dep,
+        telemetry,
         interactive,
     })
 }
@@ -956,30 +969,46 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     let name = &args.name;
     let template = args.template;
     let backend = args.backend;
+    // `--telemetry` edits the files the templates give.
+    let with = |text: String, edit: &dyn Fn(&str) -> String| {
+        if args.telemetry {
+            edit(&text)
+        } else {
+            text
+        }
+    };
 
     write(
         root,
         "Cargo.toml",
-        &templates::cargo_toml(
-            name,
-            template,
-            backend,
-            &args.features,
-            args.rustango_path.as_deref(),
-            args.dep,
+        &with(
+            templates::cargo_toml(
+                name,
+                template,
+                backend,
+                &args.features,
+                args.rustango_path.as_deref(),
+                args.dep,
+            ),
+            &|t| telemetry::cargo_toml(t, args.rustango_path.as_deref()),
         ),
     )?;
     write(
         root,
         ".env.example",
-        &templates::env_example(name, template, backend),
+        &with(templates::env_example(name, template, backend), &|t| {
+            telemetry::env_example(name, t)
+        }),
     )?;
     write(root, ".gitignore", templates::GITIGNORE)?;
     write(root, "rust-toolchain.toml", templates::RUST_TOOLCHAIN)?;
     write(
         root,
         "docker-compose.yml",
-        &templates::docker_compose(name, backend),
+        &with(
+            templates::docker_compose(name, backend),
+            &telemetry::docker_compose,
+        ),
     )?;
     // Two images, because they answer different questions: `Dockerfile`
     // is the one you deploy (multi-stage, release, non-root),
@@ -994,7 +1023,10 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "README.md",
-        &templates::readme(name, template, backend),
+        &with(
+            templates::readme(name, template, backend),
+            &telemetry::readme,
+        ),
     )?;
 
     // Tiered settings (#87) — config/default.toml for shared knobs +
@@ -1005,7 +1037,10 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         write(
             root,
             "config/default.toml",
-            &templates::config_default_toml(name, backend),
+            &with(
+                templates::config_default_toml(name, backend),
+                &telemetry::config_default_toml,
+            ),
         )?;
         write(
             root,
@@ -1020,7 +1055,10 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         write(
             root,
             "config/prod_settings.toml",
-            &templates::config_prod_settings_toml(name),
+            &with(
+                templates::config_prod_settings_toml(name),
+                &telemetry::config_prod_settings_toml,
+            ),
         )?;
     }
 
@@ -1045,7 +1083,10 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
     write(
         root,
         "src/main.rs",
-        &dep.apply(&templates::main_rs_for(template, name, &args.features)),
+        &dep.apply(&with(
+            templates::main_rs_for(template, name, &args.features),
+            &|t| telemetry::main_rs(t, backend),
+        )),
     )?;
     write(
         root,
@@ -1133,6 +1174,141 @@ mod tests {
         assert!(dev.contains("secure_cookies    = false"), "{dev}");
         let image = templates::dockerfile_prod("demo", Template::Fullstack, Engine::V2);
         assert!(image.contains("ENV RUSTANGO_ENV=prod"), "{image}");
+    }
+
+    /// `--telemetry` reaches every file that needs it, for every template and
+    /// backend, and the default project never hears of it.
+    #[test]
+    fn telemetry_changes_every_project_the_same_way() {
+        for backend in ["postgres", "mysql", "sqlite", "mariadb"] {
+            for template in ["api", "fullstack", "tenant"] {
+                for (on, alias) in [(true, "rustango"), (true, "rgo"), (false, "rustango")] {
+                    let what = format!("{template} {backend} {alias} {on}");
+                    let root = std::env::temp_dir().join(format!(
+                        "cargo_rustango_tel_{}_{}",
+                        what.replace(' ', "_"),
+                        std::process::id()
+                    ));
+                    let _ = fs::remove_dir_all(&root);
+                    let mut argv = vec![
+                        "demo",
+                        "--template",
+                        template,
+                        "--backend",
+                        backend,
+                        "--alias",
+                        alias,
+                    ];
+                    if on {
+                        argv.push("--telemetry");
+                    }
+                    write_project(&root, &parse(&argv).expect("args")).expect("scaffold");
+                    let read = |file: &str| fs::read_to_string(root.join(file)).expect(file);
+                    let manifest: toml::Table = toml::from_str(&read("Cargo.toml")).expect("toml");
+                    let main = read("src/main.rs");
+                    let dep = manifest["dependencies"].get("rustango-telemetry");
+                    if !on {
+                        assert!(dep.is_none(), "{what}");
+                        for file in [
+                            "Cargo.toml",
+                            "src/main.rs",
+                            ".env.example",
+                            "docker-compose.yml",
+                            "README.md",
+                        ] {
+                            let text = read(file).to_lowercase();
+                            assert!(
+                                !text.contains("telemetry") && !text.contains("otel_"),
+                                "{what}: {file}"
+                            );
+                        }
+                        let _ = fs::remove_dir_all(&root);
+                        continue;
+                    }
+                    assert_eq!(
+                        dep.and_then(|d| d.as_str()),
+                        Some(telemetry::VERSION),
+                        "{what}"
+                    );
+                    // One owner of the logs, after `.env` and before the app.
+                    assert!(
+                        main.contains(&format!("#[{alias}::main(logging = false)]")),
+                        "{what}: {main}"
+                    );
+                    let init = main
+                        .find("let _telemetry = rustango_telemetry::")
+                        .expect(&what);
+                    assert!(main.find("load_dotenv();").expect(&what) < init, "{what}");
+                    assert!(init < main.rfind("Cli::new()").expect(&what), "{what}");
+                    assert_eq!(
+                        main.contains(".database_system(\"mariadb\")"),
+                        backend == "mariadb",
+                        "{what}"
+                    );
+                    assert!(!main.contains("Logging is auto-configured"), "{what}");
+                    assert!(
+                        read(".env.example").contains("# OTEL_EXPORTER_OTLP_ENDPOINT="),
+                        "{what}"
+                    );
+                    assert!(
+                        read("docker-compose.yml").contains("host.docker.internal:host-gateway"),
+                        "{what}"
+                    );
+                    assert!(read("README.md").contains("## Telemetry"), "{what}");
+                    if template != "api" {
+                        for tier in ["default", "prod_settings"] {
+                            let config = read(&format!("config/{tier}.toml"));
+                            assert!(!config.contains("with_logging"), "{what}: {config}");
+                            assert!(
+                                config.contains("rustango_telemetry::init()"),
+                                "{what}: {config}"
+                            );
+                        }
+                    }
+                    let _ = fs::remove_dir_all(&root);
+                }
+            }
+        }
+    }
+
+    /// The add-on has its own version, so a bump there must reach here, and
+    /// it must accept the rustango a new project gets.
+    #[test]
+    fn telemetry_version_is_the_crates_own() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustango-telemetry/Cargo.toml");
+        let Ok(text) = fs::read_to_string(path) else {
+            return; // the published tarball has no sibling crates
+        };
+        let manifest: toml::Table = toml::from_str(&text).expect("toml");
+        let version = manifest["package"]["version"].as_str().expect("version");
+        assert_eq!(
+            version.rsplit_once('.').expect("x.y.z").0,
+            telemetry::VERSION
+        );
+        let wants = manifest["dependencies"]["rustango"]["version"]
+            .as_str()
+            .expect("rustango version");
+        assert_eq!(wants.rsplit_once('.').expect("x.y.z").0, mm_version());
+    }
+
+    #[test]
+    fn telemetry_needs_the_crate_beside_a_local_rustango() {
+        assert_eq!(
+            telemetry::beside("../rustango/crates/rustango/"),
+            "../rustango/crates/rustango-telemetry"
+        );
+        assert_eq!(telemetry::beside("rustango"), "rustango-telemetry");
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crates = here.parent().expect("crates/");
+        if crates.join("rustango-telemetry").is_dir() {
+            let rustango = crates.join("rustango");
+            telemetry::check_beside(rustango.to_str().unwrap()).expect("both crates are here");
+        }
+        let alone = std::env::temp_dir().join(format!("rgo_alone_{}/rustango", std::process::id()));
+        fs::create_dir_all(&alone).unwrap();
+        let err = telemetry::check_beside(alone.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("rustango-telemetry"), "{err}");
+        let _ = fs::remove_dir_all(alone.parent().unwrap());
     }
 
     /// The api `main.rs` loads no settings, so it gets no `config/` and no

@@ -530,7 +530,7 @@ fn compiled_feature_matches_the_build() {
 /// The worker resolves the database URL, so it must load `.env` like main.rs.
 #[test]
 fn worker_loads_dotenv_before_reading_the_url() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app");
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", false);
     let dotenv = body
         .find("rustango::env::load_dotenv()")
         .expect("loads .env");
@@ -543,14 +543,52 @@ fn worker_loads_dotenv_before_reading_the_url() {
 /// `#[rustango::main]` already installs logging; a second setup only warns.
 #[test]
 fn worker_leaves_logging_to_the_main_macro() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app");
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", false);
     assert!(!body.contains("logging::setup"), "{body}");
+}
+
+/// With the add-on, the worker traces too, and only one of them sets up logs.
+#[test]
+fn worker_starts_telemetry_when_the_project_has_it() {
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", true);
+    let init = body
+        .find("let _telemetry = rustango_telemetry::init()?;")
+        .unwrap();
+    assert!(
+        body.contains("#[rustango::main(logging = false)]"),
+        "{body}"
+    );
+    assert!(body.find("load_dotenv()").unwrap() < init, "{body}");
+    assert!(init < body.find("Pool::connect").unwrap(), "{body}");
+    let plain = worker_template("Mailer", "mailer", "rustango", "my_app", false);
+    assert!(!plain.contains("telemetry"), "{plain}");
+    assert!(plain.contains("#[rustango::main]\n"), "{plain}");
+}
+
+#[test]
+fn telemetry_is_read_from_the_dependencies_only() {
+    for yes in [
+        "[dependencies]\nrustango-telemetry = \"0.2\"\n",
+        "rustango-telemetry={ path = \"../t\" }",
+        "rustango-telemetry.workspace = true",
+        "[dependencies.rustango-telemetry]\nversion = \"0.2\"",
+    ] {
+        assert!(has_telemetry(yes), "{yes}");
+    }
+    for no in [
+        "",
+        "# rustango-telemetry = \"0.2\"",
+        "rustango-telemetry-extra = \"1\"",
+        "[package]\nname = \"rustango-telemetry\"",
+    ] {
+        assert!(!has_telemetry(no), "{no}");
+    }
 }
 
 /// A new project can say when a job ran without anyone turning it on.
 #[test]
 fn worker_records_its_runs() {
-    let body = worker_template("Mailer", "mailer", "rustango", "my_app");
+    let body = worker_template("Mailer", "mailer", "rustango", "my_app", false);
     assert!(body.contains(".run_history(RunHistory::new())"), "{body}");
 }
 

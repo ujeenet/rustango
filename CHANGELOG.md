@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `cargo rustango new --telemetry` makes a project that sends traces and metrics with the add-on crate `rustango-telemetry`. The menus ask for it too. Nothing is sent until you set an address. `make:worker` in such a project writes a worker that does the same.
+
 ## [0.99.0] — 2026-12-24
 
 ### Breaking changes
