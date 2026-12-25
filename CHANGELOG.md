@@ -10,6 +10,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
   tenants whose database never answers.** Its first job could wait a minute
   when many tenants were on a server that hangs. Now the two kinds wait in
   lines of their own, first come, first served.
+- **SQLite: a job claim no longer fails when `migrate` adds columns to the job
+  table under running workers.** The connection was lost, and the job waited
+  until its lock ran out.
 
 ## [0.99.1] — 2026-12-25
 
