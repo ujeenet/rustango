@@ -655,6 +655,22 @@ fn owner_seven(
     ))]
 }
 
+/// A rule checked at COMMIT answers as one checked by the INSERT does.
+/// Only PG has such a unique rule.
+async fn a_duplicate_found_at_commit_is_a_409(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return;
+    }
+    let rule = "ALTER TABLE vop_doc ADD UNIQUE (title) DEFERRABLE INITIALLY DEFERRED";
+    rustango::sql::raw_execute_pool(rule, vec![], pool)
+        .await
+        .expect("deferred rule");
+    docs(pool, &["taken"]).await;
+    let app = doc_app(pool, |v| v);
+    let (status, body) = send(&app, "POST", "/docs", Some(json!({ "title": "taken" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
 /// A create the "view" hook would hide is refused and rolled back; one only a
 /// filter backend hides is written and echoes its key, never an empty 201.
 async fn a_create_hidden_by_the_view_hook_is_refused(pool: &Pool) {
@@ -881,6 +897,7 @@ tri_dialect_test!(
         a_page_filters_by_admitted_or_by_nothing,
         a_row_hidden_after_the_scan_is_not_rendered,
         a_write_cannot_leave_the_queryset_scope,
+        a_duplicate_found_at_commit_is_a_409,
         a_create_hidden_by_the_view_hook_is_refused,
         a_hidden_row_is_404_before_its_fk_check,
         a_concurrent_edit_is_judged_after_it_lands,
