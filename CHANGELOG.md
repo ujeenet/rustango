@@ -12,6 +12,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cache::observed`, `storage::observed` and `email::observed` do the same for a cache, a disk or a mailer you build yourself. Rate limits, lockouts, used tokens and sessions are never told.
 - The start of a server or a worker warns when an address such as `OTEL_EXPORTER_OTLP_ENDPOINT` is set and nothing sends traces, and says what is traced otherwise.
 
+### Fixed
+
+- **Tenant jobs: a tenant whose database answers late no longer waits behind
+  tenants whose database never answers.** Its first job could wait a minute
+  when many tenants were on a server that hangs. Now the two kinds wait in
+  lines of their own, first come, first served.
+- **SQLite: a job claim no longer fails when `migrate` adds columns to the job
+  table under running workers.** The connection was lost, and the job waited
+  until its lock ran out.
+
 ## [0.99.1] — 2026-12-25
 
 ### Fixed

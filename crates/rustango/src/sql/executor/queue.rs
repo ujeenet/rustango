@@ -254,14 +254,18 @@ mod tests {
     }
 
     async fn claim(pool: &Pool, owner: i64) -> (Option<(i64, i64)>, bool) {
+        claim_by(pool, &take(owner)).await
+    }
+
+    async fn claim_by(pool: &Pool, query: &ClaimQuery) -> (Option<(i64, i64)>, bool) {
         if claims_alone(pool) {
             let mut conn = pool.acquire().await.expect("conn");
-            return claim_on(&mut conn, &take(owner), rank_and_owner)
+            return claim_on(&mut conn, query, rank_and_owner)
                 .await
                 .expect("claim");
         }
         let mut tx = begin_claim(pool, false).await.expect("begin");
-        let got = claim_on(&mut tx, &take(owner), rank_and_owner)
+        let got = claim_on(&mut tx, query, rank_and_owner)
             .await
             .expect("claim");
         tx.commit().await.expect("commit");
@@ -278,6 +282,22 @@ mod tests {
         let last = RowChange::Delete(DeleteQuery::new(&OPEN, is("rank", 30)));
         assert_eq!(change_on(&last, pool).await.expect("delete"), 1);
         assert_eq!(claim(pool, 3).await, (None, false));
+    }
+
+    /// A claim that reads every column goes on when `migrate` adds one, on a
+    /// connection that ran the same claim before.
+    async fn a_claim_goes_on_when_a_column_is_added(pool: &Pool) {
+        let all = |owner| {
+            let mut query = take(owner);
+            query.returning = None;
+            query
+        };
+        assert_eq!(claim_by(pool, &all(1)).await.0, Some((10, 1)));
+        let more = format!("ALTER TABLE {} ADD COLUMN later INTEGER", OPEN.table);
+        crate::sql::raw_execute_pool(&more, Vec::new(), pool)
+            .await
+            .expect("add a column");
+        assert_eq!(claim_by(pool, &all(2)).await.0, Some((20, 2)));
     }
 
     /// A row another worker is claiming is passed over, not waited for.
@@ -379,6 +399,7 @@ mod tests {
         setup: setup,
         scenarios: [
             a_claim_takes_each_row_once,
+            a_claim_goes_on_when_a_column_is_added,
             a_claim_never_waits_for_another,
             a_change_counts_its_rows,
             values_are_read_without_a_table,
