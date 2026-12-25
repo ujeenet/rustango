@@ -1246,10 +1246,13 @@ mod tests {
                         "{what}"
                     );
                     assert!(!main.contains("Logging is auto-configured"), "{what}");
-                    assert!(
-                        read(".env.example").contains("# OTEL_EXPORTER_OTLP_ENDPOINT="),
-                        "{what}"
-                    );
+                    // Jaeger, which the README starts, takes no metrics.
+                    for line in [
+                        "# OTEL_EXPORTER_OTLP_ENDPOINT=",
+                        "# OTEL_METRICS_EXPORTER=none",
+                    ] {
+                        assert!(read(".env.example").contains(line), "{what}: {line}");
+                    }
                     assert!(
                         read("docker-compose.yml").contains("host.docker.internal:host-gateway"),
                         "{what}"
