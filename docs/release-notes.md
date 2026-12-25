@@ -37,6 +37,7 @@ A small release that repairs upgrades of apps with tenants, two problems of back
 - **SQLite: migrate while workers run.** A worker could lose its connection when `migrate` added columns to the job table, and its job waited. *For job queues on SQLite.*
 - **"Try again" in place of a server error.** A write that another one got in the way of, or a database that is away for a moment, now answers 503 with `Retry-After` in three more cases. Newer MariaDB servers report such a conflict in a new way, and `atomic_retry` knows it now. *For APIs, audited models and MariaDB.*
 - **Moving a tenant into a schema leaves nothing behind.** If its database has tables outside `public`, the move now stops and names them. *For `migrate-tenant-storage` on PostgreSQL.*
+- **A CSV import that starts twice saves each row once.** Before, two workers starting the same import at one moment could save its first rows twice. *For `rustango-dynmodels` with `resume_as`.*
 
 ### 0.99.0 (2026-12-24)
 
