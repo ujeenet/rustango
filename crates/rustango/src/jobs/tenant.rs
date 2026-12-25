@@ -1178,9 +1178,11 @@ impl Fix {
 enum Pace {
     /// In time, or it has not probed yet.
     Quick,
-    /// Not within [`PROBE_QUICK`].
+    /// Not within [`PROBE_QUICK`], or it failed.
     Slow,
-    /// Not within [`PROBE_SLOW`] either, or it failed.
+    /// It answered, but not within [`PROBE_SLOW`].
+    Late,
+    /// It did not answer in time.
     Silent,
 }
 
@@ -1209,6 +1211,8 @@ enum Outcome {
     Failing {
         error: String,
         relist: bool,
+        /// It gave no answer, not even an error.
+        silent: bool,
     },
     Parked,
     /// Due jobs wait on a full limit; `local`: on a queue's places in this
@@ -1238,6 +1242,8 @@ struct ProbeFreed {
     ended: bool,
     /// More jobs may be due than the turn took.
     more: bool,
+    /// The probe answered: how fast to take its tenant to be from now on.
+    answered: Option<Pace>,
 }
 
 /// A probe's slot; freeing it names its tenant's turn, so the supervisor
@@ -1249,6 +1255,9 @@ struct ProbeSlot {
     org_id: i64,
     generation: u64,
     pace: Pace,
+    /// A step took longer than [`PROBE_SLOW`].
+    late: bool,
+    answered: Option<Pace>,
 }
 
 impl ProbeSlot {
@@ -1265,6 +1274,7 @@ impl ProbeSlot {
             generation: self.generation,
             ended,
             more: self.more,
+            answered: self.answered,
         });
     }
 }
@@ -1310,6 +1320,7 @@ impl Drop for TurnEnd {
         let outcome = self.outcome.take().unwrap_or_else(|| Outcome::Failing {
             error: "the tenant's turn panicked".into(),
             relist: false,
+            silent: false,
         });
         let _ = self.done.send(TurnDone {
             org_id: self.org_id,
@@ -1328,6 +1339,7 @@ struct Supervisor<DB: TenantDb> {
     global: Arc<Semaphore>,
     probes: Arc<Semaphore>,
     slow: SlowLine,
+    late: SlowLine,
     silent: SlowLine,
     hook_slots: Arc<Semaphore>,
     clean_slots: Arc<Semaphore>,
@@ -1392,6 +1404,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             global: Arc::new(Semaphore::new(config.workers.get())),
             probes: Arc::new(Semaphore::new(PROBES)),
             slow: SlowLine::new(),
+            late: SlowLine::new(),
             silent: SlowLine::new(),
             probe_freed,
             probe_freed_rx: Some(probe_freed_rx),
@@ -1506,6 +1519,7 @@ impl<DB: TenantDb> Supervisor<DB> {
     fn start_due_turns(&mut self) {
         self.start_quick_turns();
         self.start_waiting_turns(Pace::Slow);
+        self.start_waiting_turns(Pace::Late);
         self.start_waiting_turns(Pace::Silent);
     }
 
@@ -1514,6 +1528,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         match pace {
             Pace::Quick => None,
             Pace::Slow => Some(&mut self.slow),
+            Pace::Late => Some(&mut self.late),
             Pace::Silent => Some(&mut self.silent),
         }
     }
@@ -1622,6 +1637,8 @@ impl<DB: TenantDb> Supervisor<DB> {
                 org_id,
                 generation: t.generation,
                 pace: t.pace,
+                late: false,
+                answered: None,
             }),
             worker: None,
             place: None,
@@ -1668,6 +1685,8 @@ impl<DB: TenantDb> Supervisor<DB> {
             return;
         }
         t.probing = false;
+        // Now, not when its jobs are done: more of them may start meanwhile.
+        t.pace = probe.answered.unwrap_or(t.pace);
         if std::mem::take(&mut t.after_probe) || probe.more {
             self.schedule(org_id, Instant::now());
         }
@@ -1678,9 +1697,16 @@ impl<DB: TenantDb> Supervisor<DB> {
             org_id,
             generation,
             outcome,
-            slots,
+            mut slots,
             hooks,
         } = done;
+        // The turn failed after its probe was answered: `probe_done` must not
+        // put the answer over the pace set below.
+        if matches!(outcome, Outcome::Failing { .. } | Outcome::Slower(_)) {
+            if let Some(probe) = slots.as_mut().and_then(|s| s.probe.as_mut()) {
+                probe.answered = None;
+            }
+        }
         // Free first: rescheduling below must find the tenant's slot back.
         let freed_place = slots.as_ref().is_some_and(|s| s.place.is_some());
         drop(slots);
@@ -1704,9 +1730,12 @@ impl<DB: TenantDb> Supervisor<DB> {
         }
         t.ready.put_back(hooks, now);
         t.pace = match outcome {
-            Outcome::Failing { .. } => Pace::Silent,
+            Outcome::Failing { silent: true, .. } => Pace::Silent,
+            Outcome::Failing { .. } => Pace::Slow,
             Outcome::Slower(pace) => pace,
-            _ => Pace::Quick,
+            Outcome::NotMigrated | Outcome::Denied(..) | Outcome::Parked => Pace::Quick,
+            // `probe_done` has set it.
+            _ => t.pace,
         };
         let mut job_due = None;
         let gate_was_busy =
@@ -1745,7 +1774,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 t.backoff = grow(t.backoff, FAILING);
                 (Phase::Denied, t.backoff)
             }
-            Outcome::Failing { error, relist } => {
+            Outcome::Failing { error, relist, .. } => {
                 if t.phase != Phase::Failing {
                     t.backoff = Duration::ZERO;
                 }
@@ -1918,14 +1947,18 @@ impl<DB: TenantDb> Supervisor<DB> {
             let id = slug.org_id;
             keep.insert(id);
             if let Some(t) = self.tenants.get_mut(&id) {
-                if moved(&t.org, org) {
+                let moved = moved(&t.org, org);
+                if moved {
                     t.ready = ReadyHooks::new(&self.ready_hooks);
+                    // How its old database answered says nothing now.
+                    t.pace = Pace::Quick;
+                    t.backoff = Duration::ZERO;
                 }
                 // Edited in place (URL, schema, slug): the next turn resolves it.
                 t.org = org.clone();
                 t.slug = slug;
-                // Out of maintenance: probe it now, not at the idle cap.
-                if t.phase == Phase::Parked {
+                // Moved, or out of maintenance: probe it now, not at the idle cap.
+                if moved || t.phase == Phase::Parked {
                     self.schedule(id, Instant::now());
                 }
                 continue;
@@ -2298,9 +2331,12 @@ impl<DB: TenantDb> Turn<DB> {
                 .await
                 .map_err(|_| Outcome::Slower(Pace::Silent));
         }
-        tokio::time::timeout(STEP_TIMEOUT, fut)
-            .await
-            .map_err(|_| timed_out(step))
+        let began = Instant::now();
+        let out = tokio::time::timeout(STEP_TIMEOUT, fut).await;
+        if let Some(slot) = slots.probe.as_mut() {
+            slot.late |= began.elapsed() > PROBE_SLOW;
+        }
+        out.map_err(|_| timed_out(step))
     }
 
     async fn work(&self, slots: &mut Slots, hooks: &mut HookRun) -> Outcome {
@@ -2345,6 +2381,9 @@ impl<DB: TenantDb> Turn<DB> {
                 return outcome;
             }
         };
+        if let Some(slot) = slots.probe.as_mut() {
+            slot.answered = Some(if slot.late { Pace::Late } else { Pace::Quick });
+        }
         if let Some(older_than) = self.reclaim_after() {
             let mut reclaimed = None;
             // A dead pod's seat in a queue no one here runs still counts.
@@ -2525,6 +2564,11 @@ fn refused(e: TenancyError) -> Outcome {
         e => Outcome::Failing {
             relist: matches!(e, TenancyError::Driver(_) | TenancyError::Validation(_)),
             error: e.to_string(),
+            // The pool gave up before the step did.
+            silent: matches!(
+                e,
+                TenancyError::Driver(crate::sql::sqlx::Error::PoolTimedOut)
+            ),
         },
     }
 }
@@ -2534,6 +2578,7 @@ fn timed_out(step: &str) -> Outcome {
     Outcome::Failing {
         error: format!("{step} timed out"),
         relist: false,
+        silent: true,
     }
 }
 
@@ -2545,6 +2590,12 @@ fn fault(e: JobError, fix: Fix) -> Outcome {
         _ => Outcome::Failing {
             error: e.to_string(),
             relist: false,
+            silent: matches!(
+                e,
+                JobError::Store(crate::sql::ExecError::Driver(
+                    crate::sql::sqlx::Error::PoolTimedOut
+                ))
+            ),
         },
     }
 }
@@ -2644,6 +2695,7 @@ mod tests {
             generation: sup.tenants[&7].generation,
             ended: true,
             more: false,
+            answered: Some(Pace::Quick),
         };
         sup.probe_done(&freed);
         sup.start_due_turns();
@@ -2651,6 +2703,96 @@ mod tests {
             sup.probes.available_permits(),
             PROBES - 2,
             "a wake during the probe was lost"
+        );
+    }
+
+    /// Only a tenant that gave no answer waits among those that give none,
+    /// and it leaves them with its first answer, not when its jobs are done.
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    #[tokio::test]
+    async fn an_answer_takes_a_tenant_out_of_the_silent_line() {
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let pools = Arc::new(TenantPools::new(registry));
+        let jobs = TenantJobs::new();
+        let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());
+        let org = |url: &str| {
+            crate::testkit::org_with(|o| {
+                o.id = crate::sql::Auto::Set(7);
+                o.slug = "late".into();
+                o.database_url = Some(url.into());
+            })
+        };
+        sup.listed = vec![org("sqlite://old.db")];
+        sup.listed_at = Some(Instant::now());
+        sup.apply_list();
+        let generation = sup.tenants[&7].generation;
+        let ends = |sup: &mut Supervisor<_>, outcome| {
+            sup.on_done(TurnDone {
+                org_id: 7,
+                generation,
+                outcome,
+                slots: None,
+                hooks: HookRun::default(),
+            });
+            sup.tenants[&7].pace
+        };
+        let failing = |silent| Outcome::Failing {
+            error: "x".into(),
+            relist: false,
+            silent,
+        };
+        assert_eq!(ends(&mut sup, failing(false)), Pace::Slow, "an error");
+        assert_eq!(ends(&mut sup, failing(true)), Pace::Silent, "no answer");
+        for pace in [Pace::Late, Pace::Quick] {
+            sup.tenants.get_mut(&7).unwrap().pace = Pace::Silent;
+            sup.probe_done(&ProbeFreed {
+                org_id: 7,
+                generation,
+                ended: true,
+                more: true,
+                answered: Some(pace),
+            });
+            assert_eq!(sup.tenants[&7].pace, pace, "while its jobs run");
+            assert_eq!(ends(&mut sup, Outcome::Ran), pace, "after them");
+        }
+        // Its probe was answered, then a step of the same turn hung. The
+        // supervisor hears of the freed probe slot last.
+        let seat = || Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+        sup.on_done(TurnDone {
+            org_id: 7,
+            generation,
+            outcome: failing(true),
+            slots: Some(Slots {
+                probe: Some(ProbeSlot {
+                    more: false,
+                    permit: Some(seat()),
+                    freed: sup.probe_freed.clone(),
+                    org_id: 7,
+                    generation,
+                    pace: Pace::Quick,
+                    late: false,
+                    answered: Some(Pace::Quick),
+                }),
+                worker: None,
+                place: None,
+                _tenant: seat(),
+            }),
+            hooks: HookRun::default(),
+        });
+        let freed = sup.probe_freed_rx.as_mut().unwrap().try_recv().unwrap();
+        sup.probe_done(&freed);
+        assert_eq!(sup.tenants[&7].pace, Pace::Silent, "a later step hung");
+        // Moved to another database: its turn comes now.
+        ends(&mut sup, failing(true));
+        sup.listed = vec![org("sqlite://new.db")];
+        sup.apply_list();
+        let t = &sup.tenants[&7];
+        assert_eq!(t.pace, Pace::Quick);
+        assert!(
+            t.next.unwrap() <= Instant::now(),
+            "it waits out its backoff"
         );
     }
 
