@@ -120,6 +120,7 @@ async fn each_run_of_a_job_is_told_with_its_sender_and_its_end() {
         ]
     );
     assert!(matches!(ends()[3..], [End::Done(_), End::Done(_)]));
+    assert!(runs.iter().all(|r| r.tenant.is_none()));
     assert!(!format!("{runs:?}").contains("zzsecret"));
 }
 
@@ -407,7 +408,7 @@ async fn each_router_of_the_app_is_observed_once_and_the_admin_is_not() {
             .nest_with("/admin/", move |_| router())
             .nest_with("/office", move |_| router())
     };
-    cli().__served_router(pool.clone()).unwrap();
+    drop(cli().__served_router(pool.clone()).unwrap());
     assert_eq!(routers(), 2, "the api and /office");
 
     let _one = {
@@ -416,10 +417,8 @@ async fn each_router_of_the_app_is_observed_once_and_the_admin_is_not() {
     };
     let mut settings = rustango::config::Settings::default();
     settings.admin.url_prefix = Some("/office/".into());
-    cli()
-        .with_settings(&settings)
-        .__served_router(pool.clone())
-        .unwrap();
+    let moved = cli().with_settings(&settings);
+    drop(moved.__served_router(pool.clone()).unwrap());
     assert_eq!(routers(), 2, "the api and /admin");
 
     let _one = {
