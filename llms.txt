@@ -50,7 +50,7 @@ Good to know before you write code:
 - [MCP server](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/mcp.md): let AI agents call your app; `mcp`
 - [Translations](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/i18n.md): languages, plurals; no feature needed
 - [Logging and metrics](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/logging-metrics.md): `runtime`, `admin`
-- [Telemetry](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/telemetry.md): traces and metrics to an OpenTelemetry collector, spans for jobs, HTTP calls, cache, files and mail; crate `rustango-telemetry`
+- [Telemetry](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/telemetry.md): traces and metrics to an OpenTelemetry collector, spans for jobs, cache, files, mail and sign-ins with `init()` alone; crate `rustango-telemetry`
 - [Middleware](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/middleware.md): CSRF, CORS, rate limits, headers, static files; `csrf`, `security-headers`, `compression`, `csp-nonce`, `static-files`
 - [The app and its commands](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/manage.md): `Cli`, settings, generators, your own commands; `manage`, `runserver`, `config`, `http2`
 - [Testing](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/testing.md): test client, rollback, two tenants; `testkit`, `test-client`, `test_utils`
@@ -134,7 +134,7 @@ Good to know before you write code:
 - [`manage` commands](https://github.com/ujeenet/rustango/blob/main/docs/manage.md): every command and your own commands
 - [Testing](https://github.com/ujeenet/rustango/blob/main/docs/testing.md): test client, database tests, two tenants
 - [Logging](https://github.com/ujeenet/rustango/blob/main/docs/logging.md): levels, files, access log, metrics
-- [Telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md): traces and metrics to a collector, job runs linked to requests, private data, trusted callers
+- [Telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md): traces and metrics to a collector, no wrappers needed, job runs linked to requests, private data, trusted callers
 - [Deploying on Kubernetes](https://github.com/ujeenet/rustango/blob/main/docs/deploying-kubernetes.md): boot, workers, migrations
 - [Speed tuning](https://github.com/ujeenet/rustango/blob/main/docs/speed-tuning.md): make an app fast
 - [Benchmarks](https://github.com/ujeenet/rustango/blob/main/docs/benchmarks.md): numbers and how we measured

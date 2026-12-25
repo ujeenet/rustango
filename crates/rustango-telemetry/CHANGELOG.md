@@ -5,6 +5,33 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [Unreleased]
 
+Version 0.2.0. `init()` alone now traces the whole app: the wrappers of 0.1 are gone. "Coming from version 0.1" in
+[the guide](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md#coming-from-version-01) has a line for each.
+
+### Breaking changes
+
+- Removed: `traced_queue`, `TracedQueue`, `traced_cache`, `traced_storage`, `traced_mailer`, `trace_logins` and the features
+  `jobs`, `cache`, `storage`, `email` and `login`. Jobs, cache, files, mail and sign-ins have the same spans without them.
+- The link of a job is stored beside its payload, no longer as the key `_trace` inside. Jobs that refuse or keep a key they
+  do not know need two deploys: see UPGRADING.md of rustango.
+- Job queues that are not rustango's have no spans any more. Use `task` in their worker.
+- Cache calls count against `max_queries`, 200 for one request, together with the queries.
+
+### Added
+
+- `Cli`, `server::Builder` and `server::AppBuilder` name the routes themselves. `trace` is only for a router you serve
+  without them.
+- Each run of a job says the `tenant` it belongs to. A payload that cannot be read is a short red span `undecodable`, and a
+  run whose result was thrown away says `lease_lost`.
+- Each run of a `Cli::scheduler` task is a trace of its own.
+- What rustango builds from `[cache]`, `[mail]` and the disks of the settings has spans too.
+- The admin under your own `[admin] url_prefix` is named by that prefix.
+- `init` warns when something was built before it and has no spans.
+
+### Fixed
+
+- A job that starts the next one, again and again, was recorded always or never with a ratio sampler. Each run decides anew now.
+
 ## [0.1.0] — 2026-12-24
 
 The first version. It needs rustango 0.99.

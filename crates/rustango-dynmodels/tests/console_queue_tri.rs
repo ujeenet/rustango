@@ -21,7 +21,7 @@ use rustango_dynmodels::{
 const TABLE: &str = "ud_queued";
 const NEW: &str = "/ud_queued/__data/import";
 
-/// As `traced_queue` gives an app: a queue whose type this crate cannot name.
+/// A queue in a wrapper of the app: one whose type this crate cannot name.
 struct Wrapped(#[allow(dead_code)] Arc<DatabaseJobQueue>);
 
 /// The admin of an app that hands out `queue`.

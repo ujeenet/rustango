@@ -2502,7 +2502,6 @@ name = "rustango-telemetry"
 version = "0.2.0"
 dependencies = [
  "axum",
- "bytes",
  "chrono",
  "flate2",
  "futures-util",

@@ -163,8 +163,8 @@ async fn queue(init: JobsInit) -> Result<DatabaseJobQueue, JobsInitError> {
 Register each job on the queue **and** list it with `task`. The queue knows how to run it; the list says that a schedule
 may start it.
 
-Do you wrap the queue, for example with `traced_queue` from [telemetry](telemetry.md)? Give `install` the queue inside:
-`.install(queue.inner())`. With a wrapped queue, "Run now" waits for the worker's next look at the table (one second, if you
+Do you put the queue into a type of your own? Give `install` the queue inside, for example `.install(queue.inner())`.
+[Telemetry](telemetry.md) needs no such type. With a wrapped queue, "Run now" waits for the worker's next look at the table (one second, if you
 did not change it), and a job that no worker knows is stored and waits. Without a wrapper it starts at once, and an unknown job is
 refused.
 

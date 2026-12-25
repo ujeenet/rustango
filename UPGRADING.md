@@ -155,6 +155,15 @@ untouched.
 
 ## Unreleased
 
+- **`rustango-telemetry` 0.2 has no wrappers.** Only for apps that use 0.1. Remove `traced_queue`, `traced_cache`, `traced_storage`, `traced_mailer`, `trace_logins()` and the crate's features `jobs`, `cache`, `storage`, `email` and `login`. Handlers take `Extension<Arc<DatabaseJobQueue>>` again. For a cache, disk or mailer you build yourself use `rustango::cache::observed`, `storage::observed` or `email::observed`. The table is in [the telemetry guide](docs/telemetry.md#coming-from-version-01).
+
+  Jobs that wait during the deploy still have the old key `_trace` inside. Most jobs ignore it: nothing to do. A job with `deny_unknown_fields` or `#[serde(flatten)]`, or one that is an enum or a map, does not. For those:
+
+  1. On 0.1, deploy `traced_queue(queue).without_key()` everywhere.
+  2. Wait until all older jobs are gone, also delayed and failed ones.
+  3. Upgrade. From then on one deploy is enough, forwards and back.
+
+  There is no migration, unless your `rustango_jobs` table is older than 0.60.1 and has no `context` column.
 - A runtime table's REST API (`DynAccess::Codenames`) lets a caller set a link only when they hold `{target}.view`. Give your writers that codename; sending back the stored value still works.
 - `rustango-dynmodels` has two more tables, `dyn_upload` and `dyn_refresh`. Run `manage dynmodels sync`, then `manage dbmigrate apply` (on MariaDB `makemigrations`, then `migrate`). Its feature `console` now also turns on `jobs-postgres` and `uploads` of rustango.
 

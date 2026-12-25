@@ -231,6 +231,9 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     if has("logs-first") {
         rustango::logging::setup();
     }
+    if has("cache-first") {
+        let _ = rustango::cache::observed(std::sync::Arc::new(rustango::cache::NullCache));
+    }
     let mut setup = Setup::new().span_events(has("span-events"));
     if has("trust") {
         setup = setup.trust_callers(["127.0.0.0/8"]);
@@ -288,6 +291,9 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     if has("tenants") {
         cli = cli.tenancy();
     }
+    if has("mails") {
+        cli = cli.mailer(std::sync::Arc::new(rustango::email::NullMailer));
+    }
     let done = cli
         .command("count", "Print a number", |_, _| async {
             tracing::info_span!("counting").in_scope(|| tracing::warn!("a log line"));
@@ -295,7 +301,7 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .api(if has("fallback") {
-            rustango_telemetry::trace(api().fallback(page))
+            api().fallback(page)
         } else if has("asks-early") {
             let ask = |req: axum::extract::Request, next: axum::middleware::Next| async {
                 count().await;
@@ -305,7 +311,7 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
         } else if has("twice-traced") {
             rustango_telemetry::trace(rustango_telemetry::trace(api()))
         } else {
-            rustango_telemetry::trace(api())
+            api()
         })
         .run_with_args(args.split_whitespace().map(str::to_owned).collect())
         .await;
@@ -1156,6 +1162,52 @@ fn a_redirect_is_not_followed() {
     assert!(other.heads().is_empty());
 }
 
+/// The line that says what is traced, and the one that says what is not.
+#[test]
+fn the_start_says_what_is_traced() {
+    let collector = Collector::start();
+    let app = |setup| {
+        let app = App::new(&collector.url).with("RUST_LOG", "info");
+        app.with("TEL_SETUP", setup)
+    };
+    let line = |ended: &common::Ended| {
+        let lines = ended.err.lines();
+        let mut own = lines.filter(|l| l.contains("rustango::observe"));
+        let line = own.next().expect("the line").to_owned();
+        assert!(own.next().is_none(), "{}", ended.err);
+        line
+    };
+    let ended = app("").serve().stop();
+    let bare = r#"routes=true jobs="none" mail=false cache=false disks=false"#;
+    assert!(line(&ended).contains(bare), "{}", line(&ended));
+    // The mailer the app gives, and the disk of the tenants' logos.
+    let full = app("tenants mails");
+    assert!(full.run("dbmigrate apply").ok);
+    let full = line(&full.serve().stop());
+    assert!(
+        full.contains("mail=true") && full.contains("disks=true"),
+        "{full}"
+    );
+
+    let late = app("").with("TEL_SETUP", "cache-first").serve().stop();
+    let said = "call `rustango_telemetry::init()` first in `main`";
+    assert!(late.ok && late.err.contains(said), "{}", late.err);
+    assert!(!ended.err.contains(said), "{}", ended.err);
+}
+
+/// `[admin] url_prefix` moves the admin; its spans still leave the rest of the
+/// path at home.
+#[test]
+fn a_moved_admin_is_named_by_its_prefix() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("RUSTANGO__ADMIN__URL_PREFIX", "/back-office");
+    let server = app.serve();
+    server.get("/back-office/zzusers/7", &[]);
+    server.stop();
+    collector.span("GET /back-office");
+    assert!(!collector.has("zzusers"));
+}
+
 /// Without an address the app is as before.
 #[test]
 fn no_address_means_no_export() {
@@ -1307,7 +1359,7 @@ fn a_mistake_is_named_at_the_start() {
 fn a_lost_value_is_said() {
     let collector = Collector::start();
     let app = App::new(&collector.url).with("TEL_SETUP", "dropped");
-    let ended = app.run("count");
+    let ended = app.serve().stop();
     assert!(ended.ok);
     assert!(ended.err.contains("let _telemetry = "), "{}", ended.err);
 }

@@ -16,9 +16,9 @@ use opentelemetry::trace::{
 };
 use opentelemetry::{Context, ContextGuard, KeyValue};
 use opentelemetry_sdk::trace::SdkTracer;
-use rustango::config::RoutesSettings;
+use rustango::config::Settings;
 use rustango::middleware::access_log::TenantField;
-use rustango::middleware::tenant_log::TenantLabel;
+use rustango::observe::TenantLabel;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Metadata, Subscriber};
@@ -26,7 +26,7 @@ use tracing_subscriber::layer::Context as Scope;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
-use crate::queries::{self, Finished, Queries};
+use crate::queries::{self, Finished, Limit, Queries};
 
 /// What a request needs from [`Setup`](crate::Setup).
 pub(crate) struct Rules {
@@ -36,6 +36,21 @@ pub(crate) struct Rules {
     pub(crate) tenant: TenantField,
     pub(crate) pages: Pages,
     pub(crate) queries: Option<Arc<Queries>>,
+    /// Of queries and cache calls together.
+    pub(crate) limit: Arc<Limit>,
+}
+
+impl Rules {
+    /// How a span names `tenant`, as `Setup::tenant` asks.
+    pub(crate) fn tenant_name(&self, tenant: &TenantLabel) -> Option<String> {
+        let name = match (self.tenant, tenant.id) {
+            (TenantField::Id, id) => id?.to_string(),
+            (TenantField::Both, Some(id)) => format!("{}#{id}", tenant.slug),
+            (TenantField::Slug | TenantField::Both, _) => tenant.slug.clone(),
+            _ => return None,
+        };
+        (!name.is_empty()).then_some(name)
+    }
 }
 
 /// The metrics of the requests.
@@ -80,7 +95,8 @@ pub(crate) struct Pages {
 }
 
 impl Pages {
-    pub(crate) fn new(s: &RoutesSettings) -> Self {
+    pub(crate) fn new(settings: &Settings) -> Self {
+        let s = &settings.routes;
         let mut named = vec!["/__login", "/__logout", "/__admin", "/__change-password"];
         // Where the pages are when nobody moved them, and the operator console.
         named.extend(["/login", "/logout", "/admin", "/change-password"]);
@@ -112,6 +128,7 @@ impl Pages {
                     &s.login_url,
                     &s.logout_url,
                     &s.admin_url,
+                    &settings.admin.url_prefix,
                     &s.change_password_url,
                     &s.account_totp_url,
                 ],
@@ -467,7 +484,7 @@ impl Request {
             ));
         }
         let is_a_status = state.error.is_none() && state.status.is_some();
-        let tenant = self.tenant_name(&state.tenant);
+        let tenant = self.rules.tenant_name(&state.tenant);
         let (route, sizes) = (state.route.take(), state.sizes);
         let (own, db_error) = (state.own, state.db_error.take());
         let context = self.decided(state);
@@ -523,16 +540,6 @@ impl Request {
                 }
             }
         }
-    }
-
-    fn tenant_name(&self, tenant: &TenantLabel) -> Option<String> {
-        let name = match (self.rules.tenant, tenant.id) {
-            (TenantField::Id, id) => id?.to_string(),
-            (TenantField::Both, Some(id)) => format!("{}#{id}", tenant.slug),
-            (TenantField::Slug | TenantField::Both, _) => tenant.slug.clone(),
-            _ => return None,
-        };
-        (!name.is_empty()).then_some(name)
     }
 }
 
@@ -708,8 +715,9 @@ mod tests {
             numbers: None,
             trusted: Vec::new(),
             tenant: TenantField::Off,
-            pages: Pages::new(&RoutesSettings::default()),
+            pages: Pages::new(&Settings::default()),
             queries: None,
+            limit: Arc::new(Limit::new(200)),
         };
         let request = Request::start(Arc::new(rules), Facts::default()).unwrap();
         request.cut();
@@ -723,12 +731,14 @@ mod tests {
 
     #[test]
     fn a_page_is_found_by_whole_words() {
-        let mut settings = RoutesSettings::default();
-        settings.admin_url = Some("/ops/admin/".to_owned());
-        settings.static_url = Some("/files".to_owned());
+        let mut settings = Settings::default();
+        settings.routes.admin_url = Some("/ops/admin/".to_owned());
+        settings.admin.url_prefix = Some("/back-office".to_owned());
+        settings.routes.static_url = Some("/files".to_owned());
         let pages = Pages::new(&settings);
         let named = |path| Pages::find(&pages.named, path);
         assert_eq!(named("/ops/admin/user/7/edit"), Some("/ops/admin"));
+        assert_eq!(named("/back-office/user/7"), Some("/back-office"));
         assert_eq!(named("/admin"), Some("/admin"));
         assert_eq!(named("/administrators"), None);
         assert_eq!(named("/wp-login.php"), None);

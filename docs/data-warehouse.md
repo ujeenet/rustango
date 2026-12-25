@@ -328,7 +328,7 @@ pub async fn with_imports(queue: &impl JobRegistry, disk: BoxedStorage) -> Resul
 `queue` is your `DatabaseJobQueue`, or `TenantJobs` in an app with tenants. `Cli::jobs` and `Cli::tenant_jobs` also show it
 to the admin. If you build the router yourself, add the queue as an `Extension`.
 
-Do you wrap the queue, for example in `traced_queue`? Give `console.jobs` the queue itself first, and wrap it afterwards.
+Do you put the queue into a type of your own? Give `console.jobs` the queue itself first, and wrap it afterwards.
 A worker then takes an import at its next poll.
 
 | Option | What it does | Default |

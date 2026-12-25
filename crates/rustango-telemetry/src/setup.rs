@@ -22,10 +22,12 @@ use tracing_subscriber::{EnvFilter, Layer as _};
 use crate::console;
 use crate::export;
 use crate::layer;
-use crate::queries::{self, holds_sql, Queries};
+use crate::observer::Spans;
+use crate::queries::{self, holds_sql, Limit, Queries};
 use crate::request::{is_the_request, Numbers, Pages, Requests, Rules};
 use crate::resource;
 use crate::target::{self, Plan, Signal};
+use crate::wrap::connect_logins;
 use crate::Error;
 
 /// How long the end of the process waits for the last data.
@@ -117,7 +119,8 @@ impl Setup {
         self
     }
 
-    /// How many query spans one request sends at most: 200 when you do not say.
+    /// How many query and cache spans one request sends at most: 200 when you do
+    /// not say.
     /// The request's span says how many were left out.
     pub fn max_queries(mut self, most: u32) -> Self {
         self.queries.most = most;
@@ -179,9 +182,11 @@ impl Setup {
         let (resource, shared_id) = resource::resource(self.resource);
         let senders = Senders::build(&plans, events, &resource)?;
 
+        let limit = Arc::new(Limit::new(self.queries.most));
         let tracer = |name| senders.traces.as_ref().map(|t| t.tracer(name));
         let queries = Queries::new(
             self.queries,
+            Arc::clone(&limit),
             tracer("rustango_telemetry"),
             senders
                 .metrics
@@ -197,8 +202,9 @@ impl Setup {
                 .map(|m| Numbers::new(&m.meter("rustango_telemetry"), self.body_sizes)),
             trusted,
             tenant: self.tenant,
-            pages: Pages::new(&settings.routes),
+            pages: Pages::new(&settings),
             queries: queries.clone(),
+            limit,
         });
 
         let mut console = console::layers(&settings.logging);
@@ -247,10 +253,18 @@ impl Setup {
             .map_err(|_| Error::LogsAlreadySetUp)?;
 
         senders.set_global();
-        layer::set_up(rules);
+        layer::set_up(Arc::clone(&rules));
+        if rules.tracer.is_some() {
+            connect_logins();
+        }
+        // Also with the export off: rustango then knows that nothing is missing.
+        let observed = rustango::observe::install(Spans(rules));
         let headers = target::other_propagators();
         for warning in console.warnings.iter().chain(&shared_id).chain(&headers) {
             tracing::warn!(target: "rustango_telemetry", "{warning}");
+        }
+        if let Err(e) = observed {
+            tracing::warn!(target: "rustango_telemetry", "call `rustango_telemetry::init()` first in `main`: {e}");
         }
         plans.announce(&resource);
         Ok(Telemetry {

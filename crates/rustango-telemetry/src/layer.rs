@@ -49,9 +49,10 @@ pub(crate) fn was_set_up() -> bool {
     !matches!(*export, Export::Never)
 }
 
-/// Name the requests of `router` by their routes. Give it the router you pass to
-/// `Cli::api`, after [`init`](crate::init). It also works on a router that you
-/// serve without rustango.
+/// Name the requests of `router` by their routes. `Cli`, `server::Builder` and
+/// `server::AppBuilder` do it for every router you give them. You need it only
+/// for a router that you serve without them, after [`init`](crate::init). Doing
+/// it twice changes nothing.
 ///
 /// With the export off it returns the router as it is.
 pub fn trace<S>(router: Router<S>) -> Router<S>

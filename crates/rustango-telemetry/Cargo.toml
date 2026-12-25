@@ -13,7 +13,7 @@ keywords = ["rustango", "opentelemetry", "tracing", "metrics", "otlp"]
 categories = ["development-tools::profiling", "web-programming"]
 
 [package.metadata.docs.rs]
-features = ["sqlite", "tenancy", "jobs", "cache", "storage", "email", "login"]
+features = ["sqlite", "tenancy"]
 
 [lints]
 workspace = true
@@ -25,18 +25,10 @@ mysql = ["rustango/mysql"]
 sqlite = ["rustango/sqlite"]
 # Only for the tests and the example: the crate itself needs no feature for tenants.
 tenancy = ["rustango/tenancy"]
-# Spans for one part of rustango each: `traced_queue`, `traced_cache` and so on.
-jobs = ["rustango/jobs", "dep:chrono", "dep:serde", "dep:serde_json"]
-cache = ["rustango/cache", "dep:bytes"]
-storage = ["rustango/storage"]
-email = ["rustango/email"]
-login = ["rustango/signals"]
 
 [dependencies]
-rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["config", "http-client", "manage"] }
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["config", "http-client", "manage", "signals"] }
 axum = { workspace = true, features = ["matched-path"] }
-bytes = { version = "1", optional = true }
-chrono = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 ipnet = "2"
 opentelemetry = "0.33.1"
@@ -46,8 +38,6 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry-resource-detectors = "0.13.1"
 opentelemetry_sdk = "0.33.1"
 reqwest = { workspace = true, features = ["blocking"] }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
@@ -55,11 +45,13 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json"] }
 
 [dev-dependencies]
+chrono = { workspace = true }
 flate2 = "1"
 log = "0.4"
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
 prost = "0.14"
-rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["jobs-postgres", "testkit"] }
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["_aead", "cache", "email", "jobs-postgres", "scheduler", "storage", "testkit"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
 stats_alloc = "0.1"
 tempfile = "3"
@@ -71,10 +63,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 name = "app"
 required-features = ["sqlite"]
 
-# One trace with every wrapper in it.
+# One trace with every part in it.
 [[example]]
-name = "wrappers"
-required-features = ["sqlite", "jobs", "cache", "storage", "email", "login"]
+name = "tour"
+required-features = ["sqlite"]
 
 [[bench]]
 name = "query_spans"

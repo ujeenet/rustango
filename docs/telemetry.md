@@ -11,7 +11,8 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 > [glossary](glossary.md).
 
 > **Source:** the crate [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry)
-> (`init`, `trace`, `inject`, `send`, `task`, `traced_queue`, `Setup`, `Telemetry`, `Error`).
+> (`init`, `inject`, `send`, `task`, `trace`, `Setup`, `Telemetry`, `Error`). It listens to the module
+> [`rustango::observe`](https://docs.rs/rustango/latest/rustango/observe/index.html).
 >
 > **Runnable version:** the
 > [example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app). It needs no
@@ -45,7 +46,7 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 - [Options](#options)
 - [Variables](#variables)
 - [Errors and what to do](#errors-and-what-to-do)
-- [What you wrap yourself](#what-you-wrap-yourself)
+- [What needs a line from you](#what-needs-a-line-from-you)
 - [It does not work](#it-does-not-work)
 - [Limits](#limits)
 
@@ -82,14 +83,18 @@ request a tracking number. (Unlike some parcels, the request really does arrive.
 
 ## Set it up
 
+**A new project?** The generator writes all of this for you: `cargo rustango new shop --telemetry`. Then go on with
+[step 3](#3-say-where-to-send-it).
+
 ### 1. Add the crate
 
 ```toml
 [dependencies]
-rustango-telemetry = "0.1"
+rustango-telemetry = "0.2"
 ```
 
-It needs rustango 0.99. It has no features you must choose. Some add [more spans](#jobs-cache-files-mail-and-sign-ins).
+It needs the rustango version that the [list of add-on crates](addon-crates.md#the-list) names. It has no features you must
+choose. **Do you come from version 0.1?** See [Coming from version 0.1](#coming-from-version-01).
 
 ### 2. Change `main`
 
@@ -107,7 +112,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustango::env::load_dotenv();
     let _telemetry = rustango_telemetry::init()?;
     rustango::manage::Cli::new()
-        .api(rustango_telemetry::trace(my_app::urls::api()))
+        .api(my_app::urls::api())
         .with_health()
         .with_settings_from_env()
         .run()
@@ -115,14 +120,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-This is the `main.rs` of a generated project with three changes. Keep the other lines of your `run()` as they are. Each
-change matters:
+This is the `main.rs` of a generated project with two changes. Keep the other lines of your `run()` as they are. Both
+matter:
 
 1. **`logging = false`**. Only one part of a program can set up the logs. `init()` does it now.
 2. **`let _telemetry = rustango_telemetry::init()?;`** in `run()`, right after `rustango::env::load_dotenv()`. So your `.env` file is
    read first. Keep the name. The value sends what is left when `run()` ends. With `let _ = ...` Rust throws the value
    away at once, and nothing is sent.
-3. **`rustango_telemetry::trace(...)`** around your routes. It makes a span and the numbers for each request.
+
+That is all. Requests, database queries, [jobs, the cache, files, mail and sign-ins](#jobs-cache-files-mail-and-sign-ins)
+now have spans. A worker is a program of its own, so its `main` needs the same two changes. `make:worker` writes them when
+the project has the crate.
 
 If you had `.with_logging()` or `logging::setup()`, remove it.
 
@@ -159,6 +167,15 @@ INFO rustango_telemetry: telemetry export service="shop" instance="01a29fba-6af3
 
 Is something off? The reason is in the same line, for example `traces=off (OTEL_EXPORTER_OTLP_ENDPOINT is not set)`. The
 line has the level `info`: with `level = "warn"` you do not see it.
+
+A second line says which parts of the app are watched:
+
+```text
+INFO rustango::observe: traced routes=true jobs="send_welcome" mail=true cache=true disks=false
+```
+
+`disks=false` only means that this app made no disk. When you miss something here, `init()` came too late: see
+[It does not work](#it-does-not-work).
 
 ---
 
@@ -419,8 +436,8 @@ async fn export() -> Body {
 }
 ```
 
-**A page with very many queries.** One request sends 200 query spans at most, and the whole app 2,000 in a second. What is
-over that is left out. The request's span then says how many, in `rustango.queries_left_out`, and the log says it once.
+**A page with very many queries.** One request sends 200 spans of queries and [cache calls](#the-cache) at most, and the
+whole app 2,000 in a second. What is over that is left out. The request's span then says how many, in `rustango.queries_left_out`, and the log says it once.
 Such a page mostly has a query in a loop: that is worth a look.
 
 | On the span | Example | |
@@ -512,27 +529,19 @@ seen. The net has a hole there; the first rule has not.
 
 ## Jobs, cache, files, mail and sign-ins
 
-A request often waits for something else: a file, a mail server, another service. Each of these can have its own span. You
-wrap the thing once, where you make it. Like a sticker on a suitcase: put it on at home, and every airport can read it.
+A request often waits for something else: a file, a mail server, another service. Each of these has a span too. For most of
+them you write nothing. It is like the cameras in a shop: once they hang, nobody has to press a button for each customer.
 
-Switch on what you use:
-
-```toml
-[dependencies]
-rustango-telemetry = { version = "0.1", features = ["postgres", "jobs", "cache", "storage", "email", "login"] }
-```
-
-`postgres` is the database your app uses. It can be `mysql` or `sqlite` too.
-
-| You write | Feature | You get | Holds | You forget it |
-|---|---|---|---|---|
-| `task("import", work)` | | A span around any work, also outside a request | The type of the error | The work is in no trace, or its spans have no common parent |
-| `send(&client, ..)` | | `GET prices` | Method, host, port, status | The call works, but its time is a gap in the trace |
-| `traced_queue(queue)` | `jobs` | `process send_welcome` for each try of a job | The job's name | A job is in no trace. Nothing warns you |
-| `traced_cache(cache)` | `cache` | `cache.get` and the others | `cache.hit`, `cache.bytes` | A gap in the trace |
-| `traced_storage(disk)` | `storage` | `storage.save` and the others | `storage.hit`, `storage.bytes` | A gap in the trace |
-| `traced_mailer(mailer)` | `email` | `email.send` | `email.bytes` | A gap in the trace |
-| `trace_logins()` | `login` | `login` | `login.result`, `login.reason`, `login.source` | You see `POST /login`, but not why it was refused |
+| What | You write | You get | Holds |
+|---|---|---|---|
+| A background job | nothing | `process send_welcome` for each try | The job's name, the tenant |
+| A task of `Cli::scheduler` | nothing | A span with the task's name for each time it runs | |
+| The cache | nothing, or [`observed`](#your-own-cache-disk-or-mailer) | `cache.get` and the others | `cache.hit`, `cache.bytes` |
+| Files | nothing, or `observed` | `storage.save` and the others | `storage.hit`, `storage.bytes` |
+| Mail | nothing, or `observed` | `email.send` | `email.bytes` |
+| Sign-ins | nothing | `login` | `login.result`, `login.reason`, `login.source` |
+| A call to another service | `send(&client, ..)` | `GET prices` | Method, host, port, status |
+| Work of your own, outside a request | `task("import", work)` | A span around it | The type of the error |
 
 When something fails, the span is red and has `error.type`: one word such as `transport`, never the text of the error. A
 key, a file's name, a mail address, a user's name or what is in a job is **never** in a span.
@@ -544,10 +553,97 @@ cd crates/rustango-telemetry
 export OTEL_SERVICE_NAME=tour
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 export OTEL_METRICS_EXPORTER=none
-cargo run --example wrappers --features sqlite,jobs,cache,storage,email,login
+cargo run --example tour --features sqlite
 ```
 
 You find one trace, `tour`, with everything inside, and a second one, `process send_welcome`.
+
+### A background job
+
+You change nothing. This is a normal [queue](jobs.md), and each run of a job has a span:
+
+```rust
+Cli::new().jobs(|init| async move {
+    DatabaseJobQueue::ensure_table(init.pool()).await?;
+    let queue = DatabaseJobQueue::new(init.pool().clone());
+    queue.register::<SendWelcome>().await;
+    Ok(queue)
+})
+```
+
+```rust
+async fn sign_up(Extension(queue): Extension<Arc<DatabaseJobQueue>>) -> Result<(), JobError> {
+    queue.dispatch(&SendWelcome { user: 7 }).await
+}
+```
+
+It is the same for the memory queue, for the jobs of [tenants](tenancy.md) and for [schedules](schedules.md).
+
+**Each run is a trace of its own with a link to the request.** Not one shared trace, because a job can run hours later, and
+more than once.
+
+**How does the job know?** The ids of the request are stored beside the job, in the column `context` of its row. What is
+*in* the job does not change, and a sealed job stays sealed. When the ids are missing or broken, the run has no link, and
+nothing else happens. So old and new workers can run side by side.
+
+**When you [keep one trace in ten](#send-only-a-part)**, a job is kept when its request was kept. A job that *another job*
+queued has a link too, but it is kept or left out by its own luck. Else a job that starts the next one, again and again,
+would be in your traces always or never. Both need a sampler that starts with `parentbased_`.
+
+A run that fails is red. `error.type` is mostly `retryable`, `fatal` or `panic`. Two more words are worth knowing:
+
+| `error.type` | What happened |
+|---|---|
+| `undecodable` | The stored job does not fit its type any more. Look for it on the Jobs page of the admin |
+| `lease_lost` | The run took too long, and another worker has the job now. The result of this run was thrown away |
+
+**A queue that is not rustango's** (your own, or one of another crate) has no spans. Put `task("resize", ..)` around the
+work of its worker.
+
+### Your own cache, disk or mailer
+
+What rustango builds from `[cache]`, `[mail]` and the disks in your settings is watched already. So are a mailer you give to
+`Cli::mailer` and a disk you put into a `StorageRegistry`. Do you build a cache or a disk in your code and use it directly?
+Then hand it over once, where you make it, **after** `init()`:
+
+```rust
+async fn cache() -> Result<(), CacheError> {
+    let cache = cache::observed(Arc::new(InMemoryCache::new()));
+    cache.set("greeting", "hello", None).await?;
+    cache.get("greeting").await?;
+    Ok(())
+}
+```
+
+```rust
+async fn files() -> Result<(), StorageError> {
+    let disk = storage::observed(Arc::new(InMemoryStorage::new()));
+    disk.save("avatars/7.png", b"not really a picture").await?;
+    disk.load("avatars/7.png").await?;
+    Ok(())
+}
+```
+
+`email::observed(mailer)` does the same for a mailer. The three are in rustango, not in this crate: `rustango::cache`,
+`rustango::storage` and `rustango::email`. Calling one twice changes nothing.
+
+A file that is not there is `storage.hit=false`, and the span is not red.
+
+### The cache
+
+- Only calls inside a request, a job or a task make a span.
+- They count together with the [queries](#database-queries): 200 for one request.
+- What protects your app is never in a trace: rate limits, locked accounts, used tokens and login limits. Their calls would
+  tell who was here.
+
+### Sign-ins
+
+Each sign-in on a page of rustango, good or refused, makes a short span `login`. `login.reason` is `invalid_credentials`,
+`inactive`, `locked`, `no_access` or `other`. `login.source` says which page: `admin`, `jwt` and so on. If you check
+passwords in your own code, call `send_user_logged_in` and `send_user_login_failed` from
+`rustango::orm::signals::auth` there too.
+
+The span is inside the request that signed in. For the admin that is `POST /admin` or `POST /login`.
 
 ### A task
 
@@ -564,81 +660,6 @@ back nothing or a `Result`. An `Err` makes the span red.
 
 Write `tokio::spawn(task(..))`, not `tokio::spawn(async { task(..).await })`: `task` looks for its parent when you call it,
 and a spawned block has already forgotten the request.
-
-### A background job
-
-Wrap the queue. Then register and send through the wrapped one.
-
-> **Your app already runs? Then deploy two times.** During a deploy old servers still work, and an old worker does not know
-> the key that the wrapper puts into a job.
->
-> 1. First deploy: `traced_queue(..).without_key()`, on every server. It reads the key, but puts none in.
-> 2. Second deploy: remove `.without_key()`. Now the runs have links.
->
-> **To remove the wrapper**, or to go back to a version without it, do the same in reverse. Deploy `.without_key()`. Wait
-> until no older job is left: delayed jobs, jobs that wait for the next try, and failed jobs you may start again. Then remove
-> the wrapper.
->
-> **What happens if you do it in one step?** An old worker gets a job with the key. Most jobs ignore it. A job with
-> `deny_unknown_fields` or an enum cannot be read: it fails, and after its last try it is dead (after about 15 seconds with
-> the normal settings). A map, or a field with `#[serde(flatten)]`, gets one entry more, `_trace`.
-
-```rust
-Cli::new().jobs(|init| async move {
-    DatabaseJobQueue::ensure_table(init.pool()).await?;
-    let queue = traced_queue(DatabaseJobQueue::new(init.pool().clone()));
-    queue.register::<SendWelcome>().await;
-    Ok(queue)
-})
-```
-
-The queue has a new type now, so your handlers ask for that one:
-
-```rust
-async fn sign_up(
-    Extension(queue): Extension<Arc<TracedQueue<DatabaseJobQueue>>>,
-) -> Result<(), JobError> {
-    queue.dispatch(&SendWelcome { user: 7 }).await
-}
-```
-
-A handler that still asks for `Extension<Arc<DatabaseJobQueue>>` compiles, but answers with status 500 (missing extension).
-
-With [tenants](tenancy.md) wrap twice: once to register, once to send. `Cli::tenant_jobs` gets the `TenantJobs` without a
-wrapper.
-
-```rust
-async fn register_for_tenants(jobs: &TenantJobs) {
-    traced_queue(jobs.clone()).register::<SendWelcome>().await;
-}
-```
-
-```rust
-traced_queue(jobs.on(&tenant))
-    .dispatch(&SendWelcome { user: 7 })
-    .await
-```
-
-**Each run is a trace of its own with a link to the request.** Not one shared trace, because a job can run hours later, and
-more than once. When you [keep one trace in ten](#send-only-a-part), the job is kept when its request was kept. That needs a
-sampler that starts with `parentbased_`.
-
-**How does the job know?** The wrapper adds one key to the stored payload, `_trace`, with the ids. The worker takes it out
-before your job sees it. A sealed job stays sealed, and the key is sealed with it. Three things to know:
-
-- A worker without the wrapper sees the key. That is why you deploy two times, as above.
-- A payload that is not an object, such as `struct Resize(i64)`, has no place for the key. The run has a span, but no link.
-- A payload that has a key `_trace` of its own keeps it, and has no link.
-
-A job whose stored payload cannot be read has no span: it fails before the wrapper knows about it. Look for it on the Jobs
-page of the admin.
-
-Do you use [schedules](schedules.md)? Install them on the queue inside: `schedules.install(queue.inner())`. Their pages work
-with the wrapper.
-
-`register_email_job`, `dispatch_email` and webhooks take the wrapped queue as well. The warning about two mailers on one job
-table does not see through the wrapper. For what only the inner queue can do, write `queue.inner()`, for example
-`queue.inner().on_dead_letter(..)`.
 
 ### A call to another service
 
@@ -672,59 +693,6 @@ async fn price(client: &HttpClient, base: &str, product: u32) -> Result<String, 
 To do both, write `|request| with_trace(request.json(&body)?)`. If you forget `with_trace`, the other service starts a trace
 of its own, and you see two halves. Never use it for an address that a user typed in.
 
-### The cache
-
-```rust
-async fn cache() -> Result<(), CacheError> {
-    let cache = traced_cache(Arc::new(InMemoryCache::new()));
-    cache.set("greeting", "hello", None).await?;
-    cache.get("greeting").await?;
-    Ok(())
-}
-```
-
-- Only calls inside a request, a job or a task make a span. Rate limits and locks use a cache all day long.
-- A cache that rustango builds from `[cache]` in the settings has no spans. Build it in your code and wrap it.
-- Switch on one of this crate's database features: `postgres`, `mysql` or `sqlite`. rustango checks that workers do not use
-  the cache of the main database, and that check needs any one of the three to look through the wrapper. With none,
-  `cargo build` stops and says so.
-
-### Files
-
-```rust
-async fn files() -> Result<(), StorageError> {
-    let disk = traced_storage(Arc::new(InMemoryStorage::new()));
-    disk.save("avatars/7.png", b"not really a picture").await?;
-    disk.load("avatars/7.png").await?;
-    Ok(())
-}
-```
-
-A file that is not there is `storage.hit=false`, and the span is not red.
-
-### Mail
-
-```rust
-Cli::new().mailer(traced_mailer(Arc::new(mailer)))
-```
-
-`mailer` is the one you made, such as an `SmtpMailer`. A mailer that rustango builds from `[mail]` in the settings has no
-spans.
-
-### Sign-ins
-
-```rust
-let _telemetry = rustango_telemetry::init()?;
-trace_logins();
-```
-
-Now each sign-in on a page of rustango, good or refused, makes a short span `login`. `login.reason` is `invalid_credentials`,
-`inactive`, `locked`, `no_access` or `other`. `login.source` says which page: `admin`, `jwt` and so on. If you check
-passwords in your own code, call `send_user_logged_in` and `send_user_login_failed` from
-`rustango::orm::signals::auth` there too.
-
-The span is inside the request that signed in. For the admin that is `POST /admin` or `POST /login`.
-
 ### Too many spans?
 
 Switch one part off with the option [`spans`](#options): `spans("info,rustango_telemetry::cache=off")`. The parts are
@@ -732,6 +700,26 @@ Switch one part off with the option [`spans`](#options): `spans("info,rustango_t
 `rustango_telemetry=info`, or all of them are off.
 
 Your own logs show the span as well: a line that a job writes starts with `jobs{otel.name="process send_welcome" ...}`.
+
+### Coming from version 0.1
+
+In 0.1 you wrapped each part. Now rustango tells the crate itself, so the wrappers are gone:
+
+| In 0.1 | Now |
+|---|---|
+| `trace(api())` for `Cli::api` | `api()`. The old way still works |
+| `traced_queue(queue)`, also `.inner()` | The queue itself. Handlers take `Extension<Arc<DatabaseJobQueue>>` again |
+| `traced_cache(c)`, `traced_storage(d)`, `traced_mailer(m)` | `cache::observed(c)`, `storage::observed(d)`, `email::observed(m)`, and only for your own ones |
+| `trace_logins()` | Remove the line |
+| The features `jobs`, `cache`, `storage`, `email`, `login` | Remove them |
+
+**Are jobs waiting while you deploy?** Version 0.1 put a key `_trace` into each stored job. Most jobs ignore it, and you
+have nothing to do. But a job with `deny_unknown_fields`, `#[serde(flatten)]`, or one that is an enum or a map, does not.
+For such jobs deploy twice:
+
+1. Still on 0.1, change `traced_queue(queue)` to `traced_queue(queue).without_key()`. Wait until all older jobs are gone,
+   also delayed and failed ones.
+2. Then upgrade.
 
 ---
 
@@ -970,7 +958,7 @@ let _telemetry = Setup::new()
 | `body_sizes(true)` | off | Two more metrics: how big the requests and the answers are |
 | `query_spans(false)` | on | One span for each [database query](#database-queries) |
 | `query_metrics(true)` | off | The metric `db.client.operation.duration`: how long queries take, by database, words and tables |
-| `max_queries(500)` | `200` | How many query spans one request sends at most |
+| `max_queries(500)` | `200` | How many spans of queries and cache calls one request sends at most |
 | `database_system("mariadb")` | from the database address | The name of your database program. Say it for a MariaDB server, whose address starts with `mysql://` too, or when the app uses PostgreSQL and MySQL side by side |
 | `resource([("zone", "b")])` | none | Facts that go with everything the app sends. See [Where the app runs](#where-the-app-runs) |
 
@@ -1063,21 +1051,19 @@ The usual `Variable` messages:
 
 ---
 
-## What you wrap yourself
+## What needs a line from you
 
-Requests to rustango's own pages, database queries and the ids on log lines need nothing from you. These do:
+Most things need nothing. These do:
 
 | You write | You forget it |
 |---|---|
-| `trace(api())` around the routes for `Cli::api` | Your pages are counted, but they have no span and no route |
-| `nest_with(trace(shop()))` for a router beside them | The same, for that router |
+| `observed(..)` around a [cache or a disk you build](#your-own-cache-disk-or-mailer) and use directly | Its time is a gap in the trace |
 | `record_db_error(&err)` after a failed query | The query is there, but it does not look failed |
 | `in_request(stream)` around a streamed answer | Its queries are missing in the trace |
 | `.instrument(span)` or `task(..)` in `tokio::spawn` | The work and its queries are missing in the request |
-| `task(..)` in a closure of `Cli::scheduler` | The work and its queries have no trace |
 | `inject(&mut headers)` or `with_trace` for a call | The other service starts a trace of its own |
-
-For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-files-mail-and-sign-ins).
+| `send(..)` for a call | The call works, but its time is a gap in the trace |
+| `trace(router)` around routes you serve **without** `Cli` and `server::Builder` | Their requests have no span |
 
 ---
 
@@ -1089,6 +1075,10 @@ For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-file
 | No start line | Your log level is `warn`. Set `RUST_LOG=info` once |
 | ``nothing is traced: the value of `init()` is gone already`` | You wrote `let _ = rustango_telemetry::init()?;`. Write `let _telemetry = ...` |
 | ``nothing is traced: call `rustango_telemetry::init()` before `trace()` `` | `init()` must come before the line with `trace()` |
+| ``call `rustango_telemetry::init()` first in `main` `` … `was built before it` | A cache, a disk, a mailer or the routes were made before `init()`. They have no spans. Move `init()` up |
+| `OTEL_EXPORTER_OTLP_ENDPOINT is set, but nothing is traced` | This program never calls `init()`. Often it is a worker, with a `main` of its own. Did you call it? Then your build has two versions of rustango: look at `cargo tree -d` |
+| Requests are there, jobs are not | The worker is another program. Give it `init()` and the variables too |
+| A job has no link to its request | It was sent outside a request, or by a program without `init()` |
 | `logging setup ignored: a tracing subscriber is already installed` | `.with_logging()` or `logging::setup()` is still there. Remove it |
 | `the collector's port 4317 speaks gRPC` | Use port 4318 |
 | `telemetry export failed … network error` | The collector is not there. Check the address. In a container `localhost` is the container itself |
@@ -1098,7 +1088,7 @@ For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-file
 | Metrics come, traces do not | Look at `OTEL_TRACES_SAMPLER`. `always_off` and a ratio of `0` keep nothing |
 | My spans are there, but not inside a request | The work runs in `tokio::spawn`. Make the span in the handler and hand it over: `tokio::spawn(work().instrument(info_span!("work")))` |
 | A request has no query spans | Its queries run in `tokio::spawn`, or in a [streamed answer](#database-queries) |
-| `some query spans are not sent` | A page makes more than 200 queries, or the app more than 2,000 in a second. See [Database queries](#database-queries) |
+| `some query spans are not sent` | A page makes more than 200 queries and cache calls, or the app more than 2,000 in a second. See [Database queries](#database-queries) |
 | `some spans are not sent` | The app makes more spans than the collector takes. [Send only a part](#send-only-a-part), or set `OTEL_BSP_MAX_QUEUE_SIZE` higher than 2048 |
 | `OTEL_PROPAGATORS asks for another header` | This crate knows `traceparent` only, which nearly every tool speaks. Set `OTEL_PROPAGATORS=tracecontext` or remove it |
 | I see nothing for ten seconds | That is normal. Spans leave every 5 seconds, metrics every 60 |
@@ -1109,25 +1099,23 @@ For jobs, the cache, files, mail and sign-ins see [their table](#jobs-cache-file
 
 - The query of an address (`?page=2`) is never on a span, not even a harmless one. Put what you need on your own span.
 - A stream ends in the trace when its headers leave. An open WebSocket is not counted as open.
-- Of your own routes, only those you give to `trace()` have a span. Wrap a router for `nest_with` too:
-  `nest_with(trace(shop()))`. Without that its requests are counted, but without a route.
+- A router that you nest under the prefix of the admin shows as the admin: `GET /admin`.
 - A wrong method (the answer 405) and a refused form token (CSRF) are counted, and have no span of your route.
-- When the fallback answers 404, your own spans inside it are sent all the same, without the request around them.
+- When the fallback answers 404, your own spans and those of the cache and files inside it are sent all the same, without the
+  request around them.
 - `record_db_error` in a page of the fallback marks the request, not the query.
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
 - The connection pool has no spans of its own yet.
 - A migration run has no spans. For the time of the whole command, wrap it: `task("migrate", ..)`.
-- A closure of `Cli::scheduler` has no span by itself, and its queries are missing too. Wrap its work:
-  `task("nightly", ..)`.
 - A refused permission shows only as the status 403. The span does not say which permission was missing.
 - The header `baggage` is not read and not passed on.
 - On SQLite, a query inside a span that your `spans` filter leaves out has no span either. On other databases it does.
-- Put `trace()` around your other layers: `trace(api.layer(auth))`, not `trace(api).layer(auth)`. A span that a layer
-  outside of it opens becomes a trace of its own.
 - The time a query waits for a free connection is not in its span. Look for a gap before it.
 - The start of a transaction (`BEGIN`) has no span on PostgreSQL. On SQLite its end has none either.
 - A query in `tokio::spawn` has a span only when you hand the span over, see [It does not work](#it-does-not-work).
-- A job that another job queues with `ctx.enqueue`, and one that the schedules crate starts, has a span but no link.
+- A job queue that is not rustango's has no spans.
+- A cache type of your own around an observed cache hides it: rustango can then no longer keep its rate limits out of the
+  traces. Put `observed` on the outside: `cache::observed(Arc::new(MyCache::new(plain)))`.
 - One `send` is one span, also when the client tried three times. The standard would like one for each try, but the client
   does not say when it tries again.
 - `send` ends when the headers of the answer are there, and `load_stream` when the file opens. Reading the rest is not in
