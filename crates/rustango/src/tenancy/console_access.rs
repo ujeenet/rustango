@@ -28,6 +28,19 @@ pub(crate) enum ConsoleRefused {
     Device(#[source] crate::sql::ExecError),
 }
 
+impl ConsoleRefused {
+    /// The answer when the sign-in could not be decided.
+    pub(crate) fn unreadable_response(self) -> axum::response::Response {
+        let e = match self {
+            Self::NoAccess => super::TenancyError::Validation("no console access".into()),
+            Self::Storage(e) => e,
+            #[cfg(feature = "totp")]
+            Self::Device(e) => e.into(),
+        };
+        super::extractors::TenantRejection::page("console sign-in", e)
+    }
+}
+
 /// Whether `user` may enter the console under `rule`, read on `pool`.
 pub(crate) async fn console_access(
     rule: ConsoleAccess,
@@ -130,6 +143,8 @@ pub(crate) struct ConsoleSignIn<'a> {
     pub(crate) rule: ConsoleAccess,
     /// The saved, active user, read after the credential check.
     pub(crate) user: &'a User,
+    /// A fresh hash for a weak one, stored only when every factor has passed.
+    pub(crate) upgrade: Option<crate::auth::passwords::Upgrade>,
     pub(crate) ttl_secs: i64,
     /// Where the browser goes: the checked `next` or landing rule.
     pub(crate) landing: String,
@@ -164,10 +179,19 @@ pub(crate) async fn enter(
     let Some(&uid) = s.user.id.get() else {
         return Err(ConsoleRefused::NoAccess);
     };
+    let mut user = s.user.clone();
+    user.password_hash = crate::auth::passwords::store_upgrade(
+        s.pool,
+        <User as crate::core::Model>::SCHEMA,
+        uid,
+        &s.user.password_hash,
+        s.upgrade,
+    )
+    .await;
     // A cookie that serves only app pages needs no console access (the
     // request check still guards the console).
     if leads_to_console(s.routes, &s.landing) {
-        if let Err(e) = console_access(s.rule, s.pool, s.user).await {
+        if let Err(e) = console_access(s.rule, s.pool, &user).await {
             if matches!(e, ConsoleRefused::NoAccess) {
                 // The credential was right; only the console is closed.
                 attempt.succeeded().await;
@@ -179,14 +203,14 @@ pub(crate) async fn enter(
     let mut resp = Redirect::to(&s.landing).into_response();
     resp.headers_mut().append(
         header::SET_COOKIE,
-        session_cookie(s.secret, s.tenant, uid, s.cookie_path, s.user, s.ttl_secs),
+        session_cookie(s.secret, s.tenant, uid, s.cookie_path, &user, s.ttl_secs),
     );
     crate::orm::signals::auth::send_user_logged_in(
         crate::orm::signals::auth::UserLoggedInContext {
             source: s.via.signal_source(),
             user_id: uid,
-            username: s.user.username.clone(),
-            is_superuser: s.user.is_superuser,
+            username: user.username.clone(),
+            is_superuser: user.is_superuser,
             request: s.request,
             tenant: Some(s.org.slug.clone()),
         },

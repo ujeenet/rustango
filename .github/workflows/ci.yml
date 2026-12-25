@@ -209,11 +209,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEVER_SKIP: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+          # Only `ci` on a PR into a feature branch starts a run; every other
+          # labelled PR already has one from its push.
+          IDLE_LABEL: >-
+            ${{ github.event.action == 'labeled'
+            && (github.event.label.name != 'ci'
+            || github.base_ref == 'main'
+            || github.base_ref == 'develop'
+            || contains(github.base_ref, 'release')) }}
         run: |
           tree=$(git rev-parse 'HEAD^{tree}')
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
           if [ "$NEVER_SKIP" = true ]; then
             echo "$GITHUB_EVENT_NAME run: never skipped."
+            exit 0
+          fi
+          if [ "$IDLE_LABEL" = true ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::This label starts nothing; the run of the push counts."
             exit 0
           fi
           if ! hit=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ci-green-$tree&per_page=100" --jq '
@@ -353,7 +366,7 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
       # Prebuilt, latest nextest.
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # No DATABASE_URL / MYSQL_TEST_URL is set here on purpose: under
@@ -392,6 +405,7 @@ jobs:
             --test docs_glossary \
             --test docs_agent_cards \
             --test env_override_spelling \
+            --test error_codes_doc \
             --test every_ci_job_is_deduped \
             --test every_example_crate_is_built \
             --test every_grant_read_goes_through_effective \
@@ -462,9 +476,13 @@ jobs:
       # exists to prevent. Executing also costs almost nothing here,
       # since these are lib unit tests with no database.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite --lib
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,dyn_models --lib
+      # The seam `rustango-dynmodels` stands on: its list of names is pinned.
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,_dynmodels --lib -E 'test(/^__dynmodels::/)'
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features postgres --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features mysql --lib
+      # The workspace runs turn `openapi` on, which only compares its own
+      # snapshots; this run compares the ones without it.
+      - run: cargo nextest run --profile ci -p rustango-macros
       - name: Failed tests as annotations
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
@@ -557,7 +575,7 @@ jobs:
           shared-key: all-features
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo nextest archive --workspace --all-features --archive-file ${{ runner.temp }}/nextest-archive.tar.zst
@@ -591,12 +609,12 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
       # The `not(feature = "postgres")` family; `windows_test` runs it too.
-      - run: cargo test -p rustango --no-default-features --features sqlite,tenancy --no-run
+      # Checked, not linked: `windows_test` and `sqlite_litmus` run such builds.
+      - run: cargo check -p rustango --no-default-features --features sqlite,tenancy --tests --examples
       # The integration tests' gates must hold on the guards job's lib row too.
-      - run: cargo test -p rustango --no-default-features --features sqlite,tenancy,sso --tests --no-run
-      # PG suites gated on `postgres` alone that import more (#1835).
-      - run: cargo test -p rustango --no-default-features --features postgres,sqlite,tenancy --no-run
-      # Two backends at once: tenancy extractors name their backend (`tenant_two_backends_compile`).
+      - run: cargo check -p rustango --no-default-features --features sqlite,tenancy,sso --tests
+      # PG suites gated on `postgres` alone that import more (#1835), and two backends
+      # at once: tenancy extractors name their backend (`tenant_two_backends_compile`).
       - run: cargo check -p rustango --no-default-features --features postgres,sqlite,tenancy --tests --examples
       # `oauth2_router_standalone`, gated on `not(feature = "admin")`. The
       # only shape that compiles it, so it runs here too.
@@ -608,6 +626,8 @@ jobs:
       - run: cargo test -p rustango --no-default-features --features oauth2,manage,sqlite --test oauth2_router_standalone
       # The small HTTP features without `admin`; the file is gated on `not(admin)`.
       - run: cargo test -p rustango --no-default-features --features sqlite,static-files,security-headers,test-client --test http_without_admin
+      # A throttle's user without `tenancy`: a `SessionLayer` login.
+      - run: cargo test -p rustango --no-default-features --features sqlite,admin,sessions --test viewset_session_throttle
       # The `not(feature = "tenancy")` half; `guards` runs the tenancy half.
       - run: cargo test -p rustango --no-default-features --features sqlite --test system_migration_scopes
       # `sso` without `admin-sso`: literals gated on the wrong one broke here (#1737).
@@ -699,7 +719,7 @@ jobs:
           swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # The archive is ~8 GB and a download sometimes fails after its own
@@ -715,6 +735,13 @@ jobs:
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
+      - name: Do not wait for the disk (a test database need not survive a crash)
+        run: |
+          psql "$DATABASE_URL" \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "SELECT pg_reload_conf()"
       # Extracted into the checkout so `target/` sits where it was built:
       # `env!("CARGO_BIN_EXE_…")` paths are fixed at compile time.
       - run: >-
@@ -769,7 +796,7 @@ jobs:
         with:
           shared-key: all-features
           save-if: false
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo test --workspace --all-features --doc
@@ -806,7 +833,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           # A stale skip would hide the next duplicate. Root only: the
           # examples share `deny.toml` but pull fewer crates.
@@ -829,6 +856,8 @@ jobs:
         manifest:
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
+          - examples/telemetry_demo/Cargo.toml
+          - examples/warehouse_console/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -840,7 +869,7 @@ jobs:
           - crates/rustango/examples/tenant_user_extension/Cargo.toml
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: ${{ matrix.manifest }}
 
@@ -862,6 +891,8 @@ jobs:
           - Cargo.toml
           - examples/actix_shop/Cargo.toml
           - examples/showcase/Cargo.toml
+          - examples/telemetry_demo/Cargo.toml
+          - examples/warehouse_console/Cargo.toml
           - crates/rustango/examples/admin_demo/Cargo.toml
           - crates/rustango/examples/auth_demo/Cargo.toml
           - crates/rustango/examples/cookbook_blog/Cargo.toml
@@ -934,6 +965,16 @@ jobs:
           # The page promises a build without axum.
           tree="$(cargo tree --locked --no-default-features --features ${{ matrix.backend }})"
           ! grep axum <<< "$tree"
+      # PostgreSQL only: its compose file starts no other database.
+      - name: telemetry_demo
+        if: matrix.backend == 'postgres'
+        working-directory: examples/telemetry_demo
+        run: cargo check --locked --all-targets
+      # PostgreSQL only: two of its tenants are in schema mode.
+      - name: warehouse_console
+        if: matrix.backend == 'postgres'
+        working-directory: examples/warehouse_console
+        run: cargo test --locked
       - name: Unit tests (no database needed)
         working-directory: crates/rustango/examples/platform_commerce
         # `--lib --bins`, not `--bins`. Every test in these examples lives
@@ -1221,7 +1262,7 @@ jobs:
           shared-key: feature-combos-${{ startsWith(matrix.features, 'mysql') && 'mysql' || startsWith(matrix.features, 'postgres') && 'postgres' || 'sqlite' }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }}
@@ -1229,9 +1270,10 @@ jobs:
       # that is exactly where a gate mismatch hides — a test module can outlive
       # the gated item it exercises without the library ever noticing.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features ${{ matrix.features }} --lib
-      # Build `tests/**` on every row: a test gated on a feature the row lacks
+      # Check `tests/**` on every row: a test gated on a feature the row lacks
       # leaves dead code or a wrong `#![cfg]` that no other job sees (#2328).
-      - run: cargo test -p rustango --no-default-features --features ${{ matrix.features }} --tests --no-run
+      # Nothing runs here, so nothing is linked.
+      - run: cargo check -p rustango --no-default-features --features ${{ matrix.features }} --tests
       - name: Failed tests as annotations
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
@@ -1269,6 +1311,36 @@ jobs:
               cargo check -p rustango-schedules --features sqlite,admin --all-targets &&
               cargo check -p rustango-schedules --features sqlite,tenancy,admin-staff --all-targets &&
               cargo test -p rustango-schedules --features sqlite,tenancy,admin-staff --lib --test schedules_doc
+          # The last one: rustango with tenants, the add-on without.
+          - name: dynmodels
+            run: >-
+              cargo check -p rustango-dynmodels --features sqlite --all-targets &&
+              cargo check -p rustango-dynmodels --features postgres --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,admin --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,console --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,schedules --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql,admin-staff --all-targets &&
+              cargo check -p rustango-dynmodels --features postgres,tenancy,console --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql,tenancy,schedules --all-targets &&
+              cargo check -p rustango-dynmodels --features postgres,tenancy --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql,tenancy --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,tenancy --all-targets &&
+              cargo check -p rustango-dynmodels --features sqlite,tables --all-targets &&
+              cargo check -p rustango-dynmodels --features postgres,tenancy,tables --all-targets &&
+              cargo check -p rustango-dynmodels --features mysql,jobs --all-targets &&
+              cargo test -p rustango-dynmodels --features sqlite,admin,rustango/tenancy
+          - name: telemetry
+            run: >-
+              cargo check -p rustango-telemetry --features sqlite --all-targets &&
+              cargo check -p rustango-telemetry --features postgres --all-targets &&
+              cargo check -p rustango-telemetry --features mysql --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,jobs --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,cache --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,storage --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,email --all-targets &&
+              cargo check -p rustango-telemetry --features sqlite,login --all-targets &&
+              cargo test -p rustango-telemetry --features sqlite,tenancy,jobs,cache,storage,email,login
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1277,7 +1349,7 @@ jobs:
           shared-key: no-warnings-${{ matrix.name }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-hack
       - run: ${{ matrix.run }}
@@ -1307,7 +1379,7 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo build -p rustango --no-default-features --features sqlite,tenancy
@@ -1368,10 +1440,10 @@ jobs:
           $env:RUSTANGO_SESSION_SECRET = [Convert]::ToBase64String($bytes)
           cargo run -q -- dumpdata > dump.json
           if ($LASTEXITCODE -ne 0) { throw "dumpdata failed" }
-          $env:DATABASE_URL = "sqlite://./copy_dev.db?mode=rwc"
+          $env:DB_NAME = "./copy_dev.db"
           Run cargo run -q -- dbmigrate apply
           Run cargo run -q -- loaddata dump.json
-          Remove-Item Env:DATABASE_URL
+          Remove-Item Env:DB_NAME
           Set-Location "$env:RUNNER_TEMP\firsttenant"
           $bytes = New-Object byte[] 48
           [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
@@ -1395,7 +1467,7 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo check -p rustango --no-default-features --features sqlite,tenancy
@@ -1420,7 +1492,7 @@ jobs:
       # The `rust` fences of `docs/orm.md`, `docs/runtime-models.md` and the
       # cookbook, generated by the `docs_compile` guard, must compile without Postgres.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test docs_compile --test docs_compile_orm --test docs_compile_cookbook
-      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy,dyn_models --test docs_compile_runtime_models
+      - run: cargo nextest run --profile ci -p rustango-dynmodels --features sqlite,tenancy,jobs,admin-staff,schedules
       # Gated `not(postgres)`: only the narrow build compiled it; nothing ran it.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test auth_decorators_non_pg_build
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,tenancy --test macro_fk_no_postgres
@@ -1497,7 +1569,7 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # `--profile ci`, parallel: every suite here uses `:memory:` or its own
@@ -1571,7 +1643,7 @@ jobs:
           shared-key: live-default
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_incr_live
@@ -1632,7 +1704,7 @@ jobs:
           shared-key: live-default
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # MinIO withdrew its public images — `quay.io/minio/minio`, the `mc`
@@ -1650,7 +1722,7 @@ jobs:
       #
       # Pulled from the GHCR mirror (#1688), falling back to Bitnami with
       # retries if the mirror copy is missing.
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1726,10 +1798,9 @@ jobs:
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
         # and the replica harness are skipped, all but the one that checks it
         # refuses the server and the engine v1 FK repair test that lives there.
-        # Runtime models are untested on MariaDB yet: their lib tests skip too.
         include:
           - db: mariadb
-            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2|dynmodel)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
+            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
     services:
       mysql:
         # GHCR mirror, see `postgres_test`.
@@ -1766,7 +1837,7 @@ jobs:
           swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # The archive is ~8 GB and a download sometimes fails after its own
@@ -1791,6 +1862,11 @@ jobs:
           mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
             GRANT ALL PRIVILEGES ON *.* TO 'rustango'@'%' WITH GRANT OPTION;
             FLUSH PRIVILEGES;"
+      - name: Do not wait for the disk (a test database need not survive a crash)
+        run: |
+          mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
+            SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+            SET GLOBAL sync_binlog = 0;"
       # Every suite with a MySQL arm, from the `--all-features` archive
       # `tests_compile` built; `every_live_suite_runs_in_ci` checks the list.
       # `live` runs one test at a time: the suites share this database.
@@ -1808,6 +1884,7 @@ jobs:
           binary(=jobs_tenant_tri) |
           binary(=schedules_engine_tri) |
           binary(=schedules_pages_tri) |
+          binary(=telemetry_jobs_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
           binary(=tenant_migrated_hook_tri) |
@@ -1837,10 +1914,12 @@ jobs:
           binary(=used_jti_store_tri) |
           binary(=admin_write_errors_tri) |
           binary(=admin_write_targets_tri) |
+          binary(=admin_fk_select_tri) |
           binary(=admin_inline_blank_rows_tri) |
           binary(=sealed_writers_tri) |
           binary(=template_views_fk_targets_tri) |
           binary(=admin_edit_tri) |
+          binary(=admin_inline_writes_tri) |
           binary(=crud_refusals_tri) |
           binary(=admin_audit_writes_tri) |
           binary(=orm_bounded_dml_tri) |
@@ -1855,6 +1934,7 @@ jobs:
           binary(=orm_flavours_tri) |
           binary(=orm_claim_lock_tri) |
           binary(=orm_core_counts_tri) |
+          binary(=orm_aggregate_exprs_tri) |
           binary(=pool_conn_tri) |
           binary(=orm_dialect_tri) |
           binary(=atomic_savepoints_tri) |
@@ -1862,6 +1942,7 @@ jobs:
           binary(=atomic_sites_tri) |
           binary(=on_commit_tri) |
           binary(=atomic_options_tri) |
+          binary(=query_spans_live) |
           binary(=raw_helpers_tri) |
           binary(=atomic_request_tri) |
           binary(=atomic_request_tenant_tri) |
@@ -1879,8 +1960,10 @@ jobs:
           binary(=viewset_plain_pinned_tri) |
           binary(=viewset_serializers_per_action_tri) |
           binary(=viewset_write_hooks_tri) |
+          binary(=uniform_errors_tri) |
           binary(=viewset_item_key_tri) |
           binary(=viewset_routes_tri) |
+          binary(=viewset_throttle_user_tri) |
           binary(=viewset_computed_batch_tri) |
           binary(=viewset_writable_links_tri) |
           binary(=viewset_serializer_patch_tri) |
@@ -1924,7 +2007,6 @@ jobs:
           (binary(=rustango) & test(/^migrate::v2::alias_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::typemap::live_tests::/)) |
-          (binary(=rustango) & test(/^dynmodel::/)) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
           (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
           (binary(=rustango) & test(/^sql::logins::live_tests::/)) |
@@ -1934,6 +2016,8 @@ jobs:
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
           (binary(=rustango) & test(/^jobs::admin_ops::tests::/)) |
           (binary(=rustango) & test(/^jobs::run_list::tests::/)) |
+          (binary(=rustango) & test(/^jobs::tables::tests::/)) |
+          (binary(=rustango) & test(/^sql::executor::queue::tests::/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
           binary(=mcp_add_skill_tools_tri) |
@@ -2037,6 +2121,17 @@ jobs:
           --partition count:${{ matrix.partition }}/3
           -E 'binary(=server_tenant_tri) |
           binary(=schedules_chain_tri) |
+          binary(=dyn_chain_tri) |
+          package(=rustango-dynmodels) |
+          binary(=console_tri) |
+          binary(=console_tables_tri) |
+          binary(=console_import_tri) |
+          binary(=console_staff_tri) |
+          binary(=console_queries_tri) |
+          binary(=console_own_rights_tri) |
+          binary(=console_views_tri) |
+          binary(=console_options_tri) |
+          binary(=console_queue_tri) |
           binary(=schedules_tenants_tri) |
           binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |
@@ -2131,7 +2226,7 @@ jobs:
           swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       # The archive is ~8 GB and a download sometimes fails after its own
@@ -2207,7 +2302,7 @@ jobs:
           shared-key: live-default
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest
       - run: cargo nextest run --profile live -p rustango --features postgres,tenancy --test gis_geometry_postgis_live
@@ -2340,6 +2435,124 @@ jobs:
         with:
           name: playwright-report-${{ matrix.backend }}
           path: examples/showcase/e2e/playwright-report
+
+  # The telemetry crate against the real tools: the demo with a collector,
+  # Jaeger and Prometheus, two copies of the site and a worker, and a known
+  # number of visits. Release branches run it on Kubernetes too.
+  telemetry_compat:
+    # Images come from the GHCR mirror, see `postgres_test`.
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: examples/telemetry_demo
+    env:
+      RELEASE: ${{ startsWith(github.head_ref || github.ref_name, 'release/') || startsWith(github.base_ref, 'release/') }}
+    steps:
+      - uses: actions/checkout@v7
+      # The spans hang on what sqlx, the queue, the HTTP client and the request
+      # layers do, so a change there counts as well. Any other PR skips.
+      - name: Does this change touch telemetry?
+        id: touched
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR" ] && [ "$RELEASE" != true ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+            paths='^(crates/rustango-telemetry/|examples/telemetry_demo/|crates/rustango/src/(sql|jobs|http|middleware)/|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+            grep -qE "$paths" <<< "$files" || { echo "no"; exit 0; }
+          fi
+          echo "yes=true" >> "$GITHUB_OUTPUT"
+      - name: Free disk space
+        if: steps.touched.outputs.yes
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+      - name: Images from the mirror, under the names the demo uses
+        if: steps.touched.outputs.yes
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          while read -r ours theirs; do
+            docker pull -q "ghcr.io/ujeenet/$ours"
+            docker tag "ghcr.io/ujeenet/$ours" "$theirs"
+          done <<'IMAGES'
+          ci-postgres:16.16-alpine postgres:16.16-alpine
+          ci-nginx:1.30.9-alpine nginx:1.30.9-alpine
+          ci-otel-collector:0.167.0 otel/opentelemetry-collector-contrib:0.167.0
+          ci-jaeger:2.23.0 jaegertracing/jaeger:2.23.0
+          ci-prometheus:v3.17.0 prom/prometheus:v3.17.0
+          IMAGES
+      - name: Build the demo
+        if: steps.touched.outputs.yes
+        run: >-
+          docker build -q -t rustango-telemetry-demo -f Dockerfile
+          --build-context rust:1.94-bookworm=docker-image://ghcr.io/ujeenet/ci-rust:1.94-bookworm
+          --build-context debian:bookworm-slim=docker-image://ghcr.io/ujeenet/ci-debian:bookworm-slim
+          ../..
+      - name: Two copies, a worker and the tools
+        if: steps.touched.outputs.yes
+        run: |
+          docker compose up --detach --no-build --wait app worker prices gateway collector jaeger prometheus
+          python3 check.py
+      - name: One copy starts again
+        if: steps.touched.outputs.yes
+        run: |
+          docker restart "$(docker compose ps -q app | head -1)"
+          docker compose up --detach --no-build --wait app
+          # The gateway asks for the copies every 5 seconds.
+          sleep 6
+          python3 check.py --after-restart
+      # The control: the check must see what an id shared by two copies breaks.
+      - name: With one id for both copies the numbers are wrong
+        if: steps.touched.outputs.yes
+        run: |
+          docker compose down --volumes
+          compose="docker compose -f docker-compose.yml -f deploy/shared-id.yml"
+          $compose up --detach --no-build --wait app worker prices gateway collector jaeger prometheus
+          python3 check.py --shared-id
+          $compose down --volumes
+      - name: On Kubernetes
+        if: steps.touched.outputs.yes && env.RELEASE == 'true'
+        run: |
+          kind create cluster --wait 3m
+          kind load docker-image rustango-telemetry-demo postgres:16.16-alpine \
+            otel/opentelemetry-collector-contrib:0.167.0 jaegertracing/jaeger:2.23.0 prom/prometheus:v3.17.0
+          kubectl create namespace telemetry-demo
+          kubectl -n telemetry-demo create secret generic telemetry-demo \
+            --from-literal=DB_PASSWORD="$(openssl rand -hex 16)" \
+            --from-literal=RUSTANGO_SECRET_KEY="$(openssl rand -base64 32)" \
+            --from-literal=RUSTANGO_SESSION_SECRET="$(openssl rand -base64 32)" \
+            --from-literal=RUSTANGO_TENANT_ROLE_SECRET="$(openssl rand -base64 32)"
+          kubectl apply -k deploy
+          kubectl -n telemetry-demo wait --for=condition=available deployment --all --timeout=5m
+          # The traffic program makes the visits here. New pods get new names.
+          sleep 20
+          kubectl -n telemetry-demo rollout restart deployment web
+          kubectl -n telemetry-demo rollout status deployment web --timeout=3m
+          kubectl -n telemetry-demo port-forward service/jaeger 16686:16686 &
+          kubectl -n telemetry-demo port-forward service/prometheus 9090:9090 &
+          sleep 5
+          python3 check.py --kubernetes
+      - name: What the programs said
+        if: failure() && steps.touched.outputs.yes
+        run: |
+          docker compose logs --no-color --tail 150 || true
+          kubectl -n telemetry-demo get pods || true
+          kubectl -n telemetry-demo logs -l app=web --tail 100 || true
 
   # Playwright journey through the operator console's tenant-database
   # pages: save a server, create, hand over, rotate, refuse, purge. The
@@ -2610,6 +2823,7 @@ jobs:
       - live_parallel
       - postgis_live
       - e2e
+      - telemetry_compat
       - tenant_e2e
       - doc_examples
     steps:

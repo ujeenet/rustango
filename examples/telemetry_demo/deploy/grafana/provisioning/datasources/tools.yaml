@@ -1,0 +1,10 @@
+apiVersion: 1
+# No Jaeger here: Grafana searches it at an address that Jaeger 2.23 no longer has.
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 10s

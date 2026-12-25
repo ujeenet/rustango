@@ -133,6 +133,8 @@ use write_hooks::{Event, Failed};
 
 use crate::auth::access::Need;
 use crate::fk_target::{self, narrow, FkTarget};
+use crate::http::api_errors::ApiError;
+use crate::middleware::rate_limit::Bucket;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -176,7 +178,7 @@ const OPEN_WRITES_FIX: &str =
 /// Permission codenames required for each `ViewSet` action. The user
 /// needs every codename in an action's list and, when its `_any` list is
 /// not empty, one codename of that too. Both empty skips the check.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewSetPerms {
     /// Codenames required to call `GET /` (list).
@@ -252,7 +254,9 @@ impl ViewSetPerms {
 }
 
 /// A fixed-window throttle: at most `max` requests per `window_secs`.
+/// Built with [`ThrottleRule::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ThrottleRule {
     /// Max requests allowed within the window.
     pub max: u32,
@@ -268,12 +272,37 @@ impl ThrottleRule {
     }
 }
 
+/// Whose requests a ViewSet throttle counts together, in one tenant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ThrottleKey {
+    /// The signed-in user, else the client's IP (the default). A user who
+    /// changes address keeps one count, and users behind one address do not
+    /// spend each other's. Only a credential an auth layer has checked names
+    /// a user: a request with a bad one counts by IP. An agent token counts
+    /// as its owner. Where anyone can sign up, one person can hold many
+    /// accounts: throttle the sign-up route too, or use [`Self::Ip`].
+    ///
+    /// The user comes from the framework's auth layers (feature `tenancy`) or
+    /// from a `SessionLayer` login (feature `sessions`). Without `tenancy`,
+    /// any other login, such as your own JWT check, counts by IP.
+    #[default]
+    User,
+    /// The client's IP, signed in or not.
+    Ip,
+}
+
 /// Per-action request throttles for a ViewSet. Any action left `None`
 /// is unthrottled.
 ///
-/// Counters are **process-local**, like [`crate::middleware::rate_limit`]. Behind
-/// N replicas the real limit is N×. For a shared limit, put a gateway
-/// throttle in front.
+/// Counters live in the app's shared cache
+/// ([`cache::configure_shared`](crate::cache::configure_shared) or
+/// `[cache] backend = "redis"`), so all replicas share one limit. Without
+/// one, or while it fails, each process counts on its own: behind N
+/// replicas the real limit is N×. A `DatabaseCache` needs a pool of its own
+/// under `atomic_requests`: inside a request's transaction it cannot count.
+///
+/// Each mount has its own budget, by its full path with every `nest`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewSetThrottle {
@@ -289,6 +318,8 @@ pub struct ViewSetThrottle {
     pub destroy: Option<ThrottleRule>,
     /// Throttle for each extra action without a rule of its own.
     pub actions: Option<ThrottleRule>,
+    /// Whose requests count together, for every action and its own rule too.
+    pub key: ThrottleKey,
 }
 
 with_setters!(ViewSetThrottle {
@@ -298,6 +329,7 @@ with_setters!(ViewSetThrottle {
     with_update => update: Option<ThrottleRule>,
     with_destroy => destroy: Option<ThrottleRule>,
     with_actions => actions: Option<ThrottleRule>,
+    with_key => key: ThrottleKey,
 });
 
 impl ViewSetThrottle {
@@ -312,6 +344,7 @@ impl ViewSetThrottle {
             update: r,
             destroy: r,
             actions: r,
+            key: ThrottleKey::User,
         }
     }
 
@@ -436,6 +469,9 @@ trait SerializerBridge: Send + Sync {
 
     /// The codenames its shown, or else its written, columns need.
     fn guarded(&self, shown: bool) -> Guarded;
+
+    /// The fields of its own model it shows only to holders of a codename.
+    fn hidden_unless(&self) -> Vec<(String, Vec<&'static str>)>;
 
     /// The serializer's Rust type, which names its shape.
     #[cfg_attr(not(feature = "openapi"), allow(dead_code))]
@@ -610,6 +646,15 @@ where
         crate::api::serializer::FieldGuards::of::<S>().guarded(shown)
     }
 
+    fn hidden_unless(&self) -> Vec<(String, Vec<&'static str>)> {
+        let model = std::any::type_name::<S::Model>();
+        self.guarded(true)
+            .into_iter()
+            .filter(|((m, _), needs)| *m == model && !needs.is_empty())
+            .map(|((_, field), needs)| (field, needs.into_iter().collect()))
+            .collect()
+    }
+
     fn type_name(&self) -> &'static str {
         std::any::type_name::<S>()
     }
@@ -776,6 +821,12 @@ pub trait ViewSetFilter: Send + Sync + 'static {
     ) -> Vec<WritePin> {
         Vec::new()
     }
+
+    /// The fields [`Self::write_pins`] sets on every write it allows, for any
+    /// caller. The OpenAPI request bodies leave them out. Default: none.
+    fn pinned_fields(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
 }
 
 /// A value a [`ViewSetFilter`] forces on writes. See
@@ -844,7 +895,7 @@ impl WritePin {
 /// [`Principal`]: crate::auth::Principal
 /// [`ActingSubject`]: crate::auth::ActingSubject
 #[cfg(feature = "tenancy")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnedBy {
     column: &'static str,
     owner: Owner,
@@ -853,7 +904,7 @@ pub struct OwnedBy {
 
 /// Whose id fills the owner column.
 #[cfg(feature = "tenancy")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     /// The principal's user id.
     User,
@@ -930,7 +981,7 @@ impl OwnedBy {
     }
 }
 
-#[cfg(all(feature = "tenancy", feature = "dyn_models"))]
+#[cfg(all(feature = "tenancy", feature = "_dynmodels"))]
 impl OwnedBy {
     /// The owner column.
     pub(crate) fn column_name(&self) -> &'static str {
@@ -988,6 +1039,15 @@ impl ViewSetFilter for OwnedBy {
             Ownership::All => Vec::new(),
             Ownership::Nobody => vec![WritePin::Deny],
             Ownership::Owner(id) => vec![WritePin::field(self.column, id)],
+        }
+    }
+
+    fn pinned_fields(&self) -> Vec<&'static str> {
+        // A superuser let through may set the owner.
+        if self.superuser_sees_all {
+            Vec::new()
+        } else {
+            vec![self.column]
         }
     }
 }
@@ -1135,10 +1195,23 @@ pub struct ViewSet {
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
     prefetch: Vec<Prefetch>,
-    /// A runtime model's pool, the only one it serves, and its tenant
-    /// schema; its rows decode strictly.
-    #[cfg(feature = "dyn_models")]
-    pinned: Option<(crate::sql::PoolRef, Option<Arc<str>>)>,
+    /// Set for a runtime model; its rows decode strictly.
+    #[cfg(feature = "_dynmodels")]
+    pinned: Option<RuntimePin>,
+}
+
+/// What a runtime model's ViewSet knows of its table.
+#[cfg(feature = "_dynmodels")]
+#[derive(Clone)]
+pub(crate) struct RuntimePin {
+    /// The only pool it serves.
+    pub(crate) pool: crate::sql::PoolRef,
+    /// Its tenant's schema.
+    pub(crate) schema: Option<Arc<str>>,
+    /// For the person whose row breaks one.
+    pub(crate) rules: Arc<[crate::__dynmodels::RuleText]>,
+    /// What a delete of its rows also takes.
+    pub(crate) links: Arc<dyn crate::__dynmodels::FindLinks>,
 }
 
 /// One relation [`ViewSet::prefetch_related`] loads.
@@ -1259,7 +1332,7 @@ impl ViewSet {
             strict_bodies: false,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             pinned: None,
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
@@ -1402,33 +1475,9 @@ impl ViewSet {
 
     /// Fail where the mistake is, not once per request.
     fn assert_cursor_field(&self, field: &'static str) {
-        let table = self.schema.table;
-        let Some(f) = self.schema.field(field) else {
-            let known: Vec<&str> = self
-                .schema
-                .fields
-                .iter()
-                .filter(|f| cursor_field_supported(f.ty) && !f.nullable)
-                .map(|f| f.name)
-                .collect();
-            panic!(
-                "cursor_pagination(\"{field}\"): `{table}` has no field `{field}`. \
-                 Usable cursor fields on this model: {known:?}"
-            );
-        };
-        assert!(
-            cursor_field_supported(f.ty),
-            "cursor_pagination(\"{field}\"): `{table}.{field}` is {:?}, which cannot \
-             be a cursor — the value has to round-trip through a token and order \
-             totally. Use an integer, timestamp, date, uuid or string column.",
-            f.ty
-        );
-        // NULL has no place in `col > v`: rows go missing, or the token fails.
-        assert!(
-            !f.nullable,
-            "cursor_pagination(\"{field}\"): `{table}.{field}` is nullable; NULL rows \
-             are skipped or fail the page. Use a NOT NULL column."
-        );
+        if let Err(why) = check_cursor_field(self.schema, field) {
+            panic!("cursor_pagination(\"{field}\"): {why}");
+        }
     }
 
     /// Refuse a name the model lacks: a typo would silently drop a field
@@ -1522,7 +1571,7 @@ impl ViewSet {
         self
     }
 
-    /// Set per-action request throttles. Counters are process-local —
+    /// Set per-action request throttles, per signed-in user, else per IP;
     /// see [`ViewSetThrottle`].
     #[must_use]
     pub fn throttle(mut self, throttle: ViewSetThrottle) -> Self {
@@ -1530,8 +1579,8 @@ impl ViewSet {
         self
     }
 
-    /// Throttle every action to `max` requests per `window_secs`.
-    /// Shorthand for `.throttle(ViewSetThrottle::all(max, window_secs))`.
+    /// Throttle every action to `max` requests per `window_secs`, per
+    /// signed-in user, else per IP. Shorthand for `.throttle(ViewSetThrottle::all(max, window_secs))`.
     #[must_use]
     pub fn throttle_all(mut self, max: u32, window_secs: u64) -> Self {
         self.throttle = ViewSetThrottle::all(max, window_secs);
@@ -1577,8 +1626,9 @@ impl ViewSet {
     /// Allow-list for `?ordering=`. When set, only these names are
     /// honored; unknown ones are dropped, so a client cannot sort on
     /// a sensitive column. Unset (the default) means the fields the
-    /// response renders; none when it renders none (#1996). An empty
-    /// slice makes nothing sortable.
+    /// response renders to this caller, so a `requires_perm` field sorts
+    /// only for holders of its codename; none when it renders none (#1996).
+    /// An empty slice makes nothing sortable.
     pub fn ordering_fields(mut self, fields: &[&str]) -> Self {
         self.assert_known_names("ordering_fields", fields.iter().copied(), false);
         self.ordering_fields = Some(fields.iter().map(|&s| s.to_owned()).collect());
@@ -1884,12 +1934,6 @@ impl ViewSet {
         self
     }
 
-    /// [`Self::action_gates`] for a runtime model's mount.
-    #[cfg(feature = "dyn_models")]
-    pub(crate) fn gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
-        self.action_gates()
-    }
-
     /// Each mounted action's rule. Reads without codenames are public; a
     /// write without them is undecided unless acknowledged.
     fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
@@ -1955,10 +1999,10 @@ impl ViewSet {
     /// nor [`Self::allow_anonymous`] is set; [`Self::tenant_router`] too.
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
         let pool = pool.into();
-        #[cfg(feature = "dyn_models")]
-        if let Some((pin, _)) = &self.pinned {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(pin) = &self.pinned {
             assert!(
-                pin.is(&pool),
+                pin.pool.is(&pool),
                 "ViewSet `{}`: a runtime model serves only the pool it was read from",
                 self.schema.table
             );
@@ -1968,30 +2012,52 @@ impl ViewSet {
     }
 
     /// A ViewSet over a runtime model, bound to its pool.
-    #[cfg(feature = "dyn_models")]
-    pub(crate) fn pinned(mut self, pool: crate::sql::PoolRef, schema: Option<Arc<str>>) -> Self {
-        self.pinned = Some((pool, schema));
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn pinned(mut self, pin: RuntimePin) -> Self {
+        self.pinned = Some(pin);
         self
     }
 
     /// Mount a pinned ViewSet that takes each request's pool and tenant
-    /// from [`PinnedRequest`], so the mount holds no pool.
-    #[cfg(feature = "dyn_models")]
-    pub(crate) fn router_pinned(self, prefix: &str, throttle: Arc<ThrottleStore>) -> Router {
+    /// from [`PinnedRequest`], so the mount holds no pool. It mounts while the
+    /// app serves, so an undecided route is an `Err`, not a panic; `fix` says
+    /// what to call.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn router_pinned(
+        self,
+        prefix: &str,
+        throttle: Arc<ThrottleStore>,
+        fix: &str,
+    ) -> Result<Router, String> {
         assert!(
             self.pinned.is_some(),
             "router_pinned on an unpinned ViewSet"
         );
-        Self::router_with_source(self, prefix, PoolSource::Pinned, throttle)
+        let gates = self.action_gates();
+        let routes: Vec<_> = gates.iter().map(|(a, g)| (*a, g)).collect();
+        crate::auth::access::decided("DynRouter", self.schema.table, &routes, fix)?;
+        Ok(Self::router_with_source(
+            self,
+            prefix,
+            PoolSource::Pinned,
+            throttle,
+        ))
     }
 
     /// Strict cells for a runtime model.
     fn cells(&self) -> crate::sql::CellDecode {
-        #[cfg(feature = "dyn_models")]
-        if self.pinned.is_some() {
+        if self.is_runtime() {
             return crate::sql::CellDecode::STRICT;
         }
         crate::sql::CellDecode::LENIENT
+    }
+
+    /// Whether it serves a runtime model.
+    fn is_runtime(&self) -> bool {
+        #[cfg(feature = "_dynmodels")]
+        return self.pinned.is_some();
+        #[cfg(not(feature = "_dynmodels"))]
+        false
     }
 
     /// Build a router that resolves the database connection per
@@ -2030,7 +2096,7 @@ impl ViewSet {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn tenant_router(self, prefix: &str) -> Router {
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         assert!(
             self.pinned.is_none(),
             "ViewSet `{}`: a runtime model is read per tenant; mount it with `DynRouter::tenant_router`",
@@ -2070,13 +2136,22 @@ impl ViewSet {
             &routes,
             OPEN_WRITES_FIX,
         );
+        let prefix = prefix.trim_end_matches('/').to_owned();
+        if self.throttles() {
+            crate::cache::note_on_shared(crate::cache::SecurityStore::RateLimit);
+        }
+        let budget = match &pool_source {
+            #[cfg(feature = "_dynmodels")]
+            PoolSource::Pinned => Budget::Table,
+            _ => Budget::Mount(prefix.as_str().into()),
+        };
         let state = Arc::new(ViewSetState {
             pool_source,
             vs: self.clone(),
             throttle_store,
+            budget,
             plans,
         });
-        let prefix = prefix.trim_end_matches('/').to_owned();
         let collection = prefix.clone();
         let item = format!("{prefix}/{{{}}}", self.pk_param);
 
@@ -2119,14 +2194,14 @@ impl ViewSet {
         let router = router.with_state(state);
         // A schema-mode tenant's runtime model names its schema in every
         // statement; an error from a moved table marks the response.
-        #[cfg(feature = "dyn_models")]
-        if let Some((_, schema)) = self.pinned {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(RuntimePin { schema, rules, .. }) = self.pinned {
             return router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
-                    let schema = schema.clone();
+                    let (schema, rules) = (schema.clone(), rules.clone());
                     async move {
                         let run = crate::sql::schema_alias::in_tenant_schema(schema, next.run(req));
-                        let (mut resp, stale) = crate::sql::watch_stale(run).await;
+                        let (mut resp, stale) = crate::sql::watch_stale(rules, run).await;
                         if stale {
                             resp.extensions_mut().insert(StaleSchema);
                         }
@@ -2154,20 +2229,22 @@ enum PoolSource {
     #[cfg(feature = "tenancy")]
     Tenant,
     /// A runtime model's pool and tenant, from [`PinnedRequest`].
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     Pinned,
 }
 
 /// On a response whose request met a table that moved under its model.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 #[derive(Clone, Copy)]
 pub(crate) struct StaleSchema;
 
 /// The pool, and tenant, `DynRouter` resolved for one request.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 #[derive(Clone)]
 pub(crate) struct PinnedRequest {
     pub(crate) pool: crate::sql::Pool,
+    /// Link columns whose target the caller may not view.
+    pub(crate) closed_links: Vec<String>,
     #[cfg(feature = "tenancy")]
     pub(crate) org: Option<Arc<crate::core::tenant::Org>>,
 }
@@ -2176,12 +2253,44 @@ pub(crate) struct PinnedRequest {
 struct ViewSetState {
     pool_source: PoolSource,
     vs: ViewSet,
-    /// Process-local fixed-window throttle counters, keyed by
-    /// `{table}:{action}:{tenant}:{client}` and shared across requests.
+    /// Fixed-window throttle counters of this process, used when there is no
+    /// shared cache: keyed by [`Budget::name`] and the client.
     throttle_store: Arc<ThrottleStore>,
+    /// Which mounts spend one throttle budget.
+    budget: Budget,
     /// What each shape loads, worked out at mount.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     plans: RenderPlans,
+}
+
+/// Which mounts of a table spend one throttle budget. The name is the same on
+/// every replica, and the same with a shared cache and without.
+#[derive(Clone)]
+enum Budget {
+    /// One per mount: its prefix, under every `nest` around it.
+    Mount(Arc<str>),
+    /// One per table, over every mount of a `DynRouter`.
+    #[cfg(feature = "_dynmodels")]
+    Table,
+}
+
+impl Budget {
+    fn name(
+        &self,
+        nested: Option<&axum::extract::NestedPath>,
+        table: &str,
+        action: &str,
+    ) -> String {
+        match self {
+            Self::Mount(prefix) => {
+                let nested = nested.map_or("", axum::extract::NestedPath::as_str);
+                format!("{nested}{prefix}:{table}:{action}")
+            }
+            // No path starts with `dyn`: each has a leading slash.
+            #[cfg(feature = "_dynmodels")]
+            Self::Table => format!("dyn:{table}:{action}"),
+        }
+    }
 }
 
 /// Distinct throttle keys kept before the store sweeps (#1999).
@@ -2216,7 +2325,7 @@ pub(crate) struct ThrottleStore {
 
 impl ThrottleStore {
     /// The store one `DynRouter` shares across its mounts.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn shared() -> Arc<Self> {
         Arc::new(Self::new(MAX_THROTTLE_KEYS))
     }
@@ -2293,14 +2402,17 @@ enum Scope {
 }
 
 impl Scope {
-    /// The tenant part of a throttle key. `?` cannot be in a slug.
-    fn throttle_label(&self) -> &str {
+    /// `key` in this scope. `?` cannot be in a slug.
+    fn bucket(&self, key: String) -> Bucket {
         match self {
-            Self::Static => "",
+            Self::Static => Bucket::Shared(key),
             #[cfg(feature = "tenancy")]
-            Self::Tenant(org) => &org.slug,
+            Self::Tenant(org) => match crate::core::tenant::TenantSlug::of(org) {
+                Some(t) => Bucket::Tenant(t, key),
+                None => Bucket::Shared(format!("{}|{key}", org.slug)),
+            },
             #[cfg(feature = "tenancy")]
-            Self::Unknown => "?",
+            Self::Unknown => Bucket::Shared(format!("?|{key}")),
         }
     }
 }
@@ -2441,6 +2553,10 @@ impl ViewSet {
             return;
         };
         let pk = self.schema.primary_key().map(|f| f.name);
+        let hidden = self
+            .serializers
+            .list()
+            .map_or_else(Vec::new, |b| b.hidden_unless());
         for name in std::iter::once(field).chain(pk) {
             assert!(
                 self.rendered_key(name).is_some(),
@@ -2448,6 +2564,15 @@ impl ViewSet {
                  so no `next` token can be built. Add it to the serializer.",
                 self.schema.table
             );
+            // The token carries the value: a caller without the codename would read it.
+            if let Some((_, needs)) = hidden.iter().find(|(f, _)| f == name) {
+                panic!(
+                    "cursor_pagination(\"{field}\"): `{}.{name}` is shown only with {needs:?}, \
+                     and the cursor token carries its value to every caller. Page on a column \
+                     every caller sees.",
+                    self.schema.table
+                );
+            }
         }
     }
 
@@ -2514,7 +2639,7 @@ impl ViewSetState {
     async fn resolve(&self, parts: &axum::http::request::Parts) -> Result<Scope, Response> {
         match &self.pool_source {
             PoolSource::StaticPool(_) => Ok(Scope::Static),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             PoolSource::Pinned => match parts.extensions.get::<PinnedRequest>() {
                 #[cfg(feature = "tenancy")]
                 Some(PinnedRequest { org: Some(org), .. }) => Ok(Scope::Tenant(org.clone())),
@@ -2547,9 +2672,9 @@ impl ViewSetState {
     ) -> Result<AcquiredConn, Response> {
         let pool = match (&self.pool_source, &scope) {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             (PoolSource::Pinned, _) => {
-                let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
+                let pin = self.vs.pinned.as_ref().map(|p| &p.pool);
                 match parts.extensions.get::<PinnedRequest>() {
                     Some(r) if pin.is_some_and(|p| p.is(&r.pool)) => r.pool.clone(),
                     _ => {
@@ -2772,6 +2897,31 @@ impl ViewSetState {
         }
     }
 
+    /// Run `delete`, which for a runtime model also follows the links of its
+    /// table: they are in the database only.
+    async fn with_links(
+        &self,
+        pool: &crate::sql::Pool,
+        delete: impl std::future::Future<Output = Response>,
+    ) -> Response {
+        #[cfg(feature = "_dynmodels")]
+        if let Some(pin) = &self.vs.pinned {
+            if self.vs.schema.soft_delete_column.is_none() {
+                return match pin.links.links(pool).await {
+                    Ok(links) => links.scope(delete).await,
+                    Err(e) => crate::http::api_errors::ApiError::logged(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "viewset::destroy::links",
+                        &e,
+                    )
+                    .into_response(),
+                };
+            }
+        }
+        let _ = pool;
+        delete.await
+    }
+
     /// The tables a hard delete reaches whose codename for the reach the
     /// caller lacks; none when destroy names no codenames.
     async fn cascade_denied(
@@ -2802,6 +2952,23 @@ impl ViewSetState {
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
         self.vs.schema.primary_key()
     }
+
+    /// The default `?ordering=` names, less the columns the list hides from
+    /// this caller: a hidden column is no sort key, or its order leaks.
+    #[cfg_attr(not(feature = "serializer"), allow(unused_variables))]
+    fn ordering_allowlist(&self, related: &Related) -> Vec<String> {
+        #[cfg_attr(not(feature = "serializer"), allow(unused_mut))]
+        let mut names = self.vs.ordering_allowlist();
+        #[cfg(feature = "serializer")]
+        if self.vs.ordering_fields.is_none() {
+            let hidden = &self.plans.of(Shape::List).hidden_unless;
+            names.retain(|n| match hidden.iter().find(|(f, _)| f == n) {
+                Some((_, needs)) => needs.iter().any(|c| related.ctx.has_perm(c)),
+                None => true,
+            });
+        }
+        names
+    }
 }
 
 // ------------------------------------------------------------------ Serialization
@@ -2817,59 +2984,39 @@ fn json_with_status(status: StatusCode, body: Value) -> Response {
         .unwrap()
 }
 
-/// An [`ApiError`](crate::http::api_errors::ApiError) body; a 5xx message is
+/// An [`ApiError`] body; a 5xx message is
 /// logged rather than sent.
 fn json_error(status: StatusCode, msg: &str) -> Response {
-    let mut resp =
-        crate::http::api_errors::ApiError::logged(status, "viewset", msg).into_response();
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        resp.headers_mut().insert(
-            axum::http::header::RETRY_AFTER,
-            axum::http::HeaderValue::from_static("1"),
-        );
-    }
-    resp
+    ApiError::logged(status, "viewset", msg).into_response()
 }
 
-/// A 500 whose cause is logged under `context`, not sent.
+/// A 500 whose cause is logged under `context`, not sent; a 503 when the
+/// database is busy or away.
 fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Response {
     if let Some(e) = (e as &dyn std::any::Any).downcast_ref::<crate::sql::ExecError>() {
-        crate::sql::note_stale(e);
+        return ApiError::fault(context, e).into_response();
     }
-    crate::http::api_errors::ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e)
-        .into_response()
+    ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e).into_response()
 }
 
 /// A `422` from serializer validation, as every `validation_failed` is.
 /// `details` is `{"<field>": ["msg", …], …, "non_field_errors": [ … ]}`.
 fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
-    json_form_errors_msg("invalid input", errs)
+    ApiError::invalid(errs).into_response()
 }
 
 /// [`json_form_errors`] with its own message.
 fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
-    crate::http::api_errors::ApiError::validation(message)
-        .with_details(form_errors_details(errs))
+    ApiError::invalid(errs)
+        .map_message(|_| message.to_owned())
         .into_response()
 }
 
 /// The `400` of a strict body, with each offending key in `details`.
 fn strict_refusal(message: &str, errs: &crate::forms::FormErrors) -> Response {
-    crate::http::api_errors::ApiError::bad_request(message)
-        .with_details(form_errors_details(errs))
+    ApiError::bad_request(message)
+        .with_details(errs.to_details())
         .into_response()
-}
-
-/// The `details` object of a field-error response.
-fn form_errors_details(errs: &crate::forms::FormErrors) -> Value {
-    let mut map = serde_json::Map::new();
-    for (field, msgs) in errs.fields() {
-        map.insert(field.clone(), json!(msgs));
-    }
-    if !errs.non_field().is_empty() {
-        map.insert("non_field_errors".to_owned(), json!(errs.non_field()));
-    }
-    Value::Object(map)
 }
 
 /// Rename inbound form keys from serializer field names to model
@@ -3066,7 +3213,19 @@ fn fk_targets(
             .flat_map(|(_, backend)| backend.filter_with(parts, &no_params, model))
             .collect()
     };
-    fk_target::hooked_targets(writable.iter().copied(), (parts, state.vs.hooks), related)
+    #[cfg(feature = "_dynmodels")]
+    let closed = parts.extensions.get::<PinnedRequest>();
+    #[cfg(feature = "_dynmodels")]
+    let closed = closed.map_or(&[][..], |p| &p.closed_links);
+    #[cfg(not(feature = "_dynmodels"))]
+    let closed: &[String] = &[];
+    let (shut, open): (Vec<_>, Vec<_>) = writable
+        .iter()
+        .partition(|f| closed.iter().any(|c| c == f.column));
+    let mut targets = fk_target::hooked_targets(open, (parts, state.vs.hooks), related);
+    let schema = state.vs.schema;
+    targets.extend(shut.into_iter().map(|f| FkTarget::closed(schema, f)));
+    targets
 }
 
 /// The admin's superuser-only fields of `table`, unless the principal is a superuser.
@@ -3489,18 +3648,13 @@ impl Refusal {
     }
 }
 
-/// Unwrap, or return a `500` JSON error carrying the message.
-///
-/// `$expr` must be a `Result<_, E>` where `E: Display`.
+/// Unwrap a list read, or return its [`json_server_error`].
 macro_rules! or_500 {
     ($expr:expr) => {
         match $expr {
             ::core::result::Result::Ok(v) => v,
             ::core::result::Result::Err(e) => {
-                return json_error(
-                    ::axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    &::std::string::ToString::to_string(&e),
-                );
+                return json_server_error("viewset::list", &e);
             }
         }
     };
@@ -3584,7 +3738,7 @@ async fn enter(
         };
         parts.extensions.insert(marker);
     }
-    if let Some(resp) = check_throttle(state, action, &parts, &scope) {
+    if let Some(resp) = check_throttle(state, action, &parts, &scope).await {
         return Err(resp);
     }
     let mut acq = state.connect(scope, &parts).await?;
@@ -3608,12 +3762,9 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
             json_error(StatusCode::UNAUTHORIZED, "authentication required"),
             crate::auth::bearer::Sent::of(&parts.headers),
         ),
-        PermOutcome::Unavailable(e) => crate::http::api_errors::ApiError::logged(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "viewset permission check",
-            e,
-        )
-        .into_response(),
+        PermOutcome::Unavailable(e) => {
+            ApiError::outage("viewset permission check", e).into_response()
+        }
         PermOutcome::Allow | PermOutcome::Forbidden => {
             json_error(StatusCode::FORBIDDEN, "permission denied")
         }
@@ -3622,26 +3773,37 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
 
 /// Per-action fixed-window throttle. Returns `Some(429)` when the
 /// client has gone over the action's [`ThrottleRule`] for this
-/// window. Counters are process-local — see [`ViewSetThrottle`].
-fn check_throttle(
+/// window. See [`ViewSetThrottle`] for where it counts.
+async fn check_throttle(
     state: &ViewSetState,
     action: &str,
     parts: &axum::http::request::Parts,
     scope: &Scope,
 ) -> Option<Response> {
     state.vs.throttle_rule(action)?;
-    spend_throttle(state, action, &ThrottleClient::new(parts, scope), 1)
+    let client = ThrottleClient::new(state.vs.throttle.key, parts, scope);
+    spend_throttle(state, action, &client, 1).await
 }
 
-/// Spend `cost` requests of `action`'s throttle for `client`.
-fn spend_throttle(
+/// Spend `cost` requests of `action`'s throttle for `client`: in the app's
+/// shared cache, else in this process.
+async fn spend_throttle(
     state: &ViewSetState,
     action: &str,
     client: &ThrottleClient,
     cost: u32,
 ) -> Option<Response> {
     let rule = state.vs.throttle_rule(action)?;
-    let key = format!("{}:{}:{}", state.vs.schema.table, action, client.0);
+    if cost == 0 {
+        return None;
+    }
+    let budget = state
+        .budget
+        .name(client.nested.as_ref(), state.vs.schema.table, action);
+    if let Some(spent) = spend_shared(&budget, client, rule, cost).await {
+        return spent.err().map(throttled_response);
+    }
+    let key = format!("{budget}:{}", client.who.local_key());
     state
         .throttle_store
         .spend(key, rule, cost, Instant::now())
@@ -3649,32 +3811,97 @@ fn spend_throttle(
         .map(throttled_response)
 }
 
+/// [`spend_throttle`] in the app's shared cache: `Err(retry_after_secs)` when
+/// over the rule. `None` without such a cache, or when it fails.
+async fn spend_shared(
+    budget: &str,
+    client: &ThrottleClient,
+    rule: ThrottleRule,
+    cost: u32,
+) -> Option<Result<(), u64>> {
+    let cache = crate::cache::shared_store()?;
+    let window = std::time::Duration::from_secs(rule.window_secs);
+    let limiter =
+        crate::middleware::rate_limit_cache::CacheRateLimitLayer::new(cache, rule.max, window)
+            .key_prefix(format!("viewset:{budget}"));
+    match limiter.try_spend(&client.who, cost).await {
+        Ok(spent) => Some(spent.map(|_| ()).map_err(|(retry_after, _)| retry_after)),
+        Err(e) => {
+            warn_counting_in_process(&e);
+            None
+        }
+    }
+}
+
+/// A refusal is how the app is set up, so it is said once; a failing cache
+/// is said every time.
+fn warn_counting_in_process(e: &crate::cache::CacheError) {
+    static REFUSED: std::sync::Once = std::sync::Once::new();
+    if matches!(e, crate::cache::CacheError::Refused(_)) {
+        REFUSED.call_once(|| {
+            tracing::warn!(target: "rustango::viewset", error = %e, "ViewSet throttles count per process: the cache cannot count inside the request's transaction (`atomic_requests`). Give the DatabaseCache a pool of its own");
+        });
+    } else {
+        tracing::warn!(target: "rustango::viewset", error = %e, "ViewSet throttle cache incr failed; counting in process");
+    }
+}
+
 /// Who a throttle budget belongs to: the tenant, then the client.
 /// Built only from a resolved [`Scope`], so no key can skip the tenant (#2076).
-struct ThrottleClient(String);
+struct ThrottleClient {
+    who: Bucket,
+    /// The `nest` the request came through, for [`Budget::name`].
+    nested: Option<axum::extract::NestedPath>,
+}
 
 impl ThrottleClient {
-    /// The scope's tenant label, then the trusted client IP
-    /// (IPv6 by /64), else one shared `"global"` bucket. Never a raw
-    /// forwarding header (#1745).
-    fn new(parts: &axum::http::request::Parts, scope: &Scope) -> Self {
-        let ip = crate::middleware::real_ip::client_ip(&parts.extensions, &parts.headers)
-            .map_or_else(
-                || {
-                    crate::middleware::rate_limit::warn_missing_discriminator(
-                        "IP (ConnectInfo missing)",
-                    );
-                    "global".to_owned()
-                },
-                crate::middleware::rate_limit::ip_bucket,
-            );
-        Self(format!("{}:{ip}", scope.throttle_label()))
+    /// The user under [`ThrottleKey::User`], else the trusted client IP
+    /// (IPv6 by /64), else one shared bucket. Never a raw forwarding
+    /// header (#1745).
+    fn new(by: ThrottleKey, parts: &axum::http::request::Parts, scope: &Scope) -> Self {
+        let user = match by {
+            ThrottleKey::User => Self::user(parts, scope),
+            ThrottleKey::Ip => None,
+        };
+        Self {
+            who: user.unwrap_or_else(|| {
+                scope.bucket(crate::middleware::rate_limit::client_ip_key(parts))
+            }),
+            nested: parts.extensions.get().cloned(),
+        }
+    }
+
+    /// The user an auth layer proved, in the tenant their id belongs to;
+    /// `None` when there is no user, or that tenant is not known.
+    fn user(parts: &axum::http::request::Parts, scope: &Scope) -> Option<Bucket> {
+        let key = crate::middleware::rate_limit::user_key(parts)?;
+        match scope {
+            // Shared rows, any tenant's caller: the credential names the tenant.
+            #[cfg(feature = "tenancy")]
+            Scope::Static => {
+                let bound = crate::auth::Principal::from_parts(parts)
+                    .and_then(|p| p.tenant_slug().cloned())
+                    .or_else(|| crate::auth::object_permissions::credential_tenant(parts));
+                match bound {
+                    Some(t) => Some(Bucket::Tenant(t, key)),
+                    None if crate::auth::access::routed_to_tenant(&parts.extensions) => None,
+                    None => Some(Bucket::Shared(key)),
+                }
+            }
+            #[cfg(not(feature = "tenancy"))]
+            Scope::Static => Some(Bucket::Shared(key)),
+            // `enter` refused a credential of another tenant, or of none.
+            #[cfg(feature = "tenancy")]
+            Scope::Tenant(_) => Some(scope.bucket(key)),
+            #[cfg(feature = "tenancy")]
+            Scope::Unknown => None,
+        }
     }
 }
 
 /// A `429 Too Many Requests` with a `Retry-After` header.
 fn throttled_response(retry_after_secs: u64) -> Response {
-    crate::http::api_errors::ApiError::rate_limited_response("request throttled", retry_after_secs)
+    ApiError::rate_limited_response("request throttled", retry_after_secs)
 }
 
 /// Parse a path capture into the primary key's type, or a `400`, bound
@@ -4071,7 +4298,11 @@ async fn run_list(
     //
     // `list_params::parse_ordering` is the single source of truth,
     // shared with `template_views::ListView`.
-    let ordering_allowlist = state.vs.ordering_allowlist();
+    let related = state
+        .related(Shape::List, (parts, Some(&params)), &mut acq)
+        .await;
+    let related = &related;
+    let ordering_allowlist = state.ordering_allowlist(related);
     let order_by: Vec<crate::core::OrderItem> = params
         .get("ordering")
         .map(|raw| {
@@ -4121,10 +4352,6 @@ async fn run_list(
             Err(e) => return json_server_error("viewset::list::view_hook", &e),
         }
     }
-    let related = state
-        .related(Shape::List, (parts, Some(&params)), &mut acq)
-        .await;
-    let related = &related;
 
     if let Some(max) = state.vs.unpaged {
         let q = SelectQuery {
@@ -4729,6 +4956,38 @@ async fn cursor_page_admitted(
     )
 }
 
+/// Why `field` cannot be a cursor of `schema`, if it cannot.
+pub(crate) fn check_cursor_field(schema: &ModelSchema, field: &str) -> Result<(), String> {
+    let table = schema.table;
+    let Some(f) = schema.field(field) else {
+        let known: Vec<&str> = schema
+            .fields
+            .iter()
+            .filter(|f| cursor_field_supported(f.ty) && !f.nullable)
+            .map(|f| f.name)
+            .collect();
+        return Err(format!(
+            "`{table}` has no field `{field}`. Usable cursor fields on this model: {known:?}"
+        ));
+    };
+    if !cursor_field_supported(f.ty) {
+        return Err(format!(
+            "`{table}.{field}` is {:?}, which cannot be a cursor — the value has to round-trip \
+             through a token and order totally. Use an integer, timestamp, date, uuid or string \
+             column.",
+            f.ty
+        ));
+    }
+    // NULL has no place in `col > v`: rows go missing, or the token fails.
+    if f.nullable {
+        return Err(format!(
+            "`{table}.{field}` is nullable; NULL rows are skipped or fail the page. Use a NOT \
+             NULL column."
+        ));
+    }
+    Ok(())
+}
+
 /// Can this column be a cursor?
 ///
 /// Cursor pagination needs a **totally ordered** column whose value
@@ -4959,7 +5218,7 @@ async fn handle_create(
         .vs
         .throttle
         .create
-        .map(|_| ThrottleClient::new(&parts, &acq.scope));
+        .map(|_| ThrottleClient::new(state.vs.throttle.key, &parts, &acq.scope));
     // The detail route is the collection path plus the pk, nest prefix included.
     let collection = crate::http::urls::original_uri(&parts.uri, &parts.extensions)
         .path()
@@ -5021,11 +5280,10 @@ async fn handle_create(
                 }
             }
             let extra = u32::try_from(rows.len().saturating_sub(1)).unwrap_or(u32::MAX);
-            if let Some(resp) = client
-                .as_ref()
-                .and_then(|c| spend_throttle(&state, "create", c, extra))
-            {
-                return resp;
+            if let Some(client) = &client {
+                if let Some(resp) = spend_throttle(&state, "create", client, extra).await {
+                    return resp;
+                }
             }
             let rows: Vec<_> = rows
                 .into_iter()
@@ -5072,7 +5330,7 @@ fn create_hooks<'a>(
     let kind = crate::core::WriteKind::Insert;
     let app = AppCode::of(state, acq, parts, (Some(write_set), kind));
     let add_hooks = match WrittenRow::created(state, parts)? {
-        h if app.as_ref().is_some_and(AppCode::has_hooks) => h.after_hooks(state, parts),
+        h if app.as_ref().is_some_and(AppCode::has_hooks) => h.inside_filters(state, parts),
         h => h,
     };
     Ok((app, add_hooks))
@@ -5097,7 +5355,7 @@ async fn insert_one(
     (add_hooks, claims): (&WrittenRow, &RoutingClaims),
     (columns, values): (Vec<&'static str>, Vec<SqlValue>),
     pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, (StatusCode, String)> {
+) -> Result<SqlValue, ApiError> {
     let query = InsertQuery {
         model: state.vs.schema,
         columns,
@@ -5156,19 +5414,23 @@ impl WrittenRow {
         let (table, hooks) = (state.vs.schema.table, state.vs.hooks);
         // The queryset scopes alone, which every write must stay inside.
         let scope = hooks.scope_where(table, parts);
-        Self {
+        let row = Self {
             hooks,
             parts: hooks
                 .checks_written(table, &scope, action)
                 .then(|| parts.clone()),
             scope,
             action,
+        };
+        if state.vs.is_runtime() {
+            return row.inside_filters(state, parts);
         }
+        row
     }
 
-    /// With hooks, the written row must also stay inside every filter
-    /// backend: app code may have moved it.
-    fn after_hooks(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
+    /// The written row must also stay inside every filter backend: with
+    /// hooks, as app code may have moved it, and always on a runtime model.
+    fn inside_filters(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
         let no_params = HashMap::new();
         for backend in &state.vs.filter_backends {
             self.scope
@@ -5233,7 +5495,8 @@ struct RoutingClaims {
 
 /// Why a claimed write failed.
 enum ClaimFailed {
-    /// Another tenant holds the value; the message names it.
+    /// Another tenant holds the value, or the tenant may not go live; the
+    /// message says which.
     #[cfg(feature = "tenancy")]
     Taken(String),
     Driver(crate::sql::ExecError),
@@ -5244,10 +5507,10 @@ impl ClaimFailed {
         matches!(self, Self::Driver(e) if e.is_deadlock())
     }
 
-    fn into_failure(self, context: &str) -> (StatusCode, String) {
+    fn into_failure(self, context: &str) -> ApiError {
         match self {
             #[cfg(feature = "tenancy")]
-            Self::Taken(msg) => (StatusCode::CONFLICT, msg),
+            Self::Taken(msg) => ApiError::conflict(msg),
             Self::Driver(e) => write_failure(context, &e),
         }
     }
@@ -5268,6 +5531,7 @@ impl From<crate::tenancy::org_host::ClaimError> for ClaimFailed {
                 Self::Taken(format!("{key} is already used by another tenant"))
             }
             ClaimError::Reserved(key) => Self::Taken(format!("{key} is the central SSO host")),
+            ClaimError::HalfMade(why) => Self::Taken(why),
             ClaimError::Driver(e) => Self::Driver(e),
         }
     }
@@ -5358,10 +5622,9 @@ async fn insert_admitted(
     claims: &RoutingClaims,
     query: &InsertQuery,
     pk_field: &'static crate::core::FieldSchema,
-) -> Result<SqlValue, (StatusCode, String)> {
+) -> Result<SqlValue, ApiError> {
     let server = |e: &crate::sql::ExecError| {
-        let body = crate::error::body::client_error_body("viewset::create", e, false);
-        (StatusCode::INTERNAL_SERVER_ERROR, body)
+        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "viewset::create", e)
     };
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     let mut retry = claims.any();
@@ -5387,7 +5650,7 @@ async fn insert_admitted(
             Ok(true) => {}
             Ok(false) => {
                 let _ = tx.rollback().await;
-                return Err((StatusCode::FORBIDDEN, "forbidden".to_owned()));
+                return Err(ApiError::forbidden("forbidden"));
             }
             Err(e) => {
                 let _ = tx.rollback().await;
@@ -5406,29 +5669,11 @@ async fn insert_admitted(
     }
 }
 
-/// A failed INSERT/UPDATE: a lost conflict (deadlock, lock timeout,
-/// serialization failure, `SQLITE_BUSY`) is a `503`, a duplicate key a `409`,
-/// any other database rejection a `400`, driver text withheld; anything else
-/// (an audit write) is a logged `500`.
+/// A failed INSERT/UPDATE: as [`ApiError::database`], where a refusal by the
+/// database is the client's `400`.
 /// Field rules are checked before the write, by `WriteSet::check`.
-fn write_failure(context: &str, e: &crate::sql::ExecError) -> (StatusCode, String) {
-    crate::sql::note_stale(e);
-    if e.is_transient() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "conflict, try again".to_owned(),
-        );
-    }
-    let client_caused = matches!(e, crate::sql::ExecError::Driver(sqlx::Error::Database(_)));
-    let body = crate::error::body::client_error_body(context, e, client_caused);
-    let status = if e.is_unique_violation() {
-        StatusCode::CONFLICT
-    } else if client_caused {
-        StatusCode::BAD_REQUEST
-    } else {
-        StatusCode::INTERNAL_SERVER_ERROR
-    };
-    (status, body)
+fn write_failure(context: &str, e: &crate::sql::ExecError) -> ApiError {
+    ApiError::database(context, e, StatusCode::BAD_REQUEST)
 }
 
 /// Single-row create — used by both the form-urlencoded codepath
@@ -5495,7 +5740,7 @@ async fn create_one(
         let row = collected.into_iter().unzip();
         match insert_one(state, acq, (add_hooks, &claims), row, pk_field).await {
             Ok(pk) => pk,
-            Err((code, msg)) => return json_error(code, &msg),
+            Err(e) => return e.into_response(),
         }
     };
     let fields = state.effective_fields();
@@ -5673,18 +5918,18 @@ async fn create_many(
                             if e.is_deadlock() && std::mem::take(&mut retry) {
                                 continue 'attempt;
                             }
-                            let (status, detail) = e.into_failure("viewset::bulk_create::entry");
-                            return json_error(status, &format!("bulk entry {i}: {detail}"));
+                            return e
+                                .into_failure("viewset::bulk_create::entry")
+                                .map_message(|m| format!("bulk entry {i}: {m}"))
+                                .into_response();
                         }
                         pks.push(pk);
                     }
                     Ok(false) => {
                         let _ = tx.rollback().await;
-                        return crate::http::api_errors::ApiError::forbidden(format!(
-                            "bulk entry {i}: forbidden"
-                        ))
-                        .with_details(json!({ "index": i }))
-                        .into_response();
+                        return ApiError::forbidden(format!("bulk entry {i}: forbidden"))
+                            .with_details(json!({ "index": i }))
+                            .into_response();
                     }
                     Err(e) => {
                         let _ = tx.rollback().await;
@@ -5708,8 +5953,9 @@ async fn create_many(
                     // connections, and logging those at `warn` left an
                     // outage with no ERROR record anywhere (#1604 review,
                     // correctness-003).
-                    let (status, detail) = write_failure("viewset::bulk_create::entry", &e);
-                    return json_error(status, &format!("bulk entry {i}: {detail}"));
+                    return write_failure("viewset::bulk_create::entry", &e)
+                        .map_message(|m| format!("bulk entry {i}: {m}"))
+                        .into_response();
                 }
             }
         }
@@ -5852,21 +6098,20 @@ async fn update_inner(
     };
     // The body is in memory before the transaction opens: a slow upload
     // must not hold the write lock. Its errors still answer after the gate.
-    let mut buffered = read_capped(&parts, body).await;
-    if upsert {
-        buffered = upsert::with_url_key(&state, pk_raw.as_deref(), buffered);
-    }
+    let buffered = read_capped(&parts, body).await;
+    let keyed = upsert || (!partial && state.vs.item.lookup().is_some());
+    let url_key = keyed
+        .then(|| upsert::UrlKey::of(&state, pk_raw.as_deref()))
+        .flatten();
     let pk_val = match (found, rights) {
         (item_key::Found::Row(pk), None) => pk,
-        (item_key::Found::Missing(_), None) => {
-            return json_error(StatusCode::NOT_FOUND, "not found")
-        }
+        (item_key::Found::Missing, None) => return json_error(StatusCode::NOT_FOUND, "not found"),
         (item_key::Found::Row(pk), Some(rights)) => match rights.to_update(&parts) {
             Ok(()) => pk,
             Err(resp) => return resp,
         },
-        (item_key::Found::Missing(key), Some(rights)) => {
-            let at = (key, pk_raw.as_deref());
+        (item_key::Found::Missing, Some(rights)) => {
+            let at = (url_key.as_ref(), pk_raw.as_deref());
             match upsert::create(&state, (&parts, &mut acq), &rights, at, &buffered).await {
                 upsert::Put::Done(resp) => return resp,
                 upsert::Put::Update(pk) => match rights.to_update(&parts) {
@@ -5882,6 +6127,7 @@ async fn update_inner(
         parts: &parts,
         buffered: &buffered,
         partial,
+        url_key: url_key.as_ref(),
         write_set: &write_set,
         scope: &scope,
         item: (pk_field, &pk_val),
@@ -5897,8 +6143,7 @@ async fn update_inner(
         let recorder = match crate::orm::audit::TxUpdate::for_model(state.vs.schema, rechecks) {
             Ok(r) => r,
             Err(e) => {
-                let (status, msg) = write_failure("viewset::update", &e);
-                return json_error(status, &msg);
+                return write_failure("viewset::update", &e).into_response();
             }
         };
         let mut tx = match recorder {
@@ -5972,6 +6217,8 @@ struct Edit<'a> {
     parts: &'a axum::http::request::Parts,
     buffered: &'a Result<axum::body::Bytes, BodyError>,
     partial: bool,
+    /// The URL's key, when the `PUT` may also create.
+    url_key: Option<&'a upsert::UrlKey>,
     write_set: &'a WriteSet,
     scope: &'a [WhereExpr],
     item: (&'static crate::core::FieldSchema, &'a SqlValue),
@@ -6006,9 +6253,16 @@ impl Edit<'_> {
             .clone()
             .map_err(|e| Failed::Answer(e.into_response()))?;
         let types = Some(body_types(state, kind));
-        let (form, json) = extract_form_body(self.parts, Body::from(bytes), types, state.vs.bodies)
-            .await
-            .map_err(|e| Failed::Answer(e.into_response()))?;
+        let (mut form, mut json) =
+            extract_form_body(self.parts, Body::from(bytes), types, state.vs.bodies)
+                .await
+                .map_err(|e| Failed::Answer(e.into_response()))?;
+        if let Some(key) = self.url_key {
+            key.refuse_other(write_set, &form)?;
+            if state.vs.item.upserts() {
+                key.complete(write_set, kind, &mut form, json.as_mut());
+            }
+        }
         let encoding = if json.is_some() {
             Encoding::Json
         } else {
@@ -6187,7 +6441,7 @@ impl Edit<'_> {
             app.hook(Event::AfterSave, budget, on, row, &mut written)
                 .await?;
             // Last, so nothing the app did can move the row out of reach.
-            written_row = written_row.after_hooks(state, self.parts);
+            written_row = written_row.inside_filters(state, self.parts);
             admit(tx, &written_row).await?;
         }
         Ok(edited)
@@ -6208,18 +6462,29 @@ async fn handle_destroy(
     ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
-    let (parts, _body, mut acq) =
+    let (parts, _body, acq) =
         match enter(&state, req, state.vs.perms.destroy_need(), "destroy").await {
             Ok(x) => x,
             Err(resp) => return resp,
         };
-    let scope = scope_filters(&state, &parts, &HashMap::new());
+    let pool = acq.pool.clone();
+    let delete = destroy(&state, pk_raw.as_deref(), parts, acq);
+    state.with_links(&pool, delete).await
+}
 
-    let pk_field = match pk_field_or_500(&state) {
+async fn destroy(
+    state: &Arc<ViewSetState>,
+    pk_raw: Option<&str>,
+    parts: axum::http::request::Parts,
+    mut acq: AcquiredConn,
+) -> Response {
+    let scope = scope_filters(state, &parts, &HashMap::new());
+
+    let pk_field = match pk_field_or_500(state) {
         Ok(f) => f,
         Err(resp) => return resp,
     };
-    let pk_val = match item_key::item_pk(&state, &mut acq, &parts, pk_raw.as_deref()).await {
+    let pk_val = match item_key::item_pk(state, &mut acq, &parts, pk_raw).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -6234,9 +6499,9 @@ async fn handle_destroy(
             Err(refused) => return perm_refusal(refused, &parts),
         },
     };
-    let app = AppCode::of(&state, &acq, &parts, (None, crate::core::WriteKind::Update));
+    let app = AppCode::of(state, &acq, &parts, (None, crate::core::WriteKind::Update));
     let removal = Removal {
-        state: &state,
+        state,
         parts: &parts,
         scope: &scope,
         item: (pk_field, &pk_val),
@@ -6255,7 +6520,7 @@ async fn handle_destroy(
         let failed = match removal.attempt(&mut acq, &mut tx, &mut after).await {
             Ok(()) => match crate::sql::commit_then(&acq.pool, tx, after).await {
                 Ok(()) => {
-                    wrote(&state);
+                    wrote(state);
                     return no_content();
                 }
                 Err(e) => return destroy_failure(app.is_some(), &e).into_response(),
@@ -6617,7 +6882,7 @@ async fn read_capped(
         .map_err(|e| {
             // Our own cap or an outer `BodyLimitLayer` stream cap.
             #[cfg(feature = "_http_layers")]
-            if crate::middleware::body_limit::over_cap(&e) {
+            if crate::http::body::over_cap(&e) {
                 return BodyError::TooLarge;
             }
             BodyError::Bad(e.to_string())
@@ -6771,6 +7036,7 @@ fn body_types(state: &ViewSetState, kind: crate::core::WriteKind) -> BodyTypes {
 #[cfg(test)]
 mod envelope_tests {
     use super::{json_error, json_server_error, throttled_response, StatusCode};
+    use axum::response::IntoResponse as _;
 
     async fn body(r: axum::response::Response) -> serde_json::Value {
         let b = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
@@ -6779,13 +7045,13 @@ mod envelope_tests {
 
     /// A write that lost a conflict a retry can win is a 503 with
     /// `Retry-After`, not a 400.
-    #[test]
-    fn a_lost_conflict_is_a_503() {
+    #[tokio::test]
+    async fn a_lost_conflict_is_a_503() {
         let e = crate::sql::ExecError::Driver(sqlx::Error::PoolTimedOut);
-        let (status, msg) = super::write_failure("t", &e);
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        let resp = json_error(status, &msg);
+        let resp = super::write_failure("t", &e).into_response();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(resp.headers()[axum::http::header::RETRY_AFTER], "1");
+        assert_eq!(body(resp).await["message"], "conflict, try again");
     }
 
     #[tokio::test]
@@ -7069,6 +7335,175 @@ mod throttle_store_tests {
         let now = Instant::now();
         assert!(store.spend("k".into(), rule, 3, now).is_ok());
         assert!(store.spend("k".into(), rule, 1, now).is_err());
+    }
+}
+
+/// Replicas count in the app's shared cache, and in process while it is down.
+#[cfg(all(
+    test,
+    feature = "admin",
+    feature = "cache",
+    feature = "sqlite",
+    feature = "tenancy"
+))]
+mod shared_throttle_tests {
+    use super::*;
+    #[cfg(feature = "runtime")]
+    use crate::cache::CacheError;
+    use crate::cache::{testing, with_test_shared, BoxedCache};
+    #[cfg(feature = "runtime")]
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    /// One replica: an action that reads no table, at most 2 a minute.
+    async fn replica(mount: &str) -> Router {
+        use crate::core::Model as _;
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        ViewSet::for_model(crate::auth::User::SCHEMA, &["id"])
+            .allow_anonymous()
+            .list_action(
+                RouteAction::new("ping", axum::http::Method::GET),
+                |_: ListCtx<crate::auth::User>| async { Ok::<_, HookError>("pong") },
+            )
+            .throttle_all(2, 3600)
+            .router(mount, pool)
+    }
+
+    async fn hit(app: &Router, uri: &str, user: i64) -> StatusCode {
+        let mut req = axum::http::Request::get(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(crate::auth::AuthenticatedUser::new(
+                crate::auth::UserId::new(user),
+                "ann",
+            ));
+        app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn two_replicas_share_a_users_count() {
+        let cache: BoxedCache = Arc::new(testing::SharedMemory::default());
+        with_test_shared(Some(cache), async {
+            let (a, b) = (replica("/v1").await, replica("/v1").await);
+            assert_eq!(hit(&a, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(hit(&b, "/v1/ping", 7).await, StatusCode::OK);
+            for app in [&a, &b] {
+                assert_eq!(hit(app, "/v1/ping", 7).await, StatusCode::TOO_MANY_REQUESTS);
+            }
+            assert_eq!(hit(&a, "/v1/ping", 8).await, StatusCode::OK);
+            // Another mount of the same table has a budget of its own.
+            let other = replica("/v2").await;
+            assert_eq!(hit(&other, "/v2/ping", 7).await, StatusCode::OK);
+        })
+        .await;
+    }
+
+    /// The budget goes by the full path, with a shared cache and without.
+    #[tokio::test]
+    async fn nested_mounts_of_one_prefix_count_apart() {
+        for cache in [None, Some(Arc::new(testing::SharedMemory::default()) as _)] {
+            let shared = cache.is_some();
+            with_test_shared(cache, async {
+                let (one, two) = (replica("/posts").await, replica("/posts").await);
+                let same = replica("/posts").await;
+                let app = Router::new()
+                    .nest("/a", one)
+                    .nest("/b", two)
+                    .nest("/c", same.clone())
+                    .nest("/d", Router::new().nest("/e", same));
+                for uri in ["/a", "/b", "/c", "/d/e"] {
+                    let uri = format!("{uri}/posts/ping");
+                    assert_eq!(hit(&app, &uri, 7).await, StatusCode::OK, "{uri}");
+                    assert_eq!(hit(&app, &uri, 7).await, StatusCode::OK, "{uri}");
+                    assert_eq!(
+                        hit(&app, &uri, 7).await,
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "{uri}, shared cache: {shared}"
+                    );
+                }
+            })
+            .await;
+        }
+    }
+
+    /// A `DynRouter` has one budget per table, wherever its views are mounted.
+    #[cfg(feature = "_dynmodels")]
+    #[test]
+    fn a_table_budget_ignores_the_mount() {
+        assert_eq!(Budget::Table.name(None, "posts", "list"), "dyn:posts:list");
+        let mount = Budget::Mount("/posts".into());
+        assert_eq!(mount.name(None, "posts", "list"), "/posts:posts:list");
+    }
+
+    /// Refuses to count, as a `DatabaseCache` inside a transaction of its pool.
+    #[cfg(feature = "runtime")]
+    struct Refusing;
+
+    #[cfg(feature = "runtime")]
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for Refusing {
+        async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+            Ok(None)
+        }
+        async fn set(&self, _: &str, _: &str, _: Option<Duration>) -> Result<(), CacheError> {
+            Ok(())
+        }
+        async fn delete(&self, _: &str) -> Result<(), CacheError> {
+            Ok(())
+        }
+        async fn exists(&self, _: &str) -> Result<bool, CacheError> {
+            Ok(false)
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            Ok(())
+        }
+        async fn touch(&self, _: &str, _: Option<Duration>) -> Result<bool, CacheError> {
+            Ok(false)
+        }
+        async fn incr(&self, _: &str, _: i64, _: Option<Duration>) -> Result<i64, CacheError> {
+            Err(CacheError::Refused("in a transaction".into()))
+        }
+    }
+
+    /// A cache that refuses says so once, and the limit still holds.
+    #[cfg(feature = "runtime")]
+    #[tokio::test]
+    async fn a_refusing_cache_warns_once_and_still_limits() {
+        let logs = crate::testkit::CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _g = tracing::subscriber::set_default(subscriber);
+        let refusing: BoxedCache = Arc::new(Refusing);
+        with_test_shared(Some(refusing), async {
+            let app = replica("/v1").await;
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(
+                hit(&app, "/v1/ping", 7).await,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+        })
+        .await;
+        let logs = logs.contents();
+        assert_eq!(logs.matches("a pool of its own").count(), 1, "{logs}");
+    }
+
+    #[tokio::test]
+    async fn a_failing_cache_still_limits_in_process() {
+        let down: BoxedCache = Arc::new(testing::Down);
+        with_test_shared(Some(down), async {
+            let app = replica("/v1").await;
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(hit(&app, "/v1/ping", 7).await, StatusCode::OK);
+            assert_eq!(
+                hit(&app, "/v1/ping", 7).await,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+        })
+        .await;
     }
 }
 

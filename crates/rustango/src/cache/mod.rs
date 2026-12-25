@@ -107,6 +107,16 @@ pub(crate) fn incr_overflow() -> CacheError {
     CacheError::Connection("incr: integer out of range (i64 overflow)".to_owned())
 }
 
+/// `cur + by`, or `None` past `max`. Without a `max` an overflow is an error.
+fn add_up_to(cur: i64, by: i64, max: Option<i64>) -> Result<Option<i64>, CacheError> {
+    match (cur.checked_add(by), max) {
+        (Some(new), Some(max)) => Ok((new <= max).then_some(new)),
+        (Some(new), None) => Ok(Some(new)),
+        (None, Some(_)) => Ok(None),
+        (None, None) => Err(incr_overflow()),
+    }
+}
+
 /// A stored counter: only the exact text `i64::to_string` writes. Redis
 /// `INCRBY` reads the same set, so every backend agrees.
 pub(crate) fn counter_value(stored: &str) -> Option<i64> {
@@ -233,6 +243,38 @@ pub trait Cache: Send + Sync + 'static {
         let new = cur.checked_add(by).ok_or_else(incr_overflow)?;
         self.set(key, &new.to_string(), ttl).await?;
         Ok(new)
+    }
+
+    /// [`Self::incr`], only when the result is at most `max`: the new value,
+    /// or `None` with the counter left as it was. A limiter spends several
+    /// units at once this way.
+    ///
+    /// The default checks first and takes back what a racing call pushed
+    /// over `max`, so for a moment another caller can see the higher count.
+    /// The built-in backends do it in one atomic step. Wrapping caches must
+    /// forward it.
+    async fn incr_within(
+        &self,
+        key: &str,
+        by: u32,
+        max: i64,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        let by = i64::from(by);
+        let cur = self
+            .get(key)
+            .await?
+            .and_then(|s| counter_value(&s))
+            .unwrap_or(0);
+        if add_up_to(cur, by, Some(max))?.is_none() {
+            return Ok(None);
+        }
+        let new = self.incr(key, by, ttl).await?;
+        if new > max {
+            self.decr(key, by, ttl).await?;
+            return Ok(None);
+        }
+        Ok(Some(new))
     }
 
     /// Store the value only if the key is absent or expired.
@@ -1055,6 +1097,44 @@ impl Default for InMemoryCache {
     }
 }
 
+impl InMemoryCache {
+    /// Add `by` under the write lock; `None` when that passes `max`.
+    async fn add_within(
+        &self,
+        key: &str,
+        by: i64,
+        max: Option<i64>,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        let mut store = self.inner.write().await;
+        let tick = self.next_tick();
+        let current = store
+            .map
+            .get(key)
+            .filter(|e| !e.is_expired())
+            .and_then(|e| counter_value(std::str::from_utf8(&e.value).ok()?))
+            .unwrap_or(0);
+        let Some(new) = add_up_to(current, by, max)? else {
+            return Ok(None);
+        };
+        let value = bytes::Bytes::from(new.to_string());
+        let size = key.len() + value.len();
+        // Keep the existing expiry when the key is live and no TTL is
+        // passed. That is the fixed-window behaviour counters need. A
+        // supplied TTL, or a new or expired key, resets it.
+        let expires_at = match store.map.get(key) {
+            Some(e) if !e.is_expired() && ttl.is_none() => e.expires_at,
+            _ => self.resolve_ttl(ttl),
+        };
+        store.put(
+            key.to_owned(),
+            CacheEntry::new(value, expires_at, tick, size),
+        );
+        self.evict_locked(&mut store, key);
+        Ok(Some(new))
+    }
+}
+
 #[async_trait]
 impl Cache for InMemoryCache {
     fn is_process_local(&self) -> bool {
@@ -1114,30 +1194,19 @@ impl Cache for InMemoryCache {
     /// rate limiting — need that. Across replicas you still need
     /// `RedisCache`; a per-process cache cannot help there.
     async fn incr(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
-        let mut store = self.inner.write().await;
-        let tick = self.next_tick();
-        let current = store
-            .map
-            .get(key)
-            .filter(|e| !e.is_expired())
-            .and_then(|e| counter_value(std::str::from_utf8(&e.value).ok()?))
-            .unwrap_or(0);
-        let new = current.checked_add(by).ok_or_else(incr_overflow)?;
-        let value = bytes::Bytes::from(new.to_string());
-        let size = key.len() + value.len();
-        // Keep the existing expiry when the key is live and no TTL is
-        // passed. That is the fixed-window behaviour counters need. A
-        // supplied TTL, or a new or expired key, resets it.
-        let expires_at = match store.map.get(key) {
-            Some(e) if !e.is_expired() && ttl.is_none() => e.expires_at,
-            _ => self.resolve_ttl(ttl),
-        };
-        store.put(
-            key.to_owned(),
-            CacheEntry::new(value, expires_at, tick, size),
-        );
-        self.evict_locked(&mut store, key);
-        Ok(new)
+        self.add_within(key, by, None, ttl)
+            .await?
+            .ok_or_else(incr_overflow)
+    }
+
+    async fn incr_within(
+        &self,
+        key: &str,
+        by: u32,
+        max: i64,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        self.add_within(key, i64::from(by), Some(max), ttl).await
     }
 
     /// Atomic set-if-absent. Holds the write lock across the check and
@@ -1740,7 +1809,14 @@ impl FileCache {
         Ok(())
     }
 
-    fn incr_entry(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
+    /// Add `by` under the stripe lock; `None` when that passes `max`.
+    fn incr_entry(
+        &self,
+        key: &str,
+        by: i64,
+        max: Option<i64>,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
         let path = self.key_path(key);
         let _lock = self.lock_entry(&path)?;
         let (cur, kept) = match Self::read_entry(&path)? {
@@ -1753,14 +1829,16 @@ impl FileCache {
             ),
             Entry::Dead | Entry::Missing => (0, None),
         };
-        let new = cur.checked_add(by).ok_or_else(incr_overflow)?;
+        let Some(new) = add_up_to(cur, by, max)? else {
+            return Ok(None);
+        };
         let bytes = match (ttl, kept) {
             (None, Some(at)) => Self::encode_at(key, new.to_string().as_bytes(), at),
             _ => Self::encode(key, new.to_string().as_bytes(), ttl),
         };
         let tmp = self.write_tmp(&bytes)?;
         Self::put(&tmp, &path)?;
-        Ok(new)
+        Ok(Some(new))
     }
 
     /// `touch` (`value` None) or `replace`: rewrite a live entry under the stripe
@@ -1960,7 +2038,21 @@ impl Cache for FileCache {
     /// its expiry when `ttl` is `None`; a `ttl`, or a new key, resets it.
     async fn incr(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
         let key = key.to_owned();
-        self.blocking(move |c| c.incr_entry(&key, by, ttl)).await
+        self.blocking(move |c| c.incr_entry(&key, by, None, ttl))
+            .await?
+            .ok_or_else(incr_overflow)
+    }
+
+    async fn incr_within(
+        &self,
+        key: &str,
+        by: u32,
+        max: i64,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        let key = key.to_owned();
+        self.blocking(move |c| c.incr_entry(&key, i64::from(by), Some(max), ttl))
+            .await
     }
 
     /// Rewrite a live entry with the new expiry, under the stripe lock.

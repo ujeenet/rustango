@@ -15,6 +15,7 @@
 //! cross-tenant-leak check.
 
 use std::future::Future;
+use std::time::Duration;
 
 use rustango::core::{Column as _, F};
 use rustango::jobs::{Job, JobCtx, JobError, JobRegistry};
@@ -276,6 +277,52 @@ impl Job for FatalProbe {
     }
 }
 
+/// Holds a worker for `millis`, then ends well: what a killed worker
+/// leaves half done, and what fills a queue.
+#[derive(Serialize, Deserialize)]
+pub struct SlowProbe {
+    pub tenant: String,
+    pub millis: u64,
+}
+
+impl Job for SlowProbe {
+    const NAME: &'static str = "commerce:slow_probe";
+
+    async fn run(&self) -> Result<(), JobError> {
+        run_needs_ctx()
+    }
+
+    async fn run_with(&self, ctx: &JobCtx) -> Result<(), JobError> {
+        with_tenant(&self.tenant, Self::NAME, async {
+            pool_of(&self.tenant, ctx)?;
+            tokio::time::sleep(Duration::from_millis(self.millis)).await;
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// Jobs at once in one process, from `SOAK_JOB_WORKERS`: small, so many
+/// tenants share few workers.
+#[must_use]
+pub fn workers() -> usize {
+    std::env::var("SOAK_JOB_WORKERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(4)
+}
+
+/// When a dead worker's job is taken over. The default is 5 minutes; the
+/// soak kills workers and cannot wait that long.
+#[must_use]
+pub fn reclaim_after() -> Duration {
+    let secs = std::env::var("SOAK_RECLAIM_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    Duration::from_secs(secs.unwrap_or(300))
+}
+
 /// Is this dead letter one the soak *caused on purpose*?
 ///
 /// Two of the four job types fail by construction — that is how the
@@ -317,7 +364,7 @@ pub fn log_dead_letter(tenant: Option<&str>, dl: &rustango::jobs::JobDeadLetter)
 
 /// Register every job type on a queue.
 ///
-/// **All four, in every process that calls `start()`.** A database-queue
+/// **All five, in every process that calls `start()`.** A database-queue
 /// worker that picks up a row whose `NAME` is not registered here logs
 /// and returns *without unlocking the row*. The row is then stranded
 /// until a `reclaim_stuck_jobs` sweep frees it — whereupon it is
@@ -330,18 +377,20 @@ pub async fn register_all<R: JobRegistry>(queue: &R) {
     queue.register::<InventoryReconciliation>().await;
     queue.register::<FlakyPaymentCapture>().await;
     queue.register::<FatalProbe>().await;
+    queue.register::<SlowProbe>().await;
 }
 
 /// The names `register_all` installs — for the worker's stranded-row
 /// detector, which compares them against `SELECT DISTINCT name FROM
 /// rustango_jobs`.
 #[must_use]
-pub fn registered_job_names() -> [&'static str; 4] {
+pub fn registered_job_names() -> [&'static str; 5] {
     [
         OrderConfirmation::NAME,
         InventoryReconciliation::NAME,
         FlakyPaymentCapture::NAME,
         FatalProbe::NAME,
+        SlowProbe::NAME,
     ]
 }
 

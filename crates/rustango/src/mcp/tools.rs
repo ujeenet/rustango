@@ -231,9 +231,15 @@ pub(crate) async fn call_tool_with(
     // leaves its row (#1963). The arguments are redacted.
     audit_tool_call(&ctx.pool, agent_id, &name, &args).await;
 
+    // What the tool writes is audited under the agent, not as `system`.
+    let run = crate::orm::audit::with_tenant_source(
+        audit_source(agent_id),
+        tenant.slug.clone(),
+        (tool.handler)(ctx, args),
+    );
     // Catch a panic here. A buggy handler must not unwind into the
     // transport, which would drop the connection.
-    let outcome = crate::panic_guard::catch_unwind((tool.handler)(ctx, args)).await;
+    let outcome = crate::panic_guard::catch_unwind(run).await;
 
     // A tool that ran and failed returns a successful
     // `CallToolResult` with `isError: true`, so the client can show
@@ -346,6 +352,11 @@ fn audit_arguments(args: &Value) -> Value {
     })
 }
 
+/// The audit source of a call and of every write its handler makes.
+fn audit_source(agent_id: i64) -> crate::orm::audit::AuditSource {
+    crate::orm::audit::AuditSource::Custom(format!("mcp:agent:{agent_id}"))
+}
+
 /// Audit a tool call, best effort: a failure here never fails the
 /// call. Arguments are redacted, so a tool that takes a `password`
 /// or a `token` cannot leak it into the audit table.
@@ -354,7 +365,7 @@ async fn audit_tool_call(pool: &Pool, agent_id: i64, tool: &str, args: &Value) {
         "rustango_agents",
         agent_id.to_string(),
         crate::orm::audit::AuditOp::Action,
-        crate::orm::audit::AuditSource::Custom(format!("mcp:agent:{agent_id}")),
+        audit_source(agent_id),
         json!({ "tool": tool, "arguments": audit_arguments(args) }),
     );
     if let Err(e) = crate::orm::audit::emit_security(pool, &entry).await {

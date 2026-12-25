@@ -34,6 +34,13 @@
     {{ csrf_input | default(value='') | safe }}
     <button type="submit" class="btn btn-secondary">Run migrations</button>
   </form>
+  {% if has_setup %}
+  <form method="post" action="{{ console_prefix }}/orgs/{{ slug }}/setup" class="inline-form"
+        data-confirm="Run the app's setup again for {{ slug }}?">
+    {{ csrf_input | default(value='') | safe }}
+    <button type="submit" class="btn btn-secondary">Rerun setup</button>
+  </form>
+  {% endif %}
   {% endif %}
 </div>
 <div id="probe-result"></div>
@@ -48,6 +55,30 @@
     {% if not managed.created %}<tr><th>state</th><td>not created yet</td></tr>{% endif %}
   </table>
   <p class="section-note">Created by the console on a saved server. Its password is stored sealed and never shown.</p>
+</fieldset>
+{% endif %}
+
+{% if status_lines %}
+<fieldset class="section locked info" id="app-status">
+  <legend>Status</legend>
+  <table>
+    {% for line in status_lines %}
+    <tr><th>{{ line.label }}</th><td>{{ line.value }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="section-note">Reported by the app.</p>
+</fieldset>
+{% endif %}
+
+{% if app_databases %}
+<fieldset class="section locked info" id="app-databases">
+  <legend>Databases the app made</legend>
+  <table>
+    {% for d in app_databases %}
+    <tr><th><code>{{ d.database_name }}</code></th><td>on <code>{{ d.server_name }}</code>{% if not d.created %} — not created yet{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="section-note">Made by the app's setup. Purging the tenant drops them.</p>
 </fieldset>
 {% endif %}
 
@@ -163,8 +194,10 @@
   <form method="post" action="{{ console_prefix }}/orgs/{{ slug }}/purge" class="edit-form">
     {{ csrf_input | default(value='') | safe }}
     <p class="danger-lead"><strong>Purge — permanent.</strong>
-    Drops this tenant's schema or database and removes its registry row.
-    There is no undo and no backup taken.</p>
+    Deletes this tenant's schema or database, <strong>also a database you made
+    yourself</strong> and only gave the URL of, its sibling databases, its media
+    files and its registry row. There is no undo and no backup is made: take a
+    backup first.</p>
     <table>
       <tr>
         <th><label for="confirm">type the slug</label></th>
@@ -212,8 +245,8 @@
     }
   });
 
-  // A multipart body is one `CsrfLayer` cannot read, so the upload sends
-  // the token as a header and follows the handler's redirect (#1710).
+  // Sent by script, with the token as a header, so a refused upload shows
+  // its reason here; then follow the handler's redirect (#1710).
   document.getElementById("branding-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const res = await fetch(e.target.action, {

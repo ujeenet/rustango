@@ -85,6 +85,7 @@ pub enum SoftDeleteError {
     #[error(transparent)]
     Exec(#[from] ExecError),
 }
+crate::sql::retry_error!(SoftDeleteError, [Exec]);
 
 /// Set `column` to `deleted_at` on one row, only if that changes it:
 /// a second delete keeps the first stamp and writes no audit row (#1929).
@@ -320,6 +321,7 @@ mod tests {
         name: "Post",
         table: "posts",
         table_schema: None,
+        shape: None,
         fields: FIELDS_WITH_SD,
         display: None,
         app_label: None,
@@ -358,6 +360,7 @@ mod tests {
         name: "Tag",
         table: "tags",
         table_schema: None,
+        shape: None,
         fields: FIELDS_WITH_SD, // same fields, but no soft_delete_column
         display: None,
         app_label: None,

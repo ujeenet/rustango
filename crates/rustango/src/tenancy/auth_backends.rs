@@ -65,11 +65,16 @@ pub enum AuthError {
     InvalidToken,
     #[error("account is inactive")]
     Inactive,
+    /// The revocation store did not answer, so the token is refused for now.
+    /// Answer 503: a 401 makes a client drop a good token.
+    #[error(transparent)]
+    Revocations(#[from] crate::auth::jti_store::JtiStoreError),
     /// Locked out or password hashing busy; answer with its response.
     #[error("login refused: {0:?}")]
     Refused(crate::auth::login_throttle::LoginRefused),
 }
 crate::sql::from_driver!(AuthError, Database);
+crate::sql::retry_error!(AuthError, [Exec], driver Database);
 
 impl From<crate::sql::UnsavedRow> for AuthError {
     fn from(e: crate::sql::UnsavedRow) -> Self {
@@ -222,27 +227,28 @@ pub type BoxedBackend = Arc<dyn AuthBackend>;
 // ------------------------------------------------------------------ ModelBackend
 
 /// What a right password opens over Basic: the tenant's SSO rules, and no
-/// second factor, which a Basic header cannot carry. An unreadable device refuses.
+/// second factor, which a Basic header cannot carry. An unreadable rule or
+/// device is an error, never a counted miss.
 async fn basic_allowed(
     pool: &Pool,
     registry: Option<&Pool>,
     #[cfg_attr(not(feature = "totp"), allow(unused_variables))]
     tenant: &crate::core::tenant::TenantSlug,
     user: &super::auth::User,
-) -> bool {
-    if !super::auth::password_login_allowed(pool, registry, user).await {
-        return false;
+) -> Result<bool, crate::sql::ExecError> {
+    if !super::auth::password_login_allowed(pool, registry, user).await? {
+        return Ok(false);
     }
     #[cfg(feature = "totp")]
     {
         use super::user_totp::{owed, Owner};
         let Ok(uid) = user.id.require() else {
-            return false;
+            return Ok(false);
         };
-        matches!(owed(pool, Owner::new(tenant, uid)).await, Ok(None))
+        Ok(owed(pool, Owner::new(tenant, uid)).await?.is_none())
     }
     #[cfg(not(feature = "totp"))]
-    true
+    Ok(true)
 }
 
 /// Username + password backend. Reads `Authorization: Basic <b64>` and
@@ -303,7 +309,7 @@ impl AuthBackend for ModelBackend {
                 .resolve(super::login_key(field, u))
                 .await
                 .map_err(refused)?;
-            let allowed = basic_allowed(pool, registry.as_ref(), &tenant, u).await;
+            let allowed = basic_allowed(pool, registry.as_ref(), &tenant, u).await?;
             attempt.settle(allowed).await;
             return Ok(allowed.then_some(hit));
         }
@@ -326,7 +332,7 @@ impl AuthBackend for ModelBackend {
             .map_err(AuthError::Refused)?;
         // A parallel request may have verified it while this one waited.
         if let Some(hit) = cached(&user) {
-            let allowed = basic_allowed(pool, registry.as_ref(), &tenant, &user).await;
+            let allowed = basic_allowed(pool, registry.as_ref(), &tenant, &user).await?;
             attempt.settle(allowed).await;
             return Ok(allowed.then_some(hit));
         }
@@ -339,7 +345,7 @@ impl AuthBackend for ModelBackend {
             .is_match();
         // Only after a right password, so the refusal reads as a wrong one.
         // Its extra reads are not timing-hidden; the caller knew the password.
-        let ok = ok && basic_allowed(pool, registry.as_ref(), &tenant, &user).await;
+        let ok = ok && basic_allowed(pool, registry.as_ref(), &tenant, &user).await?;
         if !user.active || !ok {
             attempt.settle(false).await;
             // Audit N4 — an inactive account must look identical to a
@@ -1021,7 +1027,7 @@ impl AuthBackend for JwtBackend {
             jti.as_deref(),
             session.as_ref().map(|s| s.fam.as_str()),
         )
-        .await
+        .await?
         {
             return Err(AuthError::InvalidToken);
         }
@@ -1049,7 +1055,7 @@ impl AuthBackend for JwtBackend {
                     families: None,
                     cap_secs: None,
                 };
-                session.admits(&check, &user).await
+                session.admits(&check, &user).await?
             }
             None => {
                 user.password_changed_at
@@ -1165,7 +1171,7 @@ mod tests {
         assert!(
             matches!(
                 unbound.authenticate(&parts, &pool).await,
-                Err(AuthError::InvalidToken)
+                Err(AuthError::Revocations(_))
             ),
             "no registry bound: refused"
         );
@@ -1651,6 +1657,20 @@ mod tests {
     /// The tenant `bearer` binds a slug to: org 1.
     fn acme() -> crate::core::tenant::TenantSlug {
         crate::core::tenant::TenantSlug::new(1, "acme")
+    }
+
+    /// A revocation store that is down is not a bad token.
+    #[tokio::test]
+    async fn a_down_revocation_store_is_not_an_invalid_token() {
+        let (pool, user) = jwt_user("jwt_store_down").await;
+        let token = test_backend().issue(user.user_id().unwrap());
+        let down =
+            test_backend().with_jti_store(std::sync::Arc::new(crate::auth::jti_store::DownStore));
+        let r = bearer(&down, &token, None, &pool).await;
+        assert!(matches!(r, Err(AuthError::Revocations(_))), "{r:?}");
+        use axum::response::IntoResponse as _;
+        let resp = crate::RustangoError::from(r.unwrap_err()).into_response();
+        assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
     }
 
     /// An unsaved user gets no token: its `sub` would be 0, and a

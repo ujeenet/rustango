@@ -1,0 +1,101 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+<form method="post" action="/admin/dyn_table/1/new-rule" class="change-form">
+<input type="hidden" name="version" value="1">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>Rule</legend>
+  <p class="help-text empty-note">The database refuses every row that breaks the rule, whoever saves it. The rows you have must fit already. A column that is empty breaks no rule: make it "Required" for that.</p>
+  <div class="form-grid">
+    <div class="field"><div class="field-head"><label for="name">Name of the rule</label></div><input type="text" id="name" name="name" maxlength="40" required value="" placeholder="Price is not negative"></div>
+  </div>
+</fieldset>
+
+<fieldset class="form-fieldset">
+  <legend>Every row must have</legend>
+  <div class="form-grid">
+    
+    <div class="field f-3"><div class="field-head"><label for="a_column">Column</label></div><select id="a_column" name="a_column"><option value="">Choose a column</option><option value="city">city</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="a_op">Compare</label></div><select id="a_op" name="a_op"><option value="gte">is at least</option><option value="gt">is more than</option><option value="lte">is at most</option><option value="lt">is less than</option><option value="eq">is</option><option value="ne">is not</option><option value="one_of">is one of (split by commas)</option><option value="filled">is not empty</option><option value="empty">is empty</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="a_value">Value</label></div><input type="text" id="a_value" name="a_value" maxlength="200" value="" placeholder="0"></div>
+    <div class="field f-3"><div class="field-head"><label for="a_other">Or another column</label></div><select id="a_other" name="a_other"><option value="">None: use the value</option><option value="city">city</option></select></div>
+  </div>
+</fieldset>
+
+<fieldset class="form-fieldset">
+  <legend>A second part, if you need one</legend>
+  <div class="form-grid">
+    
+    <div class="field"><div class="field-head"><label for="join">How the two parts work together</label><small>Optional</small></div><select id="join" name="join"><option value="and" selected>Both must be true</option><option value="or">One of them is enough</option></select></div>
+    
+    <div class="field f-3"><div class="field-head"><label for="b_column">Column</label></div><select id="b_column" name="b_column"><option value="">No second part</option><option value="city">city</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="b_op">Compare</label></div><select id="b_op" name="b_op"><option value="gte">is at least</option><option value="gt">is more than</option><option value="lte">is at most</option><option value="lt">is less than</option><option value="eq">is</option><option value="ne">is not</option><option value="one_of">is one of (split by commas)</option><option value="filled">is not empty</option><option value="empty">is empty</option></select></div>
+    <div class="field f-3"><div class="field-head"><label for="b_value">Value</label></div><input type="text" id="b_value" name="b_value" maxlength="200" value="" placeholder="0"></div>
+    <div class="field f-3"><div class="field-head"><label for="b_other">Or another column</label></div><select id="b_other" name="b_other"><option value="">None: use the value</option><option value="city">city</option></select></div>
+  </div>
+</fieldset>
+
+<fieldset class="form-fieldset">
+  <legend>Or write a formula</legend>
+  <p class="help-text empty-note">For what the lists cannot say. Leave the lists empty then.</p>
+  <div class="form-grid">
+    
+    
+<div class="formula-box">
+<div class="field"><div class="field-head"><label for="formula">Formula</label></div>
+<textarea id="formula" name="formula" rows="3" maxlength="4000" spellcheck="false" autocapitalize="off" class="mono" placeholder="price &gt;= 0 and price &lt;= list_price * 2" aria-invalid="true" aria-describedby="formula-error">&lt;b&gt;</textarea>
+<p class="field-error" id="formula-error">&lt;b&gt;</p>
+<p class="formula-wrong mono">1 + <mark>&lt;b&gt;</mark></p>
+</div>
+<div class="formula-help">
+<details open><summary>Columns</summary><ul><li><code>city</code> <small class="faint">Text</small></li></ul></details>
+<details><summary>Functions</summary><ul><li><code>round(&lt;b&gt;)</code> <small class="faint">&lt;b&gt;</small></li></ul></details>
+<details><summary>How to write it</summary><ul>
+<li><code>+ - * /</code> <small class="faint">Calculate. A number divided by zero is empty.</small></li>
+<li><code>'text'</code> <small class="faint">A text stands between two '</small></li>
+<li><code>= &lt;&gt; &lt; &lt;= &gt; &gt;=</code> <small class="faint">Compare</small></li>
+<li><code>and or not</code> <small class="faint">Join two comparisons, or turn one around</small></li>
+<li><code>price is null</code> <small class="faint">The column is empty</small></li>
+<li><code>if(paid, price, 0)</code> <small class="faint">One of two values</small></li>
+</ul></details>
+</div>
+
+<section class="card list-card formula-look" aria-label="The first rows">
+
+<div class="table-wrap"><table class="table list-table">
+<thead><tr><th scope="col">&lt;b&gt;</th><th scope="col">Result</th></tr></thead>
+<tbody><tr><td data-label="&lt;b&gt;">&lt;b&gt;</td><td data-label="Result"><strong><span class="faint">Empty</span></strong></td></tr></tbody>
+</table></div>
+
+</section>
+
+</div>
+
+  </div>
+</fieldset>
+</div>
+<div class="action-row form-submit-row">
+  <a class="btn btn-ghost" href="/admin/dyn_table/1">Cancel</a>
+  <button type="submit" name="act" value="look" class="btn btn-secondary">Look at the rows</button>
+  <button type="submit" name="act" value="save" class="btn btn-primary">Add the rule</button>
+</div>
+</form>

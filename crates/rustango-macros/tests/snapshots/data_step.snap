@@ -25,6 +25,8 @@ const _: () = {
         ::std::boxed::Box::pin(MoveAddressV1::down(ctx, batch)) }
         ::core::option::Option::Some(__rustango_down as
         ::rustango::__rt::migrate::v2::StepFn) }, code :
+        "i:impl\ni:MoveAddressV1\n{\ni:async\ni:fn\ni:up\n(\ni:ctx\np::\np:&\ni:mut\ni:StepCtx\np:<\np:'\ni:_\np:>\np:,\ni:batch\np::\ni:Batch\n)\np:-\np:>\ni:StepResult\n{\ni:Ok\n(\ni:batch\np:.\ni:done\n(\n)\n)\n}\ni:async\ni:fn\ni:down\n(\ni:ctx\np::\np:&\ni:mut\ni:StepCtx\np:<\np:'\ni:_\np:>\np:,\ni:batch\np::\ni:Batch\n)\np:-\np:>\ni:StepResult\n{\ni:Ok\n(\ni:batch\np:.\ni:done\n(\n)\n)\n}\n}\n",
+        printed :
         "impl MoveAddressV1 { async fn up (ctx : & mut StepCtx < '_ > , batch : Batch) -> StepResult { Ok (batch . done ()) } async fn down (ctx : & mut StepCtx < '_ > , batch : Batch) -> StepResult { Ok (batch . done ()) } }",
         }
     }

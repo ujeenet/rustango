@@ -309,7 +309,7 @@ use myblog::urls;
 use rustango::jobs::{InMemoryJobQueue, JobQueue}; // NEW
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -548,10 +548,10 @@ use rustango::sql::{FetcherPool, Pool};
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A worker never runs main.rs, so it loads `.env` and the settings itself.
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let settings = rustango::config::Settings::load_from_env()?;
     let mailer = rustango::email::from_settings(&settings.mail)?;
-    let pool = Pool::connect_from_env().await?; // DATABASE_URL
+    let pool = Pool::connect_from_env().await?; // DB_* or DATABASE_URL
     DatabaseJobQueue::ensure_table(&pool).await?;
 
     let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
@@ -1225,7 +1225,7 @@ segundo en total.
   registro.
 - Los sondeos corren en 4 plazas propias, aparte de `workers`: un tenant que
   no responde nunca ocupa la plaza de un trabajo.
-- Un apagado tarda como mucho `shutdown_grace`, más medio segundo para
+- Un apagado tarda como mucho `shutdown_grace`, más dos segundos para
   devolver los trabajos abortados.
 
 ### Colas con nombre

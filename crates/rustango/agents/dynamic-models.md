@@ -1,21 +1,28 @@
 # Dynamic models (runtime models)
 
-A dynamic model, also called a runtime model, queries, writes and serves a table that your code does not know when it is compiled. Cargo feature: `dyn_models`; other names: custom objects, user-defined tables, reflection, introspection, schema at run time.
+A dynamic model, also called a runtime model, queries, writes and serves a table that your code does not know when it is compiled. Cargo feature: none, it is the add-on crate `rustango-dynmodels`; other names: custom objects, user-defined tables, reflection, introspection, schema at run time.
 
 ## When to use
 
 - Use it when customers add their own tables or fields, or for a table of another program.
 - Don't build SQL strings with table or column names: this feature checks the names for you.
-- Don't use it when you know the columns: a normal [model](models.md) is checked by the compiler and has migrations and admin pages. For a legacy table that never changes, `manage inspectdb` writes the struct.
+- Don't use it when you know the columns: a normal [model](models.md) is checked by the compiler and has migrations. For a legacy table that never changes, `manage inspectdb` writes the struct.
 
 ## Cargo feature
 
-`dyn_models` (in `batteries`). `viewset` and `DynRouter` also need `admin` or `tenancy`.
+Add the crate, with the database your app uses:
+
+```toml
+rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
+```
+
+`viewset` and `DynRouter` need its feature `admin` or `tenancy`; admin pages need `console`.
 
 ## Example
 
 ```rust
-use rustango::dynmodel::{DynIdent, DynModel, ReflectOptions};
+use rustango_dynmodels::aggregates::count_all;
+use rustango_dynmodels::{DynIdent, DynModel, ReflectOptions};
 use rustango::sql::{raw_execute_pool, Pool};
 use serde_json::json;
 
@@ -35,6 +42,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let open = orders.objects().filter("status", "open").limit(20).fetch(&pool).await?;
     assert_eq!(open.len(), 1);
 
+    // Totals per status: `aggregates` has count_all, count, count_distinct, sum, avg, min, max.
+    let per_status = orders.objects().values(&["status"]).annotate("n", count_all());
+    assert_eq!(per_status.order_by(&[("n", true)]).fetch(&pool).await?.len(), 1);
+
     // A read-only REST API over the columns you name.
     let _api: axum::Router = orders
         .viewset(&["id", "status"])?
@@ -47,20 +58,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Options
 
-- `ReflectOptions`: `.secret(..)` (never shown, filtered or written), `.read_only(..)`, `.soft_delete("deleted_at")`.
-- No table yet? Create it yourself (`raw_execute_pool`, names through `DynIdent`), then describe it with a `DynModelSpec` and `DynModel::from_spec`. rustango does not create the table: see the guide.
+- `ReflectOptions`: `.secret(..)` (never shown, filtered or written), `.read_only(..)`, `.soft_delete("deleted_at")`, `.audit(&["price"])` or `.audit_all()` (each written row gets an audit entry, in the same transaction; off by default, the admin always logs).
+- No table yet? `TableEditor` makes it from a `DynModelSpec`: see [runtime tables](runtime-tables.md).
+- `DynView::customize(|t| t.page_size(50).cursor_pagination_desc("id"))`: pages, order, throttles, write routes and row filters of a table behind a `DynRouter`.
 - Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
+- Admin pages: once at start `Console::new("ud_")?.install()?`. Page "Warehouse" makes, changes and shares tables (`dyn_table.view`, `.add`, `.change`, `.delete`); the maker gets the new table's `{table}.view`, `.add`, `.change`, `.delete`; `sync_permissions(&pool)` lists those of tables made in code.
+- Totals: `values(&[..])` (per group) or `aggregate()` (one row), then `annotate`, `having`, `order_by`, `limit`, `fetch`. Rust only, no REST.
 
 ## Errors
 
-- `DynModelError`: a wrong name, an unknown column, a table without a usable primary key. In a handler `?` turns it into an `ApiError`.
+- `DynModelError`: a wrong name, an unknown column, a call by key on a table with a composite key or none (such a table takes `objects()` queries only). In a handler `?` turns it into an `ApiError`.
 
 ## Traps
 
-- Reflect after the migrations ran. A model does not see a later `ALTER TABLE`: reflect again.
-- Writes over HTTP need permission codenames and the `tenancy` feature; without them only a read-only router builds.
+- Reflect after the migrations ran, and again after an `ALTER TABLE`. No signals; a relation is served as its id.
+- Writes over HTTP need permission codenames and the crate's `tenancy` feature; without them only a read-only router builds. A `DynRouter` also needs `.require_auth(..)`, else signed-in admins get 401. A table the caller may not view is a 404. A delete that also deletes or empties rows of other tables needs `{other}.delete` or `{other}.change`, over REST and in the admin.
 - In a multi-tenant app pass the tenant's pool, and reflect per tenant if their tables differ.
-- No signals, no admin pages and no relations.
 
 ## Full guide
 

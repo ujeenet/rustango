@@ -1,0 +1,18 @@
+{# The box of a formula; `box` comes from FormulaBox. #}
+<div class="formula-box">
+<div class="field"><div class="field-head"><label for="formula">Formula</label></div>
+<textarea id="formula" name="formula" rows="3" maxlength="4000" spellcheck="false" autocapitalize="off" class="mono" placeholder="{{ hint }}"{% if box.wrong %} aria-invalid="true" aria-describedby="formula-error"{% endif %}>{{ box.text }}</textarea>
+{% if box.wrong %}<p class="field-error" id="formula-error">{{ box.wrong.why }}</p>
+<p class="formula-wrong mono">{{ box.wrong.before }}<mark>{% if box.wrong.word %}{{ box.wrong.word }}{% else %}…{% endif %}</mark>{{ box.wrong.after }}</p>{% endif %}
+</div>
+{% include "formula_help.html" %}{% if box.look %}
+<section class="card list-card formula-look" aria-label="The first rows">
+{% if box.look.none %}<p class="card-body faint">{{ box.look.none }}</p>{% elif box.look.rows | length == 0 %}<p class="card-body faint">The formula is right. The table has no rows to show yet.</p>{% else %}
+<div class="table-wrap"><table class="table list-table">
+<thead><tr>{% for h in box.look.head %}<th scope="col">{{ h }}</th>{% endfor %}<th scope="col">{{ box.look.title }}</th></tr></thead>
+<tbody>{% for r in box.look.rows %}<tr>{% for c in r %}<td data-label="{% if loop.last %}{{ box.look.title }}{% else %}{{ box.look.head | nth(n=loop.index0) }}{% endif %}">{% if loop.last %}<strong>{% endif %}{% if c == "" %}<span class="faint">Empty</span>{% else %}{{ c }}{% endif %}{% if loop.last %}</strong>{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+</section>
+{% endif %}
+</div>

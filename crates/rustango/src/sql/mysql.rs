@@ -22,7 +22,8 @@ use super::writers::{
     write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
-use crate::query::{DateKind, DateTimeKind};
+use crate::core::{DateKind, WeekStart};
+use crate::query::DateTimeKind;
 
 /// The insert id a skipped `DoNothing` insert reports. No auto-increment
 /// column reaches it: a signed BIGINT stops at 2^63 - 1.
@@ -240,6 +241,18 @@ impl Dialect for MySql {
         .then_some(ListBind::Json)
     }
 
+    /// The optimizer reads a JSON list as a table: it cannot join it with a
+    /// range on the index's next column, nor read one value in index order.
+    /// 128 stays under `eq_range_index_dive_limit` (200) and, as the limit for
+    /// all lists of a statement, keeps their combinations few.
+    fn short_in_list(&self, len: usize, used: usize) -> Option<usize> {
+        const MOST: usize = 128;
+        [1, 4, 16, 64, MOST]
+            .into_iter()
+            .find(|n| *n >= len)
+            .filter(|n| used + n <= MOST)
+    }
+
     // Strings come back through `JSON_UNQUOTE`, which is coercible like a
     // literal: the column's own collation decides the match, as for `IN (?, ?)`.
     fn write_in_json(
@@ -279,10 +292,24 @@ impl Dialect for MySql {
         "RAND"
     }
 
-    fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
+    fn date_bucket_sql(&self, kind: DateKind, col: &str, offset_secs: i32) -> String {
+        let col = match offset_secs {
+            0 => col.to_owned(),
+            n => format!("({col} + INTERVAL {n} SECOND)"),
+        };
+        // No `DATE_FORMAT`: MariaDB takes it in no generated column. No
+        // `MAKEDATE`: it reads the year 50 as 2050.
+        let day = |rest: String| format!("DATE(CONCAT(LPAD(YEAR({col}), 4, '0'), {rest}))");
         match kind {
-            DateKind::Year => format!("DATE(DATE_FORMAT({col}, '%Y-01-01'))"),
-            DateKind::Month => format!("DATE(DATE_FORMAT({col}, '%Y-%m-01'))"),
+            DateKind::Year => day("'-01-01'".to_owned()),
+            DateKind::Quarter => day(format!("'-', LPAD(QUARTER({col}) * 3 - 2, 2, '0'), '-01'")),
+            DateKind::Month => day(format!("'-', LPAD(MONTH({col}), 2, '0'), '-01'")),
+            DateKind::Week(WeekStart::Monday) => {
+                format!("(DATE({col}) - INTERVAL WEEKDAY({col}) DAY)")
+            }
+            DateKind::Week(WeekStart::Sunday) => {
+                format!("(DATE({col}) - INTERVAL (DAYOFWEEK({col}) - 1) DAY)")
+            }
             DateKind::Day => format!("DATE({col})"),
         }
     }
@@ -530,8 +557,9 @@ impl Dialect for MySql {
     }
 
     fn cast_aggregate_to_int(&self, expr: &str) -> String {
-        // MySQL has no `BIGINT` cast target; it is `SIGNED`.
-        format!("CAST({expr} AS SIGNED)")
+        // `CAST(.. AS SIGNED)` turns a sum past BIGINT into the largest one;
+        // `DIV` fails, as PostgreSQL does. `ROUND` keeps the cast's rounding.
+        format!("(ROUND({expr}) DIV 1)")
     }
 
     fn cast_aggregate_to_float(&self, expr: &str) -> String {
@@ -698,6 +726,10 @@ impl Dialect for MySql {
     fn index_names_sql(&self) -> &'static str {
         "SELECT DISTINCT CAST(INDEX_NAME AS CHAR) FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+    }
+
+    fn ignore_foreign_keys_sql(&self) -> Option<&'static str> {
+        Some("SET FOREIGN_KEY_CHECKS = 0")
     }
 
     fn default_schemas_sql(&self) -> Option<&'static str> {
@@ -1110,6 +1142,11 @@ impl Dialect for MySql {
         format!("{col} = CAST({rhs} AS BINARY)")
     }
 
+    /// Bytes are not in the order of the column's collation.
+    fn exact_text_hides_index(&self) -> bool {
+        true
+    }
+
     /// The case flag rides in the pattern: REGEXP alone follows the column
     /// collation, and lowering the pattern turns `\D` into `\d`.
     /// ICU (MySQL) and PCRE (MariaDB) both read `(?i)` / `(?-i)`.
@@ -1487,6 +1524,37 @@ pub(crate) fn session_lock_held_sql() -> String {
     )
 }
 
+/// The server's number of the connection `pool` runs on: in a block, the
+/// block's own.
+///
+/// # Errors
+/// The driver's.
+#[cfg(all(feature = "mysql", feature = "_dynmodels"))]
+pub(crate) async fn connection_id(pool: &crate::sql::Pool) -> Result<u64, crate::sql::ExecError> {
+    let sql = "SELECT CAST(CONNECTION_ID() AS SIGNED)";
+    let rows: Vec<(i64,)> = crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
+    let id = rows.first().and_then(|r| u64::try_from(r.0).ok());
+    id.ok_or_else(|| sqlx::Error::RowNotFound.into())
+}
+
+/// Stop what connection `id` runs, from a new connection of the same login:
+/// the pool may have none free. A failure is logged; the caller tries again.
+#[cfg(all(feature = "mysql", feature = "_dynmodels"))]
+pub(crate) async fn stop_statement(pool: &crate::sql::MySqlPool, id: u64) {
+    use sqlx::{ConnectOptions as _, Connection as _, Executor as _};
+    let options = pool.connect_options();
+    let stop = async {
+        let mut conn = options.connect().await?;
+        let sql = sqlx::AssertSqlSafe(format!("KILL QUERY {id}"));
+        conn.execute(sqlx::raw_sql(sql)).await?;
+        conn.close().await
+    };
+    let stop = tokio::time::timeout(std::time::Duration::from_secs(5), stop).await;
+    if let Ok(Err(e)) = stop {
+        tracing::warn!(target: "rustango::sql", error = %e, "a slow statement is not stopped");
+    }
+}
+
 /// Bound prefix + SHA1 of the bound target database, never the session's:
 /// 57 chars, under MySQL's 64-char cap, and the name `SHA1(DATABASE())` gave.
 fn my_db_lock_name(prefix: impl std::fmt::Display, database: impl std::fmt::Display) -> String {
@@ -1624,8 +1692,7 @@ fn write_mysql_bulk_update(
             " UNION ALL SELECT "
         });
         for (i, val) in row.enumerate() {
-            b.params.push(val);
-            let p = b.d.placeholder(b.params.len());
+            let p = b.bind_bare(val);
             let sep = if i > 0 { ", " } else { "" };
             my.push_str(sep);
             my.push_str(&p);
@@ -2198,6 +2265,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert_eq!(
@@ -2233,6 +2302,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("LOWER(`name`) NOT LIKE LOWER(?)"));
@@ -2264,6 +2335,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("NOT (`email` <=> ?)"));
@@ -2295,6 +2368,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         // No outer NOT; bare null-safe equality.
@@ -2328,6 +2403,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("JSON_CONTAINS(`meta`, ?)"));
@@ -2360,6 +2437,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         // Argument order is swapped vs JSON_CONTAINS — value first.
@@ -2392,6 +2471,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2428,6 +2509,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2465,6 +2548,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2564,6 +2649,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert_eq!(
@@ -2643,6 +2730,7 @@ mod tests {
             name: table,
             table,
             table_schema: None,
+            shape: None,
             fields: leaked,
             display: None,
             app_label: None,

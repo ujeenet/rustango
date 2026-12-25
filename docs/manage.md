@@ -27,7 +27,7 @@ your `src/main.rs` wires it up like this:
 ```rust
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new().api(urls::api()).run().await
 }
 ```
@@ -120,7 +120,7 @@ project and name the `dbmigrate` verb to use.
 | `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
 | `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Delete old rows; `--batch` does it N rows at a time, `--pretend` only counts. See [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
-| `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only `DATABASE_URL`, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
+| `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only the database address, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
 
 ### Scaffolders and generators
 
@@ -827,7 +827,7 @@ cargo run -- db:info
 
 ### `db:dump [--out <path>] [--data-only|--schema-only] [--no-owner]`
 
-Backs up a **PostgreSQL** database by running `pg_dump` against `DATABASE_URL`; there is no MySQL or SQLite form, so use that database's own dump tool. By default the SQL goes to stdout (so you
+Backs up a **PostgreSQL** database by running `pg_dump` against your app's database; there is no MySQL or SQLite form, so use that database's own dump tool. By default the SQL goes to stdout (so you
 can pipe it); pass `--out <path>` (`-o`) to write a file instead.
 `--data-only` and `--schema-only` map straight to `pg_dump`'s flags, and
 `--no-owner` drops the OWNER lines. You need `pg_dump` installed and on
@@ -845,7 +845,7 @@ sent it to stdout, which put it on the first line of the `.sql` file.
 ### `db:restore <path> [--clean --yes]`
 
 Loads a dump file back into your PostgreSQL database — the counterpart to
-`db:dump`. It runs the file through `psql` against `DATABASE_URL` with
+`db:dump`. It runs the file through `psql` against your app's database with
 `ON_ERROR_STOP=1` in one transaction, so it stops at the first error and
 loads nothing. Add `--clean --yes` to wipe the existing schema first (it
 prepends `DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;`) so
@@ -932,7 +932,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.98.0
+rustango 0.99.0
 ```
 
 ### `about`
@@ -944,11 +944,11 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.98.0
+  version:        0.99.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
-  DATABASE_URL:   postgres://***@localhost:5433/myblog
+  database:       postgres://***@localhost:5433/myblog
   db_connect:     ok
 ```
 
@@ -965,11 +965,12 @@ production-readiness checks.
 
 **With `--deploy`:**
 - `RUSTANGO_ENV` is `prod` or `production`
+- Tenancy: no `[tenancy]` pool cap is smaller than the number of active tenants ([Tenant-pool tuning](#tenant-pool-tuning))
 - `RUSTANGO_SESSION_SECRET` set and decoding to a ≥ 32-byte key, the same check the runtime applies (the HMAC key for
   cookies + JWTs; `SECRET_KEY` is never read by the framework)
-- `DATABASE_URL` set
+- A database address set: `DB_HOST` + `DB_USER` + `DB_NAME`, or `DATABASE_URL`. A warning when both are, naming the one in use
 - `RUSTANGO_APEX_DOMAIN` set — the warning fires for **every** project when unset or `localhost`, and says so; single-tenant projects can ignore it
-- `DATABASE_URL` pointing at `localhost` / `127.0.0.1` (warning — usually a managed hostname in production)
+- The database address pointing at `localhost` / `127.0.0.1` (warning — usually a managed hostname in production)
 - `RUSTANGO_BIND` starting `127.0.0.1` (warning — loopback-only won't accept external traffic)
 - A settings-tier audit over your TOML, flagging dev defaults left in a prod tier (needs the `config` feature)
 - `Meta.required_db_vendor` / `required_db_features` on every registered model, checked against the dialect you are actually connected to
@@ -982,7 +983,7 @@ running rustango system check (deploy mode)...
   [info]    4 migration(s) on disk
   [info]    RUSTANGO_ENV is set to a production value
   [info]    RUSTANGO_SESSION_SECRET decodes to a valid ≥32-byte key
-  [info]    DATABASE_URL set
+  [info]    database address set
   [info]    RUSTANGO_APEX_DOMAIN set to a non-localhost value
 all checks passed
 ```
@@ -993,7 +994,7 @@ cause a failure.
 `check --settings` needs no database. It prints every settings key with
 where its value comes from (a bare env var, `RUSTANGO__SECTION__KEY`, a
 settings file, or the default), the value unless it is a secret, keys
-nothing reads, and a missing or invalid database URL. It reads `config/`
+nothing reads, and a missing or invalid database address. It reads `config/`
 for the `RUSTANGO_ENV` tier, which can differ from the settings the app
 passes to `with_settings`.
 
@@ -1189,16 +1190,16 @@ Kubernetes](deploying-kubernetes.md) has the Job, the probes and the rollout ord
 
 #### Exit codes
 
-`manage dbmigrate apply`, `down` and the fleet exit with one code per outcome
+Every `manage` command exits with one code per outcome
 (`rustango::migrate::MigrateExit`). A generated `main` returns
 `rustango::manage::exit_code(&*e)`; an older `main` that returns
 `ExitCode::FAILURE` exits 1 for every error.
 
 | Code | Meaning | What to do |
 |---|---|---|
-| 0 | Everything applied. | Nothing. |
-| 1 | Any other error. | Read the log. |
-| 65 | Refused, or invalid input. | Fix the files or flags; a rerun changes nothing. |
+| 0 | Done, or `--help`. | Nothing. |
+| 1 | Any other error, such as a tenant that does not exist. | Read the log. |
+| 65 | Wrong arguments to any command, your own `ArgSpec` commands too. Or a migration is refused. | Fix the flags or files; a rerun changes nothing. |
 | 69 | The migrate lock was lost, a wait for it timed out, or its holder hung. | Retry. |
 | 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. | Run again; it resumes. |
 
@@ -1215,10 +1216,12 @@ HTTP listener. It waits for migrations like `[migrate] boot = "wait"` (engine v2
 cargo run -- run-workers
 ```
 
-### `create-tenant <slug> [options]`
+### `create-tenant <slug | "Name"> [options]`
 
 Sets up a new tenant (customer/org) and applies the tenant migrations to
-it. The `<slug>` is its short identifier. **Not** safe to re-run: calling it
+it. The `<slug>` is its short identifier. Give a name instead, such as
+`"Acme Corp"`, and the slug is made from it (`acme-corp`, or `acme-corp-2`
+when taken); see [Create a tenant from its name](tenant-databases.md#7-create-a-tenant-from-its-name). **Not** safe to re-run: calling it
 again on an existing slug is refused up front with ``tenant slug `<slug>`
 already exists`` (`tenancy::provision::provision_tenant`), before anything else happens.
 
@@ -1226,12 +1229,14 @@ already exists`` (`tenancy::provision::provision_tenant`), before anything else 
 cargo run -- create-tenant acme --display-name "ACME Corp"
 cargo run -- create-tenant beta --mode database --database-url postgres://...
 cargo run -- create-tenant gamma --mode database --server main
+cargo run -- create-tenant "Delta Labs"        # slug delta-labs, default server
 ```
 
 | Flag | Description |
 |---|---|
 | `--display-name <name>` | Human-readable label shown in admin sidebars |
-| `--mode schema \| database` | Storage mode (default: schema, or database when `--database-url` or `--server` is given) |
+| `--slug <s>` | The slug, when the first argument is a name |
+| `--mode schema \| database` | Storage mode (default for a slug: schema, or database when `--database-url` or `--server` is given; default for a name such as `"Acme Corp"`, and on MySQL and SQLite: database on the default saved server. With no server saved, a name on PostgreSQL gets a schema) |
 | `--database-url <url>` | An existing database for the tenant |
 | `--server <name>` | Create the database on this [saved server](#database-servers) instead |
 | `--host-pattern <pattern>` | Override the host pattern used by `SubdomainResolver` |
@@ -1241,11 +1246,17 @@ cargo run -- create-tenant gamma --mode database --server main
 | `--port <n>` | Port in the tenant's links; alone it routes nothing (see below) |
 | `--path-prefix <s>` | Path prefix the tenant is reachable under, for routing |
 | `--admin-email <e>` / `--admin-username <u>` | Create the tenant's first superuser (see **First admin** above) |
-| `--resume` | Finish a tenant an earlier run left inactive because its migrations failed; give the same flags again |
+| `--resume` | Finish a tenant an earlier run left inactive because its migrations failed; give the same flags again, and the slug |
 
 If the tenant's migrations fail, `create-tenant` exits non-zero and the
 tenant stays inactive. Fix the migration, then rerun the same command
 with `--resume`: it migrates and activates that tenant.
+
+The same works when the process was killed. Its run counts as dead one hour
+after its last step; until then `--resume` and an activation are refused and
+say when to try again. To start over at once, use `purge-tenant`.
+The registry admin and a REST API over `rustango_orgs` refuse to set `active`
+on such a tenant too.
 
 Each mode checks its rights before anything is made and, when one is
 missing, names it and prints the statements that fix it: schema mode needs
@@ -1355,8 +1366,11 @@ cargo run -- purge-tenant beta --confirm beta --purge-database   # database-mode
 Each step prints as it ends and the purge is recorded as a run of kind
 `purge` (`list-runs --kind purge`). A database rustango made on a saved
 server is dropped by that server's admin, with its login and record; every
-refusal runs before anything changes. See
-[Tenant databases on a saved server](tenant-databases.md).
+refusal runs before anything changes. When another session holds a lock on the
+schema or database, the purge stops after a short wait and says it is in use:
+end that session and run it again. If something is gone by then, the message
+says what. Media files are deleted only after the database or schema is dropped. See
+[Tenant databases on a saved server](tenant-databases.md#6-purge-a-tenant).
 
 With several servers, deactivate first (`drop-tenant`) and wait 30 s. A
 server whose tenant cache still holds a schema-mode tenant keeps
@@ -1407,7 +1421,7 @@ reaches other running pods.
 
 ### `migrate-tenant-storage`
 
-Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`.
+Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`. It checks for them first, while the tenant is still online.
 
 ```bash
 cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_URL" --dry-run
@@ -1421,7 +1435,15 @@ cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_U
 | `--drain-secs <n>` | Seconds to wait after switching the tenant off, so servers stop writing. Default: the tenant cache lifetime |
 | `--dry-run` | Check everything and print the plan. Nothing changes |
 
+A tenant with sibling schemas (from [`[tenancy.schema_aliases]`](schema-aliases.md)) cannot move: the command knows only the tenant's own schema or database, so it refuses before it changes anything.
+
 The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
+
+The old schema's login role is dropped after the move, because nobody logs in with it any more. The command first takes back the rights the role holds, then drops it; it never deletes data to do so. Sometimes the role stays, and the command prints why:
+
+- Another tenant still uses the schema, and so the role. It keeps working for that tenant.
+- Another login gave the role rights that the registry's login may not take back. The role can no longer log in, so its old password is worth nothing. The message lists each right with its database, who gave it, and the SQL to paste. Paste it as a superuser, or as the login that gave the right, connected to that database. The `SET ROLE` it needs is already in it. Then drop the role.
+- The role owns a database or data elsewhere. Another app may use it, so it stays on, and the message says so. If nothing uses it, run the SQL from the message to turn it off.
 
 ### Database servers
 
@@ -1836,7 +1858,8 @@ replicas, each pod keeps its own copy:
 - **Cache.** The default `[cache] backend = "memory"` is one map per process.
   Use Redis or the database cache ([caching](caching.md)), so counters, locks
   and single-use marks are shared.
-- **Rate limits, login throttle, lockout, HMAC nonces.** `RateLimitLayer`, the
+- **Rate limits, login throttle, lockout, HMAC nonces.** `RateLimitLayer`,
+  [ViewSet throttles](viewsets.md#permissions-and-throttling), the
   per-IP and global login limits, the username lock and the HMAC nonce store
   count in the app's shared cache: `[cache] backend = "redis"` (the `Cli` connects
   it at `runserver`) or `cache::configure_shared(cache)` at boot. Without one they
@@ -2035,6 +2058,20 @@ accident:
 | `remind` | `usage: remind <user> …` (from `required(0)`) |
 | `remind --help` | Prints the usage, exit code 0 |
 
+A wrong argument exits with code 65, like in every built-in command. `ArgSpec`
+does not know what a value means, so check that yourself and return an
+`ArgError`. It gives the same exit code; a plain error gives 1:
+
+```rust
+use rustango::manage::ArgError;
+
+let days: u32 = a
+    .value("--days")?
+    .unwrap_or("7")
+    .parse()
+    .map_err(|_| ArgError::new("--days needs a number"))?;
+```
+
 `value` refuses a flag given twice; use `values` for one that can repeat. Reading
 a flag you never declared panics, so you find that mistake on the first run.
 
@@ -2051,7 +2088,8 @@ cargo run -- reset-link --all-tenants alice     # every active tenant
 ```
 
 A tenant that fails does not stop the others. At the end the command fails
-(exit code 1) and lists each failed tenant with its reason:
+(exit code 1) and lists each failed tenant with its reason. A wrong argument is
+wrong for every tenant, so it is said once, with exit code 65:
 
 ```text
 reset-link failed for 1 of 3 tenant(s):
@@ -2076,12 +2114,15 @@ A name that clashes with a built-in verb, or one registered twice, makes
 program name) instead of the process's, for example from a test.
 
 **Database connection.** Every verb, the server and custom commands read
-the database from `DATABASE_URL`, or from `DB_DRIVER`, `DB_HOST`,
-`DB_PORT`, `DB_USER`, `DB_PASSWORD` (or `DB_PASSWORD_FILE`, a file holding
-it), `DB_NAME` and `DB_PARAMS`. For SQLite set `DB_DRIVER=sqlite` and
+the database from `DB_DRIVER`, `DB_HOST`, `DB_PORT`, `DB_USER`,
+`DB_PASSWORD` (or `DB_PASSWORD_FILE`, a file holding it), `DB_NAME` and
+`DB_PARAMS`, or from one `DATABASE_URL`. For SQLite set `DB_DRIVER=sqlite` and
 `DB_NAME` to the file path. Setting both `DB_PASSWORD` and
-`DB_PASSWORD_FILE` is an error. When both styles are set, `DATABASE_URL` wins
-and one warning (password hidden) says so, and `check --deploy` lists it, so keep one style.
+`DB_PASSWORD_FILE` is an error. When both styles are set, a complete `DB_*`
+set wins, one warning (password hidden) says so, and `check --deploy` lists
+it, so keep one style. A `DATABASE_URL` you type before the command wins over
+everything in the `.env` file. The full rule is in
+[Where the database is](database-tuning.md#where-the-database-is).
 
 ---
 
@@ -2092,7 +2133,7 @@ and one warning (password hidden) says so, and `check --deploy` lists it, so kee
 ```bash
 cargo rustango new myapp
 cd myapp
-cp .env.example .env             # edit DATABASE_URL
+cp .env.example .env             # edit the DB_* lines
 docker compose up -d
 cargo run -- dbmigrate apply     # engine v1 (MariaDB): makemigrations, then migrate
 cargo run                        # serve at :8080
@@ -2103,7 +2144,7 @@ cargo run                        # serve at :8080
 ```bash
 cargo rustango new myapp --template tenant
 cd myapp
-cp .env.example .env             # edit DATABASE_URL + RUSTANGO_APEX_DOMAIN
+cp .env.example .env             # edit DB_* + RUSTANGO_APEX_DOMAIN
 docker compose up -d
 cargo run -- dbmigrate make                               # files for your models
 cargo run -- dbmigrate apply                              # registry + every tenant
@@ -2232,7 +2273,7 @@ on pre-warming. The settings live on `TenantPoolsConfig`:
 | `scoped_pool_max_connections` | 3 | `max_connections` of a schema-mode tenant's queries pool (`t.pool()`). |
 | `scoped_held_pool_max_connections` | 1 | `max_connections` of a schema-mode tenant's held pool (`Tenant::conn`). Past it a request waits up to `database_pool_acquire_timeout`, then gets a 503 (`TenancyError::TenantConnBusy`). |
 | `max_concurrent_pool_builds` | 16 | Database-mode pools built at once; a build waits up to `database_pool_acquire_timeout`, then 503. `0` = no limit. |
-| `max_pool_builds_per_minute` | 600 | Database-mode pools built per minute; past it 503. `0` = no limit. |
+| `max_pool_builds_per_minute` | 600 | Database-mode pools built per minute; past it 503. `0` = no limit. With the default, job workers and sweeps have 600 of their own; another value is one total for all. |
 
 Schema-mode tenants can open `max_cached_scoped_pools × (scoped_pool_max_connections + scoped_held_pool_max_connections)`
 connections on the registry server (64 by default), sized with the registry pool for a
@@ -2240,7 +2281,31 @@ stock Postgres (`max_connections = 100`); boot warns when the server allows fewe
 after its reserved slots, also before the first tenant exists.
 Raise them on a bigger server or behind PgBouncer.
 
-With `Cli`, pass the config through `Cli::with_tenant_pools(config)`.
+**In the settings.** Four of these can live in your config file, so you can change them
+without a new build:
+
+```toml
+# config/prod_settings.toml
+[tenancy]
+max_cached_database_pools     = 200
+database_pool_max_connections = 4
+max_cached_scoped_pools       = 30
+scoped_pool_max_connections   = 3
+```
+
+- A key you leave out keeps the default from the table.
+- An environment variable wins over the file: `RUSTANGO__TENANCY__MAX_CACHED_DATABASE_POOLS=300`.
+- `0`, a negative number or text stops the start, and the error names the key.
+- They need `Cli::with_settings`.
+
+**In code.** Pass a config with `Cli::with_tenant_pools(config)`. A number you change in code
+wins over the settings, and the log tells you. A number you leave at its default takes
+the setting. The order of the two calls does not matter.
+
+**Is the cap big enough?** Think of a car park. With 64 places and 100 cars, someone has to
+leave each time a new car comes. In the same way a small cap closes and opens pools all day.
+`check --deploy` counts your active tenants and warns when a cap is smaller. When you raise
+a cap, check that the database server allows that many connections.
 
 ### Pre-warm at boot
 

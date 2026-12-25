@@ -368,12 +368,12 @@ async fn a_stale_bare_admin_cookie_cannot_revoke(pool: &Pool) {
     assert_eq!(env.row().await.sessions_revoked_at, None);
 }
 
-/// A logout that cannot read the user is a 500, not a fake success.
+/// A logout while the database is away is a 503, not a fake success.
 async fn a_bare_admin_logout_that_cannot_read_fails(pool: &Pool) {
     let env = bare(pool).await;
     let cookie = env.login().await;
     pool.close().await;
-    assert_eq!(env.logout(&cookie).await, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(env.logout(&cookie).await, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// A login whose lookup fails is a 503 and never counts toward the lockout.
@@ -717,16 +717,38 @@ async fn a_stale_tenant_admin_cookie_cannot_revoke(pool: &Pool) {
     assert_eq!(env.user_row(&user).await.sessions_revoked_at, None);
 }
 
-/// A tenant logout that cannot read the user is a 500.
-async fn a_tenant_admin_logout_that_cannot_read_fails(pool: &Pool) {
+/// With the tenant's database down, every tenant page is the 503 a monitor
+/// and a proxy retry, and names no cause.
+async fn a_tenant_page_during_an_outage_is_a_503(pool: &Pool) {
     let env = tenancy(pool).await;
     let user = env.user().await;
     let cookie = env.login(&user).await;
     env.tenant_pool.close().await;
-    assert_eq!(
-        env.tenant_logout(&cookie).await,
-        StatusCode::INTERNAL_SERVER_ERROR
+    let form = format!(
+        "username={}&password={}&_csrf=t",
+        user.username,
+        secrets::password("tenant-password-1855")
     );
+    for (method, uri, body, cookie) in [
+        ("POST", "/__login", form.as_str(), ""),
+        ("GET", "/", "", cookie.as_str()),
+        ("GET", "/rustango_users", "", cookie.as_str()),
+        ("GET", "/__change-password", "", cookie.as_str()),
+        ("POST", "/__logout", "_csrf=t", cookie.as_str()),
+    ] {
+        let res = env.admin_req(method, uri, body.into(), cookie).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{method} {uri}"
+        );
+        assert!(res.headers().contains_key(header::RETRY_AFTER), "{uri}");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("closed pool"), "{uri}: {text}");
+    }
 }
 
 /// Logging out of an impersonation leaves the operator signed in; the
@@ -760,6 +782,40 @@ async fn an_impersonation_logout_keeps_the_operator_signed_in(pool: &Pool) {
         StatusCode::SEE_OTHER,
         "an impersonation cookie must end with the operator's logout"
     );
+}
+
+/// While the store of ended sessions fails, an impersonation is refused with
+/// "try again", and goes on when the store is back.
+async fn a_failing_store_does_not_end_an_impersonation(pool: &Pool) {
+    let env = tenancy(pool).await;
+    let op_cookie = env.console_login(&env.operator().await).await;
+    let imp = set_cookie(
+        &env.redeem(&env.handoff(&op_cookie).await).await,
+        tenant_console::COOKIE_NAME,
+    );
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        let registry = env.registry.clone();
+        async move {
+            rustango::sql::raw_execute_pool(&sql, vec![], &registry)
+                .await
+                .expect("rename");
+        }
+    };
+    rename("rustango_used_jti", "used_jti_away").await;
+    let res = env
+        .admin_req("GET", "/__change-password", String::new(), &imp)
+        .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(res.headers().contains_key(header::RETRY_AFTER));
+    let cleared = res.headers().get_all(header::SET_COOKIE).iter();
+    let cleared = cleared.filter(|v| {
+        v.as_bytes()
+            .starts_with(tenant_console::COOKIE_NAME.as_bytes())
+    });
+    assert_eq!(cleared.count(), 0, "the session cookie was dropped");
+    rename("used_jti_away", "rustango_used_jti").await;
+    assert_eq!(env.tenant_status(&imp).await, StatusCode::OK);
 }
 
 /// A handoff minted before the operator logged out is refused.
@@ -830,7 +886,7 @@ async fn a_stale_console_cookie_cannot_revoke(pool: &Pool) {
     assert_eq!(env.op_row(&op).await.sessions_revoked_at, None);
 }
 
-/// A console logout that cannot read the operator is a 500.
+/// A console logout while the registry is away is a 503.
 async fn a_console_logout_that_cannot_read_fails(pool: &Pool) {
     let env = tenancy(pool).await;
     let op = env.operator().await;
@@ -838,7 +894,7 @@ async fn a_console_logout_that_cannot_read_fails(pool: &Pool) {
     env.console_pool.close().await;
     assert_eq!(
         env.console_logout(&cookie).await,
-        StatusCode::INTERNAL_SERVER_ERROR
+        StatusCode::SERVICE_UNAVAILABLE
     );
 }
 
@@ -1041,8 +1097,9 @@ tri_dialect_test! {
         a_tenant_admin_login_lands_after_the_cutoff,
         a_tenant_admin_logout_ends_a_cookie_from_a_faster_clock,
         a_stale_tenant_admin_cookie_cannot_revoke,
-        a_tenant_admin_logout_that_cannot_read_fails,
+        a_tenant_page_during_an_outage_is_a_503,
         an_impersonation_logout_keeps_the_operator_signed_in,
+        a_failing_store_does_not_end_an_impersonation,
         a_handoff_from_before_the_operator_logout_is_refused,
         an_impersonation_session_carries_the_handoff_mint_time,
         a_console_login_lands_after_the_cutoff,

@@ -622,10 +622,8 @@ fn validate_expr_columns(model: &'static ModelSchema, expr: &Expr) -> Result<(),
             }
             Ok(())
         }
-        // Known gap: bare-column aggregate args (`Sum("col")`) hold
-        // raw names this walker never visits. Window-shaped
-        // aggregates are checked by the dedicated walker that
-        // `AggregateBuilder::compile()` calls.
+        // The writer refuses an aggregate where this walker runs;
+        // `AggregateBuilder::compile()` checks those of a grouped query.
         Expr::Aggregate(_) => Ok(()),
         // Only `source` names a model column; the path steps are JSON
         // keys and indices.
@@ -730,6 +728,13 @@ pub struct SelectQuery {
     /// has no such limit; on Postgres the caller's transaction sets
     /// `statement_timeout`.
     pub(crate) run_time_limit: Option<std::time::Duration>,
+    /// Values selected after the columns, read by position; aggregates too.
+    /// With an empty [`Self::projection`] these are the whole select list, and
+    /// with neither each row is a bare `1`.
+    pub(crate) computed: Vec<Expr>,
+    /// The index MySQL should read; the other backends plan without it. A
+    /// name that is not there is only a warning.
+    pub(crate) index_hint: Option<&'static str>,
 }
 
 impl SelectQuery {
@@ -772,7 +777,18 @@ impl SelectQuery {
             compound_offset: None,
             select_related: Vec::new(),
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         }
+    }
+
+    /// Select exactly `values`, no column of their own accord.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub(crate) fn computed(mut self, values: Vec<Expr>) -> Self {
+        self.projection = Some(Vec::new());
+        self.computed = values;
+        self
     }
 
     /// A single-PK lookup — the most common shape in the framework.
@@ -900,7 +916,9 @@ impl SetOp {
 /// compares its `ModelSchema` by pointer.
 impl PartialEq for CompoundBranch {
     fn eq(&self, other: &Self) -> bool {
-        self.op == other.op && self.query == other.query
+        // No `..`: a new field does not compile until it is compared.
+        let Self { op, query } = self;
+        *op == other.op && *query == other.query
     }
 }
 
@@ -955,22 +973,47 @@ pub struct LockMode {
 /// singletons.
 impl PartialEq for SelectQuery {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.model, other.model)
-            && self.where_clause == other.where_clause
-            && self.search == other.search
-            && self.joins == other.joins
-            && self.subquery_joins == other.subquery_joins
-            && self.order_by == other.order_by
-            && self.limit == other.limit
-            && self.offset == other.offset
-            && self.lock_mode == other.lock_mode
-            && self.compound == other.compound
-            && self.projection == other.projection
-            && self.compound_order_by == other.compound_order_by
-            && self.compound_limit == other.compound_limit
-            && self.compound_offset == other.compound_offset
-            && self.select_related == other.select_related
-            && self.run_time_limit == other.run_time_limit
+        // No `..`: a new field does not compile until it is compared.
+        let Self {
+            model,
+            where_clause,
+            search,
+            joins,
+            subquery_joins,
+            order_by,
+            limit,
+            offset,
+            lock_mode,
+            compound,
+            projection,
+            distinct,
+            compound_order_by,
+            compound_limit,
+            compound_offset,
+            select_related,
+            run_time_limit,
+            computed,
+            index_hint,
+        } = self;
+        std::ptr::eq(*model, other.model)
+            && *where_clause == other.where_clause
+            && *search == other.search
+            && *joins == other.joins
+            && *subquery_joins == other.subquery_joins
+            && *order_by == other.order_by
+            && *limit == other.limit
+            && *offset == other.offset
+            && *lock_mode == other.lock_mode
+            && *compound == other.compound
+            && *projection == other.projection
+            && *distinct == other.distinct
+            && *compound_order_by == other.compound_order_by
+            && *compound_limit == other.compound_limit
+            && *compound_offset == other.compound_offset
+            && *select_related == other.select_related
+            && *run_time_limit == other.run_time_limit
+            && *computed == other.computed
+            && *index_hint == other.index_hint
     }
 }
 
@@ -978,11 +1021,19 @@ impl PartialEq for SelectQuery {
 /// `&'static ModelSchema` (the join target).
 impl PartialEq for Join {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.target, other.target)
-            && self.alias == other.alias
-            && self.kind == other.kind
-            && self.on == other.on
-            && self.project == other.project
+        // No `..`: a new field does not compile until it is compared.
+        let Self {
+            target,
+            alias,
+            kind,
+            on,
+            project,
+        } = self;
+        std::ptr::eq(*target, other.target)
+            && *alias == other.alias
+            && *kind == other.kind
+            && *on == other.on
+            && *project == other.project
     }
 }
 
@@ -1014,12 +1065,11 @@ impl OrderClause {
 
 /// Where NULLs sort next to real values.
 ///
-/// The default differs per dialect: PG and SQLite put NULLs last on
-/// `ASC` and first on `DESC` (the SQL standard), while MySQL treats
-/// NULL as smaller than any value, so it comes first on `ASC` and
-/// last on `DESC`. `First` or `Last` gives the same order on all
-/// three; MySQL has no `NULLS` keywords, so the writer sorts on
-/// `<col> IS NULL` first there.
+/// The default differs per dialect: PG puts NULLs last on `ASC` and
+/// first on `DESC`, while MySQL and SQLite treat NULL as smaller than
+/// any value, so it comes first on `ASC` and last on `DESC`. `First` or
+/// `Last` gives the same order on all three; MySQL has no `NULLS`
+/// keywords, so the writer sorts on `<col> IS NULL` first there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(clippy::exhaustive_enums)] // SQL has only FIRST and LAST.
 pub enum NullsOrder {
@@ -2046,10 +2096,31 @@ impl BulkUpdateQuery {
     }
 }
 
+/// The function of an [`AggregateExpr::Agg`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AggFunc {
+    Count,
+    Sum,
+    Avg,
+    Max,
+    Min,
+    /// Some value of the group, for a column not in GROUP BY. PG 16+
+    /// `any_value()`, MySQL `ANY_VALUE()`, SQLite and MariaDB `min()`.
+    AnyValue,
+    /// `STDDEV_SAMP`. SQLite has none, nor the three below: the writer raises
+    /// [`crate::sql::SqlError::AggregateNotSupportedInDialect`].
+    StdDev,
+    StdDevPop,
+    /// `VAR_SAMP`.
+    Variance,
+    VariancePop,
+}
+
 /// One aggregate expression in an [`AggregateQuery`].
 ///
-/// The flat variants (`Count`, `Sum`, …) emit the plain `AGG(col)`
-/// shape. [`Filtered`] and [`Coalesced`] wrap another aggregate to
+/// [`Agg`](AggregateExpr::Agg) emits the plain `FUNC(arg)` shape, and
+/// `AggregateExpr::Sum("col")` and the like build one over a column. [`Filtered`] and [`Coalesced`] wrap another aggregate to
 /// add a `FILTER (WHERE …)` predicate or a `COALESCE(…, default)`
 /// fallback for an empty result.
 ///
@@ -2063,37 +2134,14 @@ impl BulkUpdateQuery {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum AggregateExpr {
-    /// `COUNT(*)` or `COUNT(column)` when `column` is `Some`.
-    Count(Option<&'static str>),
-    /// `COUNT(DISTINCT column)`. PG, MySQL 8+, SQLite 3.35+.
-    CountDistinct(&'static str),
-    /// `SUM(column)`.
-    Sum(&'static str),
-    /// `AVG(column)`.
-    Avg(&'static str),
-    /// `MAX(column)`.
-    Max(&'static str),
-    /// `MIN(column)`.
-    Min(&'static str),
-    /// `ANY_VALUE(column)` — some value from the group's non-null
-    /// inputs. It lets a functionally dependent column
-    /// be projected without adding it to GROUP BY. PG 16+
-    /// `any_value()`, MySQL `ANY_VALUE()`; on SQLite the writer uses
-    /// `min()`, which is deterministic and still meets the contract.
-    AnyValue(&'static str),
-    /// `STDDEV_SAMP(column)` — sample standard deviation. Native on
-    /// PG and MySQL 8+. SQLite has none, so the writer raises
-    /// [`crate::sql::SqlError::AggregateNotSupportedInDialect`].
-    StdDev(&'static str),
-    /// `STDDEV_POP(column)` — population standard deviation. Same
-    /// dialect support as [`StdDev`](AggregateExpr::StdDev).
-    StdDevPop(&'static str),
-    /// `VAR_SAMP(column)` — sample variance. Same dialect support as
-    /// [`StdDev`](AggregateExpr::StdDev).
-    Variance(&'static str),
-    /// `VAR_POP(column)` — population variance. Same dialect support
-    /// as [`StdDev`](AggregateExpr::StdDev).
-    VariancePop(&'static str),
+    /// `COUNT(*)`.
+    CountAll,
+    /// `<func>([DISTINCT] <arg>)`: one total over a column or an expression.
+    Agg {
+        func: AggFunc,
+        arg: Box<Expr>,
+        distinct: bool,
+    },
     /// `<inner> FILTER (WHERE <filter>)` on PG / SQLite 3.30+; a
     /// CASE-WHEN argument on MySQL. Wraps any base aggregate. A
     /// nested `Filtered` is rejected at emit time, so the emission
@@ -2160,29 +2208,111 @@ pub enum AggregateExpr {
     RelatedAggregate(Box<Expr>),
 }
 
+/// The one-column shortcuts, named like the function they write.
+#[allow(non_snake_case)]
 impl AggregateExpr {
+    /// `COUNT(column)`, or `COUNT(*)` for `None`.
+    #[must_use]
+    pub fn Count(column: Option<&'static str>) -> Self {
+        column.map_or(Self::CountAll, |c| {
+            Self::over(AggFunc::Count, Expr::Column(c))
+        })
+    }
+
+    /// `COUNT(DISTINCT column)`.
+    #[must_use]
+    pub fn CountDistinct(column: &'static str) -> Self {
+        Self::distinct(AggFunc::Count, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Sum`] over a column.
+    #[must_use]
+    pub fn Sum(column: &'static str) -> Self {
+        Self::over(AggFunc::Sum, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Avg`] over a column.
+    #[must_use]
+    pub fn Avg(column: &'static str) -> Self {
+        Self::over(AggFunc::Avg, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Max`] over a column.
+    #[must_use]
+    pub fn Max(column: &'static str) -> Self {
+        Self::over(AggFunc::Max, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Min`] over a column.
+    #[must_use]
+    pub fn Min(column: &'static str) -> Self {
+        Self::over(AggFunc::Min, Expr::Column(column))
+    }
+
+    /// [`AggFunc::AnyValue`] over a column.
+    #[must_use]
+    pub fn AnyValue(column: &'static str) -> Self {
+        Self::over(AggFunc::AnyValue, Expr::Column(column))
+    }
+
+    /// [`AggFunc::StdDev`] over a column.
+    #[must_use]
+    pub fn StdDev(column: &'static str) -> Self {
+        Self::over(AggFunc::StdDev, Expr::Column(column))
+    }
+
+    /// [`AggFunc::StdDevPop`] over a column.
+    #[must_use]
+    pub fn StdDevPop(column: &'static str) -> Self {
+        Self::over(AggFunc::StdDevPop, Expr::Column(column))
+    }
+
+    /// [`AggFunc::Variance`] over a column.
+    #[must_use]
+    pub fn Variance(column: &'static str) -> Self {
+        Self::over(AggFunc::Variance, Expr::Column(column))
+    }
+
+    /// [`AggFunc::VariancePop`] over a column.
+    #[must_use]
+    pub fn VariancePop(column: &'static str) -> Self {
+        Self::over(AggFunc::VariancePop, Expr::Column(column))
+    }
+}
+
+impl AggregateExpr {
+    /// `<func>(<arg>)`.
+    #[must_use]
+    pub fn over(func: AggFunc, arg: Expr) -> Self {
+        Self::Agg {
+            func,
+            arg: Box::new(arg),
+            distinct: false,
+        }
+    }
+
+    /// `<func>(DISTINCT <arg>)`.
+    #[must_use]
+    pub fn distinct(func: AggFunc, arg: Expr) -> Self {
+        Self::Agg {
+            func,
+            arg: Box::new(arg),
+            distinct: true,
+        }
+    }
+
     /// Whether this annotation collapses rows, and so makes the
     /// builder infer a GROUP BY.
     ///
-    /// - `Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` /
-    ///   `StdDev*` / `Variance*` / `ArrayAgg` / `StringAgg` / `JsonbAgg`
+    /// - `CountAll` / `Agg` / `ArrayAgg` / `StringAgg` / `JsonbAgg`
     ///   → **aggregating**.
     /// - `Window` → **not aggregating** (per row, over a frame).
     /// - `Filtered { inner }` / `Coalesced { inner }` → recurse on `inner`.
     #[must_use]
     pub fn is_aggregating(&self) -> bool {
         match self {
-            AggregateExpr::Count(_)
-            | AggregateExpr::CountDistinct(_)
-            | AggregateExpr::Sum(_)
-            | AggregateExpr::Avg(_)
-            | AggregateExpr::Max(_)
-            | AggregateExpr::Min(_)
-            | AggregateExpr::AnyValue(_)
-            | AggregateExpr::StdDev(_)
-            | AggregateExpr::StdDevPop(_)
-            | AggregateExpr::Variance(_)
-            | AggregateExpr::VariancePop(_)
+            AggregateExpr::CountAll
+            | AggregateExpr::Agg { .. }
             | AggregateExpr::ArrayAgg { .. }
             | AggregateExpr::StringAgg { .. }
             | AggregateExpr::JsonbAgg { .. }
@@ -2198,6 +2328,17 @@ impl AggregateExpr {
             AggregateExpr::Filtered { inner, .. } | AggregateExpr::Coalesced { inner, .. } => {
                 inner.is_aggregating()
             }
+        }
+    }
+
+    /// [`Expr::joined_columns`] of a total's argument.
+    pub(crate) fn joined_columns(&self, out: &mut Vec<(&'static str, &'static str)>) {
+        match self {
+            Self::Agg { arg, .. } => arg.joined_columns(out),
+            Self::Filtered { inner, .. } | Self::Coalesced { inner, .. } => {
+                inner.joined_columns(out);
+            }
+            _ => {}
         }
     }
 
@@ -2295,6 +2436,32 @@ impl AggregateExpr {
     }
 }
 
+/// An expression an [`AggregateQuery`] groups by.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct GroupExpr {
+    pub expr: Expr,
+    /// The key in each result row; `None` leaves the value out of it.
+    pub alias: Option<Cow<'static, str>>,
+}
+
+impl GroupExpr {
+    /// Group by `expr` without projecting it.
+    #[must_use]
+    pub fn hidden(expr: Expr) -> Self {
+        Self { expr, alias: None }
+    }
+
+    /// Group by `expr` and project it as `alias`.
+    #[must_use]
+    pub fn named(alias: impl Into<Cow<'static, str>>, expr: Expr) -> Self {
+        Self {
+            expr,
+            alias: Some(alias.into()),
+        }
+    }
+}
+
 /// A `SELECT … GROUP BY … HAVING …` query. Returned rows are untyped
 /// (`HashMap<String, SqlValue>`) because the projection is dynamic.
 ///
@@ -2314,8 +2481,8 @@ pub struct AggregateQuery {
     /// alias, is emitted qualified, and skips model validation.
     pub group_by: Vec<&'static str>,
     /// Expressions grouped after [`Self::group_by`], such as
-    /// `LOWER(email)`. Not projected; base-table columns only.
-    pub group_by_exprs: Vec<Expr>,
+    /// `LOWER(email)`; one with an alias is projected too.
+    pub group_by_exprs: Vec<GroupExpr>,
     /// `(alias, expr)` pairs — the alias is the key in each result
     /// row.
     ///
@@ -2389,6 +2556,30 @@ impl AggregateQuery {
     }
 }
 
+/// The field an aggregate's column stands for: `model`'s own first, then one
+/// of `joins` (`(alias, target)`), named bare, `alias.col` or `alias__col`.
+/// The writer and the decoder both ask here, so they agree on a total's type.
+pub(crate) fn aggregate_field(
+    model: &'static ModelSchema,
+    joins: impl Iterator<Item = (&'static str, &'static ModelSchema)> + Clone,
+    name: &str,
+) -> Option<&'static crate::core::FieldSchema> {
+    if let Some((alias, col)) = name.split_once('.') {
+        let own = (alias == model.table).then_some(model);
+        let joined = || joins.clone().find(|(a, _)| *a == alias).map(|(_, m)| m);
+        return own.or_else(joined)?.field_by_column(col);
+    }
+    let labelled = |(alias, m): (&str, &'static ModelSchema)| {
+        m.fields
+            .iter()
+            .find(|f| crate::core::joins::joined_label(alias, f.column).as_str() == name)
+    };
+    model
+        .field_by_column(name)
+        .or_else(|| joins.clone().find_map(|(_, m)| m.field_by_column(name)))
+        .or_else(|| joins.clone().find_map(labelled))
+}
+
 /// `PartialEq` for `AggregateQuery`, so [`crate::core::Expr`] (which
 /// boxes one for correlated count-comparator subqueries) can keep its
 /// derive. Same as [`SelectQuery`]: `ModelSchema` has no `PartialEq`,
@@ -2396,18 +2587,33 @@ impl AggregateQuery {
 /// same singleton schema are equal.
 impl PartialEq for AggregateQuery {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.model, other.model)
-            && self.joins == other.joins
-            && self.where_clause == other.where_clause
-            && self.group_by == other.group_by
-            && self.group_by_exprs == other.group_by_exprs
-            && self.aggregates == other.aggregates
-            && self.aliases == other.aliases
-            && self.having == other.having
-            && self.order_by == other.order_by
-            && self.limit == other.limit
-            && self.offset == other.offset
-            && self.source == other.source
+        // No `..`: a new field does not compile until it is compared.
+        let Self {
+            model,
+            joins,
+            where_clause,
+            group_by,
+            group_by_exprs,
+            aggregates,
+            aliases,
+            having,
+            order_by,
+            limit,
+            offset,
+            source,
+        } = self;
+        std::ptr::eq(*model, other.model)
+            && *joins == other.joins
+            && *where_clause == other.where_clause
+            && *group_by == other.group_by
+            && *group_by_exprs == other.group_by_exprs
+            && *aggregates == other.aggregates
+            && *aliases == other.aliases
+            && *having == other.having
+            && *order_by == other.order_by
+            && *limit == other.limit
+            && *offset == other.offset
+            && *source == other.source
     }
 }
 

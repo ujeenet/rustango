@@ -20,6 +20,10 @@ pub enum TenancyError {
     #[error("tenancy validation: {0}")]
     Validation(String),
 
+    /// A `manage` verb got wrong arguments, or `--help`.
+    #[error(transparent)]
+    Usage(crate::cli_args::ArgError),
+
     /// `Org.database_url` resolution via [`super::SecretsResolver`]
     /// failed (vault outage, missing env var, malformed reference).
     /// `migrate_tenants` skips the affected tenant and logs; the
@@ -66,6 +70,29 @@ pub enum TenancyError {
         reason: String,
     },
 
+    /// An app's provisioning hook failed or panicked:
+    /// [`on_tenant_provisioned`](super::TenantPools::on_tenant_provisioned),
+    /// [`on_first_admin`](super::TenantPools::on_first_admin) or
+    /// [`on_tenant_purged`](super::TenantPools::on_tenant_purged). The run
+    /// shows a reference; `reason` is in the server log.
+    #[error("tenant `{slug}`: the app's {hook} hook failed: {reason}")]
+    #[non_exhaustive]
+    ProvisionHook {
+        slug: String,
+        hook: &'static str,
+        reason: String,
+    },
+
+    /// A name-only tenant could not be given a slug, a database name or a
+    /// server.
+    #[error("tenancy validation: {0}")]
+    Naming(#[from] NamingError),
+
+    /// A new tenant's name is another's: a tenant, a run or something on the
+    /// server has it.
+    #[error("tenancy validation: {0}")]
+    Taken(#[from] TakenName),
+
     /// I/O failure when writing user-facing output through the
     /// `manage` runner's writer (broken pipe etc.).
     #[error(transparent)]
@@ -103,6 +130,24 @@ pub enum TenancyError {
     )]
     #[non_exhaustive]
     RoleNotReady { slug: String, role: String },
+
+    /// Storage a purge could not drop in time: another session holds a lock
+    /// on it. Nothing of it was dropped; run the purge again.
+    #[error(
+        "{what} is in use: another session holds it open or locked (a transaction, a backup \
+         or a migration), so it was not dropped; end that session and purge again"
+    )]
+    #[non_exhaustive]
+    InUse { what: String },
+
+    /// A purge that stopped after something was gone; the report has what
+    /// and how much. The tenant is off: purge it again to finish.
+    #[error("{}", stopped(.source, .report))]
+    #[non_exhaustive]
+    PurgeStopped {
+        report: Box<super::decommission::Report>,
+        source: Box<TenancyError>,
+    },
 
     /// A schema-mode tenant where only database mode works: a non-Postgres
     /// backend, or a database-mode-only path.
@@ -170,7 +215,14 @@ pub enum TenancyError {
     #[error(transparent)]
     PermissionSource(#[from] crate::auth::permissions::PermissionSourceError),
 }
+
+fn stopped(why: &dyn std::fmt::Display, report: &super::decommission::Report) -> String {
+    let gone = report.already_gone().unwrap_or_default();
+    format!("{why}. Already gone: {gone}. The tenant is switched off; purge it again to finish")
+}
+
 crate::sql::from_driver!(TenancyError, Driver);
+crate::sql::retry_error!(TenancyError, [Exec, Migrate], driver Driver);
 
 /// A storage mode or backend name that names no variant.
 impl From<crate::core::UnknownVariant> for TenancyError {
@@ -186,30 +238,38 @@ impl From<rustango::sql::UnsavedRow> for TenancyError {
 }
 
 impl TenancyError {
+    /// A failed drop of `what`: [`Self::InUse`] when a lock wait ran out.
+    pub(crate) fn of_drop(e: crate::sql::ExecError, what: impl FnOnce() -> String) -> Self {
+        if e.is_lock_wait() {
+            return Self::InUse { what: what() };
+        }
+        e.into()
+    }
+
     /// The 503 for [`Self::PoolBusy`], with `Retry-After`.
     pub(crate) fn pool_busy_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
-        let mut resp = crate::http::api_errors::ApiError::fixed(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "tenant is starting up, try again",
-        )
-        .into_response();
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, 1u64.into());
-        resp
+        let err =
+            crate::http::api_errors::ApiError::unavailable("tenant is starting up, try again", 1);
+        crate::http::error_pages::with_page_words(err.into_response())
     }
 
     /// The 503 a tenant in maintenance answers, with `Retry-After`.
     pub(crate) fn maintenance_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
-        let mut resp = crate::http::api_errors::ApiError::fixed(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        let err = crate::http::api_errors::ApiError::unavailable(
             "this tenant is in maintenance: migrations must be run",
-        )
-        .into_response();
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, 60u64.into());
-        resp
+            60,
+        );
+        crate::http::error_pages::with_page_words(err.into_response())
+    }
+
+    /// What a purge that stopped had already removed.
+    pub(crate) fn already_gone(&self) -> Option<String> {
+        match self {
+            Self::PurgeStopped { report, .. } => report.already_gone(),
+            _ => None,
+        }
     }
 
     /// The text of an error the operator can act on; `None` for a cause to withhold (#2171).
@@ -225,13 +285,17 @@ impl TenancyError {
     pub(crate) fn refusal(&self) -> Option<String> {
         match self {
             Self::Validation(m) => Some(m.clone()),
+            Self::Usage(e) => Some(e.to_string()),
             Self::SchemaModeUnsupported { .. }
             | Self::MissingDatabaseUrl { .. }
             | Self::DatabaseMissing { .. }
             | Self::BackendMismatch { .. }
             | Self::BadOrgRow(_)
             | Self::OpenHeaderResolver { .. }
+            | Self::InUse { .. }
             | Self::SchemaAlias(_)
+            | Self::Naming(_)
+            | Self::Taken(_)
             | Self::SiblingRights { .. } => {
                 let text = self.to_string();
                 Some(
@@ -240,11 +304,91 @@ impl TenancyError {
                         .to_owned(),
                 )
             }
+            Self::PurgeStopped { report, source } => {
+                source.refusal().map(|why| stopped(&why, report))
+            }
             // Login errors carry no driver text: a failed step keeps its code only.
             Self::Login(_) => Some(self.to_string()),
             _ => None,
         }
     }
+}
+
+/// Why a tenant made from a name alone could not be filled in.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum NamingError {
+    /// Neither a slug nor a display name.
+    #[error("a new tenant needs a name or a slug")]
+    NoName,
+    /// `base`, `base-2` … `base-99` and five random suffixes are all taken.
+    #[error("every slug made from `{base}` is taken; give the tenant a slug")]
+    SlugsTaken { base: String },
+    /// The app's rule gave only taken database names.
+    #[error(
+        "no free database name after {tries} tries on server `{server}`; check \
+         [tenancy.provision] database_name"
+    )]
+    DatabaseNamesTaken { server: String, tries: usize },
+    /// Several saved servers fit and none is the default.
+    #[error(
+        "{saved} database servers are saved and none is the default: set [tenancy.provision] \
+         default_server, keep exactly one active, or name a server"
+    )]
+    NoDefaultServer { saved: usize },
+    /// No saved server, on a registry without schemas.
+    #[error(
+        "no saved database server for the tenant's database: save one, or name a database URL"
+    )]
+    NoServer,
+}
+
+/// The name a new tenant could not have. What has it may belong to a create
+/// that still runs, so no text says to drop it. A login is the exception: a
+/// create makes the database first, so a login without one belongs to no run.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TakenName {
+    /// Another tenant has the slug.
+    #[error("tenant slug `{0}` already exists")]
+    Slug(String),
+    /// Another run is creating the slug's tenant.
+    #[error("{why}")]
+    #[non_exhaustive]
+    SlugInProgress { slug: String, why: String },
+    /// The schema is there.
+    #[error(
+        "schema `{0}` already exists — choose another schema name; it may belong to another \
+         tenant or to a create that is still running"
+    )]
+    Schema(String),
+    /// The database is on the server.
+    #[error("database `{0}` already exists — choose another slug or database name")]
+    Database(String),
+    /// A tenant has the database.
+    #[error(
+        "database `{name}` on server `{server}` belongs to tenant `{tenant}` — choose another \
+         slug or database name"
+    )]
+    #[non_exhaustive]
+    DatabaseOf {
+        name: String,
+        server: String,
+        tenant: String,
+    },
+    /// Another run is creating the database.
+    #[error(
+        "another run is creating database `{name}` on server `{server}`; try again in a few minutes"
+    )]
+    #[non_exhaustive]
+    DatabaseInProgress { name: String, server: String },
+    /// The login is on the server.
+    #[error(
+        "login `{0}` already exists — choose another slug or database name. A tenant database \
+         dropped by hand leaves its login behind; when nothing uses the login, drop it to have \
+         the name again"
+    )]
+    Login(String),
 }
 
 impl From<crate::core::tenant::BadOrgRow> for TenancyError {
@@ -255,6 +399,6 @@ impl From<crate::core::tenant::BadOrgRow> for TenancyError {
 
 impl From<crate::cli_args::ArgError> for TenancyError {
     fn from(e: crate::cli_args::ArgError) -> Self {
-        Self::Validation(e.to_string())
+        Self::Usage(e)
     }
 }

@@ -6,14 +6,15 @@ Good to know before you write code:
 
 - Read the card of a feature before you use it. A card is one short page with a working example, the options, the errors and the traps. The cards also ship inside the crate, in its `agents/` folder, so they fit your installed version.
 - `features = ["batteries"]` turns on most features. The database (`postgres`, `mysql`, `sqlite`), `tenancy`, `mcp`, `sso`, `admin-staff` and `cache-redis` are named on their own.
-- Use the ORM, not SQL text. For a table you only know at run time use dynamic models (`dyn_models`).
+- Use the ORM, not SQL text. For a table you only know at run time use dynamic models (the crate `rustango-dynmodels`).
 - Change the model, then run `cargo run -- dbmigrate make` and `cargo run -- dbmigrate apply`. Don't write migration files by hand.
 
 ## Agent cards
 
 - [Models](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/models.md): one struct is one table; no feature needed
 - [Queries](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/queries.md): filter, join, count, group, bulk write, upsert; no feature needed
-- [Dynamic models (runtime models)](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/dynamic-models.md): query, write and serve tables your code does not know in advance; `dyn_models`
+- [Dynamic models (runtime models)](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/dynamic-models.md): query, write and serve tables your code does not know in advance; the crate `rustango-dynmodels`
+- [Runtime tables (data warehouse)](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/runtime-tables.md): make and change tables while the app runs, with relations, indexes, rules and history; `TableEditor`
 - [Migrations](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/migrations.md): change the database to fit the models; `manage`
 - [Transactions](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/transactions.md): all or nothing, and `atomic_retry` after a deadlock; no feature needed
 - [Database, pools and raw SQL](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/database.md): `postgres`, `mysql`, `sqlite`
@@ -49,6 +50,7 @@ Good to know before you write code:
 - [MCP server](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/mcp.md): let AI agents call your app; `mcp`
 - [Translations](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/i18n.md): languages, plurals; no feature needed
 - [Logging and metrics](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/logging-metrics.md): `runtime`, `admin`
+- [Telemetry](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/telemetry.md): traces and metrics to an OpenTelemetry collector, spans for jobs, HTTP calls, cache, files and mail; crate `rustango-telemetry`
 - [Middleware](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/middleware.md): CSRF, CORS, rate limits, headers, static files; `csrf`, `security-headers`, `compression`, `csp-nonce`, `static-files`
 - [The app and its commands](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/manage.md): `Cli`, settings, generators, your own commands; `manage`, `runserver`, `config`, `http2`
 - [Testing](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/testing.md): test client, rollback, two tenants; `testkit`, `test-client`, `test_utils`
@@ -69,7 +71,8 @@ Good to know before you write code:
 
 - [Models](https://github.com/ujeenet/rustango/blob/main/docs/models.md): fields, keys, relations, indexes, every attribute
 - [ORM cookbook](https://github.com/ujeenet/rustango/blob/main/docs/orm.md): queries, joins, aggregates, bulk writes, JSON, soft delete, audit, raw SQL
-- [Runtime models (dynamic models)](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): tables known only at run time; `dyn_models`
+- [Runtime models (dynamic models)](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): tables known only at run time; the crate `rustango-dynmodels`
+- [Build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md): tables your users make and change while the app runs, in code or on admin pages; the features `tables` and `console` of `rustango-dynmodels`
 - [Transactions](https://github.com/ujeenet/rustango/blob/main/docs/transactions.md): `atomic`, retry, isolation, hooks after commit
 - [Migrations engine v2](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md): `dbmigrate make`, `apply`, `down`
 - [Migration operations](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-operations.md): every operation in a file
@@ -99,7 +102,7 @@ Good to know before you write code:
 - [The admin](https://github.com/ujeenet/rustango/blob/main/docs/admin.md): lists, forms, filters, actions, own pages, staff access
 - [Multi-tenancy](https://github.com/ujeenet/rustango/blob/main/docs/tenancy.md): registry, tenants, storage modes, pools
 - [The operator console](https://github.com/ujeenet/rustango/blob/main/docs/operator-console.md): the page where you manage tenants
-- [Tenant databases](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md): create databases on a saved server
+- [Tenant databases](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md): create databases on a saved server, tenants from a name only, database name templates, your own setup steps for each new tenant
 
 ## Login and security
 
@@ -131,6 +134,7 @@ Good to know before you write code:
 - [`manage` commands](https://github.com/ujeenet/rustango/blob/main/docs/manage.md): every command and your own commands
 - [Testing](https://github.com/ujeenet/rustango/blob/main/docs/testing.md): test client, database tests, two tenants
 - [Logging](https://github.com/ujeenet/rustango/blob/main/docs/logging.md): levels, files, access log, metrics
+- [Telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md): traces and metrics to a collector, job runs linked to requests, private data, trusted callers
 - [Deploying on Kubernetes](https://github.com/ujeenet/rustango/blob/main/docs/deploying-kubernetes.md): boot, workers, migrations
 - [Speed tuning](https://github.com/ujeenet/rustango/blob/main/docs/speed-tuning.md): make an app fast
 - [Benchmarks](https://github.com/ujeenet/rustango/blob/main/docs/benchmarks.md): numbers and how we measured

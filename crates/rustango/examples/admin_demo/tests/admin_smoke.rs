@@ -1,7 +1,7 @@
 //! Verifies the auto-admin renders against a real Postgres: it is behind a
 //! login, the home lists the models, the posts list shows seeded rows + the
 //! configured filters, and the post detail page shows the comments inline.
-//! Needs `DATABASE_URL` (the schema is created by `cargo run -- migrate`; CI
+//! Needs `DB_*` or `DATABASE_URL` (the schema is created by `cargo run -- migrate`; CI
 //! does that before `cargo test`).
 //!
 //! One test on purpose — the shared seed runs once, avoiding a parallel race.
@@ -13,8 +13,7 @@ use rustango::testkit::client::TestClient;
 
 #[tokio::test]
 async fn admin_renders_list_filters_and_inline() {
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-    let pool = Pool::connect(&url).await.expect("connect");
+    let pool = Pool::connect_from_env().await.expect("connect");
     seed(&pool).await.expect("seed");
 
     // The router the server mounts, so this pins its login.

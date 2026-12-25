@@ -22,6 +22,12 @@ const DECIDED: &[&str] = &["require_decided(", "access::decided("];
 /// `(file under src/, impl type or "", fn, why it needs no decision)`.
 const EXEMPT: &[(&str, &str, &str, &str)] = &[
     (
+        "__dynmodels/web.rs",
+        "",
+        "mount",
+        "`ViewSet::router_pinned` makes the decision: an undecided route is an `Err`",
+    ),
+    (
         "manage/cli.rs",
         "Cli",
         "__served_router",

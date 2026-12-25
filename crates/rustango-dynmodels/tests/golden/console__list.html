@@ -1,0 +1,128 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+
+<section class="card list-card" aria-label="Now">
+  <div class="card-head"><h2>Running or failed</h2></div>
+  <ul class="card-body now-list"><li><span class="badge b-warning">Look at it</span> <a href="/">&lt;b&gt;</a>: &lt;b&gt;</li></ul>
+</section>
+
+<section class="card list-card" aria-label="Tables">
+  <div class="card-head">
+    <h2>Tables <span class="count-badge">1</span></h2>
+    <span class="action-row"><a class="btn btn-secondary btn-sm" href="/admin/dyn_table/new-link">Link two tables</a> <a class="btn btn-primary btn-sm" href="/admin/dyn_table/new">New table</a></span>
+  </div>
+  
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">Table</th><th scope="col">Name in the database</th><th scope="col">Columns</th><th scope="col">State</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    
+      <tr>
+        <td data-label="Table"><a href="/">&lt;b&gt;</a></td>
+        <td data-label="Name in the database"><code>ud_t</code></td>
+        <td data-label="Columns">2</td>
+        <td data-label="State"><span class="badge b-success">Ready</span></td>
+        <td class="col-actions"><a class="btn-row-action" href="/">Rows</a> <a class="btn-row-action" href="/">Open</a></td>
+      </tr>
+    
+    </tbody>
+  </table>
+  </div>
+  
+</section>
+
+<section class="card list-card" aria-label="Views">
+  <div class="card-head">
+    <h2>Views <span class="count-badge">1</span></h2>
+    <a class="btn btn-secondary btn-sm" href="/admin/dyn_table/new-view">New view</a>
+  </div>
+  
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">View</th><th scope="col">Name in the database</th><th scope="col">Columns</th><th scope="col">State</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    
+      <tr>
+        <td data-label="View"><a href="/">&lt;b&gt;</a></td>
+        <td data-label="Name in the database"><code>ud_t</code></td>
+        <td data-label="Columns">2</td>
+        <td data-label="State"><span class="badge b-success">Ready</span></td>
+        <td class="col-actions"><a class="btn-row-action" href="/">Rows</a> <a class="btn-row-action" href="/">Open</a></td>
+      </tr>
+    
+    </tbody>
+  </table>
+  </div>
+  
+</section>
+<section class="card list-card" aria-label="Summary tables">
+  <div class="card-head">
+    <h2>Summary tables <span class="count-badge">1</span></h2>
+    <a class="btn btn-secondary btn-sm" href="/admin/dyn_table/new-view?keep=summary">New summary table</a>
+  </div>
+  
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">Summary table</th><th scope="col">Name in the database</th><th scope="col">Refreshed</th><th scope="col">State</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    
+      <tr>
+        <td data-label="Summary table"><a href="/">&lt;b&gt;</a></td>
+        <td data-label="Name in the database"><code>ud_t</code></td>
+        <td data-label="Refreshed">now</td>
+        <td data-label="State"><span class="badge b-warning">Refresh failed</span></td>
+        <td class="col-actions"><a class="btn-row-action" href="/">Rows</a> <a class="btn-row-action" href="/">Open</a></td>
+      </tr>
+    
+    </tbody>
+  </table>
+  </div>
+  
+</section>
+
+
+<section class="card list-card" aria-label="Imports">
+  <div class="card-head"><h2>Newest imports <span class="count-badge">1</span></h2></div>
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">File</th><th scope="col">Table</th><th scope="col">Began</th><th scope="col">State</th></tr>
+    </thead>
+    <tbody>
+    
+      <tr>
+        <td data-label="File"><a href="/">&lt;b&gt;</a></td>
+        <td data-label="Table">&lt;b&gt;</td>
+        <td data-label="Began">now</td>
+        <td data-label="State">Done</td>
+      </tr>
+    
+    </tbody>
+  </table>
+  </div>
+</section>
+

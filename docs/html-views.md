@@ -175,7 +175,11 @@ The page size defaults to 20. A client may ask for `?page_size=N`, capped by
 POST with an `action` field and the selected pks: `delete_selected` is built in,
 `.action(...)` adds your own, and `.with_delete_confirmation(true)` shows a
 confirm page first. `.with_fk_display(true)` adds a `<column>_display` value for
-each foreign key, at one extra query per FK column per page.
+each foreign key, at one extra query per FK column per page. If the target's `display`
+field is a secret, the value is the target's primary key. If the key is a secret too,
+like the token of a session, the value is the word `set`, never the key. A foreign
+key whose own column has a secret's name, like `token`, is left out of the rows, so
+it has no `_display` either. Name it in `.fields(...)` to get both.
 
 **`?ordering=` is the exception.** A `ListView`'s allowlist starts *empty*, so
 the parameter is ignored until you name the sortable columns yourself:
@@ -278,7 +282,7 @@ string**, not a list — `join` on it is an error. And there is no top-level
 `{{ csrf_input | safe }}` needs the filter: `html_tera` autoescapes every template, so without
 it the token renders as text and every POST is rejected.
 
-A form that uploads a file is `multipart/form-data`, and `{{ csrf_input | safe }}` alone is refused with `403` there: the `_csrf` field is read only from urlencoded bodies. Send the token in the `X-CSRF-Token` header instead (`fetch`, or `hx-headers` with HTMX); see [Security](security.md#protecting-against-csrf).
+A form that uploads a file is `multipart/form-data`. It passes with `{{ csrf_input | safe }}` too, without JavaScript: put it **before** the file input, because only the first 64 KiB are searched for the token. See [Security](security.md#protecting-against-csrf).
 
 **Validation.** Schema rules (type, `max_length`, NOT NULL…) are enforced
 automatically. Add your own with a closure validator — on `Err`, the form
@@ -693,14 +697,37 @@ asserts.
 
 ## Error pages
 
-One layer turns every 4xx/5xx of an app into a page for people, and leaves
-API clients alone. It is **off by default**; nothing changes until you turn it
-on. Needs the `template_views` feature.
+When somebody opens a page that does not exist, they should see a page, not a
+line of JSON. Rustango does this for you: a *page load* in a browser that ends
+in an error (a 4xx or 5xx status) gets a small, styled page. A page load is a
+click on a link, an address typed in the address bar, or a form sent the plain
+way. It is **on by default** in `server::Builder`, `AppBuilder` and `Cli`, and
+needs the `template_views` feature.
 
-### Turning it on
+All other answers stay exactly as they are: for `fetch` and htmx requests, for
+API clients, for images and scripts, for `HEAD`, and for an HTML error page
+your app made itself. A 5xx page never shows what broke; that is in your log.
+
+### Changing it or turning it off
+
+| `[errors] enabled` | In code | What you get |
+|---|---|---|
+| not set | nothing | Pages for page loads only |
+| `true` | `.error_pages(ErrorPagesLayer::new())` | Also: fragments for htmx, and your own HTML error bodies are replaced |
+| `false` | `.error_pages(None)` | No pages |
+
+```toml
+[errors]
+enabled = false
+```
+
+What you set in code wins over the settings.
+
+### Your own setup
 
 On the multi-tenant server, the layer wraps everything: your api, the tenant
 login, the tenant admin, the operator console and the framework's own layers.
+Give it your templates like this:
 
 ```rust
 use std::sync::Arc;
@@ -712,7 +739,8 @@ let app = rustango::server::Builder::from_env().await?
     .error_pages(ErrorPagesLayer::new().templates(tera));
 ```
 
-`AppBuilder::error_pages` does the same for a single-pool app. On a router of
+`AppBuilder::error_pages` and `Cli::error_pages` do the same for a single-pool
+app. Add `.navigation_only()` to the layer to keep it to page loads. On a router of
 your own, mount it with `ErrorPagesRouterExt` and add the 404 fallback:
 
 ```rust
@@ -724,23 +752,26 @@ let app = Router::new()
     .error_pages(ErrorPagesLayer::new().templates(tera.clone()));
 ```
 
-With `Cli` and a config file, use the `[errors]` section instead:
+With a config file, use the `[errors]` section instead:
 
 ```toml
 [errors]
-enabled = true            # default false
+enabled = true            # unset: pages only for page loads in a browser
 templates = "templates"   # template root holding errors/404.html etc.; default "templates"
 htmx_target = "#flash"    # HX-Retarget for htmx errors; default "#flash", "" sends none
 ```
 
-A `templates` directory that does not exist is skipped quietly; one that does
+An `errors` folder in `templates` that does not exist is skipped quietly; one that does
 not parse logs a warning. Either way the built-in pages are used.
 
 `cargo rustango new` writes `[errors] enabled = true` into
-`config/default.toml`, so a new project has the pages on. Older projects stay
-off until they add the section.
+`config/default.toml`, so a new project has the htmx fragments too.
 
 ### What each client gets
+
+This is with `enabled = true` or `ErrorPagesLayer::new()`. In the default, only
+the first row applies, and only to bodies that are empty, plain text, or JSON
+with a `Message`.
 
 | Request | Response |
 |---|---|
@@ -751,7 +782,7 @@ off until they add the section.
 | `HEAD` | Unchanged |
 | A response marked `rustango::http::error_pages::KeepBody` | Unchanged |
 
-**A `text/html` error body is replaced too**, unless the response is marked
+**With `enabled = true`, a `text/html` error body is replaced too**, unless the response is marked
 `KeepBody`: mark any HTML error page you build yourself.
 
 Only text bodies (`text/plain`, `text/html`, none) and JSON with a message are
@@ -813,6 +844,7 @@ Context:
 | `user` | `{ username, is_superuser }` of the signed-in tenant user, or null |
 | `username`, `is_superuser` | The same, flat |
 | `csrf_token`, `csrf_input` | A CSRF token and its hidden input, under your CSRF layer's cookie name. The cookie is set only when the template uses them |
+| `error_id` | The id of the log line when the admin logged the error, or `""` |
 | `csp_nonce` | This request's CSP nonce, or `""` |
 | `brand_name`, `brand_logo_url`, `brand_css`, `theme_mode` | From `[brand]` |
 
@@ -862,7 +894,7 @@ statuses. `ErrorPagesLayer::htmx_swap(..)` changes the `HX-Reswap` value.
 
 ### What is covered
 
-Mounted by `Builder::error_pages` (or `[errors]`), the layer sits inside the
+In the servers, the layer sits inside the
 security headers and outside everything else, so it dresses:
 
 - unknown paths and unknown hosts (404), and 405s;
@@ -871,7 +903,15 @@ security headers and outside everything else, so it dresses:
 - `login_required_or_401` / `*_or_403` gates (401, 403);
 - the body limit (413), request timeout (504), rate limit and login throttle (429);
 - axum's rejections (400, 415, 422);
-- the tenant admin's denials and 404s, and unknown paths on the operator console.
+- a missing, hidden or refused row and a bad request in the generated views
+  (list, detail, create, update, delete, bulk actions), and their access gates;
+- every JSON error of the admin, the tenant admin and the operator console;
+- the IP filter (403), maintenance mode (503) and a tenant that is starting or in
+  maintenance (503).
+
+A hidden row and a missing row get the same page, as they get the same JSON.
+Your own API handlers are not in this list: an `ApiError` stays JSON, also in a
+browser, until you add a `Message`.
 
 Pages that carry their own controls keep their look: every HTML error page of
 the admin, the tenant admin, the operator console and the generic views, such

@@ -920,7 +920,7 @@ async fn migrate_project(
         .collect();
     super::data::refuse_misses(&misses, "plan")?;
     refuse_binlog_routines(pool, pending()).await?;
-    let mut warnings =
+    let (mut warnings, old_hashes) =
         crate::migrate::boxed(|| step_changes(pool, &ledger, project, &rows, opts)).await?;
     warnings.extend(crate::migrate::library::stale_warnings(&project.libraries));
     // Before the system chain and the ledger: a refused switch leaves the
@@ -966,6 +966,7 @@ async fn migrate_project(
                         if let Some(role) = &opts.revoke_from {
                             ledger.revoke(pool, role).await?;
                         }
+                        renew_step_hashes(pool, &ledger, &old_hashes, &run_id).await?;
                     }
                     let (mut applied, mut planned, mut warnings) =
                         (Vec::new(), Vec::new(), Vec::new());
@@ -1331,16 +1332,33 @@ async fn refuse_binlog_routines<'a>(
                 .map(move |(op, kind)| format!("{} (`{op}`, a {kind})", f.at))
         })
         .collect();
-    if found.is_empty() {
+    if found.is_empty() || !binlog_refuses_routines(pool).await {
         return Ok(());
     }
+    Err(refused(
+        Code::BinlogRoutine,
+        "plan",
+        format!("{BINLOG_REFUSES} Pending: {}", found.join(", ")),
+    ))
+}
+
+/// What to do when [`binlog_refuses_routines`].
+pub(crate) const BINLOG_REFUSES: &str =
+    "MySQL refuses CREATE TRIGGER and CREATE FUNCTION from a login without SUPER while the \
+     binary log is on and log_bin_trust_function_creators is off (error 1419); nothing ran. Run \
+     `SET PERSIST log_bin_trust_function_creators = ON` (on RDS or Azure, set it in the managed \
+     parameter group), or run as a login with SUPER.";
+
+/// Whether `pool`'s login makes no trigger or function because of the server's
+/// binary log. `false` when the server does not tell.
+pub(crate) async fn binlog_refuses_routines(pool: &Pool) -> bool {
     let d = pool.dialect();
     let Some(sql) = d.binlog_routine_trust_sql() else {
-        return Ok(());
+        return false;
     };
     let vars: Option<Vec<(i64, i64)>> = raw_query_pool(sql, Vec::new(), pool).await.ok();
     let Some((1, 0)) = vars.and_then(|v| v.into_iter().next()) else {
-        return Ok(());
+        return false;
     };
     let grants = match d.login_grants_sql() {
         Some(sql) => raw_query_pool::<(String,)>(sql, Vec::new(), pool)
@@ -1348,24 +1366,8 @@ async fn refuse_binlog_routines<'a>(
             .ok(),
         None => None,
     };
-    let Some(lines) = grants.map(|g| g.into_iter().map(|(l,)| l).collect::<Vec<_>>()) else {
-        return Ok(());
-    };
-    if crate::sql::server::mysql_holds_super(&lines) {
-        return Ok(());
-    }
-    Err(refused(
-        Code::BinlogRoutine,
-        "plan",
-        format!(
-            "MySQL refuses CREATE TRIGGER and CREATE FUNCTION from a login without SUPER while \
-             the binary log is on and log_bin_trust_function_creators is off (error 1419); \
-             nothing ran. Run `SET PERSIST log_bin_trust_function_creators = ON` (on RDS or \
-             Azure, set it in the managed parameter group), or run as a login with SUPER. \
-             Pending: {}",
-            found.join(", ")
-        ),
-    ))
+    let lines = grants.map(|g| g.into_iter().map(|(l,)| l).collect::<Vec<_>>());
+    lines.is_some_and(|l| !crate::sql::server::mysql_holds_super(&l))
 }
 
 /// Each pending adopt checkpoint whose v1 base this database has not
@@ -1759,7 +1761,7 @@ async fn rollback(
             };
             let (done, stopped) =
                 crate::migrate::boxed(|| runner.downgrade(back, &project, &rows)).await?;
-            Ok((done, runner.planned, stopped))
+            Ok((done, runner.planned, stopped, runner.warnings))
         });
         if opts.dry_run {
             return work.await;
@@ -1775,33 +1777,41 @@ async fn rollback(
         }
     });
     // A planned stop is a report, as a forward run's: the next run resumes.
-    let (rolled_back, planned, stopped) = match lock.unless_stopped(run).await {
-        Some(Err(RunError::Stopped(why))) => (Vec::new(), Vec::new(), Some(why)),
+    let (rolled_back, planned, stopped, warnings) = match lock.unless_stopped(run).await {
+        Some(Err(RunError::Stopped(why))) => (Vec::new(), Vec::new(), Some(why), Vec::new()),
         Some(r) => r?,
-        None => (Vec::new(), Vec::new(), Some(STOPPED_WAITING.to_owned())),
+        None => (
+            Vec::new(),
+            Vec::new(),
+            Some(STOPPED_WAITING.to_owned()),
+            Vec::new(),
+        ),
     };
     Ok(Report {
         planned,
         system: Vec::new(),
         applied: Vec::new(),
         rolled_back,
-        warnings: Vec::new(),
+        warnings,
         stopped,
     })
 }
 
 /// Data steps whose code hash changed since the ledger recorded it: a
 /// warning for an applied migration; for a partial or failed one, a
-/// refusal unless `--accept-step-change` names the step (5.2).
+/// refusal unless `--accept-step-change` names the step (5.2). Also the
+/// hashes recorded in the old form, for [`renew_step_hashes`].
 async fn step_changes(
     pool: &Pool,
     ledger: &Ledger,
     project: &Project,
     rows: &[Row],
     opts: &Options,
-) -> Result<Vec<String>, RunError> {
+) -> Result<(Vec<String>, OldHashes), RunError> {
+    use super::step::CodeMatch;
     let recorded = ledger.step_hashes(pool).await?;
     let mut warnings = Vec::new();
+    let mut old = OldHashes::new();
     let mut accepted: Vec<(String, String, String, String, String)> = Vec::new();
     for f in &project.files {
         let Some(row) = rows
@@ -1815,23 +1825,37 @@ async fn step_changes(
                 continue;
             };
             let key = (f.file.app.clone(), id.clone());
-            let (Some(was), Some(now)) = (
+            let (Some(was), Some(step)) = (
                 recorded.get(&key),
-                super::step::registered(&f.file.app, id)
-                    .first()
-                    .map(|s| s.code_hash()),
+                super::step::registered(&f.file.app, id).into_iter().next(),
             ) else {
                 continue;
             };
-            if *was == now {
+            let now = step.code_hash();
+            let found = step.matches(was);
+            // A row this run never resumes: a warning, not a refusal.
+            let settled =
+                row.state == RowState::Applied || matches!(row.state, ReadState::Newer(_));
+            if found == CodeMatch::SameOld || (found == CodeMatch::Unclear && settled) {
+                old.insert(
+                    key,
+                    OldHash {
+                        mig: f.file.id.clone(),
+                        was: was.clone(),
+                        now: now.clone(),
+                    },
+                );
+            }
+            if matches!(found, CodeMatch::Same | CodeMatch::SameOld) {
                 continue;
             }
             let what = format!(
-                "data step `{}:{id}` changed since it ran in `{}`",
-                f.file.app, f.file.id
+                "data step `{}:{id}` changed since it ran in `{}`{}",
+                f.file.app,
+                f.file.id,
+                found.note()
             );
-            // A row this run never resumes: a warning, not a refusal.
-            if row.state == RowState::Applied || matches!(row.state, ReadState::Newer(_)) {
+            if settled {
                 tracing::warn!(target: "rustango::migrate", "{what}");
                 warnings.push(what);
                 continue;
@@ -1883,7 +1907,42 @@ async fn step_changes(
                 .await?;
         }
     }
-    Ok(warnings)
+    Ok((warnings, old))
+}
+
+/// Hashes recorded in the form of 0.98 and older, by `(app, step id)`.
+type OldHashes = std::collections::BTreeMap<(String, String), OldHash>;
+
+struct OldHash {
+    mig: String,
+    was: String,
+    now: String,
+}
+
+/// Record each old hash again in the fixed form. Under the migrate lock and
+/// only while it is still the last one, so servers starting together write it once.
+async fn renew_step_hashes(
+    pool: &Pool,
+    ledger: &Ledger,
+    old: &OldHashes,
+    run_id: &str,
+) -> Result<(), RunError> {
+    if old.is_empty() {
+        return Ok(());
+    }
+    let recorded = ledger.step_hashes(pool).await?;
+    for (key, h) in old {
+        if recorded.get(key) == Some(&h.was) {
+            let (k, detail) = (
+                (key.0.as_str(), h.mig.as_str()),
+                format!("{} {}", key.1, h.now),
+            );
+            ledger
+                .event(pool, STEP_HASH, k, None, run_id, Some(&detail))
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// The ledger event that records a data step's code hash: `"<id> <hash>"`.
@@ -2078,9 +2137,10 @@ async fn batch_keys(
     let t = bp.table.quoted(d);
     let kind = d.kind();
     let as_text = match (kind, bp.key_ty.as_str()) {
-        (crate::sql::DialectKind::Postgres, "uuid") => format!("CAST({k} AS TEXT)"),
         (crate::sql::DialectKind::Postgres, "i16" | "i32") => format!("CAST({k} AS BIGINT)"),
         (crate::sql::DialectKind::Mysql, "uuid") => format!("CAST({k} AS CHAR)"),
+        // PG's uuid type and SQLite's 16-byte blob, as text.
+        (_, "uuid") => d.like_operand(&k, Some(crate::core::FieldType::Uuid)),
         (crate::sql::DialectKind::Mysql, "i16" | "i32") => format!("CAST({k} AS SIGNED)"),
         _ => k.clone(),
     };
@@ -3042,7 +3102,9 @@ impl Runner<'_> {
             let (more, _) = render_plan(&tip, &one, &f.at, &self.ctx(), self.b, self.place())?;
             let base = units.len();
             units.extend(more.into_iter().map(|mut u| {
+                // The install's ops are not the file's: no span to read later.
                 u.op += base;
+                u.last = None;
                 u
             }));
         }
@@ -3444,7 +3506,7 @@ impl Runner<'_> {
             render_plan(&state, &file, &f.at, &self.ctx(), self.b, self.place())?;
         // The ledger's units name the file's ops, as rollback and resume read them.
         for u in &mut units {
-            u.op = from[u.op];
+            u.renumber(|op| from[op]);
         }
         let moves = self.long_moves(&units).await?;
         let archives = self.archive_sizes(&f.file, &state, &f.at).await?;
@@ -3686,12 +3748,20 @@ impl Runner<'_> {
             .ok_or_else(|| refused(Code::State, &f.at, "no record of where this rollback began"))?;
         let back = &row.units()?;
         let done = usize::try_from(row.pos + 1).unwrap_or(0).min(back.len());
-        let mut touched: Vec<usize> = back[..done].iter().map(|u| u.op).collect();
+        // What ran is the stored body: a fresh install's skips stay out.
+        let ran = super::history::body(row)?;
+        let back = &if back[..done].iter().all(|u| u.span().is_some()) {
+            back.clone()
+        } else {
+            self.reverse_spans(back, before, &ran, m, &f.at)?
+        };
+        let lows = back[..done].iter().filter_map(Unit::span).map(|(lo, _)| lo);
+        let mut touched: Vec<usize> = lows.collect();
         if let Some(next) = back.get(done) {
             if next.batch.is_some() {
                 // Its batches may have walked down: it goes up again from the cursor.
                 touched.push(next.op);
-            } else if done > 0 && back[done - 1].op == next.op {
+            } else if touched.last() == Some(&next.op) {
                 return Err(refused(
                     Code::State,
                     &f.at,
@@ -3704,13 +3774,24 @@ impl Runner<'_> {
             }
         }
         let from_op = touched.into_iter().min().unwrap_or(m);
-        // What ran is the stored body: a fresh install's skips stay out.
-        let ran = super::history::body(row)?;
         let (units, _) = render_plan(before, &ran, &f.at, &self.ctx(), self.b, self.place())?;
         let first = units
             .iter()
-            .position(|u| u.op >= from_op)
+            .position(|u| u.span().is_some_and(|(_, hi)| hi >= from_op))
             .unwrap_or(units.len());
+        // Only some of the unit's ops were undone: running it repeats the rest.
+        if let Some((lo, hi)) = units.get(first).and_then(Unit::span) {
+            if lo < from_op {
+                return Err(refused(
+                    Code::State,
+                    &f.at,
+                    format!(
+                        "the rollback undid op {from_op} but not op {lo}, and ops {lo} to {hi} \
+                         run in one step: run `manage dbmigrate down` to finish it, then apply"
+                    ),
+                ));
+            }
+        }
         let pos = i64::try_from(first).expect("unit index fits") - 1;
         self.ledger
             .replan(
@@ -3733,6 +3814,72 @@ impl Runner<'_> {
             )
             .await?;
         self.finish(f, &units, first).await
+    }
+
+    /// The stored reverse plan `back` with the ops each unit undoes, for one
+    /// an older release wrote: read from the same plan rendered again.
+    fn reverse_spans(
+        &self,
+        back: &[Unit],
+        before: &State,
+        ran: &File,
+        in_effect: usize,
+        at: &str,
+    ) -> Result<Vec<Unit>, RunError> {
+        let mut file = ran.clone();
+        file.operations.truncate(in_effect);
+        // The rollback began, so its data loss was accepted then.
+        let (down, of) = self.down_file(&file, before, at, Allow { data_loss: true })?;
+        let mut after = before.clone();
+        apply_file(&mut after, &file, at, &self.ctx())?;
+        let (mut units, _) = render_plan(&after, &down, at, &self.ctx(), self.b, self.place())?;
+        for u in &mut units {
+            u.renumber(|op| of[op]);
+        }
+        super::render::with_spans(back, &units).ok_or_else(|| {
+            refused(
+                Code::State,
+                at,
+                "an older release planned this rollback, and its plan does not say which ops \
+                 were undone: run `manage dbmigrate down` to finish it, then apply",
+            )
+        })
+    }
+
+    /// The ops still in the database after the half-done rollback `row` ends:
+    /// releases before 0.99 planned the undo of a merged unit's first op only.
+    async fn left_by_old_plan(
+        &self,
+        row: &Row,
+        units: &[Unit],
+        before: &State,
+    ) -> Result<Option<String>, RunError> {
+        if self.b == Backend::Mysql || units.iter().all(|u| u.span().is_some()) {
+            return Ok(None);
+        }
+        let k = (row.app.as_str(), row.id.as_str());
+        let began = self
+            .ledger
+            .last_reason(self.pool, k, ROLLBACK_BEGAN)
+            .await?;
+        let Some(m) = began.and_then(|r| r.parse::<usize>().ok()) else {
+            return Ok(None);
+        };
+        let at = format!("ledger:{}:{}", row.app, row.id);
+        let ran = super::history::body(row)?;
+        let (fwd, _) = render_plan(before, &ran, &at, &self.ctx(), self.b, self.place())?;
+        Ok(fwd
+            .iter()
+            .filter_map(Unit::span)
+            .find(|(lo, hi)| *lo < m && m <= *hi)
+            .map(|(_, hi)| {
+                format!(
+                    "`{}:{}` is rolled back, but an older release planned it and left out ops {m} \
+                     to {hi} of its file (0 is the first): undo what they made by hand before the \
+                     next apply",
+                    row.app, row.id
+                )
+            }))
     }
 
     /// A crashed run's row: take it over, probe a started autocommit unit,
@@ -3932,7 +4079,15 @@ impl Runner<'_> {
 
     /// `e` as [`MigrateError::TableLocked`] when `u`'s lock wait ran out.
     fn locked(&self, k: (&str, &str), u: &Unit, e: MigrateError) -> MigrateError {
-        let table = self.op_tables.get(u.op).and_then(Option::as_deref);
+        // A merged unit's wait names a table only when all its ops share it.
+        let (lo, hi) = u.span().unwrap_or((u.op, usize::MAX));
+        let mut tables = self
+            .op_tables
+            .iter()
+            .skip(lo)
+            .take(hi.saturating_sub(lo).saturating_add(1));
+        let first = tables.next().and_then(Option::as_deref);
+        let table = first.filter(|t| tables.all(|o| o.as_deref() == Some(*t)));
         self.lock_timeout()
             .name(e, &format!("{}:{}", k.0, k.1), table)
     }
@@ -3960,6 +4115,14 @@ impl Runner<'_> {
                 UnitKind::Tx => crate::migrate::boxed(|| self.tx_unit(k, u, n)).await?,
                 UnitKind::Rebuild => crate::migrate::boxed(|| self.rebuild_unit(k, u, n)).await?,
                 UnitKind::Data => crate::migrate::boxed(|| self.data_unit(k, u, n)).await?,
+                UnitKind::Autocommit
+                    if u.indexes_an_archive()
+                        && probe(self.pool, u.probe.as_deref().unwrap_or_default()).await?
+                            == Verdict::Present =>
+                {
+                    let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
+                    super::ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
+                }
                 UnitKind::Autocommit => {
                     // MySQL units are one statement (6.1 rule 3): the session names it.
                     let mut ddl = crate::migrate::boxed(|| {
@@ -4844,6 +5007,7 @@ impl Runner<'_> {
                 let base = units.len();
                 units.extend(part.into_iter().map(|mut u| {
                     u.op += base;
+                    u.last = None;
                     u
                 }));
             }
@@ -4928,8 +5092,9 @@ impl Runner<'_> {
         // row's prefix.
         for &idx in &chosen {
             let at = format!("ledger:{}:{}", hist.rows[idx].app, hist.rows[idx].id);
+            let before = hist.state_before(idx, &self.ctx())?;
             hist.bodies[idx] = self
-                .in_effect(hist.rows[idx], hist.bodies[idx].clone(), &at)
+                .in_effect(hist.rows[idx], hist.bodies[idx].clone(), &before, &at)
                 .await?;
         }
         // Static blockers (7.1 step 5): all of them, not the first.
@@ -4943,6 +5108,9 @@ impl Runner<'_> {
         if let Err(e) = super::data::refuse_misses(&misses, "rollback plan") {
             blockers.push(e.into());
         }
+        let allow = Allow {
+            data_loss: self.opts.accept_data_loss,
+        };
         let mut plan: Vec<(&Row, Vec<Unit>)> = Vec::new();
         let mut in_effect_ops: Vec<usize> = Vec::new();
         // Each reverse file, the forward op of each of its ops, its plan
@@ -4968,7 +5136,7 @@ impl Runner<'_> {
             }
             // State before it: the stored bodies before it, in plan order.
             let state = hist.state_before(idx, &self.ctx())?;
-            let (down, of) = match self.down_file(&file, &state, &at) {
+            let (down, of) = match self.down_file(&file, &state, &at, allow) {
                 Ok(d) => d,
                 Err(e) if blocker(&e) => {
                     blockers.push(e);
@@ -4998,7 +5166,7 @@ impl Runner<'_> {
                     sr.undo_of = fwd.iter().position(|f| f.op == fwd_op && f.step.is_some());
                 }
                 // From here on a reverse unit names the forward op it undoes.
-                u.op = fwd_op;
+                u.renumber(|op| of[op]);
             }
             downs.push((down, of, plan.len(), after));
             plan.push((row, units));
@@ -5083,11 +5251,18 @@ impl Runner<'_> {
             return Ok((Vec::new(), None));
         }
         let mut done = Vec::new();
+        let before_half = hist.state_before(hist.len(), &self.ctx())?;
         // A half-finished rollback finishes first, from its frozen plan.
         for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-            match self.finish_rollback(row, &row.units()?, None, &[]).await {
+            let units = row.units()?;
+            let left = self.left_by_old_plan(row, &units, &before_half).await?;
+            match self.finish_rollback(row, &units, None, &[]).await {
                 Err(RunError::Stopped(why)) => return Ok((done, Some(why))),
                 r => r?,
+            }
+            if let Some(left) = left {
+                tracing::warn!(target: "rustango::migrate", "{left}");
+                self.warnings.push(left);
             }
             done.push(row.id.clone());
         }
@@ -5186,7 +5361,7 @@ impl Runner<'_> {
                 (
                     units
                         .iter()
-                        .position(|u| u.op <= *op)
+                        .position(|u| u.span().map_or(u.op, |(lo, _)| lo) <= *op)
                         .unwrap_or(units.len()),
                     n,
                     at,
@@ -5245,10 +5420,8 @@ impl Runner<'_> {
         file: &File,
         before: &State,
         at: &str,
+        allow: Allow,
     ) -> Result<(File, Vec<usize>), RunError> {
-        let allow = Allow {
-            data_loss: self.opts.accept_data_loss,
-        };
         let mut states = vec![before.clone()];
         for (i, env) in file.operations.iter().enumerate() {
             let mut next = states.last().expect("seeded").clone();
@@ -5300,10 +5473,46 @@ impl Runner<'_> {
         ))
     }
 
+    /// The ops unit `n` of a stored forward plan covers. A plan older than
+    /// 0.99 does not say: the same plan rendered again does, or it is refused.
+    fn forward_span(
+        &self,
+        units: &[Unit],
+        n: usize,
+        file: &File,
+        before: &State,
+        at: &str,
+    ) -> Result<(usize, usize), RunError> {
+        if let Some(span) = units[n].span() {
+            return Ok(span);
+        }
+        // MySQL never merged units.
+        if self.b == Backend::Mysql {
+            return Ok((units[n].op, units[n].op));
+        }
+        render_plan(before, file, at, &self.ctx(), self.b, self.place())
+            .ok()
+            .and_then(|(now, _)| super::render::with_spans(units, &now)?.get(n)?.span())
+            .ok_or_else(|| {
+                refused(
+                    Code::State,
+                    at,
+                    "the run stopped part way, and its stored plan does not say which ops are \
+                     done: run `manage dbmigrate apply` to finish it, then roll back",
+                )
+            })
+    }
+
     /// What `row` has in effect: an applied row its whole body; a partial
     /// one the ops its committed units cover, plus a batched op whose
     /// batches began. A cut inside any other multi-unit op is refused.
-    async fn in_effect(&self, row: &Row, file: File, at: &str) -> Result<File, RunError> {
+    async fn in_effect(
+        &self,
+        row: &Row,
+        file: File,
+        before: &State,
+        at: &str,
+    ) -> Result<File, RunError> {
         if row.known_state()? == RowState::Applied {
             return Ok(file);
         }
@@ -5317,11 +5526,14 @@ impl Runner<'_> {
         }
         let units = &row.units()?;
         let done = usize::try_from(row.pos + 1).unwrap_or(0);
-        let mut ops = units[..done.min(units.len())]
-            .iter()
-            .map(|u| u.op + 1)
-            .max()
-            .unwrap_or(0);
+        if done >= units.len() {
+            return Ok(file);
+        }
+        let ran = done
+            .checked_sub(1)
+            .map(|last| self.forward_span(units, last, &file, before, at));
+        let last = ran.transpose()?.map(|(_, hi)| hi);
+        let mut ops = last.map_or(0, |hi| hi + 1);
         if let Some(next) = units.get(done) {
             let begun = next.batch.is_some() && {
                 let mut conn = self.pool.acquire().await?;
@@ -5357,7 +5569,7 @@ impl Runner<'_> {
                     }
                 }
                 ops = next.op + 1;
-            } else if done > 0 && units[done - 1].op == next.op {
+            } else if last == Some(next.op) {
                 return Err(refused(
                     Code::State,
                     at,

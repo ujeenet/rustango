@@ -23,6 +23,7 @@ A few Rust terms recur throughout. `&pool` is a shared reference to a database c
 Recent releases added a batch of features that aren't yet woven into every section below. Quick pointers:
 
 - **`Q!` macro + `query::Q` runtime builder** — compile-time-safe filters. `User::objects().where_(Q!(User.email__icontains = "alice"))` fails to build on a typo'd field name. Runtime-composable variant for admin filter chips: `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
+- **Totals over a formula and per month** — `sum(Sale::price.f() * Sale::qty)`, `bucket(Sale::placed_at.f(), DateKind::Month)`. See [Totals over a formula](#totals-over-a-formula) and [Sales per month](#sales-per-month-date-buckets).
 - **`.distinct_on(&["author"])`** — PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
 - **`bulk_upsert(rows, unique_fields, update_fields, &pool)`** — insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
 - **`explain_pool()`** — tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
@@ -219,7 +220,7 @@ Use `.nulls_first()` / `.nulls_last()` on a typed key, or `.order_by_with_nulls(
 
 ### Field names and column names
 
-A typed column (`Post::author`) needs neither name. In the relaxed form, `filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` and a window's `partition_by` / `order_by` take the Rust field name: `author` for `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` and the window keys also take the column name, as they did before. An unknown name is `QueryError::UnknownField` at `compile()`. `aggregate().order_by` also takes an annotation alias or a joined `alias.col`.
+A typed column (`Post::author`) needs neither name. In the relaxed form, `filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` and a window's `partition_by` / `order_by` take the Rust field name: `author` for `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by`, the window keys and the aggregates (`sum("author")`) also take the column name. An unknown name is `QueryError::UnknownField` at `compile()`. `aggregate().order_by` also takes an annotation alias or a joined `alias.col`.
 
 ### Random ordering
 
@@ -274,6 +275,8 @@ let next = Post::objects()
 ```
 
 For HTTP-side cursor pagination, use `ViewSet::cursor_pagination("id")` instead.
+
+A negative limit or offset is a mistake, so it fails with `QueryError::NegativeSlice` before the query runs. This also covers `paginate`, `for_page`, `take` and `chunk` with a negative page size. `limit(0)` is fine: it returns no rows. If the number comes from a request, clean it first: `n.clamp(1, 100)`.
 
 ### Fetching rows into a map
 
@@ -420,7 +423,35 @@ let mixed = qs_a
 
 **Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time — there's no client-side gate.
 
-**Error path on the typed builder**: `.union(other_qs)` (and `.intersection()` / `.difference()`) compiles the branch eagerly and panics if the branch fails to compile (typo'd column, etc.). For fallible composition where the caller wants a `Result`, compile the branch first and pass it via `.with_compound(SetOp::Union, branch)` — one generic entry point covers every operator. The panic is deliberate: a bad branch is a programmer error, not a runtime data condition.
+**Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL.
+
+```rust
+let mine = Post::objects().where_(Post::author_id.eq(42));
+let shared = Post::objects().where_(Post::published.eq(true));
+// Wrong: an error.
+let drafts = mine.clone().union(shared.clone()).where_(Post::status.eq("draft"));
+// Right.
+let drafts = mine
+    .where_(Post::status.eq("draft"))
+    .union(shared.where_(Post::status.eq("draft")));
+```
+
+**A bad branch is an error, not a panic.** When the queryset you pass to `.union(..)`, `.union_all(..)`, `.intersection(..)` or `.difference(..)` has a mistake, such as a misspelled column or a negative limit, the combined query keeps that error. You get it from `.fetch(..)`, `.count(..)` or `.compile()`. The first mistake wins. If you already hold a compiled query, pass it with `.with_compound(SetOp::Union, branch)`.
+
+### Queries you cannot write with
+
+`delete()` and `update()` need a plain list of rows. A queryset with a set operation, a `join` or a `distinct_on` is refused: `QueryError::SetOperationDml`, `JoinDml` or `DistinctOnDml`. Nothing is written. Read the keys first, then write by key:
+
+```rust
+// The newest draft of each author.
+let newest = Post::objects()
+    .where_(Post::status.eq("draft"))
+    .distinct_on(&["author_id"])
+    .order_by(&[("author_id", false), ("created_at", true)])
+    .values_list_flat("id")
+    .fetch::<i64>(&pool).await?;
+Post::destroy(newest, &pool).await?;
+```
 
 ### Streaming large result sets
 
@@ -743,21 +774,21 @@ Or build a `Vec<Expr>` and pass it directly — same shape, same result.
 
 ### Caveats
 
-- **`length` byte-vs-char**: PG returns chars on `TEXT`/`VARCHAR`, MySQL returns **bytes** (wrap the column in `CHAR_LENGTH` yourself if you need the same char count on every backend).
+- **`length` counts characters** on every backend: `LENGTH` on PG and SQLite, `CHAR_LENGTH` on MySQL.
 - **`round(x, n)` on PG**: PG's 2-arg form requires `numeric`, not `double`. Either pass an integer column or cast the float first; MySQL and SQLite accept either type.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported — SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
 
 ### Date & time functions
 
-The `now()`, `extract_*`, and `trunc_*` builders work on dates and timestamps. Use them for cohort queries, time-bucket aggregates, and stamping the current time on write — all in the database, without round-tripping rows through the app.
+The `now()`, `extract_*`, and `bucket()` builders work on dates and timestamps. Use them for cohort queries, time-bucket aggregates, and stamping the current time on write — all in the database, without round-tripping rows through the app.
 
 ```rust
 use rustango::core::funcs::{
-    now, trunc_date, trunc_month,
+    bucket, now,
     extract_year, extract_month, extract_weekday,
 };
-use rustango::core::F;
+use rustango::core::{DateKind, F};
 
 let id: i64 = 42;
 // 1. Stamp server-side current time on write.
@@ -782,13 +813,9 @@ let friday_signups = Signup::objects()
     .where_(Signup::weekday.eq(5_i64))            // 5 = Friday (0=Sun)
     .fetch(&pool).await?;
 
-// 4. For range filters where you'd be tempted to write
-// `created_at >= trunc_year(now())` directly: don't. The function
-// builders for `Trunc*` return text on MySQL/SQLite (see caveats
-// below), so a column-vs-trunc comparison in WHERE only behaves
-// well on PG. Compute the boundary in Rust instead and pass it as a
-// typed literal — works the same on every backend and uses the
-// index on `created_at`:
+// 4. To filter on a range, compare the plain column with a time you work
+// out in Rust. The database can then use the index on `created_at`. A
+// function around the column would make it read every row.
 use chrono::{Datelike, TimeZone};
 use rustango::sql::UpdaterPool as _;
 let this_year = chrono::Utc::now().year();
@@ -798,42 +825,34 @@ let recent = Order::objects()
     .where_(Order::created_at.gte(year_start))
     .fetch(&pool).await?;
 
-// 5. `Trunc*` shines on the *write* side. `trunc_date` is the
-// one trunc-family builder with identical SQL on every dialect
-// (`DATE(x)`) — handy for grouping by day without the type-divergence
-// caveat the year/month variants carry.
+// 5. `bucket` gives the first day of the month (or week, year, …). Store it
+// in a DATE column, or group by it: see "Sales per month" under Aggregations.
 Order::objects()
     .update()
-    .set_expr("day_bucket", trunc_date(F("created_at")))     // DATE column on every backend
-    .set_expr("month_bucket", trunc_month(F("created_at")))  // see caveat
+    .set_expr("day_bucket", bucket(F("created_at"), DateKind::Month))
     .execute(&pool).await?;
-// `month_bucket` should be `TIMESTAMPTZ` on PG and `VARCHAR(10)` /
-// `TEXT` on MySQL/SQLite — parse client-side when reading if you
-// need a typed `chrono::NaiveDate`.
 ```
 
 **Per-dialect emission:**
 
 | Builder | PG | MySQL | SQLite |
 |---|---|---|---|
-| `now()` | `NOW()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
-| `now_plus_secs(n)` | `NOW() + make_interval(secs => n)` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
-| `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
-| `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, range 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, from the week's Thursday |
-| `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
-| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
-| `trunc_date(x)` | `DATE(x)` | `DATE(x)` | `DATE(x)` |
-| `trunc_year(x)` | `DATE_TRUNC('year', x)` → timestamp | `DATE_FORMAT(x, '%Y-01-01')` → **string** | `strftime('%Y-01-01', x)` → **string** |
-| `trunc_month(x)` | `DATE_TRUNC('month', x)` → timestamp | `DATE_FORMAT(x, '%Y-%m-01')` → **string** | `strftime('%Y-%m-01', x)` → **string** |
-| `trunc_day(x)` | `DATE_TRUNC('day', x)` → timestamp | `DATE(x)` → date | `date(x)` → text |
+| `now()` | `statement_timestamp()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
+| `now_plus_secs(n)` | `(statement_timestamp() + make_interval(secs => CAST(n AS double precision)))` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
+| `extract_year(x)` | `CAST(EXTRACT(YEAR FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
+| `extract_week(x)` | `CAST(EXTRACT(WEEK FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` — ISO 8601, range 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, from the week's Thursday |
+| `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
+| `extract_quarter(x)` | `CAST(EXTRACT(QUARTER FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
+| `bucket(x, DateKind::Day)` | `DATE((x AT TIME ZONE 'UTC'))` | `DATE(x)` | `date(x)` |
+| `bucket(x, DateKind::Month)` | `DATE_TRUNC('month', (x AT TIME ZONE 'UTC'))::date` | `DATE(CONCAT(LPAD(YEAR(x), 4, '0'), '-', LPAD(MONTH(x), 2, '0'), '-01'))` | `date(strftime('%Y-%m-01', x))` |
 
 **Caveats specific to date/time:**
 
-- **`trunc_year/month` return type diverges**: timestamp on PG, text on MySQL/SQLite. Cast on the app side when reading if you need a typed `chrono::NaiveDate` — or store the bucket as a plain integer (`extract_year` + `extract_month`) and reconstruct in code.
+- **`bucket` always gives a date** (`chrono::NaiveDate`), on every database. The days are UTC days, unless you add `.zone(…)`.
 - **`extract_weekday` is normalized to 0 = Sunday** across all three dialects. MySQL's native `DAYOFWEEK()` returns 1=Sunday, so the writer subtracts 1.
 - **`extract_week` and `__week` are the ISO 8601 week** (Monday start, 1–53) on all three dialects: 2023-01-01 is week 52.
 - **`extract_quarter` on SQLite** has no native quarter token, so the writer computes it from the month: `((month + 2) / 3)`. It works on all three dialects.
-- **Time-zone handling**: PG `EXTRACT` operates in the column's timezone; MySQL `YEAR()` operates in the session timezone (`SET time_zone = ...`); SQLite has no real TZ support — treat everything as UTC. Use `TIMESTAMPTZ` on PG, `DATETIME` on MySQL with the session TZ set, ISO-8601 strings on SQLite.
+- **Everything is read in UTC**, on every database: PostgreSQL gets `AT TIME ZONE 'UTC'`, and MySQL and SQLite store the times in UTC. The time zone of the session changes nothing. For the days of another place, use `bucket(…).zone(…)`.
 
 ### CASE WHEN expressions
 
@@ -1023,8 +1042,9 @@ You rarely write `GROUP BY` yourself — **Rustango** infers it from the query's
 | **Summary row** | `.aggregate().annotate("n", count_all().into())` | (no `GROUP BY` — one row for the whole queryset) |
 | **Window-only** | `.aggregate().annotate("rn", row_number()…)` | (no `GROUP BY` — window funcs are per-row) |
 | **Explicit override** | `.aggregate().group_by("month").annotate(...)` | `GROUP BY "month"` — explicit wins |
+| **A formula** | `.aggregate().group_by_expr("month", bucket(...)).annotate(...)` | `GROUP BY 1` — the formula's place in the SELECT |
 
-The classifier `AggregateExpr::is_aggregating()` distinguishes the row-collapsing variants (`Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` / `StdDev*` / `Variance*` / `AnyValue` / `ArrayAgg` / `StringAgg` / `JsonbAgg` / `RelatedAggregate` — plus recursive `Filtered` / `Coalesced` wrappers) from `Window`, which is per-row. Only the aggregating variants trigger Shape 3 inference.
+The classifier `AggregateExpr::is_aggregating()` distinguishes the row-collapsing variants (`CountAll` / `Agg` / `ArrayAgg` / `StringAgg` / `JsonbAgg` / `RelatedAggregate` — plus recursive `Filtered` / `Coalesced` wrappers) from `Window`, which is per-row. Only the aggregating variants trigger Shape 3 inference.
 
 ```rust
 use rustango::core::aggregates::{count_all, sum};
@@ -1049,6 +1069,100 @@ Post::objects()
 ```
 
 **Pure projection.** `.values(cols)` *alone* (no aggregate annotation) returns `QueryError::ValuesRequiresAggregate` — that path is reserved for GROUP BY, and a window annotation does not satisfy it either, since a window does not aggregate. Pure projection-as-dicts **has shipped**: use `.values_dict(...)`, `.values_list(...)` or `.values_list_flat(...)`, described above under *Selecting specific columns*. The error's own message names them.
+
+### Totals over a formula
+
+`sum`, `avg`, `min`, `max` and `count` take a formula too, not only a column. A shop wants its revenue: price times quantity, added up over all sales. The database does the math, so no rows travel to your app.
+
+```rust
+use rustango::core::aggregates::{avg, sum};
+use rustango::core::funcs::decimal_div;
+
+let rows = Sale::objects()
+    .aggregate()
+    .annotate("revenue", sum(Sale::price.f() * Sale::qty).into())
+    .annotate("pieces", sum(Sale::qty.f() * 2_i64).default(0_i64).into())
+    .annotate("price_per_kilo", avg(decimal_div(Sale::price.f(), Sale::kilos.f())).into())
+    .fetch(&pool).await?;
+let revenue = &rows[0]["revenue"]; // SqlValue::Decimal
+```
+
+`Sale::price.f()` turns the column into the start of a formula. The compiler checks that every column in it belongs to `Sale`.
+
+What you get back is the same on every database:
+
+| The formula has | `sum` | `avg` | `min` / `max` |
+|---|---|---|---|
+| only whole numbers | `I64` | `F64` | `I64` |
+| a `Decimal` | `Decimal` | `F64` | `Decimal` |
+| a float | `F64` | `F64` | the float |
+
+Good to know:
+
+- **No rows gives `NULL`**, as in SQL. Add `.default(…)` for a zero.
+- **A `NULL` in the formula leaves that row out** of the total.
+- **Too big is an error.** A whole number past `i64`, in one row or in the total, fails the query. You never get a wrong number.
+- **Decimals keep their digits.** Two places times three places gives five. SQLite stores decimals as floats, so there about 15 digits are exact.
+- **`floor` and `ceil` keep the kind of number**: a `Decimal` stays a `Decimal`, a float is an `F64`, a whole number is an `I64`. `&`, `|`, `<<` and `>>` on whole numbers give an `I64`.
+- **A constant may be a `Decimal`**: `sum(Sale::price.f() * Sale::qty * dec!(1.2))` adds the tax and loses no cent. `* 1.2` is a float, so it is refused.
+- **`%` takes only whole numbers** in a total or a group key, else it is refused. Want the cents of a price? `cast(round(F("price") * 100), FieldType::I64) % 100`.
+- **A `Decimal` with a float is refused** (`SqlError::Arithmetic`), because it loses cents. Turn one of them into the other first: `cast(F("weight"), FieldType::Decimal)`.
+
+**Dividing.** `/` on two whole numbers drops the rest: `7 / 2` is `3`. PostgreSQL also fails when you divide by zero. `decimal_div(a, b)` is the friendly one: `7` by `2` is `3.5`, with 10 digits after the point, and dividing by zero gives `NULL`. In a total or a group key, `/` on a `Decimal` is refused and the error names `decimal_div`.
+
+### Sales per month (date buckets)
+
+How much did we sell each month? Think of twelve boxes with a month on each. `bucket` tells every sale which box it goes in: the first day of its month. Then you group by the box.
+
+```rust
+use rustango::core::aggregates::{count_all, sum};
+use rustango::core::funcs::bucket;
+use rustango::core::{DateKind, WeekStart};
+
+let per_month = Sale::objects()
+    .aggregate()
+    .group_by_expr("month", bucket(Sale::placed_at.f(), DateKind::Month))
+    .annotate("sales", count_all().into())
+    .annotate("revenue", sum(Sale::price.f() * Sale::qty).into())
+    .order_by(&[("month", false)])
+    .fetch(&pool).await?;
+// [{month: 2026-01-01, sales: 12, revenue: 340.00}, {month: 2026-02-01, …}]
+
+// Weeks that start on Monday, by the clock of a shop in India (+05:30).
+let india = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+let week = bucket(Sale::placed_at.f(), DateKind::Week(WeekStart::Monday)).zone(india);
+let per_week = Sale::objects()
+    .aggregate()
+    .group_by_expr("week", week)
+    .annotate("sales", count_all().into())
+    .fetch(&pool).await?;
+```
+
+- **Sizes:** `Day`, `Week(WeekStart::Monday)`, `Week(WeekStart::Sunday)`, `Month`, `Quarter`, `Year`. You always say which day a week starts on. A week may begin in the old year: 1 January 2026 is in the week of 29 December 2025.
+- **Result:** a `SqlValue::Date` on every database, or `NULL` when the time is `NULL`.
+- **Clock:** UTC days. `.zone(offset)` moves the start of the day. The offset is fixed: it does not follow summer time. A plain date column has no clock, so `.zone` on it is refused (`SqlError::DateBucket`).
+- **Empty months are not there.** The database only returns boxes that hold something.
+- **Filter on the column, not on the bucket:** `.where_(Sale::placed_at.gte(start))` can use an index.
+
+`.dates(field, DateKind::Week(WeekStart::Monday))` gives just the list of weeks.
+
+### Grouping by any formula
+
+`.group_by_expr(name, formula)` groups by any formula and returns its value as `name`. Call it more than once for more keys. It adds to the columns of `.group_by(…)` and `.values(…)`, and `.order_by` knows the name.
+
+```rust
+use rustango::core::aggregates::count_all;
+use rustango::core::funcs::upper;
+
+let rows = Author::objects()
+    .aggregate()
+    .group_by_expr("initials", upper(Author::name.f()))
+    .annotate("n", count_all().into())
+    .order_by(&[("n", true)])
+    .fetch(&pool).await?;
+```
+
+A column of a joined table works too, in keys and in totals: `aliased("s", "region")` from `rustango::core::joins`. The name must be new: one that is a column or is used twice fails with `QueryError::GroupNameTaken`.
 
 ### Conditional & statistical aggregates
 
@@ -1094,7 +1208,7 @@ let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 | `stddev(col)` / `stddev_pop(col)` | `STDDEV_SAMP` / `STDDEV_POP` |
 | `variance(col)` / `variance_pop(col)` | `VAR_SAMP` / `VAR_POP` |
 
-`col` is a typed column (`sum(Post::view_count)`) or the SQL column name (`sum("view_count")`). Each returns an `AggregateBuilder` with two chainable modifiers:
+`col` is a typed column (`sum(Post::view_count)`), the column or field name (`sum("view_count")`), or a [formula](#totals-over-a-formula). A misspelled name fails with `QueryError::UnknownField` before the query reaches the database, in every aggregate, in `.filter(alias, ..)` and in `.having(..)`, where a plain column is checked too. A column of a joined model works too. Each returns an `AggregateBuilder` with two chainable modifiers:
 
 - `.filter(predicate)` — wrap in `FILTER (WHERE predicate)`. The predicate is any `WhereExpr` (typed `.eq()` / `.and()` / raw `WhereExpr::Or(...)`), so it composes the same way as a normal WHERE.
 - `.default(value)` — wrap in `COALESCE(..., value)` so an empty queryset returns the default instead of `NULL`.
@@ -1111,7 +1225,7 @@ Calling both chains as `Coalesced` outside `Filtered`: `COALESCE(SUM(col) FILTER
 | `.filter(...)` — `CASE WHEN` fallback | — | ✓ `<agg>(CASE WHEN … THEN <arg> END)` | — |
 | `.default(...)` — `COALESCE` | ✓ | ✓ | ✓ |
 
-The writer applies the dialect's int/float cast (`::bigint`, `CAST(... AS SIGNED)`, etc.) around the whole `FILTER` expression — `SUM(col)::bigint FILTER (...)` is a PG parse error, so the emitted form is `(SUM(col) FILTER (...))::bigint`. Same shape for `STDDEV_SAMP` / `VAR_SAMP` (they return NUMERIC on PG for bigint input).
+The writer applies the dialect's int/float cast (`::bigint`, `(ROUND(...) DIV 1)`, etc.) around the whole `FILTER` expression — `SUM(col)::bigint FILTER (...)` is a PG parse error, so the emitted form is `(SUM(col) FILTER (...))::bigint`. Same shape for `STDDEV_SAMP` / `VAR_SAMP` (they return NUMERIC on PG for bigint input). A `sum` over an integer column that does not fit an `i64` is an error on every database.
 
 **SQLite + StdDev/Variance:** SQLite has no built-in statistical aggregates, so the writer rejects with `SqlError::AggregateNotSupportedInDialect { aggregate, dialect: "sqlite" }`. Compute the variance formula in app code if portable stats are needed.
 
@@ -1277,7 +1391,7 @@ HAVING COUNT(*) > $2
 
 **Chain ordering matters.** Call `.annotate(alias, ...)` BEFORE the corresponding `.filter(alias, ...)`. If the order is reversed, `filter()` looks up an empty annotation registry and routes to `WHERE` — and the `resolve_pending` validator surfaces `UnknownField` at `compile()` because the alias isn't a real model column.
 
-**Validator gap (matches existing aggregate posture)**: alias-routed HAVING predicates skip the model-schema column walk. Typo'd aliases surface at the database, not at `compile()`. Same gap as `Sum("typo_col")` — pre-existing and orthogonal.
+**A wrong name is caught early.** A name that is neither an alias nor a column fails at `compile()` with `QueryError::UnknownField`, and so does a wrong column inside the aggregate, as in `sum("typo_col")`.
 
 **Supported ops on alias-routed `.filter()`:** the binary-comparison set (`Op::Eq` / `Ne` / `Lt` / `Lte` / `Gt` / `Gte`) **plus** the SQL-92 standard predicates that compose against an aggregate LHS uniformly across every backend — `Op::In` / `NotIn`, `Between`, `IsNull`, `Like` / `NotLike`, `ILike` / `NotILike`. Each emits the predictable shape:
 
@@ -1350,7 +1464,7 @@ For a list of parents, `fetch_with_prefetch_related` loads a many-to-many (`m2m(
 
 `rustango::sql::fetch_with_prefetch_related(Post::objects(), "tags", &pool)` returns `Vec<(Post, Vec<Tag>)>`. To filter or order the related rows, pass a queryset to `fetch_with_prefetch_related_filtered(Post::objects(), "tags", Tag::objects().order_by(&[("name", false)]), &pool)`; a limit on it applies to all parents together. `crates/rustango/tests/prefetch_related_tri.rs` runs both on PostgreSQL, MySQL and SQLite.
 
-- The parent keys go in one `IN` list, bound as one value: a PostgreSQL array, a JSON array on MySQL and SQLite. Keys no such list holds (dates, decimals, SQLite UUIDs) bind one each and split into batches past the bind limit (65,535 on MySQL, 32,766 on SQLite).
+- The parent keys go in one `IN` list, bound as one value: a PostgreSQL array, a JSON array on MySQL and SQLite. MySQL and MariaDB get a short list (up to 128 values in one statement) as plain values, because only then an index over two columns also serves a range on the second one. Keys no such list holds (dates, decimals, SQLite UUIDs) bind one each and split into batches past the bind limit (65,535 on MySQL, 32,766 on SQLite).
 - A many-to-many joins its through table, so a tag shared by many posts comes back once under each post. Integer, `String` and `Uuid` keys all work.
 - A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`) group correctly.
 - An unknown name is `QueryError::UnknownField`; asking for the wrong child model is `ExecError::PrefetchTargetMismatch`.
@@ -1629,7 +1743,7 @@ b.save_tx(&mut tx).await?;
 tx.commit().await?;
 ```
 
-Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&q, &mut *tx.lock().await?)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
+Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` (any error type of yours that is `From<ExecError>`) — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&q, &mut *tx.lock().await?)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
 
 The [Transactions](transactions.md) guide covers `atomic` in full: what joins a block, failures per backend, isolation levels and settings (`atomic_with`), `get_or_create_tx` races, the `_on` forms, DDL and cancellation.
 

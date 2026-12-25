@@ -19,7 +19,7 @@ One `#[derive(Model)]` is the whole contract — from it Rustango emits typed qu
 🌍 **Also in:** [Deutsch](https://github.com/ujeenet/rustango/tree/main/docs/de/) · [Español](https://github.com/ujeenet/rustango/tree/main/docs/es/) · [Français](https://github.com/ujeenet/rustango/tree/main/docs/fr/) — every published guide, not a subset.
 🍳 **Cookbook:** [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a runnable, test-backed recipe for every feature below.
 🧱 **Rustango CMS:** [cms.rustango.com](https://cms.rustango.com) — the page-tree content management system built on Rustango: an editor-friendly admin with live preview, typed page types and a headless API ([GitHub](https://github.com/ujeenet/rustango-cms) · [crates.io](https://crates.io/crates/rustango-cms)).
-🧩 **Add-on crates:** [the recommended list](https://github.com/ujeenet/rustango/blob/main/docs/addon-crates.md), for example [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) — "Sign in with *Your App*" for your other apps, and [`rustango-schedules`](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) — jobs at set times, changed in the admin.
+🧩 **Add-on crates:** [crates that extend Rustango](#crates-that-extend-rustango) — schedules, telemetry, sign-in for your other apps, and a CMS.
 
 ---
 
@@ -28,16 +28,16 @@ One `#[derive(Model)]` is the whole contract — from it Rustango emits typed qu
 ```toml
 [dependencies]
 # Postgres (default)
-rustango = "0.98"
+rustango = "0.99"
 
 # SQLite — file-backed or in-memory
-rustango = { version = "0.98", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
+rustango = { version = "0.99", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
 
 # MySQL 8+
-rustango = { version = "0.98", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
+rustango = { version = "0.99", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
 ```
 
-Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.98" }` needs no extra wiring.
+Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.99" }` needs no extra wiring.
 
 **Moving between versions?** Rustango is `0.x`, so a minor bump is allowed to break things and several have. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) has the per-version notes and a checklist — including the two that bite regardless of version: a session secret that can stop a booting app, and a generated system migration that has to reach production.
 
@@ -60,7 +60,7 @@ pub struct User {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    AppBuilder::from_env().await?            // reads DATABASE_URL
+    AppBuilder::from_env().await?            // reads DB_* or DATABASE_URL
         .bootstrap(&[User::SCHEMA]).await?   // CREATE TABLE IF NOT EXISTS
         .api(Router::new().route("/users", get(list)))
         .serve("0.0.0.0:8080").await
@@ -74,10 +74,10 @@ async fn list(Extension(pool): Extension<Arc<Pool>>) -> Json<Vec<User>> {
 ```sh
 # Backend selection lives in your Cargo.toml — see Install above.
 # `cargo run --features sqlite` would name a feature of *your* crate, not rustango's.
-DATABASE_URL='sqlite:./app.db?mode=rwc' cargo run
+DB_DRIVER=sqlite DB_NAME=./app.db DB_PARAMS=mode=rwc cargo run
 ```
 
-The **same code** boots on Postgres with `DATABASE_URL=postgres://…` or MySQL with `DATABASE_URL=mysql://…` — no changes. Every SQLite connection turns on sensible defaults automatically (`PRAGMA foreign_keys = ON`, `journal_mode = WAL` for file-backed DBs, `busy_timeout = 5s`).
+The **same code** boots on Postgres or MySQL with `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, or with one `DATABASE_URL` — no changes. Every SQLite connection turns on sensible defaults automatically (`PRAGMA foreign_keys = ON`, `journal_mode = WAL` for file-backed DBs, `busy_timeout = 5s`).
 
 ## Why Rustango
 
@@ -101,6 +101,7 @@ The **same code** boots on Postgres with `DATABASE_URL=postgres://…` or MySQL 
 - [Security middleware](#security-middleware)
 - [Caching, email, storage, jobs](#caching-email-storage-jobs)
 - [Signals, i18n, MCP](#signals-i18n-mcp)
+- [Crates that extend Rustango](#crates-that-extend-rustango)
 - [The `manage` CLI](#the-manage-cli)
 - [Configuration](#configuration)
 - [Testing](#testing)
@@ -121,7 +122,7 @@ cargo rustango new shop --template tenant    # multi-tenancy + operator console
 
 ```bash
 cd myblog
-cp .env.example .env                         # edit DATABASE_URL
+cp .env.example .env                         # edit the DB_* lines
 docker compose up -d postgres                # starts Postgres only
 cargo run -- dbmigrate apply                 # apply migrations (the project ships 0001_initial)
 cargo run -- create-admin admin --superuser  # your login for /admin; asks for a password
@@ -269,6 +270,8 @@ Class-based views (`ListView`, `DetailView`, `CreateView`, `UpdateView`, `Delete
 
 Database-mode is the default and works identically everywhere; schema-mode is a Postgres-only pool optimization. Set `schema` on MySQL/SQLite and the framework returns a clear error pointing you back to database-mode.
 
+A name is enough to make a tenant: `create-tenant "Acme Corp"` makes the slug, picks the saved database server and names the database. Your app can add its own setup steps for each new tenant with `on_tenant_provisioned`. 📖 [Tenant databases](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md)
+
 📖 Runnable walkthrough: [cookbook Ch. 5 — Multi-tenancy](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md#chapter-5--multi-tenancy)
 
 ## Authentication & permissions
@@ -295,6 +298,22 @@ One hardened middleware chain: request IDs, access logging, rate limiting (in-pr
 - **Signals** — model lifecycle (`pre_save` / `post_save` / `pre_delete` / `post_delete`) and request lifecycle (`request_started` / `request_finished` / `got_request_exception`).
 - **i18n** — `Translator` is a `gettext`-style translation API: per-locale catalogs, base-language fallback, `{name}` placeholders, CLDR pluralization, plus a DB-override layer and live admin translation editor. [i18n](https://github.com/ujeenet/rustango/blob/main/docs/i18n.md)
 - **MCP server** — the `mcp` feature turns an app into a Model Context Protocol server: AI agents authenticate as tenant-scoped identities and call your framework-exposed tools over JSON-RPC 2.0. [mcp](https://github.com/ujeenet/rustango/blob/main/docs/mcp.md)
+
+## Crates that extend Rustango
+
+Some features live in their own crate, so your app carries only what it uses. Add one line to `Cargo.toml`.
+
+| Crate | What it adds | Works with rustango | Guide |
+|---|---|---|---|
+| [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database and changed in the admin | 0.98 | [schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) |
+| [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Dynamic (runtime) models: query, write and serve tables your code does not know in advance, and let users make and change their own tables | 0.99 | [runtime models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md) · [build a data warehouse](https://github.com/ujeenet/rustango/blob/main/docs/data-warehouse.md) |
+| [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector. Not released yet | 0.99 | [telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md) |
+| [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": your other apps use this app's accounts | 0.97 | [guide](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md) |
+| [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.69 | [cms.rustango.com](https://cms.rustango.com) |
+
+**Check the "Works with" column first.** An add-on must be built for the rustango version your app uses.
+
+📖 [How to choose and add a crate](https://github.com/ujeenet/rustango/blob/main/docs/addon-crates.md)
 
 ## The `manage` CLI
 
@@ -338,7 +357,6 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | Feature | |
 |---|---|
 | `casts` | Typed field conversions. |
-| `dyn_models` | [Dynamic (runtime) models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): query, write and serve tables your code does not know in advance. |
 | `media` | Media library with collections and tags. |
 | `storage` | File storage abstraction. |
 | `storage-s3` | S3-compatible backend. |

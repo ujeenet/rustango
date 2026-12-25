@@ -746,10 +746,11 @@ impl {camel} {{
 
 #[cfg(test)]
 mod tests {{
-    /// Runs on a scratch database of its own on `DATABASE_URL`'s server.
+    /// Runs on a scratch database of its own, on the server the `DB_*`
+    /// variables or `DATABASE_URL` name.
     #[tokio::test]
     async fn down_restores_what_up_changed() {{
-        let Ok(url) = std::env::var("DATABASE_URL") else {{ return }};
+        let Ok(url) = rustango::env::database_url_from_env() else {{ return }};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("{migrations}");
         let step = rustango::migrate::v2::testing::at_url(&url, &dir, "{app}", "{step}")
             .await

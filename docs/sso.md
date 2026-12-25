@@ -243,9 +243,9 @@ the auto-admin; the member login also needs `tenancy`, which does:
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.98", features = ["admin-sso"] }
+rustango = { version = "0.99", features = ["admin-sso"] }
 # Member (end-user) SSO; `tenancy` itself pulls in `admin`:
-rustango = { version = "0.98", features = ["tenancy", "sso"] }
+rustango = { version = "0.99", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` and the historical `admin::sso::*` core paths are
@@ -432,8 +432,13 @@ Differences from the admin flow:
   (parity with the admin session).
 - **Logout.** `member_auth::logout(&pool, &user)` ends the member's
   sessions on every device and returns the `Set-Cookie` value that clears
-  the cookie. On a path-prefix tenant use `logout_at`, which clears the
-  cookie on the prefix path.
+  the cookie. That clears a cookie on `/`.
+- **Your own login page.** `member_session::mint_cookie_for(&secret, &user,
+  &org, request_path, ttl)` returns the `Set-Cookie` value of a new session.
+  It picks the cookie's path: `/`, or the prefix of a path-prefix tenant
+  (`/acme`), so two tenants on one host do not overwrite each other's cookie.
+  Clear such a cookie with `logout_at` and the same `org` and path. `mint_cookie`
+  always uses `/`; pair it with `logout`.
 
 Read the current member in a handler with the **`CurrentMember`**
 extractor — the member analogue of `SessionUser`. It's infallible
@@ -441,7 +446,7 @@ extractor — the member analogue of `SessionUser`. It's infallible
 so it composes with public routes:
 
 ```rust
-use rustango::tenancy::member_auth::CurrentMember;
+use rustango::tenancy::CurrentMember;
 
 async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response::IntoResponse {
     match member {
@@ -450,6 +455,10 @@ async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response:
     }
 }
 ```
+
+The session itself needs no `sso` feature: the cookie, `CurrentMember` and
+`logout` live in `rustango::tenancy::member_session`. An app with its own
+password form uses them with the `tenancy` feature alone.
 
 By default member SSO offers the tenant's own `SsoProvider` rows on the
 `member` page. `MemberAuthConfig::shared_providers = true` also offers the
@@ -594,6 +603,12 @@ With `auth_routes::JwtAuth` you need no endpoint of your own: it serves
 pair as `<prefix>/login`. It redeems for `Config::sso_page` (default
 `member`; `with_sso_page` for another). A refused code is `401`.
 
+The provider's `session_ttl_secs` counts here too. With `3600`, the login ends
+one hour after the redeem: no token lives longer, and a refresh does not add
+time. Without a limit, the times in `auth_routes::Config` apply. If you make
+your own tokens after `redeem_app_code`, end them, and their refreshes, after
+`signed_in.session_ttl` seconds.
+
 **Callback URL per host.** The redirect URI is
 `https://<tenant host><login_base>/sso/<slug>/callback`, e.g.
 `https://acme.example.com/api/auth/sso/google/callback`, and under a path
@@ -651,7 +666,9 @@ leeway, the issuer (Microsoft: `https://login.microsoftonline.com/{tid}/v2.0`),
 and the same `sub` as userinfo. Otherwise those claims are absent, and a
 rule that needs them refuses. A Microsoft email counts as verified when
 `xms_edov` is true, or when the provider pins `allowed_idp_tenants` and
-the token's `tid` is one of them.
+the token's `tid` is one of them. A tenant override keeps that pin, so it
+need not repeat the IDs; a pin set only in the override does not verify
+the email for the provider's own rules.
 
 ## Who may sign up
 
@@ -887,8 +904,8 @@ with Apple isn't a preset; it needs id_token/JWKS verification.)
 - The flow cookie is short-lived (10 min), `HttpOnly`, `SameSite=Lax`,
   and `Secure` per configuration — **not** per request scheme. Precedence
   is `security.secure_cookies` (default `true` on the `manage` path, so
-  it fails closed), falling back to "secure on the prod tier" from
-  `RUSTANGO_ENV` when nothing is set. Nothing inspects whether the
+  it fails closed), else `Secure` unless `RUSTANGO_ENV` is `dev` or
+  `test` ([Secure cookies](security.md#secure-cookies)). Nothing inspects whether the
   request actually arrived over HTTPS. The handshake carries PKCE + a
   signed `state`.
 - SSO sessions are the ordinary admin session — rotating or deactivating

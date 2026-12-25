@@ -1,0 +1,105 @@
+{% include "style.html" %}
+{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+<form method="post" action="{{ to }}" class="change-form">
+{{ csrf | safe }}
+{# Enter in a field presses the first button: it only looks. #}
+<button type="submit" name="act" value="look" class="sr-only" tabindex="-1" aria-hidden="true">Look at the answer</button>
+<input type="hidden" name="from" value="{{ f.from }}"><input type="hidden" name="keep" value="{{ f.keep }}">
+{% if version is number %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
+<datalist id="known">{% for c in box.columns %}<option value="{{ c.name }}">{{ c.kind }}</option>{% endfor %}</datalist>
+<datalist id="shown">{% for c in f.columns %}{% if c.name %}<option value="{{ c.name }}"></option>{% endif %}{% endfor %}</datalist>
+<div class="record-main">
+{% if look %}
+<section class="card list-card" id="answer" aria-label="The answer">
+  <div class="card-head"><h2>The first rows of the answer</h2></div>
+  {% if look.rows | length == 0 %}<p class="card-body faint">The question is right, and its answer has no rows now.</p>{% else %}
+  <div class="table-wrap"><table class="table list-table">
+    <thead><tr>{% for h in look.head %}<th scope="col">{{ h.name }}<br><small class="faint">{{ h.kind }}</small></th>{% endfor %}</tr></thead>
+    <tbody>{% for r in look.rows %}<tr>{% for c in r %}<td data-label="{{ look.head[loop.index0].name }}">{% if c == "" %}<span class="faint">Empty</span>{% else %}{{ c }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="card-body faint">At most 20 rows are here. Nothing is saved yet.</p>
+  {% endif %}
+</section>
+{% endif %}
+<fieldset class="form-fieldset">
+  <legend>The table: {{ from }}</legend>
+  {% if f.links | length > 0 or may_link %}<p class="help-text empty-note">Follow a link to use the columns of another table too. One row stays one row: it gets the columns of the row it points to.</p>{% else %}<p class="help-text empty-note">It has no link to another table that you may see.</p>{% endif %}
+  {% for l in f.links %}{% set i = loop.index0 %}
+  <div class="form-grid dyn-line" role="group" aria-label="Link {{ loop.index }}">
+    <div class="field f-3"><div class="field-head"><label for="j{{ i }}_path">Link {{ loop.index }}</label></div><select id="j{{ i }}_path" name="j{{ i }}_path"{% if wrong == "j" ~ i ~ "_path" %} aria-invalid="true"{% endif %}><option value="">No link</option>{% for o in links[i] %}<option value="{{ o.path }}"{% if l.path == o.path %} selected{% endif %}>{{ o.label }} (by {{ o.path }})</option>{% endfor %}</select><input type="hidden" name="j{{ i }}_name" value="{{ l.name }}"><input type="hidden" name="j{{ i }}_was" value="{{ l.was }}">{% if l.name %}<p class="help-text">Its columns are written <code>{{ l.name }}.…</code></p>{% else %}<p class="help-text">Choose one, then press "Use this link".</p>{% endif %}</div>
+    <div class="field f-3"><div class="field-head"><label>Rows without one</label></div><div class="action-row"><label><input type="checkbox" name="j{{ i }}_keep"{% if l.keep %} checked{% endif %}> Keep them, with empty columns</label>{% if l.deleted %} <label><input type="checkbox" name="j{{ i }}_deleted" checked> Deleted ones too</label>{% endif %}</div></div>
+    <div class="field"><div class="action-row">{% if not l.name %}<button type="submit" name="_use" value="1" class="btn btn-secondary btn-sm" formnovalidate>Use this link</button> {% endif %}<button type="submit" name="_remove" value="links.{{ i }}" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove link {{ loop.index }}">Remove</button></div></div>
+  </div>
+  {% endfor %}
+  {% if may_link %}<div class="card-body"><button type="submit" name="_add" value="links" class="btn btn-secondary btn-sm" formnovalidate>Follow a link</button></div>{% endif %}
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>What to show</legend>
+  <p class="help-text empty-note">One line is one column of the answer. A sum, a count or another total makes groups: the other columns say which rows go together. An empty line is left out.</p>
+  <div class="form-grid"><div class="field">{% include "formula_help.html" %}</div></div>
+  {% for c in f.columns %}{% set i = loop.index0 %}
+  <div class="form-grid dyn-line" role="group" aria-label="Column {{ loop.index }}">
+    <div class="field f-2"><div class="field-head"><label for="c{{ i }}_show">Show</label></div><select id="c{{ i }}_show" name="c{{ i }}_show">{% for s in shows %}<option value="{{ s[0] }}"{% if c.show == s[0] %} selected{% endif %}>{{ s[1] }}</option>{% endfor %}</select></div>
+    <div class="field f-2"><div class="field-head"><label for="c{{ i }}_of">Column or formula</label></div><input type="text" id="c{{ i }}_of" name="c{{ i }}_of" list="known" maxlength="4000" value="{{ c.of }}" class="mono" autocapitalize="off" spellcheck="false" placeholder="price * amount"{% if wrong == "c" ~ i ~ "_of" %} aria-invalid="true"{% endif %}></div>
+    <div class="field f-2"><div class="field-head"><label for="c{{ i }}_name">Its name</label><small>Optional</small></div><input type="text" id="c{{ i }}_name" name="c{{ i }}_name" maxlength="60" value="{{ c.name }}"{% if wrong == "c" ~ i ~ "_name" %} aria-invalid="true"{% endif %}></div>
+    <div class="field"><div class="action-row"><button type="submit" name="_remove" value="columns.{{ i }}" class="btn btn-secondary btn-sm" formnovalidate aria-label="Remove column {{ loop.index }}">Remove</button></div></div>
+  </div>
+  {% endfor %}
+  <div class="card-body"><button type="submit" name="_add" value="columns" class="btn btn-secondary btn-sm" formnovalidate>Add a column</button></div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Only some rows, if you want</legend>
+  <p class="help-text empty-note">A row counts when every line is true for it, such as <code>total &gt; 10</code>.</p>
+  <div class="form-grid">
+  {% for t in f.only %}{% set i = loop.index0 %}
+    <div class="field"><div class="field-head"><label for="w{{ i }}_test">Filter {{ loop.index }}</label></div><input type="text" id="w{{ i }}_test" name="w{{ i }}_test" maxlength="4000" value="{{ t }}" class="mono" autocapitalize="off" spellcheck="false"{% if wrong == "w" ~ i ~ "_test" %} aria-invalid="true"{% endif %}></div>
+  {% endfor %}
+  {% if may_delete or f.deleted %}<div class="field"><label><input type="checkbox" name="deleted"{% if f.deleted %} checked{% endif %}> Count deleted rows too</label></div>{% endif %}
+  </div>
+  <div class="card-body"><button type="submit" name="_add" value="only" class="btn btn-secondary btn-sm" formnovalidate>Add a filter</button></div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Only some groups, if you want</legend>
+  <p class="help-text empty-note">For an answer with totals. Ask by the names of its columns, such as <code>spent &gt; 100</code>.</p>
+  <div class="form-grid">
+  {% for t in f.having %}{% set i = loop.index0 %}
+    <div class="field"><div class="field-head"><label for="h{{ i }}_test">Filter of the groups {{ loop.index }}</label></div><input type="text" id="h{{ i }}_test" name="h{{ i }}_test" maxlength="4000" value="{{ t }}" class="mono" autocapitalize="off" spellcheck="false"{% if wrong == "h" ~ i ~ "_test" %} aria-invalid="true"{% endif %}></div>
+  {% endfor %}
+  </div>
+  <div class="card-body"><button type="submit" name="_add" value="having" class="btn btn-secondary btn-sm" formnovalidate>Add a filter of the groups</button></div>
+</fieldset>
+<fieldset class="form-fieldset">
+  <legend>Order</legend>
+  <p class="help-text empty-note">By the names of the answer's columns. For "the top ten" choose the largest first, and 10 rows.</p>
+  <div class="form-grid">
+  {% for o in f.order %}{% set i = loop.index0 %}
+    <div class="field f-3"><div class="field-head"><label for="o{{ i }}_name">Sort by</label></div><input type="text" id="o{{ i }}_name" name="o{{ i }}_name" list="shown" maxlength="60" value="{{ o.name }}"{% if wrong == "o" ~ i ~ "_name" %} aria-invalid="true"{% endif %}></div>
+    <div class="field f-3"><div class="field-head"><label for="o{{ i }}_desc">Which first</label></div><select id="o{{ i }}_desc" name="o{{ i }}_desc"><option value="0">The smallest, or A</option><option value="1"{% if o.desc %} selected{% endif %}>The largest, or the newest</option></select></div>
+  {% endfor %}
+    <div class="field f-3"><div class="field-head"><label for="limit">Only the first rows</label><small>Optional</small></div><input type="text" inputmode="numeric" id="limit" name="limit" maxlength="9" value="{{ f.limit }}" placeholder="All"{% if wrong == "limit" %} aria-invalid="true"{% endif %}></div>
+  </div>
+  <div class="card-body"><button type="submit" name="_add" value="order" class="btn btn-secondary btn-sm" formnovalidate>Sort by one more</button></div>
+</fieldset>
+{% if is_new %}
+<fieldset class="form-fieldset">
+  <legend>Save it as a {% if f.keep == "summary" %}summary table{% else %}view{% endif %}</legend>
+  <p class="help-text empty-note">{% if f.keep == "summary" %}It keeps the answer until the next refresh.{% else %}It asks the question anew each time, so the answer is never old.{% endif %} Everyone you share it with sees the whole answer, also without a right to the tables behind it.</p>
+  <div class="form-grid">
+    <div class="field f-3"><div class="field-head"><label for="label">Name</label></div><input type="text" id="label" name="label" maxlength="200" value="{{ f.label }}"{% if wrong == "label" %} aria-invalid="true"{% endif %}><p class="help-text">Such as Spent by customer.</p></div>
+    <div class="field f-3"><div class="field-head"><label for="name">Name in the database</label><small>Optional</small></div><input type="text" id="name" name="name" maxlength="60" value="{{ f.name }}" autocapitalize="off" spellcheck="false"{% if wrong == "name" %} aria-invalid="true"{% endif %}><p class="help-text">Leave it empty to make it from the name. It starts with <code>{{ prefix }}</code>.</p></div>
+  </div>
+</fieldset>
+{% if sharing %}
+<fieldset class="form-fieldset">
+  <legend>Who may see this</legend>
+  {% include "sharing.html" %}
+</fieldset>
+{% endif %}
+{% endif %}
+</div>
+<div class="action-row form-submit-row">
+  <a class="btn btn-ghost" href="{{ back }}">Cancel</a>
+  <button type="submit" name="act" value="look" class="btn btn-secondary">Look at the answer</button>
+  <button type="submit" name="act" value="save" class="btn btn-primary">{% if is_new %}Save it{% else %}Save the question{% endif %}</button>
+</div>
+</form>

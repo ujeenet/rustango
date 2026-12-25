@@ -13,7 +13,7 @@ This runs work again and again: every few minutes in the process, or at cron tim
 `scheduler` (in `batteries`). The crate:
 
 ```toml
-rustango-schedules = { version = "0.1", features = ["postgres", "admin"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin"] }
 ```
 
 ## Example
@@ -55,6 +55,7 @@ Schedules::new()
 
 ## Traps
 
+- A wrapped queue, such as `traced_queue(..)`: call `.install(queue.inner())`. Then the admin and the queue need one database address.
 - `Scheduler` runs in **every** server process. With several servers take a lock first, see [locks](locks.md), or use the crate: it starts each run once.
 - A cron line with a day of the month and a weekday runs when either fits.
 - The crate's admin pages show the schedules but start nothing. Workers must run: `runserver` or `run-workers`.

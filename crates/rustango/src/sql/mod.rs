@@ -37,12 +37,12 @@ mod compiled;
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
 mod dialect;
-mod error;
+pub(crate) mod error;
 pub(crate) mod executor;
 mod foreign_key;
 mod geometry;
 mod hstore;
-mod literal;
+pub(crate) mod literal;
 pub mod m2m;
 #[cfg(feature = "tenancy")]
 pub(crate) mod tenant_conn;
@@ -96,16 +96,32 @@ mod sqlite;
 pub(crate) mod temp;
 mod vector;
 mod writers;
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) use executor::last_generated_id_tx;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use executor::{
+    begin_claim, change_on, check_not_denied, claim_on, claims_alone, column_types,
+    fetch_aggregate_rows_on, insert_if_changed_on, select_rows_on, select_values_on,
+};
+#[cfg(all(test, feature = "jobs-postgres", feature = "postgres"))]
+pub(crate) use writers::compile_insert_if_changed;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use writers::compile_insert_lock;
+#[cfg(all(
+    test,
+    feature = "jobs-postgres",
+    feature = "sqlite",
+    feature = "tenancy"
+))]
+pub(crate) use writers::queue::compile_value_rows;
 #[doc(hidden)]
 pub use writers::DeletePlan;
-pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
-#[cfg(feature = "jobs-postgres")]
-pub(crate) use writers::{compile_insert_if_changed, compile_insert_lock};
-#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
-pub(crate) use {
-    executor::{fetch_aggregate_rows_on, select_rows_on},
-    writers::limited_select_keyword,
+#[cfg(feature = "_dynmodels")]
+pub(crate) use writers::{
+    compile_answer, compile_fill, create_view, drop_view, inline_condition, inline_expr,
+    inline_query, routines, COLUMN_SLOT,
 };
+pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
@@ -133,11 +149,16 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
-#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[cfg(feature = "_axum")]
 pub(crate) use error::note_stale;
-#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
-pub(crate) use error::watch_stale;
-pub(crate) use error::{driver_message, from_driver, is_permission_denied};
+#[cfg(feature = "admin")]
+pub(crate) use error::ViolatedKey;
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use error::{broken_rule_here, watch_stale};
+pub(crate) use error::{
+    driver_message, from_driver, is_outage_driver, is_permission_denied, is_transient_driver,
+    retry_error,
+};
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};
@@ -170,9 +191,11 @@ pub(crate) use executor::atomic_request;
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::insert_or_ignore_tx;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use executor::lock_for_insert_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
-#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
+#[cfg(feature = "sse")]
 pub(crate) use executor::raw_write;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use executor::refuse_in_block;
@@ -197,22 +220,22 @@ pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::{commit_then, AfterCommit};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
-#[cfg(feature = "jobs-postgres")]
-pub(crate) use executor::{lock_for_insert_tx, write_on};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
-#[cfg(feature = "dyn_models")]
-pub(crate) use executor::rows_as_json_strict_on;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use executor::cells_as_json_strict_on;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
 // prefer `QuerySet<T>: FetcherPool<T>` as a bound.
+#[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+pub(crate) use executor::Cancel;
 pub use executor::{
     AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
     FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, RawRow, RawRows,
-    RetryOptions, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool,
-    __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
+    RetryError, RetryOptions, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting,
+    UpdaterPool, __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
     __rustango_in_batches, __rustango_require_join, atomic, atomic_retry, atomic_with,
     bulk_insert_pool, bulk_insert_tx, bulk_update_pool, column_takes, count_rows_pool, count_tx,
     delete_pool, delete_tx, explain_pool, fetch_aggregate_dict, fetch_aggregate_pool,
@@ -239,10 +262,18 @@ pub use executor::{
     MaybeSqliteScalar,
 };
 // For the framework modules that open joined writes or read through the executor.
+#[cfg(feature = "passwords")]
+pub(crate) use executor::one_row_as_json_on;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) use executor::run_on;
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin-staff",
+    feature = "jobs-postgres"
+))]
+pub(crate) use executor::RowRef;
 #[allow(unused_imports)]
 pub(crate) use executor::WriteTx;
-#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-pub(crate) use executor::{run_on, RowRef};
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
@@ -306,16 +337,20 @@ pub use mysql::MySql;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
-#[cfg(feature = "dyn_models")]
-pub(crate) use pool::tenant_schema_of;
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) use pool::within;
 pub(crate) use pool::PoolId;
-#[cfg(any(feature = "dyn_models", feature = "cache"))]
+#[cfg(any(feature = "_dynmodels", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use pool::STEP_TIMEOUT;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
+#[cfg(feature = "_dynmodels")]
+pub(crate) use pool::{tenant_of, tenant_schema_of};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

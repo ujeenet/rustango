@@ -141,7 +141,7 @@ async fn sse_in(
     // stricter than the endpoint next to it.
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&extensions, &headers);
     let Some(tenant) = crate::core::tenant::TenantSlug::of(&t.org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+        return super::auth::rpc_fault("tenant has no id");
     };
     jwt.bind_registry(t.registry());
     let authed = super::auth::authenticate_bearer_until(&jwt, t.pool(), &tenant, token, &ip);
@@ -475,12 +475,18 @@ fn agent_sse(
             let received = tokio::select! {
                 () = &mut expired => break,
                 _ = recheck.tick() => {
+                    let mut checked = Ok(true);
                     if let Some(t) = &token {
-                        if t.jwt.is_blacklisted(&agent.jti).await {
-                            break;
+                        match t.jwt.is_blacklisted(&agent.jti).await {
+                            Ok(true) => break,
+                            Ok(false) => {}
+                            Err(e) => checked = Err(e.to_string()),
                         }
                     }
-                    match live.check(&agent).await {
+                    if checked.is_ok() {
+                        checked = live.check(&agent).await.map_err(|e| e.to_string());
+                    }
+                    match checked {
                         Ok(true) => failed = 0,
                         Ok(false) => break,
                         // A DB blip must not drop every open stream: retry next tick.

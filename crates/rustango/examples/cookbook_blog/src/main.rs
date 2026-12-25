@@ -6,7 +6,7 @@ use cookbook_blog::{apps, settings};
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let settings = settings::load()?;
 
     rustango::manage::Cli::new()

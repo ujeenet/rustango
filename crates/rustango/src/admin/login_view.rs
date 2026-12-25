@@ -90,7 +90,15 @@ async fn login_form(
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
     let next = crate::auth::decorators::extract_next(&query);
     let error = query.get("sso_error").and_then(|c| sso_error_message(c));
-    login_page(&state, &extensions, &headers, error, false, next.as_deref()).await
+    login_page(
+        &state,
+        &extensions,
+        &headers,
+        error,
+        false,
+        (next.as_deref(), None),
+    )
+    .await
 }
 
 /// What the login page says for an SSO redirect's `?sso_error=` code.
@@ -113,9 +121,10 @@ async fn login_response(
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
     error: Option<&str>,
-    next: Option<&str>,
+    form: &LoginInput,
 ) -> Response {
-    login_page(state, extensions, headers, error, false, next).await
+    let typed = (form.next.as_deref(), Some(form.username.as_str()));
+    login_page(state, extensions, headers, error, false, typed).await
 }
 
 /// A `next` this admin's sign-in may land on, as on the tenant admin.
@@ -159,17 +168,18 @@ pub(super) async fn sso_totp_response(
     headers: &axum::http::HeaderMap,
     error: Option<&str>,
 ) -> Response {
-    login_page(state, extensions, headers, error, true, None).await
+    login_page(state, extensions, headers, error, true, (None, None)).await
 }
 
-/// `totp_step` renders only the code field, posting to the SSO step.
+/// `totp_step` renders only the code field, posting to the SSO step. A
+/// refused sign-in shows the `username` typed again, never the password.
 async fn login_page(
     state: &AppState,
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
     error: Option<&str>,
     totp_step: bool,
-    next: Option<&str>,
+    (next, username): (Option<&str>, Option<&str>),
 ) -> Response {
     use crate::forms::csrf;
     // Under `protect_with_csrf` the outer layer already chose the token (#2131).
@@ -178,7 +188,7 @@ async fn login_page(
         None => csrf::ensure_token_under_layer(headers, extensions),
     };
     let csrf_input = csrf::csrf_input_html(&token);
-    let html = render_login_form(state, error, &csrf_input, totp_step, next).await;
+    let html = render_login_form(state, error, &csrf_input, totp_step, (next, username)).await;
     let mut resp = Html(html).into_response();
     if let Some(cookie) = set_cookie {
         if let Ok(v) = HeaderValue::from_str(&cookie) {
@@ -193,7 +203,7 @@ async fn render_login_form(
     error: Option<&str>,
     csrf_input: &str,
     totp_step: bool,
-    next: Option<&str>,
+    (next, username): (Option<&str>, Option<&str>),
 ) -> String {
     let admin_prefix = &state.config.admin_prefix;
     // One SSO button per enabled `SsoProvider` row.
@@ -219,7 +229,7 @@ async fn render_login_form(
     let login_facts = super::login_facts::LoginFacts {
         two_factor: Some(cfg!(feature = "totp")),
         sso_providers: sso_providers_json.as_array().map_or(0, Vec::len),
-        secure_cookie: state.config.secure_cookies,
+        secure_cookie: state.config.secure_cookies(),
     };
     let mut ctx = serde_json::json!({
         "title": "Sign in",
@@ -231,6 +241,7 @@ async fn render_login_form(
         "totp_step": totp_step,
         "next": admin_next(state, next),
         "error": error,
+        "username": username,
         "csrf_input": csrf_input,
         "sso_enabled": sso_enabled,
         "sso_providers": sso_providers_json,
@@ -291,12 +302,15 @@ async fn login_submit(
     headers: axum::http::HeaderMap,
     crate::http::Form(form): crate::http::Form<LoginInput>,
 ) -> Response {
-    use crate::auth::login_throttle::{LoginRefused, LoginScope};
+    use crate::auth::login_throttle::{LoginDoor, LoginRefused, LoginScope};
     use crate::orm::signals::auth::{
-        meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
-        UserLoggedInContext, UserLoginFailedContext,
+        meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
     };
-    let meta = meta_from_parts(&extensions, &headers, Some("/login"));
+    let door = LoginDoor {
+        source: "admin",
+        request: meta_from_parts(&extensions, &headers, Some("/login")),
+        tenant: state.config.tenant.clone(),
+    };
 
     let Some(secret) = state.config.session_secret.clone() else {
         return (
@@ -319,19 +333,16 @@ async fn login_submit(
             &extensions,
             &headers,
             Some("Your session expired or the form was invalid. Please try again."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
 
     // Rate limits and the account lock, before the lookup, so the
     // answer is the same whether or not the username exists.
-    let mut attempt = match crate::auth::login_throttle::shared()
-        .begin(&LoginScope::Admin, &ip, &form.username)
-        .await
-    {
+    let mut attempt = match door.begin(&LoginScope::Admin, &ip, &form.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
 
     // Schema-driven lookup: the bare admin compiles without `tenancy`,
@@ -367,20 +378,14 @@ async fn login_submit(
             return LoginRefused::Busy.into_response();
         }
         attempt.failed().await;
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::InvalidCredentials,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return login_response(
             &state,
             &extensions,
             &headers,
             Some("Invalid credentials."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     };
@@ -388,8 +393,11 @@ async fn login_submit(
         .get("username")
         .and_then(|v| v.as_str())
         .unwrap_or(form.username.as_str());
-    if let Err(refused) = attempt.resolve(stored_name).await {
-        return refused.into_response();
+    if let Err(refused) = door
+        .resolve(&mut attempt, &form.username, stored_name)
+        .await
+    {
+        return refused;
     }
     let id = row.get("id").and_then(|v| v.as_i64()).unwrap_or_default();
     let stored_hash = row
@@ -406,7 +414,10 @@ async fn login_submit(
     // take the same time.
     let (password_ok, upgrade) =
         match crate::auth::passwords::verify_login(&form.password, stored_hash).await {
-            Ok(outcome) => (outcome.is_match(), outcome.rehash().map(str::to_owned)),
+            Ok(outcome) => (
+                outcome.is_match(),
+                crate::auth::passwords::Upgrade::of(&outcome, &form.password),
+            ),
             Err(crate::auth::passwords::PasswordError::Busy) => {
                 return LoginRefused::Busy.into_response()
             }
@@ -414,19 +425,26 @@ async fn login_submit(
         };
     // Only after a right password, so the refusal reads as a wrong one.
     #[cfg(feature = "sso")]
-    let password_ok = password_ok
-        && crate::auth::sso::lifecycle::admin_password_allowed(&state.pool, id, is_superuser).await;
+    let password_ok = match password_ok {
+        false => false,
+        true => {
+            use crate::auth::sso::lifecycle::admin_password_rules;
+            match admin_password_rules(&state.pool, id, is_superuser).await {
+                Ok(allowed) => allowed,
+                Err(e) => {
+                    return crate::http::api_errors::ApiError::page_outage(
+                        "admin sign-in rules",
+                        &e,
+                    )
+                }
+            }
+        }
+    };
 
     if !is_active {
         attempt.failed().await;
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::Inactive,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::Inactive)
+            .await;
         // Do **not** reveal that the account exists but is disabled.
         // Use the same generic message as unknown user or wrong
         // password, so the form cannot be used to enumerate accounts.
@@ -436,26 +454,20 @@ async fn login_submit(
             &extensions,
             &headers,
             Some("Invalid credentials."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
     if !password_ok {
         attempt.failed().await;
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::InvalidCredentials,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return login_response(
             &state,
             &extensions,
             &headers,
             Some("Invalid credentials."),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
@@ -472,39 +484,27 @@ async fn login_submit(
         let enrolled = match super::totp_store::confirmed_secret_checked(&state.pool, id).await {
             Ok(secret) => secret,
             Err(e) => {
-                tracing::error!(
-                    target: "rustango::admin",
-                    user_id = id,
-                    error = %e,
-                    "cannot read the TOTP device; refusing the login rather \
-                     than treating it as no second factor",
+                attempt.prompted().await;
+                return crate::http::api_errors::ApiError::page_outage(
+                    "reading the TOTP device",
+                    &e,
                 );
-                send_user_login_failed(UserLoginFailedContext {
-                    source: "admin",
-                    attempted_username: Some(form.username.clone()),
-                    reason: AuthFailureReason::InvalidCredentials,
-                    request: meta.clone(),
-                    tenant: state.config.tenant.clone(),
-                })
-                .await;
-                return login_response(
-                    &state,
-                    &extensions,
-                    &headers,
-                    Some("Invalid credentials."),
-                    form.next.as_deref(),
-                )
-                .await;
             }
         };
         if let Some(totp_secret) = enrolled {
             let code = form.totp_code.as_deref().unwrap_or("").trim();
-            // Single use: a replayed code fails like a wrong one. A
-            // store error fails closed.
-            let accepted = !code.is_empty()
-                && super::totp_store::redeem_code(&state.pool, id, &totp_secret, code)
-                    .await
-                    .unwrap_or(false);
+            // Single use: a replayed code fails like a wrong one.
+            let redeem = super::totp_store::redeem_code(&state.pool, id, &totp_secret, code);
+            let accepted;
+            (attempt, accepted) = match attempt.check_code(code, redeem).await {
+                Ok(checked) => checked,
+                Err(e) => {
+                    return crate::http::api_errors::ApiError::page_outage(
+                        "redeeming a sign-in code",
+                        &e,
+                    )
+                }
+            };
             if !accepted {
                 // A wrong code counts; a missing one is just the prompt
                 // and spends no limit tokens (#1748).
@@ -515,20 +515,14 @@ async fn login_submit(
                     let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
                     account_audit_as(&state, id, source, "totp_failed").await;
                 }
-                send_user_login_failed(UserLoginFailedContext {
-                    source: "admin",
-                    attempted_username: Some(form.username.clone()),
-                    reason: AuthFailureReason::InvalidCredentials,
-                    request: meta.clone(),
-                    tenant: state.config.tenant.clone(),
-                })
-                .await;
+                door.failed(&form.username, AuthFailureReason::InvalidCredentials)
+                    .await;
                 return login_response(
                     &state,
                     &extensions,
                     &headers,
                     Some("Enter the 6-digit code from your authenticator app."),
-                    form.next.as_deref(),
+                    &form,
                 )
                 .await;
             }
@@ -538,20 +532,14 @@ async fn login_submit(
     // The right credential: the counter clears, but no cookie without access.
     attempt.succeeded().await;
     if let Err(refused) = sign_in_access(&state, id, is_superuser).await {
-        send_user_login_failed(UserLoginFailedContext {
-            source: "admin",
-            attempted_username: Some(form.username.clone()),
-            reason: AuthFailureReason::NoAccess,
-            request: meta.clone(),
-            tenant: state.config.tenant.clone(),
-        })
-        .await;
+        door.failed(&form.username, AuthFailureReason::NoAccess)
+            .await;
         return login_response(
             &state,
             &extensions,
             &headers,
             Some(&refused.message()),
-            form.next.as_deref(),
+            &form,
         )
         .await;
     }
@@ -577,7 +565,7 @@ async fn login_submit(
         "{name}={val}; Path=/; HttpOnly; SameSite=Lax{secure}",
         name = SESSION_COOKIE,
         val = cookie_value,
-        secure = if state.config.secure_cookies {
+        secure = if state.config.secure_cookies() {
             "; Secure"
         } else {
             ""
@@ -600,7 +588,7 @@ async fn login_submit(
         user_id: id,
         username: form.username.clone(),
         is_superuser,
-        request: meta,
+        request: door.request,
         tenant: state.config.tenant.clone(),
     })
     .await;
@@ -661,12 +649,10 @@ async fn change_password_submit(
     // can be verified before the hash is replaced.
     let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
     let select = SelectQuery::by_pk(AdminUser::SCHEMA, "id", SqlValue::I64(user_id));
-    let row = crate::sql::select_one_row_as_json(&select, &fields, &state.pool)
-        .await
-        .ok()
-        .flatten();
-    let Some(row) = row else {
-        return (StatusCode::UNAUTHORIZED, "user not found").into_response();
+    let row = match crate::sql::select_one_row_as_json(&select, &fields, &state.pool).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return (StatusCode::UNAUTHORIZED, "user not found").into_response(),
+        Err(e) => return crate::http::api_errors::ApiError::page_fault("change password", &e),
     };
     let stored_hash = row
         .get("password_hash")
@@ -781,7 +767,7 @@ async fn change_password_submit(
             "{name}={val}; Path=/; HttpOnly; SameSite=Lax{secure}",
             name = SESSION_COOKIE,
             val = cookie_value,
-            secure = if state.config.secure_cookies {
+            secure = if state.config.secure_cookies() {
                 "; Secure"
             } else {
                 ""
@@ -877,7 +863,12 @@ async fn totp_enroll_form(state: AppState) -> Response {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
     let _ = super::totp_store::ensure_table(&state.pool).await;
-    let device = super::totp_store::device(&state.pool, user_id).await;
+    let device = match super::totp_store::device_checked(&state.pool, user_id).await {
+        Ok(device) => device,
+        Err(e) => {
+            return crate::http::api_errors::ApiError::page_outage("reading the TOTP device", &e)
+        }
+    };
     // A re-enroll's pending key is shown only in the reset response, so
     // a session alone cannot read it back (#1756).
     if device.as_ref().is_some_and(|d| d.confirmed) {
@@ -892,15 +883,8 @@ async fn totp_enroll_form(state: AppState) -> Response {
         Some(s) => s,
         None => {
             let s = crate::auth::totp::TotpSecret::generate();
-            if super::totp_store::start_enrollment(&state.pool, user_id, &s)
-                .await
-                .is_err()
-            {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "could not start enrollment",
-                )
-                    .into_response();
+            if let Err(e) = super::totp_store::start_enrollment(&state.pool, user_id, &s).await {
+                return crate::http::api_errors::ApiError::page_fault("TOTP enrolment", &e);
             }
             s
         }
@@ -946,13 +930,13 @@ async fn totp_reenroll(
         _ => None,
     };
     settle_code(attempt, ok, code).await;
-    let refused = match started {
-        Ok(Reenroll::Refused) => Some("Enter a current code from your authenticator to re-enroll."),
-        Ok(_) => None,
-        Err(_) => Some("Could not start re-enrollment — please try again."),
-    };
-    if let Some(msg) = refused {
-        return Html(render_totp_enroll(state, true, "", "", Some(msg), None)).into_response();
+    match started {
+        Ok(Reenroll::Refused) => {
+            let msg = "Enter a current code from your authenticator to re-enroll.";
+            return Html(render_totp_enroll(state, true, "", "", Some(msg), None)).into_response();
+        }
+        Ok(_) => {}
+        Err(e) => return crate::http::api_errors::ApiError::page_outage("TOTP re-enrolment", &e),
     }
     let otpauth = enroll_otpauth(state, &session.username, &s);
     Html(render_totp_enroll(
@@ -999,7 +983,13 @@ async fn totp_enroll_submit(
     }
 
     // Confirm: verify the submitted code against the pending secret.
-    let device = super::totp_store::device(&state.pool, user_id).await;
+    let device = match super::totp_store::device_checked(&state.pool, user_id).await {
+        Ok(device) => device,
+        Err(e) => {
+            attempt.prompted().await;
+            return crate::http::api_errors::ApiError::page_outage("reading the TOTP device", &e);
+        }
+    };
     let reenroll = device.as_ref().is_some_and(|d| d.confirmed);
     let pending = device
         .as_ref()
@@ -1018,16 +1008,21 @@ async fn totp_enroll_submit(
     };
     // Confirms and redeems in one write, so the confirming code cannot
     // sign in again and a failed write does not burn it.
-    let confirmed = if code.is_empty() {
-        Ok(false)
-    } else {
-        super::totp_store::confirm_with_code(&state.pool, user_id, &secret, code).await
+    let confirm = super::totp_store::confirm_with_code(&state.pool, user_id, &secret, code);
+    let (attempt, confirmed) = match attempt.check_code(code, confirm).await {
+        Ok(checked) => checked,
+        Err(e) => {
+            return crate::http::api_errors::ApiError::page_outage(
+                "confirming a TOTP enrolment",
+                &e,
+            )
+        }
     };
-    settle_code(attempt, confirmed.as_ref().ok().copied(), code).await;
-    if matches!(confirmed, Ok(false)) && !code.is_empty() {
+    settle_code(attempt, Some(confirmed), code).await;
+    if !confirmed && !code.is_empty() {
         totp_audit(&state, &session, user_id, "totp_failed").await;
     }
-    if matches!(confirmed, Ok(false)) {
+    if !confirmed {
         // Never echo a re-enroll's key: that would hand it to any session.
         let (key, otpauth) = if reenroll {
             (String::new(), String::new())
@@ -1041,17 +1036,6 @@ async fn totp_enroll_submit(
             &key,
             &otpauth,
             Some("That code didn't match. Try again."),
-            None,
-        ))
-        .into_response();
-    }
-    if confirmed.is_err() {
-        return Html(render_totp_enroll(
-            &state,
-            false,
-            "",
-            "",
-            Some("Could not save — please try again."),
             None,
         ))
         .into_response();
@@ -1130,18 +1114,16 @@ async fn totp_disable_submit(
         }
         Err(e) => {
             settle_code(attempt, None, code).await;
-            tracing::warn!(target: "rustango::admin", error = %e, "totp disable lookup");
-            return page(
-                Some("Could not read your device — please try again."),
-                None,
-                true,
-            );
+            return crate::http::api_errors::ApiError::page_outage("reading the TOTP device", &e);
         }
     };
-    let ok = !code.is_empty()
-        && redeem_in::<AdminTotp>(&state.pool, user_id, &device, code, false)
-            .await
-            .unwrap_or(false);
+    let redeem = redeem_in::<AdminTotp>(&state.pool, user_id, &device, code, false);
+    let (attempt, ok) = match attempt.check_code(code, redeem).await {
+        Ok(checked) => checked,
+        Err(e) => {
+            return crate::http::api_errors::ApiError::page_outage("redeeming a TOTP code", &e)
+        }
+    };
     settle_code(attempt, Some(ok), code).await;
     if !ok {
         if !code.is_empty() {
@@ -1163,8 +1145,7 @@ async fn totp_disable_submit(
             )
         }
         Err(e) => {
-            tracing::warn!(target: "rustango::admin", error = %e, "totp disable");
-            return page(Some("Could not save — please try again."), None, true);
+            return crate::http::api_errors::ApiError::page_outage("removing a TOTP device", &e)
         }
     }
     totp_audit(&state, &session, user_id, "totp_disable").await;
@@ -1196,28 +1177,28 @@ async fn logout_submit(
             GateCheck::Live {
                 sessions_revoked_at,
                 ..
-            } => crate::auth::signed_cookie::revoke_sessions::<AdminUser>(
-                &state.pool,
-                auth.user_id,
-                sessions_revoked_at,
-                auth.iat,
-            )
-            .await
-            .map_err(|e| e.to_string()),
+            } => {
+                crate::auth::signed_cookie::revoke_sessions::<AdminUser>(
+                    &state.pool,
+                    auth.user_id,
+                    sessions_revoked_at,
+                    auth.iat,
+                )
+                .await
+            }
             GateCheck::Reject => Ok(()),
             // Never report a logout that did not happen.
-            GateCheck::DbError => Err("session lookup failed".to_owned()),
+            GateCheck::DbError(e) => Err(e),
         };
         if let Err(e) = revoked {
-            tracing::warn!(target: "rustango::admin", error = %e, "logout revoke failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "logout failed").into_response();
+            return crate::http::api_errors::ApiError::page_fault("logout", &e);
         }
     }
 
     let cookie = format!(
         "{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
         name = SESSION_COOKIE,
-        secure = if state.config.secure_cookies {
+        secure = if state.config.secure_cookies() {
             "; Secure"
         } else {
             ""
@@ -1286,12 +1267,11 @@ pub(crate) async fn require_session(
             // Row found + fingerprint matches: trust the LIVE flag.
             GateCheck::Live { is_superuser, .. } => session.is_superuser = is_superuser,
             // DB error: fail closed, but keep the cookie for a retry.
-            GateCheck::DbError => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "admin temporarily unavailable",
+            GateCheck::DbError(e) => {
+                return crate::http::error_pages::with_page_words(
+                    crate::http::api_errors::ApiError::outage("admin session check", e)
+                        .into_response(),
                 )
-                    .into_response()
             }
         }
         let grant = admin_access(
@@ -1489,7 +1469,7 @@ enum GateCheck {
     /// account deactivated.
     Reject,
     /// The live state could not be read; the caller fails closed.
-    DbError,
+    DbError(crate::sql::ExecError),
 }
 
 /// The row's logout cut-off; `Err` when it is set but unreadable.
@@ -1553,7 +1533,7 @@ async fn live_check(
             }
         }
         Ok(None) => GateCheck::Reject, // user deleted
-        Err(_) => GateCheck::DbError,
+        Err(e) => GateCheck::DbError(e),
     }
 }
 
@@ -1587,11 +1567,11 @@ mod tests {
         config.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
             vec![7u8; 32],
         ));
-        AppState {
+        AppState::new(
             pool,
-            config: Arc::new(config),
-            grant: super::super::access::AdminGrant::none(),
-        }
+            Arc::new(config),
+            super::super::access::AdminGrant::none(),
+        )
     }
 
     /// The TOTP page links only the stylesheet the admin serves.
@@ -1691,11 +1671,11 @@ mod outer_csrf_tests {
         config.session_secret = Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
             vec![7u8; 32],
         ));
-        let state = AppState {
+        let state = AppState::new(
             pool,
-            config: Arc::new(config),
-            grant: super::super::access::AdminGrant::none(),
-        };
+            Arc::new(config),
+            super::super::access::AdminGrant::none(),
+        );
         let app = public_router(state).layer(with_config(CsrfConfig {
             cookie_name: "outer_csrf".into(),
             ..CsrfConfig::default()
@@ -1750,6 +1730,8 @@ mod outer_csrf_tests {
             .unwrap();
         let body = String::from_utf8_lossy(&body);
         assert!(body.contains("Invalid credentials."), "{body}");
+        assert!(body.contains(r#"value="nobody""#), "{body}");
+        assert!(!body.contains(r#"value="wrong""#), "{body}");
     }
 }
 

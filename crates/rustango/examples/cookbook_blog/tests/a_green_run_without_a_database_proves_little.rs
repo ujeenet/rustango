@@ -1,7 +1,7 @@
 //! Guard: a green run with no `DATABASE_URL` must not look like a real one.
 //!
 //! Most chapter suites open with `let Some(pool) = pool().await else { return };`
-//! and `pool()` is `std::env::var("DATABASE_URL").ok()?`. With no database the
+//! and `pool()` is `rustango::env::database_url_from_env().ok()?`. With no database the
 //! test returns immediately and libtest counts it **passed** — so the whole
 //! crate reports the same pass count either way and a reader cannot tell the
 //! two runs apart from the result line.
@@ -40,9 +40,9 @@ fn suites_that_need_a_database() -> Vec<String> {
                 return None;
             }
             let body = fs::read_to_string(&path).ok()?;
-            // `DATABASE_URL` alone is not enough — a suite may name it in a
+            // `database_url_from_env` alone is not enough — a suite may name it in a
             // doc comment. The silent-skip idiom is what makes it evaporate.
-            (body.contains("DATABASE_URL") && body.contains(SILENT_SKIP)).then_some(name)
+            (body.contains("database_url_from_env") && body.contains(SILENT_SKIP)).then_some(name)
         })
         .collect();
     found.sort();
@@ -62,7 +62,7 @@ fn the_database_backed_chapters_actually_ran() {
          it matching nothing: it would pass forever.",
     );
 
-    if std::env::var("DATABASE_URL").is_ok() {
+    if rustango::env::database_url_from_env().is_ok() {
         return;
     }
 

@@ -619,6 +619,88 @@ async fn viewset_org_creates_racing_for_a_host_one_wins(pool: &Pool) {
     }
 }
 
+/// Turn tenant `id` off, with the run that made it in `state`.
+async fn half_made(pool: &Pool, slug: &str, id: i64, state: &str) {
+    use rustango::sql::UpdaterPool as _;
+    use rustango::tenancy::provision_store::{attach_org, open_run, ProvisioningRun};
+    let run = open_run(pool, slug, "database", "sqlite", None, Some("test"), None)
+        .await
+        .expect("open run")
+        .id
+        .get()
+        .copied()
+        .unwrap();
+    attach_org(pool, run, id).await.expect("link");
+    ProvisioningRun::objects()
+        .where_(ProvisioningRun::id.eq(run))
+        .update()
+        .set("state", state)
+        .execute(pool)
+        .await
+        .expect("state");
+    Org::objects()
+        .where_(Org::id.eq(id))
+        .update()
+        .set("active", false)
+        .execute(pool)
+        .await
+        .expect("inactive");
+}
+
+/// A tenant whose create failed or still runs is not put live by the admin
+/// form or by REST; every other edit of it works.
+async fn a_half_made_tenant_is_not_activated(pool: &Pool) {
+    for (state, why) in [
+        ("failed", "left inactive by failed provision run"),
+        ("running", "has not finished"),
+    ] {
+        let slug = name(pool, state);
+        let id = org(pool, &slug).await;
+        half_made(pool, &slug, id, state).await;
+
+        let uri = format!("/rustango_orgs/{id}");
+        let (status, html) = send(pool, Method::POST, &uri, org_form(&slug, "", "", "")).await;
+        assert!(html.contains(why), "admin, {state}: {status}: {html}");
+        assert!(
+            !org_named(pool, &slug).await.unwrap().active,
+            "admin, {state}"
+        );
+
+        let uri = format!("/orgs/{id}");
+        let live = serde_json::json!({"active": true});
+        let (status, text) = api(pool, Method::PATCH, &uri, live).await;
+        assert_eq!(status, StatusCode::CONFLICT, "REST, {state}: {text}");
+        assert!(text.contains(why), "REST, {state}: {text}");
+        assert!(
+            !org_named(pool, &slug).await.unwrap().active,
+            "REST, {state}"
+        );
+
+        let named = serde_json::json!({"display_name": "Renamed"});
+        let (status, text) = api(pool, Method::PATCH, &uri, named).await;
+        assert!(status.is_success(), "{status}: {text}");
+        let row = org_named(pool, &slug).await.unwrap();
+        assert_eq!((row.display_name.as_str(), row.active), ("Renamed", false));
+    }
+}
+
+/// A finished tenant someone turned off comes back on both ways.
+async fn a_finished_tenant_is_activated(pool: &Pool) {
+    let slug = name(pool, "done");
+    let id = org(pool, &slug).await;
+    half_made(pool, &slug, id, "succeeded").await;
+    let form = org_form(&slug, "", "", "");
+    let (status, html) = send(pool, Method::POST, &format!("/rustango_orgs/{id}"), form).await;
+    assert!(status.is_redirection(), "{status}: {html}");
+    assert!(org_named(pool, &slug).await.unwrap().active);
+
+    half_made(pool, &slug, id, "succeeded").await;
+    let live = serde_json::json!({"active": true});
+    let (status, text) = api(pool, Method::PATCH, &format!("/orgs/{id}"), live).await;
+    assert!(status.is_success(), "{status}: {text}");
+    assert!(org_named(pool, &slug).await.unwrap().active);
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -638,5 +720,7 @@ tri_dialect_test! {
         admin_and_cli_racing_for_a_prefix_one_wins,
         admin_org_edit_keeps_a_legacy_console_prefix,
         console_edit_keeps_a_legacy_console_prefix,
+        a_half_made_tenant_is_not_activated,
+        a_finished_tenant_is_activated,
     ],
 }

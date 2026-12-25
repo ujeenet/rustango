@@ -11,6 +11,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
 use serde_json::Value;
 use tera::Tera;
@@ -138,6 +139,57 @@ pub struct Mark {
 }
 rustango::register_object_permission!("tvop_mark", "change", change);
 
+/// Named by a credential, and by a field only the admin form marks secret.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_token", app = "tvop", display = "api_key")]
+pub struct Token {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub api_key: String,
+}
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "tvop_door",
+    app = "tvop",
+    display = "code",
+    admin(formfield_overrides = "code:password")
+)]
+pub struct Door {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub code: String,
+}
+/// `badge`, not `token`: a list leaves a column with a credential's name out.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_visit", app = "tvop")]
+pub struct Visit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub badge: ForeignKey<Token>,
+    pub door: ForeignKey<Door>,
+}
+/// Its primary key has a credential's name, so no field may name a row.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_vault", app = "tvop", display = "api_key")]
+pub struct Vault {
+    #[rustango(primary_key, max_length = 16)]
+    pub token: String,
+    #[rustango(max_length = 32)]
+    pub api_key: String,
+}
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_deposit", app = "tvop")]
+pub struct Deposit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 16)]
+    pub vault: ForeignKey<Vault, String>,
+    #[rustango(max_length = 16, related_name = "+")]
+    pub spare: Option<ForeignKey<Vault, String>>,
+}
+
 /// A field stored under another column name.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tvop_alias", app = "tvop")]
@@ -160,6 +212,13 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Pin::SCHEMA.table).await;
     rustango::testkit::matrix::drop_table(pool, Reply::SCHEMA.table).await;
     rustango::testkit::matrix::drop_table(pool, Mark::SCHEMA.table).await;
+    rustango::testkit::matrix::drop_table(pool, Visit::SCHEMA.table).await;
+    rustango::testkit::matrix::fresh_table::<Token>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Door>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Visit>(pool).await;
+    rustango::testkit::matrix::drop_table(pool, Deposit::SCHEMA.table).await;
+    rustango::testkit::matrix::fresh_table::<Vault>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Deposit>(pool).await;
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
     rustango::testkit::matrix::fresh_table::<Reply>(pool).await;
     rustango::testkit::matrix::fresh_table::<Mark>(pool).await;
@@ -189,6 +248,14 @@ fn app(pool: &Pool) -> axum::Router {
         (
             "pins.html",
             r#"{% for r in object_list %}{{ r.note_display | default(value="-") }};{% endfor %}"#,
+        ),
+        (
+            "visits.html",
+            "{% for r in object_list %}{{ r.badge_display }},{{ r.door_display }};{% endfor %}",
+        ),
+        (
+            "deposits.html",
+            r#"{% for r in object_list %}{{ r.vault_display }},{{ r.spare_display | default(value="-") }};{% endfor %}"#,
         ),
     ])
     .unwrap();
@@ -248,6 +315,20 @@ fn app(pool: &Pool) -> axum::Router {
             .template("pins.html")
             .with_fk_display(true)
             .router("/pins", t.clone(), pool.clone()),
+    )
+    .merge(
+        ListView::for_model(Visit::SCHEMA)
+            .allow_anonymous()
+            .template("visits.html")
+            .with_fk_display(true)
+            .router("/visits", t.clone(), pool.clone()),
+    )
+    .merge(
+        ListView::for_model(Deposit::SCHEMA)
+            .allow_anonymous()
+            .template("deposits.html")
+            .with_fk_display(true)
+            .router("/deposits", t.clone(), pool.clone()),
     )
     .merge(
         CreateView::for_model(Pin::SCHEMA, &["note"])
@@ -341,6 +422,75 @@ fn app(pool: &Pool) -> axum::Router {
             .bulk_actions(true)
             .router("/posts", t, pool.clone()),
     )
+}
+
+/// A browser gets a missing, hidden or refused row and a bad request as an
+/// error page, with the status and no more than the JSON says; an API client
+/// keeps the JSON.
+async fn a_browser_gets_a_page_for_every_refusal(pool: &Pool) {
+    use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+    let ids = notes(pool, &["hidden-a", "locked-b", "keep-c"]).await;
+    let (hidden, locked, keep) = (ids[0], ids[1], ids[2]);
+    let missing = keep + 1000;
+    let bare = app(pool);
+    let app = app(pool).error_pages(ErrorPagesLayer::new().navigation_only());
+    let ask = |app: &axum::Router, method: Method, uri: &str, body: &str, accept: &str| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ACCEPT, accept)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("rustango_csrf={CSRF}"))
+            .body(Body::from(format!("_csrf={CSRF}&{body}")))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+    let (get, post) = (Method::GET, Method::POST);
+    let (gone, no) = (StatusCode::NOT_FOUND, StatusCode::FORBIDDEN);
+    let mut pages = Vec::new();
+    for (method, uri, form, want) in [
+        (&get, format!("/notes/{missing}"), "", gone),
+        (&get, format!("/notes/{hidden}"), "", gone),
+        (&get, "/notes/no-key".to_owned(), "", gone),
+        (&get, format!("/notes/{hidden}/edit"), "", gone),
+        (&get, format!("/notes/{locked}/edit"), "", no),
+        (&post, format!("/notes/{hidden}/edit"), "title=x", gone),
+        (&post, format!("/notes/{locked}/edit"), "title=x", no),
+        (&get, format!("/notes/{keep}/delete"), "", no),
+        (&post, format!("/notes/{missing}/delete"), "", gone),
+        (&post, format!("/notes/{keep}/delete"), "", no),
+        (&post, "/notes/new".to_owned(), "title=noadd", no),
+        (
+            &post,
+            "/notes".to_owned(),
+            "action=nope&_selected_action=1",
+            StatusCode::BAD_REQUEST,
+        ),
+        (&get, "/capped".to_owned(), "", StatusCode::BAD_REQUEST),
+    ] {
+        let at = format!("{method} {uri}");
+        let (status, page) = ask(&app, method.clone(), &uri, form, "text/html").await;
+        assert_eq!(status, want, "{at}: {page}");
+        assert!(page.contains("<!doctype html>"), "{at}: {page}");
+        for secret in ["hidden-a", "locked-b", "keep-c", "tvop_"] {
+            assert!(!page.contains(secret), "{at}: {page}");
+        }
+        let (status, json) = ask(&app, method.clone(), &uri, form, "application/json").await;
+        let plain = ask(&bare, method.clone(), &uri, form, "text/html").await;
+        assert_eq!((status, &json), (plain.0, &plain.1), "{at}");
+        assert_eq!(status, want, "{at}");
+        assert!(serde_json::from_str::<Value>(&json).is_ok(), "{at}: {json}");
+        pages.push(page.replace(&uri, ""));
+    }
+    assert_eq!(pages[0], pages[1], "a hidden row looks like a missing one");
 }
 
 /// The `touch` action: retitles the rows it is handed.
@@ -531,6 +681,56 @@ async fn lists_and_bulk_actions_skip_hidden_rows(pool: &Pool) {
     }
     let (_, body) = send(&app, Method::GET, "/pins", "").await;
     assert_eq!(body, "-;open-c;");
+}
+
+/// A foreign key named by a secret shows the target's key instead.
+async fn a_secret_never_becomes_an_fk_display(pool: &Pool) {
+    let mut token = Token {
+        id: Auto::default(),
+        api_key: "s3cret".into(),
+    };
+    token.insert(pool).await.expect("seed token");
+    let mut door = Door {
+        id: Auto::default(),
+        code: "s3cret".into(),
+    };
+    door.insert(pool).await.expect("seed door");
+    let (token, door) = (*token.id.get().expect("pk"), *door.id.get().expect("pk"));
+    let mut v = Visit {
+        id: Auto::default(),
+        badge: ForeignKey::new(token),
+        door: ForeignKey::new(door),
+    };
+    v.insert(pool).await.expect("seed visit");
+    let (_, body) = send(&app(pool), Method::GET, "/visits", "").await;
+    assert_eq!(body, format!("{token},{door};"));
+}
+
+/// With no field left to name the row, the page still renders, but the
+/// display is a fixed text, not the key, and costs no query.
+async fn an_fk_to_a_secret_key_still_has_a_display(pool: &Pool) {
+    Vault {
+        token: "live-tok-7f3a".into(),
+        api_key: "s3cret".into(),
+    }
+    .insert(pool)
+    .await
+    .expect("seed vault");
+    let mut d = Deposit {
+        id: Auto::default(),
+        vault: ForeignKey::new("live-tok-7f3a".to_owned()),
+        spare: None,
+    };
+    d.insert(pool).await.expect("seed deposit");
+    let (body, queries) = QueryCounter::scope(async {
+        let (status, body) = send(&app(pool), Method::GET, "/deposits", "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        (body, QueryCounter::current())
+    })
+    .await;
+    assert!(!body.contains("live-tok-7f3a"), "{body}");
+    assert_eq!(body, "set,-;");
+    assert_eq!(queries, 2, "the rows and their count");
 }
 
 /// A queryset scope narrows every template view.
@@ -1019,7 +1219,10 @@ tri_dialect_test!(
         a_form_fk_to_a_hidden_target_is_refused,
         a_hooked_bulk_action_matches_uuid_keys,
         item_views_hide_with_404_and_refuse_with_403,
+        a_browser_gets_a_page_for_every_refusal,
         lists_and_bulk_actions_skip_hidden_rows,
+        a_secret_never_becomes_an_fk_display,
+        an_fk_to_a_secret_key_still_has_a_display,
         a_queryset_scope_narrows_template_views,
     ],
 );

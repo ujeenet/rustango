@@ -1,0 +1,43 @@
+<style nonce="">
+.empty-note { padding-bottom: 0; }
+.empty-note + .form-grid { padding-top: var(--rg-s4); }
+.dyn-line + .dyn-line { padding-top: var(--rg-s4); border-top: 1px solid var(--rg-border); }
+.form-grid + .card-body { padding-top: 0; }
+ul.card-body { margin: 0; padding: var(--rg-s4) var(--rg-s5) var(--rg-s4) calc(var(--rg-s5) + 1em); }
+ul.now-list { list-style: none; padding-left: var(--rg-s5); }
+ul.card-body li + li { margin-top: var(--rg-s2); }
+p.card-body { margin: 0; }
+.formula-box { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--rg-s4); }
+.formula-box textarea { width: 100%; }
+.formula-help { font-size: .9em; }
+.formula-help ul { list-style: none; margin: var(--rg-s2) 0; padding: 0; max-height: 14rem; overflow: auto; }
+.formula-help li { padding: 2px 0; }
+.formula-help summary { cursor: pointer; }
+.formula-wrong { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--rg-s2) 0 0; }
+.formula-look { grid-column: 1 / -1; }
+@media (max-width: 700px) { .formula-box { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+<div class="error error-summary" role="alert"><div>No &lt;b&gt;.</div></div>
+
+<form method="post" action="/admin/ud_t/__data/import" enctype="multipart/form-data" class="change-form">
+
+<fieldset class="form-fieldset">
+  <legend>Import into &lt;b&gt;</legend>
+  <p class="help-text empty-note">Choose a CSV file, such as one saved by a spreadsheet. Its first line has the names of the columns. Nothing is saved yet: you look at the rows first.</p>
+  <div class="form-grid">
+    <div class="field f-6"><div class="field-head"><label for="file">File</label></div><input type="file" id="file" name="file" required accept=".csv,.tsv,.txt,text/csv"><p class="help-text">At most 20 MB.</p></div>
+    <div class="field"><div class="action-row"><button type="submit" class="btn btn-primary">Upload</button> <a class="btn btn-ghost" href="/admin/ud_t">Cancel</a></div></div>
+  </div>
+</fieldset>
+</form>
+
+
+<section class="card list-card" aria-label="Your last imports">
+  <div class="card-head"><h2>Your last imports</h2></div>
+  <div class="table-wrap"><table class="table list-table">
+  <thead><tr><th scope="col">File</th><th scope="col">When</th><th scope="col">State</th></tr></thead>
+  <tbody><tr><td data-label="File"><a href="/">&lt;b&gt;</a></td><td data-label="When">now</td><td data-label="State">Done</td></tr></tbody>
+  </table></div>
+</section>
+

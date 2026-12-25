@@ -327,6 +327,11 @@ impl SignInPolicy {
     /// # Errors
     /// The first rule `identity` fails.
     pub fn check(&self, identity: &Identity) -> Result<(), Refusal> {
+        self.check_vouched(identity, false)
+    }
+
+    /// [`Self::check`] where `vouched`: a more trusted layer pins this `tid`.
+    fn check_vouched(&self, identity: &Identity, vouched: bool) -> Result<(), Refusal> {
         if identity.subject().is_empty() {
             return Err(Refusal::NoSubject);
         }
@@ -342,7 +347,7 @@ impl SignInPolicy {
             // Only a verified email: an unverified one is whatever the
             // user typed at the IdP.
             let email = identity
-                .verified_email(self.pins(identity))
+                .verified_email(vouched || self.pins(identity))
                 .ok_or(Refusal::EmailUnverified)?;
             if allowed.find(email.domain()).is_none() {
                 return Err(Refusal::DomainNotAllowed {
@@ -631,9 +636,10 @@ impl EffectivePolicy {
             return Err(Refusal::PolicyInvalid);
         }
         let identity = &self.scope(identity);
+        let vouched = self.provider_pins(identity);
         for layer in &self.layers {
             match layer {
-                Ok(p) => p.check(identity)?,
+                Ok(p) => p.check_vouched(identity, vouched)?,
                 Err(e) => {
                     tracing::error!(target: "rustango::sso", "SSO policy does not parse: {e}");
                     return Err(Refusal::PolicyInvalid);
@@ -653,14 +659,17 @@ impl EffectivePolicy {
         identity.clone().pinned(pinned)
     }
 
-    /// The email to link by. A pinned `tid` vouches only when every layer pins it.
+    /// Whether the provider's own layer pins `identity`'s `tid`. Only that
+    /// pin vouches for an email; an override's pin cannot widen the provider.
+    fn provider_pins(&self, identity: &Identity) -> bool {
+        self.layers
+            .first()
+            .is_some_and(|l| l.as_ref().is_ok_and(|p| p.pins(identity)))
+    }
+
+    /// The email to link by. A pinned `tid` vouches when the provider pins it.
     pub(crate) fn link_email<'a>(&self, identity: &'a Identity) -> Option<&'a EmailAddr> {
-        let pinned = !self.layers.is_empty()
-            && self
-                .layers
-                .iter()
-                .all(|l| l.as_ref().is_ok_and(|p| p.pins(identity)));
-        identity.verified_email(pinned)
+        identity.verified_email(self.provider_pins(identity))
     }
 }
 
@@ -1432,7 +1441,7 @@ fn admin_check_provider<'a>(
     ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
     let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
-    let dev = matches!(crate::env::tier_from_env().as_str(), "dev" | "test");
+    let dev = crate::env::is_dev_tier(&crate::env::tier_from_env());
     let out = check_provider_fields(values, before, dev);
     Box::pin(async move { out })
 }
@@ -1586,14 +1595,12 @@ pub(crate) async fn throttle_check(
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 pub(crate) async fn throttle_begin(
     scope: &crate::auth::login_throttle::LoginScope,
+    door: &crate::auth::login_throttle::LoginDoor,
     extensions: &axum::http::Extensions,
     headers: &axum::http::HeaderMap,
 ) -> Result<crate::auth::login_throttle::LoginAttempt, axum::response::Response> {
     let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, headers);
-    crate::auth::login_throttle::shared()
-        .begin(scope, &ip, "")
-        .await
-        .map_err(crate::auth::login_throttle::LoginRefused::into_response)
+    door.begin(scope, &ip, "").await
 }
 
 impl From<crate::sql::UnsavedRow> for Denied {
@@ -1871,6 +1878,49 @@ mod tests {
             }
         }
         assert!(checked > 10_000);
+    }
+
+    /// The provider's `tid` pin vouches for an override's email rules; an
+    /// override's own pin never vouches for the provider's.
+    #[test]
+    fn a_pinned_provider_vouches_for_an_override() {
+        let ms = |tid: &str| {
+            let token = serde_json::json!({"sub": "sub-1", "tid": tid});
+            test_identity(
+                NormalizedUser {
+                    provider: "microsoft".into(),
+                    provider_user_id: "sub-1".into(),
+                    email: Some("a@client.org".into()),
+                    email_verified: false,
+                    name: None,
+                    avatar_url: None,
+                    raw: serde_json::json!({}),
+                },
+                token.as_object().cloned(),
+                true,
+            )
+        };
+        let layer = |domains: Option<&'static str>, pin: Option<&'static str>| {
+            SignInPolicy::parse(&SignInColumns {
+                allowed_email_domains: domains,
+                allowed_idp_tenants: pin,
+                ..SignInColumns::default()
+            })
+        };
+        let pinned = || EffectivePolicy::new(layer(None, Some("t1")), true);
+        // An override that sets nothing about directories.
+        let empty = pinned().tighten(layer(None, None));
+        assert!(empty.check(&ms("t1")).is_ok());
+        assert!(empty.link_email(&ms("t1")).is_some());
+        let domains = pinned().tighten(layer(Some("client.org"), None));
+        assert!(domains.check(&ms("t1")).is_ok());
+        assert!(domains.link_email(&ms("t1")).is_some());
+        assert_eq!(domains.check(&ms("t2")), Err(Refusal::IdpTenant));
+        // A pin only in the override does not vouch for the provider's list.
+        let late = EffectivePolicy::new(layer(Some("client.org"), None), true)
+            .tighten(layer(None, Some("t1")));
+        assert_eq!(late.check(&ms("t1")), Err(Refusal::EmailUnverified));
+        assert!(late.link_email(&ms("t1")).is_none());
     }
 
     /// A shared provider with every rule set to something to loosen.

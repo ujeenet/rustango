@@ -26,6 +26,7 @@ use serde_json::json;
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
 use crate::core::tenant::TenantSlug;
+use crate::http::api_errors::ApiError;
 use crate::tenancy::extractors::TenantScope;
 use crate::tenancy::jwt_lifecycle::{CustomClaims, JwtIssueError, JwtLifecycle};
 use crate::tenancy::{AgentError, TenancyError};
@@ -124,16 +125,29 @@ pub async fn verify_agent_token(
 ) -> Option<McpAgent> {
     verify_agent_claims(jwt, token, expected_tenant)
         .await
+        .unwrap_or_else(|e| {
+            tracing::error!(target: "rustango::mcp::auth", error = %e, "refusing the token");
+            None
+        })
         .map(|(agent, _)| agent)
 }
 
-/// [`verify_agent_token`] plus the token's `exp`, in unix seconds.
+/// [`verify_agent_token`] plus the token's `exp`, in unix seconds. An error
+/// is a revocation store that did not answer, not a bad token.
 async fn verify_agent_claims(
     jwt: &JwtLifecycle,
     token: &str,
     expected_tenant: &TenantSlug,
+) -> Result<Option<(McpAgent, i64)>, crate::auth::jti_store::JtiStoreError> {
+    let claims = jwt.check_access(token).await?;
+    Ok(claims.and_then(|c| agent_of(c, expected_tenant)))
+}
+
+/// The agent a verified token names, when it belongs to `expected_tenant`.
+fn agent_of(
+    claims: crate::tenancy::jwt_lifecycle::JwtClaims,
+    expected_tenant: &TenantSlug,
 ) -> Option<(McpAgent, i64)> {
-    let claims = jwt.verify_access(token).await?;
     let agent_id = claims.agent_id_in(expected_tenant).ok()?;
     let tenant = expected_tenant.slug.clone();
     // A token from before the claim existed cannot be checked for rotation.
@@ -187,8 +201,20 @@ pub(crate) enum MintError {
     Unauthorized,
     /// Something failed on our side.
     Internal,
+    /// A database the check needs is busy or away: a `503`.
+    Unavailable,
     /// Too many failed attempts (`429`), or no hashing slot freed up (`503`).
     Refused(LoginRefused),
+}
+
+impl MintError {
+    fn of<E: crate::sql::RetryError + std::fmt::Display>(context: &str, e: &E) -> Self {
+        if ApiError::try_later(context, e).is_some() {
+            return Self::Unavailable;
+        }
+        tracing::warn!(target: "rustango::mcp::auth", error = %e, "{context} failed");
+        Self::Internal
+    }
 }
 
 /// One agent-secret check through the login gate. Failures count per IP
@@ -231,8 +257,7 @@ pub(crate) async fn mint_agent_jwt(
             return Err(MintError::Refused(LoginRefused::Busy))
         }
         Err(e) => {
-            tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp agent authentication failed");
-            return Err(MintError::Internal);
+            return Err(MintError::of("mcp agent authentication", &e));
         }
     };
     let agent_id = agent.id.require().map_err(|e| {
@@ -245,10 +270,7 @@ pub(crate) async fn mint_agent_jwt(
         Some(uid) => crate::tenancy::resolve_user_agent_grants(pool, agent_id, uid).await,
         None => crate::tenancy::resolve_agent_grants(pool, agent_id).await,
     };
-    let (skills, tools) = grants.map_err(|e| {
-        tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp grant resolution failed");
-        MintError::Internal
-    })?;
+    let (skills, tools) = grants.map_err(|e| MintError::of("mcp grant resolution", &e))?;
     let token = issue_agent_token(
         jwt,
         crate::core::AgentId::new(agent_id),
@@ -286,8 +308,10 @@ async fn agent_token_in(
     ip: ClientIp,
     input: AgentTokenInput,
 ) -> Response {
+    let fault =
+        |why| ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "mcp token", why).into_response();
     let Some(tenant) = TenantSlug::of(&t.org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+        return fault("tenant has no id");
     };
     match mint_agent_jwt(
         &state.jwt,
@@ -306,10 +330,11 @@ async fn agent_token_in(
         })
         .into_response(),
         Err(MintError::Unauthorized) => {
-            (StatusCode::UNAUTHORIZED, "invalid agent credentials").into_response()
+            ApiError::unauthorized("invalid agent credentials").into_response()
         }
-        Err(MintError::Internal) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "token issuance failed").into_response()
+        Err(MintError::Internal) => fault("token issuance failed"),
+        Err(MintError::Unavailable) => {
+            ApiError::unavailable("the database is not available, try again", 1).into_response()
         }
         Err(MintError::Refused(r)) => r.into_response(),
     }
@@ -326,18 +351,23 @@ pub(crate) enum BearerRejection {
     /// as "start an OAuth flow" and would chase a sign-in that was
     /// never the issue.
     CheckFailed,
+    /// A database the check needs is busy or away: a `503`.
+    Unavailable,
     /// Too many failed raw keys (`429`), or no hashing slot freed up
     /// (`503`); never a 401.
     Refused(LoginRefused),
 }
 
-/// A raw-key check that failed: busy is 503, anything else 500.
+/// A key or liveness check that failed: busy and an outage are 503, anything else 500.
 impl From<AgentError> for BearerRejection {
     fn from(e: AgentError) -> Self {
         if matches!(e, AgentError::Tenancy(TenancyError::Busy)) {
             return Self::Refused(LoginRefused::Busy);
         }
-        tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp raw-key check failed");
+        if ApiError::try_later("mcp key check", &e).is_some() {
+            return Self::Unavailable;
+        }
+        tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp key check failed");
         Self::CheckFailed
     }
 }
@@ -358,8 +388,15 @@ impl BearerRejection {
     ) -> Response {
         match self {
             Self::Unauthorized => unauthorized(headers, extensions, uri),
-            Self::CheckFailed => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "auth check failed").into_response()
+            Self::CheckFailed => rpc_fault("auth check failed"),
+            Self::Unavailable => {
+                let mut r = rpc_fault("auth check not available, try again");
+                *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+                r.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    axum::http::HeaderValue::from_static("1"),
+                );
+                r
             }
             Self::Refused(r) => r.into_response(),
         }
@@ -404,28 +441,33 @@ pub(crate) async fn authenticate_bearer_until(
     token: &str,
     ip: &ClientIp,
 ) -> Result<(McpAgent, Option<i64>), BearerRejection> {
-    match verify_agent_claims(jwt, token, tenant).await {
+    let claims = match verify_agent_claims(jwt, token, tenant).await {
+        Ok(claims) => claims,
+        Err(e) => {
+            tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp revocation check failed");
+            return Err(BearerRejection::Unavailable);
+        }
+    };
+    match claims {
         Some((mut agent, exp)) => {
             // The JWT holds no state, so check here that the agent,
             // and the owner of a user-owned key, still exist and are
             // active, and that its secret was not rotated. A revoked
             // key is then refused at once instead of working until it
             // expires.
-            let live = match crate::tenancy::agents::LiveAgent::load(pool, agent.agent_id.get())
-                .await
-            {
-                Ok(Some(live))
-                    if live.agent.user_id == agent.user_id.map(crate::core::UserId::get)
-                        && live.agent.secret_prefix == agent.secret_prefix =>
-                {
-                    live
-                }
-                Ok(_) => return Err(BearerRejection::Unauthorized),
-                Err(e) => {
-                    tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp agent liveness re-check failed");
-                    return Err(BearerRejection::CheckFailed);
-                }
-            };
+            let live =
+                match crate::tenancy::agents::LiveAgent::load(pool, agent.agent_id.get()).await {
+                    Ok(Some(live))
+                        if live.agent.user_id == agent.user_id.map(crate::core::UserId::get)
+                            && live.agent.secret_prefix == agent.secret_prefix =>
+                    {
+                        live
+                    }
+                    Ok(_) => return Err(BearerRejection::Unauthorized),
+                    Err(e) => {
+                        return Err(e.into());
+                    }
+                };
             // Grants come from the rows, not the claims, as on the raw-key path (#1962).
             (agent.skills, agent.tools) = live.grants(pool).await?;
             Ok((agent, Some(exp)))
@@ -477,7 +519,7 @@ async fn post_authed_in(
     };
     let ip = ClientIp::from_parts(&extensions, &headers);
     let Some(tenant) = TenantSlug::of(&t.org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+        return rpc_fault("tenant has no id");
     };
     state.jwt.bind_registry(t.registry());
     let agent = match authenticate_bearer(&state.jwt, t.pool(), &tenant, token, &ip).await {
@@ -776,6 +818,16 @@ pub(crate) fn unauthorized(
         .into_response()
 }
 
+/// A `500` as JSON-RPC, as [`unauthorized`] is: the endpoint speaks nothing else.
+pub(crate) fn rpc_fault(why: &'static str) -> Response {
+    tracing::error!(target: "rustango::mcp::auth", "{why}");
+    let body = super::types::JsonRpcResponse::failure(
+        serde_json::Value::Null,
+        super::types::JsonRpcError::new(super::types::codes::INTERNAL_ERROR, why),
+    );
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+}
+
 /// The default [`JwtLifecycle`] for the MCP auth router. Its key
 /// comes from `RUSTANGO_SESSION_SECRET`, as the rest of the
 /// framework's does.
@@ -1019,6 +1071,7 @@ mod tests {
             Ok(m) => m,
             Err(MintError::Unauthorized) => panic!("mint: unauthorized"),
             Err(MintError::Internal) => panic!("mint: internal"),
+            Err(MintError::Unavailable) => panic!("mint: unavailable"),
             Err(MintError::Refused(_)) => panic!("mint: refused"),
         };
         // Agent, owner, permissions, skill mappings, pinned grants, skills with tools.

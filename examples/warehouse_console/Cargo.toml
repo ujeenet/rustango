@@ -1,0 +1,43 @@
+[package]
+name = "warehouse_console"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A data warehouse for three tenants, inside the rustango admin."
+
+# Empty `[workspace]` table makes this project standalone: if a parent
+# directory has its own workspace `Cargo.toml`, cargo would otherwise
+# refuse to build (see "current package believes it's in a workspace
+# when it's not"). This declaration severs that link without taking on
+# any workspace members. Delete it if you intentionally want the
+# project to be a member of a parent workspace.
+[workspace]
+
+[dependencies]
+# `rustango` re-exports every proc-macro (Model / Form / ViewSet /
+# Serializer / embed_migrations / main), so you do NOT need to depend
+# on `rustango-macros` directly. Use `rustango::Model` etc.
+rustango = { path = "../../crates/rustango", default-features = false, features = ["batteries", "tenancy"] }
+rustango-dynmodels = { path = "../../crates/rustango-dynmodels", features = ["console", "schedules", "tenancy"] }
+rustango-schedules = { path = "../../crates/rustango-schedules", features = ["admin", "tenancy"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
+csv = "1"
+rust_decimal = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+mimalloc = { version = "0.1", optional = true }
+
+# PostgreSQL only: two tenants are in schema mode.
+[features]
+default = ["postgres", "mimalloc"]
+postgres = ["rustango/postgres", "rustango-dynmodels/postgres", "rustango-schedules/postgres"]
+# mimalloc as the global allocator (src/main.rs); drop it to use the system one.
+mimalloc = ["dep:mimalloc"]
+
+# `#[derive(Model)]` expands `inventory`, whose 0.3.26 names `target_os = "qnx"`,
+# a value older rustc (1.94, 1.96) does not know.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }

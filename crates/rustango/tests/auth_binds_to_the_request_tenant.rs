@@ -1165,3 +1165,81 @@ async fn require_perm_takes_every_rule_form() {
         StatusCode::OK
     );
 }
+
+/// The registry does not answer.
+#[derive(Clone)]
+struct DownResolver;
+
+#[async_trait::async_trait]
+impl OrgResolver for DownResolver {
+    async fn resolve(
+        &self,
+        _parts: &axum::http::request::Parts,
+        _registry: &rustango::sql::Pool,
+    ) -> Result<Option<Org>, TenancyError> {
+        Err(TenancyError::Driver(sqlx::Error::Io(
+            std::io::Error::other("registry refused"),
+        )))
+    }
+}
+
+/// A failed tenant or session read is an outage: the gates answer 503 with
+/// `Retry-After`, not the 401 or login redirect a client takes for "signed out".
+#[tokio::test]
+async fn a_gate_answers_a_failed_read_with_503() {
+    use rustango::auth::decorators::{
+        login_required, login_required_or_401, superuser_required_or_403,
+    };
+    let template = "sqlite:file:xtenant_gatedown_{slug}?mode=memory&cache=shared";
+    let alpha = tenant_db(
+        &template.replace("{slug}", "alpha"),
+        Some(("ann", &secrets::password("s3cret"))),
+    )
+    .await;
+    let ann = ann_id(&alpha).await;
+    let cookie = session_cookie(&ann);
+    let down = Arc::new(TenantContext::new(
+        Arc::new(TenantPools::new(
+            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+        )),
+        ChainResolver::new().push(DownResolver),
+        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+    ));
+    let gated = |ctx: Arc<TenantContext<sqlx::Sqlite>>| {
+        [
+            Router::new()
+                .route("/me", get(principal_of))
+                .layer(login_required_or_401()),
+            Router::new()
+                .route("/me", get(principal_of))
+                .layer(superuser_required_or_403()),
+            Router::new()
+                .route("/me", get(principal_of))
+                .layer(login_required("/login")),
+        ]
+        .map(|r| r.layer(axum::Extension(ctx.clone())))
+    };
+    let check = |apps: [Router; 3], why: &'static str| {
+        let cookie = cookie.clone();
+        async move {
+            for app in apps {
+                let req = get_alpha("/me")
+                    .header(header::COOKIE, cookie.clone())
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.oneshot(req).await.expect("response");
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{why}");
+                assert!(resp.headers().contains_key(header::RETRY_AFTER), "{why}");
+            }
+        }
+    };
+    check(gated(down), "registry down").await;
+
+    // The tenant resolves, but its users table cannot be read.
+    sqlx::query("DROP TABLE rustango_users")
+        .execute(alpha.as_sqlite().unwrap())
+        .await
+        .unwrap();
+    check(gated(context(template)), "session read failed").await;
+}

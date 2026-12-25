@@ -110,7 +110,7 @@ fn server_ctx() -> Value {
 fn orgs_new_ctx() -> Value {
     merge(
         console_with(
-            json!({"key_warning": "kw", "error": "e", "resume_run": "r1",
+            json!({"form_token": "t0k", "key_warning": "kw", "error": "e", "resume_run": "r1",
     "schema_mode_available": true, "backend": "sqlite", "default_source": "server", "servers": ["main"],
     "derived_url_example": "sqlite://x.db", "first_admin": "mail",
     "prefill": {"slug": "acme", "display_name": "Acme", "storage_mode": "database", "server": "main",

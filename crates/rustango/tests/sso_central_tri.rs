@@ -21,7 +21,7 @@ use rustango::tenancy::org_host::{add_host, HostError};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::sso::SharedSsoProvider;
 use rustango::tenancy::sso_handoff::BROWSER_COOKIE;
-use rustango::tenancy::{ChainResolver, SubdomainResolver, TenantDb};
+use rustango::tenancy::{ChainResolver, PathPrefixResolver, SubdomainResolver, TenantDb};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use tower::ServiceExt as _;
 
@@ -45,7 +45,9 @@ fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> App {
     let secret = SessionSecret::from_bytes(SECRET.to_vec());
     let ctx = Arc::new(TenantContext::<DB>::new(
         tt.pools().clone(),
-        ChainResolver::new().push(SubdomainResolver::new("localhost")),
+        ChainResolver::new()
+            .push(SubdomainResolver::new("localhost"))
+            .push(PathPrefixResolver),
         secret.clone(),
         secret,
     ));
@@ -238,9 +240,11 @@ async fn a_hand_back_needs_its_browser<DB: TenantDb>(tt: &TwoTenants<DB>) {
         !signed_in(&get(&app, a, &handoff, "").await),
         "no bind cookie"
     );
-    let other = "rustango_sso_bind=another-browser";
+    // The real cookie's name: under `Secure` it has a `__Host-` prefix.
+    let (name, _) = at.bind.split_once('=').expect("a bind cookie");
+    let other = format!("{name}=another-browser");
     assert!(
-        !signed_in(&get(&app, a, &handoff, other).await),
+        !signed_in(&get(&app, a, &handoff, &other).await),
         "another browser"
     );
     let r = get(&app, a, &handoff, &at.bind).await;
@@ -268,6 +272,40 @@ async fn a_hand_back_is_for_its_origin<DB: TenantDb>(tt: &TwoTenants<DB>) {
         "another tenant"
     );
     assert!(signed_in(&get(&app, a, &handoff, &at.bind).await));
+}
+
+/// A sign-in begun under the prefix of a tenant that also has its own host
+/// is handed back to the apex it began on, under the prefix.
+async fn a_hand_back_keeps_the_path_prefix<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let mut org = tt.org(Side::A).clone();
+    let prefix = format!("/{}", org.slug);
+    org.path_prefix = Some(prefix.clone());
+    org.save(&tt.registry()).await.unwrap();
+    rustango::tenancy::invalidate_org_cache();
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let at = to_idp(
+        &app,
+        &idp,
+        "localhost",
+        &format!("{prefix}/api/auth/sso/corp"),
+    )
+    .await;
+    let back = central_callback(&app, &at).await;
+    let (host, path) = split_url(&back);
+    assert_eq!(host, "localhost", "{back}");
+    assert!(
+        path.starts_with(&format!("{prefix}/api/auth/sso/corp/handoff?t=")),
+        "{back}"
+    );
+    let r = get(&app, "localhost", &path, &at.bind).await;
+    assert!(
+        location(&r).contains("/app/sso-complete#code="),
+        "{}",
+        location(&r)
+    );
 }
 
 /// The hand-back finishes only on the page it began on.
@@ -325,8 +363,44 @@ async fn a_hand_back_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
         pair["access"].as_str().is_some_and(|s| !s.is_empty()),
         "{pair}"
     );
+    let failed = FailedLogins::watch(tt.slug(Side::A));
     let r = send(&app, redeem(code, browser)).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "a spent code");
+    assert_eq!(failed.take(), ["jwt_sso::InvalidCredentials"]);
+}
+
+/// The failed logins one tenant reports, as `source:username:reason`.
+struct FailedLogins {
+    id: Option<rustango::orm::signals::auth::ReceiverId>,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FailedLogins {
+    fn watch(tenant: &str) -> Self {
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (to, tenant) = (seen.clone(), tenant.to_owned());
+        let id = rustango::orm::signals::auth::connect_user_login_failed(move |c| {
+            if c.tenant.as_ref().is_some_and(|t| t.as_str() == tenant) {
+                let name = c.attempted_username.unwrap_or_default();
+                let line = format!("{}:{name}:{:?}", c.source, c.reason);
+                to.lock().unwrap().push(line);
+            }
+            async {}
+        });
+        Self { id: Some(id), seen }
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.seen.lock().unwrap())
+    }
+}
+
+impl Drop for FailedLogins {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            rustango::orm::signals::auth::disconnect_user_login_failed(id);
+        }
+    }
 }
 
 /// An enrolled user's app code trades for a login pair only with the
@@ -377,12 +451,21 @@ async fn a_redeem_needs_the_totp_code<DB: TenantDb>(tt: &TwoTenants<DB>) {
             .unwrap();
         (status, String::from_utf8_lossy(&body).into_owned())
     };
+    let failed = FailedLogins::watch(tt.slug(Side::A));
     let (status, body) = answer(send(&app, redeem(None)).await).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("totp_required"), "{body}");
+    assert!(
+        failed.take().is_empty(),
+        "the question for a code is no failure"
+    );
     let (status, body) = answer(send(&app, redeem(Some("000000".into()))).await).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("totp_invalid"), "{body}");
+    assert_eq!(
+        failed.take(),
+        [format!("jwt_sso:{}:InvalidCredentials", ann.username)]
+    );
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -423,8 +506,10 @@ async fn a_new_start_clears_older_flow_cookies<DB: TenantDb>(tt: &TwoTenants<DB>
         "the older flow cookie is not cleared: {set:?}"
     );
     assert!(
-        set.iter()
-            .any(|c| c.starts_with("rustango_sso_c_") && !c.starts_with(&format!("{old}="))),
+        set.iter().any(|c| c
+            .trim_start_matches("__Host-")
+            .starts_with("rustango_sso_c_")
+            && !c.starts_with(&format!("{old}="))),
         "no new flow cookie: {set:?}"
     );
 }
@@ -539,10 +624,63 @@ async fn the_providers_route_lists_its_page<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(list[0]["login_url"], "/api/auth/sso/corp");
 }
 
+/// The sealed `t` of the start and hand-back URLs is in neither the access
+/// log nor the request span, even with a custom redact list.
+async fn the_hand_off_value_stays_out_of_the_logs<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt as _};
+    use rustango::middleware::tracing_layer::TracingLayer;
+
+    let idp = Idp::start().await;
+    let App { tenant, central } = app(tt);
+    central_provider(tt, &idp).await;
+    let only = || vec!["only_this".to_owned()];
+    let logged = |r: Router| {
+        r.access_log(AccessLogLayer::new().redact(only()))
+            .layer(TracingLayer::new().redact(only()))
+    };
+    let app = App {
+        tenant: logged(tenant),
+        central: logged(central),
+    };
+
+    let buf = rustango::testkit::CaptureWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(buf.clone())
+        .with_max_level(tracing::Level::INFO)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let host = tt.host(Side::A);
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let begun = get(&app, host, "/api/auth/sso/corp?next=/dash", "").await;
+    let (_, start) = split_url(&location(&begun));
+    get(&app, CENTRAL, &start, "").await;
+    let (at, handoff) = to_handoff(&app, &idp, host).await;
+    assert!(signed_in(&get(&app, host, &handoff, &at.bind).await));
+
+    let out = buf.contents();
+    for (page, url) in [("/sso/corp/start", &start), ("/handoff", &handoff)] {
+        let value = url.split_once("?t=").expect("a hand-off value").1;
+        assert!(!out.contains(value), "{page} leaks its value: {out}");
+        // The access log line, and the span's own closing line.
+        for kind in ["rustango::access_log", "close"] {
+            assert!(
+                out.lines()
+                    .any(|l| l.contains(page) && l.contains(kind) && l.contains("t=[redacted]")),
+                "no {kind} line for {page}: {out}"
+            );
+        }
+    }
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        the_hand_off_value_stays_out_of_the_logs,
         a_hand_back_needs_its_browser,
         a_hand_back_is_for_its_origin,
+        a_hand_back_keeps_the_path_prefix,
         a_hand_back_is_for_its_page,
         a_hand_back_signs_in_once,
         a_state_is_claimed_once,

@@ -465,7 +465,7 @@ async fn a_form_over_2_mib_saves_under_a_raised_body_limit() {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{uri}");
         let to = resp.headers().get(header::LOCATION).unwrap();
-        assert_eq!(to, &format!("/csrf_note/1?_notice={notice}"), "{uri}");
+        assert_eq!(to, &format!("/csrf_note/1/edit?_notice={notice}"), "{uri}");
     }
 }
 

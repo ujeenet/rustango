@@ -107,7 +107,7 @@ Your binary is the command line. `Cli::new()...run()` in `src/main.rs` gives you
 ```rust
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new().api(urls::api()).run().await
 }
 ```

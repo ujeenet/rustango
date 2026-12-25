@@ -499,15 +499,17 @@ pub use write_on::{
 mod raw_rows;
 pub use raw_rows::{raw_query_rows, RawRow, RawRows};
 
-mod row_to_json;
+pub(crate) mod row_to_json;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use row_to_json::cells_as_json_strict_on;
+#[cfg(feature = "passwords")]
+pub(crate) use row_to_json::one_row_as_json_on;
 #[cfg(feature = "postgres")]
 pub use row_to_json::row_to_json;
 #[cfg(feature = "mysql")]
 pub use row_to_json::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use row_to_json::row_to_json_sqlite;
-#[cfg(feature = "dyn_models")]
-pub(crate) use row_to_json::rows_as_json_strict_on;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
 #[cfg(any(feature = "admin", feature = "template_views"))]
@@ -745,6 +747,13 @@ pub(crate) use on::RowRef;
 use on::{on_pool, pool_exec, pool_rows};
 pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, WriteTx};
 
+#[cfg(feature = "jobs-postgres")]
+mod queue;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use queue::{
+    begin_claim, change_on, claim_on, claims_alone, insert_if_changed_on, select_values_on,
+};
+
 mod atomic;
 #[cfg(any(
     all(feature = "signals", feature = "sso"),
@@ -762,9 +771,11 @@ pub(crate) use atomic::lock_on;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use atomic::refuse_in_block;
 pub(crate) use atomic::rolled_back;
+#[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+pub(crate) use atomic::Cancel;
 pub use atomic::{
     atomic, atomic_retry, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic,
-    AtomicOptions, AtomicTx, Isolation, RetryOptions, TxGuard, TxSetting,
+    AtomicOptions, AtomicTx, Isolation, RetryError, RetryOptions, TxGuard, TxSetting,
 };
 pub(crate) use atomic::{caught, in_block};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
@@ -861,7 +872,7 @@ pub(crate) async fn insert_or_ignore_tx(
 }
 
 /// [`raw_execute_pool`] that joins an open [`atomic`] block on `pool`.
-#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
+#[cfg(feature = "sse")]
 pub(crate) async fn raw_write(
     pool: &Pool,
     sql: &str,
@@ -1923,6 +1934,75 @@ async fn ensure_indexes_locked(
     Ok(())
 }
 
+/// The columns and lowercased types of the `table` an unqualified name finds,
+/// if it is in the connection's own schema. Joins an open block on `pool`.
+///
+/// # Errors
+/// The catalog read's driver error.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) async fn column_types(
+    pool: &Pool,
+    table: &str,
+) -> Result<std::collections::HashMap<String, String>, ExecError> {
+    let rows: Vec<(String, String)> = raw_query_pool(
+        pool.dialect().column_types_sql(),
+        vec![SqlValue::String(table.to_owned())],
+        pool,
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, ty)| (name, ty.to_ascii_lowercase()))
+        .collect())
+}
+
+/// Fails when the connection's own schema has `table` and this login may not
+/// read it: MySQL's catalog hides such a table, so [`column_types`] is empty.
+///
+/// # Errors
+/// The denial, or a failed read of the schema's name.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) async fn check_not_denied(pool: &Pool, table: &str) -> Result<(), ExecError> {
+    let d = pool.dialect();
+    // Qualified: an unqualified name would reach `public`'s table on a schema tenant.
+    let own = match d.own_schema_sql() {
+        Some(sql) => raw_query_pool::<(Option<String>,)>(sql, Vec::new(), pool)
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|(name,)| name),
+        None => None,
+    };
+    let target = match own {
+        Some(schema) => format!("{}.{}", d.quote_ident(&schema), d.quote_ident(table)),
+        None => d.quote_ident(table),
+    };
+    let probe = format!("SELECT 1 FROM {target} LIMIT 0");
+    match raw_query_pool::<(i32,)>(&probe, Vec::new(), pool).await {
+        Err(e) if e.is_permission_denied() => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The last id `table`'s generated `column` gave out, `Some(None)` before the
+/// first. `None` where an id written by hand moves the generator itself.
+///
+/// # Errors
+/// The driver's.
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) async fn last_generated_id_tx(
+    table: &str,
+    column: &str,
+    tx: &mut tx::PoolTx<'_>,
+) -> Result<Option<Option<i64>>, ExecError> {
+    let Some(sql) = tx.dialect().last_generated_id_sql() else {
+        return Ok(None);
+    };
+    let binds = vec![table.into(), column.into()];
+    let last: Vec<(Option<i64>,)> = raw_query_tx(sql, binds, tx).await?;
+    Ok(Some(last.into_iter().next().and_then(|r| r.0)))
+}
+
 /// The indexes on `table` in the connection's own schema, from the catalog:
 /// no table lock, unlike PG's `CREATE INDEX IF NOT EXISTS`.
 ///
@@ -2690,6 +2770,8 @@ where
 
 // `.values_dict()` / `.values_list()` projection.
 mod values;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use values::fetch_aggregate_strict_on;
 #[allow(unused_imports)]
 pub use values::{
     column_takes, fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list,
@@ -3367,7 +3449,8 @@ where
     /// nothing matches. It replaces any `order_by` already set.
     ///
     /// # Errors
-    /// As [`FetcherPool::fetch`].
+    /// As [`FetcherPool::fetch`]. After a set operation a nullable `field`
+    /// is refused: [`QueryError::AfterSetOperation`](crate::core::QueryError).
     pub async fn earliest(self, field: &str, pool: &Pool) -> Result<Option<T>, ExecError> {
         self.end_by(field, false, pool).await
     }
@@ -3376,7 +3459,7 @@ where
     /// nothing matches. It replaces any `order_by` already set.
     ///
     /// # Errors
-    /// As [`FetcherPool::fetch`].
+    /// As [`Self::earliest`].
     pub async fn latest(self, field: &str, pool: &Pool) -> Result<Option<T>, ExecError> {
         self.end_by(field, true, pool).await
     }
@@ -3384,12 +3467,14 @@ where
     /// One end of `field`. NULLs are skipped, as each backend sorts them
     /// to a different end.
     async fn end_by(self, field: &str, desc: bool, pool: &Pool) -> Result<Option<T>, ExecError> {
-        let rows = self
-            .filter(&format!("{field}__isnull"), false)
-            .reorder(&[(field, desc)])
-            .limit(1)
-            .fetch(pool)
-            .await?;
+        // Merged rows take no filter; a column with no NULLs needs none.
+        let no_nulls = T::SCHEMA.field(field).is_some_and(|f| !f.nullable);
+        let set = if self.has_set_operation() && no_nulls {
+            self
+        } else {
+            self.filter(&format!("{field}__isnull"), false)
+        };
+        let rows = set.reorder(&[(field, desc)]).limit(1).fetch(pool).await?;
         Ok(rows.into_iter().next())
     }
 
@@ -3673,6 +3758,8 @@ where
 }
 
 mod get_or_create;
+#[cfg(feature = "_dynmodels")]
+pub(crate) use get_or_create::Savepoint;
 pub use get_or_create::{
     get_or_create, get_or_create_as, get_or_create_tx, update_or_create, update_or_create_tx,
 };
@@ -3745,7 +3832,7 @@ mod ddl_in_block_tests {
                 let r = refuse_ddl_in_block(&p, Ddl::NonTransactional);
                 assert!(matches!(r, Err(ExecError::InAtomic { .. })), "got {r:?}");
                 assert!(refuse_ddl_in_block(&p, Ddl::Transactional).is_ok());
-                Ok(())
+                Ok::<_, ExecError>(())
             })
         })
         .await

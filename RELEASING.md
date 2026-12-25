@@ -136,9 +136,18 @@ The order:
 
 `rustango-renamed-smoke` is `publish = false` and never ships.
 
-`rustango-schedules` has its own version and is `publish = false` for now.
-Once it ships, publish it after `rustango`, on its own day; the bump script
-moves only its `rustango` pin.
+`rustango-schedules`, `rustango-dynmodels` and `rustango-telemetry` have their
+own versions and changelogs. Publish them after `rustango`, and `schedules`
+before `dynmodels`, which can use it. Each rustango minor needs a new release of
+all three. The bump script moves only their `rustango` pin.
+
+`rustango-dynmodels` stands on the hidden module `rustango::__dynmodels`. That
+module changes only in a minor release, so a published `rustango-dynmodels`
+builds with every patch of its minor.
+
+Before a patch release, check this by hand: build the last published
+`rustango-dynmodels` against the patch. Do it until 0.1.0 is published and a CI
+job does the check.
 
 `cargo publish` waits for the index to catch up before it returns, so
 these can be run back to back. The token lives in

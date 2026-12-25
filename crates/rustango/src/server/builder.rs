@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::{Extension, Router};
 use tower::ServiceExt as _;
 
+use crate::server::shutdown::BuiltRouter;
 use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
     admin::TenantAdminBuilder, operator_console, ChainResolver, HeaderResolver, ListenerPort,
@@ -112,6 +113,9 @@ pub struct Builder<DB: TenantDb> {
     /// whenever `observability()` was called without this setter,
     /// the same silent drop, now with the access log *on*.
     span_redact: Option<Vec<String>>,
+    /// Path templates the span redacts; `None` derives them from
+    /// `access_log` as `span_redact` does.
+    span_redact_paths: Option<Vec<String>>,
     /// Applied to the outermost router, so the tenant login, tenant
     /// admin and operator console carry them too.
     #[cfg(feature = "admin")]
@@ -159,7 +163,7 @@ struct PendingAction {
 
 #[cfg(feature = "postgres")]
 impl Builder<sqlx::Postgres> {
-    /// Connect to `DATABASE_URL` (or the `DB_*` vars), build [`TenantPools`], read
+    /// Connect with the `DB_*` vars (or `DATABASE_URL`), build [`TenantPools`], read
     /// `RUSTANGO_APEX_DOMAIN`, else `[tenancy] apex_domain` if
     /// `Cli::with_settings` already ran in this process. Tracing init is
     /// left to the caller — one `tracing_subscriber::fmt().init()` away.
@@ -226,6 +230,7 @@ impl<DB: TenantDb> Builder<DB> {
             observability: false,
             access_log: None,
             span_redact: None,
+            span_redact_paths: None,
             request_id: None,
             #[cfg(feature = "admin")]
             security_headers: None,
@@ -243,7 +248,7 @@ impl<DB: TenantDb> Builder<DB> {
             unresolved: None,
             brand_storage: None,
             #[cfg(feature = "template_views")]
-            error_pages: None,
+            error_pages: Some(crate::http::error_pages::ErrorPagesLayer::new().navigation_only()),
             error_format: crate::http::error_format::ErrorFormat::default(),
             atomic_requests: None,
             auth_routes: None,
@@ -271,13 +276,19 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Dress every 4xx/5xx with an error page: the api, login, tenant
-    /// admin and console denials, unknown paths, unknown hosts and the
-    /// framework layers (panics, body limit, CSRF, timeouts). Off by default.
+    /// The pages for every 4xx/5xx: the api, login, tenant admin and
+    /// console denials, unknown paths, unknown hosts and the framework
+    /// layers (panics, body limit, CSRF, timeouts). By default a page load
+    /// in a browser gets the built-in page and nothing else changes.
+    /// `ErrorPagesLayer::new()` dresses htmx errors too; `None` turns the
+    /// pages off.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
-        self.error_pages = Some(layer);
+    pub fn error_pages(
+        mut self,
+        layer: impl Into<Option<crate::http::error_pages::ErrorPagesLayer>>,
+    ) -> Self {
+        self.error_pages = layer.into();
         self
     }
 
@@ -458,6 +469,15 @@ impl<DB: TenantDb> Builder<DB> {
     #[must_use]
     pub fn span_redact(mut self, params: Vec<String>) -> Self {
         self.span_redact = Some(params);
+        self
+    }
+
+    /// Override the path templates (`/t/{token}`) the request span
+    /// hides. Without it the span uses the access-log layer's
+    /// `redact_paths`. `Cli` calls this for you.
+    #[must_use]
+    pub fn span_redact_paths(mut self, templates: Vec<String>) -> Self {
+        self.span_redact_paths = Some(templates);
         self
     }
 
@@ -647,6 +667,84 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Run `hook` on each new tenant the console, the admin or the webhook
+    /// provisions, before it goes live. See
+    /// [`TenantPools::on_tenant_provisioned`].
+    #[must_use]
+    pub fn on_tenant_provisioned<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::ProvisionContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_tenant_provisioned(hook));
+        self
+    }
+
+    /// Run `hook` when a tenant is purged. See [`TenantPools::on_tenant_purged`].
+    #[must_use]
+    pub fn on_tenant_purged<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantPurged) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_tenant_purged(hook));
+        self
+    }
+
+    /// Make a new tenant's first admin in the app's own table. See
+    /// [`TenantPools::on_first_admin`].
+    #[must_use]
+    pub fn on_first_admin<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::FirstAdminRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<
+                Output = Result<crate::tenancy::AppAdmin, Box<dyn std::error::Error + Send + Sync>>,
+            > + Send
+            + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_first_admin(hook));
+        self
+    }
+
+    /// Fill each tenant's status panel. See [`TenantPools::tenant_status`].
+    #[must_use]
+    pub fn tenant_status<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::StatusRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<
+                Output = Result<
+                    Vec<crate::tenancy::StatusLine>,
+                    Box<dyn std::error::Error + Send + Sync>,
+                >,
+            > + Send
+            + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().tenant_status(hook));
+        self
+    }
+
+    /// Name the database a saved server creates for a new tenant. See
+    /// [`TenantPools::tenant_database_name`].
+    #[must_use]
+    pub fn tenant_database_name<F>(mut self, name: F) -> Self
+    where
+        F: Fn(&crate::tenancy::provision::ProvisionRequest) -> String + Send + Sync + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().tenant_database_name(name));
+        self
+    }
+
+    /// The `Cli`'s provisioning hooks.
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn provision_hooks(
+        mut self,
+        hooks: &crate::tenancy::provision_hooks::ProvisionHooks,
+    ) -> Self {
+        self.pools = Arc::new(self.pools.fresh().with_provision_hooks(hooks));
+        self
+    }
+
     /// Open tenant `database_url` references with `resolver` instead of
     /// [`ChainSecretsResolver::standard`](crate::tenancy::ChainSecretsResolver::standard).
     #[must_use]
@@ -654,7 +752,8 @@ impl<DB: TenantDb> Builder<DB> {
         let config = self.pools.pool_config().clone();
         let mut pools = TenantPools::<DB>::with_secrets(self.registry.clone(), resolver)
             .config(config)
-            .with_migrated_hooks(self.pools.migrated_hooks());
+            .with_migrated_hooks(self.pools.migrated_hooks())
+            .with_provision_hooks(self.pools.provision_hooks());
         if self.pools.secrets().requires_sealed() {
             pools = pools.require_sealed_secrets();
         }
@@ -1193,7 +1292,9 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
-        let tenant_app = crate::http::error_format::tag_framework_fallbacks(seeded(tenant_app));
+        let tenant_app = BuiltRouter::new(crate::http::error_format::tag_framework_fallbacks(
+            seeded(tenant_app),
+        ));
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
         let prefixed = crate::http::error_format::tag_framework_fallbacks(build_admin_routes(
@@ -1206,7 +1307,7 @@ impl<DB: TenantDb> Builder<DB> {
             self.body_limit.clone(),
             self.request_timeout.clone(),
         );
-        let prefix_app = prefix_app(prefixed, &tenant_app);
+        let prefix_app = BuiltRouter::new(prefix_app(prefixed, &tenant_app));
         let registry_pool = DB::into_pool(self.registry.clone());
         // Health too: a load balancer probes by IP, which resolves no tenant.
         let unresolved = self.unresolved.map(|r| {
@@ -1216,12 +1317,12 @@ impl<DB: TenantDb> Builder<DB> {
             // In front, not merged: a router with its own `/health` panicked at build.
             let r = match &health {
                 Some(h) => crate::http::error_format::tag_framework_fallbacks(h.clone())
-                    .fallback_service(r),
+                    .fallback_service(BuiltRouter::new(r)),
                 None => r,
             };
             #[cfg(feature = "_http_layers")]
             let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
-            r
+            BuiltRouter::new(r)
         });
 
         // An editable console, so it exposes /orgs/{slug}/edit. The pool handle is needed
@@ -1272,7 +1373,7 @@ impl<DB: TenantDb> Builder<DB> {
             .layer(Extension(central_apex.clone()));
             #[cfg(feature = "_http_layers")]
             let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
-            (host, r)
+            (host, BuiltRouter::new(r))
         });
         warn_if_prefix_tenants_share_the_console(&registry_pool).await;
         // Links are signed with the tenant admin's own secret and path.
@@ -1292,8 +1393,13 @@ impl<DB: TenantDb> Builder<DB> {
             )
             .with_first_admin_handover(handover)
             .with_default_apex(self.apex_flag.clone())
+            .with_brand_storage(brand_storage.clone())
             .erased()
         });
+        // The admin's tenant pages go through the same provisioner.
+        if let Some(p) = &provisioner {
+            crate::tenancy::provision::set_admin_provisioner(p.clone());
+        }
         // Handoff URL on the tenant admin where the token gets redeemed (#88);
         // the tenant admin then reads its own `routes.admin_url` to redirect.
         let console = operator_console::OperatorConsole::new(self.pools.clone(), operator_secret)
@@ -1332,16 +1438,19 @@ impl<DB: TenantDb> Builder<DB> {
                 let resolver = dispatch_resolver.clone();
                 let registry = registry_pool.clone();
                 move |req: axum::http::Request<axum::body::Body>| {
-                    let mut prefixed = prefixed.clone();
+                    let prefixed = prefixed.clone();
                     let unresolved = unresolved.clone();
                     let (resolver, registry) = (resolver.clone(), registry.clone());
                     async move {
                         let (req, resolution) = resolve(req, &resolver, &registry).await;
                         let unresolved = unresolved.filter(|_| resolution == Resolution::None);
                         let mut resp = if resolution == Resolution::PrefixTenant {
-                            prefixed.as_service().oneshot(req).await?
-                        } else if let Some(mut unresolved) = unresolved {
-                            unresolved.as_service().oneshot(global(req)).await?
+                            prefixed.oneshot(req).await?
+                        } else if let Some(unresolved) = unresolved {
+                            unresolved.oneshot(global(req)).await?
+                        } else if resolution == Resolution::Failed {
+                            // A path of a tenant, perhaps: an outage is no 404.
+                            crate::core::tenant::refusal(req.extensions())
                         } else {
                             crate::http::error_format::not_found_response()
                         };
@@ -1353,6 +1462,7 @@ impl<DB: TenantDb> Builder<DB> {
         let shadow_checked: Arc<ShadowChecked> = Arc::default();
         // The central SSO host: its own routes only, never a tenant.
 
+        let operator_admin = BuiltRouter::new(operator_admin);
         let app = Router::new().fallback_service(tower::service_fn({
             let operator = operator_admin.clone();
             let tenants = tenant_app.clone();
@@ -1364,9 +1474,9 @@ impl<DB: TenantDb> Builder<DB> {
             move |req: axum::http::Request<axum::body::Body>| {
                 #[cfg(feature = "sso")]
                 let central = central.clone();
-                let mut operator = operator.clone();
-                let mut tenants = tenants.clone();
-                let mut prefixed = prefixed.clone();
+                let operator = operator.clone();
+                let tenants = tenants.clone();
+                let prefixed = prefixed.clone();
                 let unresolved = unresolved.clone();
                 let apex = apex.clone();
                 let registry = registry_pool.clone();
@@ -1377,8 +1487,7 @@ impl<DB: TenantDb> Builder<DB> {
                     #[cfg(feature = "sso")]
                     if let Some((host, router)) = &central {
                         if host.serves(req.headers(), req.uri()) {
-                            let mut router = router.clone();
-                            return router.as_service().oneshot(global(req)).await.map_err(
+                            return router.clone().oneshot(global(req)).await.map_err(
                                 |e| -> std::convert::Infallible {
                                     panic!("axum router service is Infallible: {e}")
                                 },
@@ -1387,7 +1496,7 @@ impl<DB: TenantDb> Builder<DB> {
                     }
                     if crate::tenancy::host_is_apex(req.headers(), req.uri(), &apex) {
                         let path = req.uri().path().to_owned();
-                        let resp = operator.as_service().oneshot(global(req)).await;
+                        let resp = operator.oneshot(global(req)).await;
                         if let Ok(r) = &resp {
                             if r.extensions().get::<ConsoleUnmatched>().is_none() {
                                 spawn_shadow_check(&shadow_checked, &path, &registry);
@@ -1399,13 +1508,11 @@ impl<DB: TenantDb> Builder<DB> {
                     }
                     let (req, resolution) = resolve(req, &resolver, &registry).await;
                     let response = if resolution == Resolution::PrefixTenant {
-                        prefixed.as_service().oneshot(req).await
-                    } else if let (Resolution::None, Some(mut unresolved)) =
-                        (resolution, unresolved)
-                    {
-                        unresolved.as_service().oneshot(global(req)).await
+                        prefixed.oneshot(req).await
+                    } else if let (Resolution::None, Some(unresolved)) = (resolution, unresolved) {
+                        unresolved.oneshot(global(req)).await
                     } else {
-                        tenants.as_service().oneshot(req).await
+                        tenants.oneshot(req).await
                     };
                     response.map_err(|e| -> std::convert::Infallible {
                         panic!("axum router service is Infallible: {e}")
@@ -1414,19 +1521,21 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }));
 
-        // Inside the security headers, so a panic's 500 carries them.
-        let app = crate::panic_guard::catch_panics(app);
-        // Outside the panic guard so its 500 is dressed; inside the CSP
-        // nonce, so the page's inline style carries it.
         #[cfg(feature = "template_views")]
-        let app = match self.error_pages {
-            Some(mut layer) => {
-                use crate::http::error_pages::ErrorPagesRouterExt as _;
-                layer.user_context.insert(ctx.clone());
-                app.error_pages(layer)
-            }
-            None => app,
-        };
+        let pages = self.error_pages.map(|mut layer| {
+            layer.user_context.insert(ctx.clone());
+            crate::http::error_pages::layer::PagesStep::from(layer)
+        });
+        #[cfg(not(feature = "template_views"))]
+        let pages = None::<tower::layer::util::Identity>;
+        // The panic guard is inside the security headers, so its 500 carries
+        // them. The pages are outside the guard, so that 500 is dressed, and
+        // inside the CSP nonce, so the page's inline style carries it.
+        let app = app.layer(
+            tower::ServiceBuilder::new()
+                .option_layer(pages)
+                .layer(crate::panic_guard::CatchPanicsLayer),
+        );
         #[cfg(feature = "admin")]
         let app = match self.security_headers {
             Some(layer) => {
@@ -1495,6 +1604,15 @@ impl<DB: TenantDb> Builder<DB> {
             if !redact.iter().any(|p| p == "next") {
                 redact.push("next".to_owned());
             }
+            let paths = self
+                .span_redact_paths
+                .clone()
+                .or_else(|| access_log.as_ref().map(|l| l.redact_paths.clone()))
+                .unwrap_or_default();
+            let redact = crate::middleware::access_log::SpanRedact {
+                query: redact,
+                paths,
+            };
             // One definition, shared with `Cli::mount_observability` —
             // see `access_log::mount_observability` for the ordering
             // rules and why they live in one place.
@@ -2040,6 +2158,7 @@ pub(crate) async fn resolve(
         }
     };
     // Layers further in read this answer instead of resolving again.
+    let found = found.map_err(crate::tenancy::extractors::TenantRejection::from);
     crate::core::tenant::store_dispatched(&mut parts.extensions, found, prefix.as_deref());
     (axum::http::Request::from_parts(parts, body), resolution)
 }
@@ -2062,12 +2181,12 @@ fn schema_seed(ext: &axum::http::Extensions) -> crate::sql::schema_alias::Seed {
 /// tenant app, else the tenant app. The app's own routes see the
 /// tenant-relative path (`/about`, not `/acme/about`); `OriginalUri` and
 /// `TenantPathPrefix` keep the prefix.
-fn prefix_app(prefixed: Router, tenant_app: &Router) -> Router {
+fn prefix_app(prefixed: Router, tenant_app: &BuiltRouter) -> Router {
     seeded(prefixed).fallback_service(tower::service_fn({
         let tenant_app = tenant_app.clone();
         move |req: axum::http::Request<axum::body::Body>| {
-            let mut app = tenant_app.clone();
-            async move { app.as_service().oneshot(strip_tenant_prefix(req)).await }
+            let app = tenant_app.clone();
+            async move { app.oneshot(strip_tenant_prefix(req)).await }
         }
     }))
 }
@@ -2162,15 +2281,16 @@ fn tag_listener_port(app: Router, listener: &tokio::net::TcpListener) -> std::io
 ///
 /// All routes forward to a wrapper around the same `tenant_admin`
 /// service. The service's `handle_request` does its own path-based
-/// dispatch (login form vs. admin index vs. brand static), so the
-/// outer axum router just needs to enumerate every path it should
-/// claim. Everything else falls through to the user's API router.
+/// dispatch over the same `TenantPage` list, so a page it answers is
+/// always claimed here. Everything else falls through to the user's
+/// API router.
 fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfig) -> Router {
     use axum::routing::any;
 
     // Each `.route` call consumes its handler — `make` returns a
     // fresh closure-handler each time. The inner service is cheap
     // to clone (just an Arc-of-router under the hood).
+    let tenant_admin = BuiltRouter::new(tenant_admin.clone());
     let make = || {
         let svc = tenant_admin.clone();
         move |req: axum::http::Request<axum::body::Body>| {
@@ -2213,55 +2333,27 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
         }
     };
 
-    let admin_slash = format!("{}/", routes.admin_url);
-    let admin_glob = format!("{}/{{*rest}}", routes.admin_url);
-    let static_glob = format!("{}/{{*rest}}", routes.static_url);
-    let brand_glob = format!("{}/{{*rest}}", routes.brand_prefix());
-
-    let mut r = Router::new()
-        // Admin proper.
-        .route(&routes.admin_url, any(make()))
-        .route(&admin_slash, any(make()))
-        .route(&admin_glob, any(make()))
-        // Auth / session surface (lives outside admin_url).
-        .route(&routes.login_url, any(make()))
-        .route(&routes.logout_url, any(make()))
-        .route(&routes.change_password_url, any(make()))
-        .route(&routes.impersonation_handoff_url, any(make()))
-        // Static + brand assets.
-        .route(&static_glob, any(make()))
-        .route(&brand_glob, any(make()))
-        // End-impersonation has a hard-coded fallback inside
-        // `handle_request` for direct API callers.
-        .route("/__end-impersonation", any(make()));
-
-    // admin-sso: the OAuth begin + callback live at `{login}/sso` and
-    // `{login}/sso/callback`. They're only handled inside `tenant_admin`'s
-    // fallback dispatch, so without explicit mounts here an app that ships a
-    // page catch-all (e.g. rustango-cms's `PublicRouter`) shadows the GET and
-    // the button 404s. Claim them explicitly — like `login_url` above — so they
-    // take precedence over the app router's fallback and reach the dispatch.
-    #[cfg(feature = "admin-sso")]
-    {
-        // Multi-provider: `{login}/sso/{slug}` + `{login}/sso/{slug}/callback`.
-        // A single wildcard mount claims the whole subtree so an app's page
-        // catch-all can't shadow any per-provider route.
-        let sso_glob = format!("{}/sso/{{*rest}}", routes.login_url);
-        r = r.route(&sso_glob, any(make()));
-    }
-
-    // Legacy `/__admin*` mounts kept for back-compat with apps still
-    // on `RouteConfig::legacy()` or hard-coded URLs. Skip when the
-    // configured admin_url IS `/__admin` (would collide with the
-    // routes above).
-    if routes.admin_url != "/__admin" {
-        r = r
-            .route("/__admin", any(make()))
-            .route("/__admin/", any(make()))
-            .route("/__admin/{*rest}", any(make()));
-    }
-
-    r
+    // A set: two settings may name one address, and axum panics on a repeat.
+    let mut mounts = std::collections::BTreeSet::new();
+    let mut admin_at = |url: &str| {
+        mounts.extend([
+            url.to_owned(),
+            format!("{url}/"),
+            format!("{url}/{{*rest}}"),
+        ]);
+    };
+    admin_at(&routes.admin_url);
+    // Kept for apps with hard-coded links from before the friendly URLs.
+    admin_at("/__admin");
+    // Login, two-factor, SSO, assets: what `tenant_admin` answers elsewhere.
+    mounts.extend(
+        crate::tenancy::routes::TenantPage::ALL
+            .iter()
+            .map(|page| page.mount(routes).pattern()),
+    );
+    mounts
+        .iter()
+        .fold(Router::new(), |r, path| r.route(path, any(make())))
 }
 
 /// Whether `root` contains any `*.json` files at the top level. Used
@@ -2550,6 +2642,41 @@ pub(crate) mod resolver_tests {
         );
     }
 
+    /// Every host branch builds the app's route layers once, so a layer's
+    /// state (a concurrency limit, say) is shared by every request.
+    #[tokio::test]
+    async fn every_branch_builds_its_layers_once() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = hosted_registry(true).await;
+        let built = crate::server::shutdown::CountBuilds::default();
+        let api = Router::new()
+            .route("/page", axum::routing::get(|| async { "tenant" }))
+            .layer(built.clone());
+        let setup = setup_router().layer(built.clone());
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .api(api)
+            .with_health()
+            .unresolved_tenant(setup)
+            .into_router()
+            .await
+            .unwrap();
+        let hits = [
+            ("acme.localhost", "/page"),
+            ("ghost.localhost", "/page"),
+            ("10.0.0.5:8080", "/health"),
+        ];
+        for (host, path) in hits {
+            assert_eq!(get(&app, host, path).await.0, 200, "{host}{path}");
+        }
+        let once = built.count();
+        for _ in 0..3 {
+            for (host, path) in hits {
+                assert_eq!(get(&app, host, path).await.0, 200, "{host}{path}");
+            }
+        }
+        assert_eq!(built.count(), once, "layers rebuilt per request");
+    }
+
     /// An extra-host row equal to the apex does not make the apex a tenant.
     #[tokio::test]
     async fn an_apex_host_row_does_not_resolve_the_apex() {
@@ -2649,6 +2776,66 @@ pub(crate) mod resolver_tests {
         );
         let _ = get(&app, "localhost", "/no-such-tenant").await;
         assert!(prefix_looked_up(&registry, "/no-such-tenant"));
+    }
+
+    /// With the registry down, a path no console route serves is a 503: it may
+    /// be a tenant's. A 404 would say it is not there.
+    #[tokio::test]
+    async fn an_unread_registry_is_a_503_not_a_404() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let tmp = tempfile::tempdir().unwrap();
+        // No `rustango_orgs` table: every lookup fails.
+        let url = format!("sqlite://{}?mode=rwc", tmp.path().join("e.db").display());
+        let sq = crate::sql::SqlitePool::connect(&url).await.unwrap();
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .into_router()
+            .await
+            .unwrap();
+        let (status, body) = get(&app, "localhost", "/acme/posts").await;
+        assert_eq!(status, 503, "{body}");
+    }
+
+    /// A tenant row that cannot be read is a 500, and a resolver's "no such
+    /// tenant" a 404: trying again helps neither.
+    #[tokio::test]
+    async fn a_failed_lookup_that_stays_is_not_a_503() {
+        use crate::tenancy::{ChainResolver, OrgResolver, TenancyError};
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = hosted_registry(false).await;
+        let pool = crate::sql::Pool::Sqlite(sq.clone());
+        let mut org = crate::testkit::org_with(|o| {
+            o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+            o.path_prefix = Some("/acme".into());
+        });
+        org.insert(&pool).await.unwrap();
+        let bad = "UPDATE rustango_orgs SET storage_mode = 'nope'";
+        crate::sql::raw_execute_pool(bad, vec![], &pool)
+            .await
+            .unwrap();
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .into_router()
+            .await
+            .unwrap();
+        let (status, body) = get(&app, "localhost", "/acme/posts").await;
+        assert_eq!(status, 500, "{body}");
+
+        struct Refuses;
+        #[async_trait::async_trait]
+        impl OrgResolver for Refuses {
+            async fn resolve(
+                &self,
+                _: &axum::http::request::Parts,
+                _: &crate::sql::Pool,
+            ) -> Result<Option<Org>, TenancyError> {
+                Err(TenancyError::Resolution("no such customer".into()))
+            }
+        }
+        let chain = ChainResolver::new().push(Refuses);
+        let req = axum::http::Request::new(axum::body::Body::empty());
+        let (req, found) = super::resolve(req, &chain, &pool).await;
+        assert_eq!(found, super::Resolution::Failed);
+        let sent = crate::core::tenant::refusal(req.extensions());
+        assert_eq!(sent.status(), 404);
     }
 
     /// A failed lookup leaves the segment unchecked, so a later request retries.
@@ -2815,7 +3002,35 @@ pub(crate) mod resolver_tests {
         assert!(page(&body) && !body.contains("hunter2"), "panic: {body}");
     }
 
-    /// Off by default: no page; the 404 and 403 are in the error format.
+    /// With nothing set, a page load gets the page on every branch; the same
+    /// request from a script keeps the error format.
+    #[cfg(feature = "template_views")]
+    #[tokio::test]
+    async fn page_loads_get_error_pages_by_default() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = registry().await;
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .api(Router::new())
+            .into_router()
+            .await
+            .unwrap();
+        for (method, host, path) in [
+            ("GET", "localhost", "/nowhere"),
+            ("GET", "acme.localhost", "/nowhere"),
+            ("POST", "acme.localhost", "/login"),
+        ] {
+            let (_, page) = send(&app, html(method, host, path)).await;
+            assert!(page.contains("<!doctype html>"), "{host}{path}: {page}");
+            let mut script = html(method, host, path);
+            script
+                .headers_mut()
+                .insert("sec-fetch-mode", "cors".parse().unwrap());
+            let (_, body) = send(&app, script).await;
+            assert!(!body.contains("<!doctype html>"), "{host}{path}: {body}");
+        }
+    }
+
+    /// Turned off: no page; the 404 and 403 are in the error format.
     #[cfg(feature = "template_views")]
     #[tokio::test]
     async fn without_error_pages_errors_use_the_error_format() {
@@ -2823,6 +3038,7 @@ pub(crate) mod resolver_tests {
         let (_tmp, sq, url) = registry().await;
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(Router::new())
+            .error_pages(None)
             .into_router()
             .await
             .unwrap();
@@ -2895,6 +3111,50 @@ mod secrets_tests {
         assert_eq!(b.pools().resolve_secret("x").await.unwrap(), "fixed");
     }
 
+    /// Every page `tenant_admin` answers wins over the app's own router, at
+    /// default, legacy, custom and path-prefix addresses.
+    #[tokio::test]
+    async fn every_tenant_page_is_mounted_in_front_of_the_app() {
+        use crate::tenancy::{routes::TenantPage, RouteConfig};
+        use tower::ServiceExt as _;
+        let custom = RouteConfig::default()
+            .with_login_url("/sign-in".into())
+            .with_account_totp_url("/me/two-factor".into())
+            // On the admin's own assets: a repeat is mounted once.
+            .with_static_url("/admin".into());
+        for (mounts, routes) in [
+            (RouteConfig::default(), RouteConfig::default()),
+            (RouteConfig::legacy(), RouteConfig::legacy()),
+            (custom.clone(), custom),
+            (
+                RouteConfig::default().under_prefix("/{prefix}"),
+                RouteConfig::default().under_prefix("/acme"),
+            ),
+        ] {
+            let admin = axum::Router::new().fallback(|| async { "admin" });
+            let app = axum::Router::new()
+                .fallback(|| async { "app" })
+                .merge(super::build_admin_routes(&admin, &mounts));
+            let body = |path: String| {
+                let app = app.clone();
+                async move {
+                    let req = axum::http::Request::get(&path)
+                        .body(axum::body::Body::empty())
+                        .unwrap();
+                    let resp = app.oneshot(req).await.unwrap();
+                    let bytes = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+                    String::from_utf8(bytes.to_vec()).unwrap()
+                }
+            };
+            for page in TenantPage::ALL {
+                let path = page.mount(&routes).pattern().replace("{*rest}", "x/y");
+                assert_eq!(body(path.clone()).await, "admin", "{page:?} at {path}");
+            }
+            assert_eq!(body(format!("{}/posts", routes.admin_url)).await, "admin");
+            assert_eq!(body("/about".into()).await, "app");
+        }
+    }
+
     /// The impersonation TTL env var reaches the routes the server builds
     /// with, and a bad value stops it instead of running on the default.
     #[tokio::test]
@@ -2935,7 +3195,7 @@ mod strip_prefix_tests {
     fn stripped(uri: &str, prefix: Option<&str>) -> String {
         let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
         let org = crate::testkit::org_with(|o| o.slug = "acme".into());
-        crate::core::tenant::store_dispatched::<()>(
+        crate::core::tenant::store_dispatched(
             req.extensions_mut(),
             Ok(Some(std::sync::Arc::new(org))),
             prefix,
@@ -2971,7 +3231,7 @@ mod seed_tests {
         };
         let admin = axum::Router::new().route("/{prefix}/admin", axum::routing::get(names));
         let app = seeded(axum::Router::new().route("/about", axum::routing::get(names)));
-        let routed = prefix_app(admin, &app);
+        let routed = prefix_app(admin, &crate::server::shutdown::BuiltRouter::new(app));
         for path in ["/acme/admin", "/acme/about"] {
             let mut req = Request::builder().uri(path).body(Body::empty()).unwrap();
             let org = crate::testkit::org_with(|o| {
@@ -2979,7 +3239,7 @@ mod seed_tests {
                 o.storage_mode = crate::core::tenant::StorageMode::Schema;
                 o.schema_name = Some("app_aaaaaaaaaaaa_web".into());
             });
-            crate::core::tenant::store_dispatched::<()>(
+            crate::core::tenant::store_dispatched(
                 req.extensions_mut(),
                 Ok(Some(std::sync::Arc::new(org))),
                 Some("/acme"),

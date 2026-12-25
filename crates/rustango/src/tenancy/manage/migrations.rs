@@ -644,7 +644,7 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
     let rollback = match parsed.positional(0) {
         Some(n) if n.chars().all(|c| c.is_ascii_digit()) => Rollback::Steps(
             n.parse::<usize>()
-                .map_err(|_| TenancyError::Validation(format!("invalid step count: {n}")))?,
+                .map_err(|_| super::args::usage_error(format!("invalid step count: {n}")))?,
         ),
         Some(target) => Rollback::After(target.as_str()),
         None => Rollback::Steps(1),
@@ -652,19 +652,19 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
     let slug = parsed.value("--tenant")?;
     let all = parsed.has("--all-tenants");
     if parsed.has("--yes") && !all {
-        return Err(TenancyError::Validation(
+        return Err(super::args::usage_error(
             "--yes only applies to `--all-tenants`".into(),
         ));
     }
     let orgs: Vec<Org> = match (slug, all) {
         (Some(_), true) => {
-            return Err(TenancyError::Validation(
+            return Err(super::args::usage_error(
                 "--tenant and --all-tenants contradict each other — pass one".into(),
             ))
         }
         (None, false) => {
             let Rollback::Steps(_) = rollback else {
-                return Err(TenancyError::Validation(
+                return Err(super::args::usage_error(
                     "a registry rollback to a target is `migrate <target>`; \
                      `downgrade <target>` needs `--tenant <slug>` or `--all-tenants`"
                         .into(),

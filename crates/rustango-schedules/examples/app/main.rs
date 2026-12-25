@@ -91,7 +91,7 @@ fn admin(pool: Pool) -> axum::Router {
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::var_os("DATABASE_URL").is_none() {
+    if rustango::env::database_url_from_env().is_err() {
         std::env::set_var("DATABASE_URL", "sqlite://schedules-demo.db?mode=rwc");
     }
     Cli::new()

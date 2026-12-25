@@ -239,18 +239,14 @@ impl PoolConn {
     /// # Errors
     /// Driver errors from `BEGIN`.
     pub(crate) async fn begin_write(&mut self) -> Result<PoolTx<'_>, ExecError> {
-        let pool = self.pool.clone();
         let temps = self.temps.clone();
         let tx = match &mut self.conn {
-            #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => {
-                let tx = c.begin_with("BEGIN IMMEDIATE").await?;
-                PoolTx::new(super::TxConn::Sqlite(tx), pool)
-            }
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => PoolTx::begin_on(c, &pool).await?,
+            PooledConn::Postgres(c) => PoolTx::begin_write_on(c, &self.pool).await?,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => PoolTx::begin_on(c, &pool).await?,
+            PooledConn::Mysql(c) => PoolTx::begin_write_on(c, &self.pool).await?,
+            #[cfg(feature = "sqlite")]
+            PooledConn::Sqlite(c) => PoolTx::begin_write_on(c, &self.pool).await?,
         };
         Ok(tx.holding(temps))
     }
@@ -336,7 +332,7 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
     fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
         let d = self.dialect();
-        if !crate::sql::schema_alias::schema_aliases_configured() {
+        if !crate::sql::schema_alias::names_matter() {
             return f(d);
         }
         crate::sql::schema_alias::render_in(self.schema_names(), || f(d))
@@ -450,25 +446,43 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
         'c: 'e,
         Self: 'e;
 
+    /// Runs `work` in one transaction: this one, a savepoint of the open
+    /// `atomic` block, or a new one. A raw sqlx executor refuses.
+    #[doc(hidden)]
+    fn in_tx<'e, T, X>(self, work: TxWork<T, X>) -> BoxFuture<'e, Result<T, X>>
+    where
+        'c: 'e,
+        Self: 'e,
+        T: Send + 'static,
+        X: From<ExecError> + Send + 'static,
+    {
+        let _ = work;
+        let dialect = self.dialect().name();
+        let refused = crate::sql::SqlError::FeatureNotSupportedInDialect {
+            feature: "a multi-statement write on a raw sqlx executor",
+            dialect,
+        };
+        Box::pin(async move { Err(ExecError::Sql(refused).into()) })
+    }
+
     /// Runs a delete plan's statements in one transaction. Only reached
     /// on dialects that split it, so never on a Postgres sqlx executor.
     #[doc(hidden)]
     fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
     where
         'c: 'e,
+        Self: 'e,
     {
-        let _ = plan;
-        let dialect = self.dialect().name();
-        Box::pin(async move {
-            Err(ExecError::Sql(
-                crate::sql::SqlError::FeatureNotSupportedInDialect {
-                    feature: "multi-statement DELETE",
-                    dialect,
-                },
-            ))
-        })
+        self.in_tx(Box::new(move |tx| {
+            Box::pin(super::run_delete_plan_tx(tx, plan))
+        }))
     }
 }
+
+/// What [`SqlExecutor::in_tx`] runs.
+#[doc(hidden)]
+pub type TxWork<T, X> =
+    Box<dyn for<'t, 'p> FnOnce(&'t mut PoolTx<'p>) -> BoxFuture<'t, Result<T, X>> + Send>;
 
 mod sealed {
     pub trait Sealed<'c> {}
@@ -891,11 +905,18 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         true
     }
 
-    fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn in_tx<'e, T, X>(self, work: TxWork<T, X>) -> BoxFuture<'e, Result<T, X>>
     where
         'c: 'e,
+        T: Send + 'static,
+        X: From<ExecError> + Send + 'static,
     {
-        Box::pin(super::delete_plan_pool(self, plan))
+        Box::pin(async move {
+            let mut tx = write_tx(self).await?;
+            let out = work(&mut tx).await?;
+            tx.commit().await?;
+            Ok(out)
+        })
     }
 
     fn run_batches<'e>(
@@ -1034,6 +1055,10 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         PoolConn::own_name(self)
     }
 
+    fn pool_addr(&self) -> Option<usize> {
+        Some(self.pool.addr())
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -1089,15 +1114,17 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         true
     }
 
-    fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn in_tx<'e, T, X>(self, work: TxWork<T, X>) -> BoxFuture<'e, Result<T, X>>
     where
         'c: 'e,
+        T: Send + 'static,
+        X: From<ExecError> + Send + 'static,
     {
         Box::pin(async move {
-            let mut tx = self.begin().await?;
-            let n = super::run_delete_plan_tx(&mut tx, plan).await?;
-            tx.commit().await?;
-            Ok(n)
+            let mut tx = self.begin_write().await?;
+            let out = work(&mut tx).await?;
+            tx.commit().await.map_err(ExecError::from)?;
+            Ok(out)
         })
     }
 
@@ -1223,11 +1250,13 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         true
     }
 
-    fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn in_tx<'e, T, X>(self, work: TxWork<T, X>) -> BoxFuture<'e, Result<T, X>>
     where
         'c: 'e,
+        T: Send + 'static,
+        X: From<ExecError> + Send + 'static,
     {
-        Box::pin(super::run_delete_plan_tx(self, plan))
+        work(self)
     }
 
     fn run_batches<'e>(
@@ -1331,11 +1360,13 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
         true
     }
 
-    fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
+    fn in_tx<'e, T, X>(self, work: TxWork<T, X>) -> BoxFuture<'e, Result<T, X>>
     where
         'c: 'e,
+        T: Send + 'static,
+        X: From<ExecError> + Send + 'static,
     {
-        self.conn_mut().run_delete_plan(plan)
+        self.conn_mut().in_tx(work)
     }
 
     fn run_batches<'e>(
@@ -1593,17 +1624,20 @@ macro_rules! tenant_conn_executor {
                 true
             }
 
-            fn run_delete_plan<'e>(self, plan: DeletePlan) -> BoxFuture<'e, Result<u64, ExecError>>
+            fn in_tx<'e, T, X>(self, work: TxWork<T, X>) -> BoxFuture<'e, Result<T, X>>
             where
                 'c: 'e,
+                T: Send + 'static,
+                X: From<ExecError> + Send + 'static,
             {
                 Box::pin(async move {
                     let pool = self.pool_id().clone();
                     let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
-                    let mut tx = PoolTx::begin_on(&mut **self, &pool).await?.named(names);
-                    let n = super::run_delete_plan_tx(&mut tx, plan).await?;
-                    tx.commit().await?;
-                    Ok(n)
+                    let begun = PoolTx::begin_write_on(&mut **self, &pool).await;
+                    let mut tx = begun.map_err(ExecError::from)?.named(names);
+                    let out = work(&mut tx).await?;
+                    tx.commit().await.map_err(ExecError::from)?;
+                    Ok(out)
                 })
             }
 

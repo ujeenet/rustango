@@ -100,13 +100,26 @@ pub(super) async fn purge(
     let action = Action::Purge {
         purge_database: form.purge_database.is_some(),
     };
-    match pools.decommission(&slug, action).await {
-        Ok(report) => {
+    // Detached: a client that goes away does not stop it halfway.
+    let task = {
+        let (state, op, slug) = (state.clone(), op.clone(), slug.clone());
+        tokio::spawn(async move {
+            let report = pools.decommission(&slug, action).await?;
             audit(&state, &op, &slug, "tenant_purge").await;
+            let brand =
+                super::super::branding::delete_brand_assets(&slug, &state.brand_storage).await;
+            Ok((report, brand))
+        })
+    };
+    let purged = task.await.unwrap_or_else(|e| {
+        Err(TenancyError::Validation(format!(
+            "the purge task stopped: {e}"
+        )))
+    });
+    match purged {
+        Ok((report, brand)) => {
             let mut msg = format!("purged `{slug}`");
-            if let Err(e) =
-                super::super::branding::delete_brand_assets(&slug, &state.brand_storage).await
-            {
+            if let Err(e) = brand {
                 let kept = withheld(
                     "operator_console::purge",
                     &slug,
@@ -128,6 +141,9 @@ pub(super) async fn purge(
             for (disk, key) in &report.media_left {
                 tracing::warn!(target: "rustango::tenancy::decommission", tenant = %slug, disk, key, "media object left in storage");
             }
+            for (disk, key) in &report.media_pending {
+                tracing::warn!(target: "rustango::tenancy::decommission", tenant = %slug, disk, key, "pending upload may still arrive in storage");
+            }
             for note in &report.notes {
                 let _ = write!(msg, " — {note}");
             }
@@ -137,7 +153,11 @@ pub(super) async fn purge(
         // reason usually names something to change.
         Err(e) => {
             let msg = e.user_facing().unwrap_or_else(|| {
-                withheld("operator_console::purge", &slug, "Could not purge", &e)
+                let mut msg = withheld("operator_console::purge", &slug, "Could not purge", &e);
+                if let Some(gone) = e.already_gone() {
+                    let _ = write!(msg, " — already gone: {gone}; purge again to finish");
+                }
+                msg
             });
             back_to_tenant(&slug, &msg)
         }
@@ -157,19 +177,14 @@ async fn purge_in_run(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let brand_storage = state.brand_storage.clone();
-    tokio::spawn(async move {
-        if provisioner
-            .purge_in_run(run, &slug, purge_database)
-            .await
-            .is_ok()
-        {
-            if let Err(e) = super::super::branding::delete_brand_assets(&slug, &brand_storage).await
-            {
-                tracing::warn!(target: "rustango::tenancy::operator_console", tenant = %slug, error = %e, "brand files left in place");
-            }
-        }
-    });
+    // Its run page follows it, so nothing waits here.
+    drop(super::super::decommission::spawn_purge(
+        provisioner,
+        run,
+        slug,
+        purge_database,
+        state.brand_storage.clone(),
+    ));
     Redirect::to(&format!("/orgs/provision/{run}")).into_response()
 }
 
@@ -188,14 +203,14 @@ async fn open_run(
     {
         Ok(Some(org)) => org,
         Ok(None) => return Err(back_to_orgs(None, Some(&format!("no tenant `{slug}`")))),
-        Err(e) => return Err(super::server_error("could not read the tenant", &e)),
+        Err(e) => return Err(super::registry_fault("could not read the tenant", &e)),
     };
     let run = match store::open_operation_run(&state.registry, kind, &org, Some(&op.username)).await
     {
         Ok(run) => run,
         // Another purge or password change is running: say so.
         Err(TenancyError::Validation(why)) => return Err(back_to_orgs(None, Some(&why))),
-        Err(e) => return Err(super::server_error("could not open a run", &e)),
+        Err(e) => return Err(super::registry_fault("could not open a run", &e)),
     };
     let run_id = run.id.require().map_err(super::unsaved_response)?;
     let mut extra = serde_json::Map::new();

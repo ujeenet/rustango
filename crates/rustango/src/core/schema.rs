@@ -494,6 +494,20 @@ impl FieldSchema {
             })
     }
 
+    /// The model a foreign key points at, and the column whose value it stores.
+    /// `None` for any other field, and for a target that is not registered.
+    pub(crate) fn fk_target(&self) -> Option<(&'static ModelSchema, &'static FieldSchema)> {
+        let (Relation::Fk { to, on } | Relation::O2O { to, on }) = self.relation?;
+        let target = ModelEntry::for_table(to)?.schema;
+        Some((target, target.field_by_column(on)?))
+    }
+
+    /// `true` when the stored value is a credential: this field's own, or the
+    /// credential of another table that a foreign key repeats.
+    pub(crate) fn stores_credential(&self) -> bool {
+        self.is_credential() || self.fk_target().is_some_and(|(_, key)| key.is_credential())
+    }
+
     /// `true` for a server-assigned timestamp: an
     /// `#[rustango(auto_now_add)]` or `#[rustango(auto_now)]` column.
     ///
@@ -1391,6 +1405,10 @@ pub struct ModelSchema {
     /// # fn main() {}
     /// ```
     pub table_schema: Option<&'static str>,
+    /// A short hash of a runtime model's columns, written beside its table: a
+    /// server with a statement prepared for the old column types must not use
+    /// it for the new ones.
+    pub(crate) shape: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     /// App label from `#[rustango(app = "blog")]`. When `None`,
@@ -1630,6 +1648,34 @@ pub(crate) const fn is_temp_table_name(table: &str) -> bool {
     t.len() >= p.len() && t[0] == p[0] && t[1] == p[1] && t[2] == p[2] && t[3] == p[3]
 }
 
+/// Whether `table` is one of the framework's own: `rustango_` after any
+/// leading underscores, in any ASCII case.
+pub(crate) const fn is_framework_table(table: &str) -> bool {
+    let (t, p) = (table.as_bytes(), b"rustango_");
+    let mut at = 0;
+    while at < t.len() && t[at] == b'_' {
+        at += 1;
+    }
+    let mut i = 0;
+    while i < p.len() {
+        if at + i >= t.len() || t[at + i].to_ascii_lowercase() != p[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `name`, which must be an [`is_framework_table`]: a table the framework
+/// creates without a model takes its name through here, or is not protected.
+pub(crate) const fn framework_table(name: &'static str) -> &'static str {
+    assert!(
+        is_framework_table(name),
+        "a framework table starts with `rustango_`, after any underscores"
+    );
+    name
+}
+
 /// One auto-applied query filter, from
 /// `#[rustango(global_scope(name = "...", apply = fn))]` on the model
 /// struct. It is folded into every [`crate::query::QuerySet`] for
@@ -1743,6 +1789,7 @@ impl ModelSchema {
             name,
             table,
             table_schema: None,
+            shape: None,
             fields: &[],
             display: None,
             app_label: None,
@@ -2143,17 +2190,15 @@ pub struct AdminConfig {
     /// for the change form's client-side slug JS. An empty slice
     /// fills nothing in.
     pub prepopulated_fields: &'static [PrepopulatedField],
-    /// `raw_id_fields`: FK fields whose change-form
-    /// widget gets a lookup link next to the input. The link opens
-    /// the target model's list view, so the operator can find the PK
-    /// without scrolling a `<select>` of every row. An empty slice
-    /// adds no link.
+    /// `raw_id_fields`: FK fields edited as a plain key input with a
+    /// lookup link, not as a `<select>`. The link opens the target
+    /// model's list view. An empty slice adds no link.
     pub raw_id_fields: &'static [&'static str],
     /// `autocomplete_fields`: FK fields whose
-    /// change-form widget becomes a typeahead. Typing fires
-    /// `GET <admin>/<target>/__autocomplete?q=…`, which filters the
-    /// target rows by display field and fills a `<datalist>`. An
-    /// empty slice keeps the plain input.
+    /// change-form widget is always a typeahead. Typing fires
+    /// `GET <admin>/<target>/__autocomplete?q=…`, which searches the
+    /// target's `search_fields` and fills a `<datalist>`. Other FKs are a
+    /// `<select>` until the target has too many rows.
     pub autocomplete_fields: &'static [&'static str],
     /// `list_select_related`: how the list view auto-joins FK
     /// columns.
@@ -2369,7 +2414,8 @@ impl ModelSchema {
     }
 
     /// `order` plus each primary-key column it lacks, ascending, so rows
-    /// tied on the sort keys come back in the same order on every page.
+    /// tied on the sort keys come back in the same order on every page. A
+    /// model without a key has only its default order for that.
     #[must_use]
     #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
     pub(crate) fn with_pk_tiebreak(
@@ -2379,6 +2425,16 @@ impl ModelSchema {
         for pk in self.fields.iter().filter(|f| f.primary_key) {
             if !order.iter().any(|o| o.column_name() == Some(pk.column)) {
                 order.push(super::OrderItem::column(pk.column, false));
+            }
+        }
+        if self.primary_key().is_none() {
+            for (name, desc) in self.default_order {
+                let Some(f) = self.field(name).or_else(|| self.field_by_column(name)) else {
+                    continue;
+                };
+                if !order.iter().any(|o| o.column_name() == Some(f.column)) {
+                    order.push(super::OrderItem::column(f.column, *desc));
+                }
             }
         }
         order
@@ -2700,26 +2756,51 @@ impl ModelEntry {
             .find(|e| e.schema.table == model.table && e.schema.name == model.name)
     }
 
-    /// The model that owns `table`: a proxy shares its base's table, so
-    /// the base wins over it.
-    #[must_use]
-    pub(crate) fn for_base_table(table: &str) -> Option<&'static Self> {
-        let on_table = || {
-            inventory::iter::<Self>
-                .into_iter()
-                .filter(move |e| e.schema.table == table)
-        };
-        on_table()
-            .find(|e| !e.schema.proxy)
-            .or_else(|| on_table().next())
-    }
-
-    /// The registered entry whose table is `table`.
-    #[must_use]
-    pub fn for_table(table: &str) -> Option<&'static Self> {
+    /// Every registered entry on `table`: a custom user model sits beside
+    /// the framework `User`, a proxy beside its base.
+    pub(crate) fn on_table(table: &str) -> impl Iterator<Item = &'static Self> + '_ {
         inventory::iter::<Self>
             .into_iter()
-            .find(|e| e.schema.table == table)
+            .filter(move |e| e.schema.table == table)
+    }
+
+    /// How this entry ranks as its table's owner, lowest first: a model that
+    /// owns the table over a proxy or view, a project model over the
+    /// framework's (a custom user model), then by path, never link order.
+    pub(crate) fn owner_rank(&self) -> (bool, bool, &'static str, &'static str) {
+        (
+            !self.schema.owns_table(),
+            self.is_framework(),
+            self.module_path,
+            self.schema.name,
+        )
+    }
+
+    /// The owner of every registered table, by [`Self::owner_rank`].
+    pub(crate) fn owners() -> &'static std::collections::HashMap<&'static str, &'static Self> {
+        static OWNERS: std::sync::OnceLock<
+            std::collections::HashMap<&'static str, &'static ModelEntry>,
+        > = std::sync::OnceLock::new();
+        OWNERS.get_or_init(|| {
+            let mut owners = std::collections::HashMap::new();
+            for e in inventory::iter::<Self> {
+                owners
+                    .entry(e.schema.table)
+                    .and_modify(|held: &mut &'static Self| {
+                        if e.owner_rank() < held.owner_rank() {
+                            *held = e;
+                        }
+                    })
+                    .or_insert(e);
+            }
+            owners
+        })
+    }
+
+    /// The model that owns `table`; see [`Self::owner_rank`].
+    #[must_use]
+    pub fn for_table(table: &str) -> Option<&'static Self> {
+        Self::owners().get(table).copied()
     }
 
     /// Audited `UPDATE` runner, `None` for a model without audit.
@@ -2771,6 +2852,36 @@ impl ModelEntry {
         }
         infer_app_label_from_module_path(self.module_path)
     }
+}
+
+/// `true` for a [credential](FieldSchema::is_credential) or a field with a
+/// `password` widget override. Its value is never echoed: forms render it empty,
+/// lists and detail show only whether it is set, and the audit log records only that it changed.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+#[must_use]
+pub(crate) fn is_secret_field(admin_cfg: &AdminConfig, field: &FieldSchema) -> bool {
+    field.is_credential()
+        || admin_cfg
+            .formfield_overrides
+            .iter()
+            .any(|(f, w)| *f == field.name && *w == "password")
+}
+
+/// What a user reads in place of a secret that has a value.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) const SECRET_SET: &str = "set";
+
+/// The field that names a row of `target` to a user, in the admin and in
+/// template views: its `display` field, or the primary key when that one is a
+/// secret. `None` when both are: show [`SECRET_SET`], never the key.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+#[must_use]
+pub(crate) fn label_field(target: &ModelSchema) -> Option<&'static FieldSchema> {
+    let cfg = target.admin.copied().unwrap_or(AdminConfig::DEFAULT);
+    [target.display_field(), target.primary_key()]
+        .into_iter()
+        .flatten()
+        .find(|f| !is_secret_field(&cfg, f))
 }
 
 /// Return the first module segment after the crate root, or `None`
@@ -3046,6 +3157,7 @@ impl ModelSchema {
             name,
             table,
             table_schema,
+            shape: None,
             fields,
             display,
             app_label,
@@ -3199,9 +3311,40 @@ mod tests {
     }
 
     #[test]
+    fn a_framework_table_is_known_after_any_underscores() {
+        use super::is_framework_table as ours;
+        assert!(ours("rustango_jobs") && ours("__RUSTANGO_migrations__"));
+        assert!(ours("_rustango_rebuild_t"));
+        assert!(!ours("rustango") && !ours("__") && !ours("") && !ours("my_rustango_t"));
+    }
+
+    #[test]
     #[should_panic(expected = "`tmp_` table prefix")]
     fn a_plain_schema_may_not_take_the_temp_prefix() {
         let table = std::hint::black_box("tmp_real");
         let _ = super::ModelSchema::new("Real", table);
+    }
+
+    /// Rows of a query's answer have no key, so its own order breaks a tie.
+    #[test]
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+    fn a_sort_ends_with_the_key_or_the_default_order() {
+        use super::{FieldSchema, FieldType, ModelSchema};
+        use crate::core::OrderItem;
+        let field = |name, pk| {
+            let mut f = FieldSchema::new(name, name, FieldType::I64);
+            f.primary_key = pk;
+            f
+        };
+        let order = |pk: bool| {
+            let mut model = ModelSchema::new("Sold", "sold");
+            model.fields = vec![field("id", pk), field("town", false), field("n", false)].leak();
+            model.default_order = &[("n", true), ("town", false), ("gone", false)];
+            let sorted = model.with_pk_tiebreak(vec![OrderItem::column("town", true)]);
+            let names = sorted.iter().map(|o| o.column_name().unwrap());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(order(true), ["town", "id"]);
+        assert_eq!(order(false), ["town", "n"]);
     }
 }

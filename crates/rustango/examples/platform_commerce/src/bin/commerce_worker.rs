@@ -18,45 +18,22 @@
 //! queue exercises none of that contention.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use platform_commerce::commerce::{job_pool, jobs};
-use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
+use rustango::jobs::JobQueue as _;
 use rustango::sql::Pool;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
-    let url = std::env::var("DATABASE_URL").map_err(|_| {
-        "missing env var 'DATABASE_URL'. Set it in your shell, or copy '.env.example' to '.env'."
-    })?;
+    let url = rustango::env::database_url_from_env()
+        .map_err(|e| format!("{e}. Set it in your shell, or copy '.env.example' to '.env'."))?;
     let pool = Pool::connect(&url).await?;
 
-    // The job handlers find the pool here.
-    job_pool::register_pool(pool.clone());
-
-    // Tri-dialect despite the `Database` name: the table DDL and the
-    // row-claim strategy are both chosen from the pool's dialect.
-    DatabaseJobQueue::ensure_table(&pool).await?;
-    let queue = Arc::new(
-        DatabaseJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(250)),
-    );
-
-    // All four types the server can dispatch. See the module doc.
-    jobs::register_all(queue.as_ref()).await;
-    queue
-        .on_dead_letter(|dl| async move { jobs::log_dead_letter(None, &dl) })
-        .await;
-
-    // Rows whose worker died mid-job stay locked. Sweeping at boot
-    // recovers anything a previous SIGKILL abandoned — the soak kills a
-    // worker on purpose to check this path actually runs.
-    match DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await {
-        Ok(n) if n > 0 => tracing::warn!(reclaimed = n, "recovered stuck jobs at boot"),
-        Ok(_) => {}
-        Err(e) => tracing::error!(error = %e, "reclaim sweep failed"),
-    }
+    // Every type the server can dispatch. See the module doc. A started
+    // queue takes over the jobs of a killed worker itself.
+    let queue = Arc::new(job_pool::queue(&pool).await?);
 
     queue.start().await;
     tracing::info!(

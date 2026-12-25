@@ -291,7 +291,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
               <tr>
                 <td><input name="comment-2-body"></td>
                 
-                <td></td>
+                
               </tr>
               
             
@@ -375,7 +375,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   <div class="action-row form-submit-row savebar">
     <button type="submit" name="_save" class="btn btn-primary">Save</button>
     <button type="submit" name="_continue" class="btn btn-secondary">Save and continue editing</button>
-    <button type="submit" name="_addanother" class="btn btn-ghost">Save and add another</button>
+    
     <span class="savebar-start">
       <span class="dirty-hint" data-rustango-dirty hidden><svg class="icon icon-sm" aria-hidden="true"><use href="#i-alert"/></svg>Unsaved changes</span>
       
@@ -392,6 +392,42 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   var show = function() { hint.hidden = false; };
   form.addEventListener('input', show);
   form.addEventListener('change', show);
+})();
+(function () {
+  // Moving a slider or picking a colour gives the field a new value, so
+  // neither "No value" nor "Keep" holds; of the two boxes one stays ticked.
+  document.getElementById('change-form').addEventListener('input', (e) => {
+    const field = e.target.closest('.no-value') ? e.target.closest('.no-value').parentElement : e.target.parentElement;
+    field.querySelectorAll('[data-rustango-no-value]').forEach((box) => {
+      if (box !== e.target) box.checked = false;
+    });
+  });
+})();
+(function () {
+  // Foreign key search inputs: suggestions from the target as you type.
+  document.querySelectorAll('input[data-fk-search]').forEach((input) => {
+    const list = document.getElementById(input.getAttribute('list'));
+    let last = 0;
+    const refresh = () => {
+      last += 1;
+      const turn = last;
+      fetch(input.dataset.fkSearch + encodeURIComponent(input.value))
+        .then((r) => r.json())
+        .then((found) => {
+          if (turn !== last) return; // a slower, older answer
+          list.replaceChildren(...(found.results || []).map((row) => {
+            const option = document.createElement('option');
+            option.value = row.id;
+            // Text, never innerHTML: it is row data.
+            option.textContent = row.text || row.id;
+            return option;
+          }));
+        })
+        .catch(() => {});
+    };
+    input.addEventListener('input', refresh);
+    input.addEventListener('focus', refresh);
+  });
 })();
 </script>
 

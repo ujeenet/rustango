@@ -16,7 +16,7 @@ use crate::core::SqlValue;
 use crate::sql::{DialectKind, ExecError, Pool};
 
 /// The table every table-transport bus writes to.
-const TABLE: &str = "rustango_events";
+const TABLE: &str = crate::core::framework_table("rustango_events");
 /// How often a poller reads.
 const POLL_EVERY: Duration = Duration::from_secs(1);
 /// How long a row stays, on the database's clock.

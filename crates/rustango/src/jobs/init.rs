@@ -78,6 +78,7 @@ pub enum JobsInitError {
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
 }
+crate::sql::retry_error!(JobsInitError, [Table]);
 
 impl JobsInitError {
     /// Wrap any error from the builder.

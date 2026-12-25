@@ -63,6 +63,10 @@ resolved once per database name and cached.
   Changing the rule for existing tenants is not supported: the operator
   must not do it. The claims check refuses a run whose names differ from the
   claimed ones (see [tenant databases](tenant-databases.md#changing-the-rule)).
+- **Moving a tenant**: [`migrate-tenant-storage`](manage.md#migrate-tenant-storage)
+  cannot move sibling schemas. It refuses a tenant that has them, before it
+  changes anything. Keep the tenant where it is, or create a new tenant in the
+  other mode and copy the data of all its schemas into it.
 - With no `[tenancy.schema_aliases]` nothing changes: `schema` is the
   literal name.
 - Raw SQL and code outside a tenant scope: see

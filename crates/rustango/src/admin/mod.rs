@@ -9,7 +9,7 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+//!     let pool = Pool::connect_from_env().await?;
 //!     migrate::apply_all(&pool).await?;
 //!
 //!     let app = admin::router(pool);
@@ -40,7 +40,9 @@
 //!   Basic auth middleware.
 
 pub mod access;
+mod account_guard;
 mod action;
+mod app_heading;
 mod audit;
 mod auth;
 pub mod computed_fields;
@@ -50,6 +52,8 @@ mod date_hierarchy;
 pub mod derived_fields;
 mod docs;
 mod errors;
+mod fk_choices;
+mod form_refusal;
 mod forms;
 pub mod frame;
 mod helpers;
@@ -63,6 +67,9 @@ mod login_view;
 mod manage_admin;
 mod notice;
 pub mod queryset_hooks;
+#[cfg(feature = "_dynmodels")]
+mod runtime;
+mod runtime_links;
 pub mod session;
 /// OpenID Connect and social-OAuth login for the admin. The core is
 /// shared with the tenant admin. It signs in by `(provider, sub)` link and
@@ -85,12 +92,14 @@ pub mod user;
 // `render_value_for_input` for its `/orgs/{slug}/edit` form. The
 // signatures stay internal to the crate.
 pub(crate) mod render;
+pub(crate) mod shown;
 pub(crate) mod templates;
 pub(crate) mod urls;
-mod views;
+pub(crate) mod views;
 
 pub use crate::auth::object_permissions::{AdminSuperuserFields, AdminWrite, ObjectPermissionFn};
 pub use action::{ActionCtx, ActionFn};
+pub use app_heading::AdminAppHeading;
 pub use auth::{protect_with_basic_auth, protect_with_csrf};
 pub use computed_fields::{ComputedField, ComputedFieldLinkFn, ComputedFieldRenderFn};
 pub use custom_views::{AdminCustomView, CustomViewFuture, CustomViewHandler};

@@ -1,0 +1,29 @@
+# Three visits a second. Leave it out when real people visit.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: traffic }
+spec:
+  selector: { matchLabels: { app: traffic } }
+  template:
+    metadata: { labels: { app: traffic } }
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: traffic
+          image: rustango-telemetry-demo
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          args: ["telemetry_demo", "traffic", "--url", "http://web:8080"]
+          envFrom:
+            - configMapRef: { name: app }
+            - secretRef: { name: telemetry-demo }
+          env:
+            - { name: OTEL_SDK_DISABLED, value: "true" }

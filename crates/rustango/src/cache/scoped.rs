@@ -168,6 +168,16 @@ impl Cache for ScopedCache {
         self.inner.incr(&self.k(key), by, ttl).await
     }
 
+    async fn incr_within(
+        &self,
+        key: &str,
+        by: u32,
+        max: i64,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        self.inner.incr_within(&self.k(key), by, max, ttl).await
+    }
+
     async fn add(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         self.inner.add(&self.k(key), value, ttl).await
     }

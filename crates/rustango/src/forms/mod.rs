@@ -99,6 +99,9 @@ pub(crate) mod input_value;
 /// write path. Messages match the admin `DynamicForm`.
 pub mod validators;
 
+#[cfg(any(feature = "admin", feature = "_dynmodels"))]
+pub(crate) mod words;
+
 // ------------------------------------------------------------------ FormErrors
 
 /// All validation errors collected from a form submission.
@@ -119,6 +122,22 @@ impl FormErrors {
             .entry(field.into())
             .or_default()
             .push(msg.into());
+    }
+
+    /// The `details` of a `422`: field to its messages, and `non_field_errors`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn to_details(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for (field, msgs) in self.fields() {
+            map.insert(field.clone(), serde_json::json!(msgs));
+        }
+        if !self.non_field().is_empty() {
+            map.insert(
+                "non_field_errors".to_owned(),
+                serde_json::json!(self.non_field()),
+            );
+        }
+        serde_json::Value::Object(map)
     }
 
     /// Add an error not tied to any specific field.
@@ -524,17 +543,28 @@ fn parse_plain(
             .map_err(|e| make_parse_err("Time", &e)),
         // #341 — PG array column from a form field: comma-separated
         // input (`a, b, c`). Empty / whitespace-only input → empty array.
-        // A JSON array (a REST body) is read as one, so items keep commas.
+        // A JSON array (a REST body) is read as one, so items keep commas; a
+        // `null` item is refused, and so is a non-string one for text in JSON.
         FieldType::Array(elem) => {
             let json = json_text(raw.trim()).map_err(|e| make_parse_err("array", &e))?;
             let parts: Vec<String> = match json {
                 Ok(serde_json::Value::Array(items)) => items
                     .into_iter()
                     .map(|v| match v {
-                        serde_json::Value::String(s) => s,
-                        other => other.to_string(),
+                        serde_json::Value::String(s) => Ok(s),
+                        other
+                            if other.is_null()
+                                || (encoding == Encoding::Json
+                                    && elem == crate::core::ArrayElem::Text) =>
+                        {
+                            Err(make_parse_err(
+                                "array",
+                                &format!("`{other}` does not fit an item"),
+                            ))
+                        }
+                        other => Ok(other.to_string()),
                     })
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
                 _ if raw.trim().is_empty() => Vec::new(),
                 _ => raw.split(',').map(|p| p.trim().to_owned()).collect(),
             };
@@ -742,6 +772,7 @@ pub enum ModelFormError {
     #[error("database error")]
     Database(#[from] crate::sql::ExecError),
 }
+crate::sql::retry_error!(ModelFormError, [Database]);
 
 /// Schema-driven form that can insert or update any
 /// [`Model`](crate::core::Model) row.
@@ -954,7 +985,8 @@ impl ModelForm {
     ///
     /// # Errors
     /// [`ModelFormError::Validation`] if any field is invalid.
-    /// [`ModelFormError::Database`] for driver-level failures.
+    /// [`ModelFormError::Database`] for driver-level failures, and with
+    /// `is_not_found()` when the row to update is gone.
     pub async fn save(&self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
         self.prepare_save()?.commit(pool).await
     }
@@ -1117,7 +1149,8 @@ impl PreparedSave {
     /// on UPDATE.
     ///
     /// # Errors
-    /// [`ModelFormError::Database`] for driver-level failures.
+    /// [`ModelFormError::Database`] for driver-level failures, and with
+    /// `is_not_found()` when the row to update is gone.
     pub async fn commit(self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
         if let Some(pk_val) = self.pk_value {
             let mut set: Vec<(&'static str, SqlValue)> =
@@ -1140,7 +1173,9 @@ impl PreparedSave {
                 }),
                 table_lock_wait: None,
             };
-            crate::orm::audit::update(pool, &query).await?;
+            if crate::orm::audit::update(pool, &query).await? == 0 {
+                return Err(crate::orm::shortcuts::not_found().into());
+            }
             return Ok(pk_val);
         }
 

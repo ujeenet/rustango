@@ -278,6 +278,30 @@ fn the_cli_stack_with_gates_allocation_budget() {
     );
 }
 
+/// The default error pages add no allocation to a request that succeeds,
+/// a page load included.
+#[cfg(all(
+    feature = "manage",
+    feature = "config",
+    feature = "sqlite",
+    feature = "template_views"
+))]
+#[test]
+fn the_default_error_pages_cost_a_success_nothing() {
+    let _serial = serial();
+    let rt = current_thread();
+    let s = rustango::config::Settings::default();
+    let cli = || rustango::manage::Cli::new().with_settings(&s);
+    let (on, _) = cli_and_bare(&rt, cli());
+    let (off, _) = cli_and_bare(&rt, cli().error_pages(None));
+    for accept in ["*/*", "text/html"] {
+        let headers = [("host", "localhost"), ("accept", accept)];
+        let (with, _) = request_cost(&on, &rt, "/plaintext", &headers);
+        let (without, _) = request_cost(&off, &rt, "/plaintext", &headers);
+        assert_eq!(with, without, "accept: {accept}");
+    }
+}
+
 /// The `Cli` stack with every `[server]`/`[security]` layer and error pages on.
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
 #[test]

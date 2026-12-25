@@ -9,7 +9,11 @@ Reads the driver's `report.json` and `secrets.json` from the
   * **#1610 log scan** — every container log is searched for every
     credential, token and cookie the driver used. One hit fails.
   * **ERROR lines** — the fleet logs `ERROR` only for failures nobody
-    injected; each one is listed.
+    injected; each one is listed. Lines written while chaos.py had their
+    database or cache away are counted apart.
+  * **growth** — memory, open files and database connections of every app
+    container, from chaos.py's samples: start, peak and end, and a FAIL on
+    a steady climb after the warm-up.
   * **bootstrap exits** — every `bootstrap-*` must have exited 0.
   * **Playwright** — `playwright.json` from the browser agent, if present,
     is merged so one report lists every check.
@@ -24,13 +28,17 @@ import argparse
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
+from datetime import datetime
+
+import analysis
 
 PROJECT = os.environ.get("SOAK_PROJECT", "rustango-soak")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Every fix shipped in 0.58.0, by the issue tag its checks carry. A tag
+# Every fix shipped in 0.58.0, by the tag its checks carry. A tag
 # with no check row at all is printed as MISSING: nothing may be absent.
 INVENTORY = {
     "#1673": "trusted client IP, dual-stack IP rules, streamed body limit",
@@ -70,6 +78,24 @@ INVENTORY = {
     "#1760": "SSO links by subject; email linking opt-in (PR #1760)",
     "#1746": "ViewSet and template views apply global scopes (PR #1751)",
 }
+
+# What 0.62.0 to 0.99.0 added or fixed that only a fleet shows.
+INVENTORY |= {
+    "tenant workers": "few workers for many tenants; full queues; a tenant switched off",
+    "tenant lifecycle": "create by name, twice at once, purge and again, beside busy tenants",
+    "chaos": "killed, paused and restarted containers: 503 at worst, and back by itself",
+    "rolling restart": "two web processes replaced one by one: no request fails",
+    "job ledger": "no job lost or stuck; attempts, dead rows and run history agree",
+    "schedules": "one start per slot with several processes",
+    "telemetry": "a collector that never answers costs nothing",
+    "growth": "memory, open files and connections level off",
+}
+
+# Of one app container: (key, label, relative climb, absolute climb) that fail.
+GROWTH = (("mb", "memory MB", 0.25, 25), ("files", "open files", 0.2, 20),
+          ("connections", "connections", 0.2, 10))
+# Pools fill, caches fill and the tenants all come by once before this.
+WARMUP_SECS = 300
 
 
 def sh(args, check=False):
@@ -142,16 +168,82 @@ def scan_logs(checks, logs, secrets, redaction):
             lines[0][-200:], inst)
 
 
-def scan_errors(checks, logs):
-    bad = []
+# The time the apps' log lines begin with, after an optional colour code.
+LOG_TIME = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z")
+
+
+def explained(svc, line, events):
+    """Whether a chaos step had something of this service away just then."""
+    m = LOG_TIME.search(line)
+    if not m:
+        return False
+    at = datetime.fromisoformat(m[1] + "+00:00").timestamp() + float(m[2] or 0)
+    name = re.sub(r"^(web|worker)-|-(b|edge)$", "", svc)
+    # A worker's own step counts too: its pool drains with the kill.
+    return any(name in e["instances"] and e["kind"] != "rolling"
+               and analysis.overlaps(e, at, at, 30) for e in events)
+
+
+def scan_errors(checks, logs, events):
+    bad, during = [], 0
     for svc, text in logs.items():
         for ln in text.splitlines():
             if " ERROR " in ln or ln.startswith("ERROR"):
-                bad.append(f"{svc}: {ln[-220:]}")
+                if explained(svc, ln, events):
+                    during += 1
+                else:
+                    bad.append(f"{svc}: {ln[-220:]}")
     add(checks, "no unexpected ERROR lines in the logs", "—", "FAIL" if bad else "PASS",
         "\n           ".join(bad[:15]) + (f"\n           … {len(bad)} total" if len(bad) > 15
-                                          else "") if bad else "")
+                                          else "") if bad else
+        f"{during} during chaos steps" if during else "")
     return bad
+
+
+def growth(checks, rows):
+    """A verdict per container, and the start, peak and end of each number."""
+    if not rows:
+        add(checks, "no container grows", "growth", "NOT-COVERED",
+            "no samples: chaos.py did not run")
+        return []
+    table_rows = []
+    for svc in sorted({r["service"] for r in rows}):
+        mine = [r for r in rows if r["service"] == svc]
+        climbs, decided, cells = [], False, []
+        for key, label, rel, floor in GROWTH:
+            got = [(r["t"], r[key], r["life"]) for r in mine if r[key] is not None]
+            if not got:
+                continue
+            for life in analysis.lives(got):
+                up = analysis.grows(life, WARMUP_SECS, rel, floor)
+                decided = decided or up is not None
+                if up:
+                    climbs.append(f"{label} {life[0][1]} -> {life[-1][1]}")
+            values = [v for _, v, _ in got]
+            cells.append(f"{label} {values[0]}/{max(values)}/{values[-1]}")
+        table_rows.append(f"{svc:>20}  " + "  ".join(cells))
+        add(checks, "no container grows", "growth",
+            "FAIL" if climbs else "PASS" if decided else "NOT-COVERED",
+            f"climbs steadily: {climbs}" if climbs else
+            "start/peak/end: " + ", ".join(cells) if decided else "too few samples", svc)
+    return table_rows
+
+
+def numbers(report, grown):
+    """The part of the text report that has no verdict."""
+    out = ["", "latency, ms:"]
+    for group, p in (report.get("latency_ms") or {}).items():
+        out.append(f"{group:>20}  n={p['n']:<7} p50={p.get('p50')} p95={p.get('p95')} "
+                   f"p99={p.get('p99')}")
+    out += ["", "answers per minute of the load:"]
+    for minute, by in sorted((report.get("by_minute") or {}).items(), key=lambda kv: int(kv[0])):
+        out.append(f"{minute:>4}  " + "  ".join(f"{k}={v}" for k, v in sorted(by.items())))
+    out += ["", "chaos steps:"]
+    for e in report.get("chaos") or []:
+        clock = datetime.fromtimestamp(e["start"]).strftime("%H:%M:%S")
+        out.append(f"  {clock}  {e['id']:<20} {e['end'] - e['start']:5.1f} s  "
+                   f"{'ok' if e['ok'] else 'FAILED ' + e['detail']}")
+    return out + ["", "start/peak/end per container:"] + grown
 
 
 def bootstrap_exits(checks):
@@ -236,7 +328,8 @@ def main():
 
     logs = service_logs()
     scan_logs(checks, logs, secrets, report.get("redaction") or {})
-    errors = scan_errors(checks, logs)
+    errors = scan_errors(checks, logs, report.get("chaos") or [])
+    grown = growth(checks, json.loads(read_volume("/results/samples.json") or "[]"))
     bootstrap_exits(checks)
     pw, pw_path = find_playwright(args.playwright)
     if pw is not None:
@@ -260,6 +353,7 @@ def main():
     ]
     text += [f"  {c['issue']:>8}  {c['name']} [{c['instance']}] ({c.get('source')})\n"
              f"            {c['detail']}" for c in checks if c["verdict"] == "FAIL"] or ["  none"]
+    text += numbers(report, grown)
     text += ["", "coverage — fix -> checks -> verdict per instance:", ""] + table(checks)
     out = {"summary": count, "missing": missing, "playwright": pw_path,
            "error_lines": errors, "checks": checks, "driver": report}

@@ -156,9 +156,6 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
 /// write one audit row carrying the real PK (#1675).
 pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     gate()?;
-    rustango::orm::audit::ensure_table(pool)
-        .await
-        .map_err(internal)?;
     let mut row = Promotion {
         id: Auto::default(),
         code: format!("AUD-{}", nonce()),
@@ -307,7 +304,7 @@ pub async fn dml_atomic(pool: &Pool) -> ProbeResult {
             rustango::sql::on_commit(move || {
                 f.fetch_add(1, Ordering::SeqCst);
             });
-            Ok(())
+            Ok::<_, rustango::sql::ExecError>(())
         })
         .await?;
         Ok(seen.load(Ordering::SeqCst))

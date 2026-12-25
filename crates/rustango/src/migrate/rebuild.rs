@@ -10,6 +10,9 @@
 use super::snapshot::{CheckSnapshot, SchemaSnapshot, TableSnapshot};
 use crate::sql::Dialect;
 
+/// The new table's name is this and the old name, until the swap.
+pub(super) const REBUILD_PREFIX: &str = crate::core::framework_table("_rustango_rebuild_");
+
 /// Rebuild one table into `target`'s shape: create it under a new name,
 /// copy the rows, drop the old table, rename, then re-create its indexes
 /// and triggers. Inbound FKs name the table, so they follow the rename.
@@ -92,7 +95,7 @@ impl TableRebuild {
     #[must_use]
     pub(crate) fn statements(&self, dialect: &dyn Dialect) -> Vec<String> {
         let old = &self.target.name;
-        let new = format!("_rustango_rebuild_{old}");
+        let new = format!("{REBUILD_PREFIX}{old}");
         let mut create = super::diff::create_table_sql_as(
             &self.target,
             &new,

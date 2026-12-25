@@ -36,6 +36,7 @@ and module-scope registration macros.
 - [Inlines](#inlines) · [Bulk actions](#bulk-actions) · [Audit trail](#audit-trail)
 - [Computed columns & custom filters](#computed-columns-and-custom-filters)
 - [Custom views, querysets & permissions](#custom-views-querysets-and-permissions)
+  - [Tables made at run time](#tables-made-at-run-time)
 - [Authentication](#authentication) · [Staff access](#staff-access) · [Theming & branding](#theming-and-branding)
 - [`Builder` reference](#builder-reference) · [Routes reference](#routes-reference)
 - [The model reference (`__docs`)](#the-model-reference) · [Try the example](#try-the-example)
@@ -129,14 +130,14 @@ breadcrumb, the detail-page title.
 | `list_filter` | `"status, author_id"` | Right-rail facet cards — distinct values + counts, click to filter. Works on scalar and FK columns. |
 | `search_fields` | `"title, body"` | Fields the `?q=` search box matches (case-insensitive `ILIKE`/`LIKE`). |
 | `search_help_text` | `"Search by title"` | Caption rendered beside the search box. |
-| `ordering` | `"-published_at, id"` | Default sort. `-` prefix = DESC; bare = ASC. Multiple keys comma-separated. |
+| `ordering` | `"-published_at, id"` | Default sort, until someone clicks a header. `-` prefix = DESC; bare = ASC. Multiple keys comma-separated. |
 | `list_per_page` | `10` | Page size (default 50). |
 | `date_hierarchy` | `"published_at"` | Year → month → day drill-down strip above the list, on a Date/DateTime column. |
 | `fieldsets` | `"Content: title, body \| Meta: status"` | Group the change form into titled sections. Pipe `\|` separates sections, comma separates fields; the `Title:` legend is optional. |
 | `actions` | `"publish, archive"` | Bulk actions offered in the list's action picker (each needs a registered handler — see [Bulk actions](#bulk-actions)). |
 | `readonly_fields` | `"created_at"` | Fields rendered as text (no input) on the change form. |
-| `raw_id_fields` | `"author_id"` | FK fields edited via a raw id input + lookup link (good for large target tables). |
-| `autocomplete_fields` | `"author_id"` | FK fields edited via an Ajax typeahead backed by the target's `__autocomplete` endpoint. |
+| `raw_id_fields` | `"author_id"` | FK fields edited via a raw id input + lookup link, not a `<select>`. |
+| `autocomplete_fields` | `"author_id"` | FK fields always edited via a typeahead backed by the target's `__autocomplete` endpoint. Targets with over 100 rows get it by themselves. |
 | `prepopulated_fields` | `"slug:title"` | Auto-fill a field by slugifying another as you type (`target:source`; combine sources with `+`). |
 | `list_select_related` | `"all"` / `"none"` / `"author_id"` | Controls auto-JOIN of FK columns in the list query. `"all"` (default) joins every FK; `"none"` disables; a CSV restricts to named FKs. |
 | `formfield_overrides` | `"status:textarea"` | Override a field's form widget (`field:widget`) — see the [widget table](#form-widgets). |
@@ -164,8 +165,26 @@ A facet card shows up to 15 values; the rest collapse into a "+N more" link
 
 [![The posts list filtered by status=published: an active filter chip, the matching facet highlighted, search box, and the bulk-action picker](img/admin-list-filtered.png)](img/admin-list-filtered.png)
 
-**Sorting.** The list order comes from the admin `ordering` config. Column
-headers do not sort, and `?sort=` is ignored.
+**Sorting.** The list starts in the order of the admin `ordering` config. Click a
+column header to sort by it. The first click sorts ascending, the second descending,
+the third goes back to the default order. An arrow marks the sorted column.
+On a phone there is no header row, so a **Sort by** menu does the same.
+
+The order is in the address: `?sort=title`, or `?sort=-title` for descending. It
+works together with search, filters and pages, and rows with the same value stay in
+primary-key order. Good to know:
+
+- Only listed columns sort. A computed column, a dotted JSON path, a JSON, array or
+  binary field has no link. A secret field never sorts, because the order would tell
+  something about its value. Any other name in `?sort=` is ignored.
+- A foreign key sorts by the name you see. If the target has a `view` hook, it sorts
+  by the stored key.
+- Empty values come last when ascending and first when descending, on every database.
+- A field with choices sorts by the stored value, not by its label.
+- Sorting a big table needs an index on that column, or the database sorts every row.
+- A `view` hook that finds more rows than `Builder::view_hook_scan_cap` switches sorting
+  off: the headers have no links and `?sort=` is ignored. The gaps on a sorted page would
+  hint at the hidden rows. Narrow the list with search or filters to sort again.
 
 **Pagination.** `list_per_page` sets the page size; navigate with `?page=N`.
 A page past row 100 000 (list and audit log) answers 400; narrow it with search or filters.
@@ -201,19 +220,28 @@ never save, so building the admin panics and names the model and column. A
 
 [![The Post change form grouped into Content and Publishing fieldsets, each field with the right input widget for its type](img/admin-fieldsets.png)](img/admin-fieldsets.png)
 
-Submitting a form validates the input, writes the row, records an audit entry,
-and redirects to the read-only **detail** view
-(`GET /<prefix>/<table>/<pk>`), which shows every field plus inlines and the
-audit card (below). The detail page's **Edit** and **Delete** buttons lead to
+Submitting a form validates the input, writes the row and records an audit entry.
+**Save** then goes to the list, **Save and continue editing** opens the form again, and
+**Save and add another** opens an empty one. A user who may not change the row lands on
+its detail page instead, and one who may not add rows does not see the last button.
+
+The read-only **detail** view (`GET /<prefix>/<table>/<pk>`) shows every field plus
+inlines and the audit card (below). Its **Edit** and **Delete** buttons lead to
 the form and the delete confirmation.
 
 ### Form widgets
 
 Each field renders an input matching its type by default — `<input type="number">`
 for integers, `type="date"`/`datetime-local` for dates, `type="checkbox"` for
-bools, a `<textarea>` for long strings, and so on. An FK column is a plain input (see below).
+bools, a `<textarea>` for long strings, and so on. An FK column is a `<select>` of the target's rows (see below).
 A `choices` or `text_enum` field is a `<select>` of its values; any other posted
 value is refused with a form error.
+A refused value is explained in plain words with the field's label ("Rating must be a whole number."),
+above the form and under its input. The input is marked too, in inline rows as well.
+So is a value another row already has ("A Post with this Slug already exists."): with a key of
+several fields, each of them is marked. A refused form never sends a typed password back; it
+asks you to type it again.
+
 Override per field with `formfield_overrides = "field:widget"`:
 
 | Widget | Applies to | Renders |
@@ -223,20 +251,58 @@ Override per field with `formfield_overrides = "field:widget"`:
 | `email` | String | `<input type="email">` |
 | `url` | String | `<input type="url">` |
 | `color` | String | `<input type="color">` |
+| `range` | integers | `<input type="range">`, a slider from `min` to `max` |
 | `slug` | String | text input with a slug pattern |
 | `ipaddress` | String | text input with an IP pattern |
 | `json` | Json | monospace `<textarea>` |
 | `hidden` | any | `<input type="hidden">` |
 
+**A colour or slider with no value.** A browser cannot show an empty colour or slider: it
+sends black, or the middle of the slider. So a nullable field with the `color` or `range`
+widget gets a "No value" box beside it. While the box is ticked, the field is saved as empty.
+Picking a value unticks it. Tick it again to clear the field. A script that posts the form
+ticks it with `empty-<field>=1`.
+
+**A stored value the widget cannot show.** The colour picker knows only `#rrggbb`, and a slider
+stops at its ends. When the field holds `red`, or 500 on a slider up to 100, a ticked "Keep red" box
+stands beside it, and a save leaves the value alone. Picking a new value unticks it. A script that
+posts the form ticks it with `keep-<field>=1`.
+
+**Line breaks.** A one-line input drops them, so stored text that has some is shown in a
+`<textarea>`. Browsers send every line break as CRLF. The admin saves new and edited
+text with LF. Text that differs from the stored one only in its line breaks was not
+edited, so it stays as it is stored.
+
 ### Editing foreign keys
 
-FK columns have three editing modes:
+A foreign key is a `<select>` with the names of the target's rows, in inline rows too.
+You write nothing for it. The name is the target's `display` field.
 
-- **Default** — a plain input for the target id.
-- **`raw_id_fields`** — a plain id input plus a lookup link; best when the target
-  table is too large to look up by hand.
-- **`autocomplete_fields`** — an input with a `<datalist>` that fetches suggestions from the target model's
-  `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
+- **Which rows.** Only rows this user may see: the target's queryset hooks, its `view`
+  hook and soft deletes apply. Without the `view` permission on the target the field
+  is a plain input for the key, with no names.
+- **Big tables.** With more than 100 rows the field becomes a search input, the same as
+  `autocomplete_fields`. Give the target a `search_fields`, or typing finds nothing.
+  Type a name and pick a row; the field then holds its key. A table in
+  `Builder::skip_count_for` always gets the search input.
+  An inline panel with very many rows does the same earlier, to keep the page small.
+- **A row that is not in the list.** The record may point at a row that is now deleted
+  or hidden. Its key stays selected, without a name, and a save keeps it. You cannot
+  pick such a row anew: the server refuses it.
+- **Empty.** A nullable field can be set to empty. A required one starts empty on a new
+  form, so nobody saves the first row by accident.
+- **Same names.** Rows with the same name show their key too: `Alan Turing (3)`. A
+  secret field is never used as a name; the primary key is.
+
+The form reads each target table once, however many fields and inline rows point at it.
+It reads 101 rows at most and does not count.
+
+To choose another way, name the field in the `admin(...)` block:
+
+- **`raw_id_fields`** — a plain id input plus a lookup link to the target's list.
+- **`autocomplete_fields`** — always the search input. It fetches suggestions from the
+  target model's `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
+- **`formfield_overrides`** — any widget from the table above.
 
 Many-to-many fields are not editable in the admin. The form has no input for an
 `m2m(...)` relation, so a save leaves its junction rows as they are. Change them in
@@ -271,9 +337,23 @@ On the parent's **detail** page the children render as a read-only table; on the
 **edit** page they become an editable FormSet (add / change / delete rows in
 place). Options: `kind` (`Tabular` — one table row per child, or `Stacked` — a
 fieldset per child), `label`, `fields` (default: every scalar except the FK),
-`extra` (blank rows offered for adding), `max_num` (a save that adds rows past
-it is refused), and `readonly_fields`. Inline rows pass the child's `view` hook,
+`extra` (blank rows offered for adding), `max_num` (the most rows one parent may
+have: no more blank rows are offered, and a save past it is refused), and `readonly_fields`. A user without the child's `add` permission gets no
+blank rows, and one without `delete` no Delete boxes. Inline rows pass the child's `view` hook,
 secret fields are never shown, and an extra row with a typed natural PK inserts.
+A row is saved as on the child's own page: a typed password is checked and hashed.
+
+**Two people at once.** Only the fields you changed are saved, on the edit form and in each
+existing inline row. Say you fix a typo in a product's text while a shop sells three pieces:
+your save writes the text, and the new stock stays. If you both changed the same field, the
+last save wins. A save with no change writes nothing: no audit entry, no signal and no hook
+call. An inline row your colleague deleted meanwhile stops your save with a message.
+
+The page carries a digest of each shown value for this (`shown-<field>`, in a row
+`<prefix>-<n>-shown-<field>`, never for a secret). A script that posts the form without it
+writes every field it sends. A hook of `AdminDerivedField` gets the changed fields in `values`;
+read the others from `before`. The operator console's tenant form and shared single sign-on
+form work the same way.
 
 [![A post's detail page: read-only fields, the Comments inline table, and the audit-trail card showing the create entry as a JSON diff](img/admin-detail.png)](img/admin-detail.png)
 
@@ -315,6 +395,11 @@ Pick rows with the checkboxes, choose the action in the picker, and submit
 (`POST /<prefix>/<table>/__action`). `delete_selected` is built in — you don't
 register it. An action name listed in `admin(actions = ...)` without a
 registered handler simply won't appear.
+
+`delete_selected` first shows a page that says how many rows will go, and
+deletes them when you confirm. It is a plain form, so it works without
+JavaScript. A script that posts the action itself is not asked. After any
+action you are back on the same list: same filters, search, order and page.
 
 `ActionPerm::Change` checks the action like an edit: `{table}.change` plus an
 object hook named after the action. An action that deletes should pass
@@ -432,7 +517,8 @@ Three more registration macros hook into a model's admin pages:
 - **Secret fields** — a field with the `password` widget
   (`formfield_overrides = "x: password"`) never shows its value and is never
   searched, filtered or faceted. Nothing else marks a secret: give `token` / `api_key` fields that
-  widget too.
+  widget too. A foreign key that stores such a secret shows as `set` too, in lists,
+  detail pages, inlines and filters. Links and edit forms still carry the value.
 
 For coarser, codename-based access control, `Builder::with_user_perms([...])`
 gates each table on `{table}.view` / `.add` / `.change` / `.delete`: missing
@@ -503,6 +589,30 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
   table. Ask it before you show a link to the history.
 - **`is_tenant_admin()`** (feature `tenancy`) says whether this is one tenant's
   admin. Pass the context to `TenantJobs::on(&ctx)` to queue a job for that tenant.
+
+---
+
+### Tables made at run time
+
+Your customers may make tables that your code does not know: see
+[runtime models](runtime-models.md#pages-in-the-admin). With the add-on crate
+`rustango-dynmodels` and its feature `console`, the admin shows the rows of such
+a table in its normal pages: the list, the form, delete, bulk delete and the
+audit log. Without the add-on, nothing changes.
+
+- **Rights.** A table `ud_parts` needs `ud_parts.view`, `ud_parts.add`,
+  `ud_parts.change` and `ud_parts.delete`, like any model. Without
+  `ud_parts.view` the page is a 404, as if there were no such table.
+- **Sidebar.** The group "Data" has the page **Warehouse** and up to 50 tables that this
+  person may view. With more, a last line leads to the page **Warehouse**, which lists them all.
+  The home page shows the same tables as tiles.
+- **Links.** The form shows the rows of the linked table by name. If this person may not view
+  that table, the field is closed and says why.
+- **Cost.** Each admin page reads the names of the tables once. Without the console it reads nothing.
+- **`show_only` hides them.** The admin then serves only the tables you name. Name
+  each runtime table too, or do not use `show_only`.
+- **Staff.** With `admin-staff`, the permission forms list the codenames of these tables, and
+  `create-admin-role --perm ud_parts.view` takes them.
 
 ---
 
@@ -681,13 +791,14 @@ read_only_tables = ["orders"]
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 `allowed_tables` and `read_only_tables` to the tenant admin too.
 
-`[brand]` also styles the built-in error pages, which `[errors]` turns on; see [Error pages](html-views.md#error-pages).
+`[brand]` also styles the built-in error pages, which a page load in a browser gets; see [Error pages](html-views.md#error-pages).
 
 `[brand] primary_color` tints this admin, the operator console and the error
 pages. Through `Cli` and
 `Builder::from_settings` the session cookie is `Secure` unless
-`[security] secure_cookies = false`. A bare `Builder::new` is `Secure` only on
-the prod tier, so call `.secure_cookies(true)` there.
+`[security] secure_cookies = false`. A bare `Builder::new` is `Secure` too,
+unless `RUSTANGO_ENV` is `dev` or `test`. For local work without HTTPS see
+[Secure cookies](security.md#secure-cookies).
 
 The scaffold's `config/dev_settings.toml` sets `[brand] tagline = "dev"`,
 which shows here as the subtitle; see
@@ -824,7 +935,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `audit_url(u)` | Path of the activity/audit view. Default `/__audit`. |
 | `static_url(u)` | Prefix for embedded assets (favicon, logo). Default `/__static__`. The bare admin serves a path prefix under its mount. |
 | `change_password_url(u)` | Path of the self-serve password-change page (adds the sidebar link). |
-| `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden. |
+| `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden, [tables made at run time](#tables-made-at-run-time) too. |
 | `read_only([tables])` | Render those tables but forbid create/edit/delete. |
 | `read_only_all()` | Mark **every** table read-only. |
 | `count_cap(n)` | Most rows a list or the audit log counts (default 10 000); above it, "N+ rows". |
@@ -836,7 +947,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `register_action(table, name, perm, handler)` | Register a bulk-action handler; its `ActionCtx` holds the write transaction (audit rows commit with it), the checked rows and the user. |
 | `with_session_auth(secret)` | Require cookie login (`/login` + `/logout`). |
 | `logout_url(u)` | POST target for the sidebar Logout button. Default `{admin_prefix}/logout`; tenant admins set it to their tenancy logout route. |
-| `secure_cookies(bool)` | Set the `Secure` (HTTPS-only) flag on the session cookie. `new` follows `[security].secure_cookies`, else secure on the prod tier. |
+| `secure_cookies(bool)` | Set the `Secure` (HTTPS-only) flag on the session cookie. `new` follows `[security].secure_cookies`, else secure unless `RUSTANGO_ENV` is `dev` or `test`. |
 | `theme_mode(m)` | `"light"` / `"dark"` / `"auto"`. |
 | `brand_logo_url(url)` | Logo above the title. |
 | `brand_favicon_url(url)` | Favicon URL; unset keeps the bundled icon. |
@@ -857,7 +968,7 @@ All paths are relative to `admin_prefix`:
 | Path | Method | What |
 |---|---|---|
 | `/` | GET | Home — model index + recent actions. |
-| `/<table>` | GET | List view (search, filters, sort, pagination). |
+| `/<table>` | GET | List view (`?q=`, filters, `?sort=`, `?page=`). |
 | `/<table>` | POST | Create-submit. |
 | `/<table>/new` | GET | Create form. |
 | `/<table>/<pk>` | GET | Detail (read-only) view, with inlines + audit card. |
@@ -876,7 +987,10 @@ All paths are relative to `admin_prefix`:
 | `/account/totp/disable` | POST | Turn TOTP off with a current code. |
 
 Custom routes registered with `register_admin_view!` mount at
-`/<table>/<suffix>`.
+`/<table>/<suffix>`. A GET view with a label gets a button in the top bar:
+on the list page when its suffix has no path param, such as `"stats"`; on a
+row's page when it is one param and a path, such as `"{id}/history"`. An
+empty label adds no button. The button shows only to users the view admits.
 
 With `jobs-postgres`, a model whose table is named `__jobs` makes `build()` panic,
 because the Jobs page has that path. Rename the table.

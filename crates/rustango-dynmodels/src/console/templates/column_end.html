@@ -1,0 +1,13 @@
+{% if column %}
+<form method="post" action="{{ here }}/column/{{ column }}/rename" class="change-form">
+{{ csrf | safe }}<input type="hidden" name="version" value="{{ version }}">
+<fieldset class="form-fieldset">
+  <legend>Name</legend>
+  <div class="form-grid">
+    <div class="field f-4"><div class="field-head"><label for="name">Name</label></div><input type="text" id="name" name="name" maxlength="60" required value="{{ l.name }}"><p class="help-text">Indexes and rules follow. Reports and code that use the old name stop working.</p></div>
+    <div class="field f-2"><div class="action-row"><button type="submit" class="btn btn-secondary">Rename the column</button></div></div>
+  </div>
+</fieldset>
+</form>
+{% if may_drop %}<p><a class="btn btn-danger" href="{{ here }}/column/{{ column }}/drop">Drop the column…</a></p>{% endif %}
+{% endif %}

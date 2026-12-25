@@ -29,7 +29,7 @@ votre `src/main.rs` le branche ainsi :
 ```rust
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new().api(urls::api()).run().await
 }
 ```
@@ -970,7 +970,7 @@ Affiche la version du framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.98.0
+rustango 0.99.0
 ```
 
 ### `about`
@@ -983,7 +983,7 @@ support en cas de problème.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.98.0
+  version:        0.99.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

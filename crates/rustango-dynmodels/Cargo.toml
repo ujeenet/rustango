@@ -1,0 +1,104 @@
+[package]
+name = "rustango-dynmodels"
+# Its own version: it releases apart from rustango, once per rustango minor.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Runtime models for rustango: query, write and serve tables your code does not know in advance."
+keywords = ["rustango", "orm", "dynamic", "reflection", "tables"]
+categories = ["database", "web-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+postgres = ["rustango/postgres", "rustango-schedules?/postgres"]
+mysql = ["rustango/mysql", "rustango-schedules?/mysql"]
+sqlite = ["rustango/sqlite", "rustango-schedules?/sqlite"]
+# `viewset` and `DynRouter`, on one database.
+admin = ["rustango/admin", "dep:async-trait", "dep:axum"]
+# The same, and `DynRouter::tenant_router`.
+tenancy = ["rustango/tenancy", "rustango-schedules?/tenancy", "dep:async-trait", "dep:axum"]
+# `Console`: people make tables in the admin, work with their rows, and
+# import and export them.
+console = [
+    "admin", "jobs", "rustango/uploads",
+    "dep:futures-util", "dep:tera", "dep:tokio",
+]
+# A timetable for each summary table, in the pages of `Console`.
+schedules = ["console", "dep:rustango-schedules", "rustango-schedules/admin"]
+# Staff logins for that admin.
+admin-staff = ["console", "rustango/admin-staff"]
+
+# `TableEditor`: make and change tables; CSV import and export.
+tables = ["rustango/manage", "dep:csv", "dep:tokio"]
+# `RefreshSummary`: a ready job that refreshes a summary table.
+jobs = ["tables", "rustango/jobs-postgres"]
+
+[dependencies]
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["_dynmodels"] }
+rustango-schedules = { path = "../rustango-schedules", version = "0.2.0", optional = true }
+async-trait = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+chrono = { workspace = true }
+csv = { version = "1.4", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
+rust_decimal = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tera = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"], optional = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rustango = { path = "../rustango", version = "0.99.0", default-features = false, features = ["testkit", "totp"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+tower = { workspace = true, features = ["util"] }
+
+# Writes the crate's own migrations.
+[[example]]
+name = "manage"
+required-features = ["tables"]
+
+[[example]]
+name = "create_table"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "link_tables"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "change_table"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "import_csv"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "join_tables"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "calculate"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "summary_table"
+required-features = ["sqlite", "tables"]
+
+[[example]]
+name = "console"
+required-features = ["sqlite", "admin-staff", "schedules"]

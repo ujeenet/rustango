@@ -1,0 +1,11 @@
+<p class="help-text empty-note">{% if sharing.roles | length == 0 %}There are no roles yet. A superuser makes them on the page "Roles"; then you choose here what each one may do.{% else %}Each role is a group of people. Superusers may always open it.{% endif %}</p>
+{% if sharing.cut %}
+<p class="help-text empty-note">Roles {{ sharing.from }} to {{ sharing.to }} of {{ sharing.total }} are here, by name. {% if sharing.new %}Choose for the others on its own page, once it is made.{% else %}Save before you turn the page.{% if sharing.before %} <a href="{{ sharing.before }}">Roles before these</a>{% endif %}{% if sharing.after %} <a href="{{ sharing.after }}">More roles</a>{% endif %}{% endif %}</p>
+{% endif %}
+{% if sharing.roles | length > 0 %}
+<div class="form-grid">
+{% for r in sharing.roles %}
+  <div class="field f-3"><div class="field-head"><label for="role_{{ r.id }}">{{ r.name }}</label>{% if r.mine %}<small>Your own role: ask a superuser</small>{% endif %}</div><select id="role_{{ r.id }}" name="role_{{ r.id }}"{% if r.mine %} disabled{% endif %}>{% if r.choice == "keep" %}<option value="keep" selected>Leave as it is: {{ r.held | join(sep=", ") }}</option>{% endif %}{% for c in choices %}<option value="{{ c[0] }}"{% if r.choice == c[0] %} selected{% endif %}>{{ c[1] }}</option>{% endfor %}</select></div>
+{% endfor %}
+</div>
+{% endif %}

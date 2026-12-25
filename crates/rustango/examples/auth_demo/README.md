@@ -31,11 +31,11 @@ cargo test --no-default-features --features sqlite --test auth_passwords --test 
 The flow tests above need no database. To create the `auth_users` table:
 
 ```sh
-cp .env.example .env     # set DATABASE_URL; the database must exist
+cp .env.example .env     # set the DB_* lines; the database must exist
 cargo run -- migrate     # applies migrations/ and the framework's system/ chain
 
 # or on SQLite, no server needed
-DATABASE_URL='sqlite:./auth_demo.db?mode=rwc' \
+DB_DRIVER=sqlite DB_NAME=./auth_demo.db DB_PARAMS=mode=rwc \
   cargo run --no-default-features --features sqlite -- migrate
 ```
 

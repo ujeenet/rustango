@@ -67,10 +67,23 @@ pub(super) fn pg_error_detail(e: &crate::sql::ExecError) -> Option<String> {
     None
 }
 
+/// `s` holds the specs of runtime tables, which no manage verb moves: its
+/// rows stay with them.
+pub(super) fn registers_tables(s: &crate::core::ModelSchema) -> bool {
+    #[cfg(feature = "_dynmodels")]
+    return crate::__dynmodels::is_register(s.table);
+    #[cfg(not(feature = "_dynmodels"))]
+    {
+        let _ = s;
+        false
+    }
+}
+
 /// `flush` may touch this model: managed, not a view (#2285), in scope (#2284).
 pub(super) fn flush_eligible(s: &crate::core::ModelSchema, scope: FlushScope<'_>) -> bool {
     s.managed
         && !s.is_view
+        && !registers_tables(s)
         && (matches!(scope, FlushScope::All) || s.scope == crate::core::ModelScope::Tenant)
 }
 

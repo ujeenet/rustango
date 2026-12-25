@@ -36,7 +36,7 @@ pub(super) async fn flush_cmd<W: Write + Send, DB: TenantDb>(
     }
     // A plain flush ran on the registry pool and wiped orgs, operators and hosts.
     let slug = slug.ok_or_else(|| {
-        TenancyError::Validation(format!(
+        super::args::usage_error(format!(
             "in a tenancy project `flush` needs a tenant: {USAGE} \
              (the registry is never flushed)"
         ))

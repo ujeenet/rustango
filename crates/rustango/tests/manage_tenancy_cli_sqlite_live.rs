@@ -107,7 +107,8 @@ async fn migrate_registry_dry_run_and_help_apply_nothing() {
         "should preview the pending one: {out}"
     );
 
-    assert!(b.run(&["migrate-registry", "--help"]).await.is_err());
+    let help = b.run(&["migrate-registry", "--help"]).await.expect("help");
+    assert!(help.contains("migrate-registry"), "{help}");
     assert!(b.run(&["migrate-registry", "--bogus"]).await.is_err());
     assert!(!b.has_table("reg_t").await, "--help / --bogus migrated");
 }
@@ -116,10 +117,12 @@ async fn migrate_registry_dry_run_and_help_apply_nothing() {
 async fn migrate_tenants_refuses_flags_it_does_not_have() {
     let b = boot().await;
     b.run(&["migrate-registry"]).await.expect("registry");
-    for flag in ["--dry-run", "--help", "--bogus"] {
+    for flag in ["--dry-run", "--bogus"] {
         let err = b.run(&["migrate-tenants", flag]).await.expect_err(flag);
         assert!(err.contains("migrate-tenants"), "{flag}: {err}");
     }
+    let help = b.run(&["migrate-tenants", "--help"]).await.expect("help");
+    assert!(help.starts_with("migrate-tenants"), "{help}");
 }
 
 #[tokio::test]
@@ -247,6 +250,32 @@ async fn create_user_never_takes_a_flag_as_the_username() {
         out.contains("`bob`") && out.contains("superuser=true"),
         "{out}"
     );
+}
+
+/// A taken name or email is said in words, not in the database's.
+#[tokio::test]
+async fn create_user_names_what_is_taken() {
+    let b = boot().await;
+    b.tenant("acme").await;
+    let create = |name: &'static str, email: &'static str| {
+        let args = ["create-user", "acme", name, "--email", email];
+        let rest = ["--skip-validation", "--password", "pw"];
+        [&args[..], &rest[..]].concat()
+    };
+    b.run(&create("bob", "bob@x.test")).await.expect("bob");
+    for (args, says) in [
+        (
+            create("bob", "other@x.test"),
+            "user `bob` already exists in tenant `acme`",
+        ),
+        (
+            create("rob", "bob@x.test"),
+            "a user with the email `bob@x.test` already exists in tenant `acme`",
+        ),
+    ] {
+        let err = b.run(&args).await.expect_err("taken");
+        assert!(err.contains(says) && !err.contains("UNIQUE"), "{err}");
+    }
 }
 
 /// A trailing `--password` once took the injected `--superuser` as the password.

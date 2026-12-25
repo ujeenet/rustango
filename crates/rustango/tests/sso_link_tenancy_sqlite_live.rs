@@ -2773,6 +2773,9 @@ async fn sso_sign_ins_fire_the_auth_signals() {
 
     // Bare admin: refused without a link, signed in with one.
     let (app, pool, idp) = bare_admin().await;
+    *idp.claims.lock().unwrap() = serde_json::json!({});
+    handshake(&app, "admin.test", "/login", "corp").await;
+    assert_eq!(take(), ["failed:admin_sso:Other::-"]);
     idp.assert("sub-root", "root@example.com");
     handshake(&app, "admin.test", "/login", "corp").await;
     assert_eq!(
@@ -2836,8 +2839,14 @@ async fn sso_sign_ins_fire_the_auth_signals() {
         env.secret.clone(),
     ));
     let host = env.tenants[0].host.clone();
+    // A handshake that fails names nobody.
+    *env.idp.claims.lock().unwrap() = serde_json::json!({});
+    handshake(&env.admin, &host, "/__login", "open").await;
+    assert_eq!(take(), ["failed:tenant_admin_sso:Other::acme"]);
     let strict = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx.clone()));
+    handshake(&strict, &host, "/auth", "corp").await;
+    assert_eq!(take(), ["failed:member_sso:Other::acme"]);
     env.idp.assert("sub-new", "new@example.com");
     handshake(&strict, &host, "/auth", "corp").await;
     assert_eq!(
@@ -3729,7 +3738,9 @@ async fn tenant_console_sso_works_on_its_host_and_under_its_prefix() {
             )),
             "{host}: {to}"
         );
-        let flow = cookie_named(&begin, "rustango_admin_sso_flow");
+        // Secure by default, so `__Host-` where the path is `/`.
+        let prefix = if path == "/" { "__Host-" } else { "" };
+        let flow = cookie_named(&begin, &format!("{prefix}rustango_admin_sso_flow"));
         assert!(flow.contains(&format!("; Path={path};")), "{flow}");
         let resp = handshake(&app, host, login, "corp").await;
         let session = cookie_named(&resp, COOKIE_NAME);
@@ -4063,7 +4074,6 @@ impl Drop for EnvVar {
 #[tokio::test]
 async fn secure_flow_cookies_take_the_host_prefix_only_on_the_own_host() {
     let _g = SUITE.lock().await;
-    // Secure cookies come from the prod tier when nothing set them at boot.
     let _prod = EnvVar::set("RUSTANGO_ENV", "prod");
     assert!(
         rustango::auth::signed_cookie::secure_cookies(),

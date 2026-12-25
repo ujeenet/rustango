@@ -6,6 +6,7 @@ use crate::core::TextEnum as _;
 use std::io::Write;
 use std::path::Path;
 
+use crate::cli_args::ArgError;
 use crate::core::Column as _;
 use crate::sql::FetcherPool;
 
@@ -36,6 +37,8 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let registry = BackendKind::of(&pools.registry_pool());
     let (request, resume) = parse_create_tenant_args(args, registry)?;
+    // A name alone: make the slug, and pick the default server.
+    let request = provision::complete_request(&pools.registry_pool(), &request).await?;
     // Before anything is made: a missing prod key must not strand an admin.
     let handover = match &request.first_admin {
         Some(_) => Some(cli_handover(w)?),
@@ -47,8 +50,9 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
     // and the summary after them.
     let progress = CreateTenantProgress {
         out: std::sync::Mutex::new(w),
-        slug: request.slug.clone(),
+        slug: std::sync::Mutex::new(request.slug.clone()),
         mode: request.mode(),
+        database: std::sync::Mutex::new(None),
     };
     // Recorded, like the console's provisioning (#1344). A tenant created
     // from a shell used to leave no run at all, so the run history — and
@@ -121,8 +125,10 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
 /// why writing here does not violate the must-not-block contract.
 struct CreateTenantProgress<'w, W> {
     out: std::sync::Mutex<&'w mut W>,
-    slug: String,
+    slug: std::sync::Mutex<String>,
     mode: StorageMode,
+    /// The new database's name, once the run picks it.
+    database: std::sync::Mutex<Option<String>>,
 }
 
 impl<'w, W: Write + Send> CreateTenantProgress<'w, W> {
@@ -135,15 +141,29 @@ impl<W: Write + Send> provision::ProvisionObserver for CreateTenantProgress<'_, 
     fn on_event(&self, event: provision::ProvisionEvent) {
         use provision::{ProvisionEvent as E, ProvisionStep as S, StepStatus};
 
+        let slug = self.slug.lock().map(|s| s.clone()).unwrap_or_default();
         let Ok(mut out) = self.out.lock() else {
             return;
         };
         // Progress is cosmetic; a broken pipe must not fail the verb.
         let _ = match event {
+            E::DatabaseNamed { name } => {
+                if let Ok(mut d) = self.database.lock() {
+                    *d = Some(name);
+                }
+                Ok(())
+            }
+            E::SlugChanged { slug: next } => {
+                let done = writeln!(out, "slug `{slug}` was just taken; using `{next}`");
+                if let Ok(mut s) = self.slug.lock() {
+                    *s = next;
+                }
+                done
+            }
             E::Registered { org_id } => writeln!(
                 out,
                 "created tenant `{}` (id {org_id}, mode {})",
-                self.slug, self.mode
+                slug, self.mode
             ),
             E::Step {
                 step: S::Migrate,
@@ -156,7 +176,27 @@ impl<W: Write + Send> provision::ProvisionObserver for CreateTenantProgress<'_, 
             E::Step {
                 step: S::CreateDatabase,
                 status: StepStatus::Ok,
-            } => writeln!(out, "created database `{}`", self.slug),
+            } => {
+                let name = self
+                    .database
+                    .lock()
+                    .ok()
+                    .and_then(|d| d.clone())
+                    .unwrap_or(slug);
+                writeln!(out, "created database `{name}`")
+            }
+            E::App {
+                step,
+                status: StepStatus::Ok,
+            } => writeln!(out, "  setup: {} done", step.trim_start_matches("app:")),
+            E::App {
+                step,
+                status: StepStatus::Failed(why),
+            } => writeln!(
+                out,
+                "  setup: {} failed: {why}",
+                step.trim_start_matches("app:")
+            ),
             E::Step {
                 step: S::CreateLogin,
                 status: StepStatus::Ok,
@@ -224,6 +264,11 @@ fn print_handover<W: Write>(
         )?;
         writeln!(w, "  {}", link.expose())?;
         writeln!(w, "  give it to the admin; it won't be shown again")?;
+    } else if matches!(handed, crate::tenancy::Handover::ByApp) {
+        writeln!(
+            w,
+            "  the app set up `{username}` and sends its own invitation"
+        )?;
     }
     Ok(())
 }
@@ -277,7 +322,7 @@ pub(super) async fn test_tenant_connection<W: Write + Send>(
 
     let mut iter = args.iter();
     let url = iter.next().cloned().ok_or_else(|| {
-        TenancyError::Validation(
+        super::args::usage_error(
             "test-tenant-connection requires a database URL positional argument".into(),
         )
     })?;
@@ -289,17 +334,14 @@ pub(super) async fn test_tenant_connection<W: Write + Send>(
             "--timeout" => {
                 let v = next_value(&mut iter, "--timeout")?;
                 let secs: u64 = v.parse().map_err(|_| {
-                    TenancyError::Validation(format!(
+                    super::args::usage_error(format!(
                         "--timeout must be a whole number of seconds, got `{v}`"
                     ))
                 })?;
                 opts.timeout = std::time::Duration::from_secs(secs);
             }
-            "--help" | "-h" => return Err(TenancyError::Validation(HELP.to_owned())),
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "test-tenant-connection: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("test-tenant-connection", other, HELP).into());
             }
         }
     }
@@ -333,23 +375,37 @@ fn parse_create_tenant_args(
     args: &[String],
     registry: BackendKind,
 ) -> Result<(provision::ProvisionRequest, bool), TenancyError> {
-    const HELP: &str = "create-tenant <slug> [--mode schema|database] \
+    const HELP: &str = "create-tenant <slug | \"Display Name\"> [--slug <s>] \
+        [--mode schema|database] \
         [--backend postgres|mysql|sqlite] [--display-name <s>] \
         [--database-url <url> | --server <name>] [--schema-name <s>] [--host-pattern <s>] \
         [--port <n>] [--path-prefix <s>] [--no-migrate] \
-        [--admin-email <e> [--admin-username <u>]] [--resume]";
+        [--admin-email <e> [--admin-username <u>]] [--resume]\n  \
+        A name that is not a slug becomes the display name, and the slug is \
+        made from it. With no storage flag a name goes to the default saved \
+        server, or to a schema when no server is saved. A slug goes to a schema, \
+        and on a backend without schemas to the default saved server.";
     reject_leading_flag(args, "create-tenant", "slug", HELP)?;
     let mut iter = args.iter();
-    let slug_arg = iter.next().cloned();
-    let slug = match slug_arg {
+    let first = match iter.next().cloned() {
         Some(s) => s,
-        None => manage_interactive::ask("Tenant slug: ")
+        None => manage_interactive::ask("Tenant name: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation("create-tenant requires a slug positional argument".into())
+                super::args::usage_error(
+                    "create-tenant requires a name or a slug positional argument".into(),
+                )
             })?,
     };
+    // A legal slug stays a slug; anything else is a name to make one from.
+    let (slug, name) = if provision::is_legal_slug(&first) {
+        (first, None)
+    } else {
+        (String::new(), Some(first))
+    };
+    let by_name = name.is_some();
     let mut out = provision::ProvisionRequest::new(slug, TenantStorage::Schema(None));
+    out.display_name = name;
     let mut mode = None;
     let (mut database_url, mut server, mut schema_name) = (None, None, None);
     let (mut admin_email, mut admin_username) = (None, None);
@@ -366,6 +422,7 @@ fn parse_create_tenant_args(
                     Some(BackendKind::from_db(&v).map_err(|e| flag_error("--backend", &e))?);
             }
             "--display-name" => out.display_name = Some(next_value(&mut iter, "--display-name")?),
+            "--slug" => out.slug = next_value(&mut iter, "--slug")?,
             "--database-url" => database_url = Some(next_value(&mut iter, "--database-url")?),
             "--server" => server = Some(next_value(&mut iter, "--server")?),
             "--schema-name" => schema_name = Some(next_value(&mut iter, "--schema-name")?),
@@ -373,7 +430,7 @@ fn parse_create_tenant_args(
             "--port" => {
                 let v = next_value(&mut iter, "--port")?;
                 out.port = Some(v.parse().map_err(|_| {
-                    TenancyError::Validation(format!("--port must be an integer, got `{v}`"))
+                    super::args::usage_error(format!("--port must be an integer, got `{v}`"))
                 })?);
             }
             "--path-prefix" => out.path_prefix = Some(next_value(&mut iter, "--path-prefix")?),
@@ -383,16 +440,13 @@ fn parse_create_tenant_args(
             "--admin-username" => {
                 admin_username = Some(next_value(&mut iter, "--admin-username")?);
             }
-            "--help" | "-h" => return Err(TenancyError::Validation(HELP.to_owned())),
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "create-tenant: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("create-tenant", other, HELP).into());
             }
         }
     }
-    // A database flag alone means database mode; so does a backend
-    // without schemas.
+    // A database flag alone means database mode; so does a backend without
+    // schemas, and a tenant given by name, which goes to the default server.
     let schemaless = out
         .backend
         .unwrap_or(registry)
@@ -400,17 +454,21 @@ fn parse_create_tenant_args(
         .is_err();
     let defaulted = mode.is_none();
     let mode = mode.unwrap_or(
-        if database_url.is_some() || server.is_some() || schemaless {
+        if database_url.is_some()
+            || server.is_some()
+            || schemaless
+            || (by_name && schema_name.is_none())
+        {
             StorageMode::Database
         } else {
             StorageMode::Schema
         },
     );
-    let bad = |m: &str| Err(TenancyError::Validation(format!("create-tenant: {m}")));
+    let bad = |m: &str| Err(super::args::usage_error(format!("create-tenant: {m}")));
     out.first_admin = match (admin_email, admin_username) {
         (Some(email), username) => Some(
             crate::tenancy::FirstAdmin::new(&email, username.as_deref())
-                .map_err(|m| TenancyError::Validation(format!("create-tenant: {m}")))?,
+                .map_err(|m| super::args::usage_error(format!("create-tenant: {m}")))?,
         ),
         (None, Some(_)) => return bad("--admin-username needs --admin-email"),
         (None, None) => None,
@@ -434,12 +492,10 @@ fn parse_create_tenant_args(
         (StorageMode::Database, None, Some(name)) => {
             TenantStorage::Database(DatabaseSource::Server(name))
         }
+        // Nothing named: the default saved server, which the run picks. With
+        // none saved it falls back to a schema, or says so without schemas.
         (StorageMode::Database, None, None) if defaulted => {
-            return bad(&format!(
-                "{} has no schemas, so a tenant uses database mode: give it \
-                 --database-url <url> or --server <name>",
-                out.backend.unwrap_or(registry).label()
-            ))
+            TenantStorage::Database(DatabaseSource::Server(String::new()))
         }
         (StorageMode::Database, None, None) => {
             return bad("database mode needs --database-url <url> or --server <name>")
@@ -451,27 +507,27 @@ fn parse_create_tenant_args(
     if let Some(backend) = out.backend {
         backend
             .validate_storage_mode(mode)
-            .map_err(|msg| TenancyError::Validation(msg.to_owned()))?;
+            .map_err(|msg| super::args::usage_error(msg.to_owned()))?;
+    }
+    if resume && out.slug.is_empty() {
+        return bad("--resume needs the tenant's slug");
     }
     Ok((out, resume))
 }
 
 // ---------- drop-tenant ----------
 
+const DROP_HELP: &str = "drop-tenant <slug> [--confirm <slug>]\n  \
+     Soft-delete: sets active=false. Data is preserved.\n  \
+     `--confirm` must repeat the slug verbatim — interactive\n  \
+     terminals can omit it and answer the prompt instead.";
+
 pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(
-        args,
-        "drop-tenant",
-        "slug",
-        "drop-tenant <slug> [--confirm <slug>]\n  \
-         Soft-delete: sets active=false. Data is preserved.\n  \
-         `--confirm` must repeat the slug verbatim — interactive\n  \
-         terminals can omit it and answer the prompt instead.",
-    )?;
+    reject_leading_flag(args, "drop-tenant", "slug", DROP_HELP)?;
     let mut iter = args.iter();
     let slug_arg = iter.next().cloned();
     let mut confirm: Option<String> = None;
@@ -480,19 +536,8 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
             "--confirm" => {
                 confirm = Some(next_value(&mut iter, "--confirm")?);
             }
-            "--help" | "-h" => {
-                return Err(TenancyError::Validation(
-                    "drop-tenant <slug> [--confirm <slug>]\n  \
-                     Soft-delete: sets active=false. Data is preserved.\n  \
-                     `--confirm` must repeat the slug verbatim — interactive\n  \
-                     terminals can omit it and answer the prompt instead."
-                        .into(),
-                ));
-            }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "drop-tenant: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("drop-tenant", other, DROP_HELP).into());
             }
         }
     }
@@ -501,7 +546,7 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Tenant slug to drop: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation("drop-tenant requires a slug positional argument".into())
+                super::args::usage_error("drop-tenant requires a slug positional argument".into())
             })?,
     };
     let confirm = match confirm {
@@ -513,7 +558,7 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
             manage_interactive::ask(&prompt)
                 .map_err(TenancyError::Io)?
                 .ok_or_else(|| {
-                    TenancyError::Validation(format!(
+                    super::args::usage_error(format!(
                         "drop-tenant requires `--confirm {slug}` (repeat the slug verbatim)"
                     ))
                 })?
@@ -552,25 +597,23 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
 
 // ---------- purge-tenant (v0.6 step 6) ----------
 
+const PURGE_HELP: &str = "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
+     HARD-DELETE. There is no undo and no backup is made: take one first.\n  \
+     It deletes the tenant's schema or database, also a database you made\n  \
+     yourself and only gave the URL of, its sibling databases or schemas,\n  \
+     its media files, and its Org row.\n  \
+     Database-mode: refuses unless `--purge-database` is also passed.\n  \
+     To keep the data use `drop-tenant`: it only switches the tenant off.\n  \
+     `--confirm` must repeat the slug verbatim — interactive\n  \
+     terminals can omit it and answer the prompt instead.";
+
 pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
     brand_storage: Option<crate::storage::BoxedStorage>,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(
-        args,
-        "purge-tenant",
-        "slug",
-        "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
-         HARD-DELETE. Schema-mode: DROP SCHEMA <slug> CASCADE.\n  \
-         Database-mode: refuses unless `--purge-database` is also\n  \
-         passed; with it, runs `DROP DATABASE` against an admin\n  \
-         connection. The Org row is deleted in both cases.\n  \
-         Data is unrecoverable. Use `drop-tenant` for soft-delete.\n  \
-         `--confirm` must repeat the slug verbatim — interactive\n  \
-         terminals can omit it and answer the prompt instead.",
-    )?;
+    reject_leading_flag(args, "purge-tenant", "slug", PURGE_HELP)?;
     let mut iter = args.iter();
     let slug_arg = iter.next().cloned();
     let mut confirm: Option<String> = None;
@@ -581,23 +624,8 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
                 confirm = Some(next_value(&mut iter, "--confirm")?);
             }
             "--purge-database" => purge_database = true,
-            "--help" | "-h" => {
-                return Err(TenancyError::Validation(
-                    "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
-                     HARD-DELETE. Schema-mode: DROP SCHEMA <slug> CASCADE.\n  \
-                     Database-mode: refuses unless `--purge-database` is also\n  \
-                     passed; with it, runs `DROP DATABASE` against an admin\n  \
-                     connection. The Org row is deleted in both cases.\n  \
-                     Data is unrecoverable. Use `drop-tenant` for soft-delete.\n  \
-                     `--confirm` must repeat the slug verbatim — interactive\n  \
-                     terminals can omit it and answer the prompt instead."
-                        .into(),
-                ));
-            }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "purge-tenant: unknown argument `{other}`"
-                )));
+                return Err(ArgError::unexpected("purge-tenant", other, PURGE_HELP).into());
             }
         }
     }
@@ -606,7 +634,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Tenant slug to PURGE: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation("purge-tenant requires a slug positional argument".into())
+                super::args::usage_error("purge-tenant requires a slug positional argument".into())
             })?,
     };
     let confirm = match confirm {
@@ -619,7 +647,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
             manage_interactive::ask(&prompt)
                 .map_err(TenancyError::Io)?
                 .ok_or_else(|| {
-                    TenancyError::Validation(format!(
+                    super::args::usage_error(format!(
                         "purge-tenant requires `--confirm {slug}` (repeat the slug verbatim)"
                     ))
                 })?
@@ -667,8 +695,11 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     )
     .await;
     let w = progress.into_inner();
-    let (_run, report) =
-        purged.map_err(|e| TenancyError::Validation(format!("purge-tenant: {e}")))?;
+    let (_run, report) = purged.map_err(|e| match e {
+        // Kept as they are, so a caller can tell "try again" from a refusal.
+        e @ (TenancyError::InUse { .. } | TenancyError::PurgeStopped { .. }) => e,
+        e => TenancyError::Validation(format!("purge-tenant: {e}")),
+    })?;
 
     if let Some(schema) = &report.schema_dropped {
         writeln!(w, "purged tenant `{slug}` (dropped schema `{schema}`)")?;
@@ -684,6 +715,9 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     }
     for (disk, key) in &report.media_left {
         writeln!(w, "  media left in storage: disk `{disk}`, key `{key}`")?;
+    }
+    for (disk, key) in &report.media_pending {
+        writeln!(w, "  upload may still arrive: disk `{disk}`, key `{key}`")?;
     }
     if report.row_deleted {
         writeln!(w, "  removed Org row")?;
@@ -839,14 +873,14 @@ fn parse_roles_args(args: &[String]) -> Result<(RolesAction, Option<String>), Te
         [] => RolesAction::Ensure,
         [one] => *one,
         _ => {
-            return Err(TenancyError::Validation(format!(
+            return Err(super::args::usage_error(format!(
                 "pick one action: {ENSURE_ROLES_USAGE}"
             )))
         }
     };
     let tenant = parsed.value("--tenant")?.map(str::to_owned);
     if tenant.is_none() && matches!(action, RolesAction::Adopt | RolesAction::RotateGeneration) {
-        return Err(TenancyError::Validation(
+        return Err(super::args::usage_error(
             "--adopt and --rotate-generation change one tenant: add --tenant <slug>".into(),
         ));
     }
@@ -1123,16 +1157,13 @@ mod tests {
         }
     }
 
-    /// No `--mode` on a backend without schemas means database mode, and
-    /// its error says what database mode needs.
+    /// No `--mode` on a backend without schemas means database mode on
+    /// the default saved server.
     #[test]
     fn create_tenant_defaults_to_database_mode_without_schemas() {
-        let e = parse_create_tenant_args(&args(&["acme"]), BackendKind::Sqlite)
-            .err()
-            .expect("needs a database")
-            .to_string();
-        assert!(e.contains("SQLite has no schemas"), "{e}");
-        assert!(e.contains("--database-url <url> or --server <name>"), "{e}");
+        let (req, _) = parse_create_tenant_args(&args(&["acme"]), BackendKind::Sqlite).unwrap();
+        assert_eq!(req.mode(), StorageMode::Database);
+        assert_eq!(req.server(), Some(""));
         let (req, _) = parse_create_tenant_args(&args(&["acme"]), BackendKind::Postgres).unwrap();
         assert_eq!(req.mode(), StorageMode::Schema);
         let (req, _) =
@@ -1140,13 +1171,41 @@ mod tests {
                 .unwrap();
         assert_eq!(req.mode(), StorageMode::Database);
         // A MySQL tenant on a Postgres registry has no schemas either.
-        let e = parse_create_tenant_args(
+        let (req, _) = parse_create_tenant_args(
             &args(&["acme", "--backend", "mysql"]),
             BackendKind::Postgres,
         )
-        .err()
-        .expect("needs a database")
-        .to_string();
-        assert!(e.contains("MySQL has no schemas"), "{e}");
+        .unwrap();
+        assert_eq!(req.server(), Some(""));
+    }
+
+    /// A positional that is not a slug is the display name; the slug is
+    /// made later, unless `--slug` names it.
+    #[test]
+    fn create_tenant_takes_a_display_name() {
+        let (req, _) = parse_create_tenant_args(&args(&["Acme Corp"]), BackendKind::MySql).unwrap();
+        assert_eq!(req.slug, "");
+        assert_eq!(req.display_name.as_deref(), Some("Acme Corp"));
+        let (req, _) =
+            parse_create_tenant_args(&args(&["Acme Corp", "--slug", "acme"]), BackendKind::MySql)
+                .unwrap();
+        assert_eq!(req.slug, "acme");
+        let e = parse_create_tenant_args(&args(&["Acme Corp", "--resume"]), BackendKind::MySql)
+            .expect_err("resume needs a slug")
+            .to_string();
+        assert!(e.contains("--resume needs"), "{e}");
+        // By name: the default server, unless a flag says where. By slug: a schema.
+        let on = |a: &[&str]| {
+            parse_create_tenant_args(&args(a), BackendKind::Postgres)
+                .unwrap()
+                .0
+        };
+        assert_eq!(on(&["Acme Corp"]).server(), Some(""));
+        assert_eq!(on(&["Acme Corp", "--slug", "acme"]).server(), Some(""));
+        assert_eq!(on(&["acme"]).mode(), StorageMode::Schema);
+        let schema = on(&["Acme Corp", "--mode", "schema"]);
+        assert_eq!(schema.mode(), StorageMode::Schema);
+        let schema = on(&["Acme Corp", "--schema-name", "corp"]);
+        assert_eq!(schema.mode(), StorageMode::Schema);
     }
 }

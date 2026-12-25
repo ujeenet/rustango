@@ -106,11 +106,96 @@ fn finite(field: &crate::core::FieldSchema, n: f64) -> Result<serde_json::Value,
         .ok_or_else(|| bad_cell(field, format!("{n} has no JSON form")))
 }
 
+/// Why a cell did not decode: its column has another type than the field, so
+/// the model is out of date and the row is fine.
+#[derive(Debug)]
+pub(crate) struct OtherType(sqlx::error::BoxDynError);
+
+impl std::fmt::Display for OtherType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for OtherType {}
+
+/// `e` as an [`OtherType`] when `other`, or when the cell holds a whole number
+/// that is only too large for the field: no write lets one into its column.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+fn blame<'r, R>(
+    e: sqlx::Error,
+    row: &'r R,
+    cell: Cell<'_>,
+    other: impl FnOnce(&sqlx::Error) -> bool,
+) -> sqlx::Error
+where
+    R: sqlx::Row,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    use crate::core::FieldType;
+    let small = matches!(cell.field.ty, FieldType::I16 | FieldType::I32);
+    if !other(&e) && !(small && row.try_get::<i64, _>(cell.label).is_ok()) {
+        return e;
+    }
+    match e {
+        sqlx::Error::ColumnDecode { index, source } => sqlx::Error::ColumnDecode {
+            index,
+            source: Box::new(OtherType(source)),
+        },
+        e => e,
+    }
+}
+
+/// The driver saw a value of another type than the one asked for.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn is_mismatch(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::ColumnDecode { source, .. }
+        if source.to_string().starts_with("mismatched types"))
+}
+
+/// SQLite takes a value of any type into any column, so there only the
+/// column's declared type tells whether it still holds `ty`.
+#[cfg(feature = "sqlite")]
+fn sqlite_declares_other(row: &sqlx::sqlite::SqliteRow, cell: Cell<'_>) -> bool {
+    use crate::core::FieldType as F;
+    use sqlx::{Column as _, Row as _, TypeInfo as _};
+    let Ok(column) = row.try_column(cell.label) else {
+        return false;
+    };
+    // `NULL` is a declared type the driver does not know, such as a decimal.
+    let live = column.type_info().name();
+    match cell.field.ty {
+        F::I16 | F::I32 | F::I64 => !matches!(live, "INTEGER" | "NULL"),
+        F::F32 | F::F64 => !matches!(live, "REAL" | "NULL"),
+        F::Bool => !matches!(live, "BOOLEAN" | "INTEGER" | "NULL"),
+        F::String => live != "TEXT",
+        F::Binary => !matches!(live, "BLOB" | "NULL"),
+        _ => matches!(live, "INTEGER" | "REAL" | "BOOLEAN" | "BLOB"),
+    }
+}
+
 fn bad_cell(field: &crate::core::FieldSchema, why: String) -> sqlx::Error {
     sqlx::Error::ColumnDecode {
         index: format!("{:?}", field.column),
         source: why.into(),
     }
+}
+
+/// One cell to read: its field, its name in the result set and in the row.
+#[derive(Clone, Copy)]
+pub(crate) struct Cell<'a> {
+    pub(crate) field: &'static crate::core::FieldSchema,
+    pub(crate) label: &'a str,
+    pub(crate) key: &'a str,
+}
+
+fn cells_of<'a>(fields: &'a [&'static crate::core::FieldSchema]) -> impl Iterator<Item = Cell<'a>> {
+    fields.iter().map(|&field| Cell {
+        field,
+        label: field.column,
+        key: field.name,
+    })
 }
 
 /// Generic body for the PG + MySQL `row_to_json` variants — they
@@ -126,17 +211,17 @@ fn bad_cell(field: &crate::core::FieldSchema, why: String) -> sqlx::Error {
 /// `MySqlRow`; the bounds compile away to nothing at the call sites.
 /// `uuid_cell` is the exception: MySQL keeps a UUID as `CHAR(36)` text.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-fn row_to_json_generic<'r, R>(
+fn row_to_json_generic<'a, 'r, R>(
     row: &'r R,
-    fields: &[&'static crate::core::FieldSchema],
+    cells: impl Iterator<Item = Cell<'a>>,
     uuid_cell: fn(&'r R, &str) -> Result<uuid::Uuid, sqlx::Error>,
-    pg_only: fn(&'r R, &crate::core::FieldSchema) -> Result<serde_json::Value, sqlx::Error>,
-    unsigned: fn(&'r R, &crate::core::FieldSchema) -> Option<Result<i64, sqlx::Error>>,
+    pg_only: fn(&'r R, &crate::core::FieldSchema, &str) -> Result<serde_json::Value, sqlx::Error>,
+    unsigned: fn(&'r R, &crate::core::FieldSchema, &str) -> Option<Result<i64, sqlx::Error>>,
     decode: CellDecode,
 ) -> Result<serde_json::Value, sqlx::Error>
 where
     R: sqlx::Row,
-    &'r str: sqlx::ColumnIndex<R>,
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
     i16: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     i32: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
@@ -155,61 +240,59 @@ where
     use crate::core::FieldType;
     use serde_json::{json, Value};
     let mut map = serde_json::Map::new();
-    for field in fields {
-        if cell_is_null(row, field.column) {
-            map.insert(field.name.to_owned(), Value::Null);
+    for cell in cells {
+        let Cell { field, label, key } = cell;
+        if cell_is_null(row, label) {
+            map.insert(key.to_owned(), Value::Null);
             continue;
         }
         // An unsigned column (MySQL) reads through `unsigned` only when the
         // signed read fails, so derived models pay nothing.
         let int = |r: Result<Value, sqlx::Error>| {
-            r.or_else(|e| unsigned(row, field).map_or(Err(e), |n| n.map(|n| json!(n))))
+            r.or_else(|e| unsigned(row, field, label).map_or(Err(e), |n| n.map(|n| json!(n))))
         };
         let value = match field.ty {
-            FieldType::I16 => int(row.try_get::<i16, _>(field.column).map(|n| json!(n))),
-            FieldType::I32 => int(row.try_get::<i32, _>(field.column).map(|n| json!(n))),
-            FieldType::I64 => int(row.try_get::<i64, _>(field.column).map(|n| json!(n))),
+            FieldType::I16 => int(row.try_get::<i16, _>(label).map(|n| json!(n))),
+            FieldType::I32 => int(row.try_get::<i32, _>(label).map(|n| json!(n))),
+            FieldType::I64 => int(row.try_get::<i64, _>(label).map(|n| json!(n))),
             FieldType::F32 => row
-                .try_get::<f32, _>(field.column)
+                .try_get::<f32, _>(label)
                 .and_then(|n| finite(field, f64::from(n)).map(|_| crate::core::__json_value(&n))),
-            FieldType::F64 => row
-                .try_get::<f64, _>(field.column)
-                .and_then(|n| finite(field, n)),
-            FieldType::Bool => row.try_get::<bool, _>(field.column).map(|b| json!(b)),
-            FieldType::String => row.try_get::<String, _>(field.column).map(|s| json!(s)),
+            FieldType::F64 => row.try_get::<f64, _>(label).and_then(|n| finite(field, n)),
+            FieldType::Bool => row.try_get::<bool, _>(label).map(|b| json!(b)),
+            FieldType::String => row.try_get::<String, _>(label).map(|s| json!(s)),
             FieldType::Date => row
-                .try_get::<chrono::NaiveDate, _>(field.column)
+                .try_get::<chrono::NaiveDate, _>(label)
                 .map(|d| json!(d.to_string())),
             // A timestamp without zone (PG `timestamp`) reads as UTC.
             FieldType::DateTime => row
-                .try_get::<chrono::DateTime<chrono::Utc>, _>(field.column)
+                .try_get::<chrono::DateTime<chrono::Utc>, _>(label)
                 .or_else(|e| {
-                    row.try_get::<chrono::NaiveDateTime, _>(field.column)
+                    row.try_get::<chrono::NaiveDateTime, _>(label)
                         .map(|n| n.and_utc())
                         .map_err(|_| e)
                 })
                 .map(|dt| json!(dt.to_rfc3339())),
-            FieldType::Uuid => uuid_cell(row, field.column).map(|u| json!(u.to_string())),
-            FieldType::Json => row
-                .try_get::<serde_json::Value, _>(field.column)
-                .map(decode.json),
+            FieldType::Uuid => uuid_cell(row, label).map(|u| json!(u.to_string())),
+            FieldType::Json => row.try_get::<serde_json::Value, _>(label).map(decode.json),
             FieldType::Decimal => row
-                .try_get::<super::values::DecimalCell, _>(field.column)
+                .try_get::<super::values::DecimalCell, _>(label)
                 .map(|d| decimal_json(field, d.0)),
             FieldType::Binary => row
-                .try_get::<Vec<u8>, _>(field.column)
+                .try_get::<Vec<u8>, _>(label)
                 .map(|b| json!(hex_encode(&b))),
             FieldType::Time => row
-                .try_get::<chrono::NaiveTime, _>(field.column)
+                .try_get::<chrono::NaiveTime, _>(label)
                 .map(|t| json!(t.to_string())),
             // PG-only column types.
             FieldType::Array(_)
             | FieldType::Range(_)
             | FieldType::HStore
             | FieldType::Vector(_)
-            | FieldType::Geometry(_) => pg_only(row, field),
+            | FieldType::Geometry(_) => pg_only(row, field, label),
         };
-        map.insert(field.name.to_owned(), decode.on_bad.settle(value)?);
+        let value = value.map_err(|e| blame(e, row, cell, is_mismatch));
+        map.insert(key.to_owned(), decode.on_bad.settle(value)?);
     }
     Ok(Value::Object(map))
 }
@@ -220,21 +303,25 @@ pub fn row_to_json(
     row: &sqlx::postgres::PgRow,
     fields: &[&'static crate::core::FieldSchema],
 ) -> serde_json::Value {
-    lenient(row_to_json_pg_with(row, fields, CellDecode::LENIENT))
+    lenient(row_to_json_pg_with(
+        row,
+        cells_of(fields),
+        CellDecode::LENIENT,
+    ))
 }
 
 #[cfg(feature = "postgres")]
-fn row_to_json_pg_with(
+fn row_to_json_pg_with<'a>(
     row: &sqlx::postgres::PgRow,
-    fields: &[&'static crate::core::FieldSchema],
+    cells: impl Iterator<Item = Cell<'a>>,
     decode: CellDecode,
 ) -> Result<serde_json::Value, sqlx::Error> {
     row_to_json_generic(
         row,
-        fields,
+        cells,
         |row, col| sqlx::Row::try_get::<uuid::Uuid, _>(row, col),
         pg_only_cell,
-        |_, _| None,
+        |_, _, _| None,
         decode,
     )
 }
@@ -246,6 +333,7 @@ fn row_to_json_pg_with(
 fn pg_only_cell(
     row: &sqlx::postgres::PgRow,
     field: &crate::core::FieldSchema,
+    col: &str,
 ) -> Result<serde_json::Value, sqlx::Error> {
     use crate::core::{ArrayElem, FieldType, RangeElem, SqlValue};
     use serde_json::Value;
@@ -255,7 +343,6 @@ fn pg_only_cell(
         SqlValue::RangeLiteral(s) => Ok(Value::String(s)),
         other => Err(bad_cell(field, format!("not a range literal: {other:?}"))),
     };
-    let col = field.column;
     match field.ty {
         FieldType::Array(ArrayElem::Text) => json(serde_json::to_value(
             row.try_get::<Vec<Option<String>>, _>(col)?,
@@ -308,21 +395,25 @@ pub fn row_to_json_my(
     row: &sqlx::mysql::MySqlRow,
     fields: &[&'static crate::core::FieldSchema],
 ) -> serde_json::Value {
-    lenient(row_to_json_my_with(row, fields, CellDecode::LENIENT))
+    lenient(row_to_json_my_with(
+        row,
+        cells_of(fields),
+        CellDecode::LENIENT,
+    ))
 }
 
 #[cfg(feature = "mysql")]
-fn row_to_json_my_with(
+fn row_to_json_my_with<'a>(
     row: &sqlx::mysql::MySqlRow,
-    fields: &[&'static crate::core::FieldSchema],
+    cells: impl Iterator<Item = Cell<'a>>,
     decode: CellDecode,
 ) -> Result<serde_json::Value, sqlx::Error> {
     row_to_json_generic(
         row,
-        fields,
+        cells,
         crate::sql::try_get_flat_my::<uuid::Uuid>,
         // PG-only types never live on MySQL.
-        |_, _| Ok(serde_json::Value::Null),
+        |_, _, _| Ok(serde_json::Value::Null),
         unsigned_my,
         decode,
     )
@@ -334,10 +425,11 @@ fn row_to_json_my_with(
 fn unsigned_my(
     row: &sqlx::mysql::MySqlRow,
     field: &crate::core::FieldSchema,
+    label: &str,
 ) -> Option<Result<i64, sqlx::Error>> {
     use crate::core::FieldType;
     use sqlx::Row as _;
-    let n = row.try_get::<u64, _>(field.column).ok()?;
+    let n = row.try_get::<u64, _>(label).ok()?;
     let fits = |v: i64| match field.ty {
         FieldType::I16 => i16::try_from(v).is_ok(),
         FieldType::I32 => i32::try_from(v).is_ok(),
@@ -363,13 +455,17 @@ pub fn row_to_json_sqlite(
     row: &sqlx::sqlite::SqliteRow,
     fields: &[&'static crate::core::FieldSchema],
 ) -> serde_json::Value {
-    lenient(row_to_json_sqlite_with(row, fields, CellDecode::LENIENT))
+    lenient(row_to_json_sqlite_with(
+        row,
+        cells_of(fields),
+        CellDecode::LENIENT,
+    ))
 }
 
 #[cfg(feature = "sqlite")]
-fn row_to_json_sqlite_with(
+fn row_to_json_sqlite_with<'a>(
     row: &sqlx::sqlite::SqliteRow,
-    fields: &[&'static crate::core::FieldSchema],
+    cells: impl Iterator<Item = Cell<'a>>,
     decode: CellDecode,
 ) -> Result<serde_json::Value, sqlx::Error> {
     use crate::core::FieldType;
@@ -380,12 +476,13 @@ fn row_to_json_sqlite_with(
         cell.or_else(|_| row.try_get::<String, _>(col).map(|s| json!(s)))
     };
     let mut map = serde_json::Map::new();
-    for field in fields {
-        if cell_is_null(row, field.column) {
-            map.insert(field.name.to_owned(), Value::Null);
+    for cell in cells {
+        let Cell { field, label, key } = cell;
+        if cell_is_null(row, label) {
+            map.insert(key.to_owned(), Value::Null);
             continue;
         }
-        let col = field.column;
+        let col = label;
         let value = match field.ty {
             FieldType::I16 => row.try_get::<i16, _>(col).map(|n| json!(n)),
             FieldType::I32 => row.try_get::<i32, _>(col).map(|n| json!(n)),
@@ -447,7 +544,8 @@ fn row_to_json_sqlite_with(
             | FieldType::Vector(_)
             | FieldType::Geometry(_) => Ok(Value::Null),
         };
-        map.insert(field.name.to_owned(), decode.on_bad.settle(value)?);
+        let value = value.map_err(|e| blame(e, row, cell, |_| sqlite_declares_other(row, cell)));
+        map.insert(key.to_owned(), decode.on_bad.settle(value)?);
     }
     Ok(Value::Object(map))
 }
@@ -491,7 +589,11 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
     fields: &[&'static crate::core::FieldSchema],
     decode: CellDecode,
 ) -> Result<Vec<serde_json::Value>, ExecError> {
-    let stmt = exec.render(|d| d.compile_select(query))?;
+    let mut stmt = exec.render(|d| d.compile_select(query))?;
+    // A strict read says whether the table changed.
+    if decode.on_bad == OnBadCell::Fail {
+        stmt = stmt.with_types_of_now(exec.dialect().kind());
+    }
     let joined = joined_columns(&query.joins);
     let joined = &joined;
     run_on(exec, &stmt.sql, stmt.params, move |row| {
@@ -500,17 +602,17 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
         match row {
             #[cfg(feature = "postgres")]
             RowRef::Postgres(r) => {
-                json = row_to_json_pg_with(r, fields, decode)?;
+                json = row_to_json_pg_with(r, cells_of(fields), decode)?;
                 augment_joined_columns(&mut json, r, joined);
             }
             #[cfg(feature = "mysql")]
             RowRef::Mysql(r) => {
-                json = row_to_json_my_with(r, fields, decode)?;
+                json = row_to_json_my_with(r, cells_of(fields), decode)?;
                 augment_joined_columns(&mut json, r, joined);
             }
             #[cfg(feature = "sqlite")]
             RowRef::Sqlite(r) => {
-                json = row_to_json_sqlite_with(r, fields, decode)?;
+                json = row_to_json_sqlite_with(r, cells_of(fields), decode)?;
                 augment_joined_columns(&mut json, r, joined);
             }
         }
@@ -519,14 +621,30 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
     .await
 }
 
-/// Rows of `query` as `fields` on any executor; a bad cell is an error.
-#[cfg(feature = "dyn_models")]
-pub(crate) async fn rows_as_json_strict_on<'c, E: SqlExecutor<'c>>(
+/// The rows of the statement `render` gives as `cells`, on any executor; a bad
+/// cell is an error.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn cells_as_json_strict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
-    query: &SelectQuery,
-    fields: &[&'static crate::core::FieldSchema],
+    render: impl FnOnce(
+        &dyn crate::sql::Dialect,
+    ) -> Result<crate::sql::CompiledStatement, crate::sql::SqlError>,
+    cells: &[Cell<'_>],
 ) -> Result<Vec<serde_json::Value>, ExecError> {
-    rows_as_json_on(exec, query, fields, CellDecode::STRICT).await
+    let stmt = exec.render(render)?;
+    let stmt = stmt.with_types_of_now(exec.dialect().kind());
+    run_on(exec, &stmt.sql, stmt.params, move |row| {
+        let cells = cells.iter().copied();
+        match row {
+            #[cfg(feature = "postgres")]
+            RowRef::Postgres(r) => row_to_json_pg_with(r, cells, CellDecode::STRICT),
+            #[cfg(feature = "mysql")]
+            RowRef::Mysql(r) => row_to_json_my_with(r, cells, CellDecode::STRICT),
+            #[cfg(feature = "sqlite")]
+            RowRef::Sqlite(r) => row_to_json_sqlite_with(r, cells, CellDecode::STRICT),
+        }
+    })
+    .await
 }
 
 /// [`select_rows_as_json_tx`] with strict cells: a bad cell is an error.
@@ -548,11 +666,11 @@ pub(crate) async fn raw_rows_as_json_strict_tx(
     let params = crate::sql::BindParams::check(tx.dialect(), binds)?;
     run_on(tx, sql, params, move |row| match row {
         #[cfg(feature = "postgres")]
-        RowRef::Postgres(r) => row_to_json_pg_with(r, fields, CellDecode::STRICT),
+        RowRef::Postgres(r) => row_to_json_pg_with(r, cells_of(fields), CellDecode::STRICT),
         #[cfg(feature = "mysql")]
-        RowRef::Mysql(r) => row_to_json_my_with(r, fields, CellDecode::STRICT),
+        RowRef::Mysql(r) => row_to_json_my_with(r, cells_of(fields), CellDecode::STRICT),
         #[cfg(feature = "sqlite")]
-        RowRef::Sqlite(r) => row_to_json_sqlite_with(r, fields, CellDecode::STRICT),
+        RowRef::Sqlite(r) => row_to_json_sqlite_with(r, cells_of(fields), CellDecode::STRICT),
     })
     .await
 }
@@ -617,7 +735,7 @@ pub async fn select_one_row_as_json(
 }
 
 /// The first row of `query` as JSON, asking the database for one row only.
-async fn one_row_as_json_on<'c, E: SqlExecutor<'c>>(
+pub(crate) async fn one_row_as_json_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
     fields: &[&'static crate::core::FieldSchema],

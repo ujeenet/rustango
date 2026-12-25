@@ -267,6 +267,119 @@ impl RouteConfig {
     }
 }
 
+/// A page the tenant admin answers outside [`RouteConfig::admin_url`]. The
+/// admin dispatches on it and the server mounts every one, in front of the
+/// app's own routes, so no page is answered but never mounted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TenantPage {
+    Login,
+    #[cfg(feature = "totp")]
+    LoginTotp,
+    Logout,
+    ChangePassword,
+    #[cfg(feature = "totp")]
+    AccountTotp,
+    #[cfg(feature = "totp")]
+    AccountTotpDisable,
+    ImpersonationHandoff,
+    /// For direct API callers; the console posts to it under `admin_url`.
+    EndImpersonation,
+    /// `{login_url}/sso/{slug}` and its `/callback` and `/handoff`.
+    #[cfg(feature = "admin-sso")]
+    Sso,
+    Static,
+    Brand,
+}
+
+/// Where a [`TenantPage`] lives: one path, or everything below it.
+pub(crate) struct Mount<'a> {
+    base: &'a str,
+    tail: &'static str,
+    subtree: bool,
+}
+
+impl Mount<'_> {
+    /// The path itself, without the wildcard of a subtree.
+    pub(crate) fn path(&self) -> String {
+        format!("{}{}", self.base, self.tail)
+    }
+
+    /// The axum route that claims it.
+    pub(crate) fn pattern(&self) -> String {
+        let wildcard = if self.subtree { "/{*rest}" } else { "" };
+        format!("{}{wildcard}", self.path())
+    }
+
+    /// What `path` holds below the mount (`""` on a single path), or `None`
+    /// when it is elsewhere.
+    fn rest<'p>(&self, path: &'p str) -> Option<&'p str> {
+        let below = path.strip_prefix(self.base)?.strip_prefix(self.tail)?;
+        if self.subtree {
+            below.strip_prefix('/')
+        } else {
+            below.is_empty().then_some(below)
+        }
+    }
+}
+
+impl TenantPage {
+    /// Every page; a single path comes before a subtree that may hold it.
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Login,
+        #[cfg(feature = "totp")]
+        Self::LoginTotp,
+        Self::Logout,
+        Self::ChangePassword,
+        #[cfg(feature = "totp")]
+        Self::AccountTotp,
+        #[cfg(feature = "totp")]
+        Self::AccountTotpDisable,
+        Self::ImpersonationHandoff,
+        Self::EndImpersonation,
+        #[cfg(feature = "admin-sso")]
+        Self::Sso,
+        Self::Static,
+        Self::Brand,
+    ];
+
+    pub(crate) fn mount(self, routes: &RouteConfig) -> Mount<'_> {
+        let at = |base, tail| Mount {
+            base,
+            tail,
+            subtree: false,
+        };
+        let below = |base, tail| Mount {
+            base,
+            tail,
+            subtree: true,
+        };
+        match self {
+            Self::Login => at(&routes.login_url, ""),
+            #[cfg(feature = "totp")]
+            Self::LoginTotp => at(&routes.login_url, "/totp"),
+            Self::Logout => at(&routes.logout_url, ""),
+            Self::ChangePassword => at(&routes.change_password_url, ""),
+            #[cfg(feature = "totp")]
+            Self::AccountTotp => at(&routes.account_totp_url, ""),
+            #[cfg(feature = "totp")]
+            Self::AccountTotpDisable => at(&routes.account_totp_url, "/disable"),
+            Self::ImpersonationHandoff => at(&routes.impersonation_handoff_url, ""),
+            Self::EndImpersonation => at("", "/__end-impersonation"),
+            #[cfg(feature = "admin-sso")]
+            Self::Sso => below(&routes.login_url, "/sso"),
+            Self::Static => below(&routes.static_url, ""),
+            Self::Brand => below(routes.brand_prefix(), ""),
+        }
+    }
+
+    /// The page at `path`, with what `path` holds below its mount.
+    pub(crate) fn at<'p>(routes: &RouteConfig, path: &'p str) -> Option<(Self, &'p str)> {
+        Self::ALL
+            .iter()
+            .find_map(|page| Some((*page, page.mount(routes).rest(path)?)))
+    }
+}
+
 /// The cookie `Path` for `org` at request `path`: its prefix when `path`
 /// is under it, so prefix tenants on one host keep apart; else `/`.
 pub(crate) fn cookie_path<'a>(org: &'a crate::core::tenant::Org, path: &str) -> &'a str {
@@ -274,6 +387,18 @@ pub(crate) fn cookie_path<'a>(org: &'a crate::core::tenant::Org, path: &str) -> 
         .as_deref()
         .filter(|p| path_is_under(path, p))
         .map_or("/", |p| p.trim_end_matches('/'))
+}
+
+/// Does a redirect to `next` stay under `cookie_path` (`/`: anywhere on this
+/// host), once the browser resolves `\`, `%2e` and dot segments?
+pub(crate) fn stays_under(next: &str, cookie_path: &str) -> bool {
+    use crate::auth::decorators::{has_dot_segment, resolved_path};
+    if cookie_path == "/" {
+        return true;
+    }
+    let raw = next.split(['?', '#']).next().unwrap_or_default();
+    let path = resolved_path(next);
+    path_is_under(raw, cookie_path) && path_is_under(&path, cookie_path) && !has_dot_segment(&path)
 }
 
 /// Is `path` at or below the path prefix `prefix` (`/acme`)?
@@ -308,6 +433,65 @@ mod tests {
             ..RouteConfig::default()
         };
         assert_eq!(url(&slash).as_deref(), Some("/_brand/acme/logo.png"));
+    }
+
+    /// Each page is found at its own address, under a tenant's prefix too.
+    #[test]
+    fn every_tenant_page_is_found_at_its_mount() {
+        for routes in [
+            RouteConfig::default(),
+            RouteConfig::legacy(),
+            RouteConfig::default().under_prefix("/acme"),
+        ] {
+            for page in TenantPage::ALL {
+                let path = page.mount(&routes).pattern().replace("{*rest}", "x/y");
+                let (found, rest) = TenantPage::at(&routes, &path).expect("a page");
+                assert_eq!(found, *page, "{path}");
+                assert_eq!(rest.is_empty(), !path.ends_with("/x/y"), "{path}");
+            }
+            assert_eq!(TenantPage::at(&routes, &routes.admin_url), None);
+            assert_eq!(TenantPage::at(&routes, "/about"), None);
+        }
+    }
+
+    /// A new URL in the config belongs to a page, or here with a reason.
+    #[test]
+    fn every_configured_url_has_a_tenant_page() {
+        let routes = RouteConfig::default();
+        let RouteConfig {
+            login_url,
+            logout_url,
+            static_url,
+            brand_url,
+            change_password_url,
+            account_totp_url,
+            impersonation_handoff_url,
+            // The admin itself, and a path inside it.
+            admin_url: _,
+            audit_url: _,
+            tenant_session_ttl: _,
+            operator_session_ttl: _,
+            impersonation_ttl: _,
+        } = &routes;
+        let mut urls = vec![
+            login_url,
+            logout_url,
+            static_url,
+            brand_url,
+            change_password_url,
+            impersonation_handoff_url,
+        ];
+        if cfg!(feature = "totp") {
+            urls.push(account_totp_url);
+        }
+        for url in urls {
+            assert!(
+                TenantPage::ALL
+                    .iter()
+                    .any(|p| p.mount(&routes).path() == *url),
+                "{url} has no page"
+            );
+        }
     }
 
     /// Cookies scope to the prefix only when the request is under it.

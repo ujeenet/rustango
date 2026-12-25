@@ -165,7 +165,7 @@ to get the method.
 | Idempotency keys | `IdempotencyLayer` | `.idempotency(..)` |
 | Restrict HTTP methods | `MethodRestrictLayer` | `.require_get()` / `.require_post()` / `.require_safe()` / `.require_methods([..])` |
 | Method override (`_method` field / `X-HTTP-Method-Override`) | `MethodOverrideLayer` | `.layer(..)` |
-| Custom error pages | `ErrorPagesLayer` | `.error_pages(..)` |
+| [Error pages](html-views.md#error-pages) (on by default for page loads) | `ErrorPagesLayer` | `.error_pages(..)` |
 | **Observability** | | |
 | Request id (`X-Request-Id`) | `RequestIdLayer` | `.request_id(..)` |
 | [Access log](logging.md#the-access-log) (PII-redacted) | `AccessLogLayer` | `.access_log(..)` |
@@ -203,7 +203,8 @@ one matched route pattern) and `KeyBy::custom(name, |parts| ..)` for your own
 key. `User`, `ApiKey` and `UserRoute` need the limiter **inside** the auth
 layer (`.rate_limit(..)` before `.require_auth()`), and fall back to the client
 IP when no user or key is present, as does a custom closure that returns
-`None`. Without `tenancy` there is no built-in user, so `User` is `Ip`.
+`None`. A `SessionLayer` login (feature `sessions`) is a user too. Without `tenancy`
+it is the only one, so other logins count by IP.
 Give each distinct custom closure its own `name`: limiters on a shared cache
 tell each other apart by it. With `tenancy`, `Header`, custom and the user and
 key buckets count per tenant: the tenant the credential is bound to, else the
@@ -476,7 +477,7 @@ field and every POST 403s. The admin's own login form does exactly this — see
 `crates/rustango/src/admin/templates/login.html`. Override
 the cookie/header names or the `Secure` flag with `csrf::with_config(CsrfConfig)`.
 The plain `csrf::layer()` takes the cookie's `Secure` flag from the session
-policy; with `with_config` it is `CsrfConfig::secure` (default `true`;
+policy ([Secure cookies](security.md#secure-cookies)); with `with_config` it is `CsrfConfig::secure` (default `true`;
 `.allow_insecure_for_dev()` turns it off for plain-HTTP dev).
 The Origin-header check always runs and accepts the request's own Host; an SPA
 served from another origin adds it with `.trust_origin(..)` or

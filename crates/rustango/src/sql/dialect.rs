@@ -19,7 +19,8 @@ use crate::core::{
     AggregateQuery, BulkInsertQuery, BulkUpdateQuery, ConflictClause, CountQuery, DeleteQuery,
     FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
 };
-use crate::query::{DateKind, DateTimeKind};
+use crate::core::{DateKind, WeekStart};
+use crate::query::DateTimeKind;
 
 use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::{CompiledStatement, SqlError};
@@ -445,6 +446,12 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         self.current_timestamp_default()
     }
 
+    /// The time of one write, for a trigger: two writes of a transaction have two.
+    #[doc(hidden)]
+    fn write_time_sql(&self) -> String {
+        self.utc_now_sql()
+    }
+
     /// [`Self::utc_now_sql`] plus `secs` seconds. `secs` is SQL, for raw
     /// statements: a placeholder or a column, never a value from a user.
     /// The query builder's form is [`crate::core::funcs::now_plus_secs`].
@@ -560,6 +567,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         .then_some(ListBind::Array)
     }
 
+    /// How many plain binds a [`ListBind::Json`] list of `len` values takes
+    /// instead, padded so few texts exist; `used` is what the statement's
+    /// earlier lists took. `None` keeps the JSON form.
+    #[doc(hidden)]
+    fn short_in_list(&self, _len: usize, _used: usize) -> Option<usize> {
+        None
+    }
+
     /// Write ` IN (…)` / ` NOT IN (…)` over the JSON array bound at
     /// `placeholder` ([`ListBind::Json`]); `numeric` when it holds numbers,
     /// `lhs` the left side's type when known.
@@ -603,12 +618,25 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Truncate the quoted `col` to a `DATE` bucket, for `.dates()`.
     #[doc(hidden)]
-    fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
-        match kind {
-            DateKind::Year => format!("DATE_TRUNC('year', {col})::date"),
-            DateKind::Month => format!("DATE_TRUNC('month', {col})::date"),
-            DateKind::Day => format!("DATE({col})"),
-        }
+    fn date_bucket_sql(&self, kind: DateKind, col: &str, offset_secs: i32) -> String {
+        let col = match offset_secs {
+            0 => col.to_owned(),
+            n => format!("({col} + INTERVAL '{n:+} seconds')"),
+        };
+        let unit = match kind {
+            DateKind::Year => "year",
+            DateKind::Quarter => "quarter",
+            DateKind::Month => "month",
+            DateKind::Week(WeekStart::Monday) => "week",
+            // PG weeks start on Monday, so shift one day there and back.
+            DateKind::Week(WeekStart::Sunday) => {
+                return format!(
+                    "(DATE_TRUNC('week', {col} + INTERVAL '1 day') - INTERVAL '1 day')::date"
+                )
+            }
+            DateKind::Day => return format!("DATE({col})"),
+        };
+        format!("DATE_TRUNC('{unit}', {col})::date")
     }
 
     /// Truncate the quoted `col` to a timestamp bucket that decodes as
@@ -1105,6 +1133,21 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// One nullable number, binding `(table, column)`: the last id the own
+    /// schema's table gave out for that generated column. `None` where an id
+    /// written by hand moves the generator itself.
+    #[doc(hidden)]
+    fn last_generated_id_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Turns this session's foreign key checks off, for a drop of databases
+    /// whose tables point at each other. `None` where a drop needs no such step.
+    #[doc(hidden)]
+    fn ignore_foreign_keys_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Rows of one text column: every schema a connection reads by default,
     /// and every extension's schema. Names a tenant must not take.
     #[doc(hidden)]
@@ -1184,6 +1227,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     #[doc(hidden)]
     fn exact_text_eq(&self, col: &str, rhs: &str) -> String {
         format!("{col} = {rhs}")
+    }
+
+    /// Whether [`Self::exact_text_eq`] may not use an index on the column,
+    /// so a filter also needs a plain `col = rhs` beside it.
+    #[doc(hidden)]
+    fn exact_text_hides_index(&self) -> bool {
+        false
     }
 
     /// POSIX regex match, for the `__regex` and `__iregex` lookups.

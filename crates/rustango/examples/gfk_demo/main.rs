@@ -46,7 +46,7 @@ use crate::models::{Article, Comment, Post, Tag};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::var("DATABASE_URL").is_err() {
+    if rustango::env::database_url_from_env().is_err() {
         std::env::set_var("DATABASE_URL", "sqlite:./var/gfk_demo.db?mode=rwc");
         std::fs::create_dir_all("./var").ok();
     }

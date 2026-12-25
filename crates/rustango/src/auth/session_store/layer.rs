@@ -227,11 +227,9 @@ where
             }
             #[cfg(not(feature = "tenancy"))]
             let _ = allow_global;
-            let Ok(space) = KeySpace::of_request(&mut parts).await else {
-                return Ok(status(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "tenant could not be resolved",
-                ));
+            let space = match KeySpace::of_request(&mut parts).await {
+                Ok(space) => space,
+                Err(refused) => return Ok(refused),
             };
             let store = store.in_space(space);
             let sent = crate::http::cookies::cookie_from_headers(&parts.headers, &cookie.name)
@@ -265,18 +263,24 @@ where
     }
 }
 
+#[cfg(feature = "tenancy")]
 fn status(code: StatusCode, body: &'static str) -> Response<Body> {
     let mut r = Response::new(Body::from(body));
     *r.status_mut() = code;
     r
 }
 
+/// A store that does not answer is a `503`, like every other session lookup.
 fn store_failed(e: &SessionError) -> Response<Body> {
-    tracing::error!(target: "rustango::sessions", error = %e, "session store failed");
-    status(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "session store unavailable",
-    )
+    use crate::http::api_errors::ApiError;
+    use axum::response::IntoResponse as _;
+    match e {
+        SessionError::Cache(crate::cache::CacheError::Connection(_)) => {
+            ApiError::outage("session store", e)
+        }
+        _ => ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "session store", e),
+    }
+    .into_response()
 }
 
 /// What the handler did to the session.

@@ -5,7 +5,24 @@ All notable changes to `rustango-schedules`. The format follows
 
 ## [Unreleased]
 
-The first version, 0.1.0.
+## [0.2.0] — 2026-12-24
+
+It needs rustango 0.99.
+
+### Changed
+
+- The admin's side menu has the pages under "Schedules". It said "sched".
+
+### Fixed
+
+- A run whose job the database fails to store, for example on a lock timeout, is tried again by the next clock. Before, it was recorded as "Task missing" and skipped (needs rustango 0.99).
+- The pages work when the app wraps its queue in a type of its own, such as `traced_queue`. They said that the server runs
+  no schedules. With a wrapped queue a worker takes a "Run now" at its next poll, a job without a handler is stored and
+  waits, and the admin needs the same database address as the queue.
+
+## [0.1.0] — 2026-12-22
+
+The first version. It needs rustango 0.98.
 
 ### Added
 

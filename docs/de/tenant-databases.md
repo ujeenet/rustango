@@ -24,6 +24,10 @@ Wie die zwei Speichermodi, Pools und Routing zusammenpassen, steht unter
 - [4. Einen Tenant anlegen](#4-einen-tenant-anlegen)
 - [5. Der eigene Login eines Tenants](#5-der-eigene-login-eines-tenants)
 - [6. Einen Tenant löschen](#6-einen-tenant-löschen)
+- [7. Einen Tenant aus seinem Namen anlegen](#7-einen-tenant-aus-seinem-namen-anlegen)
+- [8. Datenbanknamen: `[tenancy.provision]`](#8-datenbanknamen-tenancyprovision)
+- [9. App-Setup nach dem Anlegen](#9-app-setup-nach-dem-anlegen)
+- [10. Der Registry-Admin](#10-der-registry-admin)
 - [Der geheime Schlüssel: Backup und Rotation](#der-geheime-schlüssel-backup-und-rotation)
 - [Backup und Wiederherstellung](#backup-und-wiederherstellung)
 - [Hinweise zu PostgreSQL](#hinweise-zu-postgresql)
@@ -315,7 +319,7 @@ ihnen beansprucht hat, wenn ein Claim einen geteilten oder den Registry-Namen
 nennt oder wenn die Regel inzwischen einen anderen Namen als den beanspruchten
 ergibt; im Schema-Modus bekommt jedes Geschwister-Schema dieselben Prüfungen wie
 das eigene Schema des Tenants (Schema eines anderen Tenants, Objekte außerhalb).
-Eine mitgebrachte MySQL-Datenbank bleibt bestehen, ihre Geschwister aber werden
+Die Geschwister einer mitgebrachten MySQL-Datenbank werden
 über den eigenen Login des Tenants gelöscht. Die Geschwister einer erfassten
 MySQL-Datenbank löscht der Admin des Servers. MySQL löscht sie auf einer
 Verbindung mit `FOREIGN_KEY_CHECKS = 0`: FKs zwischen der Datenbank des Tenants
@@ -326,6 +330,26 @@ Tenant-Zeile entfernt, ein fehlgeschlagener Purge behält sie also.
 `migrate-tenant-storage` weg von einer erfassten Datenbank löscht deren
 Eintrag mit dem Umzug. Die alte Datenbank und ihr Login bleiben auf dem Server;
 der Befehl nennt beide, damit du sie von Hand löschst, sobald der neue Ort läuft.
+
+## 7. Einen Tenant aus seinem Namen anlegen
+
+Dieser Abschnitt ist zurzeit nur auf Englisch beschrieben:
+[Create a tenant from its name](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#7-create-a-tenant-from-its-name).
+
+## 8. Datenbanknamen: `[tenancy.provision]`
+
+Dieser Abschnitt ist zurzeit nur auf Englisch beschrieben:
+[Database names](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#8-database-names-tenancyprovision).
+
+## 9. App-Setup nach dem Anlegen
+
+Dieser Abschnitt ist zurzeit nur auf Englisch beschrieben:
+[App setup after a create](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#9-app-setup-after-a-create).
+
+## 10. Der Registry-Admin
+
+Dieser Abschnitt ist zurzeit nur auf Englisch beschrieben:
+[The registry admin](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md#10-the-registry-admin).
 
 ## Der geheime Schlüssel: Backup und Rotation
 

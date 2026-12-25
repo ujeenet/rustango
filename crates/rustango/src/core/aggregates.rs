@@ -25,7 +25,36 @@
 //! ```
 //!
 //! Each builder takes a typed column (`sum(Post::price)`, the strict
-//! form) or its SQL column name (`sum("price")`).
+//! form), its SQL column name (`sum("price")`), or an expression:
+//!
+//! ```
+//! # #[derive(rustango::Model)]
+//! # #[rustango(table = "doc_agg_item")]
+//! # pub struct Item { #[rustango(primary_key)] pub id: i64, pub price: f64, pub qty: i32 }
+//! # fn main() {
+//! use rustango::core::aggregates::sum;
+//! use rustango::core::Column as _;
+//! let query = Item::objects()
+//!     .aggregate()
+//!     .annotate("revenue", sum(Item::price.f() * Item::qty).into())
+//!     .compile()
+//!     .unwrap();
+//! # let _ = query;
+//! # }
+//! ```
+//!
+//! ## What a total reads as
+//!
+//! | Over | `sum` | `avg` | `min` / `max` |
+//! |---|---|---|---|
+//! | an integer expression | `i64` | `f64` | `i64` |
+//! | a `Decimal` | `Decimal` | `f64` | `Decimal` |
+//! | a float | `f64` | `f64` | the float |
+//!
+//! An integer total or row past `i64` is an error on every backend, never a
+//! wrong number. A `Decimal` with a float in one formula, or `/` on a
+//! `Decimal`, is refused: use [`cast`](super::funcs::cast) or
+//! [`decimal_div`](super::funcs::decimal_div).
 //!
 //! ## Wrap order
 //!
@@ -44,8 +73,8 @@
 //! | `Filtered { … }` (`FILTER (WHERE …)`) | ✓ native | ✓ via `CASE WHEN` | ✓ native (3.30+) |
 //! | `Coalesced { …, default }` (`COALESCE`) | ✓ | ✓ | ✓ |
 
-use super::query::{AggregateExpr, WhereExpr};
-use super::{ColumnRef, SqlValue};
+use super::query::{AggFunc, AggregateExpr, WhereExpr};
+use super::{AggArg, SqlValue};
 
 /// Builder for an [`AggregateExpr`]. Start from a free function in
 /// this module ([`count`], [`sum`], …) and pass the result to anything
@@ -122,51 +151,45 @@ impl From<AggregateBuilder> for AggregateExpr {
 /// `COUNT(column)` — counts non-NULL values in `column`. For
 /// `COUNT(*)`, use [`count_all`].
 #[must_use]
-pub fn count(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::Count(Some(column)))
+pub fn count(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::Count, arg.into_agg_arg()))
 }
 
 /// `COUNT(*)` — counts every row regardless of NULL.
 #[must_use]
 pub fn count_all() -> AggregateBuilder {
-    AggregateBuilder::new(AggregateExpr::Count(None))
+    AggregateBuilder::new(AggregateExpr::CountAll)
 }
 
 /// `COUNT(DISTINCT column)` — counts distinct non-NULL values.
 #[must_use]
-pub fn count_distinct(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::CountDistinct(column))
+pub fn count_distinct(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::distinct(AggFunc::Count, arg.into_agg_arg()))
 }
 
 /// `SUM(column)`. Combined with `.default(0)`, an empty result set
 /// reads back as zero instead of `NULL`.
 #[must_use]
-pub fn sum(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::Sum(column))
+pub fn sum(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::Sum, arg.into_agg_arg()))
 }
 
 /// `AVG(column)`.
 #[must_use]
-pub fn avg(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::Avg(column))
+pub fn avg(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::Avg, arg.into_agg_arg()))
 }
 
 /// `MAX(column)`.
 #[must_use]
-pub fn max(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::Max(column))
+pub fn max(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::Max, arg.into_agg_arg()))
 }
 
 /// `MIN(column)`.
 #[must_use]
-pub fn min(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::Min(column))
+pub fn min(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::Min, arg.into_agg_arg()))
 }
 
 /// `ANY_VALUE(column)` — any one value from the group. Use it to
@@ -174,42 +197,40 @@ pub fn min(column: impl ColumnRef) -> AggregateBuilder {
 /// 16+, `ANY_VALUE()` on MySQL and `min()` on SQLite. PG below 16 has
 /// no `any_value()`, so the server errors at run time.
 #[must_use]
-pub fn any_value(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::AnyValue(column))
+pub fn any_value(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::AnyValue, arg.into_agg_arg()))
 }
 
 /// `STDDEV_SAMP(column)` — sample standard deviation. Works on PG and
 /// MySQL 8+. SQLite has no stddev, so the writer returns
 /// `SqlError::AggregateNotSupportedInDialect`.
 #[must_use]
-pub fn stddev(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::StdDev(column))
+pub fn stddev(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::StdDev, arg.into_agg_arg()))
 }
 
 /// `STDDEV_POP(column)` — population standard deviation. Same dialect
 /// support as [`stddev`].
 #[must_use]
-pub fn stddev_pop(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::StdDevPop(column))
+pub fn stddev_pop(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::StdDevPop, arg.into_agg_arg()))
 }
 
 /// `VAR_SAMP(column)` — sample variance. Same dialect support as
 /// [`stddev`].
 #[must_use]
-pub fn variance(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::Variance(column))
+pub fn variance(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(AggFunc::Variance, arg.into_agg_arg()))
 }
 
 /// `VAR_POP(column)` — population variance. Same dialect support as
 /// [`stddev`].
 #[must_use]
-pub fn variance_pop(column: impl ColumnRef) -> AggregateBuilder {
-    let column = column.column_ref();
-    AggregateBuilder::new(AggregateExpr::VariancePop(column))
+pub fn variance_pop(arg: impl AggArg) -> AggregateBuilder {
+    AggregateBuilder::new(AggregateExpr::over(
+        AggFunc::VariancePop,
+        arg.into_agg_arg(),
+    ))
 }
 
 #[cfg(test)]
@@ -228,13 +249,13 @@ mod tests {
     #[test]
     fn bare_count_lowers_to_count_variant() {
         let e: AggregateExpr = count("id").into();
-        assert!(matches!(e, AggregateExpr::Count(Some("id"))));
+        assert!(e == AggregateExpr::Count(Some("id")));
     }
 
     #[test]
     fn count_all_emits_count_none() {
         let e: AggregateExpr = count_all().into();
-        assert!(matches!(e, AggregateExpr::Count(None)));
+        assert!(e == AggregateExpr::CountAll);
     }
 
     #[test]
@@ -258,7 +279,7 @@ mod tests {
         match e {
             AggregateExpr::Coalesced { inner, .. } => match *inner {
                 AggregateExpr::Filtered { inner, .. } => {
-                    assert!(matches!(*inner, AggregateExpr::Sum("price")));
+                    assert!(*inner == AggregateExpr::Sum("price"));
                 }
                 _ => panic!("expected Filtered inside Coalesced"),
             },
@@ -283,19 +304,14 @@ mod tests {
     }
 
     #[test]
-    fn stddev_family_lowers_to_dedicated_variants() {
-        assert!(matches!(stddev("x").build(), AggregateExpr::StdDev("x")));
-        assert!(matches!(
-            stddev_pop("x").build(),
-            AggregateExpr::StdDevPop("x")
-        ));
-        assert!(matches!(
-            variance("x").build(),
-            AggregateExpr::Variance("x")
-        ));
-        assert!(matches!(
-            variance_pop("x").build(),
-            AggregateExpr::VariancePop("x")
-        ));
+    fn a_column_name_and_the_shortcut_lower_alike() {
+        assert_eq!(stddev("x").build(), AggregateExpr::StdDev("x"));
+        assert_eq!(stddev_pop("x").build(), AggregateExpr::StdDevPop("x"));
+        assert_eq!(variance("x").build(), AggregateExpr::Variance("x"));
+        assert_eq!(variance_pop("x").build(), AggregateExpr::VariancePop("x"));
+        assert_eq!(
+            count_distinct("x").build(),
+            AggregateExpr::CountDistinct("x")
+        );
     }
 }

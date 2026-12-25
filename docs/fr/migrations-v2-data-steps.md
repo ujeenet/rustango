@@ -257,7 +257,7 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
 ```rust
 #[tokio::test]
 async fn down_restores_what_up_changed() {
-    let Ok(url) = std::env::var("DATABASE_URL") else { return };
+    let Ok(url) = rustango::env::database_url_from_env() else { return };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("./migrations");
     let step = rustango::migrate::v2::testing::at_url(&url, &dir, "customers", "split_full_name_v1")
         .await

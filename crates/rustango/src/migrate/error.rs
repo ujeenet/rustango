@@ -21,6 +21,10 @@ pub enum MigrateError {
     /// migration file. The message names which, so it has no prefix.
     #[error("{0}")]
     Validation(String),
+    /// A `manage` verb got wrong arguments, or `--help`. Same exit code as
+    /// [`Self::Validation`].
+    #[error(transparent)]
+    Usage(crate::cli_args::ArgError),
     /// From the executor, for example when [`apply_all`] or
     /// [`drop_all`] run SQL through `raw_execute_pool`.
     ///
@@ -357,6 +361,7 @@ pub enum MigrateError {
     },
 }
 crate::sql::from_driver!(MigrateError, Driver);
+crate::sql::retry_error!(MigrateError, [Exec], driver Driver);
 
 /// A logical schema as [`MigrateError::MovedTable`] prints it.
 fn place(schema: &Option<String>) -> String {

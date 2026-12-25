@@ -4,6 +4,251 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.0] — 2026-12-24
+
+### Breaking changes
+
+- MySQL and MariaDB: `funcs::length` counts characters (`CHAR_LENGTH`), as on PostgreSQL and SQLite. Before, it counted bytes. See UPGRADING.md.
+- `trunc_year`, `trunc_month`, `trunc_day` and `trunc_date` are replaced by `bucket(x, DateKind::Month)`, which gives a date on every database. Before, PostgreSQL gave a timestamp and the others text. See UPGRADING.md.
+- `AggregateExpr` has one form for a total, `Agg { func, arg, distinct }`, and `CountAll`. `AggregateExpr::Sum("col")` and the others are functions that build it. `AggregateQuery::group_by_exprs` holds `GroupExpr`. See UPGRADING.md.
+- SQLite: `avg` of a `Decimal` reads as `SqlValue::F64`, as on the other databases.
+- A database queue that fails to store a job returns `JobError::Store`, not `JobError::Queue`, from `enqueue` and `dispatch`. So does a `cancel` whose database fails. `Queue` now only means a job the queue refused, such as one without a handler. Before this, a schedule whose job insert failed once, for example on a lock timeout, was recorded as "Task missing" and lost that run. Now the clock rolls back and tries again. See UPGRADING.md.
+- A ViewSet with a cursor on a `requires_perm` column, or a `many(writable)` over a link table with a soft delete or global scopes, does not mount. The cursor token carried the hidden value, or the pages failed; a hidden link row blocked a new link. See UPGRADING.md.
+- Runtime models moved to the new crate `rustango-dynmodels`. `rustango::dynmodel` and the feature `dyn_models` are gone, also from `batteries`. The log target is now `rustango_dynmodels`, and `DynModel::pk` returns an `Option`. See UPGRADING.md.
+- Login, CSRF and single sign-on cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`, also in an app that does not use `manage`. Before, only the prod tier had them, so an unset variable sent plain cookies. `[security] secure_cookies` and `set_secure_cookies` still win, also when the admin was built before the settings were read. The log says how to work over plain HTTP. See UPGRADING.md.
+- A ViewSet throttle counts per signed-in user inside their tenant, else per IP. Without the `tenancy` feature only a `SessionLayer` login (feature `sessions`) counts as a user. `ThrottleKey::Ip` keeps the old count per IP. See UPGRADING.md.
+- `KeyBy::User` and `KeyBy::UserRoute` count a `SessionLayer` login as one user too. Before, such a request counted by IP.
+- `ThrottleRule` is `#[non_exhaustive]`: build it with `ThrottleRule::new(max, window_secs)`.
+- `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
+- A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
+- A complete set of separate database variables (`DB_HOST`, `DB_USER`, `DB_NAME`) now wins over `DATABASE_URL`. Before, `DATABASE_URL` won. An incomplete set beside a URL is ignored, also one that lacks the password or the TLS option the URL has. A `DATABASE_URL` from the shell wins over `DB_*` from `.env`. One warning names the address in use, without the password. This also decides where migrations run: see UPGRADING.md.
+- `DbDriver::default_port` returns an `Option`: the new `DbDriver::Sqlite` has no port.
+- The hash of a data step has a new form that no longer depends on the Rust compiler, comments, spaces, line breaks or trailing commas. Braces that a formatter adds or removes still count, and so does a comma after a closure's last parameter. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
+- Wrong arguments to a `manage` command always exit with 65. Tenant commands, `run-server`, `run-workers` and commands built with `ArgSpec` used to exit with 1. The error is the new `TenancyError::Usage` or `MigrateError::Usage`. See UPGRADING.md.
+- Commands that take no arguments, such as `status`, `about` and `createeventstable`, refuse one. Before, they ignored it and ran.
+- `RunKind::ALL` is `[RunKind; 7]`: it gains `RunKind::Setup`, the run of **Rerun setup**. See UPGRADING.md.
+- `DatabaseNameTemplate::parse` returns `TemplateError`, and a name-only create that finds no slug, no database name or no server returns `TenancyError::Naming(NamingError)`, not `Validation(String)`. `provision::default_server` returns `DefaultServer`. See UPGRADING.md.
+
+### Changed
+
+- The admin's form says "Your changes were not saved." above its errors.
+- API errors say what happened: a missing row is a 404, a duplicate a 409, and a lost conflict or an outage a 503 with `Retry-After`, in handlers, ViewSets, media and tenant lookups. A timeout has the code `gateway_timeout`. See the table in UPGRADING.md.
+- The text of a 5xx `ApiError` goes to the log and never to the client, also on a router without an error format.
+- A page load in a browser that ends in a 4xx or 5xx gets an HTML error page by default, in `server::Builder`, `AppBuilder` and `Cli`. API clients, `fetch`, htmx, `HEAD` and an app's own HTML errors do not change. `[errors] enabled = false` or `.error_pages(None)` turns it off. See UPGRADING.md.
+- The generated HTML views, the admin, the operator console, the `*_or_401` and `*_or_403` gates, the IP filter and maintenance mode answer a refused page load with an error page, not with JSON. The status stays, and API clients still get JSON. A page for a logged error shows its id (`error_id` in your own templates).
+- The built-in error page costs a request that succeeds no allocation, and it no longer looks up the signed-in user. With your own `errors/*.html` a page load still copies the cookies.
+- New projects use `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, not `DATABASE_URL`, and no longer list `dotenvy`.
+- `about` prints the line `database:` instead of `DATABASE_URL:`, and the messages about a missing or local database name both styles.
+- ViewSet throttles count in the app's shared cache when there is one, so all servers share one limit. Without a shared cache each process counts alone, as before, and boot says so. This needs no new feature; Redis needs `cache-redis`. A database cache needs its own pool when `atomic_requests` is on.
+- A ViewSet throttle has one budget per mount, by the full path. Two copies of `/posts` nested under `/a` and `/b` no longer share a limit.
+- The server warns at start when the settings turn `Secure` cookies off and `RUSTANGO_ENV` is not set.
+- An app without `manage` that runs single sign-on on the central host may use plain cookies on the `test` tier too, not only on `dev`.
+- A purge no longer waits without end for another session's lock. After about 15 seconds it fails with the new `TenancyError::InUse`, on PostgreSQL, MySQL and MariaDB; nothing is dropped then, and running it again finishes the job.
+- A purge deletes the tenant's media files only after its database or schema is dropped. It writes the list of files down first, so a purge that died in between still finds them when you run it again. Files of a database the tenant no longer has are never deleted, because another tenant may use them. A disk that fails five times in a row is not asked again; what is left is reported.
+- A purge that stops after something is gone fails with the new `TenancyError::PurgeStopped`, which names what is gone and holds the report. PostgreSQL drops a tenant's schema and its sibling schemas together or not at all; MySQL drops the tenant's own database before the siblings.
+- `decommission` records a purge as a run, as the command and the console do.
+- A purge goes on when the client goes away: a closed tab or a request timeout no longer stops it halfway, in the registry admin and in the console. A purge that panics closes its run, so you can run it again at once.
+- The registry admin's **Purge** deletes the tenant's logo and favicon files, as the console and the command do. An app that builds its own `Provisioner` names their storage with the new `Provisioner::with_brand_storage`.
+- A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
+- A purge or password change refused because another one runs says when that one was last seen and when to try again.
+- Two purges or password changes of one tenant opened at the same moment no longer both start: the second waits for the first and is refused. Before, a double-clicked purge on PostgreSQL or MySQL could run twice.
+- A purge waits for other servers to see the tenant switched off (10 seconds by default, `RUSTANGO_HOST_GEN_CHECK_SECS` times two) before it lists the media files. Before, a file saved on another server in that time stayed in storage. Keys of uploads still pending are in the new `Report::media_pending`: their file may still arrive.
+- The job queue builds its tables and statements with the ORM. Tables, columns, indexes, locks and round trips stay as they were, so there is nothing to migrate, and workers of 0.98.0 and 0.99.0 can share a database.
+- A database name on a saved server may hold `_`, for names such as `app_0a1b2c3d4e5f_web`. MySQL grants escape it.
+- `create-tenant <slug>` on MySQL or SQLite with no `--database-url` or `--server` uses the default saved server instead of refusing.
+- The console's New tenant form asks for the name first; the slug is optional, under **Advanced**.
+- With two or more saved servers and no `default_server`, a name-only create is refused (`NamingError::NoDefaultServer`) instead of falling back to a schema.
+- `migrate-tenant-storage` refuses a tenant that has databases its app made.
+
+### Security
+
+- The sign-in hand-off value is now hidden in logs.
+- Deleting a user in an admin inline row deletes that user's SSO links, as the delete page does. Before, the links stayed, and a later user given the same id could be signed in through them. An inline row can no longer delete or deactivate the last active operator.
+- A user edited or added in an admin inline row gets a hashed password that passed the password policy, and unticking `active` there ends their sessions. Before, the typed password was stored as it was. Inline rows now run every `AdminDerivedField` hook, as the row's own page does. See UPGRADING.md.
+- The audit log stores `[set]` or `[changed]` for a foreign key whose target key is a secret, such as a session's token. Before, it stored the key itself. Rows written before keep it: remove them with `audit-cleanup` if you audit such a table.
+- The audit log masks a secret column that only a custom user model has, or any other model sharing a table. Before, it checked just the first model on the table, often the built-in `User`, and stored the value.
+- The `<name>_exists_expr` and `<name>_not_exists_expr` helpers of `reverse_has(...)`, and the `through(...)` accessors, skip soft-deleted rows and apply global scopes, as `where_has` does. Before, a post whose only comments were trashed still counted as having comments.
+- An error about an unknown database driver no longer shows a URL that was put there by mistake, and one about an unreadable password file no longer shows the path.
+- The session limit of an SSO provider (`session_ttl_secs`, `superuser_session_ttl_secs`) also counts for the tokens of `POST <prefix>/sso/redeem` and all their refreshes. See UPGRADING.md.
+- `POST <prefix>/logout` ends the session also when the request has a JSON content type and no body, or a body it cannot read. A body it cannot read still gets a 4xx answer, after the logout.
+- The media router's permission check reads `POST /uploads/begin`, `POST /collections` and `POST /media/{id}/move` bodies the same way the handler does. Before, a body with a repeated key showed the check no `uploaded_by_id`, `collection_id` or `parent_id`, so a non-superuser could file an upload as another user, or into a collection they may not view.
+- Jobs: a sealed job's error is withheld in `last_error` and the dead row, as in the history, unless the job sets `HISTORY_ERRORS`. Before, the Jobs page showed the full text, which can quote the payload, to staff who may not see the payload. See UPGRADING.md.
+- Jobs: with no dead-letter callback, the worker logs a dead sealed job's error as the dead row keeps it, its length and hash unless the job sets `HISTORY_ERRORS`. Before, the log had the full text.
+- A user linked to a shared "SSO only" provider can no longer sign in with a password in a build with `tenancy` and `sso` but without `admin-sso`. The rule was missing there.
+- The `next` address of a member sign-in on a path-prefix tenant must stay under that prefix, also after `..` is worked out, as in the tenant admin.
+- The tenant admin stores an upgraded password hash only after the second-factor code. Before, the password alone wrote it, which ended the user's other sessions.
+- Runtime models: deleting a row in the admin or over REST needs the rights on the rows of other tables that go along or lose their link, as for compiled models. Before, a `CASCADE` or `SET NULL` link changed them without asking.
+- `user_login_failed` is sent for each refused sign-in: with the reason `Locked` when a rate limit or the account lock refuses it, for a wrong authenticator code or a bad one-time code of an app sign-in, and for a sign-in that fails at the provider. A server that is busy or a database outage still sends nothing. If you count these signals, expect more of them.
+
+### Added
+
+- A runtime table's form and REST API tell which rule a row breaks, by the rule's name and formula. Other tables get the general answer, as before.
+- The admin shows the rows of tables made at run time, in its normal pages: list, form, delete, bulk delete and audit log. It needs the add-on crate `rustango-dynmodels` with its feature `console`; without it nothing changes. A view or a summary table is a list to read there, with sort, filters and export. Guide: [runtime models](docs/runtime-models.md#pages-in-the-admin).
+- Totals over a formula: `sum(Sale::price.f() * Sale::qty)`, also with a joined column. Whole numbers are 64 bits wide on every database, and past that an error; a `Decimal` stays exact. Mixing a `Decimal` with a float is refused.
+- `bucket(x, DateKind::Month)`: date buckets for day, week, month, quarter and year, in UTC or a fixed offset, with the first day of the week you name. `.dates()` takes weeks and quarters too.
+- `.group_by_expr("month", expr)` groups by an expression and returns its value.
+- `decimal_div(a, b)`: a decimal division with 10 places, the same on every database, and `NULL` for a zero divisor.
+- `rustango-dynmodels` has the feature `tables`: `TableEditor` makes and changes tables while the app runs, with relations, indexes, checks, calculated columns and a history. Queries follow relations, and many rows are written in one call. CSV files are imported and exported. Saved questions are views, and summary tables keep an answer that a job refreshes. A formula can have a name, and the database can keep old versions of a row. People do all of it on the admin page "Warehouse", also the questions, in one form. New guide: `docs/data-warehouse.md`.
+- Runtime tables: a new definition of a named formula is checked against rows, limits and views before anything changes, old rows have the time of the write and never mix two columns or two tables.
+- Runtime tables: `get_or_create`, `update_or_create`, `insert_missing`, `update_many` and `defer`, the many-row calls in your own transaction (`_on`), and the named validators of a model (`email`, `url`, ...) on a runtime column.
+- `[audit] redact_paths = ["/t/{token}"]` and `AccessLogLayer::redact_path` hide secrets in the path: the access log, the request span and the error line of a panic write `/t/[redacted]`. `{*rest}` hides the rest of the path.
+- `ArgError::new`, so a command of your own can refuse a bad value with the same exit code as the built-in ones.
+- `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
+- `ErrorCode`: the list of all error codes, with `ApiError::from_code` and `ApiError::with_retry_after`. `ApiError::unavailable` sends a 503 with your own text. The docs have the table.
+- `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
+- A tenant's `database_url` can be `env://ACME_DB_*`: the address is built from `ACME_DB_HOST`, `ACME_DB_USER` and so on.
+- `DB_HOST` can be a socket path or an IPv6 address.
+- `rustango::env::load_dotenv()` reads the `.env` file and remembers which variables came from it. Use it in place of `dotenvy::dotenv()`: see UPGRADING.md.
+- `[tenancy]` settings `max_cached_database_pools`, `database_pool_max_connections`, `max_cached_scoped_pools` and `scoped_pool_max_connections` size the tenant pools without a new build. Unset keeps the defaults, `0` stops the start, and a number set in code wins. New projects have them in `config/default.toml`, commented out.
+- `Cache::incr_within(key, by, max, ttl)` adds to a counter only when the result is at most `max`. A cache of your own needs no change, but a wrapper around another cache should forward it.
+- `check --deploy` warns when a tenant pool cap is smaller than the number of active tenants.
+- New workspace crate `rustango-telemetry` 0.1.0: sends one span for each request, your own spans, request metrics and, when asked, the logs to an OpenTelemetry collector. A span never holds the real path or the query, and error texts only when asked, and an outside caller's trace is linked, not joined. Each process has its own instance id, so many pods can share one service name, and SQL text is never sent. The admin and the operator console are traced as `GET /admin` and so on, without table names or keys. Each database query has a span inside its request, named after its words and tables. Log lines name their `trace_id` and `span_id`. Guide: `docs/telemetry.md`.
+- `rustango-telemetry` also has spans for background jobs, with a link to the request (`traced_queue`), calls to other services (`send`), work outside a request (`task`), and the cache, files, mail and sign-ins. Each is one line in your app. No key, file name, mail address or error text is sent.
+- Admin lists sort by a click on a column header, or with `?sort=title` and `?sort=-title` in the address. It works with search, filters and pages. Only listed columns sort, never a secret one.
+- Admin forms show a foreign key as a `<select>` of the target's rows, in inline rows too. Only rows the user may see are listed, and more than 100 rows give the search input of `autocomplete_fields`. `autocomplete_fields` of an inline's child model works too.
+- `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
+- Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
+- Tenants from a name only: `ProvisionRequest::named("Acme Corp")`, `create-tenant "Acme Corp"`, a webhook payload with `display_name` and no `slug`, and the console and admin forms all make the slug from the name (lowercase ASCII, accents dropped, `-2`, `-3` … when taken) and use the default saved server. `tenancy::slug_from_name` makes the same slug. A slug you give still wins. `create-tenant` gains `--slug`; a name without a storage flag goes to the default saved server on PostgreSQL too.
+- `[tenancy.provision]`: `database_name` names a new tenant database on a saved server from a template (`{slug}`, `{slug_underscored}`, `{random:N}`), such as `app_{random:12}_web`; `default_server` picks the server a request without one uses. In code: `tenant_database_name` on `Cli`, `Builder` and `TenantPools`, and `TenantPools::tenant_database_name_template`. A taken random name is drawn again; with `[tenancy.schema_aliases]` the name must match its pattern, checked before anything is made.
+- App setup hooks: `on_tenant_provisioned(|ctx: ProvisionContext| …)` runs after the migrations and the first admin, before the tenant goes live. `ProvisionContext::step` logs a step in the run, `create_database` makes another database on the tenant's server (recorded, dropped on rollback and purge), `on_rollback` registers an undo. `on_tenant_purged` runs in a purge, `tenant_status` fills a status panel, and `on_first_admin` lets the app create the first admin and give its own set-password link (`AppAdmin`, `Handover::ByApp`).
+- **Rerun setup**: a button on the tenant's console page and its admin page, `rerun_setup` and `TenantProvisioner::setup_in_run` run the setup hooks again on a live tenant, in a run of kind `setup`.
+- Registry admin: **New tenant** on the Organizations list and **Tenant actions** (status, the app's databases, Rerun setup, Purge) on a tenant's page, through the same provisioner as the console. `provision::set_admin_provisioner` installs it for an app that mounts its own registry admin; the server does it when provisioning is on.
+- Admin: a labelled GET custom view gets a button in the top bar of its table's list page, or of a row's page for a `{param}/path` suffix.
+- `TenantProvisioner::complete`, `dry_run` (returns `DryRun`: slug, server, database name, host), `has_setup`, `tenant_status`, `database_name_rule`. The console's **Test connection** shows the names a create would use.
+- `ProvisionEvent::App` and `ProvisionEvent::DatabaseNamed`; `ProvisionStep::AppSetup`, `AppDatabase`, `AppRollback`; `OperationStep::AppCleanup`, `DropAppDatabases`; `TenancyError::ProvisionHook`; `decommission::Report::app_databases_dropped`; `TenantDatabase::made_by_app`.
+- `AdminAppHeading`: your own words over an app in the admin's side menu and home page. The schedules are under "Schedules", no longer "sched".
+- `create-admin-role --perm` takes the permissions of tables made at run time.
+
+### Fixed
+
+- SQLite: a read of a runtime table right after another connection changed a column's type sees the new type. Before, a connection could still report the old one, so a changed table looked like a bad value.
+- SQLite: a delete in several statements on a connection you took yourself waits for another writer. Before, it could fail at once with "database is locked".
+- **Two tenants created with the same name at the same moment both succeed.** The second gets the next slug, with its own host, schema or database and login. When you chose the slug, schema or database name yourself, the second create is refused with the new `TenancyError::Taken`. It no longer suggests dropping what may belong to another create, and it never cleans up the other one's things.
+- **A second-factor code is no longer counted as wrong when the database fails.** The sign-in and account pages, the JWT login and SSO answer 503 with `Retry-After`. The try does not count against the lockout and the code stays good. The same goes for a password whose SSO rules cannot be read, also over HTTP Basic.
+- A password reset answers 503 with `Retry-After`, not 500, while the database is away or busy, and the set-password page does too. The link stays good. `AuthFlowError::Database` holds a `DatabaseFault` that tells the two apart.
+- An operator who is impersonating a tenant gets a 503, not the login page, when the store of ended sessions cannot be read. The session goes on afterwards.
+- A process that ends because `RUSTANGO_TENANT_ROLE_SECRET` is missing says so and how to make one. Before, a `main` that returns the error printed only `Login(Secret(Missing))`.
+- Requests no longer use up the tenant pool builds of the job workers. With the default `max_pool_builds_per_minute`, workers and sweeps have 600 a minute of their own. A limit you set stays one total for both.
+- The admin's detail page keeps the line breaks of a long text.
+- A run that a stop cuts off is recorded as `lost` also when the database needs up to a second for the row. Before, the row was missing after 0.2 seconds. On MySQL and MariaDB a locked history table no longer keeps such a job of a tenant waiting for the next reclaim. A shutdown takes at most two seconds more than `shutdown_grace`, before half a second.
+- The error for a login name that is taken says that a tenant database dropped by hand leaves its login behind, and when that login may be dropped.
+- **MariaDB keeps dates before 1970 and after January 2038.** A `DateTime<Utc>` outside that range was saved as NULL without an error, and a filter with one found nothing. MySQL, PostgreSQL and SQLite were not affected. Rows saved before this release stay NULL: check nullable date-time columns that can hold such dates.
+- The admin's bulk menu lists only the actions this user may run, by the rule that runs them. "Delete selected" was offered without the right to delete, and hidden from users who may delete but not change.
+- `flush`, `dumpdata` and `loaddata` leave the tables of `rustango-dynmodels` alone, because their rows describe tables that exist.
+- Totals and group keys: `floor`, `ceil` and the bit operators give one type on every database (a negative result of a bit operator was a huge number on MySQL), `%` on a `Decimal` or a float is refused with what to write instead (SQLite gave a wrong number), and a `Decimal` constant goes into a formula: `price * dec!(1.2)`.
+- `funcs::ceil` and `funcs::floor` work on SQLite. The bundled SQLite has no such functions, so a query with one failed.
+- On MariaDB a nullable column without a default is read as having none. It was read as the text `NULL` where runtime models compare a table with its spec.
+- **Tenant job workers start every job they find.** One look at a tenant started only one job, so a short job waited for a long one to end when another process had sent both, also in another queue or with a free place (`per_tenant`).
+- A fleet migration that ends at once leaves no heartbeat write behind. It could land later and make the record of a killed run look alive, so the next run refused to take it over.
+- A request during a database restart or outage gets a 503 with `Retry-After`, not a 500, also when a job cannot be stored or a login cannot read its user.
+- The generated API, HTML views, admin and operator console answer 503 with `Retry-After` while their database is down. Lists and other reads answered 500 before.
+- A valid access, refresh or MCP token gets a 503 with `Retry-After` while the revocation store cannot be read. Before, it got a 401, so clients signed their users out. The request is still refused.
+- A request no longer hangs when the registry database goes silent during the tenant lookup. The lookup now has a time limit and answers 503.
+- A `DatabaseJobQueue` frees the limit seat a dead worker left in a queue that no process runs any more, for example after a rename, once its lock is over 5 minutes old. Before, that key had one seat less for good, so its jobs could wait for ever. `TenantJobs` already did this.
+- Job workers no longer hang for ever when the database host goes silent and the connections stay open. A claim, a heartbeat and a sweep now have a time limit, and a write of how a job ended gives its worker back after 30 minutes. A job that an unanswered claim had taken goes back with its attempt. Before, the workers took no new jobs until a restart, most of all on MySQL.
+- Tenant workers start a job for a free queue within 250 ms when another queue of the tenant, or a limit key, is full. Before, a job dispatched in that state waited up to 5 s.
+- A registry database that does not answer no longer slows tenant jobs down. The workers read the org list beside the jobs. Before, every tenant's jobs waited up to 10 s each while the registry hung.
+- Many tenants on one database server that hangs no longer hold up the jobs of tenants on other servers. Slow and failing tenants are checked on slots of their own. Before, a healthy tenant's job could wait half a minute or more.
+- Rows an MCP tool changes are in the audit log under the agent (`mcp:agent:<id>`). Before, they were logged as `system`.
+- An empty nullable field with the `color` or `range` widget stays empty when the admin form is saved. Browsers send black or the middle value for it, and the admin stored that. The input now has a "No value" box, on the form and in inline rows, which also clears a value.
+- A refused admin form says what is wrong in plain words, such as "Rating must be a whole number.", and marks that input, in inline rows too. Before, it showed the Rust type and the parser's error. The save bar now sits flush at the end of the page.
+- Saving a parent in the admin no longer undoes another user's edit of an inline row. Only the fields you changed in a row are written; a row you did not touch gets no update, audit entry, signal or hook call. If both of you changed the same field, the last save wins. Before, every inline row was written back as the page had shown it.
+- The admin no longer changes line breaks in text nobody edited. Browsers send CRLF, so saving a form rewrote text stored with LF, logged it as a change, and an inline row the user may not change refused the whole save. Text that is edited is now saved with LF line breaks.
+- An admin inline edit moves the child's `auto_now` columns, as an edit on its own page does. Before, `updated_at` kept its old value.
+- The role and grant functions refuse a name longer than its column with the new `GrantRefusal::TooLong`, before they open a transaction. Before, a grant failed with a general query error, a revoke did nothing and returned `Ok`, and `seed_reserved_codename` left it to the database, where MySQL without strict mode cuts the name. `max_codename_len()` and `max_role_name_len()` give the limits.
+- ViewSet `upsert_on_put()`: a body that leaves the key out keeps the digits of its decimals. Before, `12345678901234567.89` sent as a number was rounded. With `strict_bodies(true)` a `PUT` can replace a row whose key is the primary key; before, it answered `400` for a key the client did not send. A key the serializer renames is filled in under its new name.
+- OpenAPI: the request bodies leave out a field the server always sets: the parent's key of a nested ViewSet, and the owner column of `OwnedBy`. Before, the document required it, and with `strict_bodies(true)` the server then refused every such body. A filter backend of your own names its fields in the new `ViewSetFilter::pinned_fields`. See UPGRADING.md.
+- `ModelForm::for_update(..).save(..)` and `PreparedSave::commit` fail when the row to edit is gone. Before, they returned the key as if the edit was saved. See UPGRADING.md.
+- A text array in a JSON body takes only strings. Before, `["a", null]` stored the text `null`, and a number or `true` was stored as text. An array column never takes a `null` item, also from a form.
+- MySQL and MariaDB: job queues whose names differ only in case or accents, such as "Reports" and "reports", no longer take each other's jobs. Names match exactly, as on PostgreSQL and SQLite. See UPGRADING.md.
+- A job that is dead-lettered because its earlier runs crashed records how often it ran. Before, `attempts` in `rustango_jobs_failed` and in `on_dead_letter` was one too high, or more when a worker stopped just as it picked the job up. A job that failed fatally while `rustango_jobs_failed` could not be written shows its real count too, not `max_attempts`.
+- The auth gates (`login_required`, `user_passes_test`, `permission_required` and their `_or_401` / `_or_403` forms) answer a failed tenant, session or user read with `503` and `Retry-After`. Before, a signed-in user got `401` or was sent to the login page during an outage or a pool timeout.
+- Route layers are built once on every serve path, also behind the engine v2 boot gate and on each host branch of a tenancy server. Before, there they were built again per request, so a layer's own state, such as a `ConcurrencyLimitLayer`'s limit, was not shared.
+- With a custom user model on `rustango_users`, FK write checks, `where_has` scopes, template views, fixtures and content types use it, not the framework `User`. The admin and the migrations now pick a table's model by the same rule.
+- ViewSet: without `ordering_fields`, `?ordering=` no longer sorts on a `requires_perm` field the caller lacks the codename for. Before, the hidden column's order showed through the rows.
+- SQLite: a batched migration step whose batch key is a uuid runs. Before, it failed with a decoding error, as SQLite stores a uuid as a blob.
+- MySQL and MariaDB: an `update` that sets a column and also reads it through a JSON path, a subquery or the table's own name reads the old value, as on PostgreSQL and SQLite. Before, it stored the new one. Two such values that need each other's column are refused, as a plain swap is.
+- After `union`, `union_all`, `intersection` or `difference`, a filter, a join, `distinct`, `select_related` or a scope change fails with the new `QueryError::AfterSetOperation`. Before, it reached only the first queryset, so `find` and `contains_pk` could answer for the wrong row. `earliest` and `latest` read the merged rows; on a nullable column they fail too. `none()` before a set operation empties only that queryset.
+- `delete` and `update` on a `distinct_on` queryset fail with the new `QueryError::DistinctOnDml`, also with a limit, and so do `prune` and `prune --pretend`. Before, the `distinct_on` was dropped and every matching row was written.
+- `atomic_requests` reads a write's body, up to 2 MiB, before its block begins. Before, a client that sent its body slowly held a pool connection in an open transaction, so a few such clients could leave no connection for anyone else.
+- The two-factor pages of a tenant user work in an app with its own routes, as every new project has: `/account/totp`, `/account/totp/disable` and the code step `/login/totp` answered 404. See UPGRADING.md if your app has a page of its own there.
+- A `sum` over a decimal or float column of a joined model keeps its fraction. Before, the total was rounded to a whole number on every database: `13.15` came back as `13`. Relation totals (`annotate_sum` and the like) over a `Decimal` read back as `Decimal` on SQLite too. See UPGRADING.md.
+- `dbmigrate down` after a run that stopped part way undoes every operation that ran. On PostgreSQL and SQLite it could undo only the first of several schema changes made in one step.
+- `dbmigrate apply --resume-forward` brings back every operation the rollback undid. It could mark a migration as applied while its columns were missing.
+- A tenant purged and created again under its slug by another process, such as `manage purge-tenant` and `create-tenant` beside a running server, gets a new pool there. Before, the server kept the old tenant's pool: on SQLite it read the deleted file, so the new tenant saw the old tenant's data and its writes were lost.
+- `migrate-tenant-storage` refuses a tenant that has sibling schemas from `[tenancy.schema_aliases]`. It moved only the tenant's own schema or database and left the siblings and their data behind.
+- Rolling back a drop with `"restore": "archive"` is fast on a big table: `dbmigrate down` adds an index to the archive before it copies the values back. Before, each row read the whole archive.
+- MySQL and MariaDB: `x IN (...) AND y >= ...` uses an index on `(x, y)` for the range again. A list of up to 128 values goes as plain values, padded to 1, 4, 16, 64 or 128 so few statement texts exist; a longer one is still one JSON value. With 300,000 rows and four values the read took 13 ms in place of 36, and MariaDB no longer scans the table.
+- MySQL and MariaDB: a `sum` over an integer column that is too big for an `i64` is an error, as on PostgreSQL and SQLite. Before, it returned the largest `i64`. See UPGRADING.md.
+- `==` on two `SelectQuery` values compares `distinct` too.
+- `--help` exits with 0 on every `manage` command. Some ended with an error, `createeventstable --help` made the table, and `db:dump` and `db:restore` did not know it.
+- `cargo rustango new` exits with 2 for a wrong argument, as for an unknown command.
+- A worker keeps its hold on a job while it writes how the job ended. Before, a write that waited longer than `reclaim_stuck_after` for a locked table let a second worker run the job again. It does so for 30 minutes at most: a write that hangs longer gives the job up to the next reclaim.
+- The admin never names a row by a secret `display` field in lists, facets and suggestions: it shows the primary key. `with_fk_display(true)` on template views does the same in `<column>_display`. If the key is a secret too, both show `set`.
+- The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
+- A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.
+- `union`, `union_all`, `intersection` and `difference` no longer panic on a branch that does not compile: the combined query returns the branch's error.
+- Switching a tenant to a derived login reports an aborted transaction as itself, not as "changed meanwhile".
+- A comment, a line break, a trailing comma or a new compiler no longer makes an applied data step look changed.
+- A purge that stopped after it dropped the database can be run again on MySQL and MariaDB, and for a tenant on its own login.
+- After a tenant moved out of its schema, the old login role is dropped also when it holds rights on types. When another login gave it rights the registry's login may not take back, the new `LoginError::GrantedByOthers` lists each right with its database, who gave it, and SQL ready to paste.
+- Moving a tenant out of a schema another tenant still uses no longer takes that tenant's login role away.
+- `InMemoryJobQueue`: cancelling a job that waits for a full `JobLimit` no longer strands the jobs behind it. Before, the freed seat went to the cancelled job, so the next one waited until another job of that key ran, or forever.
+- `hmac_auth::sign_now` gives every request its own date, with nanoseconds. Before, two equal requests signed in the same second had the same signature, and a server with a nonce store refused the second one as a replay.
+- Shared Microsoft SSO: a tenant override without `allowed_idp_tenants` keeps the provider's directory pin, so its emails stay verified. Before, every first sign-in through such an override, and every sign-in under its `allowed_email_domains`, was refused as `email_unverified`.
+- Central SSO: a sign-in begun under the path prefix of a tenant that also has its own host is handed back to the apex it began on. Before, it went to the tenant's host with the prefixed path, so it never finished.
+- The admin's tenant pages keep to the row scope and object permissions of `rustango_orgs`.
+- A purge checks the databases an app's setup made as it checks the tenant's own, before it changes anything, and drops them after the tenant's own database. It ends the tenant's sessions in them, and on MySQL and MariaDB takes back every grant on them; so does a failed setup's undo.
+- A database that a stopped setup may have left is named in the purge's report and run, never dropped. `create_database` asked again grants the rights again, and makes a database that is gone.
+- A purge waits for a running setup, and a setup for a running purge.
+- A run that died before the tenant's row existed no longer keeps its slug or its database: the next run for that slug drops it, also when databases get random names. A database that any tenant's URL may name is never dropped there.
+- The provisioning webhook answers 403, not 500, when no slug is free, and 503 when a database is in use, so a sender repeats only what can work later.
+- A slug made from a name skips slugs of open runs and names the schema or database checks refuse; a webhook retry whose slug was taken makes a new one.
+- `slug_from_name` folds decomposed accents (`e` + U+0301), Vietnamese and dotted letters, through `text::slugify`.
+- `on_first_admin` gets `FirstAdminRequest::is_rerun` on a resume, and the app's admin gets an audit entry.
+- `ensure-tenant-roles`, plain, `--check` and `--adopt`, counts the databases an app's setup made with `create_database` as the tenant's own. Before, it refused every tenant that had one, and told you to revoke the grant the app needs.
+- A tenant whose create was killed part way can be finished: `--resume` and the run page work one hour after the last step, without a restart. Until then they say so, and an activation is refused. Before, `--resume` answered "already exists", and an activation put a half-migrated tenant live.
+- A double click on **New tenant**, in the console and in the registry admin, makes one tenant. Before, with only a name filled in, the second click made another one, `acme-2`.
+- Admin: **Save and continue editing** opens the edit form again, not the detail page.
+- Admin: a filter chip for rows without a value says "no value", not "1" or "Yes". A page past the end shows the last page, and an empty filtered, dated or trash list no longer says that the table has no rows.
+- ViewSets: a `PUT` found by `lookup_field`, or with `upsert_on_put()`, answers a `400` when the body names another key than the URL, as the docs say. Before, it renamed the row, or ignored the key. See UPGRADING.md.
+- Admin: a save keeps the line breaks of text in a one-line field, and the outer spaces of an email or URL field, in the form and in inline rows. Before, the browser dropped them and an untouched save stored that.
+- Admin: a refused form asks for a typed password again. Before, the field came back empty and the next save kept the old password without a word. A slug typed by hand stays after a refusal too.
+- Admin: a form no longer offers staff what the save refuses: blank inline rows without `add`, Delete boxes without `delete`, and "Save and add another" without `add`.
+- Admin: a refused duplicate names the fields by their labels and marks them, also for a key of several fields and in inline rows, where the message names the row too.
+- Admin: an untouched save no longer changes a stored colour that is not `#rrggbb`, or a number outside its slider. A ticked "Keep" box holds the value until you pick a new one.
+- A tenant whose create failed or still runs cannot be put live by setting `active` in the registry admin or through a REST API over `rustango_orgs`. Before, only the console and the CLI refused it.
+- While a tenant's database is down, its sign-in, admin and logout pages and the `/api/auth` routes answer 503 with `Retry-After`, as the app's own routes do. Before, they answered 500.
+- A display name or path prefix longer than its column is refused before a tenant's database is made. Before, the database was made and dropped again, and the error did not say why.
+- A slug made from a name skips one whose default host another tenant already has. Before, the create was refused.
+- `migrate-tenant-storage` checks that `pg_dump` and `psql` run before the tenant goes offline. Before, a missing tool was found only after the drain wait.
+- A new tenant's row and the link to the run that makes it are saved together, so a create killed at that point can always be resumed.
+- Admin: a bulk action goes back to the same list, with its filters, search, order and page. Before, it dropped them.
+- Admin: "Delete selected" first asks on a page of its own and says how many rows go, also without JavaScript. A script that posts the action itself is not asked.
+- Admin: a row whose text key is `new`, or starts with `__`, opens and saves; its links led to the admin's own pages. The keys `.` and `..` are refused on create, as a browser drops them from a URL.
+- Admin: a foreign key that the database refuses marks its input. SQLite does not say which key it was, so there only a model with one foreign key gets the mark.
+- Admin: an inline panel offers no more blank rows than `max_num` leaves.
+- Admin and operator console: a refused sign-in keeps the username.
+- The admin home no longer says "Audit Off" to a user who may not read the audit log. The line now shows only to a user who may.
+- A new project no longer holds references to rustango's own issues in its `docker-compose.yml` and `config/prod_settings.toml`.
+- `cargo rustango new --rustango-path ../rustango/crates/rustango` writes a relative path into `Cargo.toml`. Before, it wrote an absolute one, which breaks on another machine.
+- `TenantPools::ddl_pool(org)` always returns a pool of its own. Before, a PostgreSQL or MySQL tenant with its own database got the pool its requests share, so closing it broke them until the next restart. See UPGRADING.md.
+- A file upload form passes the CSRF check with `{{ csrf_input | safe }}`, without JavaScript, when the token comes before the file. Before, it always got a 403. The check reads at most the first 64 KiB and never holds the file in memory.
+- Saving an edit form in the admin no longer undoes another user's change. Only the fields you changed are written, as in inline rows, also on tables made at run time and on tenant users. If both of you changed the same field, the last save wins. A save without a change writes nothing: no audit entry, signal or hook call. Before, a form opened before a sale put the old stock back. See UPGRADING.md.
+- The operator console's tenant form and shared single sign-on form write only the fields you changed too, and their audit entries name only those.
+- `create-user` and `create-superuser` say that the username or the email is taken. Before, they printed the database's error.
+- A form or JSON body over the size limit is refused in plain words. Before, the page said "Failed to buffer the request body".
+- The admin home page lists tables made at run time, as the side menu does.
+- A read-only date and time in an admin form is no longer cut off.
+- `TenantQueue` is `Clone`.
+- The login session of an app's own users works without the `sso` feature: `tenancy::member_session` has the cookie, `CurrentMember` and `logout`. The names in `tenancy::member_auth` stay.
+- The example of the `querystring` template filter no longer gives a link with two question marks.
+- An SSO invite for a whole domain cannot be saved without "Max uses" from the edit form any more. The check read only the fields that changed, so it missed the domain.
+- A form over the size limit behind the CSRF check is refused in plain words too.
+- `create-user` names the username or the email only when that is what clashed. Another unique key, or an error of the primary key, prints the database's own error.
+- `member_session::mint_cookie_for` makes a member's session cookie with the right path for a path-prefix tenant. `mint_cookie` always used `/`, which `logout_at` does not clear there.
+- Two sign-ins at the same moment with an old password hash both work. Before, the second one was signed out at once.
+
 ## [0.98.0] — 2026-12-21
 
 ### Breaking changes
@@ -103,7 +348,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `AdminViewCtx` tells a custom view whether the table is read-only, whether the user may read the audit log and whether it answers for a tenant; `TenantJobs::on` takes it.
 - `DatabaseJobQueue::states` tells where stored job ids stand: waiting, running or failed, with the error. With the run history on it also says `Finished`, so code that reads "no entry" as "done" must accept both.
 - `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
-- New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
+- New workspace crate `rustango-schedules` 0.1.0, on crates.io: interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
 - Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
 - `InsertQuery::table_lock_wait(limit)`, also on `UpdateQuery`: one statement stops waiting after `limit` for a table an `ALTER TABLE` or `LOCK TABLES` holds, on MySQL and MariaDB. PostgreSQL has no such limit and refuses it; on SQLite it does nothing.
 - Library chains: `Library::sync_on` asks the server first, and on one without engine v2 (MariaDB) writes only the marker and sets `SyncReport::server_v1_only`.
@@ -10384,8 +10629,7 @@ flow. Was the second-most-requested roadmap item after
 $ cargo run -- wizard
 
 rustango wizard — interactive setup
-===================================
-Press Enter to accept the default, or type your own value. Each
+============================Press Enter to accept the default, or type your own value. Each
 step asks before running; type `n` to skip.
 
 Scaffold a new app? [Y/n]

@@ -184,7 +184,7 @@ Das ergänzt den `cargo rustango ...`-Unterbefehl global. Bestätige, dass er vo
 cargo rustango --help
 ```
 
-Die Version des Scaffolders ist die, die dein Projekt pinnt — installierst du den neuesten, bekommst du das neueste rustango. Um ein Projekt auf einem älteren Release zu generieren, installiere stattdessen jenen Generator (`cargo install cargo-rustango --version 0.98.0`) — siehe [Scaffolding](scaffolding.md#die-version-des-generators-ist-die-die-dein-projekt-bekommt).
+Die Version des Scaffolders ist die, die dein Projekt pinnt — installierst du den neuesten, bekommst du das neueste rustango. Um ein Projekt auf einem älteren Release zu generieren, installiere stattdessen jenen Generator (`cargo install cargo-rustango --version 0.99.0`) — siehe [Scaffolding](scaffolding.md#die-version-des-generators-ist-die-die-dein-projekt-bekommt).
 
 ---
 
@@ -478,8 +478,8 @@ use rustango::Auto;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
-    let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+    rustango::env::load_dotenv();
+    let pool = Pool::connect_from_env().await?;
 
     // CREATE
     let mut p = Post {
@@ -566,7 +566,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1249,7 +1249,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1312,7 +1312,7 @@ async fn test_pool() -> Pool {
 async fn app() -> axum::Router {
     // A test in `tests/` is a separate crate and never runs `main`, so
     // nothing has loaded `.env` for it. This line loads `JWT_SECRET` (Step 14b).
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
     axum::Router::new().nest("/api", urls::rest_api(test_pool().await))
 }
@@ -1360,7 +1360,7 @@ async fn a_signed_in_user_can_write_a_post() {
 
 Drei Dinge in diesem Ausschnitt macht man leicht falsch:
 
-- **`dotenvy::dotenv()`** — lässt du es weg, schlägt die Anmeldung fehl, weil `JWT_SECRET` fehlt.
+- **`rustango::env::load_dotenv()`** — lässt du es weg, schlägt die Anmeldung fehl, weil `JWT_SECRET` fehlt.
 - **`sqlite::memory:` braucht das SQLite-Backend.** Baue die Tests mit denselben Feature-Flags wie `cargo run`; bei einem Projekt, das du auf SQLite umgestellt hast, sind das `--no-default-features --features sqlite`.
 - **`content`, nicht `body`** — der Serializer akzeptiert hier beides, da `source = "body"` den Modellnamen bei der Eingabe weiterhin funktionieren lässt, aber `content` ist der Name, den deine API tatsächlich veröffentlicht.
 

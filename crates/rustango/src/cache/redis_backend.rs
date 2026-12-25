@@ -466,6 +466,35 @@ impl Cache for RedisCache {
     }
 
     async fn incr(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
+        self.add_within(key, by, None, ttl)
+            .await?
+            .ok_or_else(|| CacheError::Connection("incr: no result".to_owned()))
+    }
+
+    async fn incr_within(
+        &self,
+        key: &str,
+        by: u32,
+        max: i64,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        self.add_within(key, i64::from(by), Some(max), ttl).await
+    }
+}
+
+impl RedisCache {
+    /// `INCRBY` by `by`; `None` when that passes `max`.
+    async fn add_within(
+        &self,
+        key: &str,
+        by: i64,
+        max: Option<i64>,
+        ttl: Option<Duration>,
+    ) -> Result<Option<i64>, CacheError> {
+        // A new counter starts at `by`.
+        if max.is_some_and(|max| by > max) {
+            return Ok(None);
+        }
         let mut conn = self.conn.clone();
         // Increment, and set the TTL only if the key has none, in one
         // atomic server-side step.
@@ -485,6 +514,9 @@ impl Cache for RedisCache {
         //
         // `INCRBY` reads exactly the `i64` text `counter_value` does; any
         // other value counts as 0, so the counter restarts at `by`.
+        //
+        // Past `max` it takes the units back; no other client runs in between.
+        // That check compares doubles, exact for limits below 2^53.
         let script = redis::Script::new(
             r"local r = redis.pcall('INCRBY', KEYS[1], ARGV[1])
               if type(r) == 'table' and r.err then
@@ -496,27 +528,40 @@ impl Cache for RedisCache {
                 if left > 0 then
                   redis.call('PEXPIRE', KEYS[1], left)
                 end
+              elseif ARGV[3] ~= '' and r > tonumber(ARGV[3]) then
+                redis.call('DECRBY', KEYS[1], ARGV[1])
+                return false
               end
               if tonumber(ARGV[2]) > 0 and redis.call('PTTL', KEYS[1]) < 0 then
                 redis.call('PEXPIRE', KEYS[1], ARGV[2])
               end
               return redis.call('GET', KEYS[1])",
         );
-        let value: String = script
+        let value: redis::RedisResult<Option<String>> = script
             .key(key)
             .arg(by)
             .arg(self.effective_ttl_ms(ttl).unwrap_or(0))
+            .arg(max.map_or_else(String::new, |m| m.to_string()))
             .invoke_async(&mut conn)
-            .await
-            .map_err(|e| {
-                if e.to_string().contains("would overflow") {
-                    return super::incr_overflow();
-                }
-                CacheError::Connection(e.to_string())
-            })?;
+            .await;
+        let value = match value {
+            Ok(value) => value,
+            Err(e) if e.to_string().contains("would overflow") => {
+                // A sum past i64 is past any `max` too.
+                return if max.is_some() {
+                    Ok(None)
+                } else {
+                    Err(super::incr_overflow())
+                };
+            }
+            Err(e) => return Err(CacheError::Connection(e.to_string())),
+        };
         value
-            .parse()
-            .map_err(|_| CacheError::Connection(format!("incr: non-integer result {value:?}")))
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| CacheError::Connection(format!("incr: non-integer result {v:?}")))
+            })
+            .transpose()
     }
 }
 

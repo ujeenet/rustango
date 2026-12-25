@@ -17,6 +17,9 @@ use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
 use super::{SecretsResolver as _, TenantSecrets};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 
+/// How long a saved server's admin login gets to connect.
+pub(crate) const ADMIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// One saved database server (or SQLite directory) in the registry.
 ///
 /// Write it through [`add`] and [`update`], which validate it and seal
@@ -153,6 +156,14 @@ pub struct TenantDatabase {
     )]
     #[rustango(verbose_name = "Created")]
     pub created: bool,
+    /// Set for a database the app's setup hook made beside the tenant's
+    /// own one. Rows from before 0.99.0 are own rows.
+    #[rustango(default = "false")]
+    #[rustango(
+        help_text = "On for a database the app's setup made. Off for the tenant's own database."
+    )]
+    #[rustango(verbose_name = "Made by the app")]
+    pub made_by_app: bool,
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
@@ -315,6 +326,7 @@ pub enum DbServerError {
     #[error(transparent)]
     Admin(#[from] TenantDbError),
 }
+crate::sql::retry_error!(DbServerError, [Exec, Admin]);
 
 impl From<DbServerError> for super::TenancyError {
     fn from(e: DbServerError) -> Self {
@@ -787,6 +799,7 @@ impl TenantDatabase {
             database_name: database_name.into(),
             login_name: None,
             created: false,
+            made_by_app: false,
             created_at: crate::sql::Auto::Unset,
         }
     }
@@ -805,14 +818,35 @@ impl TenantDatabase {
             .map_err(|e| super::TenancyError::Validation(e.to_string()))
     }
 
+    /// The databases an app's setup hook made for `org`.
+    ///
+    /// # Errors
+    /// A registry read failure.
+    pub(crate) async fn app_databases(
+        registry: &Pool,
+        org: &Org,
+    ) -> Result<Vec<Self>, crate::sql::ExecError> {
+        let Some(id) = org.id.get().copied() else {
+            return Ok(Vec::new());
+        };
+        Self::objects()
+            .where_(Self::org_id.eq(Some(id)))
+            .where_(Self::made_by_app.eq(true))
+            .order_by_asc("id")
+            .fetch(registry)
+            .await
+    }
+
     /// The record of the database rustango made for `org`: by tenant id,
-    /// else by slug while the record was never linked.
+    /// else by slug while the record was never linked. Never one of
+    /// the databases the app's setup made.
     ///
     /// # Errors
     /// A registry read failure.
     pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
+        let own = || Self::objects().where_(Self::made_by_app.eq(false));
         if let Some(id) = org.id.get().copied() {
-            let linked = Self::objects()
+            let linked = own()
                 .where_(Self::org_id.eq(Some(id)))
                 .first(registry)
                 .await?;
@@ -820,11 +854,27 @@ impl TenantDatabase {
                 return Ok(linked);
             }
         }
-        Self::objects()
+        own()
             .where_(Self::org_slug.eq(org.slug.clone()))
             .where_(Self::org_id.is_null())
             .first(registry)
             .await
+    }
+
+    /// The tenant this record belongs to, while its row exists: by id, else
+    /// by slug, as a failed link leaves the id empty.
+    ///
+    /// # Errors
+    /// A registry read failure.
+    pub(crate) async fn live_org(
+        &self,
+        registry: &Pool,
+    ) -> Result<Option<Org>, crate::sql::ExecError> {
+        let row = match self.org_id {
+            Some(id) => Org::objects().where_(Org::id.eq(id)),
+            None => Org::objects().where_(Org::slug.eq(self.org_slug.clone())),
+        };
+        row.first(registry).await
     }
 }
 
@@ -1476,6 +1526,7 @@ mod tests {
             database_name: "acme".into(),
             login_name: Some("acme".into()),
             created: true,
+            made_by_app: false,
             created_at: crate::sql::Auto::Unset,
         };
         assert_eq!(

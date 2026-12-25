@@ -7,12 +7,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{request::Parts, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 
 use super::links::SentLinks;
-use super::{json_error, json_server_error, write_failure, ViewSet, WriteAction};
+use super::{json_server_error, write_failure, ViewSet, WriteAction};
 use crate::core::{Column, Model, ModelSchema, SelectQuery, SqlValue, UserId};
 use crate::http::api_errors::ApiError;
 use crate::sql::{AfterCommit, DecodeModel, ExecError, PoolTx};
@@ -131,6 +130,7 @@ pub enum HookError {
     /// A column a hook may not read or set: a bug in the hook, a logged `500`.
     Column(String),
 }
+crate::sql::retry_error!(HookError, [Db]);
 
 impl std::fmt::Display for HookError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -167,9 +167,7 @@ impl From<ExecError> for HookError {
 /// A `422` with the errors by field, as a serializer answers.
 impl From<crate::forms::FormErrors> for HookError {
     fn from(errs: crate::forms::FormErrors) -> Self {
-        Self::Api(
-            ApiError::validation("invalid input").with_details(super::form_errors_details(&errs)),
-        )
+        Self::Api(ApiError::invalid(&errs))
     }
 }
 
@@ -494,8 +492,22 @@ impl From<Response> for Failed {
 impl Failed {
     /// A failed statement of the write itself.
     pub(super) fn write(context: &str, e: &ExecError, entry: Option<usize>) -> Self {
-        let (status, msg) = write_failure(context, e);
-        let resp = json_error(status, &prefixed(entry, &msg));
+        Self::answer(
+            e,
+            write_failure(context, e).map_message(|m| prefixed(entry, m)),
+        )
+    }
+
+    /// A failed read or app query: a refusal by the database is the app's fault.
+    pub(super) fn query(context: &str, e: &ExecError) -> Self {
+        Self::answer(
+            e,
+            ApiError::database(context, e, StatusCode::INTERNAL_SERVER_ERROR),
+        )
+    }
+
+    fn answer(e: &ExecError, sent: ApiError) -> Self {
+        let resp = sent.into_response();
         if e.is_deadlock() {
             Self::Deadlock(resp)
         } else {
@@ -503,16 +515,8 @@ impl Failed {
         }
     }
 
-    /// A failed read or app query: the client's doing only as a lost conflict.
-    pub(super) fn query(context: &str, e: &ExecError) -> Self {
-        if e.is_transient() {
-            return Self::write(context, e, None);
-        }
-        Self::Answer(json_server_error(context, e))
-    }
-
-    /// A failed read of a write: as [`Self::query`] with app code in it, and
-    /// the `500` it always was without.
+    /// A failed read of a write: as [`Self::query`] with app code in it; without,
+    /// the same answer, and no second try after a deadlock.
     pub(super) fn read(hooked: bool, context: &str, e: &ExecError) -> Self {
         if hooked {
             Self::query(context, e)
@@ -526,10 +530,7 @@ impl Failed {
             Self::Answer(r) | Self::Deadlock(r) => r,
             Self::TimedOut => {
                 tracing::error!(target: "rustango::viewset", "write hooks ran past their time limit");
-                json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the write took too long, try again",
-                )
+                ApiError::unavailable("the write took too long, try again", 1).into_response()
             }
         }
     }

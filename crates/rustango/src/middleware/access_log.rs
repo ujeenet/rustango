@@ -73,6 +73,10 @@ pub struct AccessLogLayer {
     /// Path prefixes never logged, matched by whole segment. Empty by
     /// default; see [`AccessLogLayer::skip_paths`].
     pub skip_paths: Vec<String>,
+    /// Path templates such as `/t/{token}`: each `{…}` segment of a
+    /// matching path is logged as `[redacted]`. Empty by default; see
+    /// [`AccessLogLayer::redact_path`].
+    pub redact_paths: Vec<String>,
 }
 
 /// How the access log names the request's tenant.
@@ -113,6 +117,7 @@ impl AccessLogLayer {
             use_real_ip: false,
             tenant_field: TenantField::default(),
             skip_paths: Vec::new(),
+            redact_paths: Vec::new(),
         }
     }
 
@@ -170,6 +175,15 @@ impl AccessLogLayer {
         self
     }
 
+    /// Hide the `{…}` segments of paths that match `template`, e.g.
+    /// `/t/{token}` logs `/t/abc` as `/t/[redacted]`. `{*rest}` hides
+    /// all that is left of the path.
+    #[must_use]
+    pub fn redact_path(mut self, template: impl Into<String>) -> Self {
+        self.redact_paths.push(template.into());
+        self
+    }
+
     /// Skip 2xx/3xx responses; only log 4xx/5xx.
     #[must_use]
     pub fn errors_only(mut self) -> Self {
@@ -193,9 +207,9 @@ impl AccessLogLayer {
     }
 
     /// Apply a loaded [`crate::config::AuditSettings`] section. It
-    /// reads `redact_query_params` and appends each name to the
-    /// layer's list, so project settings extend the defaults instead
-    /// of replacing them.
+    /// reads `redact_query_params` and `redact_paths` and appends them
+    /// to the layer's lists, so project settings extend the defaults
+    /// instead of replacing them.
     ///
     /// Use [`AccessLogLayer::redact`] to replace the list instead.
     ///
@@ -212,6 +226,7 @@ impl AccessLogLayer {
         for name in &s.redact_query_params {
             self.redact_query_params.push(name.clone());
         }
+        self.redact_paths.extend(s.redact_paths.iter().cloned());
         self
     }
 }
@@ -255,7 +270,7 @@ impl AccessLogLayer {
 pub(crate) fn mount_observability(
     router: Router,
     access_log: Option<AccessLogLayer>,
-    redact: Vec<String>,
+    redact: SpanRedact,
     request_id: Option<crate::middleware::request_id::RequestIdLayer>,
 ) -> Router {
     router.layer(observability(access_log, redact, request_id))
@@ -278,7 +293,7 @@ pub(crate) type Observability = tower::layer::util::Stack<
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) fn observability(
     access_log: Option<AccessLogLayer>,
-    redact: Vec<String>,
+    redact: SpanRedact,
     request_id: Option<crate::middleware::request_id::RequestIdLayer>,
 ) -> Observability {
     use crate::middleware::request_id::IdLayer;
@@ -286,7 +301,9 @@ pub(crate) fn observability(
     // list whenever the access log was off, so `[logging]
     // access_log = false` silently narrowed an `[audit]` setting
     // and a configured param was logged in clear text (#1610).
-    let span = crate::middleware::tracing_layer::TracingLayer::new().redact(redact);
+    let span = crate::middleware::tracing_layer::TracingLayer::new()
+        .redact(redact.query)
+        .redact_paths(redact.paths);
     // One `Router::layer`: axum boxes and clones each one per request.
     // Outermost first: span, access log, then the request id.
     let stack = tower::ServiceBuilder::new()
@@ -295,6 +312,27 @@ pub(crate) fn observability(
         // `None` = the default layer; built here so no caller hand-rolls one.
         .layer(IdLayer::from(request_id.unwrap_or_default()));
     stack.into_inner()
+}
+
+/// What the request span hides, as the access log does: both lists by name,
+/// so neither can be passed in the other's place.
+#[cfg(any(feature = "manage", feature = "tenancy"))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SpanRedact {
+    /// Query keys, as [`AccessLogLayer::redact_query_params`].
+    pub(crate) query: Vec<String>,
+    /// Path templates, as [`AccessLogLayer::redact_paths`].
+    pub(crate) paths: Vec<String>,
+}
+
+#[cfg(all(test, any(feature = "manage", feature = "tenancy")))]
+impl SpanRedact {
+    pub(crate) fn query_only(query: Vec<String>) -> Self {
+        Self {
+            query,
+            paths: Vec::new(),
+        }
+    }
 }
 
 /// Adds `.access_log(layer)` to a Router.
@@ -314,12 +352,14 @@ impl<S: Clone + Send + Sync + 'static> AccessLogRouterExt for Router<S> {
 pub(crate) struct AccessLog {
     cfg: Arc<AccessLogLayer>,
     names: Arc<crate::secret_keys::SecretNames>,
+    paths: Arc<RedactPaths>,
 }
 
 impl From<AccessLogLayer> for AccessLog {
     fn from(layer: AccessLogLayer) -> Self {
         Self {
             names: Arc::new(query_names(&layer.redact_query_params)),
+            paths: Arc::new(RedactPaths::new(&layer.redact_paths)),
             cfg: Arc::new(layer),
         }
     }
@@ -375,8 +415,9 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, req: Request<Body>) -> Self::Future {
+    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
         use futures_util::future::Either;
+        self.log.paths.share(req.extensions_mut());
         let cfg = &self.log.cfg;
         // Skipped paths still run the handler, with no line and no tenant scope.
         if cfg.is_skipped(req.uri().path()) {
@@ -438,7 +479,7 @@ fn emit(p: Pending, response: &mut Response<Body>) {
     // Path and query stay separate fields: OpenTelemetry defines
     // `url.path` as the path alone. Joining them would make a
     // collector treat every query string as its own path.
-    let path = uri.path();
+    let path = log.paths.apply(uri.path());
     let query = uri
         .query()
         .map(|q| redact_query(q, &log.names))
@@ -534,6 +575,10 @@ pub(crate) fn default_redact_params() -> Vec<String> {
 /// signed-URL and SSO callback params the framework itself sends.
 const ALWAYS_REDACTED: &[&str] = &["signature", "code"];
 
+/// The same for a name too short to match as a word of a longer one: `t`
+/// carries the central sign-in's sealed hand-off.
+const ALWAYS_REDACTED_EXACT: &[&str] = &["t"];
+
 /// The configured list plus the credential words and [`ALWAYS_REDACTED`], split once per layer.
 pub(crate) fn query_names(redact_keys: &[String]) -> crate::secret_keys::SecretNames {
     crate::secret_keys::SecretNames::new(
@@ -543,6 +588,7 @@ pub(crate) fn query_names(redact_keys: &[String]) -> crate::secret_keys::SecretN
             .copied()
             .chain(redact_keys.iter().map(String::as_str)),
     )
+    .with_exact(ALWAYS_REDACTED_EXACT)
 }
 
 /// Replace the values of redacted params with `[redacted]` in a raw
@@ -597,6 +643,106 @@ pub(crate) fn redact_query<'a>(
         }
     }
     out.into()
+}
+
+/// Path templates whose `{…}` segments are logged as `[redacted]`, split
+/// once per layer. The span, the access log and the panic line all redact
+/// through it.
+#[derive(Debug, Default)]
+pub(crate) struct RedactPaths(Vec<Vec<PathSeg>>);
+
+#[derive(Debug)]
+enum PathSeg {
+    Literal(String),
+    /// `{name}`: one segment, hidden.
+    Hide,
+    /// `{*name}`: the rest of the path, hidden.
+    HideRest,
+}
+
+impl RedactPaths {
+    pub(crate) fn new(templates: &[String]) -> Self {
+        // A part like `v{token}` hides whole: too much hidden beats a leak.
+        let seg = |s: &str| match s {
+            s if s.starts_with("{*") => PathSeg::HideRest,
+            s if s.contains('{') => PathSeg::Hide,
+            s => PathSeg::Literal(s.to_owned()),
+        };
+        let split = |t: &String| {
+            t.strip_prefix('/')
+                .unwrap_or(t)
+                .trim_end_matches('/')
+                .split('/')
+                .map(seg)
+                .collect()
+        };
+        Self(templates.iter().map(split).collect())
+    }
+
+    /// Leave the list on the request for the panic guard inside, also one the
+    /// app mounts itself. No cost when the list is empty.
+    pub(crate) fn share(self: &Arc<Self>, extensions: &mut axum::http::Extensions) {
+        if !self.0.is_empty() && extensions.get::<Arc<Self>>().is_none() {
+            extensions.insert(Arc::clone(self));
+        }
+    }
+
+    /// The list [`Self::share`] left, if any.
+    #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+    pub(crate) fn shared(extensions: &axum::http::Extensions) -> Option<Arc<Self>> {
+        extensions.get::<Arc<Self>>().cloned()
+    }
+
+    /// `path` with the hidden segments of the first matching template
+    /// replaced. Borrows when none matches: it runs twice per request.
+    pub(crate) fn apply<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        let Some(rest) = path.strip_prefix('/') else {
+            return Cow::Borrowed(path);
+        };
+        // `/t/abc/` is a 404 to the router, but its link still works.
+        let (rest, slash) = match rest.strip_suffix('/') {
+            Some(rest) => (rest, "/"),
+            None => (rest, ""),
+        };
+        let Some(template) = self.0.iter().find(|t| Self::matches(t, rest)) else {
+            return Cow::Borrowed(path);
+        };
+        let mut out = String::with_capacity(path.len());
+        let mut segs = rest.split('/');
+        for part in template {
+            out.push('/');
+            match part {
+                PathSeg::Literal(l) => {
+                    segs.next();
+                    out.push_str(l);
+                }
+                PathSeg::Hide => {
+                    segs.next();
+                    out.push_str("[redacted]");
+                }
+                PathSeg::HideRest => {
+                    out.push_str("[redacted]");
+                    break;
+                }
+            }
+        }
+        out.push_str(slash);
+        Cow::Owned(out)
+    }
+
+    fn matches(template: &[PathSeg], rest: &str) -> bool {
+        let mut segs = rest.split('/');
+        for part in template {
+            match (part, segs.next()) {
+                (_, None) => return false,
+                (PathSeg::HideRest, Some(_)) => return true,
+                (PathSeg::Literal(l), Some(s)) if l != s => return false,
+                _ => {}
+            }
+        }
+        segs.next().is_none()
+    }
 }
 
 /// [`redact_query`] over a plain list, for tests.
@@ -783,6 +929,20 @@ mod tests {
         );
     }
 
+    /// The sign-in hand-off's `t` is hidden with any list; a name that only
+    /// has the letter in it is not.
+    #[test]
+    fn only_a_param_named_t_is_the_hand_off() {
+        let r = redact_query_list(
+            "t=v&%74=v&t_id=1&t1=2&at=3&is-t=4&isT=5&T=6",
+            &["only_this".to_owned()],
+        );
+        assert_eq!(
+            r,
+            "t=[redacted]&%74=[redacted]&t_id=1&t1=2&at=3&is-t=4&isT=5&T=6"
+        );
+    }
+
     /// A secret word anywhere in a key is hidden, in any case style.
     #[test]
     fn the_defaults_hide_secret_words_in_any_key_style() {
@@ -872,6 +1032,38 @@ mod tests {
         let after = AccessLogLayer::new().with_audit_settings(&s);
         assert_eq!(before.redact_query_params, after.redact_query_params);
     }
+
+    #[test]
+    fn redact_paths_hide_template_segments() {
+        let p = RedactPaths::new(&[
+            "/t/{token}".to_owned(),
+            "files/{id}/{signature}".to_owned(),
+            "/dl/{*path}".to_owned(),
+            "/v/id-{token}/".to_owned(),
+        ]);
+        assert_eq!(p.apply("/t/abc123secret"), "/t/[redacted]");
+        assert_eq!(p.apply("/files/7/s1g"), "/files/[redacted]/[redacted]");
+        assert_eq!(p.apply("/dl/a/b/c"), "/dl/[redacted]");
+        assert_eq!(p.apply("/t/abc123secret/"), "/t/[redacted]/");
+        assert_eq!(p.apply("/v/id-s3cret"), "/v/[redacted]");
+        for kept in ["/", "/t", "/t/", "/t/a/b", "/x/abc", "/dl", "/T/abc"] {
+            assert!(
+                matches!(p.apply(kept), std::borrow::Cow::Borrowed(k) if k == kept),
+                "{kept}"
+            );
+        }
+    }
+
+    #[cfg(feature = "config")]
+    #[test]
+    fn with_audit_settings_appends_redact_paths() {
+        let s =
+            crate::config::AuditSettings::default().with_redact_paths(vec!["/t/{token}".into()]);
+        let l = AccessLogLayer::new()
+            .redact_path("/s/{token}")
+            .with_audit_settings(&s);
+        assert_eq!(l.redact_paths, ["/s/{token}", "/t/{token}"]);
+    }
 }
 
 // `runtime` is needed too: these tests read rendered output through
@@ -894,6 +1086,51 @@ mod observability_mount_tests {
     fn lock() -> &'static std::sync::Mutex<()> {
         static M: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         M.get_or_init(|| std::sync::Mutex::new(()))
+    }
+
+    /// A secret path segment is hidden on the log line and on the span.
+    #[tokio::test]
+    async fn redact_paths_hide_the_segment_in_the_line_and_the_span() {
+        let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
+        let buf = crate::testkit::CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let _g = tracing::subscriber::set_default(subscriber);
+        let templates = vec!["/t/{token}".to_owned()];
+        let app = mount_observability(
+            Router::new().route(
+                "/t/{token}",
+                get(|| async {
+                    tracing::info!(target: "rustango::access_log::observability_mount_tests", "in handler");
+                    "ok"
+                }),
+            ),
+            Some(AccessLogLayer::default().redact_path("/t/{token}")),
+            SpanRedact {
+                query: default_redact_params(),
+                paths: templates,
+            },
+            None,
+        );
+        let req = Request::builder()
+            .uri("/t/abc123secret")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.expect("router answers");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let out = buf.contents();
+        assert!(out.contains("in handler"), "{out}");
+        assert!(
+            out.contains("rustango::access_log:"),
+            "no access-log line:\n{out}"
+        );
+        assert!(out.contains("/t/[redacted]"), "{out}");
+        assert!(
+            !out.contains("abc123secret"),
+            "the path segment leaked:\n{out}"
+        );
     }
 
     /// Drive one request through `mount_observability` and return what
@@ -934,7 +1171,7 @@ mod observability_mount_tests {
                 }),
             ),
             access_log,
-            redact,
+            SpanRedact::query_only(redact),
             None,
         );
         let resp = app
@@ -1025,7 +1262,7 @@ mod observability_mount_tests {
                 }),
             )),
             Some(AccessLogLayer::default()),
-            default_redact_params(),
+            SpanRedact::query_only(default_redact_params()),
             None,
         );
         let resp = app
@@ -1063,7 +1300,7 @@ mod observability_mount_tests {
         let app = mount_observability(
             Router::new().route("/", get(|| async { "ok" })),
             Some(AccessLogLayer::default()),
-            default_redact_params(),
+            SpanRedact::query_only(default_redact_params()),
             None,
         );
         app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
@@ -1101,7 +1338,7 @@ mod observability_mount_tests {
                 }),
             ),
             Some(layer),
-            default_redact_params(),
+            SpanRedact::query_only(default_redact_params()),
             None,
         );
         for uri in uris {
@@ -1212,7 +1449,7 @@ mod observability_mount_tests {
             let app = mount_observability(
                 Router::new().route("/", get(|| async { "ok" })),
                 Some(AccessLogLayer::default()),
-                default_redact_params(),
+                SpanRedact::query_only(default_redact_params()),
                 None,
             );
             app.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -1285,7 +1522,7 @@ mod observability_mount_tests {
             let app = mount_observability(
                 Router::new().route("/", get(|| async { "ok" })),
                 None,
-                default_redact_params(),
+                SpanRedact::query_only(default_redact_params()),
                 Some(layer),
             );
             let mut req = Request::builder()

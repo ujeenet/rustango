@@ -15,9 +15,7 @@ None.
 ## Example
 
 ```rust
-use rustango::core::F;
-use rustango::prelude::*;
-use rustango::sql::Pool;
+use rustango::{core::F, prelude::*, sql::Pool};
 
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "posts")]
@@ -62,11 +60,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Filters: `eq ne gt gte lt lte is_in not_in like ilike between is_null`; as strings `views__gte`, `title__icontains`, `author__name`.
 - Related rows: `.select_related(Comment::post)` joins a `ForeignKey`; `fetch_with_prefetch_related(qs, "tags", &pool)` loads many-to-many and reverse rows.
 - Partial save: `post.save_partial(&["title"], &pool)`. Upsert: `Post::bulk_upsert(&rows, &["key"], &["title"], &pool)`.
-- Groups: `.values(&["status"]).annotate("n", count_all().into())`.
+- Groups: `.values(&["status"]).annotate("n", count_all().into())`. A total takes a formula: `sum(Sale::price.f() * Sale::qty)`.
+- Per month: `.aggregate().group_by_expr("month", bucket(Sale::placed_at.f(), DateKind::Month))`; also `Day`, `Week(WeekStart::Monday)`, `Quarter`, `Year`, and `.zone(offset)`. The key is a date on every database.
 
 ## Errors
 
 - `QueryError::UnknownField`: a wrong string name, found when the query is compiled or run.
+- `SqlError::Arithmetic`: a `Decimal` with a float, `/` on a `Decimal`, or `%` on anything but whole numbers, in a total. Use `cast`, or `decimal_div(a, b)`: `NULL` for a zero divisor. A constant may be a `Decimal`: `price * dec!(1.2)`.
 
 ## Traps
 

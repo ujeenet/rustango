@@ -14,7 +14,7 @@ use tower::util::Either;
 
 use super::command::{CommandContext, CommandError};
 use super::workers::{Role, WorkersError};
-use super::{boot_gate, command, serve_args};
+use super::{boot_gate, command, serve_args, ArgError};
 
 /// Boxed seed-hook future. Keeps the public method signature simple
 /// while accepting any `async fn(&Pool) -> Result<…>` closure.
@@ -408,6 +408,9 @@ pub struct Cli {
     /// See [`Cli::on_tenant_migrated`].
     #[cfg(feature = "tenancy")]
     migrated_hooks: crate::tenancy::MigratedHooks,
+    /// See [`Cli::on_tenant_provisioned`].
+    #[cfg(feature = "tenancy")]
+    provision_hooks: crate::tenancy::provision_hooks::ProvisionHooks,
     /// See [`Cli::tenant_tasks`].
     #[cfg(feature = "tenancy")]
     tenant_tasks: Option<crate::server::TenantTasksFn>,
@@ -449,6 +452,9 @@ pub struct Cli {
     real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
     /// Set by [`Cli::error_format`]; wins over `[errors] format`.
     error_format: Option<crate::http::error_format::ErrorFormat>,
+    /// Set by [`Cli::error_pages`], `Some(None)` for off; wins over `[errors]`.
+    #[cfg(feature = "template_views")]
+    error_pages: Option<Option<crate::http::error_pages::ErrorPagesLayer>>,
     /// When `true`, mounts [`crate::server::welcome::welcome_router`] at `/`
     /// at runserver time. Default off — projects that already have a
     /// root handler (or want a 404 on `/`) shouldn't have their route
@@ -514,6 +520,8 @@ impl Cli {
             #[cfg(feature = "tenancy")]
             migrated_hooks: crate::tenancy::MigratedHooks::default(),
             #[cfg(feature = "tenancy")]
+            provision_hooks: crate::tenancy::provision_hooks::ProvisionHooks::default(),
+            #[cfg(feature = "tenancy")]
             tenant_tasks: None,
             #[cfg(feature = "jobs")]
             jobs: None,
@@ -535,6 +543,8 @@ impl Cli {
             csrf: None,
             real_ip: None,
             error_format: None,
+            #[cfg(feature = "template_views")]
+            error_pages: None,
             welcome_page: false,
             #[cfg(all(feature = "config", feature = "runtime"))]
             install_logging: false,
@@ -688,6 +698,33 @@ impl Cli {
     pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
         self.error_format = Some(format);
         self
+    }
+
+    /// The pages for 4xx/5xx responses; `None` turns them off. Wins over the
+    /// `[errors]` settings. Not called and with no `[errors] enabled`, a page
+    /// load in a browser gets the built-in page and nothing else changes.
+    #[cfg(feature = "template_views")]
+    #[must_use]
+    pub fn error_pages(
+        mut self,
+        layer: impl Into<Option<crate::http::error_pages::ErrorPagesLayer>>,
+    ) -> Self {
+        self.error_pages = Some(layer.into());
+        self
+    }
+
+    /// [`Cli::error_pages`], else `[errors]`, else pages for browsers.
+    #[cfg(feature = "template_views")]
+    fn resolved_error_pages(&self) -> Option<crate::http::error_pages::ErrorPagesLayer> {
+        use crate::http::error_pages::ErrorPagesLayer;
+        if let Some(set) = &self.error_pages {
+            return set.clone();
+        }
+        #[cfg(feature = "config")]
+        if let Some(s) = &self.settings_for_layers {
+            return ErrorPagesLayer::from_settings(s);
+        }
+        Some(ErrorPagesLayer::new().navigation_only())
     }
 
     /// [`Cli::error_format`], else `[errors] format`, else the default.
@@ -898,11 +935,26 @@ impl Cli {
     /// Past `max_cached_database_pools` the most idle tenant is
     /// evicted and reconnects on its next request. Set it above your
     /// tenant count to avoid the churn.
+    ///
+    /// Four caps can also come from `[tenancy]` in the settings, in either
+    /// call order: a cap you changed here wins, one left at its default
+    /// takes the setting.
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn with_tenant_pools(mut self, config: crate::tenancy::TenantPoolsConfig) -> Self {
         self.tenant_pools = Some(config);
         self
+    }
+
+    /// [`Self::with_tenant_pools`]'s config with the `[tenancy]` caps in it.
+    #[cfg(feature = "tenancy")]
+    fn tenant_pools_config(&self) -> Option<crate::tenancy::TenantPoolsConfig> {
+        #[cfg(feature = "config")]
+        if let Some(s) = &self.settings_for_layers {
+            let config = self.tenant_pools.clone().unwrap_or_default();
+            return Some(config.with_settings(&s.tenancy));
+        }
+        self.tenant_pools.clone()
     }
 
     /// Send MCP list changes (a skill granted or revoked, a tool added to a
@@ -960,6 +1012,97 @@ impl Cli {
         Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
     {
         self.migrated_hooks.push(hook);
+        self
+    }
+
+    /// Run `hook` on each new tenant after its migrations and first admin,
+    /// before it goes live: `create-tenant`, the operator console, the
+    /// admin and the provisioning webhook. Use it to start the tenant's
+    /// other services, or to make more databases with
+    /// [`ProvisionContext::create_database`](crate::tenancy::ProvisionContext::create_database).
+    /// A failure rolls the run back.
+    /// [`TenantPools::on_tenant_provisioned`](crate::tenancy::TenantPools::on_tenant_provisioned)
+    /// has the full rules. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// # use rustango::manage::Cli;
+    /// let cli = Cli::new().tenancy().on_tenant_provisioned(|ctx| async move {
+    ///     let extra = ctx.create_database("{own}_files").await?;
+    ///     ctx.step("register_files", async move {
+    ///         // Tell another service about `extra` here.
+    ///         let _ = extra;
+    ///         Ok(())
+    ///     })
+    ///     .await?;
+    ///     Ok(())
+    /// });
+    /// # drop(cli);
+    /// ```
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_tenant_provisioned<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::ProvisionContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.push_provisioned(hook);
+        self
+    }
+
+    /// Run `hook` when a tenant is purged, before its storage goes: undo
+    /// what [`Cli::on_tenant_provisioned`] made outside rustango. Needs
+    /// [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_tenant_purged<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantPurged) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.push_purged(hook);
+        self
+    }
+
+    /// Make a new tenant's first admin in the app's own user table with
+    /// `hook`, instead of a `rustango_users` superuser. Return the
+    /// set-password link to hand over. Needs [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_first_admin<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::FirstAdminRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<crate::tenancy::AppAdmin, CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.set_first_admin(hook);
+        self
+    }
+
+    /// Fill each tenant's status panel in the operator console and the
+    /// admin. Needs [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant_status<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::StatusRequest) -> Fut + Send + Sync + 'static,
+        Fut:
+            Future<Output = Result<Vec<crate::tenancy::StatusLine>, CommandError>> + Send + 'static,
+    {
+        self.provision_hooks.set_status(hook);
+        self
+    }
+
+    /// Name the database a saved server creates for a new tenant, over
+    /// `[tenancy.provision] database_name`. Needs [`Cli::tenancy`].
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant_database_name<F>(mut self, name: F) -> Self
+    where
+        F: Fn(&crate::tenancy::provision::ProvisionRequest) -> String + Send + Sync + 'static,
+    {
+        self.provision_hooks
+            .set_database_name(crate::tenancy::provision_hooks::NameRule::Code(
+                std::sync::Arc::new(name),
+            ));
         self
     }
 
@@ -1399,8 +1542,11 @@ impl Cli {
     ///   [`Cli::bind`] call wins over both.
     /// - `Settings.tenancy.apex_domain` → the tenancy apex host.
     ///   `RUSTANGO_APEX_DOMAIN` still wins.
-    /// - `Settings.database.url` → the database URL when no env var
-    ///   names one (`DATABASE_URL`, `DB_*`, `RUSTANGO__DATABASE__URL`).
+    /// - The four pool caps of `Settings.tenancy` → the tenant pools, where
+    ///   [`Cli::with_tenant_pools`] left the default.
+    /// - `Settings.database` (`host`, `user`, `name` and the like, or
+    ///   `url`) → the database when no env var names one (`DB_*`,
+    ///   `DATABASE_URL`, `RUSTANGO__DATABASE__*`).
     ///
     /// Future fields land here as the wiring catches up — the method
     /// is forward-compatible because every Settings field is
@@ -1431,9 +1577,7 @@ impl Cli {
         }
 
         // Below every env var in the one URL resolver; first call wins.
-        if let Some(url) = s.database.url.as_deref() {
-            crate::env::set_settings_database_url(url);
-        }
+        crate::env::set_settings_database(&s.database);
 
         // `[tenancy] apex_domain` was parsed and dropped.
         // Process-wide like the cookie policy below; env still wins.
@@ -1464,6 +1608,26 @@ impl Cli {
             self.settings_error = Some(crate::config::ConfigError::Shape(
                 <toml::de::Error as serde::de::Error>::custom(
                     "[tenancy.schema_aliases] needs rustango's `tenancy` feature",
+                ),
+            ));
+        }
+        // `[tenancy.provision]`: how a tenant made by name only is named and placed.
+        #[cfg(feature = "tenancy")]
+        if let Some(p) = &s.tenancy.provision {
+            if let Err(e) = crate::tenancy::provision_hooks::set_provision_settings(
+                p.database_name.as_deref(),
+                p.default_server.as_deref(),
+            ) {
+                self.settings_error = Some(crate::config::ConfigError::Shape(
+                    <toml::de::Error as serde::de::Error>::custom(e),
+                ));
+            }
+        }
+        #[cfg(not(feature = "tenancy"))]
+        if s.tenancy.provision.is_some() {
+            self.settings_error = Some(crate::config::ConfigError::Shape(
+                <toml::de::Error as serde::de::Error>::custom(
+                    "[tenancy.provision] needs rustango's `tenancy` feature",
                 ),
             ));
         }
@@ -1671,6 +1835,13 @@ impl Cli {
                     .into(),
             );
         }
+        #[cfg(feature = "tenancy")]
+        if !self.tenancy && !self.provision_hooks.is_empty() {
+            return Err(
+                "Cli::on_tenant_provisioned and the other provisioning hooks need .tenancy()"
+                    .into(),
+            );
+        }
         self.command_set = command::CommandSet::build(&self.commands)?;
         // The setting is the process default, so tasks the server spawns see it too.
         if let Some(t) = self.table_lock_setting()? {
@@ -1732,6 +1903,25 @@ impl Cli {
         } else {
             None
         };
+        // After logging, so the warning is seen.
+        #[cfg(all(
+            feature = "config",
+            any(feature = "admin", feature = "tenancy", feature = "csrf")
+        ))]
+        if crate::logging::is_server_verb(verb) {
+            let off = self
+                .settings_for_layers
+                .as_ref()
+                .is_some_and(|s| s.security.secure_cookies == Some(false));
+            let env = std::env::var("RUSTANGO_ENV").ok();
+            // An earlier `set_secure_cookies(true)` beats the setting.
+            match plain_cookies_warning(off, env.as_deref()) {
+                Some(warning) if !crate::auth::signed_cookie::secure_cookies() => {
+                    tracing::warn!(target: "rustango::manage", "{warning}");
+                }
+                _ => {}
+            }
+        }
         let run = async move {
             let verb = args.first().map_or("", String::as_str);
             match verb {
@@ -1815,7 +2005,7 @@ impl Cli {
     }
 
     /// Apply `run-workers`' flags, over the `[workers]` settings.
-    fn take_worker_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
+    fn take_worker_args(&mut self, args: &[String]) -> Result<Option<String>, ArgError> {
         use super::workers::WorkerArgs;
         match super::workers::parse_args(args)? {
             WorkerArgs::Help(text) => Ok(Some(text)),
@@ -1834,7 +2024,7 @@ impl Cli {
     }
 
     /// Apply `run-server`'s flags; `Some` is the usage text to print instead.
-    fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
+    fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, ArgError> {
         match serve_args::parse(args, self.tenancy)? {
             serve_args::ServeArgs::Help(text) => Ok(Some(text)),
             serve_args::ServeArgs::Serve {
@@ -1900,10 +2090,12 @@ impl Cli {
         if self.require_sealed_secrets {
             pools = pools.require_sealed_secrets();
         }
-        if let Some(cfg) = self.tenant_pools.clone() {
+        if let Some(cfg) = self.tenant_pools_config() {
             pools = pools.config(cfg);
         }
-        let pools = pools.with_migrated_hooks(&self.migrated_hooks);
+        let pools = pools
+            .with_migrated_hooks(&self.migrated_hooks)
+            .with_provision_hooks(&self.provision_hooks);
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
             crate::tenancy::boot_checks(&pools).await?;
             let ctx = self.command_context(pools.registry_pool());
@@ -1978,6 +2170,13 @@ impl Cli {
         // the pool dance so it works even when sqlx can't connect
         // (e.g. tunnel-only setups, fresh-clone scenarios).
         if matches!(args.first().map(String::as_str), Some("dbshell")) {
+            match crate::cli_args::no_args(&args[1..], "dbshell") {
+                Err(e) if e.is_help() => {
+                    println!("{e}");
+                    return Ok(());
+                }
+                checked => checked?,
+            }
             let url = crate::env::database_url_or_advice()?;
             // `dbshell::run` swaps the process or exits with the client's
             // status; it only comes back with an error.
@@ -2317,7 +2516,7 @@ impl Cli {
         #[cfg(not(feature = "config"))]
         let api = (api, None::<std::convert::Infallible>);
         #[cfg(feature = "config")]
-        let api = dress_errors(apply_settings_layers_or_warn(api, settings), settings, hp);
+        let api = exempt_probes_if(hp, apply_settings_layers_or_warn(api, settings));
         self.mount_observability(api)
     }
 
@@ -2367,6 +2566,7 @@ impl Cli {
         let mut builder = builder
             .observability(self.access_log_layer())
             .span_redact(self.span_redact_params())
+            .span_redact_paths(self.configured_access_log().redact_paths)
             .drain_timeout(self.drain_timeout());
         if let Some(r) = &self.request_id {
             builder = builder.request_id(r.clone());
@@ -2404,13 +2604,9 @@ impl Cli {
         }) {
             builder = builder.request_timeout(layer);
         }
-        #[cfg(all(feature = "config", feature = "template_views"))]
-        if let Some(layer) = self
-            .settings_for_layers
-            .as_ref()
-            .and_then(crate::http::error_pages::ErrorPagesLayer::from_settings)
+        #[cfg(feature = "template_views")]
         {
-            builder = builder.error_pages(layer);
+            builder = builder.error_pages(self.resolved_error_pages());
         }
         match outer {
             Some(o) => o.apply_to(builder),
@@ -2462,7 +2658,8 @@ impl Cli {
     }
 
     /// The real-IP gate, the per-request span, the access log, the request
-    /// id, the error renderer and the `[security]` outer layers.
+    /// id, the error renderer, the `[security]` outer layers and the error
+    /// pages.
     ///
     /// Called from the `assemble_app` serving paths.
     /// `runserver_tenancy` does **not** call this: it hands
@@ -2502,6 +2699,12 @@ impl Cli {
         let outer = OuterLayers::stack(outer);
         #[cfg(not(feature = "config"))]
         let outer = outer.map_or(tower::layer::util::Identity::new(), |n| match n {});
+        #[cfg(feature = "template_views")]
+        let pages = self
+            .resolved_error_pages()
+            .map(crate::http::error_pages::layer::PagesStep::from);
+        #[cfg(not(feature = "template_views"))]
+        let pages = None::<tower::layer::util::Identity>;
         // One `Router::layer`, outermost first. The span stack itself lives in
         // one place, shared with `server::Builder`.
         let stack = tower::ServiceBuilder::new()
@@ -2512,13 +2715,19 @@ impl Cli {
             )
             .layer(crate::middleware::access_log::observability(
                 self.access_log_layer(),
-                self.span_redact_params(),
+                crate::middleware::access_log::SpanRedact {
+                    query: self.span_redact_params(),
+                    paths: self.configured_access_log().redact_paths,
+                },
                 self.request_id.clone(),
             ))
             .layer(crate::http::error_format::RenderErrorsLayer::new(
                 self.resolved_error_format()?,
             ))
-            .layer(outer);
+            .layer(outer)
+            // Outside the timeout and the body limit, so their errors are
+            // dressed; inside the security headers, for the CSP nonce.
+            .option_layer(pages);
         Ok(api.layer(stack))
     }
 
@@ -2915,6 +3124,7 @@ impl Cli {
         // merged with the tenant admin and dispatched beside the
         // operator console, and layers applied now would reach neither.
         // The builder applies them to the outermost router instead.
+        let tenant_pools = self.tenant_pools_config();
         let apex_flag = self.apex.take();
         let apex = apex_flag
             .clone()
@@ -2950,7 +3160,7 @@ impl Cli {
             builder = builder.require_sealed_secrets();
         }
         // Same reason as the dispatch path above.
-        if let Some(cfg) = self.tenant_pools.clone() {
+        if let Some(cfg) = tenant_pools {
             builder = builder.tenant_pools(cfg);
         }
         #[cfg(feature = "jobs-postgres")]
@@ -2959,6 +3169,9 @@ impl Cli {
         }
         if !self.migrated_hooks.is_empty() {
             builder = builder.migrated_hooks(&self.migrated_hooks);
+        }
+        if !self.provision_hooks.is_empty() {
+            builder = builder.provision_hooks(&self.provision_hooks);
         }
         if let Some(start) = self.tenant_tasks.take() {
             builder = builder.tenant_tasks(start);
@@ -3208,6 +3421,9 @@ fn inert_layer_settings(s: &crate::config::Settings) -> Vec<&'static str> {
     if !s.audit.redact_query_params.is_empty() {
         inert.push("audit.redact_query_params");
     }
+    if !s.audit.redact_paths.is_empty() {
+        inert.push("audit.redact_paths");
+    }
     if s.logging.access_log == Some(false) {
         inert.push("logging.access_log");
     }
@@ -3390,30 +3606,6 @@ fn exempt_probes_if(
             outer
         },
     )
-}
-
-/// The settings layers with the `[errors]` pages between them
-/// and the outer ones: outside the timeout and body limit so their
-/// 408/413 are dressed, inside the security headers so the page gets
-/// the CSP nonce.
-#[cfg(feature = "config")]
-fn dress_errors(
-    layered: (Router, Option<OuterLayers>),
-    settings: Option<&crate::config::Settings>,
-    probes: bool,
-) -> (Router, Option<OuterLayers>) {
-    let (app, outer) = exempt_probes_if(probes, layered);
-    #[cfg(feature = "template_views")]
-    let app = match settings.and_then(crate::http::error_pages::ErrorPagesLayer::from_settings) {
-        Some(layer) => {
-            use crate::http::error_pages::ErrorPagesRouterExt as _;
-            app.error_pages(layer)
-        }
-        None => app,
-    };
-    #[cfg(not(feature = "template_views"))]
-    let _ = settings;
-    (app, outer)
 }
 
 #[cfg(feature = "config")]
@@ -3671,6 +3863,21 @@ fn with_trailing_slash_redirect(api: Router, path: &str) -> Router {
             };
             axum::response::Redirect::permanent(&to)
         }),
+    )
+}
+
+/// What to say when settings turn `Secure` off and nobody named the tier: an
+/// unset `RUSTANGO_ENV` loads `dev_settings.toml`, on a server too.
+#[cfg(all(
+    feature = "config",
+    any(feature = "admin", feature = "tenancy", feature = "csrf")
+))]
+fn plain_cookies_warning(turned_off: bool, env: Option<&str>) -> Option<&'static str> {
+    let unset = env.is_none_or(|raw| raw.trim().is_empty());
+    (turned_off && unset).then_some(
+        "RUSTANGO_ENV is unset, so the dev settings are loaded, and [security] secure_cookies = \
+         false sends login cookies over plain HTTP. On a server set RUSTANGO_ENV=prod; for \
+         local work set RUSTANGO_ENV=dev",
     )
 }
 
@@ -4660,6 +4867,96 @@ mod tests {
         assert!(out.contains("skipped (cap) 1"), "{out}");
     }
 
+    /// `check --deploy` warns while a `[tenancy]` pool cap is below the
+    /// active tenants, whichever of settings and code named the cap.
+    #[cfg(all(feature = "tenancy", feature = "sqlite", feature = "config"))]
+    #[tokio::test]
+    async fn check_deploy_warns_about_a_pool_cap_below_the_tenants() {
+        use crate::core::tenant::StorageMode;
+        use crate::tenancy::TenantPoolsConfig;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
+        let registry = crate::sql::Pool::connect_sqlite(&url)
+            .await
+            .expect("connect");
+        let new = || {
+            Cli::new()
+                .tenancy()
+                .migrations_dir(tmp.path().join("migrations"))
+        };
+        let run = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        new()
+            .run_tenancy_verb_to(
+                registry.clone(),
+                &url,
+                run(&["migrate-registry"]),
+                &mut Vec::new(),
+            )
+            .await
+            .expect("migrate-registry");
+        for (slug, active) in [("a", true), ("b", true), ("gone", false)] {
+            let mut org = crate::testkit::org_with(|o| {
+                o.slug = slug.into();
+                o.storage_mode = StorageMode::Database;
+                o.database_url = Some(url.clone());
+                o.host_pattern = Some(format!("{slug}.localhost"));
+                o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+                o.active = active;
+            });
+            org.insert(&crate::sql::Pool::from(registry.clone()))
+                .await
+                .expect("org");
+        }
+        let settings = |cap| {
+            let mut s = crate::config::Settings::default();
+            s.tenancy.max_cached_database_pools = std::num::NonZeroUsize::new(cap);
+            s
+        };
+        let code = |cap| TenantPoolsConfig {
+            max_cached_database_pools: cap,
+            ..Default::default()
+        };
+        for (cli, warned) in [
+            (new(), false),
+            (new().with_settings(&settings(1)), true),
+            (new().with_settings(&settings(2)), false),
+            // Code wins over the setting, in either call order.
+            (
+                new().with_tenant_pools(code(5)).with_settings(&settings(1)),
+                false,
+            ),
+            (
+                new().with_settings(&settings(5)).with_tenant_pools(code(1)),
+                true,
+            ),
+            // The rest of a code config stays when a setting fills in a cap.
+            (
+                new()
+                    .with_settings(&settings(1))
+                    .with_tenant_pools(TenantPoolsConfig::default()),
+                true,
+            ),
+        ] {
+            let mut out: Vec<u8> = Vec::new();
+            // Errors on the test env's unset settings; the report is still written.
+            let _ = cli
+                .run_tenancy_verb_to(
+                    registry.clone(),
+                    &url,
+                    run(&["check", "--deploy"]),
+                    &mut out,
+                )
+                .await;
+            let out = String::from_utf8_lossy(&out);
+            assert_eq!(
+                out.contains("max_cached_database_pools is 1, but 2 tenants"),
+                warned,
+                "{out}"
+            );
+            assert!(!out.contains("max_cached_scoped_pools"), "{out}");
+        }
+    }
+
     /// `check --deploy` reports the secret key only when provisioning is mounted.
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
@@ -4802,10 +5099,7 @@ mod tests {
                     .run_with_args(args(&[verb, "--bogus"]))
                     .await
                     .expect_err("unknown flag accepted");
-                assert!(
-                    err.to_string().contains("unknown argument `--bogus`"),
-                    "{err}"
-                );
+                assert!(err.to_string().contains("unknown flag `--bogus`"), "{err}");
             }
         }
         let err = Cli::new()
@@ -5074,6 +5368,23 @@ mod tests {
 
         let cli_no_settings = Cli::new();
         assert!(cli_no_settings.settings_for_layers.is_none());
+    }
+
+    /// Plain cookies are named only where nobody said this is a dev machine.
+    #[cfg(all(
+        feature = "config",
+        any(feature = "admin", feature = "tenancy", feature = "csrf")
+    ))]
+    #[test]
+    fn plain_cookies_without_a_tier_are_warned_about() {
+        for env in [None, Some(""), Some("  ")] {
+            let warning = plain_cookies_warning(true, env).expect("warned");
+            assert!(warning.contains("RUSTANGO_ENV=prod"), "{warning}");
+            assert_eq!(plain_cookies_warning(false, env), None);
+        }
+        for env in ["dev", "test", "prod", "staging"] {
+            assert_eq!(plain_cookies_warning(true, Some(env)), None, "{env}");
+        }
     }
 
     /// `apply_settings_layers` runs to completion on default
@@ -7114,6 +7425,47 @@ mod error_format_tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
         assert!(text.contains("csrf_failed"), "{text}");
+    }
+
+    /// Pages for page loads need no settings; `[errors] enabled = false` and
+    /// `error_pages(None)` turn them off, and the code wins over the settings.
+    #[cfg(feature = "template_views")]
+    #[tokio::test]
+    async fn error_pages_are_on_by_default_for_page_loads() {
+        use crate::http::error_pages::ErrorPagesLayer;
+        let _serial = serialized();
+        let enabled = |on: Option<bool>| {
+            let mut s = settings(None);
+            s.errors.enabled = on;
+            Some(s)
+        };
+        let cases = [
+            ("no settings", Cli::new(), None, true),
+            ("unset", Cli::new(), enabled(None), true),
+            ("true", Cli::new(), enabled(Some(true)), true),
+            ("false", Cli::new(), enabled(Some(false)), false),
+            ("off in code", Cli::new().error_pages(None), None, false),
+            (
+                "code wins",
+                Cli::new().error_pages(ErrorPagesLayer::new()),
+                enabled(Some(false)),
+                true,
+            ),
+        ];
+        for (name, cli, settings, page) in cases {
+            let pool = crate::sql::Pool::connect("sqlite::memory:")
+                .await
+                .expect("sqlite");
+            let mut cli = cli.api(routes());
+            cli.settings_for_layers = settings;
+            let app = cli.assemble_app(pool).expect("app");
+            for (accept, want) in [("text/html", page), ("application/json", false)] {
+                let req = Request::get("/nope").header(header::ACCEPT, accept);
+                let (status, _, text) = body_of(send(&app, req, Body::empty()).await).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+                assert_eq!(text.contains("<!doctype html>"), want, "{name}: {text}");
+            }
+        }
     }
 
     /// With error pages on, a browser still gets the page; an API client

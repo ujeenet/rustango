@@ -36,16 +36,16 @@ pub struct LiveColumn {
     /// Identity, serial, AUTO_INCREMENT or a ROWID alias.
     pub auto: bool,
     /// 1-based position in the primary key; `0` when not in it.
-    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
     pub pk: u32,
     /// What the type map reads.
-    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
     pub facts: TypeFacts,
 }
 
 impl LiveColumn {
     /// This column as the ORM sees it; `None` when it cannot carry it.
-    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_dynmodels"), allow(dead_code))]
     pub(crate) fn mapped(&self, kind: DialectKind) -> Option<typemap::Mapped> {
         typemap::field_type_of(kind, &self.raw_type, &self.facts)
     }
@@ -183,7 +183,12 @@ mod pg {
 
     /// The table's oid as a subquery, and its binds: `$1` the table, `$2`
     /// its schema when placed (a schema that does not exist finds nothing).
-    fn oid(at: &TableRef) -> (String, Vec<SqlValue>) {
+    pub(super) fn oid(at: &TableRef) -> (String, Vec<SqlValue>) {
+        oid_of(at, "'r', 'p'")
+    }
+
+    /// The `pg_class` row of `at`, of one of these kinds.
+    pub(super) fn oid_of(at: &TableRef, kinds: &str) -> (String, Vec<SqlValue>) {
         let ns = if at.schema.is_some() {
             "to_regnamespace($2)"
         } else {
@@ -194,7 +199,7 @@ mod pg {
         (
             format!(
                 "(SELECT c.oid FROM pg_class c WHERE c.relname = $1 \
-                 AND c.relnamespace = {ns} AND c.relkind IN ('r', 'p'))"
+                 AND c.relnamespace = {ns} AND c.relkind IN ({kinds}))"
             ),
             binds,
         )
@@ -433,7 +438,8 @@ mod my {
         };
         // MariaDB has no functional indexes nor unenforced checks, so no
         // `STATISTICS.EXPRESSION` / `TABLE_CONSTRAINTS.ENFORCED` (v1 FK repair reads here).
-        let (expression, enforced) = if crate::sql::mysql::is_mariadb(&version) {
+        let mariadb = crate::sql::mysql::is_mariadb(&version);
+        let (expression, enforced) = if mariadb {
             ("NULL", "1")
         } else {
             (
@@ -492,9 +498,14 @@ mod my {
                             raw_type
                         },
                         nullable: nullable.eq_ignore_ascii_case("YES"),
-                        default: default
-                            .filter(|_| generated.is_none())
-                            .map(|d| norm::mysql_catalog_default_sql(&d, &data_type, &extra)),
+                        default: default.filter(|_| generated.is_none()).and_then(|d| {
+                            if mariadb {
+                                return crate::migrate::inspectdb::mariadb_default_sql(
+                                    &d, &data_type,
+                                );
+                            }
+                            Some(norm::mysql_catalog_default_sql(&d, &data_type, &extra))
+                        }),
                         generated,
                         comment: Some(comment).filter(|c| !c.is_empty()),
                         auto: up.contains("AUTO_INCREMENT"),
@@ -1354,4 +1365,290 @@ pub(crate) async fn triggers_on(pool: &Pool, at: &TableRef) -> Result<Vec<String
     );
     let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
     Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Every trigger on `at`, by name.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn all_triggers_on(
+    pool: &Pool,
+    at: &TableRef,
+) -> Result<Vec<String>, CatalogError> {
+    let (sql, binds) = match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            let (oid, binds) = pg::oid(at);
+            let sql = format!(
+                "SELECT tgname::text FROM pg_trigger \
+                 WHERE tgrelid = {oid} AND NOT tgisinternal AND tgenabled <> 'D' ORDER BY 1"
+            );
+            (sql, binds)
+        }
+        DialectKind::Mysql => return triggers_on(pool, at).await,
+        DialectKind::Sqlite => (
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' \
+             AND lower(tbl_name) = lower(?) ORDER BY 1"
+                .to_owned(),
+            vec![SqlValue::from(at.table.clone())],
+        ),
+    };
+    let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Whether PostgreSQL's function `name` in the current schema is one rustango
+/// wrote; `None` when there is none.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn own_function(pool: &Pool, name: &str) -> Result<Option<bool>, CatalogError> {
+    if pool.dialect().kind() != DialectKind::Postgres {
+        return Ok(None);
+    }
+    let sql = "SELECT COALESCE(obj_description(oid, 'pg_proc') = $2, false) FROM pg_proc \
+               WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace";
+    let binds = vec![
+        SqlValue::from(name.to_owned()),
+        SqlValue::from(crate::sql::routines::OWN_FUNCTION.to_owned()),
+    ];
+    let rows: Vec<(bool,)> = raw_query_pool(sql, binds, pool).await?;
+    Ok((!rows.is_empty()).then(|| rows.iter().all(|r| r.0)))
+}
+
+/// The arguments of each PostgreSQL function `name` that rustango wrote, and
+/// whether it can be replaced by one `like` this.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn own_functions(
+    pool: &Pool,
+    name: &str,
+    like: Option<&crate::sql::routines::Signature>,
+) -> Result<Vec<(String, bool)>, CatalogError> {
+    let sql = "SELECT pg_get_function_identity_arguments(oid), \
+                      COALESCE(oid = to_regprocedure($3)::oid \
+                          AND COALESCE(array_to_string(proargnames, ','), '') = $4 \
+                          AND prorettype = to_regtype($5)::oid, false) \
+               FROM pg_proc \
+               WHERE proname::text = $1 AND pronamespace = current_schema()::regnamespace \
+                 AND obj_description(oid, 'pg_proc') = $2";
+    let (call, names, gives) = like.map_or(("", "", ""), |s| (&s.call, &s.names, s.gives));
+    let own = crate::sql::routines::OWN_FUNCTION;
+    let binds = [name, own, call, names, gives].map(|t| SqlValue::from(t.to_owned()));
+    raw_query_pool(sql, binds.to_vec(), pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Whether the name at `at` is a view.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn is_view(pool: &Pool, at: &TableRef) -> Result<bool, CatalogError> {
+    let (sql, binds) = match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            let (oid, binds) = pg::oid_of(at, "'v'");
+            let sql = format!("SELECT relname::text FROM pg_class WHERE oid = {oid}");
+            (sql, binds)
+        }
+        DialectKind::Mysql => {
+            let (schema, mut binds) = match &at.schema {
+                Some(s) => ("?", vec![SqlValue::from(s.clone())]),
+                None => ("DATABASE()", Vec::new()),
+            };
+            binds.push(SqlValue::from(at.table.clone()));
+            let sql = format!(
+                "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.VIEWS \
+                 WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = ?"
+            );
+            (sql, binds)
+        }
+        _ => (
+            "SELECT name FROM sqlite_master WHERE type = 'view' AND lower(name) = lower(?)"
+                .to_owned(),
+            t(&at.table),
+        ),
+    };
+    let found: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
+    Ok(!found.is_empty())
+}
+
+/// A foreign key whose `ON DELETE` takes or sets the child's rows. Of a key of
+/// several columns, the first.
+#[cfg(feature = "_dynmodels")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeleteLink {
+    pub(crate) child: String,
+    pub(crate) column: String,
+    pub(crate) parent: String,
+    pub(crate) key: String,
+    /// `SET NULL` or `SET DEFAULT`, not `CASCADE`.
+    pub(crate) sets: bool,
+}
+
+/// Every [`DeleteLink`] in `schema`, or in the connection's own, in one query.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn delete_links<'c, E: crate::sql::SqlExecutor<'c>>(
+    exec: E,
+    schema: Option<&str>,
+) -> Result<Vec<DeleteLink>, crate::sql::ExecError> {
+    let binds = schema.map(t).unwrap_or_default();
+    let own = |named: &'static str, current: &'static str| match schema {
+        Some(_) => named,
+        None => current,
+    };
+    let sql = match exec.dialect().kind() {
+        // A partition repeats the keys of its table.
+        DialectKind::Postgres => format!(
+            "SELECT c.relname::text, a.attname::text, p.relname::text, b.attname::text, \
+             (k.confdeltype <> 'c')::int::int8 FROM pg_constraint k \
+             JOIN pg_class c ON c.oid = k.conrelid JOIN pg_class p ON p.oid = k.confrelid \
+             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.conkey[1] \
+             JOIN pg_attribute b ON b.attrelid = p.oid AND b.attnum = k.confkey[1] \
+             WHERE k.contype = 'f' AND k.confdeltype IN ('c', 'n', 'd') AND k.conparentid = 0 \
+             AND c.relnamespace = {ns} AND p.relnamespace = c.relnamespace ORDER BY 1, 2",
+            ns = own("to_regnamespace($1)", "current_schema()::regnamespace")
+        ),
+        DialectKind::Mysql => format!(
+            "SELECT CAST(k.TABLE_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
+             CAST(k.REFERENCED_TABLE_NAME AS CHAR), CAST(k.REFERENCED_COLUMN_NAME AS CHAR), \
+             CAST(CASE WHEN r.DELETE_RULE = 'CASCADE' THEN 0 ELSE 1 END AS SIGNED) \
+             FROM information_schema.REFERENTIAL_CONSTRAINTS r \
+             JOIN information_schema.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA \
+             AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND k.TABLE_NAME = r.TABLE_NAME \
+             WHERE r.CONSTRAINT_SCHEMA = {db} AND k.ORDINAL_POSITION = 1 \
+             AND k.REFERENCED_TABLE_SCHEMA = k.TABLE_SCHEMA \
+             AND r.DELETE_RULE IN ('CASCADE', 'SET NULL', 'SET DEFAULT') ORDER BY 1, 2",
+            db = own("?", "DATABASE()")
+        ),
+        // It names a table in any case, and leaves out a key it takes as known.
+        DialectKind::Sqlite => "SELECT m.name, f.\"from\", p.name, \
+             COALESCE(f.\"to\", (SELECT i.name FROM pragma_table_info(p.name) i WHERE i.pk = 1)), \
+             CASE f.on_delete WHEN 'CASCADE' THEN 0 ELSE 1 END \
+             FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
+             JOIN sqlite_master p ON p.type = 'table' AND lower(p.name) = lower(f.\"table\") \
+             WHERE m.type = 'table' AND f.seq = 0 \
+             AND f.on_delete IN ('CASCADE', 'SET NULL', 'SET DEFAULT') ORDER BY 1, 2"
+            .to_owned(),
+        #[allow(unreachable_patterns)]
+        _ => return Ok(Vec::new()),
+    };
+    let binds = match exec.dialect().kind() {
+        DialectKind::Sqlite => Vec::new(),
+        _ => binds,
+    };
+    let rows: Vec<(String, String, String, String, i64)> =
+        crate::sql::raw_query_on(&sql, binds, exec).await?;
+    let link = |(child, column, parent, key, sets)| DeleteLink {
+        child,
+        column,
+        parent,
+        key,
+        sets: sets != 0,
+    };
+    Ok(rows.into_iter().map(link).collect())
+}
+
+/// What reads or points at a table, by name.
+#[cfg(feature = "_dynmodels")]
+#[derive(Debug, Default)]
+pub(crate) struct UsedBy {
+    pub(crate) views: Vec<String>,
+    /// Other tables with a foreign key to it.
+    pub(crate) tables: Vec<String>,
+}
+
+/// The views and tables that use the table at `at`, in its own schema or
+/// database (PG: in any schema).
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "_dynmodels")]
+pub(crate) async fn used_by(pool: &Pool, at: &TableRef) -> Result<UsedBy, CatalogError> {
+    let names = |rows: Vec<(String,)>| rows.into_iter().map(|r| r.0).collect();
+    Ok(match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            let (oid, binds) = pg::oid(at);
+            let views = format!(
+                "SELECT DISTINCT v.relname::text FROM pg_depend d \
+                 JOIN pg_rewrite r ON r.oid = d.objid JOIN pg_class v ON v.oid = r.ev_class \
+                 WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass \
+                 AND d.refobjid = {oid} AND v.oid <> d.refobjid ORDER BY 1"
+            );
+            let tables = format!(
+                "SELECT DISTINCT c.relname::text FROM pg_constraint k \
+                 JOIN pg_class c ON c.oid = k.conrelid \
+                 WHERE k.contype = 'f' AND k.confrelid = {oid} AND k.conrelid <> k.confrelid ORDER BY 1"
+            );
+            UsedBy {
+                views: names(raw_query_pool(&views, binds.clone(), pool).await?),
+                tables: names(raw_query_pool(&tables, binds, pool).await?),
+            }
+        }
+        DialectKind::Mysql => {
+            let (schema, mut binds) = match &at.schema {
+                Some(s) => ("?", vec![SqlValue::from(s.clone())]),
+                None => ("DATABASE()", Vec::new()),
+            };
+            let views = format!(
+                "SELECT CAST(TABLE_NAME AS CHAR), CAST(VIEW_DEFINITION AS CHAR) \
+                 FROM information_schema.VIEWS WHERE TABLE_SCHEMA = {schema} ORDER BY 1"
+            );
+            let views: Vec<(String, Option<String>)> =
+                raw_query_pool(&views, binds.clone(), pool).await?;
+            // The server stores every name in a view quoted.
+            let quoted = format!("`{}`", at.table.to_lowercase());
+            let reads =
+                |sql: Option<String>| sql.is_some_and(|sql| sql.to_lowercase().contains(&quoted));
+            let tables = format!(
+                "SELECT DISTINCT CAST(TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE REFERENCED_TABLE_SCHEMA = {schema} AND REFERENCED_TABLE_NAME = ? \
+                 AND TABLE_NAME <> REFERENCED_TABLE_NAME ORDER BY 1"
+            );
+            binds.push(SqlValue::from(at.table.clone()));
+            UsedBy {
+                views: views
+                    .into_iter()
+                    .filter_map(|(name, sql)| reads(sql).then_some(name))
+                    .collect(),
+                tables: names(raw_query_pool(&tables, binds, pool).await?),
+            }
+        }
+        DialectKind::Sqlite => {
+            let views: Vec<(String, String)> = raw_query_pool(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY 1",
+                Vec::new(),
+                pool,
+            )
+            .await?;
+            let reads = |sql: &str| match norm::tokenize(DialectKind::Sqlite, sql) {
+                Ok(toks) => toks
+                    .iter()
+                    .filter_map(|t| ident(&t.tok))
+                    .any(|n| n.eq_ignore_ascii_case(&at.table)),
+                // A view it cannot read counts as one that uses the table.
+                Err(_) => true,
+            };
+            let tables = "SELECT DISTINCT m.name FROM sqlite_master m, \
+                          pragma_foreign_key_list(m.name) f WHERE m.type = 'table' \
+                          AND lower(f.\"table\") = lower(?) AND lower(m.name) <> lower(f.\"table\") \
+                          ORDER BY 1";
+            UsedBy {
+                views: views
+                    .into_iter()
+                    .filter_map(|(name, sql)| reads(&sql).then_some(name))
+                    .collect(),
+                tables: names(raw_query_pool(tables, t(&at.table), pool).await?),
+            }
+        }
+        #[allow(unreachable_patterns)]
+        other => return Err(CatalogError(format!("no catalog reader for {other:?}"))),
+    })
 }

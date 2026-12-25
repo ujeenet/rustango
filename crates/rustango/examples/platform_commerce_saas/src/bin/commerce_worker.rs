@@ -5,9 +5,8 @@
 //! server cannot disagree about which job types exist. A tenant
 //! provisioned later gets workers without a restart.
 //!
-//! Not wired into the soak's compose fleet today: the SaaS instances
-//! run their workers in-process. It exists because a reader who wants a
-//! separate worker tier needs to see how little the split takes.
+//! The soak runs one beside each web process on PostgreSQL and MySQL, so
+//! two processes compete for the same rows, and kills it in the middle.
 
 use std::sync::Arc;
 
@@ -17,11 +16,10 @@ use rustango::tenancy::TenantPools;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
-    let url = std::env::var("DATABASE_URL").map_err(|_| {
-        "missing env var 'DATABASE_URL'. Set it in your shell, or copy '.env.example' to '.env'."
-    })?;
+    let url = rustango::env::database_url_from_env()
+        .map_err(|e| format!("{e}. Set it in your shell, or copy '.env.example' to '.env'."))?;
 
     // `TenantPools` needs the typed pool; `Db` is whichever backend this
     // build selected, fixed at compile time.

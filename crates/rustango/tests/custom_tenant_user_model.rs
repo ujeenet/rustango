@@ -33,6 +33,9 @@ pub struct AppUser {
     /// The whole point: an extra typed column on the tenant user.
     #[rustango(max_length = 100)]
     pub display_name: String,
+    /// A credential only the project's model knows.
+    #[rustango(max_length = 100)]
+    pub recovery_token: String,
 }
 
 /// `rustango_users` appears exactly once, and it is the project's version.
@@ -77,4 +80,38 @@ fn other_framework_tables_are_untouched() {
     let before = sorted.len();
     sorted.dedup();
     assert_eq!(before, sorted.len(), "no table may appear twice: {names:?}");
+}
+
+/// The audit log masks a credential column only the project's model has.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_audit_log_masks_the_projects_secret_column() {
+    use rustango::orm::audit::{self, AuditOp, AuditSource, PendingEntry};
+    let pool = rustango::sql::Pool::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    audit::ensure_table(&pool).await.unwrap();
+    let entry = PendingEntry::new(
+        "rustango_users",
+        "1".into(),
+        AuditOp::Update,
+        AuditSource::System,
+        serde_json::json!({ "recovery_token": "s3cr3t" }),
+    );
+    audit::emit_one(&pool, &entry).await.unwrap();
+    let rows = audit::fetch_for_entity(&pool, "rustango_users", "1")
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0].changes["recovery_token"], "[set]",
+        "{:?}",
+        rows[0].changes
+    );
+}
+
+/// A lookup by table sees the project's model, as the migration does.
+#[test]
+fn lookup_by_table_returns_the_project_model() {
+    let entry = rustango::core::ModelEntry::for_table("rustango_users").expect("registered");
+    assert_eq!(entry.schema.name, "AppUser");
 }

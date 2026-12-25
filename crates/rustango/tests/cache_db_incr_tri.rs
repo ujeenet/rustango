@@ -64,6 +64,26 @@ async fn parallel_incr_loses_nothing(pool: &Pool) {
     let _ = cache.drop_table().await;
 }
 
+/// Parallel spends of 3 under a cap of 10: three fit, and a refused one
+/// never shows in the count another caller gets.
+async fn parallel_incr_within_stays_under_the_cap(pool: &Pool) {
+    let cache = fresh(pool, "rustango_cache_incr_within").await;
+    let handles: Vec<_> = (0..12)
+        .map(|_| {
+            let cache = cache.clone();
+            tokio::spawn(async move { cache.incr_within("w", 3, 10, None).await.unwrap() })
+        })
+        .collect();
+    let mut seen = Vec::new();
+    for h in handles {
+        seen.extend(h.await.unwrap());
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [3, 6, 9]);
+    assert_eq!(cache.get("w").await.unwrap().as_deref(), Some("9"));
+    let _ = cache.drop_table().await;
+}
+
 /// The TTL is set when the counter is created, not moved by later calls;
 /// an expired counter starts again, and a non-integer value counts as 0.
 async fn incr_ttl_and_reset(pool: &Pool) {
@@ -297,6 +317,7 @@ tri_dialect_test! {
         replace_writes_only_live_rows,
         touch_extends_only_live_rows,
         parallel_incr_loses_nothing,
+        parallel_incr_within_stays_under_the_cap,
         incr_ttl_and_reset,
         incr_overflow_is_an_error,
         incr_covers_the_full_i64_range,

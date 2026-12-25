@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}
+    Delete {{ count }} row{% if count != 1 %}s{% endif %} — {{ admin_title }}
+{% endblock title %}
+{% block breadcrumbs %}
+    <nav class="breadcrumb" aria-label="breadcrumb">
+        <ol>
+            <li>
+                <a href="{{ admin_home }}">{{ admin_title }}</a>
+            </li>{% if lister is defined and lister %}<li><a href="{{ admin_prefix }}/{{ lister.table }}">{{ lister.label }}</a></li>{% endif %}
+            <li>
+                <a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a>
+            </li>
+        </ol>
+    </nav>
+{% endblock breadcrumbs %}
+{% block page_title %}
+    <h1>Delete {{ count }} row{% if count != 1 %}s{% endif %}?</h1>
+{% endblock page_title %}
+{% block body %}
+    <form method="post" action="{{ admin_prefix }}/{{ model.table }}/__action">
+        {{ csrf_input | safe }}
+        <input type="hidden" name="action" value="delete_selected">
+        <input type="hidden" name="_list" value="{{ list_query }}">
+        {% for pk in selected %}<input type="hidden" name="_selected" value="{{ pk }}">{% endfor %}
+        <p>{% if count == 1 %}1 row{% else %}{{ count }} rows{% endif %} of {{ model.label_plural | default(value=model.name) }} will be deleted.{% if not soft %} This cannot be undone.{% endif %}</p>
+        {% if along %}<ul>{% for line in along %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+        <p class="action-row">
+            <button type="submit" class="btn btn-danger-solid">Delete {{ count }} row{% if count != 1 %}s{% endif %}</button>
+            <a class="btn btn-secondary" href="{{ list_url }}">Cancel</a>
+        </p>
+    </form>
+{% endblock body %}

@@ -14,6 +14,8 @@ des gaufres, encombrant sinon.
 |---|---|---|---|
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | « Se connecter avec *Votre App* » : d'autres applis utilisent les comptes de la vôtre | 0.1 | 0.97 |
 | [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Des tâches à heures fixes, gardées dans la base de données, avec des pages d'admin pour les voir et les modifier | 0.1 | 0.98 |
+| [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Modèles dynamiques : interroger, écrire et servir des tables que votre code ne connaît pas à la compilation | 0.1 | 0.99 |
+| [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry) | Traces, métriques et logs, envoyés à un collecteur OpenTelemetry | 0.1, pas encore publiée | 0.98 |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | Un éditeur de pages pour sites de contenu : arbre de pages, aperçu en direct, API headless | 0.5 | 0.69 |
 
 **Regardez d'abord la dernière colonne.** Un complément doit être fait pour la version de rustango de votre appli. Si les
@@ -48,11 +50,39 @@ exécution démarre une seule fois, même avec dix serveurs.
 
 ```toml
 [dependencies]
-rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+rustango-schedules = { version = "0.2", features = ["postgres", "admin-staff"] }
 ```
 
 Suivez le guide : [Planifications](schedules.md). **Une tâche à lancer une seule fois**, maintenant ou demain ? Aucun
 complément nécessaire : voir [Tâches d'arrière-plan](jobs.md).
+
+## rustango-dynmodels
+
+**Utilisez-la quand** vos clients créent leurs propres tables ou champs (« objets personnalisés »), ou quand votre appli
+doit travailler avec la table d'un autre programme. Elle lit les colonnes dans la base de données pendant que l'appli
+tourne. Ensuite vous filtrez, écrivez et servez la table en JSON, sans struct et sans SQL.
+
+```toml
+[dependencies]
+rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
+```
+
+Suivez le guide : [Modèles à l'exécution](runtime-models.md). **Vous connaissez les colonnes en écrivant le code ?** Aucun
+complément nécessaire : écrivez un [modèle](models.md) normal.
+
+## rustango-telemetry
+
+**Utilisez-la quand** vous voulez voir où passe le temps d'une requête lente, ou suivre une requête à travers plusieurs
+services. Elle envoie un enregistrement par requête, avec vos propres étapes dedans, et compte les requêtes et leur durée.
+Elle marche avec tout service de supervision qui parle OpenTelemetry, le langage commun pour cela.
+
+```toml
+[dependencies]
+rustango-telemetry = "0.1"
+```
+
+Suivez le guide : [Telemetry](https://rustango.com/docs/guides/telemetry) (en anglais). **Vous voulez seulement lire ce qui s'est passé ?** Aucun complément
+nécessaire : voir [Logging](logging.md).
 
 ## rustango-cms
 

@@ -132,10 +132,10 @@ pub(crate) fn is_central_host(host: &str) -> bool {
     matches!(sso_central_host(), Ok(Some(c)) if c.host().eq_ignore_ascii_case(host))
 }
 
-/// Plain (non-`Secure`) cookies only on the dev tier: without `Secure`
+/// Plain (non-`Secure`) cookies only on a dev tier: without `Secure`
 /// the `__Host-` prefix is lost and a sibling host could plant a cookie.
 pub(crate) fn cookies_ok() -> bool {
-    secure_cookies() || crate::env::tier_from_env() == "dev"
+    secure_cookies() || crate::env::is_dev_tier(&crate::env::tier_from_env())
 }
 
 /// Boot checks for central sign-in: a usable host that is not the apex,
@@ -500,8 +500,9 @@ fn origin_of(url: &str) -> Option<String> {
 }
 
 /// Where the hand-back goes: the host the sign-in began on when the
-/// registry lists it for this org, else the org's own link. Never the
-/// central `Host`, never a host another tenant routes.
+/// registry lists it for this org, or the apex when it began under the
+/// org's path prefix; else the org's own link. Never the central `Host`,
+/// never a host another tenant routes.
 async fn hand_back_origin(
     registry: &Pool,
     org: &Org,
@@ -517,6 +518,13 @@ async fn hand_back_origin(
         {
             return Some(start.begin.clone());
         }
+    }
+    let prefix = super::server::tenant_path_prefix(org.path_prefix.as_deref());
+    if !prefix.is_empty()
+        && super::routes::path_is_under(&start.login_path, prefix)
+        && crate::http::urls::normalize_host(&apex.get()).is_some_and(|a| a == host)
+    {
+        return Some(start.begin.clone());
     }
     let link = super::server::tenant_link(org, "", Some(authority), apex).ok()?;
     origin_of(&link)
@@ -732,8 +740,9 @@ async fn finish_central(
         return Err(Bounce::Expired);
     };
     let scope = crate::auth::sso::policy::org_throttle_scope(org);
+    let door = super::sso::login_door(org, start.purpose.signal_source(), parts);
     let attempt =
-        crate::auth::sso::policy::throttle_begin(&scope, &parts.extensions, &parts.headers)
+        crate::auth::sso::policy::throttle_begin(&scope, &door, &parts.extensions, &parts.headers)
             .await
             .map_err(|_| Bounce::Expired)?;
     // One callback per flow on every replica.
@@ -753,7 +762,7 @@ async fn finish_central(
     crate::sql::schema_alias::request_scope(
         seed,
         admit_central(
-            org, start, flow, code, state, parts, session, registry, &pool, slug, attempt,
+            org, start, flow, code, state, parts, session, registry, &pool, slug, attempt, &door,
         ),
     )
     .await
@@ -786,6 +795,7 @@ async fn admit_central(
     pool: &Pool,
     slug: &str,
     attempt: crate::auth::login_throttle::LoginAttempt,
+    door: &crate::auth::login_throttle::LoginDoor,
 ) -> Result<Finish, Bounce> {
     let central = match sso_central_host() {
         Ok(Some(c)) => c,
@@ -823,6 +833,7 @@ async fn admit_central(
         Err(e) => {
             tracing::warn!(target: "rustango::tenancy::sso", "central handshake: {e}");
             attempt.failed().await;
+            door.handshake_failed(&e).await;
             return Err(Bounce::Handshake);
         }
     };

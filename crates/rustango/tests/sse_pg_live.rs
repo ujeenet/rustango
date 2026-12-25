@@ -87,7 +87,7 @@ async fn a_publish_in_a_block_waits_for_the_commit() {
     rustango::sql::atomic(&pool, move |_tx| {
         Box::pin(async move {
             b.publish(&1, &"committed".to_owned()).await.unwrap();
-            Ok(())
+            Ok::<_, rustango::sql::ExecError>(())
         })
     })
     .await

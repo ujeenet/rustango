@@ -19,6 +19,8 @@ updates:
   - package-ecosystem: cargo
     directories:
       - /examples/showcase
+      - /examples/telemetry_demo
+      - /examples/warehouse_console
       - /crates/rustango/examples/admin_demo
       - /crates/rustango/examples/auth_demo
       - /crates/rustango/examples/cookbook_blog
@@ -44,6 +46,9 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 1
+    # Its version is the Rust version: the floor of the crate, raised by hand.
+    ignore:
+      - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:
         patterns: ["*"]

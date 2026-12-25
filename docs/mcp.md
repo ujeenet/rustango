@@ -67,7 +67,7 @@ MCP is the optional `mcp` feature (off by default). Turn it on:
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.98", features = ["mcp"] }
+rustango = { version = "0.99", features = ["mcp"] }
 ```
 
 It pulls in `tenancy` (agents/skills), `sse` (the notification stream),
@@ -141,7 +141,7 @@ under a prefix (conventionally `/mcp`):
 | `mcp::router(pool)` | single-tenant | your auth layer, or none on purpose | transport only (`initialize`/`ping`) |
 | `mcp::tenant_router()` | multi-tenant | your auth layer, or none on purpose | transport only (per-request pool) |
 
-`mcp::router(pool)` and `mcp::tenant_router()` check no agent token, so they return an `UnauthedMcpRouter`, not a `Router`. `.with_auth(..)`, `.with_custom_auth(..)` and `.allow_unauthenticated(..)` each turn it into the `Router`; nothing else mounts it. To mount one: mount one with `.with_auth(McpAuth::signed_in())` (or `McpAuth::superuser()`, `McpAuth::permission("codename")`), with `.with_custom_auth(layer, "what it checks")` for your own auth layer, or with `.allow_unauthenticated("reason")`. The last two log the reason. Either way only `initialize` and `ping` answer without an agent.
+`mcp::router(pool)` and `mcp::tenant_router()` check no agent token, so they return an `UnauthedMcpRouter`, not a `Router`. `.with_auth(..)`, `.with_custom_auth(..)` and `.allow_unauthenticated(..)` each turn it into the `Router`; nothing else mounts it. To mount one: mount one with `.with_auth(McpAuth::signed_in())` (or `McpAuth::superuser()`, `McpAuth::permission("codename")`), with `.with_custom_auth(layer, "what it checks")` for your own auth layer, or with `.allow_unauthenticated("reason")`. The last two log the reason. Either way only `initialize` and `ping` answer without an agent. `McpAuth` looks up the user of the request's tenant, so use it with `tenant_router()`. With `router(pool)` there is no tenant and it always answers `401`: use your own layer there.
 
 Tools require the **authed** path (an agent context), so production servers use
 `secure_tenant_router*`:
@@ -236,7 +236,7 @@ gets `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.98.0" },
+    "serverInfo": { "name": "rustango", "version": "0.99.0" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -479,6 +479,7 @@ honor cancellation via the `McpContext`.
 Each `tools/call` writes an audit-log entry with the tool name and its arguments.
 Values under sensitive keys (`password`, `token`, `secret`, …) are redacted.
 An audit failure only logs a warning; the call still runs.
+Rows the tool changes are logged under the same agent, as `mcp:agent:<id>`.
 
 ---
 

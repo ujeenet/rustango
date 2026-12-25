@@ -431,18 +431,77 @@ pub async fn has_perm(
         .has(codename))
 }
 
+// ------------------------------------------------------------------ Name limits
+
+/// The longest codename a grant takes, from the grant tables' `max_length`.
+#[must_use]
+pub fn max_codename_len() -> u32 {
+    limit(RolePermission::SCHEMA, "codename").min(limit(UserPermission::SCHEMA, "codename"))
+}
+
+/// The longest role name, from `Role.name`'s `max_length`.
+#[must_use]
+pub fn max_role_name_len() -> u32 {
+    limit(Role::SCHEMA, "name")
+}
+
+fn limit(model: &'static crate::core::ModelSchema, field: &str) -> u32 {
+    model
+        .field(field)
+        .and_then(|f| f.max_length)
+        .unwrap_or(u32::MAX)
+}
+
+/// Refuse a value longer than `model.field` holds before any read or
+/// write, so a revoke cannot pass as done and no backend cuts the name.
+fn fits(
+    model: &'static crate::core::ModelSchema,
+    field: &str,
+    value: &str,
+) -> Result<(), TenancyError> {
+    let Some(f) = model.field(field) else {
+        return Err(
+            crate::sql::ExecError::from(crate::core::QueryError::UnknownField {
+                model: model.name,
+                field: field.to_owned(),
+            })
+            .into(),
+        );
+    };
+    match crate::core::validate_value(model.name, f, &SqlValue::from(value.to_owned())) {
+        Ok(()) => Ok(()),
+        Err(crate::core::QueryError::MaxLengthExceeded { max, actual, .. }) => {
+            Err(GrantRefusal::TooLong {
+                model: model.name,
+                field: f.name,
+                max,
+                actual,
+            }
+            .into())
+        }
+        Err(e) => Err(crate::sql::ExecError::from(e).into()),
+    }
+}
+
+fn role_fits(name: &str, description: &str) -> Result<(), TenancyError> {
+    fits(Role::SCHEMA, "name", name)?;
+    fits(Role::SCHEMA, "description", description)
+}
+
 // ------------------------------------------------------------------ Role management (ORM-backed)
 
 /// Create a managed role and return its id, on every backend. For app code,
 /// seeds and the CLI: the role is the one [`get_or_create_role`] finds.
 ///
 /// # Errors
-/// A database error.
+/// [`GrantRefusal::TooLong`] for a name or description over its column, or a
+/// database error.
 pub async fn create_role(
     name: &str,
     description: &str,
     pool: &crate::sql::Pool,
 ) -> Result<RoleId, TenancyError> {
+    role_fits(name, description)?;
     if replaced(HolderKind::TenantUser) {
         return Err(GrantRefusal::ManagedElsewhere.into());
     }
@@ -465,6 +524,7 @@ pub async fn create_role(
 /// role leaves an audit row.
 ///
 /// # Errors
+/// * [`GrantRefusal::TooLong`] for a name or description over its column.
 /// * [`TenancyError::Exec`] on a failed read or insert.
 /// * [`TenancyError::Validation`] when the insert was ignored yet no role has
 ///   the name, e.g. a unique-key clash on another column.
@@ -473,6 +533,7 @@ pub async fn get_or_create_role(
     description: &str,
     pool: &crate::sql::Pool,
 ) -> Result<RoleId, TenancyError> {
+    role_fits(name, description)?;
     if replaced(HolderKind::TenantUser) {
         return Err(GrantRefusal::ManagedElsewhere.into());
     }
@@ -920,13 +981,15 @@ async fn user_perm_rows(
 /// anti-escalation rule; the grant leaves an audit row.
 ///
 /// # Errors
-/// [`TenancyError::GrantRefused`], or a database error.
+/// [`TenancyError::GrantRefused`], also [`GrantRefusal::TooLong`] for a
+/// codename over its column, or a database error.
 pub async fn grant_role_perm(
     by: Grantor,
     role_id: RoleId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
+    fits(RolePermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
     let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
@@ -976,13 +1039,15 @@ pub async fn grant_role_perm(
 /// as [`grant_role_perm`].
 ///
 /// # Errors
-/// [`TenancyError::GrantRefused`], or a database error.
+/// [`TenancyError::GrantRefused`], also [`GrantRefusal::TooLong`] for a
+/// codename over its column, or a database error.
 pub async fn revoke_role_perm(
     by: Grantor,
     role_id: RoleId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
+    fits(RolePermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
     let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
@@ -1171,7 +1236,8 @@ pub async fn remove_role(
 /// audited as [`grant_role_perm`]; a denial counts as a change too.
 ///
 /// # Errors
-/// [`TenancyError::GrantRefused`], or a database error.
+/// [`TenancyError::GrantRefused`], also [`GrantRefusal::TooLong`] for a
+/// codename over its column, or a database error.
 pub async fn set_user_perm(
     by: Grantor,
     user_id: UserId,
@@ -1179,6 +1245,7 @@ pub async fn set_user_perm(
     granted: bool,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
+    fits(UserPermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
     let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
@@ -1251,13 +1318,15 @@ pub async fn set_user_perm(
 /// Judged and audited as [`set_user_perm`].
 ///
 /// # Errors
-/// [`TenancyError::GrantRefused`], or a database error.
+/// [`TenancyError::GrantRefused`], also [`GrantRefusal::TooLong`] for a
+/// codename over its column, or a database error.
 pub async fn clear_user_perm(
     by: Grantor,
     user_id: UserId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
+    fits(UserPermission::SCHEMA, "codename", codename)?;
     let codename = codename.to_owned();
     let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
@@ -1556,42 +1625,34 @@ pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), Tena
 /// reserved codenames (e.g. `auth.access_cms_admin`).
 ///
 /// # Errors
-/// Driver / SQL failures from the INSERT.
+/// [`GrantRefusal::TooLong`] for a value over its column, or driver / SQL
+/// failures from the INSERT.
 pub async fn seed_reserved_codename(
     pool: &crate::sql::Pool,
     namespace: &str,
     codename: &str,
     display_name: &str,
 ) -> Result<(), TenancyError> {
-    let dialect = pool.dialect();
-    let perm_t = dialect.quote_ident("rustango_permissions");
-    let table_col = dialect.quote_ident("table_name");
-    let codename_col = dialect.quote_ident("codename");
-    let name_col = dialect.quote_ident("name");
-    let p1 = dialect.placeholder(1);
-    let p2 = dialect.placeholder(2);
-    let p3 = dialect.placeholder(3);
-    let conflict_tail = dialect.insert_on_conflict_skip(&[&table_col, &codename_col]);
-    let sql = format!(
-        "INSERT INTO {perm_t} ({table_col}, {codename_col}, {name_col}) \
-         VALUES ({p1}, {p2}, {p3}) \
-         {conflict_tail}"
-    );
-    crate::sql::raw_execute_pool(
-        &sql,
+    fits(Permission::SCHEMA, "perm_table", namespace)?;
+    fits(Permission::SCHEMA, "codename", codename)?;
+    fits(Permission::SCHEMA, "name", display_name)?;
+    // `(table_name, codename)` is the table's only unique key besides the id.
+    let query = InsertQuery::new(
+        Permission::SCHEMA,
+        vec!["table_name", "codename", "name"],
         vec![
             SqlValue::from(namespace.to_owned()),
             SqlValue::from(codename.to_owned()),
             SqlValue::from(display_name.to_owned()),
         ],
-        pool,
-    )
-    .await
-    .map_err(|e| {
-        TenancyError::Validation(format!(
-            "seed_reserved_codename: INSERT for `{codename}` failed: {e}"
-        ))
-    })?;
+    );
+    crate::sql::insert_or_ignore(&query, pool)
+        .await
+        .map_err(|e| {
+            TenancyError::Validation(format!(
+                "seed_reserved_codename: INSERT for `{codename}` failed: {e}"
+            ))
+        })?;
     Ok(())
 }
 

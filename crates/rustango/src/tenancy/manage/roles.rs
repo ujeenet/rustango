@@ -8,6 +8,7 @@
 use std::io::Write;
 
 use crate::auth::{permissions, User};
+use crate::cli_args::ArgError;
 use crate::core::tenant::Org;
 use crate::core::Column as _;
 use crate::sql::FetcherPool as _;
@@ -337,7 +338,7 @@ pub(super) async fn create_api_key_cmd<W: Write + Send, DB: TenantDb>(
                 .and_then(chrono::Duration::try_days)
                 .and_then(|d| chrono::Utc::now().checked_add_signed(d))
                 .ok_or_else(|| {
-                    TenancyError::Validation(format!(
+                    super::args::usage_error(format!(
                         "--expires-days expects a positive number of days, got `{raw}`"
                     ))
                 })
@@ -389,9 +390,12 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
                 return Ok(());
             }
             other => {
-                return Err(TenancyError::Validation(format!(
-                    "seed-permissions: unknown flag `{other}`"
-                )));
+                return Err(ArgError::unexpected(
+                    "seed-permissions",
+                    other,
+                    "seed-permissions [--slug <s>]",
+                )
+                .into());
             }
         }
     }

@@ -4,35 +4,14 @@ use crate::core::tenant::BackendKind;
 use crate::http::url_codec::{percent_decode_path as decode, url_encode};
 use crate::sql::server::ServerHost;
 
-use super::{LoginError, TenantLogin};
+use crate::sql::connect_diagnosis::{query_pairs, TLS_QUERY_KEYS};
 
-/// The TLS query keys sqlx reads for Postgres and MySQL: the only ones a
-/// URL rewritten for another database keeps.
-pub(crate) const TLS_QUERY_KEYS: &[&str] = &[
-    "sslmode",
-    "ssl-mode",
-    "sslrootcert",
-    "ssl-root-cert",
-    "sslca",
-    "ssl-ca",
-    "sslcert",
-    "ssl-cert",
-    "sslkey",
-    "ssl-key",
-];
+use super::{LoginError, TenantLogin};
 
 /// Query keys sqlx 0.9 lets override the URL's login, database or server.
 const ROUTING_QUERY_KEYS: &[&str] = &[
     "user", "password", "dbname", "host", "hostaddr", "port", "socket",
 ];
-
-/// Each `key=value` chunk of `query` with its decoded key.
-pub(crate) fn query_pairs(query: &str) -> impl Iterator<Item = (String, &str)> {
-    query.split('&').filter(|c| !c.is_empty()).map(|chunk| {
-        let key = chunk.split_once('=').map_or(chunk, |(k, _)| k);
-        (crate::http::url_codec::url_decode(key), chunk)
-    })
-}
 
 /// Why a URL is not a usable tenant URL.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

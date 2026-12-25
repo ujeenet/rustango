@@ -41,10 +41,16 @@ pub struct PoolTx<'a> {
 /// A driver connection a [`PoolTx`] can begin on.
 pub(crate) trait BeginTx {
     fn begin_tx(&mut self) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>>;
+
+    /// [`Self::begin_tx`] that takes SQLite's write lock at once: a deferred
+    /// transaction that reads first fails on a busy database, it does not wait.
+    fn begin_write_tx(
+        &mut self,
+    ) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>>;
 }
 
 macro_rules! begin_tx {
-    ($feature:literal, $conn:ty, $variant:ident) => {
+    ($feature:literal, $conn:ty, $variant:ident, $($write:tt)+) => {
         #[cfg(feature = $feature)]
         impl BeginTx for $conn {
             fn begin_tx(
@@ -52,12 +58,28 @@ macro_rules! begin_tx {
             ) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>> {
                 Box::pin(async move { Ok(TxConn::$variant(self.begin().await?)) })
             }
+
+            fn begin_write_tx(
+                &mut self,
+            ) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>> {
+                Box::pin(async move { Ok(TxConn::$variant(self.$($write)+.await?)) })
+            }
         }
     };
 }
-begin_tx!("postgres", crate::sql::DbConn<sqlx::Postgres>, Postgres);
-begin_tx!("mysql", crate::sql::DbConn<sqlx::MySql>, Mysql);
-begin_tx!("sqlite", crate::sql::DbConn<sqlx::Sqlite>, Sqlite);
+begin_tx!(
+    "postgres",
+    crate::sql::DbConn<sqlx::Postgres>,
+    Postgres,
+    begin()
+);
+begin_tx!("mysql", crate::sql::DbConn<sqlx::MySql>, Mysql, begin());
+begin_tx!(
+    "sqlite",
+    crate::sql::DbConn<sqlx::Sqlite>,
+    Sqlite,
+    begin_with("BEGIN IMMEDIATE")
+);
 
 /// What [`PoolTx::status`] found on the server.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +160,14 @@ impl<'a> PoolTx<'a> {
         Ok(Self::new(conn.begin_tx().await?, pool.clone()))
     }
 
+    /// [`Self::begin_on`] for writes, see [`BeginTx::begin_write_tx`].
+    pub(crate) async fn begin_write_on<C: BeginTx + ?Sized>(
+        conn: &'a mut C,
+        pool: &PoolId,
+    ) -> Result<Self, ExecError> {
+        Ok(Self::new(conn.begin_write_tx().await?, pool.clone()))
+    }
+
     /// The driver-typed transaction, to run sqlx queries on.
     pub fn conn(&mut self) -> &mut TxConn<'a> {
         &mut self.conn
@@ -169,7 +199,7 @@ impl<'a> PoolTx<'a> {
     /// Compile with this transaction's schema names.
     pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
         let d = self.dialect();
-        if !crate::sql::schema_alias::schema_aliases_configured() {
+        if !crate::sql::schema_alias::names_matter() {
             return f(d);
         }
         crate::sql::schema_alias::render_in(Some(self.schema_names()), || f(d))
@@ -292,8 +322,32 @@ impl<'a> PoolTx<'a> {
         if let TxConn::Sqlite(tx) = &mut self.conn {
             if let Ok(mut h) = (**tx).lock_handle().await {
                 h.remove_rollback_hook();
+                #[cfg(feature = "_dynmodels")]
+                h.remove_progress_handler();
             }
         }
+    }
+
+    /// Interrupt SQLite's statements from `end` on, until `over`: the rollback
+    /// hook sets it, so the next user of a dropped connection is not stopped.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) async fn interrupt_sqlite_at(
+        &mut self,
+        end: std::time::Instant,
+        over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), sqlx::Error> {
+        #[cfg(feature = "sqlite")]
+        #[allow(irrefutable_let_patterns)]
+        if let TxConn::Sqlite(tx) = &mut self.conn {
+            let go_on = move || {
+                over.load(std::sync::atomic::Ordering::SeqCst) || std::time::Instant::now() < end
+            };
+            // Often enough for rows with a long text.
+            (**tx).lock_handle().await?.set_progress_handler(500, go_on);
+        }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = (end, over);
+        Ok(())
     }
 
     /// Return the dialect for this transaction's backend — same

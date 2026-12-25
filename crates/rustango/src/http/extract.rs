@@ -42,7 +42,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> 
         let is_get = matches!(*req.method(), Method::GET | Method::HEAD);
         let axum::extract::RawForm(bytes) = axum::extract::RawForm::from_request(req, state)
             .await
-            .map_err(|r| ApiError::rejection(r.status(), &r.body_text()))?;
+            .map_err(|r| ApiError::refused_body(r.status(), &r.body_text()))?;
         // A body of the wrong shape is a 422 (a query string a 400), as `axum::Form` answers it.
         let status = if is_get {
             StatusCode::BAD_REQUEST
@@ -108,7 +108,7 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let axum::Json(value) = axum::Json::<serde_json::Value>::from_request(req, state)
             .await
-            .map_err(|r| ApiError::rejection(r.status(), &r.body_text()))?;
+            .map_err(|r| ApiError::refused_body(r.status(), &r.body_text()))?;
         reject_nul_json(&value)
             .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
         // A body of the wrong shape is a 422, as `axum::Json` answers it.
@@ -116,6 +116,15 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> 
             .map(Self)
             .map_err(|e| ApiError::rejection(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))
     }
+}
+
+/// `bytes` read the way [`Json`] reads a body: through a `Value`, so a
+/// repeated key keeps its last value. A gate that reads a body ahead of
+/// a `Json` handler must use this, or the two can see different fields.
+#[cfg(all(feature = "media", feature = "admin"))]
+pub(crate) fn json_body_as<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    serde_json::from_value(value).ok()
 }
 
 /// The same body and `Content-Type` as `axum::Json`, written into one `Vec`
@@ -164,6 +173,20 @@ mod tests {
         let res = form("application/json", "{}").await;
         assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(tag(&res).code(), "unsupported_media_type");
+    }
+
+    /// Not "Failed to buffer the request body: length limit exceeded".
+    #[tokio::test]
+    async fn a_too_large_body_is_said_in_plain_words() {
+        let mut req = post("application/x-www-form-urlencoded", "k=a");
+        *req.body_mut() = Body::new(http_body_util::Limited::new(Body::from("k=a"), 1));
+        let Err(res) = Form::<HashMap<String, String>>::from_request(req, &()).await else {
+            panic!("accepted");
+        };
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(tag(&res).code(), "payload_too_large");
+        let (_, body) = sent(res).await;
+        assert_eq!(body, "This is too large to send. Send less at once.");
     }
 
     #[tokio::test]

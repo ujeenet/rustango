@@ -8,6 +8,9 @@ use super::*;
 /// skipped. With `--with-manage-bin`, also writes `src/bin/manage.rs`
 /// with the standard single-tenant dispatcher boilerplate.
 pub(super) fn startapp<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        return Err(crate::cli_args::ArgError::help_text(&usage()).into());
+    }
     let mut iter = args.iter();
     let app_name = iter
         .next()

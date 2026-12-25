@@ -1067,7 +1067,10 @@ impl OrgResolver for ChainResolver {
         registry: &TenantRegistry,
     ) -> Result<Option<Arc<Org>>, TenancyError> {
         for resolver in &self.resolvers {
-            match resolver.resolve_shared_in(parts, registry).await? {
+            // This runs before the request timeout, and one lookup holds up
+            // every request for its host.
+            let found = resolver.resolve_shared_in(parts, registry);
+            match crate::sql::within(registry.pool(), found).await?? {
                 Some(org) => {
                     // The one funnel every request path goes through —
                     // extractors, tenant admin, operator console. Publish
@@ -1128,7 +1131,7 @@ fn host_of(headers: &http::HeaderMap, uri: &http::Uri) -> Option<String> {
 /// delaying recovery: at most one probe per second reaches a registry
 /// that is still down, and a registry that has come back is picked up
 /// within a second of the next request.
-const REGISTRY_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const REGISTRY_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// True when a recent registry lookup failed and the retry window has
 /// not elapsed.
@@ -1399,6 +1402,40 @@ mod tests {
         hit.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(chain.resolve_in(&parts, &registry).await.unwrap().is_none());
         assert!(hit.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A registry that never answers, as when its host is gone and the
+    /// connections stay open.
+    #[cfg(feature = "sqlite")]
+    struct Silent;
+
+    #[cfg(feature = "sqlite")]
+    #[async_trait]
+    impl OrgResolver for Silent {
+        async fn resolve(&self, _: &Parts, _: &Pool) -> Result<Option<Org>, TenancyError> {
+            std::future::pending().await
+        }
+    }
+
+    /// The lookup runs before the request timeout, so it has a limit of its own.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_lookup_on_a_silent_registry_ends_as_an_outage() {
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let limit = pool.acquire_timeout() + std::time::Duration::from_secs(5);
+        let (parts, ()) = http::Request::new(()).into_parts();
+        let chain = ChainResolver::new().push(Silent);
+        tokio::time::pause();
+        let found = chain.resolve(&parts, &pool);
+        let found = tokio::time::timeout(limit + std::time::Duration::from_secs(1), found)
+            .await
+            .expect("the lookup waits without a limit");
+        use crate::tenancy::extractors::TenantRejection;
+        let refused = TenantRejection::from(found.unwrap_err());
+        assert!(
+            matches!(refused, TenantRejection::Unavailable(_)),
+            "{refused:?}"
+        );
     }
 
     /// A cache hit shares the cached org: no copy of it per request.

@@ -178,7 +178,7 @@ impl PoolId {
 /// A pool's identity that does not keep it open: a cache of runtime
 /// models or of values must not hold an evicted tenant pool. The weak handle
 /// keeps the address from being reused, so `addr` still names one pool.
-#[cfg(any(feature = "dyn_models", feature = "cache"))]
+#[cfg(any(feature = "_dynmodels", feature = "cache"))]
 #[derive(Clone)]
 pub(crate) enum PoolRef {
     #[cfg(feature = "postgres")]
@@ -189,7 +189,7 @@ pub(crate) enum PoolRef {
     Sqlite(super::db_pool::WeakDbPool<sqlx::Sqlite>),
 }
 
-#[cfg(any(feature = "dyn_models", feature = "cache"))]
+#[cfg(any(feature = "_dynmodels", feature = "cache"))]
 impl PoolRef {
     pub(crate) fn of(pool: &Pool) -> Self {
         match pool {
@@ -214,13 +214,13 @@ impl PoolRef {
     }
 
     /// `true` when `pool` is a clone of this one.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn is(&self, pool: &Pool) -> bool {
         self.addr() == key_of(pool)
     }
 
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.addr() == other.addr()
@@ -293,7 +293,39 @@ pub(crate) fn checkout_check<DB: sqlx::Database>(
         )
 }
 
+/// Most time one step of the framework's own bookkeeping may take.
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `step` for [`STEP_TIMEOUT`] past the wait for a connection: a database that
+/// went silent with its connections open never answers.
+#[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+pub(crate) async fn within<T>(
+    pool: &Pool,
+    step: impl std::future::Future<Output = T>,
+) -> Result<T, super::ExecError> {
+    let limit = pool.acquire_timeout().saturating_add(STEP_TIMEOUT);
+    tokio::time::timeout(limit, step).await.map_err(|_| {
+        let late = format!("the database did not answer in {limit:?}");
+        let late = std::io::Error::new(std::io::ErrorKind::TimedOut, late);
+        super::ExecError::Driver(sqlx::Error::Io(late))
+    })
+}
+
 impl Pool {
+    /// The longest a caller waits for a connection.
+    #[cfg(any(feature = "jobs-postgres", feature = "tenancy"))]
+    pub(crate) fn acquire_timeout(&self) -> std::time::Duration {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => p.options().get_acquire_timeout(),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => p.options().get_acquire_timeout(),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(p) => p.options().get_acquire_timeout(),
+        }
+    }
+
     /// Connect from a URL. The scheme picks the backend and must be
     /// `postgres://`, `postgresql://`, `mysql://` or `sqlite:`, and
     /// its Cargo feature must be on.
@@ -529,9 +561,9 @@ impl Pool {
 
     /// Read connection details from environment variables and connect.
     /// See [`crate::env::database_url_from_env`] for the var resolution
-    /// order (`DATABASE_URL` takes precedence; otherwise assembled from
-    /// `DB_DRIVER` / `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD`
-    /// / `DB_NAME` / `DB_PARAMS`).
+    /// order: a complete set of `DB_DRIVER` / `DB_HOST` / `DB_PORT` /
+    /// `DB_USER` / `DB_PASSWORD` / `DB_NAME` / `DB_PARAMS`, else
+    /// `DATABASE_URL`.
     ///
     /// # Errors
     /// [`PoolError::Env`] when the env-var pass fails (missing required
@@ -1889,11 +1921,29 @@ pub(crate) enum TenantPlace {
 }
 
 /// A schema-mode tenant pool's schema, from its tag.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 pub(crate) fn tenant_schema_of(pool: &Pool) -> Option<String> {
     pool.with_role(|r| match r {
         #[cfg(feature = "postgres")]
         Some(PoolRole::Tenant(TenantPlace::Schema(s))) => Some(s.clone()),
+        _ => None,
+    })
+}
+
+/// The tenant a pool belongs to, from its tag: its schema or database. No tag
+/// tells a tenant's SQLite file from another, so each file counts as one.
+#[cfg(feature = "_dynmodels")]
+pub(crate) fn tenant_of(pool: &Pool) -> Option<String> {
+    #[cfg(feature = "sqlite")]
+    #[allow(irrefutable_let_patterns)]
+    if let Pool::Sqlite(p) = pool {
+        let options = p.connect_options();
+        return Some(format!("file {}", options.get_filename().display()));
+    }
+    pool.with_role(|r| match r {
+        #[cfg(feature = "postgres")]
+        Some(PoolRole::Tenant(TenantPlace::Schema(s))) => Some(format!("schema {s}")),
+        Some(PoolRole::Tenant(TenantPlace::Database(d))) => Some(format!("database {d}")),
         _ => None,
     })
 }

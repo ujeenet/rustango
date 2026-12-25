@@ -4,8 +4,8 @@
 //! ## Why this exists
 //!
 //! The integration suite is shaped by dialect rather than by feature.
-//! Of 213 `*_sqlite_live.rs` files, 17 stems have a sibling
-//! file for another backend and **195 have no MySQL or PG counterpart at
+//! Of 214 `*_sqlite_live.rs` files, 17 stems have a sibling
+//! file for another backend and **196 have no MySQL or PG counterpart at
 //! all** — not because those features are SQLite-only, but because
 //! writing the second and third copy by hand costs more than it returns.
 //! The `orm_*` scenario files already solved this for eight features;
@@ -117,6 +117,8 @@ impl Backend {
     /// skip is what let 66 suites pass against nothing (#1440). The
     /// message carries the URL and the driver's own error.
     pub async fn pool(self) -> Option<Pool> {
+        #[cfg(feature = "tenancy")]
+        super::skip_purge_settle();
         match self {
             #[cfg(feature = "postgres")]
             Backend::Postgres => {
@@ -509,6 +511,8 @@ pub async fn pg_extension(pool: &Pool, name: &str) -> bool {
 /// nextest each slot runs on its own database.
 #[must_use]
 pub fn live_lock() -> &'static tokio::sync::Mutex<()> {
+    #[cfg(feature = "tenancy")]
+    super::skip_purge_settle();
     static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     M.get_or_init(|| tokio::sync::Mutex::new(()))
 }

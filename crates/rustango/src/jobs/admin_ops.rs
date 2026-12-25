@@ -1,25 +1,31 @@
 //! What the admin's Jobs page reads and changes in one database's job tables.
 //!
-//! Raw SQL for the job tables, which have no model; the history alone is read
-//! through its own. The shape of the tables is read on every call, never
-//! cached: one tenant admin router serves every tenant.
+//! The shape of the tables is read on every call, never cached: one tenant
+//! admin router serves every tenant.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use super::pg::{as_text, id_marks, local_now, whole_micros, Carried, CARRIED};
+use super::pg::{local_now, whole_micros, Carried, CARRIED};
 use super::run_list::{self, JobRun, RunFilter, RunSummary};
-use super::runs::{RunOutcome, RunRow, RUNS};
+use super::runs::{RunOutcome, RunRow};
+use super::tables::{
+    self, as_text, carried_columns, exactly, filter, is, is_null, matching, not_null, null_of,
+    order, FAILED, JOBS,
+};
 use super::JobId;
-use crate::core::{FieldType, SelectQuery, SqlValue};
-use crate::sql::{DialectKind, ExecError, Pool};
+use crate::core::{
+    case, funcs, DeleteQuery, Expr, FieldType, LockMode, Model as _, ModelSchema, Op, OrderItem,
+    RowChange, SelectQuery, SqlValue, WhereExpr, F,
+};
+use crate::sql::{Cancel, DialectKind, ExecError, Pool, PoolTx};
 
 /// The live table: waiting and running jobs.
-pub(crate) const LIVE: &str = "rustango_jobs";
+pub(crate) const LIVE: &str = JOBS.table;
 /// The dead table.
-pub(crate) const DEAD: &str = "rustango_jobs_failed";
+pub(crate) const DEAD: &str = FAILED.table;
 
 /// Rows on one page.
 pub(crate) const PAGE_SIZE: usize = 50;
@@ -136,11 +142,11 @@ impl Shape {
     /// tables: one catalog read when the first is missing. Never another
     /// schema's tables.
     pub(crate) async fn read(pool: &Pool) -> Result<Option<Self>, ExecError> {
-        let live = super::pg::live_column_types(pool, LIVE).await?;
+        let live = crate::sql::column_types(pool, LIVE).await?;
         if live.is_empty() {
             return Ok(None);
         }
-        let dead = super::pg::live_column_types(pool, DEAD).await?;
+        let dead = crate::sql::column_types(pool, DEAD).await?;
         if dead.is_empty() {
             return Ok(None);
         }
@@ -164,45 +170,30 @@ impl Shape {
     }
 
     /// `col` of `view`'s table, or a typed NULL when the table lacks it.
-    fn col_or_null(
-        &self,
-        d: &dyn crate::sql::Dialect,
-        view: JobsView,
-        col: &str,
-        ty: FieldType,
-    ) -> String {
+    fn col_or_null(&self, view: JobsView, col: &'static str, ty: FieldType) -> Expr {
         if self.has(view, col) {
-            col.to_owned()
+            F(col).into()
         } else {
-            null_of(d, ty)
+            null_of(ty)
         }
     }
 
     /// When a live row's run began, or a typed NULL.
-    fn started_or_null(&self, d: &dyn crate::sql::Dialect, view: JobsView) -> String {
+    fn started_or_null(&self, view: JobsView) -> Expr {
         match view {
-            JobsView::Dead => null_of(d, FieldType::DateTime),
-            _ => self.col_or_null(d, view, "started_at", FieldType::DateTime),
+            JobsView::Dead => null_of(FieldType::DateTime),
+            _ => self.col_or_null(view, "started_at", FieldType::DateTime),
         }
     }
 
     /// `col` as text, or a typed NULL.
-    fn text_or_null(&self, d: &dyn crate::sql::Dialect, view: JobsView, col: &str) -> String {
+    fn text_or_null(&self, view: JobsView, col: &'static str) -> Expr {
         if self.has(view, col) {
-            as_text(d, col)
+            as_text(F(col).into())
         } else {
-            null_of(d, FieldType::String)
+            null_of(FieldType::String)
         }
     }
-}
-
-fn null_of(d: &dyn crate::sql::Dialect, ty: FieldType) -> String {
-    format!("CAST(NULL AS {})", d.cast_type(ty).unwrap_or("TEXT"))
-}
-
-/// `SELECT`, with MySQL's and MariaDB's time limit for a list read.
-fn select(d: &dyn crate::sql::Dialect) -> String {
-    crate::sql::limited_select_keyword(d, LIST_TIME_LIMIT)
 }
 
 /// Where a job stands, each with its table and an index for its order.
@@ -234,11 +225,11 @@ impl JobsView {
         Self::ALL.into_iter().find(|v| v.slug() == slug)
     }
 
-    fn table(self) -> &'static str {
+    fn table(self) -> &'static ModelSchema {
         match self {
-            Self::Waiting | Self::Running => LIVE,
-            Self::Dead => DEAD,
-            Self::History => RUNS,
+            Self::Waiting | Self::Running => &JOBS,
+            Self::Dead => &FAILED,
+            Self::History => RunRow::SCHEMA,
         }
     }
 
@@ -252,12 +243,13 @@ impl JobsView {
         }
     }
 
-    fn state(self) -> &'static str {
+    fn state(self) -> WhereExpr {
         match self {
-            Self::Waiting => "locked_at IS NULL",
-            Self::Running => "locked_at IS NOT NULL",
-            Self::Dead => "failed_at IS NOT NULL",
-            Self::History => "id > 0",
+            Self::Waiting => is_null("locked_at"),
+            Self::Running => not_null("locked_at"),
+            Self::Dead => not_null("failed_at"),
+            // Every run: it reads by its own id.
+            Self::History => not_null("id"),
         }
     }
 
@@ -287,12 +279,12 @@ impl JobsView {
         }
     }
 
-    fn order(self) -> String {
-        let dir = if self.descending() { " DESC" } else { "" };
+    fn order(self) -> Vec<OrderItem> {
+        let desc = self.descending();
         if self == Self::History {
-            return format!("id{dir}");
+            return order([("id", desc)]);
         }
-        format!("{at}{dir}, id{dir}", at = self.at())
+        order([(self.at(), desc), ("id", desc)])
     }
 }
 
@@ -317,36 +309,25 @@ impl Cursor {
         })
     }
 
-    /// ` AND a >= ? AND (a > ? OR id > ?)` (mirrored when descending): the
-    /// range uses the time's index, `id` only breaks ties. Binds in text order.
-    fn and(
-        self,
-        view: JobsView,
-        d: &dyn crate::sql::Dialect,
-        first: usize,
-    ) -> (String, Vec<SqlValue>) {
+    /// `a >= ? AND (a > ? OR id > ?)` (mirrored when descending): the range
+    /// uses the time's index, `id` only breaks ties.
+    fn after(self, view: JobsView) -> Vec<WhereExpr> {
         if view == JobsView::History {
-            let sql = format!(" AND id < {}", d.placeholder(first));
-            return (sql, vec![SqlValue::I64(self.id)]);
+            return vec![filter("id", Op::Lt, self.id)];
         }
         let (wide, strict) = if view.descending() {
-            ("<=", "<")
+            (Op::Lte, Op::Lt)
         } else {
-            (">=", ">")
+            (Op::Gte, Op::Gt)
         };
         let at = view.at();
-        let sql = format!(
-            " AND {at} {wide} {p1} AND ({at} {strict} {p2} OR id {strict} {p3})",
-            p1 = d.placeholder(first),
-            p2 = d.placeholder(first + 1),
-            p3 = d.placeholder(first + 2),
-        );
-        let binds = vec![
-            SqlValue::DateTime(self.at),
-            SqlValue::DateTime(self.at),
-            SqlValue::I64(self.id),
-        ];
-        (sql, binds)
+        vec![
+            filter(at, wide, self.at),
+            WhereExpr::Or(vec![
+                filter(at, strict, self.at),
+                filter("id", strict, self.id),
+            ]),
+        ]
     }
 }
 
@@ -428,14 +409,10 @@ pub(crate) async fn list(
     // take the limit in each statement; SQLite has none.
     if pool.dialect().kind() == DialectKind::Postgres && !crate::sql::in_block(pool) {
         let (shape, q) = (shape.clone(), q.clone());
-        return crate::sql::atomic(pool, move |tx| {
+        let opts = crate::sql::AtomicOptions::new().read_only_within(LIST_TIME_LIMIT);
+        return crate::sql::atomic_with(pool, opts, move |tx| {
             Box::pin(async move {
                 let mut tx = tx.lock().await?;
-                crate::sql::raw_execute_on("SET TRANSACTION READ ONLY", Vec::new(), &mut *tx)
-                    .await?;
-                let ms = LIST_TIME_LIMIT.as_millis();
-                let limit = format!("SET LOCAL statement_timeout = {ms}");
-                crate::sql::raw_execute_on(&limit, Vec::new(), &mut *tx).await?;
                 list_on(Reader::Tx(&mut tx), &shape, &q, cap).await
             })
         })
@@ -447,18 +424,12 @@ pub(crate) async fn list(
 /// Where a list reads: PG's guarded transaction, else the pool.
 enum Reader<'a, 't> {
     Pool(&'a Pool),
-    Tx(&'a mut crate::sql::PoolTx<'t>),
+    Tx(&'a mut PoolTx<'t>),
 }
 
 impl Reader<'_, '_> {
-    fn dialect(&self) -> &'static dyn crate::sql::Dialect {
-        match self {
-            Self::Pool(pool) => pool.dialect(),
-            Self::Tx(tx) => tx.dialect(),
-        }
-    }
-
-    async fn rows<T>(&mut self, sql: &str, binds: Vec<SqlValue>) -> Result<Vec<T>, ExecError>
+    /// The rows `read` finds, under the list's time limit.
+    async fn rows<T>(&mut self, mut read: SelectQuery) -> Result<Vec<T>, ExecError>
     where
         T: crate::sql::MaybePgFromRow
             + crate::sql::MaybeMyFromRow
@@ -466,19 +437,30 @@ impl Reader<'_, '_> {
             + Send
             + Unpin,
     {
+        read.run_time_limit = Some(LIST_TIME_LIMIT);
         match self {
-            Self::Pool(pool) => crate::sql::raw_query_pool(sql, binds, pool).await,
-            Self::Tx(tx) => crate::sql::raw_query_tx(sql, binds, tx).await,
+            Self::Pool(pool) => crate::sql::select_rows_on(&read, *pool).await,
+            Self::Tx(tx) => crate::sql::select_rows_on(&read, &mut **tx).await,
         }
     }
 
-    /// The runs `read` finds, under the list's time limit.
-    async fn runs(&mut self, mut read: SelectQuery) -> Result<Vec<JobRun>, ExecError> {
-        read.run_time_limit = Some(LIST_TIME_LIMIT);
-        let rows: Vec<RunRow> = match self {
-            Self::Pool(pool) => crate::sql::select_rows_on(&read, *pool).await?,
-            Self::Tx(tx) => crate::sql::select_rows_on(&read, &mut **tx).await?,
+    /// How many rows `of` finds, up to `cap`, under the same limit.
+    async fn count(
+        &mut self,
+        mut of: SelectQuery,
+        cap: crate::sql::row_total::CountCap,
+    ) -> Result<crate::sql::row_total::RowTotal, ExecError> {
+        of.run_time_limit = Some(LIST_TIME_LIMIT);
+        let counted = cap.bounded(of.computed(Vec::new()));
+        let n = match self {
+            Self::Pool(pool) => crate::sql::count_rows_on(*pool, &counted).await?,
+            Self::Tx(tx) => crate::sql::count_rows_on(&mut **tx, &counted).await?,
         };
+        Ok(cap.total(n))
+    }
+
+    async fn runs(&mut self, read: SelectQuery) -> Result<Vec<JobRun>, ExecError> {
+        let rows: Vec<RunRow> = self.rows(read).await?;
         Ok(run_list::runs_of_rows(rows))
     }
 
@@ -495,32 +477,26 @@ impl Reader<'_, '_> {
 }
 
 /// The light read of the list: own id, time, type, queue and a run's outcome,
-/// in index order. Raw for the history too: one text serves every view.
-fn window_sql(
-    d: &dyn crate::sql::Dialect,
-    shape: &Shape,
-    q: &ListQuery,
-    limit: usize,
-) -> (String, Vec<SqlValue>) {
+/// in index order.
+fn window(shape: &Shape, q: &ListQuery, limit: usize) -> SelectQuery {
     let view = q.view;
-    let (after, binds) = q
-        .after
-        .map_or((String::new(), Vec::new()), |c| c.and(view, d, 1));
-    let sql = format!(
-        "{select} id, {at}, name, {queue}, {outcome} FROM {table} WHERE {state}{after} ORDER BY {order} LIMIT {limit}",
-        select = select(d),
-        at = view.at(),
-        queue = shape.col_or_null(d, view, "queue_name", FieldType::String),
-        outcome = if view == JobsView::History {
-            "outcome".to_owned()
-        } else {
-            null_of(d, FieldType::String)
-        },
-        table = view.table(),
-        state = view.state(),
-        order = view.order(),
-    );
-    (sql, binds)
+    let mut all = vec![view.state()];
+    all.extend(q.after.into_iter().flat_map(|c| c.after(view)));
+    let outcome = if view == JobsView::History {
+        F("outcome").into()
+    } else {
+        null_of(FieldType::String)
+    };
+    let mut window = matching(view.table(), all).computed(vec![
+        F("id").into(),
+        F(view.at()).into(),
+        F("name").into(),
+        shape.col_or_null(view, "queue_name", FieldType::String),
+        outcome,
+    ]);
+    window.order_by = view.order();
+    window.limit = i64::try_from(limit).ok();
+    window
 }
 
 async fn list_on(
@@ -529,13 +505,11 @@ async fn list_on(
     q: &ListQuery,
     cap: crate::sql::row_total::CountCap,
 ) -> Result<ListPage, ExecError> {
-    let d = on.dialect();
     let view = q.view;
     let filtered = q.filtered();
     let limit = if filtered { WINDOW } else { PAGE_SIZE + 1 };
-    let (sql, binds) = window_sql(d, shape, q, limit);
     type Light = (i64, DateTime<Utc>, String, Option<String>, Option<String>);
-    let window: Vec<Light> = on.rows(&sql, binds).await?;
+    let window: Vec<Light> = on.rows(window(shape, q, limit)).await?;
     let read = window.len();
     // Exact, as a handler is looked up; MySQL's collation would not be.
     let hits: Vec<&Light> = window
@@ -566,22 +540,22 @@ async fn list_on(
     let rows = if shown.is_empty() || view == JobsView::History {
         Vec::new()
     } else {
-        let sql = format!(
-            "{select} id, {job}, created_at, name, {queue}, {attempts}, {max}, {at}, {started}, \
-             SUBSTR({error}, 1, {ERROR_PREVIEW}) \
-             FROM {table} WHERE id IN ({marks}) ORDER BY {order}",
-            select = select(d),
-            job = view.job_id(),
-            queue = shape.col_or_null(d, view, "queue_name", FieldType::String),
-            attempts = view.attempts(),
-            max = shape.col_or_null(d, view, "max_attempts", FieldType::I32),
-            at = view.at(),
-            started = shape.started_or_null(d, view),
-            error = view.error(),
-            table = view.table(),
-            marks = id_marks(d, shown.len()),
-            order = view.order(),
-        );
+        let ids = shown.iter().copied().map(SqlValue::I64).collect();
+        let shown = filter("id", Op::In, SqlValue::List(ids));
+        let preview = i32::try_from(ERROR_PREVIEW).unwrap_or(i32::MAX);
+        let mut full = matching(view.table(), vec![shown]).computed(vec![
+            F("id").into(),
+            F(view.job_id()).into(),
+            F("created_at").into(),
+            F("name").into(),
+            shape.col_or_null(view, "queue_name", FieldType::String),
+            F(view.attempts()).into(),
+            shape.col_or_null(view, "max_attempts", FieldType::I32),
+            F(view.at()).into(),
+            shape.started_or_null(view),
+            funcs::substr(F(view.error()), 1, preview),
+        ]);
+        full.order_by = view.order();
         type Full = (
             i64,
             i64,
@@ -594,8 +568,7 @@ async fn list_on(
             Option<DateTime<Utc>>,
             Option<String>,
         );
-        let binds = shown.iter().copied().map(SqlValue::I64).collect();
-        let full: Vec<Full> = on.rows(&sql, binds).await?;
+        let full: Vec<Full> = on.rows(full).await?;
         full.into_iter()
             .map(
                 |(_, job, created, name, queue, attempts, max, at, started_at, error)| ListRow {
@@ -612,20 +585,12 @@ async fn list_on(
             .collect()
     };
     let mut counts = Vec::with_capacity(JobsView::ALL.len());
-    // Raw for the history too: one text serves every view.
     for v in shape.views() {
-        let sql = format!(
-            "{select} COUNT(*) FROM (SELECT 1 AS one FROM {table} WHERE {state} LIMIT {probe}) counted",
-            select = select(d),
-            table = v.table(),
-            state = v.state(),
-            probe = cap.probe_limit(),
-        );
-        let n: Vec<(i64,)> = on.rows(&sql, Vec::new()).await?;
-        counts.push((v, cap.total(n.first().map_or(0, |r| r.0))));
+        let all = matching(v.table(), vec![v.state()]);
+        counts.push((v, on.count(all, cap).await?));
     }
     let summary = if view == JobsView::History {
-        Some(history_summary(&mut on, &select(d)).await?)
+        Some(history_summary(&mut on).await?)
     } else {
         None
     };
@@ -640,18 +605,13 @@ async fn list_on(
     })
 }
 
-async fn history_summary(
-    on: &mut Reader<'_, '_>,
-    select: &str,
-) -> Result<HistorySummary, ExecError> {
+async fn history_summary(on: &mut Reader<'_, '_>) -> Result<HistorySummary, ExecError> {
     let types = on.summary(run_list::latest(SUMMARY_RUNS)).await?;
     let waiting = JobsView::Waiting;
-    let sql = format!(
-        "{select} run_at FROM {LIVE} WHERE {} ORDER BY {} LIMIT 1",
-        waiting.state(),
-        waiting.order()
-    );
-    let oldest: Vec<(DateTime<Utc>,)> = on.rows(&sql, Vec::new()).await?;
+    let mut first = matching(waiting.table(), vec![waiting.state()]).projection(vec!["run_at"]);
+    first.order_by = waiting.order();
+    first.limit = Some(1);
+    let oldest: Vec<(DateTime<Utc>,)> = on.rows(first).await?;
     Ok(HistorySummary {
         types,
         oldest_due: oldest.first().map(|r| r.0),
@@ -730,25 +690,13 @@ pub(crate) async fn lease_cutoff(pool: &Pool) -> Result<DateTime<Utc>, ExecError
     Ok(super::pg::db_now(pool).await? - age)
 }
 
-/// `WHERE <id> = ? AND created_at = ?` (or `IS NULL`) from placeholder 1.
-fn key_where(d: &dyn crate::sql::Dialect, id_col: &str, key: Key) -> (String, Vec<SqlValue>) {
-    match key.1 {
-        Some(at) => (
-            format!(
-                " WHERE {id_col} = {} AND created_at = {}",
-                d.placeholder(1),
-                d.placeholder(2)
-            ),
-            vec![SqlValue::I64(key.0), SqlValue::DateTime(at)],
-        ),
-        None => (
-            format!(
-                " WHERE {id_col} = {} AND created_at IS NULL",
-                d.placeholder(1)
-            ),
-            vec![SqlValue::I64(key.0)],
-        ),
-    }
+/// The rows of `key`'s job, by the column that holds its id.
+fn of_key(id_col: &'static str, key: Key) -> Vec<WhereExpr> {
+    let queued = match key.1 {
+        Some(at) => is("created_at", at),
+        None => is_null("created_at"),
+    };
+    vec![is(id_col, key.0), queued]
 }
 
 /// A job's row id and enqueue time, from [`JobId::parse`].
@@ -761,7 +709,6 @@ pub(crate) async fn detail(
     shape: &Shape,
     key: Key,
 ) -> Result<Option<JobDetail>, ExecError> {
-    let d = pool.dialect();
     type Row = (
         i64,
         Option<DateTime<Utc>>,
@@ -788,33 +735,34 @@ pub(crate) async fn detail(
     };
     for &view in views {
         let dead = view == JobsView::Dead;
-        let (time, lock) = if dead {
-            (
-                null_of(d, FieldType::DateTime),
-                null_of(d, FieldType::DateTime),
-            )
-        } else {
-            ("run_at".to_owned(), "locked_at".to_owned())
+        // A column only one of the two tables has.
+        let only = |here: bool, col: &'static str, ty| {
+            if here {
+                F(col).into()
+            } else {
+                null_of(ty)
+            }
         };
-        let (filter, binds) = key_where(d, view.job_id(), key);
-        let sql = format!(
-            "SELECT {job}, created_at, name, {payload}, {attempts}, {max}, {time}, {lock}, {by}, {failed}, \
-             {error}, {context}, {queue}, {unique}, id, {started} FROM {table}{filter}",
-            job = view.job_id(),
-            payload = as_text(d, "payload"),
-            attempts = view.attempts(),
-            max = shape.col_or_null(d, view, "max_attempts", FieldType::I32),
-            by = if dead { null_of(d, FieldType::String) } else { "locked_by".to_owned() },
-            failed = if dead { "failed_at".to_owned() } else { null_of(d, FieldType::DateTime) },
-            error = view.error(),
-            context = shape.text_or_null(d, view, "context"),
-            queue = shape.col_or_null(d, view, "queue_name", FieldType::String),
-            unique = shape.col_or_null(d, view, "unique_key", FieldType::String),
-            started = shape.started_or_null(d, view),
-            table = view.table(),
-        );
-        let rows: Vec<Row> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
-        if let Some(r) = rows.into_iter().next() {
+        let job = matching(view.table(), of_key(view.job_id(), key)).computed(vec![
+            F(view.job_id()).into(),
+            F("created_at").into(),
+            F("name").into(),
+            as_text(F("payload").into()),
+            F(view.attempts()).into(),
+            shape.col_or_null(view, "max_attempts", FieldType::I32),
+            only(!dead, "run_at", FieldType::DateTime),
+            only(!dead, "locked_at", FieldType::DateTime),
+            only(!dead, "locked_by", FieldType::String),
+            only(dead, "failed_at", FieldType::DateTime),
+            F(view.error()).into(),
+            shape.text_or_null(view, "context"),
+            shape.col_or_null(view, "queue_name", FieldType::String),
+            shape.col_or_null(view, "unique_key", FieldType::String),
+            F("id").into(),
+            shape.started_or_null(view),
+        ]);
+        let found: Vec<Row> = crate::sql::select_rows_on(&job, pool).await?;
+        if let Some(r) = found.into_iter().next() {
             let found = match (dead, r.7.is_some()) {
                 (true, _) => Found::Dead,
                 (false, true) => Found::Running,
@@ -856,17 +804,17 @@ pub(crate) enum Cancelled {
 /// Drop a waiting job of any queue. A claim racing it wins or loses whole:
 /// PG rechecks the row, MySQL's claim holds its row lock, SQLite has one writer.
 pub(crate) async fn cancel(pool: &Pool, key: Key) -> Result<Cancelled, ExecError> {
-    let d = pool.dialect();
     if key.1.is_none() {
         return Ok(Cancelled::Gone);
     }
-    let (filter, binds) = key_where(d, "id", key);
-    let sql = format!("DELETE FROM {LIVE}{filter} AND locked_at IS NULL");
-    if crate::sql::raw_write(pool, &sql, binds.clone()).await? > 0 {
+    let mut waiting = of_key("id", key);
+    waiting.push(is_null("locked_at"));
+    let waiting = DeleteQuery::new(&JOBS, WhereExpr::And(waiting));
+    if crate::sql::delete_pool(&waiting, pool).await? > 0 {
         return Ok(Cancelled::Done);
     }
-    let sql = format!("SELECT id FROM {LIVE}{filter}");
-    let still: Vec<(i64,)> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+    let still = matching(&JOBS, of_key("id", key)).projection(vec!["id"]);
+    let still: Vec<(i64,)> = crate::sql::select_rows_on(&still, pool).await?;
     Ok(if still.is_empty() {
         Cancelled::Gone
     } else {
@@ -883,32 +831,29 @@ pub(crate) async fn delete(
     job: &JobDetail,
     cutoff: DateTime<Utc>,
 ) -> Result<bool, ExecError> {
-    let d = pool.dialect();
-    let row = SqlValue::I64(job.row);
-    let (sql, binds) = if job.found == Found::Dead {
-        (
-            format!("DELETE FROM {DEAD} WHERE id = {}", d.placeholder(1)),
-            vec![row],
-        )
+    let row = is("id", job.row);
+    let gone = if job.found == Found::Dead {
+        DeleteQuery::new(&FAILED, row)
     } else {
-        (
-            format!(
-                "DELETE FROM {LIVE} WHERE id = {} AND attempt >= max_attempts \
-                 AND (locked_at IS NULL OR locked_at <= {})",
-                d.placeholder(1),
-                d.placeholder(2)
-            ),
-            vec![row, SqlValue::DateTime(cutoff)],
-        )
+        let spent = WhereExpr::ExprCompare {
+            lhs: F("attempt").into(),
+            op: Op::Gte,
+            rhs: F("max_attempts").into(),
+        };
+        let unheld = WhereExpr::Or(vec![
+            is_null("locked_at"),
+            filter("locked_at", Op::Lte, cutoff),
+        ]);
+        DeleteQuery::new(&JOBS, WhereExpr::And(vec![row, spent, unheld]))
     };
     if !shape.runs {
-        return Ok(crate::sql::raw_write(pool, &sql, binds).await? > 0);
+        return Ok(crate::sql::delete_pool(&gone, pool).await? > 0);
     }
     let blank = run_list::forget(key);
     crate::sql::atomic(pool, move |tx| {
         Box::pin(async move {
             let mut tx = tx.lock().await?;
-            if crate::sql::raw_execute_tx(&sql, binds, &mut tx).await? == 0 {
+            if crate::sql::delete_tx(&gone, &mut tx).await? == 0 {
                 return Ok(false);
             }
             crate::sql::update_tx(&blank, &mut tx).await?;
@@ -945,7 +890,6 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
     let Some(created) = key.1 else {
         return Ok(Retried::NoEnqueueTime);
     };
-    let d = pool.dialect();
     // Optional columns both tables have are copied; one only the dead table
     // has must be empty, or the job would run without its queue, key or limit.
     let stranded: Vec<&'static str> = CARRIED
@@ -953,71 +897,35 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
         .copied()
         .filter(|c| shape.dead.contains_key(*c) && !shape.live.contains_key(*c))
         .collect();
-    let (filter, key_binds) = key_where(d, "job_id", (key.0, Some(created)));
     let keeps_budget = shape.live.contains_key("budget");
     // Read after the lock, not filtered on: a row purged meanwhile is gone.
-    let mut arms: String = stranded
-        .iter()
-        .map(|c| format!(" WHEN {c} IS NOT NULL THEN '{c}'"))
-        .collect();
+    let mut arms: Vec<(&'static str, &'static str)> = stranded.iter().map(|c| (*c, *c)).collect();
     // The next retry would take the raised `max_attempts` for the budget.
     if !keeps_budget && shape.dead.contains_key("max_attempts") {
-        arms.push_str(" WHEN max_attempts IS NOT NULL THEN 'budget'");
+        arms.push(("max_attempts", "budget"));
     }
     let filled = if arms.is_empty() {
-        null_of(d, FieldType::String)
+        null_of(FieldType::String)
     } else {
-        format!("CASE{arms} END")
+        arms.iter()
+            .fold(case(), |filled, (col, named)| {
+                filled.when(not_null(col), *named)
+            })
+            .build()
     };
-    let lock = d.update_lock_suffix().unwrap_or("");
+    let check = matching(&FAILED, of_key("job_id", (key.0, Some(created)))).projection(vec!["id"]);
     // Locked by primary key only: a lock taken through the `job_id` index
     // deadlocks a purge on MySQL, which locks the row before its index entries.
-    let read = format!(
-        "SELECT id, attempts, {max}, {budget}, name, {unique}, {filled} FROM {DEAD} WHERE id = {p1}{lock}",
-        p1 = d.placeholder(1),
-        max = shape.col_or_null(d, JobsView::Dead, "max_attempts", FieldType::I32),
-        budget = shape.col_or_null(d, JobsView::Dead, "budget", FieldType::I32),
-        unique = shape.col_or_null(d, JobsView::Dead, "unique_key", FieldType::String),
-    );
-    let check = format!("SELECT id FROM {DEAD}{filter}");
-    let mut cols = vec![
-        "id",
-        "name",
-        "payload",
-        "attempt",
-        "max_attempts",
-        "run_at",
-        "created_at",
-        "last_error",
-    ];
-    let mut select_list: Vec<String> = ["job_id", "name", "payload", "attempts"]
-        .map(str::to_owned)
-        .to_vec();
-    select_list.extend([d.placeholder(1), d.placeholder(2)]);
-    select_list.extend(["created_at", "error"].map(str::to_owned));
+    let read = matching(&FAILED, Vec::new()).computed(vec![
+        F("id").into(),
+        F("attempts").into(),
+        shape.col_or_null(JobsView::Dead, "max_attempts", FieldType::I32),
+        shape.col_or_null(JobsView::Dead, "budget", FieldType::I32),
+        F("name").into(),
+        shape.col_or_null(JobsView::Dead, "unique_key", FieldType::String),
+        filled,
+    ]);
     let carried = Carried::of(&shape.dead, &shape.live).without("budget");
-    cols.extend(carried.names());
-    select_list.extend(carried.names().map(str::to_owned));
-    if keeps_budget {
-        cols.push("budget");
-        select_list.push(d.placeholder(3));
-    }
-    let insert = format!(
-        "INSERT INTO {LIVE} ({}) SELECT {} FROM {DEAD} WHERE id = {}",
-        cols.join(", "),
-        select_list.join(", "),
-        d.placeholder(if keeps_budget { 4 } else { 3 })
-    );
-    let remove = format!("DELETE FROM {DEAD} WHERE id = {}", d.placeholder(1));
-    let ahead = (d.kind() == DialectKind::Postgres).then_some(
-        // It only rises, so an id at or below it stays below it.
-        "SELECT pg_sequence_last_value(pg_get_serial_sequence(\
-         quote_ident(current_schema()) || '.rustango_jobs', 'id')::regclass)",
-    );
-    // A refused insert rolls back; this carries the dead row's unique key out.
-    type Refused = Option<(String, Option<String>)>;
-    let taken: std::sync::Arc<std::sync::Mutex<Refused>> = std::sync::Arc::default();
-    let slot = std::sync::Arc::clone(&taken);
     // No gap locks on MySQL, so a retry never holds up a `bury`.
     let opts = crate::sql::AtomicOptions::new().isolation(crate::sql::Isolation::ReadCommitted);
     let outcome = crate::sql::atomic_with(pool, opts, move |tx| {
@@ -1032,64 +940,67 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 Option<String>,
                 Option<String>,
             );
-            let there: Vec<(i64,)> = crate::sql::raw_query_tx(&check, key_binds, &mut tx).await?;
-            let rows: Vec<Dead> = match there.first() {
+            let there: Vec<(i64,)> = crate::sql::select_rows_on(&check, &mut *tx).await?;
+            let dead: Vec<Dead> = match there.first() {
                 Some(&(id,)) => {
-                    crate::sql::raw_query_tx(&read, vec![SqlValue::I64(id)], &mut tx).await?
+                    let mut read = read.where_clause(is("id", id));
+                    read.lock_mode = Some(LockMode {
+                        silent_on_sqlite: true,
+                        ..LockMode::default()
+                    });
+                    crate::sql::select_rows_on(&read, &mut *tx).await?
                 }
                 None => Vec::new(),
             };
             let Some((dead_id, attempts, max, budget, name, unique, filled)) =
-                rows.into_iter().next()
+                dead.into_iter().next()
             else {
                 return Ok(Retried::Gone);
             };
             if let Some(col) = filled.and_then(|f| CARRIED.into_iter().find(|c| *c == f)) {
                 return Ok(Retried::Stranded(col));
             }
-            if let Some(sql) = ahead {
-                let last: Vec<(Option<i64>,)> =
-                    crate::sql::raw_query_tx(sql, Vec::new(), &mut tx).await?;
-                if last
-                    .first()
-                    .and_then(|r| r.0)
-                    .is_none_or(|last| key.0 > last)
-                {
-                    return Ok(Retried::IdAhead);
-                }
+            // It only rises, so an id at or below it stays below it.
+            let last = crate::sql::last_generated_id_tx(LIVE, "id", &mut tx).await?;
+            if last.is_some_and(|last| last.is_none_or(|last| key.0 > last)) {
+                return Ok(Retried::IdAhead);
             }
             // Old rows kept no budget: one more run.
             let budget = budget.or(max).unwrap_or(1).max(1);
             let max_attempts = attempts.saturating_add(budget);
-            let mut binds = vec![
-                SqlValue::I32(max_attempts),
-                SqlValue::DateTime(whole_micros(local_now())),
+            let mut columns: Vec<(&'static str, Expr)> = vec![
+                ("id", F("job_id").into()),
+                ("name", F("name").into()),
+                ("payload", F("payload").into()),
+                ("attempt", F("attempts").into()),
+                ("max_attempts", max_attempts.into()),
+                ("run_at", whole_micros(local_now()).into()),
+                ("created_at", F("created_at").into()),
+                ("last_error", F("error").into()),
             ];
+            columns.extend(carried_columns(carried));
             if keeps_budget {
-                binds.push(SqlValue::I32(budget));
+                columns.push(("budget", budget.into()));
             }
-            binds.push(SqlValue::I64(dead_id));
-            match crate::sql::raw_execute_tx(&insert, binds, &mut tx).await {
+            let dead = matching(&FAILED, vec![is("id", dead_id)]);
+            let back = RowChange::Copy(tables::copy(dead, &JOBS, columns));
+            match crate::sql::change_on(&back, &mut *tx).await {
                 Err(e) if e.is_unique_violation() => {
-                    *slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((name, unique));
-                    return Err(ExecError::AtomicAborted);
+                    // Rolls back, and carries the dead row's unique key out.
+                    return Err(Cancel::With((name, unique)));
                 }
                 other => other?,
             };
-            crate::sql::raw_execute_tx(&remove, vec![SqlValue::I64(dead_id)], &mut tx).await?;
+            let gone = DeleteQuery::new(&FAILED, is("id", dead_id));
+            crate::sql::delete_tx(&gone, &mut tx).await?;
             Ok(Retried::Done { max_attempts })
         })
     })
     .await;
-    let refused = taken
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    match (outcome, refused) {
-        (Err(ExecError::AtomicAborted), Some((name, unique))) => holder(pool, &name, unique).await,
-        (outcome, _) => outcome,
+    match outcome {
+        Ok(retried) => Ok(retried),
+        Err(Cancel::With((name, unique))) => holder(pool, &name, unique).await,
+        Err(Cancel::Db(e)) => Err(e),
     }
 }
 
@@ -1098,16 +1009,11 @@ async fn holder(pool: &Pool, name: &str, unique: Option<String>) -> Result<Retri
     let Some(key) = unique else {
         return Ok(Retried::IdTaken);
     };
-    let d = pool.dialect();
-    let sql = format!(
-        "SELECT id, created_at FROM {LIVE} WHERE {} AND unique_key = {}",
-        d.exact_text_eq("name", &d.placeholder(1)),
-        d.placeholder(2)
-    );
-    let binds = vec![SqlValue::String(name.to_owned()), SqlValue::String(key)];
-    let rows: Vec<(i64, DateTime<Utc>)> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+    let held = vec![exactly("name", name), is("unique_key", key)];
+    let holder = matching(&JOBS, held).projection(vec!["id", "created_at"]);
+    let holder: Vec<(i64, DateTime<Utc>)> = crate::sql::select_rows_on(&holder, pool).await?;
     // No holder: the id itself clashed (MySQL reports both as one error).
-    Ok(rows
+    Ok(holder
         .into_iter()
         .next()
         .map_or(Retried::IdTaken, |(id, at)| {
@@ -1175,6 +1081,30 @@ mod tests {
             dead: cols(&["id", "queue_name"]),
             runs: true,
         }
+    }
+
+    /// The list's first read as SQL without its quotes, with its binds.
+    fn window_sql(
+        d: &dyn crate::sql::Dialect,
+        shape: &Shape,
+        q: &ListQuery,
+        limit: usize,
+    ) -> (String, Vec<SqlValue>) {
+        let mut read = window(shape, q, limit);
+        read.run_time_limit = Some(LIST_TIME_LIMIT);
+        let stmt = d.compile_select(&read).expect("compiles");
+        (stmt.sql.replace(['"', '`'], ""), stmt.params().to_vec())
+    }
+
+    /// How a read under the list's time limit starts.
+    fn select(d: &dyn crate::sql::Dialect) -> String {
+        let mut one = matching(&JOBS, Vec::new()).computed(Vec::new());
+        one.run_time_limit = Some(LIST_TIME_LIMIT);
+        let sql = d.compile_select(&one).expect("compiles").sql;
+        sql.split_once(" 1 FROM ")
+            .expect("a bare read")
+            .0
+            .to_owned()
     }
 
     #[test]
@@ -1371,7 +1301,7 @@ mod tests {
         let Some(pool) = crate::testkit::matrix::Backend::Postgres.pool().await else {
             return;
         };
-        for t in [LIVE, DEAD, RUNS] {
+        for t in [LIVE, DEAD, super::super::runs::RUNS] {
             crate::testkit::matrix::drop_table(&pool, t).await;
         }
         super::super::pg::PgJobQueue::ensure_table(&pool)

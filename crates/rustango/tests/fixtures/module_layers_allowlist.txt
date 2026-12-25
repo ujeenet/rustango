@@ -12,9 +12,11 @@ env -> sql: connect_diagnosis::redact lives in sql
 http::error_pages -> tenancy::extractors: error pages read SessionUser/MountedTenantContext
 http::error_pages -> tenancy: error pages render tenant branding
 i18n -> admin: i18n admin editor uses admin session/CSRF
+i18n -> http::api_errors: the i18n admin editor answers a failed query like every admin page
 auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
 panic_guard -> middleware::request_id: panic log carries RequestId
+panic_guard -> middleware::access_log: the panic line hides what redact_paths lists
 panic_guard -> http::error_format: the panic 500 is tagged for the error renderer
 panic_guard -> http::api_errors: the tag carries the panic 500 as an ApiError
 auth::permissions -> tenancy: the engine returns TenancyError
@@ -34,6 +36,7 @@ jobs -> tenancy::extractors: TenantBound seals jobs to the Tenant/TenantScope ex
 auth::grants -> admin: staff grant tables and AdminUser live in admin
 auth::grants -> tenancy: a source returns TenancyError
 auth::permissions -> admin: ACCESS_ADMIN_CODENAME is defined with the admin access rule
-dynmodel -> tenancy: a tenant router resolves the request's org pool
-dynmodel -> tenancy::extractors: a tenant router refuses with TenantRejection
+__dynmodels -> tenancy: a tenant router resolves the request's org pool
+__dynmodels -> tenancy::extractors: a tenant router refuses with TenantRejection
+__dynmodels -> admin: the add-on's admin pages read AdminViewCtx, the picked rows and AdminUser
 migrate -> admin: the system chain seeds the managed staff role

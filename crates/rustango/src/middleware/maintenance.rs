@@ -174,12 +174,12 @@ fn build_503(cfg: &MaintenanceLayer) -> Response<Body> {
             );
             resp
         }
-        None => {
+        None => crate::http::error_pages::with_page_words(
             axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::fixed(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "under maintenance",
-            ))
-        }
+            )),
+        ),
     };
     let h = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&secs) {

@@ -196,6 +196,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 
   <a href="/admin/post/new" class="btn btn-primary btn-sm add-link"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add Post</a>
 
+    
 
         <button type="button" class="theme-toggle" data-rustango-theme-toggle data-mode="auto" aria-label="Theme: auto. Switch theme" title="Theme: auto">
   <svg class="theme-icon theme-icon-auto" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
@@ -290,9 +291,17 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 
 
 
+<label class="sort-narrow">Sort by
+  <select data-nav>
+    <option data-href="?q=hello">Default order</option>
+    <option data-href="?sort=title" selected>Title, ascending</option><option data-href="?sort=-title">Title, descending</option>
+  </select>
+</label>
 <form method="post" action="/admin/post/__action" class="list-form" data-rustango-bulk>
   <input type="hidden" name="csrf_token" value="TOKEN">
   
+  <input type="hidden" name="_list" value="&amp;amp;q=hello">
+  <input type="hidden" name="_ask" value="1">
   
   <div class="bulk-bar action-bar action-bar-top" role="region" aria-label="Bulk actions">
     <span class="bulk-count" data-rustango-bulk-count aria-live="polite">Select rows to act on</span>
@@ -316,7 +325,9 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         <th class="checkbox-col col-check"><input type="checkbox" class="check" data-rustango-select-all aria-label="Select all rows on this page"></th>
       
       
-        <th scope="col">Title</th>
+        <th scope="col" aria-sort="ascending"><a class="th-sort" href="?sort=-title" title="Sort descending">Title<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
+      
+        <th class="num" scope="col"><a class="th-sort" href="?sort=views" title="Sort ascending">Views<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
         <th scope="col">Status</th>
       
@@ -329,7 +340,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         
         <td class="checkbox-col col-check"><input type="checkbox" class="check" name="_selected" value="1" aria-label="Select row 1"></td>
         
-        <td data-label="Title">First</td><td data-label="Status">draft</td>
+        <td data-label="Title">First</td><td data-label="Views" class="num">3</td><td data-label="Status">draft</td>
         <td class="col-actions"><a class="btn-row-action" href="/admin/post/1">View</a></td>
       </tr>
     
@@ -337,7 +348,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         
         <td class="checkbox-col col-check"><input type="checkbox" class="check" name="_selected" value="2" aria-label="Select row 2"></td>
         
-        <td data-label="Title">Second</td><td data-label="Status">live</td>
+        <td data-label="Title">Second</td><td data-label="Views" class="num">4</td><td data-label="Status">live</td>
         <td class="col-actions"><a class="btn-row-action" href="/admin/post/2">View</a></td>
       </tr>
     

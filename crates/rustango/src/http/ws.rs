@@ -191,8 +191,9 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
             Some(slots) => match std::sync::Arc::clone(slots).try_acquire_owned() {
                 Ok(slot) => Some(slot),
                 Err(_) => {
-                    return crate::http::api_errors::ApiError::service_unavailable(
+                    return crate::http::api_errors::ApiError::unavailable(
                         "too many open WebSockets, try again",
+                        1,
                     )
                     .into_response()
                 }

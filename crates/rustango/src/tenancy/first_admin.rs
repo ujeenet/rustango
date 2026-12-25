@@ -86,6 +86,31 @@ pub struct CreatedAdmin {
     pub email: String,
     /// How the set-password link went out; `None` until handed over.
     pub handover: Option<Handover>,
+    /// The link an app's first admin hook gave; never shown in `Debug`.
+    pub(crate) app_link: Option<SetPasswordLink>,
+    /// Made by the app's own hook, in its own user table.
+    pub(crate) by_app: bool,
+}
+
+impl CreatedAdmin {
+    /// The admin an app's [`on_first_admin`](super::TenantPools::on_first_admin) hook made.
+    pub(crate) fn by_app(admin: &FirstAdmin, app: super::provision_hooks::AppAdmin) -> Self {
+        Self {
+            user_id: app.user_id.unwrap_or_default(),
+            username: admin.username.clone(),
+            email: admin.email.clone(),
+            handover: None,
+            app_link: app.link,
+            by_app: true,
+        }
+    }
+
+    /// Whether the app made this admin in its own user table. Its
+    /// `user_id` is then the app's id, or 0 when the app gave none.
+    #[must_use]
+    pub fn made_by_app(&self) -> bool {
+        self.by_app
+    }
 }
 
 /// A set-password link. No `Display` and a redacted `Debug`, so it
@@ -94,6 +119,10 @@ pub struct CreatedAdmin {
 pub struct SetPasswordLink(String);
 
 impl SetPasswordLink {
+    pub(crate) fn new(link: String) -> Self {
+        Self(link)
+    }
+
     /// The link itself. Show it once; never log or store it.
     #[must_use]
     pub fn expose(&self) -> &str {
@@ -129,6 +158,8 @@ pub enum Handover {
     Link(SetPasswordLink),
     /// The mail failed; give this to the admin instead.
     MailFailed(SetPasswordLink),
+    /// The app made the admin and gave no link: it hands over itself.
+    ByApp,
 }
 
 impl Handover {
@@ -136,7 +167,7 @@ impl Handover {
     #[must_use]
     pub fn link(&self) -> Option<&SetPasswordLink> {
         match self {
-            Self::Mailed { .. } => None,
+            Self::Mailed { .. } | Self::ByApp => None,
             Self::Link(l) | Self::MailFailed(l) => Some(l),
         }
     }
@@ -252,7 +283,12 @@ impl FirstAdminHandover {
         admin: &CreatedAdmin,
         request_host: Option<&str>,
     ) -> Result<Handover, TenancyError> {
-        let link = self.link(org, admin.user_id, request_host)?;
+        // An app's admin gets the app's link, or none.
+        let link = match (&admin.app_link, admin.by_app) {
+            (Some(link), _) => link.clone(),
+            (None, true) => return Ok(Handover::ByApp),
+            (None, false) => self.link(org, admin.user_id, request_host)?,
+        };
         #[cfg(feature = "email")]
         if let Some(mail) = &self.mail {
             return match mail
@@ -397,6 +433,8 @@ pub(crate) async fn create<DB: TenantDb>(
             username: user.username,
             email: admin.email.clone(),
             handover: None,
+            app_link: None,
+            by_app: false,
         });
     }
     let superusers: Vec<User> = User::objects()
@@ -424,6 +462,8 @@ pub(crate) async fn create<DB: TenantDb>(
         username: admin.username.clone(),
         email: admin.email.clone(),
         handover: None,
+        app_link: None,
+        by_app: false,
     };
     audit(&pools.registry_pool(), org, &created).await;
     Ok(created)
@@ -439,16 +479,23 @@ fn is_same_admin(user: &User, admin: &FirstAdmin) -> bool {
 }
 
 /// Record the creation in the registry's audit log. Never the link.
-async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
+/// An app's admin is logged against the tenant: it is not a `rustango_users` row.
+pub(crate) async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
+    let (table, source) = if admin.by_app {
+        ("rustango_orgs", "provision:app_first_admin")
+    } else {
+        ("rustango_users", "provision:first_admin")
+    };
     let entry = crate::orm::audit::PendingEntry::new(
-        "rustango_users",
+        table,
         format!("{}:{}", org.slug, admin.user_id),
         crate::orm::audit::AuditOp::Create,
-        crate::orm::audit::AuditSource::Custom("provision:first_admin".to_owned()),
+        crate::orm::audit::AuditSource::Custom(source.to_owned()),
         serde_json::json!({
             "tenant_slug": org.slug,
             "username": admin.username,
             "is_superuser": true,
+            "made_by_app": admin.by_app,
         }),
     );
     if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
@@ -498,6 +545,8 @@ pub async fn hand_over_user<DB: TenantDb>(
         username: user.username,
         email,
         handover: None,
+        app_link: None,
+        by_app: false,
     };
     if admin.email.is_empty() && handover.mails() {
         // Nowhere to mail it: hand it back.
@@ -555,6 +604,8 @@ mod tests {
             username: "ann".into(),
             email: "ann@acme.test".into(),
             handover: None,
+            app_link: None,
+            by_app: false,
         };
         let h = FirstAdminHandover::new(&secret());
         let mail = h.email(

@@ -22,7 +22,8 @@ use super::writers::{
     write_insert, write_insert_select, write_select, write_update, Sql,
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
-use crate::query::{DateKind, DateTimeKind};
+use crate::core::{DateKind, WeekStart};
+use crate::query::DateTimeKind;
 
 /// Copy what it can of the WAL into the database, taking no write lock.
 #[cfg(feature = "sqlite")]
@@ -30,6 +31,8 @@ pub(crate) const WAL_CHECKPOINT_PASSIVE_SQL: &str = "PRAGMA wal_checkpoint(PASSI
 /// Copy all of the WAL and truncate it; holds writers back until the busy timeout.
 #[cfg(feature = "sqlite")]
 pub(crate) const WAL_CHECKPOINT_TRUNCATE_SQL: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
+/// Goes in front of a statement: gives no row, but makes the connection load the tables as they are.
+pub(crate) const LOAD_CATALOG_SQL: &str = "SELECT 1 FROM sqlite_schema LIMIT 0; ";
 #[cfg(feature = "sqlite")]
 pub(crate) const JOURNAL_MODE_SQL: &str = "PRAGMA journal_mode";
 #[cfg(feature = "sqlite")]
@@ -153,10 +156,21 @@ impl Dialect for Sqlite {
     }
 
     /// SQLite's grammar has no bare `OFFSET`; `LIMIT -1` means no limit.
-    fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
+    fn date_bucket_sql(&self, kind: DateKind, col: &str, offset_secs: i32) -> String {
+        // The shift goes on every read of the time.
+        let col = match offset_secs {
+            0 => col.to_owned(),
+            n => format!("{col}, '{n:+} seconds'"),
+        };
         match kind {
             DateKind::Year => format!("date(strftime('%Y-01-01', {col}))"),
+            DateKind::Quarter => format!(
+                "date({col}, 'start of month', printf('-%d months', \
+                 (CAST(strftime('%m', {col}) AS INTEGER) - 1) % 3))"
+            ),
             DateKind::Month => format!("date(strftime('%Y-%m-01', {col}))"),
+            DateKind::Week(WeekStart::Monday) => format!("date({col}, '-6 days', 'weekday 1')"),
+            DateKind::Week(WeekStart::Sunday) => format!("date({col}, '-6 days', 'weekday 0')"),
             DateKind::Day => format!("date({col})"),
         }
     }
@@ -915,6 +929,7 @@ mod tests {
         name: "demo",
         table: "demo",
         table_schema: None,
+        shape: None,
         fields: FIELDS,
         display: None,
         app_label: None,
@@ -984,6 +999,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = Sqlite.compile_select(&q).unwrap();
         // SQLite emits ANSI-quoted identifiers and `?` placeholders.

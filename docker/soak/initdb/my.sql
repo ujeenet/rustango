@@ -4,11 +4,9 @@
 --
 -- MySQL needs far more than Postgres does, because `--mode schema` is
 -- Postgres-only: MySQL has no `SET search_path` and a MySQL "schema"
--- *is* a database. So every MySQL tenant is database-mode, and rustango
--- does not create tenant databases — `provision.rs` says "database-mode
--- tenants bring their own database", and preflight creates and drops a
--- table to prove migrations can run, so a missing database fails
--- provisioning outright rather than warning.
+-- *is* a database. So every MySQL tenant is database-mode, and the fixed
+-- tenants bring their own database: `create-tenant --database-url` refuses
+-- one that is missing.
 --
 -- `MYSQL_DATABASE=commerce` already exists; everything else is here.
 

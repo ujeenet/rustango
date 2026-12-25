@@ -325,6 +325,95 @@ async fn seeds_find_only_managed_roles(pool: &Pool) {
     assert!(ops.contains(&"update".to_owned()), "{ops:?}");
 }
 
+/// A name over its column is refused before any write, on every backend:
+/// never a driver error mid-sync, never cut into a different name.
+async fn over_long_names_are_refused_before_any_write(pool: &Pool) {
+    use rustango::auth::permissions::{
+        max_codename_len, max_role_name_len, Role, RolePermission, UserPermission,
+    };
+    use rustango::core::Model as _;
+    use rustango::sql::FetcherPool as _;
+    let over = |max: u32| "x".repeat(max as usize + 1);
+    let too_long = |r: Result<(), TenancyError>| match refusal(r) {
+        GrantRefusal::TooLong { max, actual, .. } => assert!(actual > max, "{actual} <= {max}"),
+        other => panic!("expected TooLong, got {other:?}"),
+    };
+    let role = role_with(pool, &[]).await;
+    let uid = user(pool, false).await;
+    let g = Grantor::System;
+    let codename = format!("{}{}", unique("gel"), over(max_codename_len()));
+    too_long(grant_role_perm(g, role, &codename, pool).await);
+    too_long(revoke_role_perm(g, role, &codename, pool).await);
+    too_long(set_user_perm(g, uid, &codename, true, pool).await);
+    too_long(set_user_perm(g, uid, &codename, false, pool).await);
+    too_long(clear_user_perm(g, uid, &codename, pool).await);
+    let name = format!("{}{}", unique("gel"), over(max_role_name_len()));
+    too_long(create_role(&name, "", pool).await.map(|_| ()));
+    too_long(get_or_create_role(&name, "", pool).await.map(|_| ()));
+    let described = Role::SCHEMA.field("description").and_then(|f| f.max_length);
+    let description = over(described.expect("description max_length"));
+    too_long(
+        create_role(&unique("gel"), &description, pool)
+            .await
+            .map(|_| ()),
+    );
+    too_long(
+        rustango::auth::permissions::seed_reserved_codename(pool, "auth", &codename, "").await,
+    );
+    // Nothing went in, not even a cut copy.
+    let role_rows = RolePermission::objects()
+        .filter("role_id", role.get())
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert!(role_rows.is_empty(), "{role_rows:?}");
+    let user_rows = UserPermission::objects()
+        .filter("user_id", uid.get())
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert!(user_rows.is_empty(), "{user_rows:?}");
+    let prefix = &name[..max_role_name_len() as usize];
+    let roles = Role::objects()
+        .filter("name", prefix.to_owned())
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert!(roles.is_empty(), "{roles:?}");
+    // At the limit it goes in.
+    let exact = "x".repeat(max_codename_len() as usize);
+    grant_role_perm(g, role, &exact, pool)
+        .await
+        .expect("codename at the limit");
+    revoke_role_perm(g, role, &exact, pool)
+        .await
+        .expect("codename at the limit");
+}
+
+/// A second seed of a codename writes nothing and keeps the first name; the
+/// same codename under another table is its own row.
+async fn a_reseeded_codename_keeps_its_row(pool: &Pool) {
+    use rustango::auth::permissions::{seed_reserved_codename, Permission};
+    use rustango::sql::FetcherPool as _;
+    let codename = unique("ges.");
+    for (table, name) in [("auth", "First"), ("auth", "Second"), ("other", "Third")] {
+        seed_reserved_codename(pool, table, &codename, name)
+            .await
+            .expect("seed");
+    }
+    let rows: Vec<Permission> = Permission::objects()
+        .filter("codename", codename.clone())
+        .fetch(pool)
+        .await
+        .unwrap();
+    let mut got: Vec<_> = rows
+        .iter()
+        .map(|r| (r.perm_table.as_str(), r.name.as_str()))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [("auth", "First"), ("other", "Third")]);
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -334,6 +423,8 @@ tri_dialect_test!(
         each_grant_change_is_audited,
         racing_writes_audit_one_create,
         seeds_find_only_managed_roles,
+        over_long_names_are_refused_before_any_write,
+        a_reseeded_codename_keeps_its_row,
     ],
 );
 

@@ -9,7 +9,7 @@
 {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
 
 <form method="post" action="{{ console_prefix }}/sso-shared/{{ id }}/edit" class="edit-form" autocomplete="off">
-  {{ csrf_input | default(value='') | safe }}
+  {{ csrf_input | default(value='') | safe }}{{ marks | default(value='') | safe }}
   <fieldset class="section">
     <legend>Provider</legend>
     {% include "_op_sso_shared_form.html" %}

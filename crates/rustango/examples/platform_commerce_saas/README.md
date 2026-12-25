@@ -22,7 +22,7 @@ scratch.
 ### B. Cargo on the host (Docker just for postgres)
 
 ```sh
-cp .env.example .env                 # then change `postgres` -> `localhost` in DATABASE_URL
+cp .env.example .env                 # then set DB_HOST=localhost in it
 docker compose up -d --no-deps postgres  # only the DB: the rust service holds 8080
 cargo run -- migrate                 # apply pending migrations
 cargo run                            # boot the HTTP server

@@ -2948,9 +2948,9 @@ combine with the existing dialect features:
 
 ```toml
 [dependencies]
-rustango = { version = "0.98", features = ["sqlite"] }
+rustango = { version = "0.99", features = ["sqlite"] }
 # or both at once:
-rustango = { version = "0.98", features = ["postgres", "sqlite"] }
+rustango = { version = "0.99", features = ["postgres", "sqlite"] }
 ```
 
 The macro emits per-backend trait impls only when the feature is
@@ -2971,8 +2971,8 @@ chain to one line.
 ### 14.1 `manage inspectdb` — adopt rustango against an existing DB
 
 > Does the table change, or is it made by your users at run time? Then skip the
-> generated structs and use a **dynamic model** (`DynModel::reflect`, feature
-> `dyn_models`): see [Runtime models](../../../../docs/runtime-models.md).
+> generated structs and use a **dynamic model** (`DynModel::reflect`, in the
+> crate `rustango-dynmodels`): see [Runtime models](../../../../docs/runtime-models.md).
 
 **What**: Connects to `DATABASE_URL`, walks `information_schema`,
 emits `#[derive(Model)]` source for every base table. Pipes to a
@@ -3421,7 +3421,7 @@ UPDATE`, `INSERT … RETURNING`) translated to portable equivalents.
 
 ```toml
 # Tri-dialect media
-rustango = { version = "0.98", default-features = false, features = ["sqlite", "media", "storage"] }
+rustango = { version = "0.99", default-features = false, features = ["sqlite", "media", "storage"] }
 ```
 
 ```rust,ignore
@@ -3483,7 +3483,7 @@ your framework-exposed **tools** over JSON-RPC 2.0 / Streamable HTTP.
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.98", features = ["mcp"] }
+rustango = { version = "0.99", features = ["mcp"] }
 # mcp pulls tenancy + sse + serializer + openapi automatically.
 ```
 

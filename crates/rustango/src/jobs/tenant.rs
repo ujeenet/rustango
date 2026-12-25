@@ -26,7 +26,7 @@ const SLICE_JOBS: usize = 8;
 /// Time one slice may take before the tenant goes to the back of the line.
 const SLICE_TIME: Duration = Duration::from_millis(250);
 /// Bound on resolving a tenant's pool and on one probe.
-const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+const STEP_TIMEOUT: Duration = pg::STEP_TIMEOUT;
 /// First and last wait of an idle tenant's backoff.
 const IDLE_FIRST: Duration = Duration::from_secs(1);
 /// Backoff bounds of a tenant whose tables are missing.
@@ -42,6 +42,13 @@ const REGISTRY_TICK: Duration = Duration::from_secs(1);
 /// Probes at once, apart from the workers: a tenant that does not answer
 /// never holds a job's slot.
 const PROBES: usize = 4;
+/// Slots of their own for probes over [`PROBE_QUICK`] and failing tenants, so
+/// a hung database server with many tenants keeps no healthy one waiting.
+const SLOW_PROBES: usize = 4;
+/// How long a step of a probe may keep one of the [`PROBES`].
+const PROBE_QUICK: Duration = Duration::from_millis(250);
+/// The next try of a slow tenant that found no slow slot free.
+const SLOW_AGAIN: Duration = Duration::from_secs(1);
 /// Ready hooks at once, on slots of their own: one that hangs holds neither
 /// a probe nor a job's slot.
 const HOOKS: usize = 4;
@@ -51,8 +58,9 @@ const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
 const CLEAN_UPS: usize = 2;
 /// Most time one clean-up holds its tenant's turn.
 const CLEAN_UP_TIME: Duration = Duration::from_secs(1);
-/// How long past the grace aborted jobs' rows may take to go back.
-const RELEASE_BOUND: Duration = Duration::from_millis(500);
+/// How long past the grace aborted jobs' rows may take to go back: what the
+/// history may take, and half a second to hand them back without it.
+const RELEASE_BOUND: Duration = pg::RELEASE_HISTORY.saturating_add(Duration::from_millis(500));
 /// First wait between list reads that tenant faults ask for; it doubles.
 const FAULT_RELIST_FIRST: Duration = Duration::from_secs(1);
 /// Backoff bounds of a tenant whose due jobs wait on a full limit.
@@ -817,6 +825,7 @@ impl JobRegistry for TenantJobs {
 }
 
 /// One tenant's queue, from [`TenantJobs::on`] or [`TenantJobs::for_org`].
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct TenantQueue {
     shared: Arc<Shared>,
@@ -1080,6 +1089,8 @@ struct TenantState {
     probing: bool,
     /// Due while it was probing: probe it when that probe ends.
     after_probe: bool,
+    /// Its last probe failed or was too slow: it probes on the slow slots.
+    slow: bool,
     since: Instant,
     ready: ReadyHooks,
 }
@@ -1178,22 +1189,60 @@ enum Outcome {
     },
     /// Another claim held the gate: try again soon, no backoff.
     GateBusy,
+    /// Its probe took too long and no slow slot was free.
+    Slow,
+}
+
+/// What one read of the registry found.
+#[derive(Default)]
+struct RegistryRead {
+    fingerprint: Option<crate::core::tenant::OrgGeneration>,
+    /// The active orgs and the unreadable rows, when the list was read.
+    orgs: Option<Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), String>>,
+}
+
+/// A probe slot came back.
+struct ProbeFreed {
+    org_id: i64,
+    generation: u64,
+    /// The probe is over; else it only moved to a slow slot.
+    ended: bool,
+    /// More jobs may be due than the turn took.
+    more: bool,
 }
 
 /// A probe's slot; freeing it names its tenant's turn, so the supervisor
 /// starts the next probe and may probe that tenant again.
 struct ProbeSlot {
+    more: bool,
     permit: Option<OwnedSemaphorePermit>,
-    freed: mpsc::UnboundedSender<(i64, u64)>,
+    freed: mpsc::UnboundedSender<ProbeFreed>,
     org_id: i64,
     generation: u64,
+    slow: bool,
+}
+
+impl ProbeSlot {
+    fn move_to_slow(&mut self, permit: OwnedSemaphorePermit) {
+        self.slow = true;
+        self.free(Some(permit), false);
+    }
+
+    fn free(&mut self, next: Option<OwnedSemaphorePermit>, ended: bool) {
+        // Back first, so the woken supervisor finds it free.
+        drop(std::mem::replace(&mut self.permit, next));
+        let _ = self.freed.send(ProbeFreed {
+            org_id: self.org_id,
+            generation: self.generation,
+            ended,
+            more: self.more,
+        });
+    }
 }
 
 impl Drop for ProbeSlot {
     fn drop(&mut self) {
-        // Back first, so the woken supervisor finds it free.
-        drop(self.permit.take());
-        let _ = self.freed.send((self.org_id, self.generation));
+        self.free(None, true);
     }
 }
 
@@ -1249,6 +1298,7 @@ struct Supervisor<DB: TenantDb> {
     config: Config,
     global: Arc<Semaphore>,
     probes: Arc<Semaphore>,
+    slow_probes: Arc<Semaphore>,
     hook_slots: Arc<Semaphore>,
     clean_slots: Arc<Semaphore>,
     ready_hooks: Vec<ReadyHook>,
@@ -1257,9 +1307,11 @@ struct Supervisor<DB: TenantDb> {
     lane_slots: Arc<[Option<Arc<Semaphore>>]>,
     /// Tenants waiting for a queue's place in this process.
     waiting: std::collections::HashSet<i64>,
-    probe_freed: mpsc::UnboundedSender<(i64, u64)>,
-    probe_freed_rx: Option<mpsc::UnboundedReceiver<(i64, u64)>>,
+    probe_freed: mpsc::UnboundedSender<ProbeFreed>,
+    probe_freed_rx: Option<mpsc::UnboundedReceiver<ProbeFreed>>,
     tenants: HashMap<i64, TenantState>,
+    /// Woken before the org list named them: probed at once when it does.
+    early: std::collections::HashSet<i64>,
     /// Slots of tenants that left while their turns still run: a tenant
     /// back before they end takes them again, so it never runs more.
     retired: HashMap<i64, Arc<Seats>>,
@@ -1271,6 +1323,10 @@ struct Supervisor<DB: TenantDb> {
     /// The last org list read, before the maintenance set is applied.
     listed: Vec<Org>,
     listed_at: Option<Instant>,
+    /// Read the list again, whatever its age.
+    relist_due: bool,
+    /// The registry read under way, at most one: the loop never waits for it.
+    registry: tokio::task::JoinSet<RegistryRead>,
     fingerprint: Option<crate::core::tenant::OrgGeneration>,
     fingerprint_at: Option<Instant>,
     fault_relist_at: Option<Instant>,
@@ -1305,10 +1361,12 @@ impl<DB: TenantDb> Supervisor<DB> {
             waiting: std::collections::HashSet::new(),
             global: Arc::new(Semaphore::new(config.workers.get())),
             probes: Arc::new(Semaphore::new(PROBES)),
+            slow_probes: Arc::new(Semaphore::new(SLOW_PROBES)),
             probe_freed,
             probe_freed_rx: Some(probe_freed_rx),
             config,
             tenants: HashMap::new(),
+            early: std::collections::HashSet::new(),
             retired: HashMap::new(),
             stopping: tokio::task::JoinSet::new(),
             heap: BinaryHeap::new(),
@@ -1316,6 +1374,8 @@ impl<DB: TenantDb> Supervisor<DB> {
             done_rx: Some(done_rx),
             listed: Vec::new(),
             listed_at: None,
+            relist_due: true,
+            registry: tokio::task::JoinSet::new(),
             fingerprint: None,
             fingerprint_at: None,
             fault_relist_at: None,
@@ -1336,40 +1396,40 @@ impl<DB: TenantDb> Supervisor<DB> {
         let mut tick = tokio::time::interval(REGISTRY_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut probe_freed = self.probe_freed_rx.take().expect("one run");
-        // Registry reads race the stop: a slow registry never holds up a shutdown.
-        if or_stop(&mut stop, self.relist()).await.is_some() {
-            loop {
-                self.shared.pulse.beat();
-                #[cfg(feature = "testkit")]
-                if self
-                    .shared
-                    .stats
-                    .hang
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    std::future::pending::<()>().await;
+        self.read_registry();
+        loop {
+            self.shared.pulse.beat();
+            #[cfg(feature = "testkit")]
+            if self
+                .shared
+                .stats
+                .hang
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                std::future::pending::<()>().await;
+            }
+            self.start_due_turns();
+            let next = self.next_wake();
+            tokio::select! {
+                biased;
+                _ = stop.changed() => break,
+                Some(d) = done.recv() => self.on_done(d),
+                Some(id) = wakes.recv() => self.wake(id),
+                Ok(()) = maintenance.changed() => self.apply_list(),
+                Ok(()) = org_writes.changed() => {
+                    self.relist_due = true;
+                    self.read_registry();
                 }
-                self.start_due_turns();
-                let next = self.next_wake();
-                tokio::select! {
-                    biased;
-                    _ = stop.changed() => break,
-                    Some(d) = done.recv() => self.on_done(d),
-                    Some(id) = wakes.recv() => self.wake(id),
-                    Ok(()) = maintenance.changed() => self.apply_list(),
-                    Ok(()) = org_writes.changed() => {
-                        if or_stop(&mut stop, self.relist()).await.is_none() {
-                            break;
-                        }
-                    }
-                    Some((id, generation)) = probe_freed.recv() => self.probe_done(id, generation),
-                    () = tokio::time::sleep_until(next) => {}
-                    _ = tick.tick() => {
-                        if or_stop(&mut stop, self.poll_registry()).await.is_none() {
-                            break;
-                        }
+                Some(read) = self.registry.join_next() => {
+                    self.on_registry_read(read.unwrap_or_default());
+                }
+                Some(freed) = probe_freed.recv() => {
+                    if freed.ended {
+                        self.probe_done(&freed);
                     }
                 }
+                () = tokio::time::sleep_until(next) => {}
+                _ = tick.tick() => self.read_registry(),
             }
         }
         self.stop_all().await;
@@ -1397,11 +1457,15 @@ impl<DB: TenantDb> Supervisor<DB> {
 
     fn wake(&mut self, org_id: i64) {
         if let Some(t) = self.tenants.get_mut(&org_id) {
-            // A dispatch frees no seat: a job ending does.
+            // The new job may not need the full limit. Look soon, not at
+            // once: a dispatch frees no seat, and a storm costs one look.
             if t.phase == Phase::Blocked {
+                self.schedule(org_id, Instant::now() + LIMIT_FULL.0);
                 return;
             }
             t.backoff = Duration::ZERO;
+        } else {
+            self.early.insert(org_id);
         }
         self.schedule(org_id, Instant::now());
     }
@@ -1437,8 +1501,20 @@ impl<DB: TenantDb> Supervisor<DB> {
                 t.saturated = true;
                 continue;
             };
-            let Ok(probe) = Arc::clone(&self.probes).try_acquire_owned() else {
-                return;
+            let slow = t.slow;
+            let line = if slow {
+                &self.slow_probes
+            } else {
+                &self.probes
+            };
+            let Ok(probe) = Arc::clone(line).try_acquire_owned() else {
+                if !slow {
+                    return;
+                }
+                self.heap.pop();
+                t.next = None;
+                self.schedule(org_id, now + jitter(SLOW_AGAIN));
+                continue;
             };
             self.heap.pop();
             t.next = None;
@@ -1451,10 +1527,12 @@ impl<DB: TenantDb> Supervisor<DB> {
             };
             let slots = Slots {
                 probe: Some(ProbeSlot {
+                    more: false,
                     permit: Some(probe),
                     freed: self.probe_freed.clone(),
                     org_id,
                     generation: t.generation,
+                    slow,
                 }),
                 worker: None,
                 place: None,
@@ -1480,6 +1558,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 lease: lease.clone(),
                 stop: t.running.signal(),
                 global: Arc::clone(&self.global),
+                slow_probes: Arc::clone(&self.slow_probes),
                 hook_slots: Arc::clone(&self.hook_slots),
                 clean_slots: Arc::clone(&self.clean_slots),
                 lanes: Arc::clone(&self.lanes),
@@ -1490,16 +1569,18 @@ impl<DB: TenantDb> Supervisor<DB> {
         }
     }
 
-    /// A turn of `org_id` finished probing: probe it again if a wake came meanwhile.
-    fn probe_done(&mut self, org_id: i64, generation: u64) {
+    /// A turn finished probing: probe its tenant again if a wake came
+    /// meanwhile, or if it left jobs that may start beside its own.
+    fn probe_done(&mut self, probe: &ProbeFreed) {
+        let org_id = probe.org_id;
         let Some(t) = self.tenants.get_mut(&org_id) else {
             return;
         };
-        if t.generation != generation {
+        if t.generation != probe.generation {
             return;
         }
         t.probing = false;
-        if std::mem::take(&mut t.after_probe) {
+        if std::mem::take(&mut t.after_probe) || probe.more {
             self.schedule(org_id, Instant::now());
         }
     }
@@ -1534,6 +1615,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             return;
         }
         t.ready.put_back(hooks, now);
+        t.slow = matches!(outcome, Outcome::Failing { .. } | Outcome::Slow);
         let mut job_due = None;
         let gate_was_busy =
             std::mem::replace(&mut t.gate_busy, matches!(outcome, Outcome::GateBusy));
@@ -1592,11 +1674,12 @@ impl<DB: TenantDb> Supervisor<DB> {
                     self.fault_relist_every = (self.fault_relist_every * 2)
                         .min(crate::tenancy::resolver::org_change_settles_within());
                     // Read on the next registry tick: maybe its URL moved.
-                    self.listed_at = None;
+                    self.relist_due = true;
                 }
                 (Phase::Failing, t.backoff)
             }
             Outcome::Parked => (Phase::Parked, idle_max),
+            Outcome::Slow => (t.phase, SLOW_AGAIN),
             Outcome::LimitFull { local } => {
                 if t.phase != Phase::Blocked {
                     t.backoff = Duration::ZERO;
@@ -1655,53 +1738,70 @@ impl<DB: TenantDb> Supervisor<DB> {
         }
     }
 
-    /// Read the org fingerprint when due, and the list when it moved or is
-    /// older than the resolver's settle bound.
-    async fn poll_registry(&mut self) {
+    /// Start a read of the org fingerprint when due, and of the list when it
+    /// moved, was asked for, or is older than the resolver's settle bound. In
+    /// a task of its own: a slow registry holds up neither a job nor a stop.
+    fn read_registry(&mut self) {
+        if !self.registry.is_empty() {
+            return;
+        }
         let settle = crate::tenancy::resolver::org_change_settles_within();
-        let mut relist = self.listed_at.is_none_or(|at| at.elapsed() >= settle);
-        if let Some(every) = crate::tenancy::resolver::gen_check_every() {
-            if self.fingerprint_at.is_none_or(|at| at.elapsed() >= every) {
-                self.fingerprint_at = Some(Instant::now());
-                let registry = self.pools.registry_pool();
-                if let Ok(Ok(fp)) = tokio::time::timeout(
-                    STEP_TIMEOUT,
-                    crate::core::tenant::org_generation(&registry),
-                )
-                .await
-                {
-                    relist |= self.fingerprint.is_some_and(|seen| seen != fp);
-                    self.fingerprint = Some(fp);
+        let mut relist = std::mem::take(&mut self.relist_due)
+            || self.listed_at.is_none_or(|at| at.elapsed() >= settle);
+        let check = crate::tenancy::resolver::gen_check_every()
+            .is_some_and(|every| self.fingerprint_at.is_none_or(|at| at.elapsed() >= every));
+        if !relist && !check {
+            return;
+        }
+        if check {
+            self.fingerprint_at = Some(Instant::now());
+        }
+        let (pools, seen) = (Arc::clone(&self.pools), self.fingerprint);
+        self.registry.spawn(async move {
+            let mut read = RegistryRead::default();
+            if check {
+                let registry = pools.registry_pool();
+                let generation = crate::core::tenant::org_generation(&registry);
+                if let Ok(Ok(fp)) = tokio::time::timeout(STEP_TIMEOUT, generation).await {
+                    relist |= seen.is_some_and(|seen| seen != fp);
+                    read.fingerprint = Some(fp);
                 }
             }
-        }
-        if relist {
-            self.relist().await;
-        }
+            if relist {
+                let orgs = crate::tenancy::sweep::active_tenants_reporting(pools.as_ref());
+                read.orgs = Some(match tokio::time::timeout(STEP_TIMEOUT, orgs).await {
+                    Ok(found) => found.map_err(|e| e.to_string()),
+                    Err(_) => Err("timed out".into()),
+                });
+            }
+            read
+        });
     }
 
-    /// Read the active orgs again, then follow them.
-    async fn relist(&mut self) {
-        let read = tokio::time::timeout(
-            STEP_TIMEOUT,
-            crate::tenancy::sweep::active_tenants_reporting(self.pools.as_ref()),
-        )
-        .await;
-        self.listed_at = Some(Instant::now());
-        match read {
-            Ok(Ok((orgs, bad))) => {
-                for row in bad {
-                    tracing::warn!(target: "rustango::jobs::tenant", slug = %row.slug, "unreadable org row; no job workers for it");
+    /// Follow what a registry read found; read again when that was asked for
+    /// meanwhile.
+    fn on_registry_read(&mut self, read: RegistryRead) {
+        if read.fingerprint.is_some() {
+            self.fingerprint = read.fingerprint;
+        }
+        if let Some(orgs) = read.orgs {
+            self.listed_at = Some(Instant::now());
+            match orgs {
+                Ok((orgs, bad)) => {
+                    for row in bad {
+                        tracing::warn!(target: "rustango::jobs::tenant", slug = %row.slug, "unreadable org row; no job workers for it");
+                    }
+                    self.listed = orgs;
+                    self.apply_list();
+                    self.early.clear();
                 }
-                self.listed = orgs;
-                self.apply_list();
+                Err(error) => {
+                    tracing::warn!(target: "rustango::jobs::tenant", error = %error, "reading the org list failed; tenants unchanged");
+                }
             }
-            Ok(Err(e)) => {
-                tracing::warn!(target: "rustango::jobs::tenant", error = %e, "reading the org list failed; tenants unchanged");
-            }
-            Err(_) => {
-                tracing::warn!(target: "rustango::jobs::tenant", "reading the org list timed out; tenants unchanged");
-            }
+        }
+        if self.relist_due {
+            self.read_registry();
         }
     }
 
@@ -1755,12 +1855,14 @@ impl<DB: TenantDb> Supervisor<DB> {
                 gate_busy: false,
                 probing: false,
                 after_probe: false,
+                slow: false,
                 since: Instant::now(),
                 ready: ReadyHooks::new(&self.ready_hooks),
             };
             self.tenants.insert(slug.org_id, state);
             // Spread the first probes after a start; a later tenant at once.
-            let wait = if first && self.started.elapsed() < spread {
+            let woken = self.early.contains(&slug.org_id);
+            let wait = if first && !woken && self.started.elapsed() < spread {
                 spread.mul_f64(unit_random())
             } else {
                 Duration::ZERO
@@ -1789,6 +1891,7 @@ impl<DB: TenantDb> Supervisor<DB> {
 
     /// Stop every tenant under one deadline, then hand back aborted rows.
     async fn stop_all(&mut self) {
+        self.registry.abort_all();
         let deadline = Instant::now() + self.config.shutdown_grace;
         for (_, t) in self.tenants.drain() {
             self.stopping.spawn(stop_tenant(t.running, deadline));
@@ -1802,18 +1905,6 @@ impl<DB: TenantDb> Supervisor<DB> {
             tracing::warn!(target: "rustango::jobs::tenant", "tenant job workers did not stop in time; a reclaim frees their rows");
         }
         self.stopping.abort_all();
-    }
-}
-
-/// `fut`, or `None` once `stop` is set or its sender is gone.
-async fn or_stop<F: std::future::Future>(
-    stop: &mut watch::Receiver<bool>,
-    fut: F,
-) -> Option<F::Output> {
-    tokio::select! {
-        biased;
-        _ = stop.changed() => None,
-        out = fut => Some(out),
     }
 }
 
@@ -1898,6 +1989,7 @@ struct Turn<DB: TenantDb> {
     lease: Lease,
     stop: StopSignal,
     global: Arc<Semaphore>,
+    slow_probes: Arc<Semaphore>,
     hook_slots: Arc<Semaphore>,
     clean_slots: Arc<Semaphore>,
     lanes: Arc<[Lane]>,
@@ -2025,6 +2117,7 @@ impl<DB: TenantDb> Turn<DB> {
             shape: self.shared.shape(self.slug.org_id, pool),
             queue_name: self.lanes[lane].name.as_ref().map(QueueName::arc),
             history: self.config.retention.mode(),
+            ending_lease: super::pg::ENDING_LEASE,
         }
     }
 
@@ -2088,13 +2181,39 @@ impl<DB: TenantDb> Turn<DB> {
         Ok((found, blocked))
     }
 
-    async fn work(&self, slots: &mut Slots, hooks: &mut HookRun) -> Outcome {
-        let bg =
-            match tokio::time::timeout(STEP_TIMEOUT, self.pools.background_pool(&self.org)).await {
-                Ok(Ok(bg)) => bg,
-                Ok(Err(e)) => return refused(e),
-                Err(_) => return timed_out("resolving the tenant's pool"),
+    /// A step of the probe, for [`STEP_TIMEOUT`] at most. Over
+    /// [`PROBE_QUICK`] it goes on in a slow slot, or ends when none is free.
+    async fn probe_step<F: std::future::Future>(
+        &self,
+        slots: &mut Slots,
+        step: &str,
+        fut: F,
+    ) -> Result<F::Output, Outcome> {
+        let mut fut = std::pin::pin!(fut);
+        let mut left = STEP_TIMEOUT;
+        if let Some(slot) = slots.probe.as_mut().filter(|s| !s.slow) {
+            if let Ok(out) = tokio::time::timeout(PROBE_QUICK, &mut fut).await {
+                return Ok(out);
+            }
+            let Ok(permit) = Arc::clone(&self.slow_probes).try_acquire_owned() else {
+                return Err(Outcome::Slow);
             };
+            slot.move_to_slow(permit);
+            left -= PROBE_QUICK;
+        }
+        tokio::time::timeout(left, fut)
+            .await
+            .map_err(|_| timed_out(step))
+    }
+
+    async fn work(&self, slots: &mut Slots, hooks: &mut HookRun) -> Outcome {
+        let resolve = self.pools.background_pool(&self.org);
+        let resolved = self.probe_step(slots, "resolving the tenant's pool", resolve);
+        let bg = match resolved.await {
+            Ok(Ok(bg)) => bg,
+            Ok(Err(e)) => return refused(e),
+            Err(outcome) => return outcome,
+        };
         #[cfg(feature = "testkit")]
         {
             use std::sync::atomic::Ordering;
@@ -2117,29 +2236,29 @@ impl<DB: TenantDb> Turn<DB> {
             &self.shared.core.unhandled,
             cluster.is_some(),
         );
-        let (columns, due) = match tokio::time::timeout(STEP_TIMEOUT, probe).await {
+        let probed = self.probe_step(slots, "probing the tenant's jobs", probe);
+        let (columns, due) = match probed.await {
             Ok(Ok(found)) => found,
             Ok(Err(e)) => {
                 bg.close().await;
                 return fault(e, self.fix());
             }
-            Err(_) => {
+            Err(outcome) => {
                 bg.close().await;
-                return timed_out("probing the tenant's jobs");
+                return outcome;
             }
         };
         if let Some(older_than) = self.reclaim_after() {
             let mut reclaimed = None;
-            // A dead pod's seat in a queue no one here runs still counts. That
-            // queue's workers may beat slower: never below the default age.
-            let seat_age = older_than.max(pg::DEFAULT_RECLAIM_AFTER);
+            // A dead pod's seat in a queue no one here runs still counts.
+            let seat_age = pg::seat_age(older_than);
             if due.stale_seat(seat_age) {
                 let reclaim = pg::reclaim_seats(
                     bg.pool(),
                     seat_age,
                     cluster.is_some(),
                     (&shape, columns),
-                    &self.slug.slug,
+                    Some(&self.slug.slug),
                 );
                 match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
                     Ok(Ok(n)) => *reclaimed.get_or_insert(0) += n,
@@ -2233,6 +2352,9 @@ impl<DB: TenantDb> Turn<DB> {
             return Outcome::LimitFull { local: true };
         };
         slots.place = Some(place);
+        if let Some(probe) = slots.probe.as_mut() {
+            probe.more = candidates.len() > 1 || self.seats.places[lane].available_permits() > 0;
+        }
         // Work: hand the probe slot on, keep only a cached pool, then wait
         // for a worker slot.
         slots.probe = None;
@@ -2420,13 +2542,51 @@ mod tests {
             PROBES - 1,
             "one tenant took more than one probe slot"
         );
-        sup.probe_done(7, sup.tenants[&7].generation);
+        let freed = ProbeFreed {
+            org_id: 7,
+            generation: sup.tenants[&7].generation,
+            ended: true,
+            more: false,
+        };
+        sup.probe_done(&freed);
         sup.start_due_turns();
         assert_eq!(
             sup.probes.available_permits(),
             PROBES - 2,
             "a wake during the probe was lost"
         );
+    }
+
+    /// A job dispatched before the first org list is read is looked for as
+    /// soon as the list names its tenant, not somewhere in the start spread.
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    #[tokio::test]
+    async fn a_wake_before_the_org_list_is_kept() {
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let pools = Arc::new(TenantPools::new(registry));
+        let jobs = TenantJobs::new();
+        let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());
+        sup.wake(7);
+        let read = |orgs| RegistryRead {
+            orgs: Some(orgs),
+            ..RegistryRead::default()
+        };
+        sup.on_registry_read(read(Err("the registry is down".into())));
+        let orgs = (1..=20)
+            .map(|id| {
+                crate::testkit::org_with(|o| {
+                    o.id = crate::sql::Auto::Set(id);
+                    o.slug = format!("t{id}");
+                })
+            })
+            .collect();
+        sup.on_registry_read(read(Ok((orgs, Vec::new()))));
+        let now = Instant::now();
+        assert!(sup.tenants[&7].next.unwrap() <= now, "the wake was lost");
+        let later = sup.tenants.values().filter(|t| t.next.unwrap() > now);
+        assert!(later.count() > 0, "the others are spread");
     }
 
     /// A turn that panics outside the handler still reports its end, with

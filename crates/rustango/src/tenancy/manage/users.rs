@@ -31,33 +31,35 @@ const CHANGE_PASSWORD_SWITCHES: [&str; 4] = [
 
 /// The current password, kept out of argv when it comes from stdin or env.
 fn current_password(verb: &str, parsed: &Parsed) -> Result<String, TenancyError> {
-    use manage_interactive::NewPasswordError;
     let current = parsed.value("--current")?.map(str::to_owned);
-    manage_interactive::read_current_password(current, parsed.has("--current-stdin")).map_err(|e| {
-        match e {
-            NewPasswordError::Io(e) => TenancyError::Io(e),
-            e => TenancyError::Validation(format!("{verb}: {e}")),
-        }
-    })
+    manage_interactive::read_current_password(current, parsed.has("--current-stdin"))
+        .map_err(|e| password_error(verb, e))
+}
+
+/// Wrong or missing flags are usage; a refused password is not.
+fn password_error(verb: &str, e: manage_interactive::NewPasswordError) -> TenancyError {
+    use manage_interactive::NewPasswordError as E;
+    match e {
+        E::Io(e) => TenancyError::Io(e),
+        e @ (E::Mismatch | E::Invalid(_)) => TenancyError::Validation(format!("{verb}: {e}")),
+        e => super::args::usage_error(format!("{verb}: {e}")),
+    }
 }
 
 /// A generated password, or one read and validated like the forms (#2589).
 fn new_password(verb: &str, parsed: &Parsed, prompt: &str) -> Result<(String, bool), TenancyError> {
-    use manage_interactive::{NewPasswordError, PasswordInput};
+    use manage_interactive::PasswordInput;
     let password = parsed.value("--password")?.map(str::to_owned);
     let stdin = parsed.has("--password-stdin");
     if parsed.has("--generate") {
         if password.is_some() || stdin {
-            return Err(TenancyError::Validation(format!(
+            return Err(super::args::usage_error(format!(
                 "{verb}: --generate and --password are mutually exclusive"
             )));
         }
         return Ok((crate::tenancy::password::generate(20), true));
     }
-    let err = |e: NewPasswordError| match e {
-        NewPasswordError::Io(e) => TenancyError::Io(e),
-        e => TenancyError::Validation(format!("{verb}: {e}")),
-    };
+    let err = |e| password_error(verb, e);
     let input = PasswordInput::from_flags(password, stdin).map_err(err)?;
     manage_interactive::read_new_password(input, parsed.has("--skip-validation"), prompt)
         .map(|p| (p, false))
@@ -91,7 +93,7 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Username: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation(
+                super::args::usage_error(
                     "create-operator requires a username positional argument".into(),
                 )
             })?,
@@ -132,6 +134,28 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
 
 // ---------- create-user (Slice 6) ----------
 
+/// The error of a refused new user: a taken name or email in words, by the key
+/// that refused it; any other error as it came.
+fn refused_user(
+    e: crate::sql::ExecError,
+    slug: &str,
+    username: &str,
+    email: Option<&str>,
+) -> TenancyError {
+    let model = <crate::auth::User as crate::core::Model>::SCHEMA;
+    let clash = if e.is_unique_violation() {
+        e.clashing_columns(model)
+    } else {
+        Vec::new()
+    };
+    let what = match (clash.as_slice(), email) {
+        (["username"], _) => format!("user `{username}`"),
+        (["email"], Some(email)) => format!("a user with the email `{email}`"),
+        _ => return e.into(),
+    };
+    TenancyError::Validation(format!("{what} already exists in tenant `{slug}`"))
+}
+
 pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -163,7 +187,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Tenant slug: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation(
+                super::args::usage_error(
                     "create-user requires a tenant slug as the first positional argument".into(),
                 )
             })?,
@@ -173,7 +197,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         None => manage_interactive::ask("Username: ")
             .map_err(TenancyError::Io)?
             .ok_or_else(|| {
-                TenancyError::Validation(
+                super::args::usage_error(
                     "create-user requires a username as the second positional argument".into(),
                 )
             })?,
@@ -220,7 +244,13 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         email: email.as_deref(),
     }
     .insert(&scoped)
-    .await?;
+    .await;
+    let user = match user {
+        Err(TenancyError::Exec(e)) => {
+            return Err(refused_user(e, &slug, &username, email.as_deref()));
+        }
+        user => user?,
+    };
     let row_id: i64 = user.id.require()?;
     if auto_promoted {
         writeln!(

@@ -440,6 +440,10 @@ impl JwtAuth {
                     tracing::error!(target: "rustango::tenancy", error = %e, "verify_for_tenant: user lookup");
                     Err("user lookup failed")
                 }
+                Err(SessionLookup::Store(e)) => {
+                    tracing::error!(target: "rustango::tenancy", error = %e, "verify_for_tenant: revocation lookup");
+                    Err("revocation lookup failed")
+                }
             }
         }
     }
@@ -478,6 +482,8 @@ pub(crate) struct RefreshSession {
     sat: i64,
     /// Family id, revoked when a rotated token is replayed.
     pub(crate) fam: String,
+    /// The session's own end, when the sign-in set one under the cap.
+    sxp: Option<i64>,
 }
 
 /// What a bearer path checks a login session against (#2247).
@@ -493,13 +499,15 @@ impl RefreshSession {
     const PWF: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_PWF;
     const SAT: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_SAT;
     const FAM: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_FAM;
+    const SXP: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_SXP;
     /// The claims the router writes over a hook's, with the tenant binding.
-    const ROUTER_CLAIMS: [&'static str; 5] = [
+    const ROUTER_CLAIMS: [&'static str; 6] = [
         crate::tenancy::jwt_lifecycle::CLAIM_TENANT,
         crate::tenancy::jwt_lifecycle::CLAIM_ORG_ID,
         Self::PWF,
         Self::SAT,
         Self::FAM,
+        Self::SXP,
     ];
 
     fn start(auth: &JwtAuth, user: &crate::auth::User) -> Self {
@@ -518,7 +526,15 @@ impl RefreshSession {
             // After the last logout, so a login in that second still refreshes (#2036).
             sat: crate::auth::signed_cookie::issued_at(user.sessions_revoked_at),
             fam: crate::tenancy::jwt_lifecycle::random_jti(),
+            sxp: None,
         }
+    }
+
+    /// End the session `secs` after its start, through every refresh.
+    #[cfg(feature = "sso")]
+    fn lasting(mut self, secs: i64) -> Self {
+        self.sxp = Some(self.sat.saturating_add(secs));
+        self
     }
 
     pub(crate) fn write(&self, claims: &mut serde_json::Map<String, serde_json::Value>) {
@@ -526,6 +542,11 @@ impl RefreshSession {
         claims.insert(Self::PWF.to_owned(), pwf);
         claims.insert(Self::SAT.to_owned(), self.sat.into());
         claims.insert(Self::FAM.to_owned(), self.fam.clone().into());
+        // A hook's `sxp` never stays: it is the router's.
+        claims.remove(Self::SXP);
+        if let Some(end) = self.sxp {
+            claims.insert(Self::SXP.to_owned(), end.into());
+        }
     }
 
     /// `None` for a token minted before these claims existed.
@@ -540,37 +561,44 @@ impl RefreshSession {
             pwf: get(claims, Self::PWF)?,
             sat: get(claims, Self::SAT)?,
             fam: get(claims, Self::FAM)?,
+            sxp: get(claims, Self::SXP),
         })
     }
 
     /// The one session check every bearer path runs: family unrevoked,
     /// under the cap, and `user`'s row still admits it (#2119, #2247).
-    pub(crate) async fn admits(&self, check: &SessionCheck<'_>, user: &crate::auth::User) -> bool {
+    pub(crate) async fn admits(
+        &self,
+        check: &SessionCheck<'_>,
+        user: &crate::auth::User,
+    ) -> Result<bool, crate::auth::jti_store::JtiStoreError> {
         let now = chrono::Utc::now().timestamp();
-        if check
+        let end = check
             .cap_secs
-            .is_some_and(|cap| now >= self.sat.saturating_add(cap))
-        {
-            return false;
+            .map_or(self.sxp, |cap| Some(self.ends_at(cap)));
+        if end.is_some_and(|end| now >= end) {
+            return Ok(false);
         }
         if let Some(store) = check.families {
-            if crate::tenancy::jwt_lifecycle::family_revoked_in(store, &self.fam).await {
-                return false;
+            if crate::tenancy::jwt_lifecycle::family_revoked_in(store, &self.fam).await? {
+                return Ok(false);
             }
         }
-        crate::tenancy::session::session_survives(
+        Ok(crate::tenancy::session::session_survives(
             check.pwf_secret,
             &self.pwf,
             self.sat,
             &user.password_hash,
             user.password_changed_at,
             user.sessions_revoked_at,
-        )
+        ))
     }
 
-    /// When the family stops mattering: the absolute cap.
-    fn ends_at(&self, auth: &JwtAuth) -> i64 {
-        self.sat.saturating_add(auth.0.session_cap_secs)
+    /// When the family stops mattering: its own end or the absolute cap,
+    /// whichever comes first.
+    fn ends_at(&self, cap_secs: i64) -> i64 {
+        let cap = self.sat.saturating_add(cap_secs);
+        self.sxp.map_or(cap, |end| end.min(cap))
     }
 }
 
@@ -592,13 +620,25 @@ fn issue_login_pair(
     tenant: &TenantSlug,
 ) -> Result<crate::tenancy::jwt_lifecycle::JwtTokenPair, crate::tenancy::jwt_lifecycle::JwtIssueError>
 {
-    let custom = session_claims(
+    issue_session_pair(
         auth,
         user,
         user_id,
         tenant,
         &RefreshSession::start(auth, user),
-    )?;
+    )
+}
+
+/// The first pair of `session`, for `user` on `tenant`.
+fn issue_session_pair(
+    auth: &JwtAuth,
+    user: &crate::auth::User,
+    user_id: i64,
+    tenant: &TenantSlug,
+    session: &RefreshSession,
+) -> Result<crate::tenancy::jwt_lifecycle::JwtTokenPair, crate::tenancy::jwt_lifecycle::JwtIssueError>
+{
+    let custom = session_claims(auth, user, user_id, tenant, session)?;
     Ok(auth.lifecycle().issue_pair_claims(user_id, &custom))
 }
 
@@ -688,35 +728,23 @@ async fn login_in(
     headers: axum::http::HeaderMap,
     body: LoginInput,
 ) -> Result<Json<LoginOutput>, Response> {
-    use crate::auth::login_throttle::LoginRefused;
+    use crate::auth::login_throttle::{LoginDoor, LoginRefused};
     use crate::auth::User;
     use crate::orm::signals::auth::{
-        meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
-        UserLoggedInContext, UserLoginFailedContext,
+        meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
     };
 
     let tenant = bound_tenant(&auth, &t)?;
-    let meta = meta_from_parts(&extensions, &headers, Some("/auth/login"));
-    let fire_failed = |reason: AuthFailureReason| -> UserLoginFailedContext {
-        UserLoginFailedContext {
-            source: "jwt",
-            attempted_username: Some(body.username.clone()),
-            reason,
-            request: meta.clone(),
-            tenant: Some(t.org.slug.clone()),
-        }
+    let door = LoginDoor {
+        source: "jwt",
+        request: meta_from_parts(&extensions, &headers, Some("/auth/login")),
+        tenant: Some(t.org.slug.clone()),
     };
 
     // Rate limits and the account lock, before the lookup (#1609). Same
     // scope as the tenant admin login, which shares the user table.
-    let mut attempt = crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Tenant(tenant.clone()),
-            &ip,
-            &body.username,
-        )
-        .await
-        .map_err(LoginRefused::into_response)?;
+    let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant.clone());
+    let mut attempt = door.begin(&scope, &ip, &body.username).await?;
     let busy = |e: crate::tenancy::TenancyError| match e {
         crate::tenancy::TenancyError::Busy => LoginRefused::Busy.into_response(),
         e => err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -725,7 +753,7 @@ async fn login_in(
     let field = crate::tenancy::login_field();
     let found = crate::tenancy::find_login_user(t.pool(), field, &body.username)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(read_failed)?;
 
     let Some(mut user) = found else {
         // H1: spend a verify's worth of work on the unknown-user path so
@@ -734,13 +762,12 @@ async fn login_in(
             .await
             .map_err(busy)?;
         attempt.failed().await;
-        send_user_login_failed(fire_failed(AuthFailureReason::InvalidCredentials)).await;
+        door.failed(&body.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
     };
-    attempt
-        .resolve(crate::tenancy::login_key(field, &user))
-        .await
-        .map_err(LoginRefused::into_response)?;
+    let stored = crate::tenancy::login_key(field, &user);
+    door.resolve(&mut attempt, &body.username, stored).await?;
     let uid = user
         .id
         .require()
@@ -759,7 +786,8 @@ async fn login_in(
 
     if !user.active {
         attempt.failed().await;
-        send_user_login_failed(fire_failed(AuthFailureReason::Inactive)).await;
+        door.failed(&body.username, AuthFailureReason::Inactive)
+            .await;
         // Audit M4 — at the login endpoint, an inactive account must
         // look identical to an unknown user / wrong password (same 401
         // + message) so the API can't be used to enumerate accounts.
@@ -772,10 +800,13 @@ async fn login_in(
     // Its extra reads are not timing-hidden; the caller knew the password.
     let registry = crate::tenancy::middleware::session_keys(&extensions).map(|k| k.registry);
     let ok = ok
-        && crate::tenancy::auth::password_login_allowed(t.pool(), registry.as_ref(), &user).await;
+        && crate::tenancy::auth::password_login_allowed(t.pool(), registry.as_ref(), &user)
+            .await
+            .map_err(outage)?;
     if !ok {
         attempt.failed().await;
-        send_user_login_failed(fire_failed(AuthFailureReason::InvalidCredentials)).await;
+        door.failed(&body.username, AuthFailureReason::InvalidCredentials)
+            .await;
         return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
     }
 
@@ -791,11 +822,9 @@ async fn login_in(
                 {
                     Ok(attempt) => attempt,
                     Err(refused) => {
-                        if refused == CodeRefusal::Invalid {
-                            send_user_login_failed(fire_failed(
-                                AuthFailureReason::InvalidCredentials,
-                            ))
-                            .await;
+                        if matches!(refused, CodeRefusal::Invalid) {
+                            door.failed(&body.username, AuthFailureReason::InvalidCredentials)
+                                .await;
                         }
                         return Err(refused.into_response());
                     }
@@ -803,7 +832,7 @@ async fn login_in(
             }
             Err(e) => {
                 drop(attempt);
-                return Err(err(StatusCode::SERVICE_UNAVAILABLE, e));
+                return Err(outage(e));
             }
         }
     };
@@ -813,7 +842,7 @@ async fn login_in(
         <User as crate::core::Model>::SCHEMA,
         uid,
         &user.password_hash,
-        outcome.rehash().map(str::to_owned),
+        crate::auth::passwords::Upgrade::of(&outcome, &body.password),
     )
     .await;
 
@@ -823,7 +852,7 @@ async fn login_in(
         user_id,
         username: user.username.clone(),
         is_superuser: user.is_superuser,
-        request: meta,
+        request: door.request,
         tenant: Some(t.org.slug.clone()),
     })
     .await;
@@ -850,25 +879,29 @@ async fn login_in(
 
 /// Why a JWT sign-in's second factor did not pass.
 #[cfg(feature = "totp")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum CodeRefusal {
     /// No code was sent.
     Required,
     /// Wrong, or already used.
     Invalid,
+    /// The database could not say; nothing was counted.
+    Unchecked(crate::sql::ExecError),
 }
 
 #[cfg(feature = "totp")]
 impl CodeRefusal {
     fn into_response(self) -> Response {
+        use crate::http::api_errors::{ApiError, ErrorCode};
         let (code, text) = match self {
-            Self::Required => ("totp_required", "a two-factor code is required"),
+            Self::Required => (ErrorCode::TotpRequired, "a two-factor code is required"),
             Self::Invalid => (
-                "totp_invalid",
+                ErrorCode::TotpInvalid,
                 "the two-factor code is wrong or was already used",
             ),
+            Self::Unchecked(e) => return outage(e),
         };
-        crate::http::api_errors::ApiError::new(StatusCode::UNAUTHORIZED, code, text).into_response()
+        ApiError::from_code(code, text).into_response()
     }
 }
 
@@ -887,10 +920,12 @@ async fn owed_code(
         attempt.prompted().await;
         return Err(CodeRefusal::Required);
     }
-    if crate::tenancy::user_totp::redeem(pool, owner, device, code)
+    let redeem = crate::tenancy::user_totp::redeem(pool, owner, device, code);
+    let (attempt, right) = attempt
+        .check_code(code, redeem)
         .await
-        .unwrap_or(false)
-    {
+        .map_err(CodeRefusal::Unchecked)?;
+    if right {
         return Ok(attempt);
     }
     attempt
@@ -912,15 +947,12 @@ async fn sso_code_step(
     page: crate::auth::sso::policy::LoginPage,
     t: &TenantScope,
     tenant: &TenantSlug,
+    door: &crate::auth::login_throttle::LoginDoor,
 ) -> Result<Option<crate::auth::login_throttle::LoginAttempt>, Response> {
-    use crate::tenancy::sso_handoff::HandoffError;
     use crate::tenancy::user_totp::{owed, Owner};
     let user = match crate::tenancy::sso_handoff::peek_app_code(parts, &body.code, page).await {
         Ok(user) => user,
-        Err(HandoffError::StoreUnavailable) => {
-            return Err(err(StatusCode::SERVICE_UNAVAILABLE, "try again later"))
-        }
-        Err(_) => return Err(err(StatusCode::UNAUTHORIZED, "invalid or expired code")),
+        Err(e) => return Err(refused_code(door, e).await),
     };
     let uid = user
         .id
@@ -930,21 +962,41 @@ async fn sso_code_step(
     let device = match owed(t.pool(), owner).await {
         Ok(None) => return Ok(None),
         Ok(Some(device)) => device,
-        Err(e) => return Err(err(StatusCode::SERVICE_UNAVAILABLE, e)),
+        Err(e) => return Err(outage(e)),
     };
     let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
-    let attempt = crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Tenant(tenant.clone()),
-            &ip,
-            crate::tenancy::login_key(crate::tenancy::login_field(), &user),
-        )
-        .await
-        .map_err(crate::auth::login_throttle::LoginRefused::into_response)?;
-    owed_code(t.pool(), owner, &device, attempt, body.totp_code.as_deref())
-        .await
-        .map(Some)
-        .map_err(CodeRefusal::into_response)
+    let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant.clone());
+    let login = crate::tenancy::login_key(crate::tenancy::login_field(), &user);
+    let attempt = door.begin(&scope, &ip, login).await?;
+    match owed_code(t.pool(), owner, &device, attempt, body.totp_code.as_deref()).await {
+        Ok(attempt) => Ok(Some(attempt)),
+        Err(refused) => {
+            // A missing code is the question, not a failed login.
+            if matches!(refused, CodeRefusal::Invalid) {
+                let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
+                door.failed(&user.username, reason).await;
+            }
+            Err(refused.into_response())
+        }
+    }
+}
+
+/// The answer to a one-time code that does not redeem, reported as a failed login.
+#[cfg(feature = "sso")]
+async fn refused_code(
+    door: &crate::auth::login_throttle::LoginDoor,
+    e: crate::tenancy::sso_handoff::HandoffError,
+) -> Response {
+    if matches!(
+        e,
+        crate::tenancy::sso_handoff::HandoffError::StoreUnavailable
+    ) {
+        return store_down();
+    }
+    tracing::warn!(target: "rustango::tenancy", error = %e, "SSO code refused");
+    let reason = crate::orm::signals::auth::AuthFailureReason::InvalidCredentials;
+    door.failed("", reason).await;
+    err(StatusCode::UNAUTHORIZED, "invalid or expired code")
 }
 
 /// The body of `POST {prefix}/sso/redeem`.
@@ -979,28 +1031,22 @@ async fn sso_redeem_in(
     parts: axum::http::request::Parts,
     body: RedeemInput,
 ) -> Response {
-    use crate::tenancy::sso_handoff::{redeem_app_code, HandoffError};
+    use crate::tenancy::sso_handoff::redeem_app_code;
     let tenant = match bound_tenant(&auth, &t) {
         Ok(tenant) => tenant,
         Err(resp) => return resp,
     };
-    let refused = |e: HandoffError| match e {
-        HandoffError::StoreUnavailable => err(StatusCode::SERVICE_UNAVAILABLE, "try again later"),
-        e => {
-            tracing::warn!(target: "rustango::tenancy", error = %e, "SSO code refused");
-            err(StatusCode::UNAUTHORIZED, "invalid or expired code")
-        }
-    };
+    let door = crate::tenancy::sso::login_door(&t.org, "jwt_sso", &parts);
     // A device owed a code is asked for one, as the password login does,
     // before the app code is spent: a missing or wrong code keeps it.
     #[cfg(feature = "totp")]
-    let attempt = match sso_code_step(&parts, &body, auth.0.sso_page, &t, &tenant).await {
+    let attempt = match sso_code_step(&parts, &body, auth.0.sso_page, &t, &tenant, &door).await {
         Ok(attempt) => attempt,
         Err(resp) => return resp,
     };
     let signed = match redeem_app_code(&parts, &body.code, auth.0.sso_page).await {
         Ok(s) => s,
-        Err(e) => return refused(e),
+        Err(e) => return refused_code(&door, e).await,
     };
     #[cfg(feature = "totp")]
     if let Some(attempt) = attempt {
@@ -1009,7 +1055,14 @@ async fn sso_redeem_in(
     let Some(user_id) = signed.user.id.get().copied() else {
         return err(StatusCode::UNAUTHORIZED, "invalid or expired code");
     };
-    let pair = match issue_login_pair(&auth, &signed.user, user_id, &tenant) {
+    // The provider's limit bounds the login and every refresh of it.
+    let cap = auth.0.session_cap_secs;
+    let mut session = RefreshSession::start(&auth, &signed.user);
+    let ttl = signed.session_ttl_within(cap);
+    if ttl < cap {
+        session = session.lasting(ttl);
+    }
+    let pair = match issue_session_pair(&auth, &signed.user, user_id, &tenant, &session) {
         Ok(p) => p,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
@@ -1019,11 +1072,7 @@ async fn sso_redeem_in(
             user_id,
             username: signed.user.username.clone(),
             is_superuser: signed.user.is_superuser,
-            request: crate::orm::signals::auth::meta_from_parts(
-                &parts.extensions,
-                &parts.headers,
-                Some(parts.uri.path()),
-            ),
+            request: door.request,
             tenant: Some(t.org.slug.clone()),
         },
     )
@@ -1116,11 +1165,15 @@ async fn refresh_in(
             .where_(User::id.eq(claims.sub))
             .fetch(t.pool())
             .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(read_failed)?;
         let Some(user) = users.into_iter().next().filter(|u| u.active) else {
             return Err(refused());
         };
-        if !session.admits(&auth.session_check(), &user).await {
+        if !session
+            .admits(&auth.session_check(), &user)
+            .await
+            .map_err(outage)?
+        {
             return Err(refused());
         }
         user
@@ -1132,14 +1185,17 @@ async fn refresh_in(
     let pair = match jwt.refresh_with_claims(&body.refresh, &custom).await {
         Ok(Some(pair)) => pair,
         // The token may be good: the client retries, the chain lives.
-        Err(e) => return Err(not_recorded(e)),
+        Err(e) => {
+            tracing::error!(target: "rustango::tenancy::auth_routes", error = %e, "refresh not recorded");
+            return Err(not_recorded("refresh was not recorded; try again"));
+        }
         Ok(None) => {
             // Already redeemed. A retry just after rotation only gets the 401;
             // a later reuse is a stolen token, so end the chain.
             if !jwt.recently_attempted(&claims.jti, grace).await {
                 // A failure is logged there; this answer is a refusal anyway.
                 let _ = jwt
-                    .revoke_family(&session.fam, session.ends_at(&auth))
+                    .revoke_family(&session.fam, session.ends_at(auth.0.session_cap_secs))
                     .await;
             }
             return Err(refused());
@@ -1172,13 +1228,42 @@ pub struct LogoutInput {
     pub refresh: Option<String>,
 }
 
+/// The logout body, if any. One that cannot be read is kept, not refused:
+/// the bearer's session ends first, then the client gets the refusal.
+struct LogoutBody(Result<Option<LogoutInput>, Response>);
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for LogoutBody {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        let (parts, body) = req.into_parts();
+        let head = parts.clone();
+        let whole = axum::extract::Request::from_parts(parts, body);
+        let bytes = match axum::body::Bytes::from_request(whole, state).await {
+            Ok(bytes) => bytes,
+            Err(e) => return Ok(Self(Err(err(e.status(), e.body_text())))),
+        };
+        // Many clients send a JSON content type on every call: no bytes is no body.
+        if bytes.is_empty() {
+            return Ok(Self(Ok(None)));
+        }
+        let whole = axum::extract::Request::from_parts(head, bytes.into());
+        Ok(Self(
+            match Option::<Json<LogoutInput>>::from_request(whole, state).await {
+                Ok(input) => Ok(input.map(|Json(input)| input)),
+                Err(e) => Err(err(e.status(), e.body_text())),
+            },
+        ))
+    }
+}
+
 fn logout<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     bearer: Bearer,
-    body: Option<Json<LogoutInput>>,
+    body: LogoutBody,
 ) -> impl std::future::Future<Output = Result<StatusCode, Response>> + Send {
     logout_in(auth, t.into(), extensions, headers, bearer, body)
 }
@@ -1189,7 +1274,7 @@ async fn logout_in(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
     bearer: Bearer,
-    body: Option<Json<LogoutInput>>,
+    body: LogoutBody,
 ) -> Result<StatusCode, Response> {
     let jwt = auth.lifecycle();
     use crate::orm::signals::auth::{meta_from_parts, send_user_logged_out, UserLoggedOutContext};
@@ -1215,7 +1300,10 @@ async fn logout_in(
     }
     let user_id = claims.map(|c| c.sub);
     let meta = meta_from_parts(&extensions, &headers, Some("/auth/logout"));
-    let refresh = body.and_then(|Json(input)| input.refresh);
+    let (refresh, unread) = match body.0 {
+        Ok(input) => (input.and_then(|i| i.refresh), None),
+        Err(refusal) => (None, Some(refusal)),
+    };
 
     // The family too, so every token of this login ends (#2119). Read from
     // any token signed for this tenant, expired or already rotated, so a
@@ -1230,7 +1318,7 @@ async fn logout_in(
             continue;
         }
         if let Some(session) = RefreshSession::read(&c.custom) {
-            jwt.revoke_family(&session.fam, session.ends_at(&auth))
+            jwt.revoke_family(&session.fam, session.ends_at(auth.0.session_cap_secs))
                 .await
                 .map_err(refuse)?;
         }
@@ -1266,7 +1354,8 @@ async fn logout_in(
         tenant: Some(t.org.slug.clone()),
     })
     .await;
-    Ok(StatusCode::NO_CONTENT)
+    // The session is over; the client still learns its body was not read.
+    unread.map_or(Ok(StatusCode::NO_CONTENT), Err)
 }
 
 /// Return identity info for the user named in the access token's
@@ -1419,7 +1508,8 @@ async fn session_user(
         .await
         .map_err(|e| match e {
             SessionLookup::Refused => unauthorized("invalid or expired token"),
-            SessionLookup::Db(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            SessionLookup::Db(e) => read_failed(e),
+            SessionLookup::Store(e) => outage(e),
         })
 }
 
@@ -1427,6 +1517,8 @@ async fn session_user(
 enum SessionLookup {
     Refused,
     Db(crate::sql::ExecError),
+    /// The revocation store did not answer: not a bad token.
+    Store(crate::auth::jti_store::JtiStoreError),
 }
 
 async fn session_user_in(
@@ -1451,6 +1543,7 @@ async fn session_user_in(
         session.as_ref().map(|s| s.fam.as_str()),
     )
     .await
+    .map_err(SessionLookup::Store)?
     {
         return Err(SessionLookup::Refused);
     }
@@ -1470,7 +1563,11 @@ async fn session_user_in(
         families: None,
         ..auth.session_check()
     };
-    Ok(session.admits(&check, &user).await.then_some(user))
+    let admitted = session
+        .admits(&check, &user)
+        .await
+        .map_err(SessionLookup::Store)?;
+    Ok(admitted.then_some(user))
 }
 
 /// The resolved tenant tokens bind to; a 500 for an org with no id.
@@ -1505,11 +1602,25 @@ fn missing_bearer() -> Response {
 const STORE_RETRY_SECS: u64 = 5;
 
 /// 503 with `Retry-After`: the JTI store did not record a write.
-fn not_recorded(cause: impl std::fmt::Display) -> Response {
-    let mut resp = err(StatusCode::SERVICE_UNAVAILABLE, cause);
-    resp.headers_mut()
-        .insert(axum::http::header::RETRY_AFTER, STORE_RETRY_SECS.into());
-    resp
+fn not_recorded(message: &'static str) -> Response {
+    crate::http::api_errors::ApiError::unavailable(message, STORE_RETRY_SECS).into_response()
+}
+
+/// 503 with `Retry-After`: a lookup the sign-in needs failed; logged.
+fn outage(cause: impl std::fmt::Display) -> Response {
+    crate::http::api_errors::ApiError::outage("auth_routes", cause).into_response()
+}
+
+/// 503 with `Retry-After`: the store of one-time codes did not answer.
+#[cfg(feature = "sso")]
+fn store_down() -> Response {
+    crate::http::api_errors::ApiError::unavailable("try again later", 1).into_response()
+}
+
+/// A failed read of the tenant's data: the extractors' `503` for an outage.
+fn read_failed(e: crate::sql::ExecError) -> Response {
+    crate::tenancy::extractors::TenantRejection::from(crate::tenancy::TenancyError::from(e))
+        .into_response()
 }
 
 /// An `ApiError` body; a 5xx cause is logged, not sent.
@@ -1693,7 +1804,7 @@ mod tests {
                 axum::http::Extensions::new(),
                 axum::http::HeaderMap::new(),
                 Bearer(pair.access.clone()),
-                Some(Json(out)),
+                LogoutBody(Ok(Some(out))),
             )
             .await;
             assert!(
@@ -1778,7 +1889,7 @@ mod tests {
             axum::http::Extensions::new(),
             axum::http::HeaderMap::new(),
             Bearer(pair.access.clone()),
-            Some(Json(out)),
+            LogoutBody(Ok(Some(out))),
         )
         .await;
         let Err(resp) = resp else {
@@ -1843,6 +1954,44 @@ mod tests {
         assert!(store.0.lock().unwrap().is_empty(), "the family was revoked");
     }
 
+    /// With the revocation store down a good token is a 503, not a 401: a
+    /// client drops its token on a 401. It is still refused.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_good_token_answers_503_while_the_revocation_store_is_down() {
+        let (up, pool, user) = refresh_env_cfg(Config::default()).await;
+        let id = *user.id.get().unwrap();
+        let pair = issue_login_pair(&up, &user, id, &tenant()).unwrap();
+        let down = JwtAuth::new(Config {
+            session_secret: Some(vec![7; 32]),
+            jti_store: Some(Arc::new(crate::auth::jti_store::DownStore)),
+            ..Config::default()
+        });
+        let t = || TenantScope::for_test(org(), pool.clone());
+        let Err(resp) = session_user(&down, &pair.access, &t()).await else {
+            panic!("let through without a revocation check");
+        };
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key(axum::http::header::RETRY_AFTER));
+        let body = RefreshInput {
+            refresh: pair.refresh.clone(),
+        };
+        let Err(resp) = refresh_in(down.clone(), t(), body).await else {
+            panic!("refreshed without a revocation check");
+        };
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // A forged token stays a 401.
+        let Err(resp) = session_user(&down, "a.b.c", &t()).await else {
+            panic!("a forged token was let through");
+        };
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        // The same token works with the store back.
+        assert!(matches!(
+            session_user(&up, &pair.access, &t()).await,
+            Ok(Some(_))
+        ));
+    }
+
     /// Like Redis `SET NX EX`: a TTL of zero or less is refused, nothing stored.
     #[cfg(feature = "sqlite")]
     struct TtlStore(std::sync::Mutex<std::collections::HashSet<String>>);
@@ -1899,7 +2048,7 @@ mod tests {
             axum::http::Extensions::new(),
             axum::http::HeaderMap::new(),
             Bearer(pair.access.clone()),
-            None,
+            LogoutBody(Ok(None)),
         )
         .await;
         assert!(resp.is_ok(), "logout with an expired token failed");
@@ -1996,6 +2145,21 @@ mod tests {
             Ok(*user.id.get().unwrap())
         );
         assert!(b.verify_for_tenant(&token, &t).await.is_err());
+    }
+
+    /// The tenant's database is down: a `503`, as the extractors answer.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_token_read_during_an_outage_is_a_503() {
+        let (auth, pool, user) = verify_env("jwt_outage").await;
+        let token = login_access(&auth, &user);
+        let scope = TenantScope::from(sqlite_tenant(&pool).await);
+        // The user's row cannot be read; the revocation store still can.
+        crate::sql::raw_execute_pool("DROP TABLE rustango_users", Vec::new(), &pool)
+            .await
+            .unwrap();
+        let res = session_user(&auth, &token, &scope).await.unwrap_err();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     /// #1848 — an MCP agent token from the same lifecycle is not a user bearer.

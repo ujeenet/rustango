@@ -67,7 +67,7 @@ default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "
 #
 # `cargo rustango new` emits exactly that. Keeping the list here rather than in
 # the generated manifest means it can't rot out of sync with `default`.
-batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views", "email-smtp", "dyn_models"]
+batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views", "email-smtp"]
 # `tls-rustls` (→ rustls-ring + webpki roots, no openssl — matching the
 # reqwest / lettre stance) is folded in because a NETWORK database backend
 # is useless without it: every managed Postgres (Supabase, Neon, RDS,
@@ -138,7 +138,11 @@ _rand         = ["dep:rand"]
 _tera         = ["dep:tera"]
 _tower        = ["dep:tower"]
 # `axum/matched-path`: the error renderer reports the route that matched.
-_axum         = ["dep:axum", "axum/matched-path", "dep:hyper", "dep:hyper-util", "_tower"]
+# `http-body`: bodies read ahead with the rest kept (`http::body`).
+_axum         = [
+    "dep:axum", "axum/matched-path", "dep:hyper", "dep:hyper-util", "_tower",
+    "dep:http-body", "dep:http-body-util",
+]
 _async_trait  = ["dep:async-trait"]
 # reqwest with rustls on ring and the webpki roots, never aws-lc.
 _reqwest      = ["dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]
@@ -360,8 +364,8 @@ storage = ["_async_trait", "dep:bytes"]
 # `dep:tokio` until tokio became unconditional.
 scheduler = []
 
-# Models for tables known only at runtime: reflected or from a checked spec.
-dyn_models = ["forms", "_async_trait"]
+# For the `rustango-dynmodels` crate only: the hidden module it stands on.
+_dynmodels = ["forms"]
 
 # Secrets manager (`rustango::crypto::secrets`) — Secrets trait + EnvSecrets +
 # InMemorySecrets. Vault / AWS / GCP plug in via the trait.
@@ -409,7 +413,7 @@ cache-redis = ["cache", "dep:redis"]
 # axum middleware. Lives behind its own flag so `forms`-only users
 # (parsers without CSRF) don't pull cookie + rand + tower
 # transitively.
-csrf = ["forms", "_axum", "_base64", "dep:cookie", "dep:hmac", "_rand", "_tower"]
+csrf = ["forms", "_axum", "_base64", "dep:cookie", "dep:hmac", "dep:multer", "_rand", "_tower"]
 
 # Generic class-based views for HTML templates (`rustango::templates::views`)
 # — `ListView` / `DetailView` / `CreateView` / `UpdateView` /
@@ -568,7 +572,7 @@ runserver = ["_axum"]
 
 [dependencies]
 # Proc-macros — separate by Rust language requirement.
-rustango-macros = { version = "=0.98.0", path = "../rustango-macros" }
+rustango-macros = { version = "=0.99.0", path = "../rustango-macros" }
 
 # Always-on: core ORM + query layer + SQL writer + migration runner.
 chrono       = { workspace = true }
@@ -652,6 +656,8 @@ tokio            = { workspace = true, features = ["time"] }
 # Already linked through sqlx; `check --deploy` walks tenants with `buffer_unordered`.
 futures-util     = { version = "0.3", default-features = false, features = ["alloc"] }
 tower            = { workspace = true, optional = true }
+# The parser axum's `Multipart` uses; CSRF finds an upload's token with it.
+multer           = { version = "3", default-features = false, optional = true }
 # Already linked through tokio; named futures for the hot request layers.
 pin-project-lite = "0.2"
 tokio-util       = { version = "0.7", features = ["io"], optional = true }
@@ -723,7 +729,6 @@ tower          = { workspace = true }
 http-body-util = { workspace = true }
 axum           = { workspace = true }
 base64         = { workspace = true }
-dotenvy        = { workspace = true }
 # Signs id_tokens for the fake IdP in the SSO tests.
 ring           = { workspace = true }
 tempfile       = "3"

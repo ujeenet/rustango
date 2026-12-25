@@ -15,7 +15,7 @@ The goal is to finish the work that has to happen before 1.0 and stabilise it, t
 | 0.99.0 | After 0.98.0 | The last release that is allowed to break the API. Your own error type in a transaction, wrong column names and negative limits refused, a rate limit per signed-in user, secure cookies by default, sorting and pickers in the admin, HTML error pages by default, a better deploy guide. |
 | 1.0.0 | After 0.99.0, once axum 0.9 is out | axum 0.9 and the API freeze. |
 | 1.1.0 | February 2027 (target) | Identity and access: 2FA recovery codes, ready-made sign-up and password reset pages, sign-in for the users of an app without tenants. |
-| 1.2.0 | April 2027 (target) | Observability: OpenTelemetry export of traces, metrics and logs, query and job spans, trace context on outgoing calls, error tracking, dashboards. |
+| 1.2.0 | April 2027 (target) | Observability: metrics of the connection pool, spans for migrations and refused permissions, error tracking, dashboards. |
 | 1.3.0 | June 2027 (target) | Jobs: chains and batches, a Redis queue, SMS and custom notification channels. |
 | 1.4.0 | August 2027 (target) | ORM and data: reports (sums over an expression, group by date, reading joined rows), composite primary keys, full-text search on MySQL and SQLite, data migrations written in Rust. |
 | 1.5.0 | October 2027 (target) | APIs: an OAuth2 authorization server and GraphQL. |
@@ -74,13 +74,13 @@ Status values:
 | AI agents | Built-in MCP server | done | Behind the `mcp` feature. See [MCP](mcp.md). |
 | Testing | Test client, factories, database helpers | done | Test client behind `admin` or `test-client`. See [testing](testing.md). |
 | Deployment | Kubernetes guidance | done | [Deploying on Kubernetes](deploying-kubernetes.md): Job or boot migrate, probes, exit codes, PgBouncer and fleet rollouts, tested with real replicas on all three backends. Helm chart: planned (1.6.0). |
-| Observability | Request spans, metrics, request ids | partial | Spans use OpenTelemetry names and join an incoming `traceparent`; exporting them needs your own `tracing-opentelemetry` layer. Built-in OpenTelemetry export, query and job spans and error tracking: planned (1.2.0). See [logging](logging.md). |
+| Observability | Request spans, metrics, request ids | partial | The add-on crate `rustango-telemetry` sends spans of requests, queries and jobs, metrics and logs to an OpenTelemetry collector, and joins the traces of trusted callers. Error tracking: planned (1.2.0). See [telemetry](telemetry.md) and [logging](logging.md). |
 | Databases | PostgreSQL | done | The default backend. |
 | Databases | MySQL 8 | done | Engine v2 needs 8.0.16 or later. |
 | Databases | SQLite | done | 3.35 or later, bundled. |
 | Databases | MariaDB | partial | Runs on the MySQL driver with migrations engine v1 only; engine v2 refuses it. |
 | Databases | MongoDB | planned | Low priority. |
-| Models | Models defined at run time | done | Behind `dyn_models` (in `batteries`). See [runtime models](runtime-models.md). |
+| Models | Models defined at run time | done | The add-on crate `rustango-dynmodels`. See [runtime models](runtime-models.md). |
 
 ## Parity with other frameworks
 
@@ -166,7 +166,7 @@ Status values for the comparison:
 | Front end | Blade, Livewire, Inertia starter kits | partial | Tera server-rendered views. No Livewire- or Inertia-style layer. |
 | Testing | Pest, HTTP tests, fakes, Dusk browser tests | partial | Test client, an in-memory mailer, factories, one suite on three backends. No browser tests. Browser tests: planned (1.6.0). |
 | CLI | Artisan, `make:*`, Tinker | done | Manage verbs and `make:*` generators. No REPL like Tinker. Interactive shell: planned (1.6.0). |
-| Monitoring | Telescope, Pulse, Nightwatch | partial | A development debug panel, Prometheus metrics and request ids. No production dashboard. OpenTelemetry export and a production monitoring page: planned (1.2.0). |
+| Monitoring | Telescope, Pulse, Nightwatch | partial | A development debug panel, Prometheus metrics and request ids. OpenTelemetry export is in the add-on crate `rustango-telemetry`. No production dashboard: planned (1.2.0). |
 | AI tooling | AI SDK, Boost (MCP) | partial | A built-in MCP server, aware of tenants. No LLM SDK (not planned: use a Rust crate). |
 | Deployment | Forge, Vapor, Cloud, Octane | partial | One binary and a scaffolded Dockerfile. No hosting product (not planned). |
 | Ecosystem | Large first-party and community package set | partial | Far smaller. |

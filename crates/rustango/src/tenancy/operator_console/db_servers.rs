@@ -154,7 +154,7 @@ pub(super) async fn list(
             q.error.as_deref(),
             q.notice.as_deref(),
         ),
-        Err(e) => super::server_error("could not read the database servers", &e),
+        Err(e) => super::registry_fault("could not read the database servers", &e),
     }
 }
 
@@ -288,7 +288,7 @@ pub(super) async fn edit_form(
             "/db-servers",
             Flash::Error(&format!("no database server `{name}`")),
         ),
-        Err(e) => super::server_error("could not read the database server", &e),
+        Err(e) => super::registry_fault("could not read the database server", &e),
     }
 }
 
@@ -425,6 +425,15 @@ pub(super) struct RightView {
 impl ServerProbe {
     pub(super) fn is_ok(&self) -> bool {
         self.status == "ok"
+    }
+
+    /// Add `line` to the probe's note.
+    pub(super) fn with_note(mut self, line: &str) -> Self {
+        self.note = Some(match self.note.take() {
+            Some(n) => format!("{n} {line}"),
+            None => line.to_owned(),
+        });
+        self
     }
 
     pub(super) fn bad(message: String) -> Self {

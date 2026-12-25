@@ -111,7 +111,7 @@ pub struct Pet {
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "adminls_car",
-    admin(list_display = "name, year, page", list_filter = "year, page")
+    admin(list_display = "name, year, page", list_filter = "year, page, sort")
 )]
 #[allow(dead_code)]
 pub struct Car {
@@ -121,6 +121,7 @@ pub struct Car {
     pub name: String,
     pub year: i32,
     pub page: i32,
+    pub sort: i32,
 }
 
 /// Owner ids whose row the admin read for a display name.
@@ -159,14 +160,73 @@ pub struct Counter {
     pub qty: i32,
 }
 
+/// Its FK target has a "view" hook.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "adminls_chew")]
+#[allow(dead_code)]
+pub struct Chew {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+    #[rustango(fk = "adminls_owner", on = "id")]
+    pub owner_id: i64,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "adminls_shelf", display = "label")]
+#[allow(dead_code)]
+pub struct Shelf {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub label: String,
+}
+
+/// Header sorting: an FK shown by name, a nullable number, a listed secret
+/// and a computed column.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "adminls_book",
+    admin(
+        list_display = "title, shelf_id, price, token, shout",
+        search_fields = "title",
+        ordering = "-title",
+        list_per_page = 3,
+        formfield_overrides = "token:password"
+    )
+)]
+#[allow(dead_code)]
+pub struct Book {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+    #[rustango(fk = "adminls_shelf", on = "id")]
+    pub shelf_id: Option<i64>,
+    pub price: Option<i64>,
+    #[rustango(max_length = 32)]
+    pub token: String,
+    pub hidden_rank: i64,
+}
+
+rustango::register_admin_computed!("adminls_book", "shout", "", |row| {
+    row["title"].as_str().unwrap_or_default().to_uppercase()
+});
+
 async fn setup(pool: &Pool) {
+    rustango::testkit::matrix::drop_table(pool, "adminls_book").await;
+    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Book>(pool).await;
     rustango::testkit::matrix::fresh_table::<Counter>(pool).await;
     rustango::testkit::matrix::fresh_table::<Slugged>(pool).await;
     rustango::testkit::matrix::fresh_table::<Item>(pool).await;
     rustango::testkit::matrix::fresh_table::<Tagged>(pool).await;
     rustango::testkit::matrix::drop_table(pool, "adminls_pet").await;
+    rustango::testkit::matrix::drop_table(pool, "adminls_chew").await;
     rustango::testkit::matrix::fresh_table::<Owner>(pool).await;
     rustango::testkit::matrix::fresh_table::<Pet>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Chew>(pool).await;
     rustango::testkit::matrix::fresh_table::<Car>(pool).await;
 }
 
@@ -298,11 +358,12 @@ async fn links_keep_the_whole_filter_state(pool: &Pool) {
     }
     let body = get(
         pool,
-        "/adminls_item?rank=0&kind=low&year=2024&count=skip&q=it",
+        "/adminls_item?rank=0&kind=low&year=2024&count=skip&q=it&sort=-title",
     )
     .await;
-    // "Clear all" is the one link meant to drop everything.
-    let clear = format!(r#"<a class="clear" href="{PREFIX}/adminls_item">Clear all</a>"#);
+    // "Clear all" drops every filter; the order is no filter.
+    let clear =
+        format!(r#"<a class="clear" href="{PREFIX}/adminls_item?sort=-title">Clear all</a>"#);
     assert!(body.contains(&clear), "{body}");
     // Each chip drops its own filter and keeps the rest; the rail's
     // "Reset" keeps only the search.
@@ -323,9 +384,16 @@ async fn links_keep_the_whole_filter_state(pool: &Pool) {
         .iter()
         .find(|l| l.contains("page=2"))
         .unwrap_or_else(|| panic!("no next link: {links:?}"));
-    for want in ["rank=0", "kind=low", "year=2024", "count=skip"] {
+    for want in [
+        "rank=0",
+        "kind=low",
+        "year=2024",
+        "count=skip",
+        "sort=-title",
+    ] {
         assert!(next.contains(want), "pager drops {want}: {next}");
     }
+    assert!(body.contains(r#"name="sort" value="-title""#), "{body}");
     for l in &links {
         assert!(l.starts_with(&format!("{PREFIX}/")), "unprefixed: {l}");
         assert!(l.contains("count=skip"), "drops count: {l}");
@@ -609,7 +677,7 @@ async fn skip_count_tables_skip_facet_and_date_scans(pool: &Pool) {
     assert!(skipped + 4 <= counted, "{skipped} vs {counted}");
 }
 
-/// A CR/LF in a string PK is percent-encoded into the redirect, not a panic (#1862).
+/// A line break in a string PK, saved as LF, is percent-encoded into the redirect, not a panic (#1862).
 async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let req = Request::builder()
         .method("POST")
@@ -624,7 +692,7 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let to = res.headers()["location"].to_str().unwrap().to_owned();
     assert_eq!(
         to,
-        format!("{PREFIX}/adminls_slug/a%0D%0Ab%2Fc?_notice=created")
+        format!("{PREFIX}/adminls_slug/a%0Ab%2Fc/edit?_notice=created")
     );
     // The encoded segment routes back to the row (404 otherwise).
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;
@@ -657,6 +725,8 @@ async fn null_facet_lists_the_null_rows(pool: &Pool) {
         body.contains("x-title") && !body.contains("y-title"),
         "{body}"
     );
+    // The chip says what the filter means, not its flag.
+    assert!(body.contains("<b>Rank</b> no value"), "{body}");
     // The active NULL value toggles back off.
     assert!(body.contains(r#"href="/adm/adminls_slug""#), "{body}");
 }
@@ -670,6 +740,7 @@ async fn reserved_name_facets_filter(pool: &Pool) {
             name: name.into(),
             year,
             page,
+            sort: page + 7,
         };
         c.insert(pool).await.expect("insert car");
     }
@@ -677,12 +748,18 @@ async fn reserved_name_facets_filter(pool: &Pool) {
     for link in [
         "/adminls_car?year__exact=2020",
         "/adminls_car?page__exact=2",
+        "/adminls_car?sort__exact=9",
     ] {
         assert!(body.contains(link), "{link}: {body}");
     }
     let body = get(pool, "/adminls_car?year__exact=2020").await;
     assert!(
         body.contains("car-aaa") && !body.contains("car-bbb"),
+        "{body}"
+    );
+    let body = get(pool, "/adminls_car?sort__exact=9").await;
+    assert!(
+        body.contains("car-bbb") && !body.contains("car-aaa"),
         "{body}"
     );
     let body = get(pool, "/adminls_car?page__exact=2").await;
@@ -933,9 +1010,339 @@ async fn a_page_past_the_offset_cap_is_400(pool: &Pool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// `(title, shelf, price)` in insert order: b, c, a, d.
+async fn seed_books(pool: &Pool) {
+    let mut shelves = Vec::new();
+    // The names sort against the keys.
+    for label in ["zoo", "attic"] {
+        let mut s = Shelf {
+            id: Auto::default(),
+            label: label.into(),
+        };
+        s.insert(pool).await.expect("insert shelf");
+        shelves.push(*s.id.get().expect("pk"));
+    }
+    for (title, shelf, price, token, rank) in [
+        ("book-b", Some(shelves[0]), Some(5), "t1", 4),
+        ("book-c", None, None, "t2", 3),
+        ("book-a", Some(shelves[1]), Some(9), "t3", 2),
+        ("book-d", Some(shelves[1]), Some(5), "t4", 1),
+    ] {
+        let mut b = Book {
+            id: Auto::default(),
+            title: title.into(),
+            shelf_id: shelf,
+            price,
+            token: token.into(),
+            hidden_rank: rank,
+        };
+        b.insert(pool).await.expect("insert book");
+    }
+}
+
+/// The last letters of the books on the page, in row order.
+fn books(body: &str) -> String {
+    body.split(r#"data-label="Title">book-"#)
+        .skip(1)
+        .filter_map(|s| s.chars().next())
+        .collect()
+}
+
+/// The `<th …>…</th>` whose text starts with `label`.
+fn header<'b>(body: &'b str, label: &str) -> &'b str {
+    let head = body.split("<tbody").next().unwrap_or(body);
+    head.split("<th")
+        .find(|th| th.contains(&format!(">{label}<")))
+        .unwrap_or_else(|| panic!("no {label} header: {body}"))
+}
+
+/// A header sorts by its column over every page, NULLs last when ascending,
+/// ties in pk order; an FK sorts by the name its cell shows.
+async fn a_header_sorts_the_whole_list(pool: &Pool) {
+    seed_books(pool).await;
+    for (sort, page1, page2) in [
+        ("title", "abc", "d"),
+        ("-title", "dcb", "a"),
+        ("price", "bda", "c"),
+        ("-price", "cab", "d"),
+        ("shelf_id", "adb", "c"),
+        ("-shelf_id", "cba", "d"),
+    ] {
+        let body = get(pool, &format!("/adminls_book?sort={sort}")).await;
+        assert_eq!(books(&body), page1, "{sort}");
+        let body = get(pool, &format!("/adminls_book?sort={sort}&page=2")).await;
+        assert_eq!(books(&body), page2, "{sort} page 2");
+        // Without a count the page is cut from one extra row.
+        let body = get(pool, &format!("/adminls_book?sort={sort}&count=skip")).await;
+        assert_eq!(books(&body), page1, "{sort}, no count");
+    }
+    // Joined to the FK name, a search column of the same table still works.
+    let body = get(pool, "/adminls_book?sort=shelf_id&q=book-").await;
+    assert_eq!(books(&body), "adb");
+}
+
+/// The first click sorts up, the next down, the third goes back to the
+/// default order, whose own column is marked too.
+async fn a_header_shows_its_order_and_the_next_click(pool: &Pool) {
+    seed_books(pool).await;
+    let link = |sort: &str| format!(r#"href="{PREFIX}/adminls_book{sort}""#);
+    let body = get(pool, "/adminls_book").await;
+    assert_eq!(books(&body), "dcb", "the admin's own order");
+    let title = header(&body, "Title");
+    assert!(title.contains(r#"aria-sort="descending""#), "{title}");
+    assert!(title.contains(&link("?sort=title")), "{title}");
+    assert_eq!(body.matches("aria-sort").count(), 1, "{body}");
+
+    let price = |body: &str| header(body, "Price").to_owned();
+    let plain = price(&body);
+    assert!(plain.contains(&link("?sort=price")), "{plain}");
+    let up = price(&get(pool, "/adminls_book?sort=price&page=2").await);
+    assert!(up.contains(r#"aria-sort="ascending""#), "{up}");
+    assert!(
+        up.contains(&link("?sort=-price")),
+        "a new order starts at page one: {up}"
+    );
+    let body = get(pool, "/adminls_book?sort=-price").await;
+    let down = price(&body);
+    assert!(down.contains(r#"aria-sort="descending""#), "{down}");
+    assert!(down.contains(&link("")), "{down}");
+    assert_eq!(body.matches("aria-sort").count(), 1, "{body}");
+}
+
+/// A secret, unlisted, computed or unknown column never orders the list,
+/// is no link, and is left out of the page's own links.
+async fn only_listed_plain_columns_sort(pool: &Pool) {
+    seed_books(pool).await;
+    for sort in [
+        "token",
+        "-token",
+        "hidden_rank",
+        "shout",
+        "nope",
+        "",
+        "-",
+        "--title",
+        "title%20DESC",
+        "id",
+    ] {
+        let body = get(pool, &format!("/adminls_book?sort={sort}")).await;
+        assert_eq!(books(&body), "dcb", "sort={sort}");
+        let next = body
+            .split("href=\"")
+            .filter_map(|s| s.split('"').next())
+            .find(|l| l.contains("page=2"))
+            .unwrap_or_else(|| panic!("no next link: {body}"));
+        assert!(!next.contains("sort"), "sort={sort}: {next}");
+        for name in ["token", "hidden_rank", "shout"] {
+            assert!(!body.contains(&format!("sort={name}")), "{name}: {body}");
+        }
+    }
+    let body = get(pool, "/adminls_book").await;
+    for label in ["Token", "Shout"] {
+        let th = header(&body, label);
+        assert!(!th.contains("href"), "{th}");
+    }
+}
+
+/// The names of a target with a "view" hook come through the hook, so its
+/// column sorts by the stored key: the order tells nothing about them.
+async fn a_hooked_fk_sorts_by_its_key(pool: &Pool) {
+    let _g = OWNERS_LOCK.lock().await;
+    for (i, name) in ["zed", "amy"].into_iter().enumerate() {
+        let mut o = Owner {
+            id: Auto::default(),
+            name: name.into(),
+        };
+        o.insert(pool).await.expect("insert owner");
+        let mut c = Chew {
+            id: Auto::default(),
+            title: format!("chew-{i}"),
+            owner_id: *o.id.get().expect("pk"),
+        };
+        c.insert(pool).await.expect("insert chew");
+    }
+    // Descending too: ascending by key is also the default order.
+    for (sort, first, second) in [
+        ("owner_id", ">zed<", ">amy<"),
+        ("-owner_id", ">amy<", ">zed<"),
+    ] {
+        let body = get(pool, &format!("/adminls_chew?sort={sort}")).await;
+        let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("no {s}: {body}"));
+        assert!(at(first) < at(second), "{sort}: {body}");
+    }
+}
+
+/// A page past the end shows the last one; an empty narrowed list never
+/// says the table has no rows.
+async fn an_empty_page_never_says_the_table_is_empty(pool: &Pool) {
+    let body = get(pool, "/adminls_item").await;
+    assert!(body.contains("No rows yet"), "{body}");
+    for title in ["one", "two", "three"] {
+        seed(pool, title, false).await;
+    }
+    let body = get(pool, "/adminls_item?page=9").await;
+    assert!(body.contains("Page 2 of 2"), "{body}");
+    assert!(body.contains("three"), "{body}");
+    let body = get(pool, "/adminls_item?page=9&count=skip").await;
+    assert!(body.contains("No more rows"), "{body}");
+    let body = get(pool, "/adminls_item?year=1999").await;
+    assert!(body.contains("No rows in this period."), "{body}");
+    let body = get(pool, "/adminls_item?trashed=1").await;
+    assert!(body.contains("No deleted rows"), "{body}");
+    assert!(!body.contains("No rows yet"), "{body}");
+}
+
+/// Where a bulk action posted with `form` returns to.
+async fn bulk_target(pool: &Pool, form: &str) -> String {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/adminls_item/__action")
+        .header("content-type", "application/x-www-form-urlencoded");
+    let app = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix(PREFIX)
+        .build();
+    let res = app
+        .oneshot(req.body(Body::from(form.to_owned())).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    res.headers()["location"].to_str().unwrap().to_owned()
+}
+
+/// The value of the hidden input `name`.
+fn hidden(body: &str, name: &str) -> String {
+    let at = format!(r#"<input type="hidden" name="{name}" value=""#);
+    let (_, rest) = body
+        .split_once(&at)
+        .unwrap_or_else(|| panic!("no hidden {name}: {body}"));
+    rest.split('"').next().unwrap().to_owned()
+}
+
+/// A bulk action goes back to the same filters, order and page, and never
+/// off the list.
+async fn a_bulk_action_keeps_the_list_state(pool: &Pool) {
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        ids.push(seed(pool, &format!("a&b-{i}"), true).await);
+    }
+    let body = get(pool, "/adminls_item?q=a%26b&flag=true&sort=-title&page=2").await;
+    let list = hidden(&body, "_list");
+    let form = format!(
+        "action=delete_selected&_selected={}&_list={}",
+        ids[0],
+        rustango::http::url_codec::url_encode(&list)
+    );
+    let to = bulk_target(pool, &form).await;
+    let query = "q=a%26b&flag=true&sort=-title&page=2";
+    assert_eq!(
+        to,
+        format!("{PREFIX}/adminls_item?{query}&_notice=deleted"),
+        "{list}"
+    );
+    get(pool, to.strip_prefix(PREFIX).unwrap()).await;
+
+    // Whatever `_list` says, it stays a query on this list.
+    let form = format!(
+        "action=delete_selected&_selected={}&_list=//evil.test/%3Fa%3D1",
+        ids[1]
+    );
+    let to = bulk_target(pool, &form).await;
+    assert!(
+        to.starts_with(&format!("{PREFIX}/adminls_item?")) && !to.contains("//evil"),
+        "{to}"
+    );
+}
+
+/// The list's own form asks before it deletes, names the count, and its
+/// answer deletes those rows.
+async fn delete_selected_asks_first(pool: &Pool) {
+    let mut ids = Vec::new();
+    for t in ["one", "two", "three"] {
+        ids.push(seed(pool, t, true).await);
+    }
+    let list = get(pool, "/adminls_item?flag=true").await;
+    let ask = hidden(&list, "_ask");
+    let form = format!(
+        "action=delete_selected&_selected={}&_selected={}&_ask={ask}&_list=flag%3Dtrue",
+        ids[0], ids[1]
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri("/adminls_item/__action")
+        .header("content-type", "application/x-www-form-urlencoded");
+    let (status, page) = send(pool, req, Body::from(form)).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Delete 2 rows?"), "{page}");
+    assert!(
+        page.contains(r#"href="/adm/adminls_item?flag=true""#),
+        "{page}"
+    );
+    // A soft delete can be undone.
+    assert!(!page.contains("cannot be undone"), "{page}");
+    for id in &ids[..2] {
+        let row = format!(r#"name="_selected" value="{id}""#);
+        assert!(page.contains(&row), "{page}");
+    }
+    assert!(!page.contains(r#"name="_ask""#), "{page}");
+    let live = get(pool, "/adminls_item?count=skip").await;
+    assert!(live.contains("one"), "deleted before the answer: {live}");
+
+    let answer = format!(
+        "action={}&_selected={}&_selected={}&_list={}",
+        hidden(&page, "action"),
+        ids[0],
+        ids[1],
+        rustango::http::url_codec::url_encode(&hidden(&page, "_list"))
+    );
+    let to = bulk_target(pool, &answer).await;
+    assert_eq!(to, "/adm/adminls_item?flag=true&_notice=deleted");
+    let left = get(pool, "/adminls_item").await;
+    assert!(left.contains("1 row") && left.contains("three"), "{left}");
+}
+
+/// Keys spelled like the admin's own pages open and save; `.` and `..`,
+/// which no URL can carry, are refused.
+async fn keys_named_like_a_page_are_reachable(pool: &Pool) {
+    for key in ["new", "__action", "__autocomplete"] {
+        seed_slug(pool, key, "k", None).await;
+    }
+    let list = get(pool, "/adminls_slug").await;
+    for path in ["%6Eew", "%5F_action", "%5F_autocomplete"] {
+        assert!(list.contains(&format!("/adminls_slug/{path}")), "{list}");
+        for uri in [
+            format!("/adminls_slug/{path}"),
+            format!("/adminls_slug/{path}/edit"),
+        ] {
+            let page = get(pool, &uri).await;
+            assert!(page.contains("-title"), "{uri}: {page}");
+        }
+    }
+    let form = "slug=new&title=changed&token=";
+    let status = post(pool, "/adminls_slug/%6Eew", form).await;
+    assert!(status.is_redirection(), "{status}");
+    let page = get(pool, "/adminls_slug/%6Eew").await;
+    assert!(page.contains("changed"), "{page}");
+
+    for key in [".", ".."] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/adminls_slug")
+            .header("content-type", "application/x-www-form-urlencoded");
+        let body = Body::from(format!("slug={key}&title=dots&token=k"));
+        let (status, page) = send(pool, req, body).await;
+        assert_eq!(status, StatusCode::OK, "{key}: {page}");
+        assert!(page.contains(r#"id="slug-error""#), "{key}: {page}");
+    }
+    assert!(!get(pool, "/adminls_slug").await.contains("dots"));
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        a_bulk_action_keeps_the_list_state,
+        delete_selected_asks_first,
+        keys_named_like_a_page_are_reachable,
+        an_empty_page_never_says_the_table_is_empty,
         autocomplete_without_search_columns_is_empty,
         equal_sort_keys_page_in_pk_order,
         links_keep_the_whole_filter_state,
@@ -960,5 +1367,9 @@ tri_dialect_test! {
         reserved_name_facets_filter,
         a_nul_byte_in_search_or_a_filter_is_400,
         a_page_past_the_offset_cap_is_400,
+        a_header_sorts_the_whole_list,
+        a_header_shows_its_order_and_the_next_click,
+        only_listed_plain_columns_sort,
+        a_hooked_fk_sorts_by_its_key,
     ],
 }

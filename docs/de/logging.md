@@ -169,7 +169,6 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 
 | Target | Wofür |
 |---|---|
-| `rustango::access` | Zugriffsprüfungen von Routen, die an einem Datenbankfehler scheiterten |
 | `rustango::admin` | Admin-Routing und -Registrierung |
 | `rustango::admin::audit` | Audit-Log-Schreibvorgänge |
 | `rustango::admin::sso` | Admin-SSO |
@@ -177,7 +176,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::cache` | Cache-Backends |
 | `rustango::cache_page` | Page-Cache-Middleware |
 | `rustango::cors` | CORS-Entscheidungen |
-| `rustango::dyn_models` | Laufzeitmodelle: eine View mit eigenen Codenames, die die Codename-Prüfung des Routers trotzdem sperrt |
+| `rustango_dynmodels` | Laufzeitmodelle: eine View mit eigenen Codenames, die die Codename-Prüfung des Routers trotzdem sperrt |
 | `rustango::email::smtp` | SMTP-Transport |
 | `rustango::email_jobs` | Zwei Queues auf einer Jobs-Tabelle mit verschiedenen Mailern |
 | `rustango::error` | Die Ursache eines 5xx, die der Response-Body zurückhält |
@@ -212,7 +211,6 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::semaphore` | `Semaphore`-Permits, die nicht erneuert werden konnten oder verloren gingen |
 | `rustango::server` | Serverstart und -shutdown |
 | `rustango::session` | Session- und Schlüsseldateien: geladen, erzeugt, Rechte verschärft |
-| `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |
 | `rustango::shutdown` | Signalbehandlung und Shutdown-Hooks |
 | `rustango::sql` | Query-Ausführung |
 | `rustango::sql::pool` | Verbindungspool: fehlgeschlagene Pings, Fehler in `after_connect`, SQLite-WAL-Checkpoints |

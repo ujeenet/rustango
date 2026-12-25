@@ -54,9 +54,11 @@ use tracing::warn;
 use super::branding;
 pub use super::console_access::ConsoleAccess;
 use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn};
+use super::extractors::TenantRejection;
 use super::operator_console::flash;
 use super::pools::TenantPools;
 use super::resolver::OrgResolver;
+use super::routes::TenantPage;
 use super::tenant_console::{self, TenantSessionPayload};
 use crate::admin::access::{AccessRefused, AdminGrant};
 use crate::auth::signed_cookie::console_cookie;
@@ -546,7 +548,7 @@ fn forbidden(msg: impl Into<String>) -> Response {
 async fn handle_request<DB: TenantDb>(
     req: Request<Body>,
     admin_router: Router,
-    pools: &TenantPools<DB>,
+    pools: &Arc<TenantPools<DB>>,
     registry_url: &str,
     resolver: &dyn OrgResolver,
     show_only: &Option<Vec<String>>,
@@ -578,11 +580,7 @@ async fn handle_request<DB: TenantDb>(
     let org = match resolver.resolve_in(&parts, &registry).await {
         Ok(Some(o)) => o,
         Ok(None) => return (StatusCode::NOT_FOUND, "tenant not found").into_response(),
-        Err(e) => {
-            // Logged, not sent: the resolver error can name the registry host.
-            let body = crate::error::body::server_error_body("tenancy::admin::resolve", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
-        }
+        Err(e) => return TenantRejection::page("tenancy::admin::resolve", e),
     };
 
     // A path-prefix tenant's admin lives under its prefix (#2059).
@@ -616,14 +614,7 @@ async fn handle_request<DB: TenantDb>(
     .await
     {
         Ok(p) => p,
-        Err(super::TenancyError::Maintenance { .. }) => {
-            return super::TenancyError::maintenance_response();
-        }
-        Err(e) => {
-            // Before the session check, and the text can name the tenant DB host.
-            let body = crate::error::body::server_error_body("tenancy::admin::pool", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
-        }
+        Err(e) => return TenantRejection::page("tenancy::admin::pool", e),
     };
 
     // What this request may do: the rule's verdict, or `Ungated` under `without_auth`.
@@ -637,22 +628,23 @@ async fn handle_request<DB: TenantDb>(
         let path = parts.uri.path().to_owned();
         let method = parts.method.clone();
 
-        // Public surface: login, logout, static assets. Paths come
-        // from `RouteConfig`, so an app can drop the `__` prefix.
-        let static_rustango_url = format!("{}/rustango.png", routes.static_url);
-        if path == static_rustango_url {
+        // The only way to a page outside `admin_url`: the server mounts
+        // every `TenantPage`, and an app's router hides any other address.
+        let page = TenantPage::at(routes, &path);
+        let is = |p: TenantPage| page.is_some_and(|(at, _)| at == p);
+        // Public surface: login, logout, static assets.
+        if page == Some((TenantPage::Static, "rustango.png")) {
             return rustango_png_response();
         }
         // Favicon. A square `icon.png`, not `.ico`: the shipped .ico
         // wraps a non-square image and renders poorly.
-        let static_icon_png_url = format!("{}/icon.png", routes.static_url);
-        if path == static_icon_png_url {
+        if page == Some((TenantPage::Static, "icon.png")) {
             return crate::server::welcome::icon_png_response();
         }
         // Impersonation handoff. Redeem the console's signed token,
         // set a host-scoped cookie, and redirect to the admin index.
         // `JtiBlacklist` makes the token single use.
-        if path == routes.impersonation_handoff_url && method == axum::http::Method::GET {
+        if is(TenantPage::ImpersonationHandoff) && method == axum::http::Method::GET {
             return redeem_impersonation_handoff(
                 &org,
                 cfg,
@@ -671,8 +663,7 @@ async fn handle_request<DB: TenantDb>(
         // the registry-wide `SharedSsoProvider` set.
         #[cfg(feature = "admin-sso")]
         if method == axum::http::Method::GET {
-            let sso_prefix = format!("{}/sso/", routes.login_url);
-            if let Some(rest) = path.strip_prefix(&sso_prefix) {
+            if let Some((TenantPage::Sso, rest)) = page {
                 let registry_pool = pools.registry_pool();
                 if let Some(slug) = rest.strip_suffix("/handoff") {
                     return super::sso::tenant_sso_handoff(
@@ -718,7 +709,7 @@ async fn handle_request<DB: TenantDb>(
             }
         }
         // A first admin's set-password link: anonymous, the link is the credential.
-        if path == routes.change_password_url {
+        if is(TenantPage::ChangePassword) {
             if let Some(query) = parts
                 .uri
                 .query()
@@ -743,7 +734,7 @@ async fn handle_request<DB: TenantDb>(
                 .await;
             }
         }
-        if path == routes.login_url {
+        if is(TenantPage::Login) {
             return match method {
                 axum::http::Method::GET => {
                     #[cfg(feature = "admin-sso")]
@@ -797,7 +788,7 @@ async fn handle_request<DB: TenantDb>(
             };
         }
         #[cfg(feature = "totp")]
-        if path == super::console_totp::code_url(routes) {
+        if is(TenantPage::LoginTotp) {
             return match totp_page(
                 &org,
                 cfg,
@@ -811,7 +802,7 @@ async fn handle_request<DB: TenantDb>(
                 Err(resp) => resp,
             };
         }
-        if path == routes.logout_url && method == axum::http::Method::POST {
+        if is(TenantPage::Logout) && method == axum::http::Method::POST {
             use crate::orm::signals::auth::{
                 meta_from_parts, send_user_logged_out, UserLoggedOutContext,
             };
@@ -845,14 +836,14 @@ async fn handle_request<DB: TenantDb>(
                         iat,
                     )
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(super::TenancyError::from),
                     // Never report a logout that did not happen.
                     SessionCheck::Error(e) => Err(e),
                     _ => Ok(()),
                 };
             if let Err(e) = revoked {
                 warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "logout revoke failed");
-                return (StatusCode::INTERNAL_SERVER_ERROR, "logout failed").into_response();
+                return TenantRejection::page("tenancy::admin::logout", e);
             }
             send_user_logged_out(UserLoggedOutContext {
                 source: "tenant_admin",
@@ -870,7 +861,7 @@ async fn handle_request<DB: TenantDb>(
         // (`{{ admin_prefix }}/__end-impersonation`) but a
         // direct API caller might POST to `/__end-impersonation`.
         let end_imp_full = format!("{}/__end-impersonation", routes.admin_url);
-        if (path == end_imp_full || path == "/__end-impersonation")
+        if (path == end_imp_full || is(TenantPage::EndImpersonation))
             && method == axum::http::Method::POST
         {
             end_impersonation_session(&parts.headers, cfg, &org).await;
@@ -891,8 +882,8 @@ async fn handle_request<DB: TenantDb>(
             SessionCheck::Anonymous => {
                 return redirect_to_tenant_login(&path, routes, cookie_path).into_response();
             }
-            SessionCheck::Error(msg) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response();
+            SessionCheck::Error(e) => {
+                return TenantRejection::page("tenancy::admin::session", e);
             }
         }
 
@@ -901,7 +892,7 @@ async fn handle_request<DB: TenantDb>(
         // doesn't rewrite the path before we get here. Requires
         // an authenticated session (handled above) — anonymous
         // visitors are bounced to the login page.
-        if path == routes.change_password_url {
+        if is(TenantPage::ChangePassword) {
             // An impersonation has no tenant user; 0 matches no row.
             let (user_id, session_exp) = match &actor {
                 Some(SessionActor::User { id, exp, .. }) => (*id, *exp),
@@ -936,7 +927,7 @@ async fn handle_request<DB: TenantDb>(
         // Before the access check, like the password page: a user who signs
         // in for app pages still enrols here.
         #[cfg(feature = "totp")]
-        if super::console_totp::is_account_path(routes, &path) {
+        if is(TenantPage::AccountTotp) || is(TenantPage::AccountTotpDisable) {
             let (user_id, exp) = match &actor {
                 Some(SessionActor::User { id, exp, .. }) => (*id, *exp),
                 _ => (0, 0),
@@ -1042,6 +1033,8 @@ async fn handle_request<DB: TenantDb>(
     if let Some(sess) = &admin_session {
         parts.extensions.insert(sess.clone());
     }
+    #[cfg(feature = "_dynmodels")]
+    crate::__dynmodels::DdlTarget::offer(&mut parts.extensions, pools, &org, &pool);
     parts.extensions.insert(admin_state);
     parts.extensions.insert(grant);
     // Hooks bind the session, and an impersonation, to this tenant.
@@ -1096,7 +1089,7 @@ enum SessionCheck {
         iat: i64,
     },
     Anonymous,
-    Error(String),
+    Error(super::TenancyError),
 }
 
 /// Who a live session acts as. An impersonating operator is named by id
@@ -1208,8 +1201,15 @@ async fn validate_session(
         let Some(sid) = payload.sid.as_deref() else {
             return SessionCheck::Anonymous;
         };
-        if cfg.jti.session_ended(sid).await {
-            return SessionCheck::Anonymous;
+        match cfg.jti.session_ended(sid).await {
+            Ok(false) => {}
+            Ok(true) => return SessionCheck::Anonymous,
+            // Not "ended": the cookie may still be good, so it is not dropped.
+            Err(e) => {
+                return SessionCheck::Error(super::TenancyError::Driver(sqlx::Error::Io(
+                    std::io::Error::other(e),
+                )))
+            }
         }
         let ops: Vec<super::auth::Operator> = match super::auth::Operator::objects()
             .where_(super::auth::Operator::id.eq(operator_id))
@@ -1224,7 +1224,7 @@ async fn validate_session(
                     error = %e,
                     "operator re-check failed during impersonation session validation",
                 );
-                return SessionCheck::Error("session lookup failed".into());
+                return SessionCheck::Error(e.into());
             }
         };
         return match ops.into_iter().next() {
@@ -1264,7 +1264,7 @@ async fn validate_session(
                 error = %e,
                 "tenant user lookup failed during session validation",
             );
-            return SessionCheck::Error("session lookup failed".into());
+            return SessionCheck::Error(e.into());
         }
     };
     let Some(user) = users.into_iter().next() else {
@@ -1343,6 +1343,9 @@ async fn login_form(
     let next = tenant_next(next.as_deref(), routes, cookie_path);
     ctx.insert("next", next.as_deref().unwrap_or_default());
     ctx.insert("error", &error);
+    // Only beside the refusal: a fresh sign-in starts empty.
+    let username = error.as_ref().and_then(|_| flash::kept_username(headers));
+    ctx.insert("username", &username);
     let field = super::login_field();
     ctx.insert("login_label", field.label());
     ctx.insert("login_input_type", field.input_type());
@@ -1474,13 +1477,15 @@ async fn login_submit(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    use crate::auth::login_throttle::LoginRefused;
-    use crate::orm::signals::auth::{
-        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
-    };
+    use crate::auth::login_throttle::{LoginDoor, LoginRefused};
+    use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
 
     let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, &headers);
-    let meta = meta_from_parts(extensions, &headers, Some(routes.login_url.as_str()));
+    let door = LoginDoor {
+        source: "tenant_admin",
+        request: meta_from_parts(extensions, &headers, Some(routes.login_url.as_str())),
+        tenant: Some(org.slug.clone()),
+    };
 
     let bytes = match http_body_util::BodyExt::collect(body).await {
         Ok(b) => b.to_bytes(),
@@ -1511,16 +1516,10 @@ async fn login_submit(
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     // Rate limits and the account lock, before the lookup (#1609).
-    let mut attempt = match crate::auth::login_throttle::shared()
-        .begin(
-            &crate::auth::login_throttle::LoginScope::Tenant(tenant),
-            &ip,
-            &form.username,
-        )
-        .await
-    {
+    let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant);
+    let mut attempt = match door.begin(&scope, &ip, &form.username).await {
         Ok(a) => a,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return refused,
     };
 
     // The form's `username` carries whatever `[auth] login_field` names.
@@ -1528,31 +1527,22 @@ async fn login_submit(
     let found = match super::find_login_user(tenant_pool, field, &form.username).await {
         Ok(v) => v,
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", error = %e, "login query");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response();
+            return TenantRejection::page("tenancy::admin::login", e.into());
         }
     };
     let bad_creds = || -> Response {
-        flash::signed_redirect(
+        let resp = flash::signed_redirect(
             &cfg.secret,
             &next.as_ref().map_or_else(
                 || routes.login_url.clone(),
                 |n| format!("{}?next={}", routes.login_url, urlencoding_lite(n)),
             ),
             flash::Flash::Error("Invalid credentials"),
-        )
+        );
+        flash::keep_username(resp, &form.username, cookie_path)
     };
-    let fire_failed = |reason: AuthFailureReason| {
-        let ctx = UserLoginFailedContext {
-            source: "tenant_admin",
-            attempted_username: Some(form.username.clone()),
-            reason,
-            request: meta.clone(),
-            tenant: Some(org.slug.clone()),
-        };
-        async move { send_user_login_failed(ctx).await }
-    };
-    let Some(mut user) = found else {
+    let fire_failed = |reason: AuthFailureReason| door.failed(&form.username, reason);
+    let Some(user) = found else {
         // Audit H1 — this handler does its own lookup+verify (so it
         // wasn't covered by the authenticate_*_pool timing fix); spend a
         // verify's worth of work on the unknown-user path so timing
@@ -1567,8 +1557,9 @@ async fn login_submit(
         fire_failed(AuthFailureReason::InvalidCredentials).await;
         return bad_creds();
     };
-    if let Err(refused) = attempt.resolve(super::login_key(field, &user)).await {
-        return refused.into_response();
+    let stored = super::login_key(field, &user);
+    if let Err(refused) = door.resolve(&mut attempt, &form.username, stored).await {
+        return refused;
     }
     let Ok(uid) = user.id.require() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "user has no id").into_response();
@@ -1583,15 +1574,31 @@ async fn login_submit(
     )
     .await
     {
-        Ok(outcome) => (outcome.is_match(), outcome.rehash().map(str::to_owned)),
+        Ok(outcome) => (
+            outcome.is_match(),
+            crate::auth::passwords::Upgrade::of(&outcome, &form.password),
+        ),
         Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
         Err(_) => (false, None),
     };
 
     // Only after a right password, so the refusal reads as a wrong one.
     // Its extra reads are not timing-hidden; the caller knew the password.
-    let ok =
-        ok && super::auth::password_login_allowed(tenant_pool, Some(registry_pool), &user).await;
+    let ok = match ok {
+        false => false,
+        true => {
+            match super::auth::password_login_allowed(tenant_pool, Some(registry_pool), &user).await
+            {
+                Ok(allowed) => allowed,
+                Err(e) => {
+                    return crate::http::api_errors::ApiError::page_outage(
+                        "tenant sign-in rules",
+                        &e,
+                    )
+                }
+            }
+        }
+    };
     if !user.active || !ok || uid == 0 {
         attempt.failed().await;
         let reason = if !user.active {
@@ -1603,14 +1610,6 @@ async fn login_submit(
         return bad_creds();
     }
 
-    user.password_hash = crate::auth::passwords::store_upgrade(
-        tenant_pool,
-        <super::auth::User as crate::core::Model>::SCHEMA,
-        uid,
-        &user.password_hash,
-        upgrade,
-    )
-    .await;
     // An explicit `next` wins; then the landing rules (role and `any`).
     #[cfg(feature = "sso")]
     let next = match next {
@@ -1631,10 +1630,11 @@ async fn login_submit(
             cookie_path,
             rule: cfg.console_access,
             user: &user,
+            upgrade,
             ttl_secs: route_ttl(routes),
             landing,
             via: super::console_access::Via::Password,
-            request: meta.clone(),
+            request: door.request.clone(),
         },
         attempt,
     )
@@ -1648,7 +1648,7 @@ async fn login_submit(
         }
         Err(e) => {
             warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "console sign-in");
-            (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response()
+            e.unreadable_response()
         }
     }
 }
@@ -1741,8 +1741,7 @@ async fn redeem_impersonation_handoff(
     {
         Ok(rows) => rows.into_iter().next(),
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "handoff operator lookup failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "operator lookup failed").into_response();
+            return TenantRejection::page("tenancy::admin::handoff", e.into());
         }
     };
     if !op.is_some_and(|op| {
@@ -1974,8 +1973,7 @@ async fn pending_signups(
             return forbidden("You need the `sso.approve_signup` permission to decide sign-ups.")
         }
         Err(e) => {
-            let body = crate::error::body::server_error_body("pending sign-ups", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
         }
     }
     if *method == axum::http::Method::POST {
@@ -2011,8 +2009,7 @@ async fn pending_signups(
                     return forbidden("No one decides their own sign-up.")
                 }
                 Err(e) => {
-                    let body = crate::error::body::server_error_body("decide sign-up", &e);
-                    return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+                    return crate::http::api_errors::ApiError::page_fault("decide sign-up", &e);
                 }
             };
         return flash::signed_redirect(&cfg.secret, &url, flash);
@@ -2023,8 +2020,7 @@ async fn pending_signups(
     let rows = match approval::pending_signups(pool).await {
         Ok(r) => r,
         Err(e) => {
-            let body = crate::error::body::server_error_body("pending sign-ups", &e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+            return crate::http::api_errors::ApiError::page_fault("pending sign-ups", &e);
         }
     };
     let mut listed = Vec::with_capacity(rows.len());
@@ -2189,8 +2185,7 @@ async fn change_password_submit(
     {
         Ok(v) => v,
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", error = %e, "change-password lookup");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "lookup failed").into_response();
+            return TenantRejection::page("tenancy::admin::change_password", e.into());
         }
     };
     let Some(mut user) = users.into_iter().next() else {
@@ -2244,8 +2239,10 @@ async fn change_password_submit(
         Ok(true) => {}
         Ok(false) => return redir_err("Your password changed meanwhile; please try again."),
         Err(e) => {
-            warn!(target: "rustango::tenancy::admin", error = %e, "change-password update");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "update failed").into_response();
+            return crate::http::api_errors::ApiError::page_fault(
+                "tenant admin: change-password update",
+                &e,
+            );
         }
     }
     // The old cookie no longer matches the hash: re-issue this one, so only
@@ -2343,9 +2340,11 @@ async fn set_password(
                         {
                             Ok(_) => Ok(true),
                             Err(AuthFlowError::WeakPassword(m)) => Err(m),
+                            // The link is unused and stays good.
                             Err(AuthFlowError::Database(e)) => {
-                                warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "set-password write");
-                                Err("Could not set the password; please try again.".to_owned())
+                                return crate::http::error_pages::with_page_words(
+                                    e.answer("set-password write").into_response(),
+                                )
                             }
                             Err(_) => Err(DEAD.to_owned()),
                         },
@@ -2438,20 +2437,7 @@ pub(super) fn tenant_next(
     // and the login/logout loop guard. Do not hand-roll them here.
     let s = crate::auth::decorators::login_next(next, &routes.login_url, &routes.logout_url)?;
     // A prefix tenant shares its host: `/` is the console, `/t2/` another tenant.
-    if cookie_path != "/" && !stays_under(&s, cookie_path) {
-        return None;
-    }
-    Some(s)
-}
-
-/// Is `next` under `prefix` once the browser resolves `\`, `%2e` and dot segments?
-fn stays_under(next: &str, prefix: &str) -> bool {
-    use crate::auth::decorators::{has_dot_segment, resolved_path};
-    let raw = next.split(['?', '#']).next().unwrap_or_default();
-    let path = resolved_path(next);
-    super::routes::path_is_under(raw, prefix)
-        && super::routes::path_is_under(&path, prefix)
-        && !has_dot_segment(&path)
+    super::routes::stays_under(&s, cookie_path).then_some(s)
 }
 
 /// A landing rule's path, joined under the tenant's prefix and checked like a `next`.
@@ -2633,10 +2619,10 @@ fn tenant_login_facts(sso_providers: usize) -> serde_json::Value {
 /// The admin stylesheet and fonts under `static_url`: public, the same
 /// for every tenant, so served before any tenant or session check.
 fn admin_asset_response(path: &str, routes: &super::routes::RouteConfig) -> Option<Response> {
-    let rel = path
-        .strip_prefix(routes.static_url.as_str())?
-        .strip_prefix('/')?;
-    crate::styles::assets::response(rel)
+    match TenantPage::at(routes, path)? {
+        (TenantPage::Static, rel) => crate::styles::assets::response(rel),
+        _ => None,
+    }
 }
 
 /// The brand asset at `path` when it is under `routes.brand_url`, else `None`.
@@ -2645,7 +2631,9 @@ async fn brand_response(
     routes: &super::routes::RouteConfig,
     brand_storage: &BoxedStorage,
 ) -> Option<Response> {
-    let rest = path.strip_prefix(&format!("{}/", routes.brand_prefix()))?;
+    let Some((TenantPage::Brand, rest)) = TenantPage::at(routes, path) else {
+        return None;
+    };
     Some(match rest.split_once('/') {
         Some((slug, filename)) => serve_brand_asset(slug, filename, brand_storage).await,
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
@@ -2713,11 +2701,17 @@ mod resolver_error_tests {
     }
 
     async fn the_500_withholds_the_text_of(resolver: &dyn OrgResolver) {
+        let (status, text) = answer_of(resolver).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!text.contains("registry-db"), "{text}");
+    }
+
+    async fn answer_of(resolver: &dyn OrgResolver) -> (StatusCode, String) {
         let _env = crate::error::test_env::lock();
         let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
-        let pools = TenantPools::<sqlx::Sqlite>::new(registry);
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
         let req = Request::builder().uri("/").body(Body::empty()).unwrap();
         let resp = handle_request(
@@ -2736,11 +2730,34 @@ mod resolver_error_tests {
             &super::super::routes::RouteConfig::default(),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let status = resp.status();
         let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
             .await
             .unwrap();
-        let text = String::from_utf8_lossy(&body);
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// The database does not answer.
+    struct Unreachable;
+
+    #[async_trait::async_trait]
+    impl OrgResolver for Unreachable {
+        async fn resolve(
+            &self,
+            _parts: &axum::http::request::Parts,
+            _registry: &crate::sql::Pool,
+        ) -> Result<Option<Org>, TenancyError> {
+            Err(TenancyError::Driver(sqlx::Error::Protocol(
+                "could not reach registry-db:5432".into(),
+            )))
+        }
+    }
+
+    /// A database that is down is a `503`, not our bug.
+    #[tokio::test]
+    async fn an_unreachable_database_is_a_503() {
+        let (status, text) = answer_of(&Unreachable).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
         assert!(!text.contains("registry-db"), "{text}");
     }
 

@@ -24,7 +24,7 @@ mod urls;
 mod views;
 
 use rustango::sql::Pool;
-use rustango::tenancy::RouteConfig;
+use rustango::tenancy::{HeaderResolver, RouteConfig};
 
 fn fail_ratio_pct() -> u8 {
     std::env::var("SOAK_FAIL_RATIO_PCT")
@@ -51,13 +51,15 @@ fn will_serve() -> bool {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[rustango::main]
+// `init()` below sets up the logs. Without `OTEL_EXPORTER_OTLP_ENDPOINT` it
+// sends nothing.
+#[rustango::main(logging = false)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
+    let _telemetry = rustango_telemetry::init()?;
 
-    let url = std::env::var("DATABASE_URL").map_err(|_| {
-        "missing env var 'DATABASE_URL'. Set it in your shell, or copy '.env.example' to '.env'."
-    })?;
+    let url = rustango::env::database_url_from_env()
+        .map_err(|e| format!("{e}. Set it in your shell, or copy '.env.example' to '.env'."))?;
 
     // Management verbs (`migrate`, `create-tenant`, …) take the plain
     // path: no workers, nothing that reads a table that may not exist yet.
@@ -116,16 +118,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .routes(RouteConfig::legacy())
         // The server's tenant pools take the deployment's sizing.
         .with_tenant_pools(pool_cfg.clone())
+        // The console's New tenant page and its purge runs.
+        .with_tenant_provisioning("migrations")
         .tenant_jobs(jobs)
+        // On a host that names no tenant, `X-Org` may pick one of these two.
+        .tenant_header(HeaderResolver::default().allow_only(["t01", "t02"]))
         // Item 5 of the review: the config tiers now actually drive the
         // server (bind, security headers, CORS, body limit).
         .with_settings(&settings)
-        .api(urls::api(
+        // For every route, the framework's sign-in pages included: a layer
+        // on the api router would leave those with the proxy's address.
+        .with_trusted_proxies(platform_commerce_saas::commerce::urls::trusted_proxies())?
+        .api(rustango_telemetry::trace(urls::api(
             fail_ratio_pct(),
             pool_cfg.clone(),
             cache,
             registry.clone(),
-        ))
+        )))
         .with_health()
         .run()
         .await

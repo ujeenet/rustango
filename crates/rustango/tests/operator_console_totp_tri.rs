@@ -3,6 +3,8 @@
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+#[path = "support/refuse_updates.rs"]
+mod refuse_updates;
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
 mod secrets;
@@ -560,6 +562,42 @@ async fn another_operator_resets_a_lost_device(pool: &Pool) {
     assert!(location(&old).starts_with("/login"), "{}", location(&old));
 }
 
+/// A registry that cannot check the code says "try again": no lock, no
+/// audit row, and the code still works afterwards.
+async fn a_failing_registry_does_not_judge_the_code(pool: &Pool) {
+    let app = app(pool, false);
+    let op = operator(pool).await;
+    let now = fresh_step().await;
+    let session = password_session(&app, &op).await;
+    let secret = enroll(pool, &app, &op, &session, now).await;
+    let pending = set_cookie(&password_step(&app, &op).await, PENDING).expect("pending");
+    let right = totp::generate_at(&secret, now, Default::default());
+    let form = format!("totp_code={right}");
+    refuse_updates::refuse_updates(pool, "rustango_operator_totp", true).await;
+    let mut refused = Vec::new();
+    for (path, cookie) in [
+        ("/login/totp", &pending),
+        ("/login/totp", &pending),
+        ("/login/totp", &pending),
+        ("/login/totp", &pending),
+        ("/login/totp", &pending),
+        ("/account/totp/disable", &session),
+    ] {
+        let resp = send(&app, "POST", path, cookie, form.clone()).await;
+        let retry = resp.headers().contains_key(header::RETRY_AFTER);
+        refused.push((path, resp.status(), retry));
+    }
+    // The table is shared with other scenarios: give it back before asserting.
+    refuse_updates::refuse_updates(pool, "rustango_operator_totp", false).await;
+    for (path, status, retry) in refused {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(retry, "{path}");
+    }
+    assert_eq!(audit_count(pool, &op, "totp_failed").await, 0);
+    let ok = send(&app, "POST", "/login/totp", &pending, form).await;
+    assert!(set_cookie(&ok, SESSION).is_some(), "{}", ok.status());
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -569,5 +607,6 @@ tri_dialect_test!(
         a_required_policy_enrolls_at_sign_in,
         a_code_sign_in_upgrades_a_weak_hash,
         another_operator_resets_a_lost_device,
+        a_failing_registry_does_not_judge_the_code,
     ]
 );

@@ -291,7 +291,7 @@ pub fn tier_from_env() -> String {
 }
 
 /// Explicit override for the console-cookie `Secure` policy, set once
-/// at boot by [`set_secure_cookies`]. It beats the tier default.
+/// at boot by [`set_secure_cookies`]. It beats the `RUSTANGO_ENV` default.
 static SECURE_COOKIES_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Set the console-cookie `Secure` policy. The first call wins, and
@@ -305,23 +305,55 @@ pub fn set_secure_cookies(secure: bool) -> bool {
     SECURE_COOKIES_OVERRIDE.set(secure).is_ok()
 }
 
-/// Pick the `Secure` policy: the override wins, else "secure on the
-/// prod tier". A pure helper, so tests can check the order without
-/// touching globals or the environment.
-fn resolve_secure_cookies(override_flag: Option<bool>, tier: &str) -> bool {
-    override_flag.unwrap_or_else(|| is_prod_tier(tier))
+/// Pick the `Secure` policy: the override wins, else secure unless `env`
+/// (`RUSTANGO_ENV`) names a development tier. A pure helper, so tests can
+/// check the order without touching globals or the environment.
+fn resolve_secure_cookies(override_flag: Option<bool>, env: Option<&str>) -> bool {
+    override_flag.unwrap_or_else(|| !crate::env::names_dev_tier(env))
+}
+
+/// What to log when cookies are `Secure` only because nobody chose: a login
+/// over plain HTTP then does not stick, on any tier.
+fn plain_http_hint(env: Option<&str>) -> String {
+    let why = match env.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => format!(
+            "RUSTANGO_ENV is `{}`, not a development tier",
+            crate::env::canonical_tier(raw)
+        ),
+        None => "RUSTANGO_ENV is unset".to_owned(),
+    };
+    format!(
+        "{why}, so login and CSRF cookies are `Secure` and a browser may drop them over plain \
+         HTTP. With HTTPS all is well. For local work set RUSTANGO_ENV=dev, or call \
+         rustango::auth::signed_cookie::set_secure_cookies(false) first in `main`"
+    )
 }
 
 /// Whether the operator and tenant console cookies get the `Secure`
 /// attribute. In order:
 ///
 /// 1. the policy set at boot by [`set_secure_cookies`], else
-/// 2. secure on the prod tier, read from `RUSTANGO_ENV`. This covers
-///    boots that skip `manage`: HTTPS prod still gets `Secure`, and
-///    plain-HTTP dev still works.
+/// 2. `true`, unless `RUSTANGO_ENV` is `dev` or `test`. Unset is not
+///    development, so an app that skips `manage` and forgets the variable
+///    still gets `Secure`. The first use then logs how to work over plain HTTP.
 #[must_use]
 pub fn secure_cookies() -> bool {
-    resolve_secure_cookies(SECURE_COOKIES_OVERRIDE.get().copied(), &tier_from_env())
+    static HINTED: std::sync::Once = std::sync::Once::new();
+    let env = std::env::var("RUSTANGO_ENV").ok();
+    let policy = SECURE_COOKIES_OVERRIDE.get().copied();
+    let secure = resolve_secure_cookies(policy, env.as_deref());
+    if secure && policy.is_none() {
+        HINTED.call_once(|| {
+            let hint = plain_http_hint(env.as_deref());
+            // Prod is meant to be on HTTPS, so there it is a note.
+            if env.as_deref().is_some_and(is_prod_tier) {
+                tracing::info!(target: "rustango::session", "{hint}");
+            } else {
+                tracing::warn!(target: "rustango::session", "{hint}");
+            }
+        });
+    }
+    secure
 }
 
 /// The `Set-Cookie` header of a console cookie: `HttpOnly`, `SameSite=Lax`, no
@@ -458,6 +490,24 @@ impl PendingSecondFactor {
         }
     }
 
+    /// Carry the rehash of the password to the code step, encrypted for the
+    /// flow `tag`: stored now, it would end the user's sessions without a code.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn carry_upgrade(&mut self, secret: &SessionSecret, tag: &[u8], new: Option<&str>) {
+        self.upgrade = new.and_then(|new| {
+            crate::crypto::aead::encrypt_with(Some(&upgrade_key(secret)), new.as_bytes(), tag).ok()
+        });
+    }
+
+    /// What [`Self::carry_upgrade`] put in.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn carried_upgrade(&self, secret: &SessionSecret, tag: &[u8]) -> Option<String> {
+        let sealed = self.upgrade.as_deref()?;
+        let new =
+            crate::crypto::aead::decrypt_with(Some(&upgrade_key(secret)), sealed, tag).ok()?;
+        String::from_utf8(new).ok()
+    }
+
     pub(crate) fn seal(&self, secret: &SessionSecret, tag: &[u8]) -> String {
         SealedToken::seal(secret.key(), tag, self)
     }
@@ -466,6 +516,14 @@ impl PendingSecondFactor {
     pub(crate) fn open(secret: &SessionSecret, tag: &[u8], value: &str) -> Option<Self> {
         SealedToken::open(secret.key(), tag, value).ok()
     }
+}
+
+/// Key for the carried rehash, apart from the session MAC. The label is from
+/// the first flow that used it; the flow's tag tells them apart.
+#[cfg(all(feature = "totp", feature = "tenancy"))]
+fn upgrade_key(secret: &SessionSecret) -> String {
+    let key = sign(secret, b"rustango-op-totp-rehash-v1");
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key)
 }
 
 #[cfg(all(feature = "totp", any(feature = "admin-sso", feature = "tenancy")))]
@@ -743,13 +801,43 @@ mod tests {
 
     #[test]
     fn resolve_secure_cookies_override_wins_else_tier() {
-        // The explicit policy wins over the tier. Fall back to
-        // "secure on the prod tier" only when nothing set it.
-        assert!(resolve_secure_cookies(Some(true), "dev")); // override on, even in dev
-        assert!(!resolve_secure_cookies(Some(false), "prod")); // override off, even in prod
-        assert!(resolve_secure_cookies(None, "prod")); // no override → tier
-        assert!(!resolve_secure_cookies(None, "dev")); // no override → tier
-        assert!(!resolve_secure_cookies(None, "")); // unset tier behaves as dev
+        assert!(resolve_secure_cookies(Some(true), Some("dev"))); // override on, even in dev
+        assert!(!resolve_secure_cookies(Some(false), Some("prod"))); // override off, even in prod
+
+        // No override: only a named development tier sends plain cookies.
+        for dev in ["dev", "test", " DEV "] {
+            assert!(!resolve_secure_cookies(None, Some(dev)), "{dev}");
+        }
+        for env in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("prod"),
+            Some("staging"),
+            Some("qa"),
+        ] {
+            assert!(resolve_secure_cookies(None, env), "{env:?}");
+        }
+    }
+
+    /// The hint names the fix on every tier where nobody chose.
+    #[test]
+    fn the_plain_http_hint_names_the_fix() {
+        for (env, why) in [
+            (None, "is unset"),
+            (Some(""), "is unset"),
+            (Some("local"), "`local`"),
+            (Some("staging"), "`staging`"),
+            (Some("Production"), "`prod`"),
+        ] {
+            let hint = plain_http_hint(env);
+            assert!(
+                hint.contains(why)
+                    && hint.contains("RUSTANGO_ENV=dev")
+                    && hint.contains("set_secure_cookies(false)"),
+                "{env:?}: {hint}"
+            );
+        }
     }
 
     #[test]

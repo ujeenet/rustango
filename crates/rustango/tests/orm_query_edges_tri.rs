@@ -212,6 +212,38 @@ pub struct Faded {
     pub label: String,
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "oqe_basket",
+    app = "oqe",
+    m2m(
+        name = "items",
+        to = "oqe_item",
+        through = "oqe_basket_item",
+        src = "basket_id",
+        dst = "item_id"
+    ),
+    m2m(
+        name = "parts",
+        to = "oqe_part",
+        through = "oqe_basket_part",
+        src = "basket_id",
+        dst = "part_id"
+    )
+)]
+pub struct Basket {
+    #[rustango(primary_key)]
+    pub id: i64,
+}
+
+/// Another app's table, of which this one declares the key only.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "oqe_part", app = "oqe", managed = false)]
+pub struct Part {
+    #[rustango(primary_key)]
+    pub id: i64,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     for t in [
@@ -484,8 +516,8 @@ async fn int_list_against_a_text_column(pool: &Pool) {
     assert_eq!(ranks(Op::NotIn).await.expect("not in"), [2]);
 }
 
-/// `IN` lists match the same rows on every backend, NULLs included; they
-/// bind as one value, so each list length reuses one statement.
+/// `IN` lists match the same rows on every backend, NULLs included; nearby
+/// list lengths share one statement.
 async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     use rustango::core::SqlValue;
     let ids: Vec<uuid::Uuid> = (0..4).map(|_| uuid::Uuid::new_v4()).collect();
@@ -553,11 +585,13 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     };
     // SQLite binds a UUID as a BLOB, which no JSON list holds: one bind each.
     let (two, four) = (sql(2), sql(4));
+    // MySQL pads a short list; the other forms are one bind.
+    let is_mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
     if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
         assert_eq!(four.params().len(), 4);
     } else {
         assert_eq!(two.sql, four.sql);
-        assert_eq!(four.params().len(), 1);
+        assert_eq!(four.params().len(), if is_mysql { 4 } else { 1 });
     }
     let ranks = |len: i32| {
         let q = count("rank", Op::NotIn, (0..len).map(SqlValue::I32).collect())
@@ -567,7 +601,7 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     };
     let (two, four) = (ranks(2), ranks(4));
     assert_eq!(two.sql, four.sql);
-    assert_eq!(four.params().len(), 1);
+    assert_eq!(four.params().len(), if is_mysql { 4 } else { 1 });
 
     // Bools bind as one list too, and match as stored.
     for (id, shown) in [(1, true), (2, false), (3, true)] {
@@ -590,6 +624,101 @@ async fn in_lists_match_alike_and_share_a_statement(pool: &Pool) {
     assert_eq!(docs(vec![true], Op::In).await, [1, 3]);
     assert_eq!(docs(vec![false, false], Op::In).await, [2]);
     assert_eq!(docs(vec![true], Op::NotIn).await, [2]);
+}
+
+/// A list matches the same rows whether it is short, padded or long: MySQL
+/// writes the last as JSON. Repeats of the last value make it long.
+async fn a_long_in_list_matches_like_a_short_one(pool: &Pool) {
+    use rustango::core::SqlValue;
+    let labels = [
+        "abc", "ABC", "\u{e1}bc", "abc ", "\u{df}", "ss", "q\"\\x", "", "10", "010",
+    ];
+    for (rank, label) in (0..).zip(labels.map(Some).into_iter().chain([None])) {
+        Token {
+            id: uuid::Uuid::from_u128(rank as u128 + 1),
+            label: label.map(Into::into),
+            rank,
+        }
+        .insert(pool)
+        .await
+        .expect("token");
+    }
+    let ranks = |col: &'static str, op: Op, mut list: Vec<SqlValue>, len: usize| async move {
+        let last = list.last().expect("a value").clone();
+        list.resize(len.max(list.len()), last);
+        Token::objects()
+            .filter_op(col, op, SqlValue::List(list))
+            .order_by(&[("rank", false)])
+            .fetch(pool)
+            .await
+            .map(|rows| rows.iter().map(|t| t.rank).collect::<Vec<_>>())
+    };
+    let text = |s: &str| SqlValue::String(s.into());
+    let mut lists: Vec<(&'static str, Vec<SqlValue>)> = labels
+        .iter()
+        .flat_map(|l| {
+            [
+                ("label", vec![text(l)]),
+                ("label", vec![text(l), text("zz")]),
+            ]
+        })
+        .collect();
+    lists.push(("rank", vec![SqlValue::I32(1), SqlValue::I32(7)]));
+    lists.push(("rank", vec![SqlValue::I64(3)]));
+    lists.push(("id", vec![SqlValue::Uuid(uuid::Uuid::from_u128(2))]));
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        lists.push(("label", vec![SqlValue::I64(10), SqlValue::I64(99)]));
+        lists.push(("rank", vec![text("1"), text("07")]));
+    }
+    for (col, list) in lists {
+        for op in [Op::In, Op::NotIn] {
+            let short = ranks(col, op, list.clone(), 1).await.expect("short");
+            for len in [3, 128, 300] {
+                let long = ranks(col, op, list.clone(), len).await.expect("long");
+                assert_eq!(short, long, "{col} {op:?} {list:?} at {len}");
+            }
+        }
+    }
+}
+
+/// An integer sum past `i64` fails; MySQL returned the largest `i64`.
+async fn a_sum_past_i64_is_an_error(pool: &Pool) {
+    use rustango::core::aggregates::sum;
+    use rustango::core::SqlValue;
+    for (id, num) in [(1, i64::MAX), (2, -1), (3, 1), (4, 5)] {
+        Country { id, num }.insert(pool).await.expect("country");
+    }
+    let up_to = |id: i64| Country::objects().filter_op("id", Op::Lte, id);
+    let total = |id: i64| async move { up_to(id).sum::<i64>("num", pool).await };
+    assert_eq!(total(2).await.expect("fits"), Some(i64::MAX - 1));
+    assert_eq!(total(3).await.expect("the largest i64"), Some(i64::MAX));
+    assert_eq!(total(0).await.expect("no rows"), None);
+    let over = total(4).await;
+    assert!(over.is_err(), "{over:?}");
+
+    // The same rows one by one, then in HAVING and under a filter.
+    let grouped = |id: i64| {
+        up_to(id)
+            .aggregate()
+            .annotate("total", sum("num").into())
+            .group_by("id")
+    };
+    let rows = grouped(4).fetch(pool).await.expect("one row a group");
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().any(|r| r["total"] == SqlValue::I64(i64::MAX)));
+    let having = up_to(4)
+        .aggregate()
+        .annotate("total", sum("num").into())
+        .filter("total", Op::Gt, 0_i64)
+        .fetch(pool)
+        .await;
+    assert!(having.is_err(), "{having:?}");
+    let filtered = up_to(4)
+        .aggregate()
+        .annotate("total", sum("num").filter(Country::id.ne(2)).into())
+        .fetch(pool)
+        .await;
+    assert!(filtered.is_err(), "{filtered:?}");
 }
 
 /// Reverse generic prefetch groups by the PK column's row key.
@@ -674,6 +803,27 @@ async fn generic_reads_apply_global_scopes(pool: &Pool) {
     .await
     .expect("for_each_row_of_ct");
     assert_eq!(seen, [Some(1)], "for_each_row_of_ct read a scoped-out row");
+}
+
+/// `length` counts characters, not bytes, on every backend.
+async fn length_counts_characters(pool: &Pool) {
+    use rustango::core::{funcs, F};
+    let texts = ["ab", "é", "漢字", "a😀b", ""];
+    for text in texts {
+        let token = Token {
+            id: uuid::Uuid::new_v4(),
+            label: Some(text.into()),
+            rank: -1,
+        };
+        token.insert(pool).await.expect("token");
+    }
+    let every = Token::objects().update();
+    let every = every.set_expr("rank", funcs::length(F("label")));
+    every.execute(pool).await.expect("length");
+    for t in Token::objects().fetch(pool).await.expect("tokens") {
+        let text = t.label.unwrap();
+        assert_eq!(t.rank as usize, text.chars().count(), "{text}");
+    }
 }
 
 /// `__week` is the ISO 8601 week on every backend.
@@ -1447,10 +1597,456 @@ async fn last_of_a_slice(pool: &Pool) {
     assert_eq!(id(by_id().last(pool).await.expect("whole")), Some(5));
 }
 
+/// `Err(UnknownField)` for `field`, so no database guessed at the name.
+fn assert_unknown<T: std::fmt::Debug>(got: Result<T, ExecError>, field: &str) {
+    assert!(
+        matches!(&got, Err(ExecError::Query(QueryError::UnknownField { field: f, .. })) if f == field),
+        "{field}: {got:?}"
+    );
+}
+
+/// A typo in any aggregate fails before the database sees it.
+async fn a_misspelled_aggregate_column_is_refused(pool: &Pool) {
+    use rustango::core::{aggregates as agg, AggregateExpr as A, Expr, TypedExpr};
+    seed_scores(pool).await;
+    let flat: Vec<A> = vec![
+        agg::sum("scroe").into(),
+        agg::avg("scroe").into(),
+        agg::min("scroe").into(),
+        agg::max("scroe").into(),
+        agg::count("scroe").into(),
+        agg::count_distinct("scroe").into(),
+        agg::any_value("scroe").into(),
+        agg::stddev("scroe").into(),
+        agg::stddev_pop("scroe").into(),
+        agg::variance("scroe").into(),
+        agg::variance_pop("scroe").into(),
+        agg::sum("scroe").default(0_i64).into(),
+        agg::sum("scroe").filter(Item::id.gt(0_i64)).into(),
+        A::array_agg("scroe"),
+        A::jsonb_agg("scroe"),
+        A::string_agg("scroe", ","),
+        A::string_agg_ordered("title", ",", &[("scroe", false)]),
+    ];
+    for expr in flat {
+        // One summary row, a grouped query, and one over a derived table.
+        let whole = Item::objects().aggregate().annotate("v", expr.clone());
+        assert_unknown(whole.fetch(pool).await, "scroe");
+        let grouped = Item::objects()
+            .values(&["category"])
+            .annotate("v", expr.clone());
+        assert_unknown(grouped.fetch(pool).await, "scroe");
+        let derived = Item::objects()
+            .distinct()
+            .aggregate()
+            .annotate("v", expr.clone());
+        assert_unknown(derived.fetch(pool).await, "scroe");
+        let hidden = Item::objects()
+            .aggregate()
+            .group_by("category")
+            .alias("v", expr.clone())
+            .order_by(&[("v", true)]);
+        assert_unknown(hidden.fetch(pool).await, "scroe");
+        let having = TypedExpr::from_where_expr(WhereExpr::Not(Box::new(WhereExpr::ExprCompare {
+            lhs: Expr::Aggregate(Box::new(expr)),
+            op: Op::Gt,
+            rhs: Expr::Literal(0_i64.into()),
+        })));
+        let having = Item::objects()
+            .values(&["category"])
+            .annotate("n", A::Count(None))
+            .having(having);
+        assert_unknown(having.fetch(pool).await, "scroe");
+    }
+    assert_unknown(Item::objects().sum::<f64>("scroe", pool).await, "scroe");
+}
+
+/// The relation's own model names the column, for a many-to-many too.
+async fn a_misspelled_relation_aggregate_column_is_refused(pool: &Pool) {
+    let q = Basket::objects().annotate_sum("items", "scroe").compile();
+    assert_unknown(q.map_err(ExecError::from), "scroe");
+    let q = Basket::objects().annotate_sum("items", "score").compile();
+    assert!(q.is_ok(), "{q:?}");
+    // A partial, unmanaged model does not know the table's other columns.
+    let q = Basket::objects().annotate_sum("parts", "weight").compile();
+    assert!(q.is_ok(), "{q:?}");
+    let _ = pool;
+}
+
+/// A bare column in `having` is checked; a column and an alias still work.
+async fn a_misspelled_having_column_is_refused(pool: &Pool) {
+    use rustango::core::{AggregateExpr as A, ColumnFilter, Expr, Filter, TypedExpr};
+    seed_scores(pool).await;
+    let having = |w: WhereExpr| {
+        Item::objects()
+            .values(&["category"])
+            .annotate("n", A::Count(None))
+            .having(TypedExpr::from_where_expr(w))
+    };
+    let compare = |lhs, rhs| WhereExpr::ExprCompare {
+        lhs,
+        op: Op::Eq,
+        rhs,
+    };
+    let bad = [
+        WhereExpr::Predicate(Filter::new("categroy", Op::Eq, "a")),
+        WhereExpr::ColumnCompare(ColumnFilter::new(
+            "categroy",
+            Op::Eq,
+            Expr::Column("category"),
+        )),
+        WhereExpr::ColumnCompare(ColumnFilter::new(
+            "category",
+            Op::Eq,
+            Expr::Column("categroy"),
+        )),
+        compare(Expr::Column("categroy"), Expr::Literal("a".into())),
+        WhereExpr::Not(Box::new(WhereExpr::Predicate(Filter::new(
+            "categroy",
+            Op::Eq,
+            "a",
+        )))),
+        WhereExpr::InSubquery {
+            column: "categroy",
+            negated: false,
+            subquery: Box::new(Item::objects().compile().unwrap()),
+        },
+    ];
+    for w in bad {
+        assert_unknown(having(w).fetch(pool).await, "categroy");
+    }
+    // A joined column, on the joined rows and on the ones DISTINCT derives.
+    let on = || WhereExpr::ExprCompare {
+        lhs: aliased("c", "num"),
+        op: Op::Eq,
+        rhs: aliased("oqe_city", "country"),
+    };
+    for (alias, distinct) in [("c", false), ("c", true), ("oqe_city", false)] {
+        let mut qs = City::objects().join(Join::inner(Country::SCHEMA, "c", on()));
+        if distinct {
+            qs = qs.distinct();
+        }
+        let q =
+            qs.values(&["c.num"])
+                .annotate("n", A::Count(None))
+                .having(TypedExpr::from_where_expr(compare(
+                    aliased(alias, "nmu"),
+                    Expr::Literal(1_i64.into()),
+                )));
+        assert_unknown(q.fetch(pool).await, "nmu");
+    }
+    for w in [
+        WhereExpr::Predicate(Filter::new("category", Op::Eq, "a")),
+        compare(Expr::Column("category"), Expr::Literal("a".into())),
+    ] {
+        let rows = having(w).fetch(pool).await.expect("a grouped column");
+        assert_eq!((rows.len(), &rows[0]["n"]), (1, &2_i64.into()));
+    }
+    for w in [
+        WhereExpr::Predicate(Filter::new("n", Op::Gt, 1_i64)),
+        WhereExpr::ColumnCompare(ColumnFilter::new("n", Op::Gt, Expr::Literal(1_i64.into()))),
+        WhereExpr::ExprCompare {
+            lhs: Expr::Column("n"),
+            op: Op::Gt,
+            rhs: Expr::Literal(1_i64.into()),
+        },
+    ] {
+        let q = having(w);
+        if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+            // PostgreSQL knows no alias in HAVING; the check lets it through.
+            assert!(q.compile().is_ok());
+            continue;
+        }
+        let rows = q.fetch(pool).await.expect("an alias");
+        assert_eq!((rows.len(), &rows[0]["n"]), (1, &2_i64.into()));
+    }
+}
+
+async fn seed_scores(pool: &Pool) {
+    for (id, category, score) in [(1, "a", 1.5), (2, "a", 2.0), (3, "b", 4.0)] {
+        Item {
+            id,
+            category: category.into(),
+            title: format!("t{id}"),
+            middle: None,
+            out: None,
+            score,
+            created_at: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
+        }
+        .insert(pool)
+        .await
+        .expect("item");
+    }
+}
+
+/// Columns, field names and a joined model's columns still aggregate.
+async fn good_aggregate_columns_still_work(pool: &Pool) {
+    use rustango::core::aggregates::{count, max, sum};
+    for (id, num) in [(1, 100), (2, 200)] {
+        Country { id, num }.insert(pool).await.expect("country");
+        City {
+            id,
+            country: ForeignKey::new(num),
+        }
+        .insert(pool)
+        .await
+        .expect("city");
+    }
+    let join = || {
+        Join::inner(
+            Country::SCHEMA,
+            "c",
+            WhereExpr::ExprCompare {
+                lhs: aliased("c", "num"),
+                op: Op::Eq,
+                rhs: aliased("oqe_city", "country"),
+            },
+        )
+        .with_project(vec!["num"])
+    };
+    // A column only the joined model has, bare.
+    let rows = City::objects()
+        .join(join())
+        .aggregate()
+        .annotate("top", max("num").into())
+        .fetch(pool)
+        .await
+        .expect("joined column");
+    assert_eq!(rows[0]["top"], 200_i64.into());
+    // The same one out of the derived table a DISTINCT needs.
+    let rows = City::objects()
+        .join(join())
+        .distinct()
+        .aggregate()
+        .annotate("top", max("c__num").into())
+        .fetch(pool)
+        .await
+        .expect("derived column");
+    assert_eq!(rows[0]["top"], 200_i64.into());
+
+    for n in [5, 7] {
+        Renamed {
+            id: rustango::sql::Auto::Unset,
+            n,
+        }
+        .insert(pool)
+        .await
+        .expect("renamed");
+    }
+    // By column, by field name, and by typed column; the lifted HAVING too.
+    for expr in [count("renamed_id"), count("id"), count(Renamed::id)] {
+        let rows = Renamed::objects()
+            .aggregate()
+            .annotate("v", expr.into())
+            .annotate("s", sum(Renamed::n).into())
+            .filter("v", Op::Gt, 1_i64)
+            .fetch(pool)
+            .await
+            .expect("renamed key");
+        assert_eq!(
+            (&rows[0]["v"], &rows[0]["s"]),
+            (&2_i64.into(), &12_i64.into())
+        );
+    }
+}
+
+/// SQLite reads `LIMIT -1` as "no limit"; the others refused at run time.
+async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
+    fn refused<T: std::fmt::Debug>(got: Result<T, ExecError>, clause: &str, value: i64) {
+        assert!(
+            matches!(
+                &got,
+                Err(ExecError::Query(QueryError::NegativeSlice { clause: c, value: v, .. }))
+                    if *c == clause && *v == value
+            ),
+            "{clause} {value}: {got:?}"
+        );
+    }
+    seed_scores(pool).await;
+    let items = Item::objects;
+    refused(items().limit(-1).fetch(pool).await, "limit", -1);
+    refused(items().offset(-2).fetch(pool).await, "offset", -2);
+    refused(items().limit(5).offset(-1).fetch(pool).await, "offset", -1);
+    refused(items().limit(-1).count(pool).await, "limit", -1);
+    refused(items().offset(-1).last(pool).await, "offset", -1);
+    refused(
+        items().limit(-1).sum::<f64>("score", pool).await,
+        "limit",
+        -1,
+    );
+    refused(items().none().limit(-1).fetch(pool).await, "limit", -1);
+    refused(
+        items().limit(-1).values_dict(&["id"]).fetch(pool).await,
+        "limit",
+        -1,
+    );
+    // The first branch of a union, and the merged result.
+    refused(
+        items().limit(-1).union(items()).fetch(pool).await,
+        "limit",
+        -1,
+    );
+    refused(
+        items().union(items()).offset(-1).fetch(pool).await,
+        "offset",
+        -1,
+    );
+    // The other branch: kept for the terminal, and never a panic.
+    let bad = || items().limit(-1);
+    refused(items().union(bad()).fetch(pool).await, "limit", -1);
+    refused(items().union_all(bad()).fetch(pool).await, "limit", -1);
+    refused(items().intersection(bad()).fetch(pool).await, "limit", -1);
+    refused(items().difference(bad()).fetch(pool).await, "limit", -1);
+    refused(items().union(bad()).count(pool).await, "limit", -1);
+    let two = items().union(bad()).union(items().offset(-2));
+    refused(two.fetch(pool).await, "limit", -1);
+    let summed = items().union(bad()).aggregate();
+    let summed = summed.annotate("n", rustango::core::AggregateExpr::Count(None));
+    refused(summed.fetch(pool).await, "limit", -1);
+    // A write must not lose the branch and reach every row.
+    let gone = items().union(bad()).compile_delete();
+    refused(gone.map_err(ExecError::from), "limit", -1);
+    assert_eq!(items().count(pool).await.unwrap(), 3);
+    let grouped = || {
+        items()
+            .values(&["category"])
+            .annotate("n", rustango::core::AggregateExpr::Count(None))
+    };
+    refused(grouped().limit(-1).fetch(pool).await, "limit", -1);
+    refused(grouped().offset(-3).fetch(pool).await, "offset", -3);
+    // The pagers hand the page size on as it is.
+    refused(Item::take(-1, pool).await, "limit", -1);
+    refused(Item::for_page(1, -10, pool).await, "limit", -10);
+    refused(items().paginate(1, -10, pool).await, "limit", -10);
+    refused(
+        Item::chunk(-1, pool, |_| async { Ok(()) }).await,
+        "limit",
+        -1,
+    );
+
+    // A corrected call wins, zero is fine, and a huge page is just empty.
+    assert_eq!(
+        items().limit(-1).limit(2).fetch(pool).await.unwrap().len(),
+        2
+    );
+    assert_eq!(items().limit(0).fetch(pool).await.unwrap().len(), 0);
+    assert_eq!(items().offset(0).fetch(pool).await.unwrap().len(), 3);
+    let far = items()
+        .paginate(i64::MAX, 10, pool)
+        .await
+        .expect("far page");
+    assert_eq!((far.0.len(), far.1), (0, 3));
+}
+
+/// What follows a set operation reaches the merged rows or is refused; it
+/// used to reach the first queryset alone.
+async fn calls_after_a_set_operation(pool: &Pool) {
+    use rustango::sql::ExistsPool as _;
+    seed_scores(pool).await;
+    let of = |c: &str| Item::objects().filter("category", c);
+    let both = || of("a").union(of("b"));
+    let ids = |rows: Vec<Item>| rows.iter().map(|i| i.id).collect::<Vec<_>>();
+    let refused = |what: &str, e: Option<ExecError>| {
+        assert!(
+            matches!(
+                e,
+                Some(ExecError::Query(QueryError::AfterSetOperation { .. }))
+            ),
+            "{what}: {e:?}"
+        );
+    };
+    let late: Vec<(&str, rustango::query::QuerySet<Item>)> = vec![
+        ("filter", both().filter("id", 1_i64)),
+        ("where_", both().where_(Item::id.eq(1_i64))),
+        ("exclude", both().exclude("id", 1_i64)),
+        ("distinct", of("a").union_all(of("a")).distinct()),
+        ("distinct_on", both().distinct_on(&["category"])),
+        ("scopes", both().without_global_scopes()),
+        (
+            "difference",
+            of("a").difference(of("b")).filter("id", 1_i64),
+        ),
+        (
+            "intersection",
+            of("a").intersection(of("a")).filter("id", 1_i64),
+        ),
+        ("between", both().filter("id", 1_i64).union(of("a"))),
+    ];
+    for (what, qs) in late {
+        refused(what, qs.clone().count(pool).await.err());
+        refused(what, qs.fetch(pool).await.err());
+    }
+    // These add a filter themselves; an id of no row was found.
+    refused("find", both().find(99_i64, pool).await.err());
+    refused("contains_pk", both().contains_pk(pool, 99_i64).await.err());
+    let bulk = both().in_bulk(Item::id, vec![1_i64], |i| i.id, pool).await;
+    refused("in_bulk", bulk.err());
+    refused("latest", both().latest("middle", pool).await.err());
+    let pets = || Pet::objects();
+    let e = pets()
+        .union(pets())
+        .select_related("owner")
+        .fetch(pool)
+        .await;
+    refused("select_related", e.err());
+    // A typo keeps its own error.
+    let e = both().filter("nope", 1_i64).compile().unwrap_err();
+    assert!(!e.to_string().is_empty());
+
+    let newest = both().latest("id", pool).await.expect("latest");
+    assert_eq!(newest.map(|i| i.id), Some(3));
+    let oldest = of("b").union(of("a")).earliest("id", pool).await;
+    assert_eq!(oldest.expect("earliest").map(|i| i.id), Some(1));
+    let page = both().order_by(&[("id", true)]).limit(2);
+    assert_eq!(ids(page.fetch(pool).await.expect("page")), [3, 2]);
+    let first = both().first(pool).await.expect("first");
+    assert_eq!(first.map(|i| i.id), Some(1));
+    // `none` empties the merged rows, or only the queryset it was called on.
+    assert_eq!(both().none().count(pool).await.expect("none after"), 0);
+    let kept = of("a").none().union(of("b"));
+    assert_eq!(kept.clone().count(pool).await.expect("count"), 1);
+    assert_eq!(ids(kept.fetch(pool).await.expect("fetch")), [3]);
+    let kept = of("a").union(of("b").none()).order_by(&[("id", false)]);
+    assert_eq!(ids(kept.fetch(pool).await.expect("fetch")), [1, 2]);
+
+    // Global scopes still apply to each queryset on its own.
+    for (id, shown) in [(1, true), (2, false), (3, true)] {
+        Doc { id, shown }.insert(pool).await.expect("doc");
+    }
+    let up_to = |n: i64| Doc::objects().filter("id__lte", n);
+    let docs = up_to(2).union(up_to(3)).order_by(&[("id", false)]);
+    let docs = docs.fetch(pool).await.expect("docs");
+    assert_eq!(docs.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 3]);
+}
+
+/// Dates a MySQL `TIMESTAMP` cannot hold are stored, and found again: MariaDB
+/// made them NULL.
+async fn dates_outside_1970_to_2038_are_kept(pool: &Pool) {
+    let days =
+        [1905, 1969, 2024, 2039, 2150].map(|y| Utc.with_ymd_and_hms(y, 7, 3, 4, 5, 6).unwrap());
+    for (id, at) in (1..).zip(days) {
+        let ev = Ev {
+            id,
+            at: Some(at),
+            d: None,
+        };
+        ev.insert(pool).await.expect("insert");
+        let found = Ev::objects().where_(Ev::at.eq(Some(at))).fetch(pool).await;
+        let found: Vec<_> = found.expect("fetch").iter().map(|e| (e.id, e.at)).collect();
+        assert_eq!(found, [(id, Some(at))]);
+    }
+    let late = Ev::objects()
+        .where_(Ev::at.gt(Some(days[2])))
+        .count(pool)
+        .await;
+    assert_eq!(late.expect("count"), 2);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
         week_is_iso,
+        length_counts_characters,
         f32_json_is_not_widened,
         fk_get_follows_the_on_column,
         ad_hoc_alias_clashing_a_relation_filter,
@@ -1463,10 +2059,13 @@ tri_dialect_test! {
         generic_reads_apply_global_scopes,
         in_lists_match_alike_and_share_a_statement,
         int_list_against_a_text_column,
+        a_long_in_list_matches_like_a_short_one,
+        a_sum_past_i64_is_an_error,
         distinct_values_ordered_by_another_column,
         page_past_the_end_keeps_its_total,
         date_buckets_are_utc,
         date_buckets_skip_nulls,
+        dates_outside_1970_to_2038_are_kept,
         window_columns_beside_a_join,
         like_lookups_match_case,
         concat_with_null_is_null,
@@ -1487,5 +2086,11 @@ tri_dialect_test! {
         latest_and_earliest_skip_nulls,
         last_of_a_slice,
         a_dropped_column_is_an_error,
+        a_misspelled_aggregate_column_is_refused,
+        a_misspelled_relation_aggregate_column_is_refused,
+        a_misspelled_having_column_is_refused,
+        good_aggregate_columns_still_work,
+        a_negative_limit_or_offset_is_refused,
+        calls_after_a_set_operation,
     ],
 }

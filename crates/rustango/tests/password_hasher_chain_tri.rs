@@ -174,6 +174,42 @@ async fn a_tenant_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     .is_some());
 }
 
+/// Two sign-ins at once with an old hash: both sessions fit the one new hash.
+/// A password changed in between fits neither.
+async fn two_logins_at_once_both_fit_the_new_hash(pool: &Pool) {
+    let password = secrets::password("laravel-pass-123");
+    let user = seed_user(pool, bcrypt_hash()).await;
+    let login = || async {
+        let found = authenticate_user(pool, &slug(), &user.username, &password).await;
+        rustango::testkit::password_verified(found.unwrap()).expect("signs in")
+    };
+    let (first, second) = (login().await, login().await);
+    let first = first.complete(pool).await.password_hash;
+    assert_eq!(second.complete(pool).await.password_hash, first);
+    assert_eq!(user_hash(pool, &user).await, first);
+
+    let mut op = Operator::new(unique("op"), bcrypt_hash());
+    op.insert(pool).await.expect("seed operator");
+    let login = || async {
+        let found = authenticate_operator(pool, &op.username, &password).await;
+        found.unwrap().expect("signs in")
+    };
+    let (first, second) = (login().await, login().await);
+    let first = first.complete(pool).await.password_hash;
+    assert_eq!(second.complete(pool).await.password_hash, first);
+
+    let old = bcrypt_hash();
+    let mut user = seed_user(pool, old.clone()).await;
+    let found = authenticate_user(pool, &slug(), &user.username, &password).await;
+    let late = rustango::testkit::password_verified(found.unwrap()).expect("signs in");
+    user.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("another-pass-456")).unwrap();
+    user.save(pool).await.expect("change the password");
+    let late = late.complete(pool).await.password_hash;
+    assert_eq!(late, old, "a session for the changed password");
+    assert_eq!(user_hash(pool, &user).await, user.password_hash);
+}
+
 async fn a_wrong_password_leaves_the_bcrypt_hash(pool: &Pool) {
     let bcrypt = bcrypt_hash();
     let user = seed_user(pool, bcrypt.clone()).await;
@@ -331,6 +367,7 @@ tri_dialect_test! {
     scenarios: [
         a_tenant_login_moves_bcrypt_to_argon2id,
         a_wrong_password_leaves_the_bcrypt_hash,
+        two_logins_at_once_both_fit_the_new_hash,
         an_operator_login_moves_bcrypt_to_argon2id,
         the_admin_login_moves_bcrypt_to_argon2id,
         basic_auth_accepts_bcrypt,

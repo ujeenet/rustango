@@ -30,9 +30,17 @@ jobs:
           - { src: 'public.ecr.aws/docker/library/mariadb:11.4', dst: 'ci-mariadb:11.4' }
           - { src: 'public.ecr.aws/docker/library/redis:6', dst: 'ci-redis:6' }
           - { src: 'public.ecr.aws/docker/library/redis:7', dst: 'ci-redis:7' }
+          # The telemetry demo, for `telemetry_compat`.
+          - { src: 'public.ecr.aws/docker/library/postgres:16.16-alpine', dst: 'ci-postgres:16.16-alpine' }
+          - { src: 'public.ecr.aws/docker/library/nginx:1.30.9-alpine', dst: 'ci-nginx:1.30.9-alpine' }
+          - { src: 'public.ecr.aws/docker/library/rust:1.94-bookworm', dst: 'ci-rust:1.94-bookworm' }
+          - { src: 'public.ecr.aws/docker/library/debian:bookworm-slim', dst: 'ci-debian:bookworm-slim' }
+          - { src: 'otel/opentelemetry-collector-contrib:0.167.0', dst: 'ci-otel-collector:0.167.0' }
+          - { src: 'jaegertracing/jaeger:2.23.0', dst: 'ci-jaeger:2.23.0' }
+          - { src: 'prom/prometheus:v3.17.0', dst: 'ci-prometheus:v3.17.0' }
           - { src: 'bitnamilegacy/minio:2025.7.23-debian-12-r5', dst: 'ci-minio:2025.7.23-debian-12-r5' }
     steps:
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

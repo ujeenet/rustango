@@ -13,7 +13,7 @@
 //!     // Bring user models into this binary so inventory sees them.
 //!     use my_app::models::*;
 //!
-//!     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+//!     let pool = PgPool::connect(&rustango::env::database_url_from_env()?).await?;
 //!     let dir: &std::path::Path = "./migrations".as_ref();
 //!     rustango::manage::migrate::run(&pool, dir, std::env::args().skip(1)).await?;
 //!     Ok(())
@@ -91,6 +91,8 @@ pub(crate) use showmigrations::*;
 use startapp::*;
 use template_check::*;
 
+use crate::cli_args::{no_args, ArgError};
+
 pub(crate) use crate::migrate::ensure::{ensure_bootstrap_tables, ensure_tenant_bootstrap_tables};
 pub(crate) use crate::migrate::fixture_values::*;
 pub(crate) use crate::migrate::handwritten::file_path;
@@ -146,11 +148,12 @@ pub fn run_pool_free<W: Write>(
     writer: &mut W,
 ) -> Option<Result<(), MigrateError>> {
     let cmd = args.first().map_or("", String::as_str);
-    Some(match cmd {
+    let plain = || no_args(&args[1..], cmd).map_err(MigrateError::from);
+    let done = match cmd {
         "" | "--help" | "-h" | "help" => print_help(writer, dir).map_err(Into::into),
-        "version" | "--version" => version_cmd(writer),
-        "docs" => docs_cmd(writer),
-        "db:info" => db_info_cmd(writer),
+        "version" | "--version" => plain().and_then(|()| version_cmd(writer)),
+        "docs" => plain().and_then(|()| docs_cmd(writer)),
+        "db:info" => plain().and_then(|()| db_info_cmd(writer)),
         // Code generators: they read the model registry and write files.
         "startapp" => startapp(&args[1..], writer),
         c if MAKE_VERBS.contains(&c) => make_cmd(c, &args[1..], writer, compiled_feature),
@@ -163,7 +166,16 @@ pub fn run_pool_free<W: Write>(
             check_templates_cmd(&args[1..], writer)
         }
         _ => return None,
-    })
+    };
+    Some(answer_help(done, writer))
+}
+
+/// `--help` on any verb ends well: print the usage it came back with.
+fn answer_help<W: Write>(done: Result<(), MigrateError>, w: &mut W) -> Result<(), MigrateError> {
+    match done {
+        Err(MigrateError::Usage(e)) if e.is_help() => Ok(writeln!(w, "{e}")?),
+        done => done,
+    }
 }
 
 /// Same as [`run`] but writes user-facing output to `writer`. Useful
@@ -201,12 +213,25 @@ pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::
     let mut args: Vec<String> = args.into_iter().collect();
     // `--table-lock-timeout` goes with every verb that migrates.
     let flag = crate::migrate::take_table_lock_flag(&mut args)?;
-    let run = Box::pin(dispatch_verb(route, dir, args, writer, verbs));
-    match flag {
+    let run = Box::pin(dispatch_verb(route, dir, args, &mut *writer, verbs));
+    let done = match flag {
         Some(t) => crate::migrate::with_table_lock_timeout(t, run).await,
         None => run.await,
-    }
+    };
+    answer_help(done, writer)
 }
+
+/// The verbs that take no arguments.
+const NO_ARG_VERBS: &[&str] = &[
+    "showmigrations",
+    "status",
+    "about",
+    "docs",
+    "version",
+    "--version",
+    "db:info",
+    "createeventstable",
+];
 
 async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
     route: crate::migrate::v2::cli::Route<'_, F>,
@@ -220,6 +245,10 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
         crate::cli_verbs::require_v1_for(&args, dir)?;
     }
     let pool = &route.pool();
+    // These would ignore a mistyped flag, `createeventstable` even `--help`.
+    if NO_ARG_VERBS.contains(&cmd) {
+        no_args(&args[1..], cmd)?;
+    }
 
     match cmd {
         "" | "--help" | "-h" | "help" => {
@@ -649,7 +678,7 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     )?;
     writeln!(
         w,
-        "      Run pg_dump against $DATABASE_URL. Default: prints SQL to"
+        "      Run pg_dump against the app's database. Default: prints SQL to"
     )?;
     writeln!(
         w,
@@ -662,7 +691,7 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(w, "  db:restore <file> [--clean --yes]")?;
     writeln!(
         w,
-        "      Run psql against $DATABASE_URL with `\\i <file>`, in one transaction. With"
+        "      Run psql against the app's database with `\\i <file>`, in one transaction. With"
     )?;
     writeln!(
         w,
@@ -682,7 +711,7 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
     writeln!(w, "  inspectdb [--schema <name>] [--table <name>]")?;
     writeln!(
         w,
-        "      Connect to DATABASE_URL and emit `#[derive(Model)]`"
+        "      Connect to the app's database and emit `#[derive(Model)]`"
     )?;
     writeln!(
         w,
@@ -893,11 +922,7 @@ async fn clear_builtin_grants_cmd<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    if let Some(a) = args.first() {
-        return Err(MigrateError::Validation(format!(
-            "clear-builtin-grants: unexpected argument `{a}` (usage: clear-builtin-grants)"
-        )));
-    }
+    no_args(args, "clear-builtin-grants")?;
     let n = crate::auth::permissions::clear_builtin_grants(pool)
         .await
         .map_err(|e| MigrateError::Validation(e.to_string()))?;

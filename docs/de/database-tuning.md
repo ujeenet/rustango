@@ -11,6 +11,74 @@ man ihn unangetastet lässt, und wo man ihn setzt. Das größere Bild (Allocator
 Worker-Threads, Middleware, Messen) zeigt
 [Rustango auf axum schnell machen](speed-tuning.md).
 
+## Wo die Datenbank ist
+
+Bevor der Pool etwas öffnen kann, braucht die Anwendung eine Adresse. Geben
+Sie sie in Teilen an, als Umgebungsvariablen oder in `[database]`:
+
+| Variable | Schlüssel in `[database]` | Bedeutung |
+|---|---|---|
+| `DB_DRIVER` | `driver` | `postgres` (Voreinstellung), `mysql` (auch für MariaDB) oder `sqlite` |
+| `DB_HOST` | `host` | Name oder IP-Adresse des Servers. Ein Wert, der mit `/` beginnt, ist ein Socket: ein Ordner bei PostgreSQL, eine Datei bei MySQL |
+| `DB_PORT` | `port` | Nicht gesetzt: 5432 bei PostgreSQL, 3306 bei MySQL |
+| `DB_USER` | `user` | Der Login |
+| `DB_PASSWORD` | `password` | So geschrieben, wie es ist, auch mit `@` und `/`: nichts muss maskiert werden |
+| `DB_PASSWORD_FILE` | `password_file` | Eine Datei, die das Passwort enthält, wie bei Docker- und Kubernetes-Secrets. Setzen Sie diese oder das Passwort, nicht beides |
+| `DB_NAME` | `name` | Die Datenbank. Bei SQLite der Pfad der Datei |
+| `DB_PARAMS` | `params` | Weitere Optionen, etwa `sslmode=require` |
+
+Oder in einer Zeile: `DATABASE_URL`, oder `url` in `[database]`. In dieser Form
+müssen Sie Sonderzeichen im Passwort selbst maskieren.
+
+**Welche Angabe gilt?** Rustango sieht an drei Stellen nach und nimmt die
+erste, die eine Adresse hat:
+
+1. `DB_*` und `DATABASE_URL`
+2. `RUSTANGO__DATABASE__HOST`, `RUSTANGO__DATABASE__URL` und die übrigen
+3. `[database]` in den Settings-Dateien. Die prod-Stufe lehnt eine Adresse hier
+   ab, und neben `RUSTANGO__DATABASE__*` nimmt sie nur den `driver` aus der Datei
+
+Hat eine Stelle sowohl die Teile als auch eine URL, gewinnen die Teile, wenn
+sie **vollständig** sind:
+
+| Die URL ist für | Vollständig heißt |
+|---|---|
+| PostgreSQL | `DB_HOST`, `DB_USER` und `DB_NAME` |
+| MySQL oder SQLite | dieselben drei und `DB_DRIVER` |
+| egal, und Sie wollen SQLite | `DB_DRIVER=sqlite` und `DB_NAME` |
+
+Die Teile müssen auch abdecken, was die URL hat:
+
+- ein Passwort in der URL: setzen Sie auch `DB_PASSWORD` oder `DB_PASSWORD_FILE`;
+- eine URL, die TLS verlangt (`sslmode=require` oder strenger, oder ein
+  Zertifikat): setzen Sie die TLS-Option auch in `DB_PARAMS`.
+
+Fehlt ein Teil, bleibt die URL in Gebrauch, und die Warnung nennt den Teil. Ein
+vergessenes `DB_HOST` kann Ihre Anwendung oder Ihre Migrationen also nicht zu
+einer anderen Datenbank schicken. In beiden Fällen steht eine Warnung im Log,
+die die benutzte Adresse ohne Passwort nennt; `check --deploy` zeigt sie auch.
+`cargo run -- db:info` sagt Ihnen, womit Sie verbunden sind.
+
+Ganz ohne URL genügen `DB_USER` und `DB_NAME`; der Host ist dann `localhost`.
+
+**Und die Datei `.env`?** `rustango::env::load_dotenv()` liest sie beim Start.
+Was Sie in der Shell oder im Container setzen, ist stärker als die Datei:
+
+| in der Shell | in `.env` | benutzt wird |
+|---|---|---|
+| `DATABASE_URL` | die Teile | `DATABASE_URL` |
+| alle Teile | `DATABASE_URL` | die Teile |
+| `DB_NAME=other` | alle Teile | die Teile, mit dem Namen `other` |
+| `DB_PASSWORD` | die übrigen Teile | alle zusammen |
+
+`DATABASE_URL=… cargo run -- migrate` ändert also die Datenbank, die Sie nennen,
+egal was in `.env` steht.
+
+> **Laden Sie `.env` mit einer anderen Crate?** Dann sieht Rustango nicht,
+> welche Werte aus der Datei kommen, und behandelt alle, als wären sie in der
+> Shell gesetzt. Teile aus der Datei gewinnen dann gegen eine `DATABASE_URL`,
+> die Sie eintippen.
+
 ## Warum überhaupt tunen
 
 Vier Fehlerbilder, jedes durch eine andere Voreinstellung verursacht:

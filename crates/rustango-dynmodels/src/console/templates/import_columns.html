@@ -1,0 +1,46 @@
+{% include "style.html" %}
+{% if error %}<div class="error error-summary" role="alert"><div>{{ error }}</div></div>{% endif %}
+<form method="post" action="{{ to }}" class="change-form">
+{{ csrf | safe }}<input type="hidden" name="was_split" value="{{ split }}">
+<div class="record-main">
+<fieldset class="form-fieldset">
+  <legend>{{ file }}, {{ size }}</legend>
+  <div class="form-grid">
+    <div class="field f-6"><div class="field-head"><label for="split">Between two cells</label></div><select id="split" name="split">{% for s in splits %}<option value="{{ s[0] }}"{% if s[0] == split %} selected{% endif %}>{{ s[1] }}</option>{% endfor %}</select><p class="help-text">When you change this, press "Look at the rows" first.</p></div>
+  </div>
+</fieldset>
+{% if columns | length > 0 %}
+<section class="card list-card" aria-label="Columns">
+  <div class="card-head"><h2>Which column goes where</h2></div>
+  <div class="table-wrap"><table class="table list-table">
+  <thead><tr><th scope="col">In the file</th><th scope="col">Such as</th><th scope="col">In the table</th></tr></thead>
+  <tbody>{% for c in columns %}<tr>
+    <td data-label="In the file"><label for="c{{ c.n }}"><strong>{{ c.header }}</strong></label></td>
+    <td data-label="Such as">{% if c.example | length == 0 %}<span class="faint">Empty</span>{% else %}{{ c.example | join(sep=", ") }}{% endif %}</td>
+    <td data-label="In the table"><select id="c{{ c.n }}" name="c{{ c.n }}"><option value="">Leave it out</option>{% for f in fields %}<option value="{{ f.name }}"{% if f.name == c.to %} selected{% endif %}>{{ f.name }}{% if f.needed %} (required){% endif %}</option>{% endfor %}</select></td>
+  </tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+<fieldset class="form-fieldset">
+  <legend>How to save</legend>
+  <div class="form-grid">
+    {% if keys | length > 0 %}
+    <div class="field f-6"><div class="field-head"><label for="by">When a row is there already</label></div><select id="by" name="by"><option value="">Add every row as a new one</option>{% for k in keys %}<option value="{{ k }}"{% if k == by %} selected{% endif %}>Update the row with the same {{ k | replace(from=",", to=" and ") }}</option>{% endfor %}</select></div>
+    {% endif %}
+    <div class="field"><div class="field-head"><label>When a row is wrong</label></div>
+      <label><input type="radio" name="rows" value="all"{% if not keep_good %} checked{% endif %}> Save nothing: all rows or none</label>
+      <label><input type="radio" name="rows" value="good"{% if keep_good %} checked{% endif %}> Save the good rows, and show me the others</label></div>
+  </div>
+</fieldset>
+{% endif %}
+{% if looked %}
+<p>{% if wrong_rows > 0 %}<strong>Wrong rows: {{ wrong_rows }} of {% if all %}{% else %}the first {% endif %}{{ checked }}.</strong>{% elif checked == 0 %}The file has no rows.{% else %}{% if all %}Every row looks good.{% else %}The first {{ checked }} rows look good.{% endif %}{% endif %} <span class="faint">The rules of the database, and values that must not be there twice, are checked when the rows are saved.</span></p>
+{% include "import_problems.html" %}
+{% endif %}
+</div>
+<div class="action-row form-submit-row">
+  <button type="submit" name="act" value="drop" class="btn btn-ghost">Throw the file away</button>
+  <button type="submit" name="act" value="look" class="btn btn-secondary">Look at the rows</button>
+  {% if columns | length > 0 %}<button type="submit" name="act" value="run" class="btn btn-primary">Import</button>{% endif %}
+</div>
+</form>

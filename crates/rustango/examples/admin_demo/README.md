@@ -7,7 +7,7 @@ read-only **inline** on the post page, and `Post` has an **audit trail**. The
 app self-seeds (15 posts + comments) on first boot so the admin has data.
 
 In-repo example → path dep on the framework. A real project uses
-`rustango = "0.98"` from crates.io.
+`rustango = "0.99"` from crates.io.
 
 ## What maps to which admin feature
 
@@ -25,6 +25,7 @@ In-repo example → path dep on the framework. A real project uses
 docker compose -f ../getting_started_blog/docker-compose.yml up -d --wait postgres  # or any Postgres
 docker compose -f ../getting_started_blog/docker-compose.yml exec postgres createdb -U rustango admin_demo
 export DATABASE_URL=postgres://rustango:rustango@localhost:5432/admin_demo
+export RUSTANGO_ENV=dev  # login cookies work without HTTPS
 cargo run -- migrate     # create tables (+ the audit-log table)
 cargo run -- create-admin alice --superuser  # the admin login
 cargo run                # seeds on first boot; admin at http://localhost:8080/admin

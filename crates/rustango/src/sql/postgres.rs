@@ -41,7 +41,6 @@ pub(crate) const SESSION_KEEPALIVE_SQL: &str = "SET tcp_keepalives_idle = 30; \
 
 /// A string literal whose meaning does not depend on
 /// `standard_conforming_strings`: `E'…'` once a `\` is present.
-#[cfg(feature = "tenancy")]
 pub(super) fn escape_string_literal(text: &str) -> String {
     let quoted = text.replace('\'', "''");
     if text.contains('\\') {
@@ -84,6 +83,10 @@ impl Dialect for Postgres {
         "statement_timestamp()".to_owned()
     }
 
+    fn write_time_sql(&self) -> String {
+        "clock_timestamp()".to_owned()
+    }
+
     fn utc_now_plus_secs_sql(&self, secs: &str) -> String {
         format!(
             "({} + make_interval(secs => CAST({secs} AS double precision)))",
@@ -94,6 +97,13 @@ impl Dialect for Postgres {
     /// The first path schema that exists; never NULL.
     fn own_schema_sql(&self) -> Option<&'static str> {
         Some("SELECT current_schema()::text")
+    }
+
+    fn last_generated_id_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT pg_sequence_last_value(pg_get_serial_sequence(\
+             quote_ident(current_schema()) || '.' || quote_ident($1), $2)::regclass)",
+        )
     }
 
     fn column_types_sql(&self) -> &'static str {

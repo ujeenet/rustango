@@ -1376,14 +1376,20 @@ pub(crate) async fn tenant_schema_exists(
     schema: &str,
 ) -> Result<bool, TenancyError> {
     let probe = PgPool::connect(registry_url).await?;
-    let found = rustango::sql::sqlx::query_scalar::<_, bool>(
+    let found = schema_exists(&probe, schema).await;
+    probe.close().await;
+    found
+}
+
+/// [`tenant_schema_exists`] on an open registry pool.
+#[cfg(feature = "postgres")]
+pub(crate) async fn schema_exists(registry: &PgPool, schema: &str) -> Result<bool, TenancyError> {
+    Ok(rustango::sql::sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
     )
     .bind(schema)
-    .fetch_one(&probe)
-    .await;
-    probe.close().await;
-    Ok(found?)
+    .fetch_one(registry)
+    .await?)
 }
 
 /// Where a tenant's schema came from, by [`ensure_schema`].

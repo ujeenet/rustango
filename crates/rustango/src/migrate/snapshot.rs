@@ -215,6 +215,18 @@ pub struct CompositeFkSnapshot {
     pub on: Vec<String>,
 }
 
+/// A MySQL text type a model's field cannot name.
+#[cfg(feature = "jobs-postgres")]
+#[derive(Clone, Copy)]
+pub(crate) enum MySqlText {
+    /// `VARCHAR(n)` in the table's own collation.
+    Chars(u32),
+    /// `VARCHAR(n)` that compares byte for byte.
+    Bytes(u32),
+    /// `TEXT`, up to 65,535 bytes.
+    Text,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[non_exhaustive]
 pub struct FieldSnapshot {
@@ -300,36 +312,29 @@ pub(crate) fn one_owner_per_table<'a>(
             }
             std::collections::btree_map::Entry::Occupied(mut slot) => {
                 let held = *slot.get();
-                match (held.is_framework(), e.is_framework()) {
-                    // Downstream model overrides the framework's own.
-                    (true, false) => {
-                        tracing::warn!(
-                            target: "rustango::migrate",
-                            table = %e.schema.table,
-                            model = %e.module_path,
-                            "a project model is overriding a framework table — its \
-                             schema will be used instead of rustango's. If this was \
-                             not intended, the table name is a typo."
-                        );
-                        slot.insert(e);
-                    }
-                    // Two downstream models on one table is
-                    // ambiguous. Pick by module path, not
-                    // inventory order, so the migration is the
-                    // same on every build, and warn about it.
-                    (false, false) => {
-                        tracing::warn!(
-                            target: "rustango::migrate",
-                            table = %e.schema.table,
-                            candidates = %format!("{}, {}", held.module_path, e.module_path),
-                            "two models declare the same table — using the \
-                             lexicographically first module path; remove one or mark it `proxy`"
-                        );
-                        if e.module_path < held.module_path {
-                            slot.insert(e);
-                        }
-                    }
-                    _ => {}
+                if held.is_framework() != e.is_framework() {
+                    let project = if e.is_framework() { held } else { e };
+                    tracing::warn!(
+                        target: "rustango::migrate",
+                        table = %e.schema.table,
+                        model = %project.module_path,
+                        "a project model is overriding a framework table — its \
+                         schema will be used instead of rustango's. If this was \
+                         not intended, the table name is a typo."
+                    );
+                } else if !held.is_framework() {
+                    // Two downstream models on one table is ambiguous.
+                    tracing::warn!(
+                        target: "rustango::migrate",
+                        table = %e.schema.table,
+                        candidates = %format!("{}, {}", held.module_path, e.module_path),
+                        "two models declare the same table — using the \
+                         lexicographically first module path; remove one or mark it `proxy`"
+                    );
+                }
+                // The runtime lookups' rule, so both see the same model.
+                if e.owner_rank() < held.owner_rank() {
+                    slot.insert(e);
                 }
             }
         }
@@ -530,6 +535,41 @@ impl SchemaSnapshot {
             .flat_map(|t| &mut t.fields)
         {
             f.case_sensitive |= columns.contains(&f.column.as_str());
+        }
+        self
+    }
+
+    /// Keep `model`, a bootstrap table older than its model, as releases
+    /// before it made the table on `d`: its columns in the model's order, and
+    /// on MySQL the text types `texts` and the clock those defaults use.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub(crate) fn as_first_made(
+        mut self,
+        d: &dyn crate::sql::Dialect,
+        model: &ModelSchema,
+        texts: &[(&str, MySqlText)],
+    ) -> Self {
+        let Some(table) = self.tables.iter_mut().find(|t| t.name == model.table) else {
+            return self;
+        };
+        table
+            .fields
+            .sort_by_key(|f| model.fields.iter().position(|m| m.column == f.column));
+        if d.kind() == crate::sql::DialectKind::Mysql {
+            for f in &mut table.fields {
+                match texts.iter().find(|(c, _)| *c == f.column).map(|t| t.1) {
+                    Some(MySqlText::Chars(n)) => f.max_length = Some(n),
+                    Some(MySqlText::Bytes(n)) => {
+                        f.ty = format!("varchar({n}) character set utf8mb4 collate utf8mb4_bin");
+                    }
+                    Some(MySqlText::Text) => f.ty = "text".to_owned(),
+                    None => {}
+                }
+                if f.default.as_deref() == Some("now()") {
+                    f.default = Some("CURRENT_TIMESTAMP(6)".to_owned());
+                }
+            }
         }
         self
     }
@@ -1608,6 +1648,7 @@ mod composite_fk_snapshot_tests {
             name: "Demo",
             table: "demo",
             table_schema: None,
+            shape: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -1693,6 +1734,7 @@ mod composite_fk_snapshot_tests {
             name: "Managed",
             table: "managed_table",
             table_schema: None,
+            shape: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -1730,6 +1772,7 @@ mod composite_fk_snapshot_tests {
             name: "Unmanaged",
             table: "unmanaged_table",
             table_schema: None,
+            shape: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -1808,6 +1851,7 @@ mod composite_fk_snapshot_tests {
             name: "Plain",
             table: "plain",
             table_schema: None,
+            shape: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -2020,6 +2064,7 @@ mod generated_as_and_db_comment_capture {
             name: "Item",
             table: "items",
             table_schema: None,
+            shape: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
