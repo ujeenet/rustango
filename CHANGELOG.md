@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.1] — 2026-12-25
+
 ### Fixed
 
 - Upgrading a tenancy project on migrations engine v2 from a version before 0.96 failed: `dbmigrate apply` and the migration at start read the tenants before they added the new column `login_generation`.
