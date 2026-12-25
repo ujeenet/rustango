@@ -3,7 +3,8 @@
 //!
 //! Such a row fails every read of it, so both verbs read the two columns
 //! as raw text. Repair only rewrites a cell that is unreadable or on an
-//! alias; it never moves a tenant to another mode or backend.
+//! alias, or a backend the tenant's own database URL contradicts; it never
+//! moves a tenant to another mode or backend.
 
 use std::io::Write;
 
@@ -61,6 +62,19 @@ pub(super) async fn repair_tenant<W: Write + Send, DB: TenantDb>(
     let p = parse(args, &REPAIR)?;
     let slug = p.required(0, REPAIR.usage)?;
     let registry = pools.registry_pool();
+    // Readable but wrong: the tenant's own URL says so.
+    let asked = p.value("--backend")?.map(BackendKind::from_db);
+    if !matches!(&asked, Some(Ok(b)) if *b != DB::BACKEND)
+        && !crate::tenancy::upgrade::correct_backends(pools, Some(&slug))
+            .await?
+            .is_empty()
+    {
+        writeln!(
+            w,
+            "tenant `{slug}`: backend_kind is now `{}`, as its database URL says",
+            DB::BACKEND
+        )?;
+    }
     let rows = Org::objects()
         .where_(Org::slug.eq(slug.clone()))
         .values_list(&["id", "storage_mode", "backend_kind", "schema_name"])
