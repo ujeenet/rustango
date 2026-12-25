@@ -4,6 +4,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tenant jobs: a tenant whose database answers late no longer waits behind
+  tenants whose database never answers.** Its first job could wait a minute
+  when many tenants were on a server that hangs. Now the two kinds wait in
+  lines of their own, first come, first served.
+
 ## [0.99.1] — 2026-12-25
 
 ### Fixed

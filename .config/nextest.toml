@@ -61,6 +61,7 @@ failure-output = "immediate-final"
 filter = """
 binary(=query_spans_live)
 | test(/::silent_tenants_hold_no_other_tenant$/)
+| test(/::late_tenant_passes_the_silent_ones$/)
 | test(/::jobs_run_on_while_the_registry_hangs$/)
 """
 threads-required = "num-test-threads"

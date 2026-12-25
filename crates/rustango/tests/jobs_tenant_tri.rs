@@ -1527,6 +1527,49 @@ async fn jobs_run_on_while_the_registry_hangs<DB: TenantDb>(tt: &TwoTenants<DB>,
     );
 }
 
+/// Tenants beside A and B on a server that takes connections and never
+/// answers, until the returned task is aborted.
+async fn add_silent_tenants<DB: TenantDb>(tt: &TwoTenants<DB>) -> tokio::task::JoinHandle<()> {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let accepting = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((conn, _)) = silent.accept().await {
+            open.push(conn);
+        }
+    });
+    for n in 0..24 {
+        let mut org = tt.org(Side::A).clone();
+        // Past the kit's own ids, which a sequence would run into.
+        org.id = rustango::sql::Auto::Set(100_000 + n);
+        org.slug = format!("silent{n}");
+        org.host_pattern = None;
+        org.database_url = Some(at_port(org.database_url.as_deref().unwrap(), port));
+        org.insert(&tt.registry()).await.expect("insert org");
+    }
+    accepting
+}
+
+/// `url` with its server replaced by one on this machine.
+fn at_port(url: &str, port: u16) -> String {
+    let (login, rest) = url.rsplit_once('@').unwrap();
+    let (_, db) = rest.split_once('/').unwrap();
+    format!("{login}@127.0.0.1:{port}/{db}")
+}
+
+/// The longest wait of `jobs` jobs, sent one after the other.
+async fn slowest_job(q: &rustango::jobs::TenantQueue, tags: &str, jobs: usize) -> Duration {
+    let mut slowest = Duration::ZERO;
+    for n in 0..jobs {
+        let (tag, sent) = (format!("{tags}{n}"), Instant::now());
+        q.dispatch(&mark(&tag)).await.unwrap();
+        assert!(wait_until(Duration::from_secs(60), || !ran(&tag).is_empty()).await);
+        slowest = slowest.max(sent.elapsed());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    slowest
+}
+
 /// Many tenants on a server that takes connections and never answers: the
 /// jobs of a healthy tenant still start at once.
 // SQLite has no server to hang; schema tenants share the registry's.
@@ -1534,44 +1577,65 @@ async fn silent_tenants_hold_no_other_tenant<DB: TenantDb>(tt: &TwoTenants<DB>, 
     if row == Row::Sqlite || row.schema() {
         return;
     }
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = silent.local_addr().unwrap().port();
-    let accepting = tokio::spawn(async move {
-        let mut open = Vec::new();
-        while let Ok(conn) = silent.accept().await {
-            open.push(conn);
-        }
-    });
-    let url = tt.org(Side::A).database_url.clone().unwrap();
-    let (login, rest) = url.rsplit_once('@').unwrap();
-    let (_, db) = rest.split_once('/').unwrap();
-    for n in 0..24 {
-        let mut org = tt.org(Side::A).clone();
-        // Past the kit's own ids, which a sequence would run into.
-        org.id = rustango::sql::Auto::Set(100_000 + n);
-        org.slug = format!("silent{n}");
-        org.host_pattern = None;
-        org.database_url = Some(format!("{login}@127.0.0.1:{port}/{db}"));
-        org.insert(&tt.registry()).await.expect("insert org");
-    }
+    let accepting = add_silent_tenants(tt).await;
     let jobs = tenant_jobs();
     register(&jobs).await;
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
     let q = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let mut slowest = Duration::ZERO;
-    for n in 0..12 {
-        let (tag, sent) = (format!("m{n}"), Instant::now());
-        q.dispatch(&mark(&tag)).await.unwrap();
-        assert!(wait_until(Duration::from_secs(60), || !ran(&tag).is_empty()).await);
-        slowest = slowest.max(sent.elapsed());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    let slowest = slowest_job(&q, "m", 12).await;
     workers.shutdown().await;
     accepting.abort();
     assert!(
         slowest < Duration::from_secs(2),
         "a job waited {slowest:?} for tenants that do not answer"
+    );
+}
+
+/// A tenant whose server answers late, each time, does not wait behind
+/// tenants whose server never answers.
+async fn late_tenant_passes_the_silent_ones<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row == Row::Sqlite || row.schema() {
+        return;
+    }
+    let b = tt.org(Side::B).clone();
+    let url = b.database_url.clone().unwrap();
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    // Sends straight to the server: only the workers find it late.
+    let q = jobs.for_org(&b, tt.pools()).await.unwrap();
+    let late = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = late.local_addr().unwrap().port();
+    let server = url.rsplit_once('@').unwrap().1;
+    let server = server.split_once('/').unwrap().0.to_owned();
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&seen);
+    let forwarding = tokio::spawn(async move {
+        while let Ok((mut from, _)) = late.accept().await {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let server = server.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                let mut to = tokio::net::TcpStream::connect(server).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+            });
+        }
+    });
+    let mut moved = b;
+    moved.database_url = Some(at_port(&url, port));
+    moved.save(&tt.registry()).await.expect("save org");
+    let accepting = add_silent_tenants(tt).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    // At first every tenant has the same chance: one second each, in turn.
+    let first = slowest_job(&q, "first", 1).await;
+    let later = slowest_job(&q, "later", 6).await;
+    workers.shutdown().await;
+    accepting.abort();
+    forwarding.abort();
+    assert!(seen.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    assert!(
+        first < Duration::from_secs(12) && later < Duration::from_secs(5),
+        "jobs waited {first:?}, then {later:?} for tenants that do not answer"
     );
 }
 
@@ -2574,6 +2638,7 @@ rows! {
     shutdown_is_not_held_by_a_slow_registry: "0",
     jobs_run_on_while_the_registry_hangs: "1",
     silent_tenants_hold_no_other_tenant: "0",
+    late_tenant_passes_the_silent_ones: "0",
     login_without_job_rights_is_denied: "0",
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",

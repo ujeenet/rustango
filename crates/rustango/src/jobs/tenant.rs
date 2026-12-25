@@ -1,7 +1,7 @@
 //! Job workers for every active tenant, under one budget per process.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
@@ -42,13 +42,14 @@ const REGISTRY_TICK: Duration = Duration::from_secs(1);
 /// Probes at once, apart from the workers: a tenant that does not answer
 /// never holds a job's slot.
 const PROBES: usize = 4;
-/// Slots of their own for probes over [`PROBE_QUICK`] and failing tenants, so
-/// a hung database server with many tenants keeps no healthy one waiting.
+/// Slots of each [`SlowLine`], apart from the [`PROBES`], so a hung database
+/// server with many tenants keeps no healthy one waiting.
 const SLOW_PROBES: usize = 4;
 /// How long a step of a probe may keep one of the [`PROBES`].
 const PROBE_QUICK: Duration = Duration::from_millis(250);
-/// The next try of a slow tenant that found no slow slot free.
-const SLOW_AGAIN: Duration = Duration::from_secs(1);
+/// How long a step may keep a slot of the [`Pace::Slow`] line: short, so a
+/// tenant that answers late soon has its turn among those that never do.
+const PROBE_SLOW: Duration = Duration::from_secs(1);
 /// Ready hooks at once, on slots of their own: one that hangs holds neither
 /// a probe nor a job's slot.
 const HOOKS: usize = 4;
@@ -1089,8 +1090,10 @@ struct TenantState {
     probing: bool,
     /// Due while it was probing: probe it when that probe ends.
     after_probe: bool,
-    /// Its last probe failed or was too slow: it probes on the slow slots.
-    slow: bool,
+    /// Which slots its next probe takes.
+    pace: Pace,
+    /// It waits in a [`SlowLine`].
+    in_line: bool,
     since: Instant,
     ready: ReadyHooks,
 }
@@ -1170,6 +1173,32 @@ impl Fix {
     }
 }
 
+/// How fast a tenant's last probe answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pace {
+    /// In time, or it has not probed yet.
+    Quick,
+    /// Not within [`PROBE_QUICK`].
+    Slow,
+    /// Not within [`PROBE_SLOW`] either, or it failed.
+    Silent,
+}
+
+/// Slots for tenants of one slow [`Pace`]: first come, first served.
+struct SlowLine {
+    slots: Arc<Semaphore>,
+    waiting: VecDeque<i64>,
+}
+
+impl SlowLine {
+    fn new() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(SLOW_PROBES)),
+            waiting: VecDeque::new(),
+        }
+    }
+}
+
 /// What one turn did.
 enum Outcome {
     Ran,
@@ -1189,8 +1218,8 @@ enum Outcome {
     },
     /// Another claim held the gate: try again soon, no backoff.
     GateBusy,
-    /// Its probe took too long and no slow slot was free.
-    Slow,
+    /// Its probe was cut short: go on at this pace.
+    Slower(Pace),
 }
 
 /// What one read of the registry found.
@@ -1219,12 +1248,12 @@ struct ProbeSlot {
     freed: mpsc::UnboundedSender<ProbeFreed>,
     org_id: i64,
     generation: u64,
-    slow: bool,
+    pace: Pace,
 }
 
 impl ProbeSlot {
     fn move_to_slow(&mut self, permit: OwnedSemaphorePermit) {
-        self.slow = true;
+        self.pace = Pace::Slow;
         self.free(Some(permit), false);
     }
 
@@ -1298,7 +1327,8 @@ struct Supervisor<DB: TenantDb> {
     config: Config,
     global: Arc<Semaphore>,
     probes: Arc<Semaphore>,
-    slow_probes: Arc<Semaphore>,
+    slow: SlowLine,
+    silent: SlowLine,
     hook_slots: Arc<Semaphore>,
     clean_slots: Arc<Semaphore>,
     ready_hooks: Vec<ReadyHook>,
@@ -1361,7 +1391,8 @@ impl<DB: TenantDb> Supervisor<DB> {
             waiting: std::collections::HashSet::new(),
             global: Arc::new(Semaphore::new(config.workers.get())),
             probes: Arc::new(Semaphore::new(PROBES)),
-            slow_probes: Arc::new(Semaphore::new(SLOW_PROBES)),
+            slow: SlowLine::new(),
+            silent: SlowLine::new(),
             probe_freed,
             probe_freed_rx: Some(probe_freed_rx),
             config,
@@ -1473,6 +1504,52 @@ impl<DB: TenantDb> Supervisor<DB> {
     /// Start a turn for every due tenant a probe slot is free for. A turn
     /// that finds work waits for a worker slot itself.
     fn start_due_turns(&mut self) {
+        self.start_quick_turns();
+        self.start_waiting_turns(Pace::Slow);
+        self.start_waiting_turns(Pace::Silent);
+    }
+
+    /// The line of tenants at `pace`; quick ones have none.
+    fn line(&mut self, pace: Pace) -> Option<&mut SlowLine> {
+        match pace {
+            Pace::Quick => None,
+            Pace::Slow => Some(&mut self.slow),
+            Pace::Silent => Some(&mut self.silent),
+        }
+    }
+
+    /// Start the turns at the head of `pace`'s line.
+    fn start_waiting_turns(&mut self, pace: Pace) {
+        let now = Instant::now();
+        while let Some(line) = self.line(pace) {
+            let Ok(probe) = Arc::clone(&line.slots).try_acquire_owned() else {
+                return;
+            };
+            let Some(org_id) = line.waiting.pop_front() else {
+                return;
+            };
+            let Some(t) = self.tenants.get_mut(&org_id) else {
+                continue;
+            };
+            // It left and came back, or waits elsewhere by now.
+            if !std::mem::take(&mut t.in_line) {
+                continue;
+            }
+            // Another turn of it changed its pace, or is probing.
+            if t.pace != pace || t.probing {
+                self.schedule(org_id, now);
+                continue;
+            }
+            let Ok(tenant) = Arc::clone(&t.permit.turns).try_acquire_owned() else {
+                t.saturated = true;
+                continue;
+            };
+            self.start_turn(org_id, tenant, probe);
+        }
+    }
+
+    /// Start the due turns of quick tenants; the others join their line.
+    fn start_quick_turns(&mut self) {
         let now = Instant::now();
         while let Some(&Reverse((at, org_id))) = self.heap.peek() {
             if at > now {
@@ -1494,6 +1571,17 @@ impl<DB: TenantDb> Supervisor<DB> {
                 t.after_probe = true;
                 continue;
             }
+            let pace = t.pace;
+            if pace != Pace::Quick {
+                self.heap.pop();
+                t.next = None;
+                if !std::mem::replace(&mut t.in_line, true) {
+                    if let Some(line) = self.line(pace) {
+                        line.waiting.push_back(org_id);
+                    }
+                }
+                continue;
+            }
             let Ok(tenant) = Arc::clone(&t.permit.turns).try_acquire_owned() else {
                 // Its running turn re-queues it when it ends.
                 self.heap.pop();
@@ -1501,72 +1589,72 @@ impl<DB: TenantDb> Supervisor<DB> {
                 t.saturated = true;
                 continue;
             };
-            let slow = t.slow;
-            let line = if slow {
-                &self.slow_probes
-            } else {
-                &self.probes
-            };
-            let Ok(probe) = Arc::clone(line).try_acquire_owned() else {
-                if !slow {
-                    return;
-                }
-                self.heap.pop();
-                t.next = None;
-                self.schedule(org_id, now + jitter(SLOW_AGAIN));
-                continue;
+            let Ok(probe) = Arc::clone(&self.probes).try_acquire_owned() else {
+                return;
             };
             self.heap.pop();
             t.next = None;
-            t.probing = true;
-            self.seq += 1;
-            let lease = Lease {
-                locked_by: format!("{}:t{org_id}:j{}", self.shared.prefix, self.seq),
-                tenant: t.slug.clone(),
-                held: Arc::default(),
-            };
-            let slots = Slots {
-                probe: Some(ProbeSlot {
-                    more: false,
-                    permit: Some(probe),
-                    freed: self.probe_freed.clone(),
-                    org_id,
-                    generation: t.generation,
-                    slow,
-                }),
-                worker: None,
-                place: None,
-                _tenant: tenant,
-            };
-            let end = TurnEnd {
-                done: self.done_tx.clone(),
+            self.start_turn(org_id, tenant, probe);
+        }
+    }
+
+    fn start_turn(
+        &mut self,
+        org_id: i64,
+        tenant: OwnedSemaphorePermit,
+        probe: OwnedSemaphorePermit,
+    ) {
+        let Some(t) = self.tenants.get_mut(&org_id) else {
+            return;
+        };
+        t.probing = true;
+        self.seq += 1;
+        let lease = Lease {
+            locked_by: format!("{}:t{org_id}:j{}", self.shared.prefix, self.seq),
+            tenant: t.slug.clone(),
+            held: Arc::default(),
+        };
+        let slots = Slots {
+            probe: Some(ProbeSlot {
+                more: false,
+                permit: Some(probe),
+                freed: self.probe_freed.clone(),
                 org_id,
                 generation: t.generation,
-                slots: Some(slots),
-                outcome: None,
-                hooks: HookRun {
-                    left: t.ready.take_due(now),
-                    put_off: false,
-                },
-            };
-            let turn = Turn {
-                pools: Arc::clone(&self.pools),
-                shared: Arc::clone(&self.shared),
-                config: self.config.clone(),
-                org: t.org.clone(),
-                slug: t.slug.clone(),
-                lease: lease.clone(),
-                stop: t.running.signal(),
-                global: Arc::clone(&self.global),
-                slow_probes: Arc::clone(&self.slow_probes),
-                hook_slots: Arc::clone(&self.hook_slots),
-                clean_slots: Arc::clone(&self.clean_slots),
-                lanes: Arc::clone(&self.lanes),
-                lane_slots: Arc::clone(&self.lane_slots),
-                seats: Arc::clone(&t.permit),
-            };
-            t.running.spawn(lease, turn.run(end));
-        }
+                pace: t.pace,
+            }),
+            worker: None,
+            place: None,
+            _tenant: tenant,
+        };
+        let end = TurnEnd {
+            done: self.done_tx.clone(),
+            org_id,
+            generation: t.generation,
+            slots: Some(slots),
+            outcome: None,
+            hooks: HookRun {
+                left: t.ready.take_due(Instant::now()),
+                put_off: false,
+            },
+        };
+        let turn = Turn {
+            pools: Arc::clone(&self.pools),
+            shared: Arc::clone(&self.shared),
+            config: self.config.clone(),
+            org: t.org.clone(),
+            slug: t.slug.clone(),
+            lease: lease.clone(),
+            stop: t.running.signal(),
+            global: Arc::clone(&self.global),
+            slow_probes: Arc::clone(&self.slow.slots),
+            hook_slots: Arc::clone(&self.hook_slots),
+            clean_slots: Arc::clone(&self.clean_slots),
+            lanes: Arc::clone(&self.lanes),
+            lane_slots: Arc::clone(&self.lane_slots),
+            seats: Arc::clone(&t.permit),
+        };
+        t.running.spawn(lease, turn.run(end));
     }
 
     /// A turn finished probing: probe its tenant again if a wake came
@@ -1615,7 +1703,11 @@ impl<DB: TenantDb> Supervisor<DB> {
             return;
         }
         t.ready.put_back(hooks, now);
-        t.slow = matches!(outcome, Outcome::Failing { .. } | Outcome::Slow);
+        t.pace = match outcome {
+            Outcome::Failing { .. } => Pace::Silent,
+            Outcome::Slower(pace) => pace,
+            _ => Pace::Quick,
+        };
         let mut job_due = None;
         let gate_was_busy =
             std::mem::replace(&mut t.gate_busy, matches!(outcome, Outcome::GateBusy));
@@ -1679,7 +1771,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 (Phase::Failing, t.backoff)
             }
             Outcome::Parked => (Phase::Parked, idle_max),
-            Outcome::Slow => (t.phase, SLOW_AGAIN),
+            Outcome::Slower(_) => (t.phase, Duration::ZERO),
             Outcome::LimitFull { local } => {
                 if t.phase != Phase::Blocked {
                     t.backoff = Duration::ZERO;
@@ -1855,7 +1947,8 @@ impl<DB: TenantDb> Supervisor<DB> {
                 gate_busy: false,
                 probing: false,
                 after_probe: false,
-                slow: false,
+                pace: Pace::Quick,
+                in_line: false,
                 since: Instant::now(),
                 ready: ReadyHooks::new(&self.ready_hooks),
             };
@@ -2182,7 +2275,8 @@ impl<DB: TenantDb> Turn<DB> {
     }
 
     /// A step of the probe, for [`STEP_TIMEOUT`] at most. Over
-    /// [`PROBE_QUICK`] it goes on in a slow slot, or ends when none is free.
+    /// [`PROBE_QUICK`] it goes on in a slow slot, or ends when none is free;
+    /// over [`PROBE_SLOW`] it ends there too, and is tried again as silent.
     async fn probe_step<F: std::future::Future>(
         &self,
         slots: &mut Slots,
@@ -2190,18 +2284,21 @@ impl<DB: TenantDb> Turn<DB> {
         fut: F,
     ) -> Result<F::Output, Outcome> {
         let mut fut = std::pin::pin!(fut);
-        let mut left = STEP_TIMEOUT;
-        if let Some(slot) = slots.probe.as_mut().filter(|s| !s.slow) {
+        if let Some(slot) = slots.probe.as_mut().filter(|s| s.pace == Pace::Quick) {
             if let Ok(out) = tokio::time::timeout(PROBE_QUICK, &mut fut).await {
                 return Ok(out);
             }
             let Ok(permit) = Arc::clone(&self.slow_probes).try_acquire_owned() else {
-                return Err(Outcome::Slow);
+                return Err(Outcome::Slower(Pace::Slow));
             };
             slot.move_to_slow(permit);
-            left -= PROBE_QUICK;
         }
-        tokio::time::timeout(left, fut)
+        if slots.probe.as_ref().is_some_and(|s| s.pace == Pace::Slow) {
+            return tokio::time::timeout(PROBE_SLOW, fut)
+                .await
+                .map_err(|_| Outcome::Slower(Pace::Silent));
+        }
+        tokio::time::timeout(STEP_TIMEOUT, fut)
             .await
             .map_err(|_| timed_out(step))
     }
