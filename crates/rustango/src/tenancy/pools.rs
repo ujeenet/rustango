@@ -1198,6 +1198,11 @@ impl<DB: TenantDb> TenantPools<DB> {
         }
     }
 
+    /// Whether a tenant with no `database_url` gets one from a template.
+    pub(crate) fn has_url_template(&self) -> bool {
+        self.url_template.is_some()
+    }
+
     /// How `database_url` references are opened and stored.
     pub(crate) fn secrets(&self) -> &TenantSecrets {
         &self.secrets

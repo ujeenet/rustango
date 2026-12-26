@@ -307,3 +307,32 @@ async fn role_and_reseal_sweeps_skip_the_bad_row() {
     let (r, _) = manage(&reg, &["ensure-tenant-roles", "--tenant", "good"]).await;
     r.expect("the asked tenant reads");
 }
+
+/// A mode the row's own `database_url` contradicts is refused: once stored,
+/// it reads, and no later repair changes it.
+#[tokio::test]
+async fn repair_refuses_a_mode_the_url_contradicts() {
+    let _g = lock().lock().await;
+    let reg = registry("storage_mode", "Typo").await;
+    let sql = |sql: &'static str| async {
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &reg.pool)
+            .await
+            .unwrap();
+    };
+    sql("UPDATE rustango_orgs SET backend_kind = 'postgres', \
+         database_url = 'postgres://h/bad' WHERE slug = 'bad'")
+    .await;
+    let as_schema = ["repair-tenant", "bad", "--storage-mode", "schema"];
+    let as_database = ["repair-tenant", "bad", "--storage-mode", "database"];
+    let (r, _) = manage(&reg, &as_schema).await;
+    let e = r.expect_err("it has a URL");
+    assert!(e.contains("it has a database_url"), "{e}");
+    sql("UPDATE rustango_orgs SET database_url = NULL WHERE slug = 'bad'").await;
+    let (r, _) = manage(&reg, &as_database).await;
+    let e = r.expect_err("it has no URL");
+    assert!(e.contains("it has no database_url"), "{e}");
+    let (r, out) = manage(&reg, &["check-tenants"]).await;
+    assert!(r.is_err() && out.contains("holds `Typo`"), "changed: {out}");
+    let (r, _) = manage(&reg, &as_schema).await;
+    r.expect("no URL: a schema tenant");
+}

@@ -157,6 +157,8 @@ untouched.
 
 - `migrate-tenant-storage --dry-run` connects to both databases and needs
   `pg_dump` and `psql` on `PATH`, like the real move.
+- `repair-tenant --storage-mode` on Postgres refuses a mode that the row's
+  `database_url` contradicts.
 - `ensure-tenant-roles` and `reseal-tenant-secrets` skip a tenant row they
   cannot read, do the others, and still exit with an error.
 
