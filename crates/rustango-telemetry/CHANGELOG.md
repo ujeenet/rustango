@@ -7,39 +7,34 @@ All notable changes to `rustango-telemetry`. The format follows
 
 ## [0.1.0] — 2026-12-24
 
-The first version. It needs rustango 0.99.
+The first version; it needs rustango 0.99.
 
 ### Added
 
-- `init` sets up the logs from `[logging]` and sends traces and metrics to an OpenTelemetry collector over HTTP. The
-  standard `OTEL_*` variables say where. Without an address nothing is sent.
-- `trace` gives each request of a router one span, named after its route. How long requests take and how many are open
-  are metrics; how big they are is one with `body_sizes(true)`.
-- The admin, the login and the operator console have a span under a short name, such as `GET /admin`. Health checks and
-  static files have none. A wrong method, a refused form token, a panic and a time limit are counted.
-- A page served by the router's fallback has a span `GET (fallback)`, with its queries inside. A 404 of the fallback has
-  none: nobody serves that address.
-- Each database query has a span inside its request, named after its words and tables, such as `SELECT posts`. The SQL is
-  never sent. One request sends 200 at most, and says how many it left out. What is inside a request waits in a queue
-  of its own, so it cannot push a request out. When a queue is full the log says once
-  that some spans are not sent.
-- `record_db_error` puts the database's error code on the query that failed. `in_request` keeps the queries of a streamed
-  answer in their request.
-- Log lines in the terminal and the log file name their `trace_id` and `span_id`. The id a visitor sent is on the line as
-  `caller_trace_id`.
-- `inject` writes the current trace into the headers of a call to another service.
-- `Setup` has the options `settings`, `spans`, `tenant`, `trust_callers`, `span_events`, `body_sizes`,
-  `query_spans`, `query_metrics`, `max_queries`, `database_system` and `resource`.
-- Each process has its own `service.instance.id`, so any number of pods or processes can share one service name. The host
-  on a server, the container and the Kubernetes namespace are found without setup. The command line is never sent.
-- A caller that is not trusted gets a new trace with a link to its own, and cannot decide what is recorded.
-- Error texts and log lines stay out unless you ask for them. A span never holds the real path or the query, and
-  the SQL text that sqlx logs never leaves.
-- `init` warns when `OTEL_PROPAGATORS` asks for another header than `traceparent`.
-- The value of `init` sends what is left when `main` ends, in three seconds at most.
-- `traced_queue` (feature `jobs`) gives each run of a job a span, linked to the request that sent it. A run is recorded when
-  its request was. A sealed job stays sealed. Works with every queue, also a tenant's. `without_key` is for the first deploy with it and the last.
-- `send` calls another service in a span of its own. It sends no trace id; `with_trace` adds it.
-- `task` puts a span around work outside a request.
-- `traced_cache`, `traced_storage`, `traced_mailer` and `trace_logins` (features `cache`, `storage`, `email`, `login`): time,
-  hit and size, or the result of a sign-in. Never a key, a name, an address or an error text.
+- Setup: `init` sets up logs from `[logging]` and sends traces and metrics over OTLP HTTP, per `OTEL_*` variables.
+- Setup: without a collector address nothing is sent.
+- Setup: `Setup` options are `settings`, `spans`, `tenant`, `trust_callers`, `span_events`, `body_sizes`.
+- Setup: more `Setup` options are `query_spans`, `query_metrics`, `max_queries`, `database_system`, `resource`.
+- Setup: each process has its own `service.instance.id`; host, container and Kubernetes namespace are detected.
+- Setup: `init` warns when `OTEL_PROPAGATORS` asks for a header other than `traceparent`.
+- Setup: dropping the `init` value sends remaining data for at most three seconds.
+- Requests: `trace` gives each request a span named after its route, with duration and in-flight metrics.
+- Requests: `body_sizes(true)` adds body size metrics.
+- Requests: admin, login and operator console spans use short names such as `GET /admin`; health checks and static files have none.
+- Requests: wrong methods, refused form tokens, panics and time limits are counted.
+- Requests: fallback pages get a `GET (fallback)` span; fallback 404s get none.
+- Database: each query has a span in its request, named such as `SELECT posts`.
+- Database: a request sends at most 200 query spans and reports how many were left out.
+- Database: query spans have their own queue, and a full queue logs once that spans are dropped.
+- Database: `record_db_error` adds the database error code, and `in_request` keeps streamed-answer queries in their request.
+- Logs: terminal and file lines carry `trace_id` and `span_id`; a visitor's id is `caller_trace_id`.
+- Propagation: `inject` writes the current trace into outgoing headers.
+- Propagation: `send` calls a service in its own span without a trace id unless `with_trace` is used.
+- Propagation: an untrusted caller gets a new linked trace and cannot decide what is recorded.
+- Privacy: SQL text, real paths, queries and the command line are never sent; error texts and log lines are opt-in.
+- Jobs: `traced_queue` (feature `jobs`) spans each job run, linked to the sending request and recorded when it was.
+- Jobs: `traced_queue` works with any queue, including a tenant's; sealed jobs stay sealed.
+- Jobs: use `without_key` for the first and last deploy with `traced_queue`.
+- Tracing: `task` puts a span around work outside a request.
+- Tracing: `traced_cache`, `traced_storage`, `traced_mailer` and `trace_logins` record time, hit, size or sign-in result.
+- Tracing: they need features `cache`, `storage`, `email`, `login` and record no keys, names, addresses or error texts.

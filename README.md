@@ -2,7 +2,7 @@
 
 **The Rust web framework for SaaS. Write one struct, get an admin panel, a REST API and the database table.**
 
-[![crates.io](https://img.shields.io/crates/v/rustango.svg)](https://crates.io/crates/rustango) [![docs.rs](https://img.shields.io/docsrs/rustango)](https://docs.rs/rustango) [![CI](https://github.com/ujeenet/rustango/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/ujeenet/rustango/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/rustango.svg)](https://crates.io/crates/rustango) [![docs.rs](https://img.shields.io/docsrs/rustango)](https://docs.rs/rustango) [![CI](https://github.com/ujeenet/rustango/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ujeenet/rustango/actions/workflows/ci.yml?query=branch%3Amain) [![axum 0.8](https://img.shields.io/badge/axum-0.8-blue)](https://github.com/tokio-rs/axum) [![tokio 1](https://img.shields.io/badge/tokio-1-blue)](https://tokio.rs) [![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange)](https://www.rust-lang.org)
 
 [Docs](https://rustango.com) · [Getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md) · [Videos](https://github.com/ujeenet/rustango/blob/main/docs/videos.md) · [Cookbook](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) · [Roadmap](https://github.com/ujeenet/rustango/blob/main/docs/roadmap.md)
 
