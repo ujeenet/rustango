@@ -91,7 +91,8 @@ fn cases() -> Vec<(&'static str, Value)> {
                 "inline_panels": [{"kind": "tabular", "child_table": "comment", "label": "Comments", "empty": false,
                     "field_labels": ["Body"], "rows": [{"pk": "7", "pk_path": "7", "cells": [{"label": "Body", "value": "Hi"}]}]}],
                 "user_roles_panel": {"roles": [{"id": 1, "name": "editor", "description": "Edits"}], "permissions": ["post.change"]},
-                "audit_entries": [{"operation": "update", "source": "alice", "occurred_at": "2026-01-02", "changes": "title"}],
+                "audit_entries": [{"operation": "update", "source": "alice", "occurred_at": "2026-01-02", "changes": "{\"title\": {}}",
+                    "lines": [{"field": "title", "before": {"text": "First", "note": false}, "after": {"text": "none", "note": true}}], "more_lines": 3}],
             })),
         ),
         (
@@ -131,7 +132,8 @@ fn cases() -> Vec<(&'static str, Value)> {
             "audit_log.html",
             with(json!({
                 "total": 1, "total_label": "1 audit entry", "count_capped": false, "has_next": false, "active_filters": [{"key": "table", "value": "post"}], "can_clean_audit": true,
-                "entries": [{"operation": "create", "detail_url": "/admin/post/1", "entity_table": "post", "entity_pk": "1", "source": "alice", "occurred_at": "2026-01-02", "changes": "x"}],
+                "entries": [{"operation": "create", "detail_url": "/admin/post/1", "entity_table": "post", "entity_pk": "1", "source": "alice", "occurred_at": "2026-01-02", "changes": "x",
+                    "lines": [{"field": "title", "before": null, "after": {"text": "First", "note": false}}, {"field": "", "before": null, "after": {"text": "empty", "note": true}}], "more_lines": 0}],
                 "last_page": 2, "page": 1, "pager_extras": "&amp;table=post",
             })),
         ),

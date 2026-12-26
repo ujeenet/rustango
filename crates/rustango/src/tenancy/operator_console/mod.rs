@@ -600,6 +600,11 @@ pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
         "_icons.html",
         include_str!("../../admin/templates/_icons.html"),
     ),
+    // One entry's changes, as the admin shows them.
+    (
+        "_audit_changes.html",
+        include_str!("../../admin/templates/_audit_changes.html"),
+    ),
     (
         "_op_styles.html",
         include_str!("../templates/_op_styles.html"),

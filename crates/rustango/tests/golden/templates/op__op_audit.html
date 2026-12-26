@@ -244,10 +244,16 @@ Registry-scoped — a tenant's own history lives in that tenant's admin.</p>
            href="/op/audit??pk=1"
            title="Show only this record's history">1</a>
       </td>
-      <td><details>
-          <summary>changes</summary>
-          <pre class="audit-changes">name</pre>
-        </details>
+      <td>
+        
+<ul class="change-lines">
+  <li><span class="change-field">name:</span> <span class="change-old">a</span> &rarr; <span class="change-new">b</span></li>
+</ul>
+<details class="change-json">
+  <summary>Full JSON</summary>
+  <pre class="audit-changes">name</pre>
+</details>
+
       </td>
     </tr>
     

@@ -436,7 +436,7 @@ Each entry stores the table, primary key, operation, source, a per-field diff
 fingerprint. Two places surface it:
 
 - The model's **detail page** grows an **Audit trail** card listing recent
-  changes (who, when, and the diff), with a **View full history** link
+  changes (who, when, and what), with a **View full history** link
   (shown in the [detail screenshot](#inlines) above).
 - A row's entries are filed under its key's canonical text, so `/posts/007`
   and `/posts/7` share one history.
@@ -447,6 +447,11 @@ fingerprint. Two places surface it:
   (`?facet_show_all=<col>`) lists at most 200, so filter the feed to reach the rest.
   Under `with_user_perms`, tables with a queryset or `view` hook show here
   only to superusers.
+
+Both show one line per field: `price: 10 → 12` for a change, `price: 10` for a
+create or a delete. `none` in italics is a null and `empty` is an empty text. A
+value is cut after 80 characters and an entry lists 20 fields; **Full JSON**
+opens the whole entry. A secret shows as `[set]` or `[changed]`, never as its value.
 
 [![The Activity feed: every audited change across models with JSON diffs, facet cards by table/operation/source, and a cleanup form](img/admin-audit.png)](img/admin-audit.png)
 

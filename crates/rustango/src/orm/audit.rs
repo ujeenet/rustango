@@ -459,17 +459,20 @@ pub(crate) fn mask_secret(value: &Value) -> Value {
     }
 }
 
+/// `(before, after)` of a field [`diff_changes`] wrote; `None` for a snapshot value.
+pub(crate) fn before_after(value: &Value) -> Option<(&Value, &Value)> {
+    let diff = value.as_object().filter(|m| m.len() == 2)?;
+    Some((diff.get("before")?, diff.get("after")?))
+}
+
 /// A secret column's entry in `changes`: a snapshot value, or a
 /// `{before, after}` diff whose new value reads as changed.
 fn mask_change(value: &Value) -> Value {
-    let diff = value
-        .as_object()
-        .filter(|m| m.len() == 2 && m.contains_key("before") && m.contains_key("after"));
-    let Some(diff) = diff else {
+    let Some((old, new)) = before_after(value) else {
         return mask_secret(value);
     };
-    let before = mask_secret(&diff["before"]);
-    let after = match (&diff["before"], &diff["after"]) {
+    let before = mask_secret(old);
+    let after = match (old, new) {
         (_, Value::Null) => Value::Null,
         (Value::Null, after) => mask_secret(after),
         _ => Value::String(SECRET_CHANGED.to_owned()),

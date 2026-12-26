@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - `rustango::observe` is final: the [stability promise](docs/stability.md) covers it from 1.0.
+- Audit log pages show one line per changed field, such as `price: 10 → 12`; the JSON is behind "Full JSON".
 
 ## [0.99.2] — 2026-12-26
 

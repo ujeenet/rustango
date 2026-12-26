@@ -492,6 +492,14 @@ dt:nth-last-of-type(1), dd:nth-last-of-type(1) { border-bottom: 0; }
 .audit-op-delete, .audit-op-soft_delete { background: var(--rg-error-bg); color: var(--rg-error-fg); }
 .audit-op-action { background: var(--rg-info-bg); color: var(--rg-info-fg); }
 .audit-changes { font: var(--rg-fs-sm)/18px var(--rg-font-mono); background: var(--rg-surface-dim); color: var(--rg-fg-muted); padding: var(--rg-s2) var(--rg-s3); border-radius: var(--rg-r2); margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; }
+.change-lines { list-style: none; margin: 6px 0 0; padding: 0; font: var(--rg-fs-sm)/20px var(--rg-font-mono); color: var(--rg-fg); overflow-wrap: anywhere; }
+.audit-trail .change-lines li { background: none; border: 0; border-radius: 0; padding: 0; font-size: inherit; }
+.change-field { color: var(--rg-fg-muted); }
+.change-old, .change-more { color: var(--rg-fg-subtle); }
+.change-note { color: var(--rg-fg-subtle); font-style: italic; }
+.change-json { margin-top: var(--rg-s1); font-size: var(--rg-fs-sm); }
+.change-json > summary { width: fit-content; cursor: pointer; color: var(--rg-fg-subtle); }
+.change-json > summary:hover { color: var(--rg-fg); }
 .audit-cleanup { display: flex; gap: var(--rg-s3); align-items: center; flex-wrap: wrap; padding: var(--rg-s3) var(--rg-s4); background: var(--rg-surface); border: 1px solid var(--rg-border); border-radius: var(--rg-r3); font-size: var(--rg-fs-md); }
 .audit-cleanup label { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; font-weight: 400; }
 .audit-cleanup .num-input { min-height: 30px; padding: 4px 8px; }
