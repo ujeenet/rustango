@@ -1468,6 +1468,8 @@ async fn now_and_casts_keep_fractional_seconds(pool: &Pool) {
             .expect("set now()");
         let rows: Vec<Meas> = Meas::objects().fetch(pool).await.expect("fetch");
         fractions.push(rows[0].at.nanosecond());
+        // SQLite counts milliseconds: without a pause all three can be `.000`.
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
     }
     assert!(
         fractions.iter().any(|f| *f != 0),
