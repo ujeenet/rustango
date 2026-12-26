@@ -4,7 +4,7 @@ use super::*;
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 use crate::sql::schema_alias::test_rule;
 use crate::sql::schema_alias::{NoTenant, SchemaAliasRule};
-use crate::testkit::matrix::{fresh_table, Backend};
+use crate::testkit::matrix::{fresh_table, Backend, OwnDatabase};
 
 /// Each test here rewrites the claims table of its backend's database.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -414,9 +414,12 @@ async fn prepare_claims_before_it_creates(b: Backend) {
     let Some(admin_url) = b.admin_url("prepare_claims_before_it_creates") else {
         return;
     };
-    let Some(registry) = b.pool().await else {
+    let Some(shared) = b.pool().await else {
         return;
     };
+    let own_registry = OwnDatabase::on(&shared).await;
+    let registry = own_registry.pool.clone();
+    fresh_table::<Org>(&registry).await;
     fresh_table::<TenantSibling>(&registry).await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
     let hex = format!("{:012x}", u64::from(std::process::id()) * 7919);
@@ -605,9 +608,12 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
     let Some(admin_url) = b.admin_url("prepare_refuses_a_login_without_sibling_rights") else {
         return;
     };
-    let Some(registry) = b.pool().await else {
+    let Some(shared) = b.pool().await else {
         return;
     };
+    let own_registry = OwnDatabase::on(&shared).await;
+    let registry = own_registry.pool.clone();
+    fresh_table::<Org>(&registry).await;
     fresh_table::<TenantSibling>(&registry).await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
     let hex = format!("{:012x}", u64::from(std::process::id()) * 7907);

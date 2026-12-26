@@ -130,29 +130,8 @@ impl ServerPlace {
         let server = self.0.split('/').next()?;
         let (host, port) = server.rsplit_once(':')?;
         let port: u16 = port.parse().ok()?;
-        let wait = super::db_identity::PROBE_TIMEOUT;
-        #[allow(unreachable_patterns)]
-        let dialled: Option<Pool> = match pool {
-            #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => Some(
-                crate::sql::PgPoolOptions::new()
-                    .acquire_timeout(wait)
-                    .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
-                    .into(),
-            ),
-            #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => Some(
-                crate::sql::MySqlPoolOptions::new()
-                    .acquire_timeout(wait)
-                    .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
-                    .into(),
-            ),
-            _ => {
-                let _ = (host, port, wait);
-                None
-            }
-        };
-        dialled.filter(|p| Self::of_pool(p).as_ref() == Some(self))
+        pool.at_address(host, port, super::db_identity::PROBE_TIMEOUT)
+            .filter(|p| Self::of_pool(p).as_ref() == Some(self))
     }
 }
 
