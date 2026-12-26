@@ -1,8 +1,8 @@
 //! Hostname verbs — `list-hosts`, `add-host`, `remove-host`,
 //! `set-host-enabled`.
 //!
-//! The operator console has bound extra hostnames since #1318; the CLI could
-//! not, so the action could not run in a deploy hook or on a box with no
+//! The operator console binds extra hostnames; these verbs let the
+//! same action run in a deploy hook or on a box with no
 //! browser. These are argv over [`crate::tenancy::org_host`], the
 //! same engine the console posts to.
 //!

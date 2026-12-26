@@ -42,7 +42,7 @@
 //! A job's audit row names the enqueuer and nothing else, so it reads
 //! identically to one written on the request itself. Recording *that*
 //! it ran deferred needs its own column rather than a prefix on the
-//! token, which would break the exact-match filters that read it: #1385.
+//! token, which would break the exact-match filters that read it.
 
 use crate::orm::audit::{AuditSource, CapturedSource};
 

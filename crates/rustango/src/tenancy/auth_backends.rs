@@ -1277,7 +1277,7 @@ mod tests {
         assert!(!cache.tenants.contains_key("old"));
     }
 
-    /// performance-001 / security-003 — a locked Basic account is refused
+    /// A locked Basic account is refused
     /// before the user lookup: here there is no user table to look in.
     #[tokio::test]
     async fn a_locked_basic_account_is_refused_before_the_lookup() {

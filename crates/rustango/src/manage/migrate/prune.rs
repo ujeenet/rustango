@@ -126,7 +126,7 @@ fn configured_retention_days() -> Result<Option<i64>, String> {
 /// `manage prune [--model <name>] [--except <name>] [--pretend]` —
 /// bulk-delete rows from every model implementing
 /// [`crate::orm::prunable::Prunable`] + registered via
-/// `register_prunable!`. Issue #822 (Eloquent `Prunable` /
+/// `register_prunable!` (Eloquent `Prunable` /
 /// `model:prune` parity).
 ///
 /// `--pretend` counts matching rows without deleting — useful for

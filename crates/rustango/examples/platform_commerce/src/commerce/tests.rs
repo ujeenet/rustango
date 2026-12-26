@@ -34,7 +34,7 @@ fn every_commerce_model_is_registered() {
     }
 }
 
-/// The #1450 column has to stay nullable, because a nullable `bigint`
+/// `assigned_picker_id` has to stay nullable, because a nullable `bigint`
 /// is the whole reason it exists. Drop the `Option` and the test that
 /// matters stops testing anything — silently, since a non-null insert
 /// works fine on every dialect.

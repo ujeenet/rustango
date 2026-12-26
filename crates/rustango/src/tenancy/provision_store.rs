@@ -1,6 +1,6 @@
 //! Where a provisioning run lives while it happens, and after.
 //!
-//! Slices [#1318] and [#1320] produce a stream of events. Holding them
+//! Provisioning produces a stream of events. Holding them
 //! only in memory fails two ways that matter:
 //!
 //! **Replay.** [`crate::http::sse::EventBus`] is a `tokio::sync::broadcast`
@@ -15,9 +15,6 @@
 //! This is the same problem the resolver solved with a registry
 //! fingerprint rather than a shared cache: put it in the database both
 //! pods already have.
-//!
-//! [#1318]: https://github.com/ujeenet/rustango/issues/1318
-//! [#1320]: https://github.com/ujeenet/rustango/issues/1320
 //!
 //! ## Credentials are never stored
 //!

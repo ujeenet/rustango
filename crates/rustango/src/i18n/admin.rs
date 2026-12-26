@@ -1,16 +1,16 @@
-//! Admin UI to edit translations — issue #532 Slices 2 + 3.
+//! Admin UI to edit translations.
 //!
 //! A pivoted editor over the [`crate::i18n::db`] override layer: one row
 //! per translation key, one editable column per locale, plus a per-locale
 //! coverage summary. Saving upserts each changed `(locale, key)` into
-//! `rustango_translations` (the editable DB layer from Slice 1) so
+//! `rustango_translations` (the editable DB layer) so
 //! operators fix typos — and fill coverage gaps (a blank cell for an
 //! existing key) — without a redeploy.
 //!
-//! Slice 2: view + edit + coverage + persist. Slice 3 (this
-//! change): add a brand-new key (footer row), delete a key (per-row
-//! checkbox → all locales), export the whole catalog as JSON
-//! (`…/export.json`), and gate **writes** on superuser — when session
+//! It can view, edit and persist, shows coverage, adds a brand-new key
+//! (footer row), deletes a key (per-row
+//! checkbox → all locales), exports the whole catalog as JSON
+//! (`…/export.json`), and gates **writes** on superuser — when session
 //! auth is configured (the default), the POST handler reads the live
 //! [`crate::admin::AdminSession`] from request extensions, rejects
 //! non-superusers with 403, and records [`crate::admin::AdminSession::actor`]
@@ -19,7 +19,7 @@
 //! the rest of that admin's surface. Reads (the grid + export) stay at
 //! the admin login gate.
 //!
-//! Still tracked on #532: the `seed-translations` manage verb (needs a
+//! Not provided yet: a `seed-translations` manage verb (needs a
 //! locales-dir wired into the `Cli`) and a fine-grained
 //! `auth.edit_translations` permission codename (superuser is the gate
 //! for now).

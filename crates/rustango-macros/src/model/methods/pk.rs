@@ -167,8 +167,8 @@ pub(crate) fn emit_assign_auto_pk_pool_impl(cx: &ModelCtx) -> TokenStream2 {
             // touched on the MySQL arm at runtime, so PG-only consumers
             // never see the bound failure.
             //
-            // Pre-v0.20: models with multiple `Auto<T>` fields (e.g.
-            // Auto<i64> PK + auto_now_add timestamp) errored hard at
+            // Models with multiple `Auto<T>` fields (e.g.
+            // Auto<i64> PK + auto_now_add timestamp) would fail at
             // runtime with "multi-column RETURNING". MySQL has no
             // multi-column RETURNING semantic and a follow-up SELECT
             // would need cross-trait plumbing. Pragmatic shape: succeed

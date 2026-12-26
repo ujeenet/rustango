@@ -2995,7 +2995,7 @@ mod sanitize_next_tests {
             "javascript:1",
             // The browser strips TAB, CR and LF while parsing a URL
             // (WHATWG URL 4.1), so each of these leaves as the
-            // protocol-relative `//evil.example` (security-001).
+            // protocol-relative `//evil.example`.
             "/\x09/evil.example/x",
             "/\x0d/evil.example/x",
             "/\x0a/evil.example/x",

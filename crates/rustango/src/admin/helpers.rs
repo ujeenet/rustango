@@ -108,7 +108,7 @@ pub(crate) fn admin_home(prefix: &str) -> &str {
 
 /// As [`chrome_context`] but takes an explicit `Option<&AdminSession>`.
 /// Used by tests and any path that has the session in hand directly
-/// (without going through the task-local). #253 slice B.
+/// (without going through the task-local).
 pub(crate) fn chrome_context_with_session(
     state: &AppState,
     active_table: Option<&str>,
@@ -166,12 +166,12 @@ pub(crate) fn chrome_context_with_session(
         "tenant_brand_css": state.config.tenant_brand_css.as_deref(),
         // The toast a write's redirect asked for.
         "notice": super::notice::current().map(super::notice::Notice::view),
-        // v0.27.8 — impersonation banner. Templates render
+        // Impersonation banner. Templates render
         // an unmissable warning when this is non-null so the
         // operator can't accidentally mutate tenant data while
         // forgetting they're impersonating.
         "impersonated_by_operator_id": state.config.impersonated_by,
-        // v0.27.9 — URL prefix the admin Router is mounted
+        // URL prefix the admin Router is mounted
         // under. Templates use `{{ admin_prefix }}{{ audit_url }}` etc.
         // so hrefs resolve correctly regardless of mount path.
         "admin_prefix": &state.config.admin_prefix,
@@ -189,7 +189,7 @@ pub(crate) fn chrome_context_with_session(
         "can_view_audit": state.audit_reader().is_some(),
         // The Jobs page link, for a holder of `rustango_jobs.view`.
         "can_view_jobs": can_view_jobs(state),
-        // v0.28.2 — sidebar "Change password" link target.
+        // Sidebar "Change password" link target.
         // Threaded from the tenant admin's RouteConfig.
         "change_password_url": state.config.change_password_url.clone().or_else(|| {
             state.config.session_secret.as_ref()
@@ -436,8 +436,6 @@ pub(crate) async fn parse_keys<'r>(
 ///     .copied()
 ///     .unwrap_or(crate::core::AdminConfig::DEFAULT);
 /// ```
-///
-/// Issue #562 (admin CRUD-handler prologue dedup).
 #[must_use]
 pub(crate) fn admin_config_or_default(model: &'static ModelSchema) -> crate::core::AdminConfig {
     model
@@ -526,11 +524,8 @@ pub(crate) fn stores_secret_key(field: &FieldSchema) -> bool {
 ///
 /// ```ignore
 /// let pk_field = model.primary_key().ok_or_else(|| {
-///     AdminError::Internal(format!("model `{}` has no primary key", model.name))
 /// })?;
 /// ```
-///
-/// Issue #562 (admin CRUD-handler prologue dedup).
 pub(crate) fn primary_key_or_internal(
     model: &'static ModelSchema,
 ) -> Result<&'static crate::core::FieldSchema, crate::admin::errors::AdminError> {
@@ -925,9 +920,9 @@ pub(crate) fn render_form_with_inlines_and_picker(
     gfk_picker_cts: &[crate::orm::contenttypes::ContentType],
     fk_choices: &FkChoices,
 ) -> String {
-    // v0.31.1 (#5): respect `state.config.admin_prefix` instead of
-    // hardcoding `/__admin`. Apps on the v0.29+ friendly default
-    // (`/admin`) were getting form-action URLs that 404'd.
+    // Respect `state.config.admin_prefix` instead of
+    // hardcoding `/__admin`: form-action URLs would 404 on
+    // apps mounted at another prefix, such as `/admin`.
     let admin_prefix = state.config.admin_prefix.as_str();
     let (action, edit_pk) = if pk_locked {
         let pk_field = model.primary_key().expect("pk_locked requires a PK");

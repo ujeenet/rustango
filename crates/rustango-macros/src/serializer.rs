@@ -43,10 +43,10 @@ pub(crate) struct SerializerFieldAttrs {
     /// unloaded the field falls back to `Default::default()` (does
     /// NOT panic) so a missing prefetch in prod degrades gracefully.
     /// Source field on the model defaults to the field name; override
-    /// with `source = "..."`. Combine with `strict` to keep the v0.18.1
+    /// with `source = "..."`. Combine with `strict` to keep the
     /// panic-on-unloaded behavior for tests.
     nested: bool,
-    /// `#[serializer(nested, strict)]` — opt back into the v0.18.1
+    /// `#[serializer(nested, strict)]` — opt into
     /// strict behavior: `from_model` panics when the FK isn't loaded; a
     /// ViewSet renders it `null` instead. Useful in
     /// test code where forgetting `select_related` must trip a hard
@@ -70,7 +70,7 @@ pub(crate) struct SerializerFieldAttrs {
     /// column has). When the FK is unloaded the field falls back to
     /// `Default::default()`, same graceful-degrade contract as
     /// `nested`. Source defaults to the field name; override with
-    /// `source = "..."`. v0.44.
+    /// `source = "..."`.
     slug: Option<String>,
     /// `#[serializer(max_length = N)]` — caps
     /// the character count of a string field on write. Overrides the
@@ -620,7 +620,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             //                   (so prod doesn't crash on a missing
             //                   prefetch — just renders a blank nested
             //                   object). Add `#[serializer(nested(
-            //                   strict))]` to keep the v0.18.1
+            //                   strict))]` to keep the
             //                   panic-on-unloaded behavior for tests
             //                   that want hard guardrails.
             //   * NULL `Option<ForeignKey>` → `None` in an `Option<Child>`
@@ -919,11 +919,10 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     //     it on write is meaningless.
     //   - `nested` / `many` — populated from related-model data, not
     //     from a field on the wire body.
-    // v0.44 fix: pre-v0.44 the macro included `method` / `nested` /
-    // `many` in `writable_fields()`, which made the ViewSet write
-    // path accept those fields from the JSON body and try to bind
-    // them to the SQL UPDATE — a silent no-op at best, a type
-    // mismatch at worst.
+    // Without this filter, `method` / `nested` / `many` in
+    // `writable_fields()` would make the ViewSet write path accept
+    // those fields from the JSON body and try to bind them to the SQL
+    // UPDATE — a silent no-op at best, a type mismatch at worst.
     // (`is_writable` is defined above, near the constraint codegen.)
     let writable_lits: Vec<_> = fields_info
         .iter()

@@ -127,8 +127,8 @@ fn pascal_to_snake_cases() {
     assert_eq!(pascal_to_snake("UserNotification"), "user_notification");
 }
 
-/// The regression from #1214: `docs/manage.md` documents
-/// `make:test post_smoke`, and that exact invocation was rejected.
+/// `docs/manage.md` documents
+/// `make:test post_smoke`, so that exact invocation must be accepted.
 #[test]
 fn make_test_accepts_the_documented_snake_case_name() {
     let args = vec!["post_smoke".to_owned()];
@@ -188,7 +188,7 @@ fn parse_name_and_model_basic() {
     let (n, m, c) = parse_name_and_model(&["PostViewSet".into()]).unwrap();
     assert_eq!(n, "PostViewSet");
     assert_eq!(m, None);
-    // Phase 2b of #145 — `--crate` defaults to "rustango" so today's
+    // `--crate` defaults to "rustango" so today's
     // invocations stay bit-identical.
     assert_eq!(c, "rustango");
 }
@@ -204,8 +204,8 @@ fn parse_name_and_model_with_model_flag() {
 
 #[test]
 fn parse_name_and_model_with_crate_flag() {
-    // Phase 2b of #145 — passing `--crate rustango_orm` lets a
-    // bare-ORM consumer (post-#144) emit source compiled against
+    // Passing `--crate rustango_orm` lets a
+    // bare-ORM consumer emit source compiled against
     // the renamed dep. Whitespace trimmed; empty rejected at the
     // `parse_name_and_model_rejects_empty_crate` test below.
     let args: Vec<String> = vec!["PostSerializer".into(), "--crate".into(), "orm".into()];
@@ -1372,7 +1372,7 @@ fn showmodels_app_filter_excludes_other_apps() {
     );
 }
 
-/// Default template (no `--tenant`) keeps the v0.28
+/// Default template (no `--tenant`) keeps the
 /// `#[derive(ViewSet)]` shape — single-tenant projects rely on
 /// the mount-time `pool` argument.
 #[test]
@@ -1399,8 +1399,8 @@ fn viewset_template_pool_emits_derive_macro() {
         !body.contains("tenant_router"),
         "pool template must NOT reference tenant_router, got: {body}"
     );
-    // Phase 2b of #145 — default crate root preserves the
-    // pre-#145 `use rustango::ViewSet;` line bit-identically.
+    // Default crate root preserves the
+    // `use rustango::ViewSet;` line bit-identically.
     assert!(
         body.contains("use rustango::ViewSet;"),
         "default crate root must emit `use rustango::ViewSet;`, got: {body}"
@@ -1444,12 +1444,11 @@ fn viewset_templates_guard_writes() {
 
 #[test]
 fn viewset_template_pool_threads_renamed_crate_root() {
-    // Phase 2b of #145 — passing `"rustango_orm"` produces source
-    // a bare-ORM consumer can compile (post-#144 carve-out).
+    // Passing `"rustango_orm"` produces source
+    // a bare-ORM consumer can compile.
     // The `#[viewset(...)]` attribute name stays literal —
     // proc-macro contract is independent of the consumer's
-    // Cargo.toml dep rename (same pattern #142 / renamed-smoke
-    // proves for `#[rustango(...)]`).
+    // Cargo.toml dep rename (the same pattern holds for `#[rustango(...)]`).
     let body = viewset_template_pool(
         "PostViewSet",
         &ModelRef::bare("Post"),
@@ -1531,7 +1530,7 @@ fn viewset_template_tenant_uses_tenant_router() {
         body.contains("pub fn router()"),
         "expected `pub fn router()` so api_routes.rs can `.merge(...)`, got: {body}"
     );
-    // The scaffolded body must demonstrate the v0.30
+    // The scaffolded body must demonstrate the
     // unified builder chain (filter / search / ordering / page /
     // perms) so users discover the surface without reading the
     // docs. Stale "v1 scope" caveat must NOT appear.
@@ -1731,7 +1730,7 @@ fn resolve_viewset_tenant_mode_decision_table() {
     }
 }
 
-// -------- make:api_routes (#82-partial) --------
+// -------- make:api_routes --------
 
 /// Tenancy template emits the no-arg `pub fn api()` shape and
 /// references `tenant_router` in the placeholder hint.
@@ -3043,7 +3042,7 @@ fn settings_audit_prod_loopback_bind_warns() {
 fn settings_audit_legacy_preset_and_unset_retention_are_info() {
     let mut s = crate::config::Settings::default();
     s.routes.legacy_preset = Some(true);
-    // PR #617 added an allowed_hosts warning on empty prod —
+    // Empty allowed_hosts on prod warns, so
     // populate it here so this test stays focused on its
     // original concern (legacy_preset + retention_days info).
     s.security.allowed_hosts = vec!["example.com".into()];
@@ -3060,7 +3059,7 @@ fn settings_audit_legacy_preset_and_unset_retention_are_info() {
         "expected retention_days info, got: {:?}",
         r.info
     );
-    // PR #617 added info-level (not warning) entries for
+    // There are info-level (not warning) entries for
     // csrf_trusted_origins and secure_ssl_redirect — filter
     // them out of the warnings assertion. Real warnings would
     // still surface.

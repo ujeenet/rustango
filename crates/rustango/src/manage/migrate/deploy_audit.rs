@@ -97,8 +97,7 @@ pub(super) const SIGNED_BY_SESSION_SECRET: &str = "session cookies and JWTs";
 /// Pure function so callers can test it with arbitrary env
 /// snapshots without poking actual process env vars.
 ///
-/// Modernized from the v0.27 shape that checked the wrong env
-/// var (`SECRET_KEY` — never read by the framework). The
+/// Check the env var the framework reads, not `SECRET_KEY`. The
 /// framework reads `RUSTANGO_SESSION_SECRET` for HMAC-signing
 /// the operator-console + tenant-admin cookies AND the JWT
 /// payloads issued by `auth_routes::JwtAuth`. Same key
@@ -183,8 +182,8 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
         // crate it decodes with. In a build with neither there is no
         // cookie layer and no JWT router, so nothing signs with this
         // value — reporting it unvalidated is the honest answer, and
-        // asserting a length here would be the encoded-string mistake
-        // #1396 removed.
+        // asserting a length here would repeat the mistake of measuring
+        // the encoded string.
         #[cfg(not(any(feature = "admin", feature = "tenancy")))]
         Some(_) => out.info.push(
             "RUSTANGO_SESSION_SECRET is set but not validated — this build has \

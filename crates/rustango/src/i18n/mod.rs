@@ -43,9 +43,9 @@ use std::sync::{PoisonError, RwLock};
 
 pub mod admin;
 pub mod db;
-// Both gated since #1208: `middleware` is a tower `Service`/`Layer` impl and
+// Both gated: `middleware` is a tower `Service`/`Layer` impl and
 // `tera_tags` is a Tera integration, but `tower` and `tera` are optional
-// dependencies. Left unconditional, they broke every feature set that didn't
+// dependencies. Left unconditional, they would break every feature set that doesn't
 // happen to pull those crates in. `middleware` also needs axum.
 #[cfg(all(feature = "_axum", feature = "_tower"))]
 pub mod middleware;
@@ -1343,7 +1343,7 @@ mod tests {
         assert!(!t.has_locale("ja"));
     }
 
-    /// Issue #425 — explicit fallback chain. Build a translator where
+    /// Explicit fallback chain. Build a translator where
     /// only Spanish is missing the key; it should walk pt → en (default).
     #[test]
     fn fallback_chain_walks_in_order() {
@@ -1367,7 +1367,7 @@ mod tests {
         assert_eq!(t.translate("es", "hello", &[]), "Olá");
     }
 
-    /// Issue #425 — default locale is still the last terminus when
+    /// Default locale is still the last terminus when
     /// nothing in the chain has the key.
     #[test]
     fn fallback_chain_then_default() {
@@ -1385,7 +1385,7 @@ mod tests {
         assert_eq!(t.translate("es", "hello", &[]), "Hello");
     }
 
-    /// Issue #425 — chain accessor returns what was set, sans duplicates
+    /// Chain accessor returns what was set, sans duplicates
     /// and sans the default-locale entry.
     #[test]
     fn fallback_chain_accessor_deduplicates() {
@@ -1402,7 +1402,7 @@ mod tests {
         assert_eq!(locales, vec!["en".to_string(), "fr".to_string()]);
     }
 
-    // ---- #429 RTL detection ----
+    // ---- RTL detection ----
 
     #[test]
     fn locale_is_rtl_for_arabic_hebrew_persian_urdu() {
@@ -1847,7 +1847,7 @@ mod tests {
         assert_eq!(s, "2 books sold to Alice.");
     }
 
-    // ---- #1102 CLDR plural rules + translate_plural ----
+    // ---- CLDR plural rules + translate_plural ----
 
     #[test]
     fn plural_category_covers_launch_locales() {

@@ -486,8 +486,8 @@ trait SerializerBridge: Send + Sync {
     /// per-field errors for a 400 response.
     fn validate_body(&self, body: &Value) -> Result<(), crate::forms::FormErrors>;
 
-    /// PATCH: validate `body` over the row `q` locks in `tx` (#1995,
-    /// #2010). No row skips the check; the UPDATE then answers 404.
+    /// PATCH: validate `body` over the row `q` locks in `tx`.
+    /// No row skips the check; the UPDATE then answers 404.
     fn validate_patch<'a>(
         &'a self,
         tx: &'a mut crate::sql::PoolTx<'static>,
@@ -5950,8 +5950,7 @@ async fn create_many(
                     // Only a *database rejection* is the client's doing.
                     // This arm also catches pool timeouts and dropped
                     // connections, and logging those at `warn` left an
-                    // outage with no ERROR record anywhere (#1604 review,
-                    // correctness-003).
+                    // outage with no ERROR record anywhere.
                     return write_failure("viewset::bulk_create::entry", &e)
                         .map_message(|m| format!("bulk entry {i}: {m}"))
                         .into_response();
@@ -7556,7 +7555,7 @@ mod cursor_tests {
         assert!(decode_value(&token, FieldType::I64).is_none());
     }
 
-    /// Tokens issued before #1459 must still decode. An integer cursor
+    /// Integer cursor tokens from older releases must still decode. An integer cursor
     /// is base64 of its decimal string in both the old and the new
     /// encoder, so a client paginating across an upgrade keeps working.
     #[test]
@@ -7600,7 +7599,7 @@ mod cursor_tests {
         );
     }
 
-    /// The case that 500'd on every request before #1459.
+    /// A non-integer cursor field must not 500.
     #[test]
     fn timestamp_cursors_round_trip() {
         let iso = "2026-09-14T22:41:59Z";
@@ -7821,7 +7820,7 @@ mod tenant_router_tests {
     /// produce a usable `Router` value. The full CRUD round-trip
     /// is exercised via integration tests against a real Postgres
     /// + tenant pool. Mirrors the v1 `viewset/tenant.rs` smoke
-    /// test from before the v0.30 unification.
+    /// test.
     #[test]
     fn tenant_router_builds_for_a_basic_model() {
         use crate::core::Model as _;
@@ -7833,9 +7832,8 @@ mod tenant_router_tests {
     }
 
     /// `tenant_router` with the full filter/search/ordering/perm
-    /// builder chain compiles + builds — proves the v0.30
-    /// unification keeps every static-router knob available in
-    /// tenant mode (the v1 had none of these).
+    /// builder chain compiles + builds: every static-router knob is
+    /// available in tenant mode.
     #[test]
     fn tenant_router_carries_over_full_builder_chain() {
         use crate::core::Model as _;

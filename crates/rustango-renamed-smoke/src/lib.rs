@@ -1,14 +1,13 @@
-//! Smoke test for [#142](https://github.com/ujeenet/rustango/issues/142).
+//! Smoke test for derives in a crate that renames `rustango`.
 //!
 //! The Cargo.toml renames the rustango dep to `orm` via `package =
 //! "rustango"`. If `#[derive(Model)]` emitted hardcoded
-//! `::rustango::...` paths (the pre-#142 behavior), this crate
+//! `::rustango::...` paths, this crate
 //! would fail to compile here — `::rustango::core::Model` would
 //! resolve to nothing because the consumer's Cargo.toml has no
 //! `rustango` dep entry.
 //!
-//! After the four-phase migration that closed #142 (PRs #898–#901),
-//! every macro emit routes through `rustango_root()` which reads
+//! Every macro emit routes through `rustango_root()`, which reads
 //! the consumer's manifest at expansion time and returns the local
 //! name (`orm` here). The macro emits `::orm::core::Model`, the
 //! type resolves, and `cargo build --package rustango-renamed-smoke`
@@ -181,8 +180,7 @@ mod gated {
             // directory at compile time and emits a slice of
             // (name, content) pairs. Path resolution flows through
             // `expand_embed_migrations` (the macro entry point has
-            // no `::rustango::` sites itself — confirmed in #142
-            // Phase 2 audit — so this test mainly proves the entry
+            // no `::rustango::` sites itself, so this test mainly proves the entry
             // point's signature works under the rename).
             const EMBEDDED: &[(&str, &str)] = orm::embed_migrations!("./migrations");
             assert_eq!(EMBEDDED.len(), 1);
@@ -195,7 +193,7 @@ mod gated {
             // Q!() is a proc-macro that emits `Column::like(...)` /
             // `eq(...)` / etc. against the model's typed column
             // surface. Path resolution flows through `expand_q` ->
-            // `#root::core::Column::...` (migrated in #899).
+            // `#root::core::Column::...`.
             // If the rename broke that path, this wouldn't compile.
             //
             // Q!() returns `TypedFilter<Model>`; call `.into_expr()`

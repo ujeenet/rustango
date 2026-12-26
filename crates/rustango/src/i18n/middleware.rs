@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(resp.headers()["vary"], "Accept-Language");
     }
 
-    // ---- #429 RTL convenience on the extractor ----
+    // ---- RTL convenience on the extractor ----
 
     #[test]
     fn active_locale_direction_rtl_for_arabic() {

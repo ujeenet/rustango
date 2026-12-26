@@ -1,6 +1,6 @@
 //! `Page<T>` result + the paginated SELECT that counts its total.
 //!
-//! Extracted from `executor/mod.rs` as part of #116 step 2. The
+//! The
 //! pagination shape is small and depends on nothing else from the
 //! executor's internals, so it lives in its own file.
 

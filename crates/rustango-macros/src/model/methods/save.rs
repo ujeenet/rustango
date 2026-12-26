@@ -181,7 +181,7 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> Parts {
     // Update audited save_pool: now that insert_pool is wired for
     // audited Auto-PK models, save_pool can dispatch Auto::Unset →
     // insert_pool. Non-audited save_pool already does this.
-    // v0.23.0-batch25 — diff-style audit on the audited save_pool path.
+    // Diff-style audit on the audited save_pool path.
     // Replaces the snapshot-only emission with a per-backend transaction
     // body that:
     //  1. SELECTs the tracked columns by PK (typed Row::try_get per

@@ -251,7 +251,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
         let (inner, key_ty) = generic_pair(ty, &last.arguments, "ForeignKey")?;
         // Resolve the FK column's underlying SQL type from `K`. When the
         // user wrote `ForeignKey<T>` without a key parameter, the type
-        // alias defaults to `i64` and we keep the v0.7 BIGINT shape.
+        // alias defaults to `i64` and we keep the BIGINT shape.
         // When the user wrote `ForeignKey<T, K>` with an explicit `K`,
         // recurse into K so the column DDL emits the right SQL type
         // (VARCHAR for String, UUID for Uuid, …) and the load_related

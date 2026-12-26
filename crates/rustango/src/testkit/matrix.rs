@@ -12,9 +12,8 @@
 //! nothing generalized it.
 //!
 //! Those two numbers are checked by `docs_live_suite_counts`, because
-//! the first draft of this comment said 30 and 167 against a tree that
-//! held 12 and 176 — counts written once and never recomputed, which is
-//! the same defect this module's own guard exists to catch elsewhere.
+//! hand-written counts go stale, which is the same defect this module's
+//! own guard exists to catch elsewhere.
 //!
 //! Each of those files carries ~55 lines of per-dialect module that is
 //! the same everywhere: a `OnceLock<Mutex>`, a `fresh_pool` that reads an
@@ -27,11 +26,9 @@
 //! **Unset means "this backend is not configured here" and skips. Set but
 //! unreachable is a broken database and panics.**
 //!
-//! That distinction is the whole of #1440: 66 suites read `DATABASE_URL`,
-//! turned a failed connect into a skip, and reported `ok. N passed`
-//! having done nothing. 128 files still implement this decision by hand,
-//! which is 128 chances to get it wrong. [`Backend::pool`] implements it
-//! once.
+//! That distinction matters: a suite that turns a failed connect into
+//! a skip reports `ok. N passed` having done nothing. [`Backend::pool`]
+//! implements the decision once.
 //!
 //! ## Divergence is declared, never flattened
 //!
@@ -320,7 +317,7 @@ async fn connect_isolated(var: &str, url: &str) -> Pool {
 /// `Pool::connect` dispatches on the scheme, so
 /// `DATABASE_URL=sqlite://dev.db` — a supported configuration for an
 /// app — hands the *Postgres* arm a SQLite pool. Every `tri_postgres`
-/// test then runs against SQLite and reports `ok`, which is the #1440
+/// test then runs against SQLite and reports `ok`, which is the
 /// failure this module exists to close, arriving through the one door
 /// it had left open: unset is a skip and unreachable is a panic, but
 /// "set to a different engine" was silently accepted.
@@ -495,8 +492,8 @@ pub async fn pg_extension(pool: &Pool, name: &str) -> bool {
 ///
 /// ## What this does not do
 ///
-/// It does not serialize across suites, and an earlier version of this
-/// doc claimed it did. Cargo compiles each file in `tests/` into its own
+/// It does not serialize across suites. Cargo compiles each file in
+/// `tests/` into its own
 /// binary and runs those binaries as separate processes, so this
 /// `static` is a different `Mutex` in each one. Two suites running
 /// concurrently against the same PostgreSQL can still drop each other's
@@ -618,7 +615,7 @@ impl Drop for OwnDatabase {
 ///
 /// The DDL comes from the same emitter the migration runner uses, so the
 /// test exercises the schema the framework actually produces. That is the
-/// half of #1461 that makes a port mechanical rather than expensive:
+/// reason a port is mechanical rather than expensive:
 /// `queryset_pluck_sqlite_live.rs` hand-writes `title TEXT NOT NULL` for
 /// a `max_length = 80` field, which is right on SQLite and wrong on
 /// MySQL — where the emitter produces `VARCHAR(80)`, and a hand-written
@@ -881,8 +878,7 @@ macro_rules! tri_dialect_test {
     // Not for cross-connection visibility: sqlx shares an in-memory
     // database across a pool's connections, measured with a barrier
     // forcing eight simultaneous ones. `sqlite_file_pool`'s own doc says
-    // so; this comment used to assert the opposite, which is the premise
-    // those suites were written on and which does not hold.
+    // so.
     (model: $model:ty, sqlite: file, scenarios: [ $($name:ident),* $(,)? ] $(,)?) => {
         $crate::tri_dialect_test!(@build
             sqlite_pool = $crate::testkit::matrix::sqlite_file_pool(),
@@ -1336,7 +1332,7 @@ mod tests {
     }
 
     /// An unset backend skips; it does not fail and does not fabricate a
-    /// pool. This is the half of the #1440 policy that stays permissive.
+    /// pool. This is the half of the policy that stays permissive.
     #[tokio::test]
     async fn an_unconfigured_backend_yields_no_pool() {
         // Guarded rather than assumed: if the developer running this has

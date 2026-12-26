@@ -280,7 +280,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- create-superuser (v0.27.6, #77 partial) ----------
+// ---------- create-superuser ----------
 
 /// `create-superuser <slug> <username> [--password <s>]`.
 /// Convenience entrypoint that always sets `is_superuser = true` —
@@ -479,13 +479,13 @@ pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- reset-password (v0.27.6, #77 partial) ----------
+// ---------- reset-password ----------
 
 /// `reset-password <slug> <username> [--password <s>]` updates a
 /// tenant user's password hash without requiring the current
 /// password. Use this from the admin's perspective to recover a
 /// locked-out user; tenant users themselves should change their
-/// password via the (still-pending #77) self-serve UI.
+/// password through the self-serve UI.
 pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry_url: &str,
@@ -534,7 +534,7 @@ pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
 /// `reset-operator-password <username> [--password <s>]` updates an
 /// operator's password hash on the registry pool. Recovery path
 /// when an operator forgets their password and there's no other
-/// admin who can reset via the (pending #77) UI.
+/// admin who can reset.
 pub(super) async fn reset_operator_password_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
@@ -588,7 +588,7 @@ pub(super) async fn reset_operator_password_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- change-password (v0.28.2, #77) ----------
+// ---------- change-password ----------
 
 /// `change-password <slug> <username>` rotates a tenant user's
 /// password by first verifying the current password. Use this when
@@ -662,7 +662,7 @@ pub(super) async fn change_password_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- change-operator-password (v0.28.2, #77) ----------
+// ---------- change-operator-password ----------
 
 /// `change-operator-password <username>` rotates an operator's
 /// password by first verifying the current password. Symmetric

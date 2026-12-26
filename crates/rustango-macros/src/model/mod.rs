@@ -111,8 +111,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let app_label = container.app.clone();
 
     // Validate admin field-name lists against declared field names.
-    // Note: `list_display` is intentionally NOT validated here. As of
-    // v0.32 it may also reference inventory-registered computed
+    // Note: `list_display` is intentionally NOT validated here. It
+    // may also reference inventory-registered computed
     // fields (via `register_admin_computed!`) whose existence the
     // macro can't see at compile time — they're submitted from any
     // crate that depends on rustango. The runtime list-view resolves
@@ -180,7 +180,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
-    // Issue #291 / T2.5 — validate each `default_order` column name
+    // Validate each `default_order` column name
     // against the model's collected fields. Typos fail at macro-expand
     // time, not at the database.
     for (col, _desc, span) in &container.default_order {
@@ -245,7 +245,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     }
-    // An unbounded String is LONGTEXT on MySQL, which no key can hold (1170, #2575).
+    // An unbounded String is LONGTEXT on MySQL, which no key can hold (error 1170).
     for field in &named.named {
         let Ok(fa) = parse_field_attrs(field) else {
             continue;
@@ -416,9 +416,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     };
     let m2m_accessors = m2m_accessor_tokens(struct_name, &container.m2m);
     let generic_m2m_accessors = generic_m2m_accessor_tokens(struct_name, &container.generic_m2m);
-    // Issue #817 — `#[rustango(through(...))]` accessors.
+    // `#[rustango(through(...))]` accessors.
     let through_accessors = through_accessor_tokens(struct_name, &container.through_relations);
-    // Issue #830 — `#[rustango(reverse_has(...))]` static accessors.
+    // `#[rustango(reverse_has(...))]` static accessors.
     let reverse_has_accessors = reverse_has_accessor_tokens(
         struct_name,
         &container.reverse_has_relations,

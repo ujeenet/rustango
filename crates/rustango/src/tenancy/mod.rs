@@ -1,6 +1,6 @@
 //! Multi-tenancy for rustango.
 //!
-//! v0.5 makes rustango "organizations-aware" without listing every
+//! Rustango is "organizations-aware" without listing every
 //! database in a settings file. Tenants are first-class
 //! rows in a `rustango_orgs` table that lives in the **registry**
 //! database — the only database the app boots knowing about. Every
@@ -109,8 +109,8 @@ pub mod member_session;
 pub mod sso_central;
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod sso_handoff;
-// v0.45 — `manage_interactive` was promoted to the crate
-// root so the bare admin's `create-admin` verb (slice B) can reuse
+// `manage_interactive` lives at the crate
+// root so the bare admin's `create-admin` verb can reuse
 // the same TTY-gated prompt helpers. Re-export keeps existing
 // tenancy callers (`tenants.rs`, `users.rs`) working.
 pub(crate) use crate::manage_interactive;

@@ -1,8 +1,5 @@
 //! Sub-apps. Each subdir holds the same five files:
 //! `models.rs`, `urls.rs`, `views.rs`, `admin.rs`, `mod.rs`.
-//!
-//! Slice 1 ships empty stubs so the project compiles end-to-end while
-//! later slices populate each app.
 
 pub mod tenants;
 pub mod auth;

@@ -1351,7 +1351,7 @@ mod tests {
         assert!(shared_key_string("GET", 0, None, None, &[], "/r").starts_with("GET\n\n\n\n"));
     }
 
-    // tests-003 — known answers. The strings follow Microsoft's documented
+    // Known answers. The strings follow Microsoft's documented
     // layouts; the signatures were computed apart from this code (Python hmac).
 
     #[test]

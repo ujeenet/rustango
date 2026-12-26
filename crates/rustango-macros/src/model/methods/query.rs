@@ -77,7 +77,7 @@ pub(crate) fn emit_manager_fns(cx: &ModelCtx) -> Vec<TokenStream2> {
         ..
     } = *cx;
     let root = &cx.root;
-    // Issue #289 / T2.6 — `#[rustango(manager_fn = "active")]` emits
+    // `#[rustango(manager_fn = "active")]` emits
     // extra `Self::<name>() -> QuerySet<Self>` accessors next to the
     // default `Self::objects()`. Each accessor returns a fresh
     // QuerySet that resolves any `impl <FooManagerExt> for QuerySet<Foo>`

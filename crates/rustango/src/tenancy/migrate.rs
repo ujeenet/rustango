@@ -428,7 +428,7 @@ pub async fn migrate_registry<DB: TenantDb>(
 /// contenttype seed on any backend.
 ///
 /// The PG-only password-changed-at ALTER stays gated to Postgres —
-/// it only matters for registries upgraded from pre-v0.28.4, and
+/// it only matters for registries upgraded from before 0.28.4, and
 /// fresh non-PG registries are never in that state.
 ///
 /// # Errors
@@ -1064,7 +1064,7 @@ pub(super) async fn seed_tenant_rows(pool: &crate::sql::Pool, slug: &str) {
     }
 }
 
-/// Run the #1464 datetime sweep on one pool, warning rather than
+/// Run the datetime sweep on one pool, warning rather than
 /// failing.
 ///
 /// Warn-not-fail matches the seeders either side of it: a migration

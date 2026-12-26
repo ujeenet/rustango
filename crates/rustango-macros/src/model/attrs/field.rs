@@ -29,7 +29,7 @@ pub(crate) struct FieldAttrs {
     /// `Parent::<related_name>[_pool]` instead of the container-level
     /// `default_related_name` or the `<child_snake>_set[_pool]`
     /// fallback. Only meaningful when `fk` / `o2o` is also set;
-    /// silently ignored on non-FK fields. Follow-up to #816.
+    /// silently ignored on non-FK fields.
     /// `"+"` emits none, for a parent defined in another crate.
     pub(crate) related_name: Option<String>,
     pub(crate) max_length: Option<u32>,
@@ -57,8 +57,8 @@ pub(crate) struct FieldAttrs {
     /// `auto_uuid`. The PK value is generated **Rust-side** at insert
     /// time using `uuid::Uuid::now_v7()` (time-sortable UUIDv7) when
     /// the field is `Auto::Unset`, then bound as a normal parameter
-    /// rather than relying on a per-dialect DB function. Issue #823
-    /// (Eloquent `HasUuids`).
+    /// rather than relying on a per-dialect DB function (Eloquent
+    /// `HasUuids`).
     ///
     /// Field type must be `Auto<uuid::Uuid>`. Implies `primary_key`.
     /// Composes with every backend (PG / MySQL / SQLite) — no
@@ -96,7 +96,7 @@ pub(crate) struct FieldAttrs {
     /// AS (EXPR) STORED` in the column DDL. Read-only from app code:
     /// the macro skips this column from every INSERT and UPDATE
     /// path, so the database always recomputes the value from
-    /// `EXPR`. Backlog item #35.
+    /// `EXPR`.
     pub(crate) generated_as: Option<String>,
     /// `#[rustango(help_text = "…")]` — help text
     /// rendered below the admin form's input. Threaded into

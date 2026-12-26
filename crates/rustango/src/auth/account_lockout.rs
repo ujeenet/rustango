@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(l.attempt_count("carol").await, 0);
     }
 
-    /// correctness-001 — a slot from a cleared window is not refunded
+    /// A slot from a cleared window is not refunded
     /// into the next one, so the count never drops below what it holds.
     #[tokio::test]
     async fn release_into_a_cleared_window_gives_nothing_extra() {
@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(admitted, 2);
     }
 
-    /// security-002 — in-flight successes do not count toward the lock.
+    /// In-flight successes do not count toward the lock.
     #[tokio::test]
     async fn one_failure_among_reservations_does_not_lock() {
         let l = lockout(3);

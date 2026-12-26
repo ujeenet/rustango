@@ -323,8 +323,8 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         }
         #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
         "reseal-jobs" => boxed(|| reseal::reseal_jobs(pools, &args[1..], writer)).await,
-        // The console has bound extra hostnames since #1318; these
-        // give a deploy hook and a browser-less box the same reach.
+        // The same reach as the console's extra hostnames, for a
+        // deploy hook and a browser-less box.
         "list-hosts" => boxed(|| hosts::list_hosts(pools, &args[1..], writer)).await,
         "add-host" => boxed(|| hosts::add_host(pools, &args[1..], writer)).await,
         "remove-host" => boxed(|| hosts::remove_host(pools, &args[1..], writer)).await,
@@ -337,7 +337,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             boxed(|| db_servers::remove_db_server(pools, &args[1..], writer)).await
         }
         "prewarm-pools" => {
-            // v0.27.7 — eagerly build pools for every active
+            // Eagerly build pools for every active
             // database-mode tenant. Useful as a post-deploy hook
             // after credential rotation, or to validate that all
             // tenants are reachable before flipping a load balancer.
@@ -414,7 +414,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         }
         "wizard" | "init" => {
             args::no_args(&args[1..], cmd)?;
-            // Interactive setup wizard (roadmap #2, v0.30.14).
+            // Interactive setup wizard.
             // Reads from stdin, writes to the same writer the
             // dispatcher uses. `init` is an alias the muscle
             // memory of `cargo init` users will reach for.

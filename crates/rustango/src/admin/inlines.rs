@@ -258,9 +258,8 @@ macro_rules! register_admin_inline {
 ///
 /// The child table carries the GFK; the inline appears on the
 /// **parent**'s admin detail page and lists every child row whose
-/// `(content_type_id, object_pk)` matches this parent. Slice 1
-/// (read-only display) is the foundation that #243 will build the
-/// editable / FormSet POST handler on top of.
+/// `(content_type_id, object_pk)` matches this parent. The
+/// display is read-only; it has no editable / FormSet POST handler.
 #[non_exhaustive]
 pub struct InlineAdminGeneric {
     /// Parent model's SQL table — must match [`ModelSchema::table`].
@@ -279,10 +278,10 @@ pub struct InlineAdminGeneric {
     /// columns (mirrors `InlineAdmin`'s default).
     pub fields: &'static [&'static str],
     /// Blank rows offered for adding new children — honored by the
-    /// editor in #243.
+    /// editor.
     pub extra: usize,
     /// Upper bound on total rows. Wired through to the management
-    /// form; enforced by #243's POST handler.
+    /// form; a POST handler must enforce it.
     pub max_num: Option<usize>,
     /// Field names the edit form shows as plain text and the POST never writes.
     pub readonly_fields: &'static [&'static str],

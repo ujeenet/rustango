@@ -1,11 +1,11 @@
-//! Editable DB-override layer for translations — issue #532 Slice 1.
+//! Editable DB-override layer for translations.
 //!
 //! `Translator::from_directory` loads `locales/<lang>.json` on boot and
 //! that's the *only* ingest path: fixing a typo in `fr.json` means an
-//! editor + a redeploy. This module adds the hybrid storage layer the
-//! issue's Slice 1 calls for — a `rustango_translations` table whose
-//! rows override the file catalogs, so operators (eventually via the
-//! Slice 2 admin UI) can edit translations without shipping code.
+//! editor + a redeploy. This module adds a hybrid storage layer:
+//! a `rustango_translations` table whose
+//! rows override the file catalogs, so operators can edit translations
+//! (through the admin UI) without shipping code.
 //!
 //! Lookup order in [`crate::i18n::Translator::translate`] becomes:
 //!
@@ -40,8 +40,8 @@ use crate::Model;
 /// Registry scope: the overrides are one process-wide map, so a tenant
 /// admin must not list them.
 ///
-/// `created_at` / `updated_at` carry the Slice 2 audit trail. Mapped
-/// onto the model as of #1464 so the ORM writes them: left DB-defaulted
+/// `created_at` / `updated_at` carry the audit trail. Mapped
+/// onto the model so the ORM writes them: left DB-defaulted
 /// they arrived legacy-shaped forever on an upgraded SQLite file, whose
 /// `CURRENT_TIMESTAMP` default `ALTER TABLE` cannot replace.
 #[derive(Model, Debug, Clone, serde::Serialize)]
@@ -169,8 +169,7 @@ CREATE TABLE IF NOT EXISTS "rustango_translations" (
 }
 
 /// Create `rustango_translations` if absent — idempotent, dispatched per
-/// dialect. Call once at startup (and the Slice 2 `seed-translations`
-/// verb calls it too).
+/// dialect. Call once at startup.
 ///
 /// # Errors
 /// Driver / SQL failures other than the duplicate-object errors that
@@ -410,7 +409,7 @@ pub async fn seed_from_translator(
     Ok(n)
 }
 
-/// Delete every override row for `key` (all locales) — the Slice 2
+/// Delete every override row for `key` (all locales) — the
 /// editor's "delete key" action. Returns the number of rows removed (0
 /// if the key had no overrides). The file-catalog default, if any, is
 /// untouched, so a deleted key falls back to its shipped value.

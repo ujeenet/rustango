@@ -824,7 +824,7 @@ impl AuditPerm {
         }
     }
 
-    /// The pre-#1979 name, a model table `audit`'s own CRUD codename.
+    /// The older name, a model table `audit`'s own CRUD codename.
     fn legacy_codename(self) -> &'static str {
         match self {
             Self::View => "audit.view",

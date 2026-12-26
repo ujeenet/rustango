@@ -783,14 +783,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
 
     /// Query for an index's first column when no other index starts with it,
     /// binding `(table, index)`, where an FK refuses to lose the only index
-    /// it can use (MySQL, 1553; #2244).
+    /// it can use (MySQL, error 1553).
     #[doc(hidden)]
     fn sole_leading_column_sql(&self) -> Option<&'static str> {
         None
     }
 
     /// Query for the multi-column FKs on `table` that only `index` can serve,
-    /// binding `(table, index, index)` (MySQL, 1553; #2326).
+    /// binding `(table, index, index)` (MySQL, error 1553).
     #[doc(hidden)]
     fn composite_fks_needing_index_sql(&self) -> Option<&'static str> {
         None

@@ -251,7 +251,7 @@ impl Config {
     }
 
     /// Apply values from a loaded [`crate::config::JwtSettings`]
-    /// section (#87 wiring, v0.29). Each field is `Option`-typed in
+    /// section. Each field is `Option`-typed in
     /// TOML — missing keys fall through to the existing `Config`
     /// defaults (15 min access, 7 days refresh) so partial config
     /// stays forward-compatible.
@@ -421,7 +421,7 @@ impl JwtAuth {
     /// user row is read from `tenant`'s pool, so a logout or password
     /// change ends the token at once.
     /// Takes what it needs from `tenant` up front, so the future is `Send`
-    /// for any `DB`, as in #1778.
+    /// for any `DB`.
     pub fn verify_for_tenant<DB: TenantDb>(
         &self,
         bearer: &str,
@@ -1152,10 +1152,10 @@ async fn refresh_in(
             ));
         }
     }
-    // Pre-#1854 tokens carry no session claims: fail closed.
+    // Tokens without session claims fail closed.
     let session = RefreshSession::read(&claims.custom).ok_or_else(refused)?;
-    // Audit P2 — re-check the account is still active (and exists) before
-    // minting a fresh pair; #1854 — and that its session is still live.
+    // Re-check the account is still active (and exists) before
+    // minting a fresh pair, and that its session is still live.
     // Same uniform 401 as other refresh failures.
     let user = {
         use crate::auth::User;
@@ -2401,7 +2401,7 @@ mod tests {
         );
     }
 
-    /// Review of #1854 — a retry of a just-rotated token keeps the chain alive.
+    /// A retry of a just-rotated token keeps the chain alive.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_retry_inside_the_grace_window_keeps_the_family() {

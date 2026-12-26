@@ -147,11 +147,8 @@ pub(crate) fn expand_embed_migrations(input: TokenStream2) -> syn::Result<TokenS
     // `name` field — and broken `prev` chains — fail at MACRO
     // EXPANSION time so a misshapen migration set never compiles.
     //
-    // This is the v0.4 Slice 5 distinguisher: rustango's JSON
-    // migrations + a Rust proc-macro that reads them is a combo no
-    // other Rust web framework matches (Cot's are imperative Rust
-    // code, Loco's are SeaORM up/down, Rwf's are raw SQL — none have
-    // a static chain to validate).
+    // Rustango's migrations are JSON files that a proc-macro reads, so
+    // the chain can be validated statically.
     let mut chain_names: Vec<String> = Vec::with_capacity(entries.len());
     let mut prev_refs: Vec<(String, Option<String>)> = Vec::with_capacity(entries.len());
     let mut texts: Vec<String> = Vec::with_capacity(entries.len());

@@ -1,7 +1,4 @@
 //! `ChunkedIter<T>` — async iterator that streams a `QuerySet`'s
-//! result set in fixed-size chunks.
-//!
-//! Extracted from `executor/mod.rs` as part of #116 step 2.
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;

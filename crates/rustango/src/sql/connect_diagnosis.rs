@@ -81,7 +81,7 @@ impl ConnectFault {
                 "nothing is listening there — check the host and port, that the server is \
                  running, and that a firewall or container network is not in the way"
             }
-            // The #1306 hint. Leading with the port conflict because on
+            // The port hint. Leading with the port conflict because on
             // a developer machine that is overwhelmingly what it is.
             Self::UnexpectedServer => {
                 "something other than the expected database answered on this port — often a \
@@ -185,7 +185,7 @@ pub(crate) fn classify(url: &str, err: &sqlx::Error) -> ConnectFault {
         sqlx::Error::PoolTimedOut if is_sqlite_url(url) => ConnectFault::FileOpenTimedOut,
         // A protocol error *at connect time* means the bytes coming back
         // were not what this driver speaks. On a dev machine that is
-        // nearly always another server on the port. (#1306's non-UTF-8
+        // nearly always another server on the port. (A non-UTF-8
         // `ErrorResponse` lands here, as does pointing a `postgres://`
         // URL at a MySQL server.)
         sqlx::Error::Protocol(_) => ConnectFault::UnexpectedServer,

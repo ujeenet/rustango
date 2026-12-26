@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(out, "missing_key");
     }
 
-    // ---- #429 RTL helpers in templates ----
+    // ---- RTL helpers in templates ----
 
     #[test]
     fn get_text_direction_returns_rtl_for_arabic() {

@@ -4894,7 +4894,7 @@ mod validation_tests {
         }
     }
 
-    /// #1332 asked for the derivation to be exercised on every dialect,
+    /// The derivation is exercised on every dialect,
     /// because "same server, another database" is a different shape in
     /// each: a path segment on a server, a sibling file on sqlite.
     #[test]

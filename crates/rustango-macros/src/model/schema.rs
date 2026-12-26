@@ -93,7 +93,7 @@ pub(crate) fn model_impl_tokens(
     };
     let admin_tokens = admin_config_tokens(admin);
     // Default `tenant` so single-tenant projects (no `scope` attr
-    // anywhere) keep the v0.24.x behavior. Container-attr parser
+    // anywhere) keep working. Container-attr parser
     // already validated the value is "registry" or "tenant".
     let scope_tokens = match scope.map(str::to_ascii_lowercase).as_deref() {
         Some("registry") => quote!(#root::__rt::core::ModelScope::Registry),
@@ -222,14 +222,14 @@ pub(crate) fn model_impl_tokens(
         let pk_col = rel.pk_column.as_str();
         quote!(#root::__rt::core::GenericRelation::new(#name, #ct_col, #pk_col))
     });
-    // Issue #291 / T2.5 — `default_order` slice literal. Empty when
+    // `default_order` slice literal. Empty when
     // no `#[rustango(default_order = "...")]` attribute was supplied.
     let default_order_tokens = default_order.iter().map(|(col, desc, _)| {
         let col_lit = col.as_str();
         quote! { (#col_lit, #desc) }
     });
 
-    // Issue #820 — `global_scopes` slice literal. Empty when no
+    // `global_scopes` slice literal. Empty when no
     // `#[rustango(global_scope(...))]` attribute was supplied. The
     // `apply` path is re-emitted verbatim so it resolves in the
     // consumer's scope; the name is stored as a string literal.
@@ -258,7 +258,7 @@ pub(crate) fn model_impl_tokens(
             m
         }}
     });
-    // Issue #830 sub-piece: emit `Model::reverse_relations()` override
+    // Emit `Model::reverse_relations()` override
     // when the model declares `#[rustango(reverse_has(...))]`. Each
     // entry uses `<Child as Model>::SCHEMA.table` so the literal stays
     // a const expression. Models without reverse_has fall through to
@@ -287,7 +287,7 @@ pub(crate) fn model_impl_tokens(
             }
         }
     };
-    // Issue #830 — `Model::generic_reverse_relations()` override for
+    // `Model::generic_reverse_relations()` override for
     // `#[rustango(generic_has(...))]` (the reverse generic-FK arm).
     let generic_reverse_relations_override = if generic_has_relations.is_empty() {
         quote!()

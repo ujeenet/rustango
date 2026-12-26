@@ -133,7 +133,7 @@ fn choice_html(field: &FieldSchema, raw: &str) -> Option<String> {
 
 /// Render a `<select>` widget over registered ContentType rows, for
 /// the `ct_column` of a `#[rustango(generic_fk(...))]` declaration.
-/// Issue #244 — replaces the raw `<input type="number">` an operator
+/// Replaces the raw `<input type="number">` an operator
 /// would otherwise have to fill with a `rustango_content_types.id`
 /// integer they'd have to memorize.
 ///
@@ -652,7 +652,7 @@ pub(crate) fn keep_box(field: &FieldSchema, value: &str, widget: Option<&str>) -
 
 // ============================================================== FK helpers
 
-// ============================================================ v0.36 — tri-dialect JSON companions
+// ============================================================ Tri-dialect JSON companions
 //
 // The `_json` family below mirrors the PG-typed `render_value` /
 // `read_joined_value_as_html` / `read_value_as_json` API surface,

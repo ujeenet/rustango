@@ -26,10 +26,8 @@
 //!
 //! ## Auth mechanism
 //!
-//! Slice 6 ships **HTTP Basic** auth backed by argon2id-hashed
-//! passwords in the database. Sessions / cookies / login forms /
-//! password reset / OAuth land in v0.6.x; the model + crypto
-//! foundations stay the same.
+//! **HTTP Basic** auth backed by argon2id-hashed passwords in the
+//! database.
 //!
 //! ## Bootstrap
 //!
@@ -89,11 +87,11 @@ pub struct Operator {
     #[rustango(help_text = "When the row was created. Set on insert.")]
     #[rustango(verbose_name = "Created at")]
     pub created_at: chrono::DateTime<chrono::Utc>,
-    /// Timestamp of the last password rotation (v0.28.4, #77).
+    /// Timestamp of the last password rotation.
     /// Set on every reset / change-password verb. Sessions whose
     /// `iat` (issued-at) is strictly less than this value are
     /// rejected by `validate_session`. `None` for accounts that
-    /// haven't rotated since v0.28.4 — those sessions stay valid.
+    /// haven't rotated — those sessions stay valid.
     #[rustango(
         help_text = "When the password last changed. Security: sessions issued before it are refused."
     )]

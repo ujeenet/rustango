@@ -348,7 +348,7 @@ where
 
 /// MySQL Decode mirror for the bi-dialect path. Goes through
 /// `FlatScalar`, which owns the MySQL cell rules (a `Uuid` key is
-/// `CHAR(36)` text there, #1733).
+/// `CHAR(36)` text there).
 #[cfg(feature = "mysql")]
 impl<'r, T, K: super::FlatScalar, On> sqlx::Decode<'r, sqlx::MySql> for ForeignKey<T, K, On> {
     fn decode(

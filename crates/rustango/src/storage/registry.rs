@@ -631,7 +631,7 @@ mod tests {
             r.cdn_url("archive", "x").as_deref(),
             Some("https://cdn.example.com/arc/x")
         );
-        // Presigned links are signed for the public endpoint too (tests-005).
+        // Presigned links are signed for the public endpoint too.
         let up = r.disk("uploads").unwrap();
         let ttl = std::time::Duration::from_secs(60);
         let public = "https://files.example.com/up/a.csv?";
@@ -643,7 +643,7 @@ mod tests {
         assert!(up.presigned_put_enforces_conditions());
     }
 
-    /// tests-005 — reads and writes go to `store`, links to `presign`.
+    /// Reads and writes go to `store`, links to `presign`.
     #[cfg(all(feature = "config", feature = "storage-s3"))]
     #[tokio::test]
     async fn presign_via_stores_in_one_and_signs_with_the_other() {
@@ -683,7 +683,7 @@ mod tests {
         );
     }
 
-    /// correctness-002 — a name env overrides cannot reach is refused.
+    /// A name env overrides cannot reach is refused.
     #[cfg(feature = "config")]
     #[test]
     fn from_settings_refuses_a_name_env_cannot_reach() {

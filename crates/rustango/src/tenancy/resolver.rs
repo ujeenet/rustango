@@ -1,7 +1,7 @@
 //! Per-request tenant resolvers — turn an incoming HTTP request into
 //! an [`Org`] from the registry.
 //!
-//! The headline routing mode (locked in v0.5 design) is **subdomain**:
+//! The headline routing mode is **subdomain**:
 //! `acme.app.com` → org with `host_pattern = "acme.app.com"`. Cookie
 //! isolation by subdomain is the security win — tenant A's session
 //! cookie is unreadable from tenant B's domain by browser policy.
@@ -161,9 +161,8 @@ pub struct SubdomainResolver {
 }
 
 impl SubdomainResolver {
-    /// Construct from the apex (e.g. `"app.example.com"`). The apex
-    /// is not validated here; the boot pre-flight in Slice 4 will
-    /// fail-fast on missing or malformed apex.
+    /// Construct from the apex (e.g. `"app.example.com"`). The apex is
+    /// not validated here.
     #[must_use]
     pub fn new(apex_domain: impl Into<String>) -> Self {
         Self {
@@ -422,7 +421,7 @@ async fn sync_org_generation(registry: &Pool, st: &RegistryState) {
                 // `org::generation` call would wait out the pool's
                 // acquire timeout on an unreachable registry — and
                 // base-host traffic reaches this poll on every request,
-                // so that would put the stall #1311 removed straight
+                // so that would put a stall straight
                 // back on the hot path. Declining is not a failure: the
                 // breaker is already throttling, and the claim has
                 // already backed this poll off for a full interval.
@@ -842,7 +841,7 @@ impl HeaderResolver {
     /// Restrict accepted header values to a fixed allowlist of slugs.
     /// Requests whose header value is not in the set resolve to
     /// `None` (the chain falls through to the next resolver, then to
-    /// the operator-console fallback if nothing matches). v0.43.
+    /// the operator-console fallback if nothing matches).
     ///
     /// ```ignore
     /// HeaderResolver::default().allow_only(["acme", "globex"])

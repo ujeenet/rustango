@@ -382,9 +382,8 @@ pub type TenantBulkActionFn = Arc<
 /// so the handler works on Postgres, MySQL, and SQLite tenants
 /// uniformly. Wired via [`ListView::tenant_action_pool`].
 ///
-/// Issue #560 — the earlier `TenantBulkActionFn` accepted only
-/// `&mut PgConnection`, which made bulk actions a PG-only feature
-/// in tenancy projects.
+/// A bulk action that accepted only `&mut PgConnection` would be a
+/// PG-only feature in tenancy projects.
 #[cfg(feature = "tenancy")]
 pub type TenantBulkActionPoolFn =
     Arc<dyn for<'a> Fn(&'a Pool, &'a [SqlValue]) -> BulkActionFuture<'a> + Send + Sync>;
@@ -490,7 +489,7 @@ pub struct ListView {
 
 /// `cbv_setters!(name1, name2, …)` — declarative emitter for the
 /// byte-identical builder setters duplicated across every CBV impl
-/// block. Issue #807 (second half).
+/// block.
 ///
 /// Each name expands to one `pub fn` with `#[must_use]`, the same
 /// signature, body, and inline doc that the hand-written copies had.
@@ -1042,10 +1041,8 @@ impl ListView {
     ///    [`Self::action`] and only calls the framework's
     ///    `delete_selected` after confirmation.
     ///
-    /// Tracking item: a `with_delete_confirmation(true)` flag that
-    /// renders an inline confirmation page when the form's `action
-    /// = delete_selected` POST arrives without a `confirmed = true`
-    /// flag. v0.31 candidate.
+    /// 3. Or set [`Self::with_delete_confirmation`], which renders a
+    ///    confirmation page before `delete_selected` runs.
     ///
     /// A custom action gets only the selected PKs the model's global
     /// scopes let through.
@@ -1121,7 +1118,7 @@ impl ListView {
     /// action fires — the two-step delete flow
     /// (select rows → submit → "are you sure?" → confirm → delete)
     /// and closes the destructive-action footgun documented in the
-    /// v0.30.4 v1 of bulk actions.
+    /// and closes the destructive-action footgun.
     ///
     /// When on, a POST with `action=delete_selected` and no
     /// `confirmed=true` form field renders the confirmation
@@ -2398,9 +2395,9 @@ struct FormViewState {
     tera: Arc<Tera>,
     pool: Pool,
     /// Optional user-supplied validator (`#[derive(Form)]`-derived
-    /// `min_length` / `regex` / custom validator chain). v0.30.2
-    /// — closes the v0.29 gap where business validation had to be
-    /// re-implemented per project on top of the type-coercion path.
+    /// `min_length` / `regex` / custom validator chain), so business
+    /// validation is not re-implemented per project on top of the
+    /// type-coercion path.
     validator: Option<Validator>,
 }
 
@@ -4711,10 +4708,8 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             // Requires **both** the dev tier and the explicit
             // disclosure opt-in. The overlay renders `Display`,
             // `Debug` and the whole source chain, which is the same
-            // class of content #1525 removed from 5xx bodies — and it
-            // was reachable on any deployment that had not set
-            // `RUSTANGO_ENV`, i.e. the default, eleven lines above a
-            // comment promising no leak.
+            // class of content kept out of 5xx bodies, and `RUSTANGO_ENV` is
+            // unset by default.
             //
             // `template_debug::enabled()` alone still governs whether
             // this is a *dev* build; `disclose_server_errors` governs
@@ -5414,7 +5409,7 @@ mod tenant {
         pub(super) fields: Vec<String>,
         pub(super) context_fields: Vec<String>,
         pub(super) tera: Arc<Tera>,
-        /// Optional `#[derive(Form)]` validator (#80 v0.30.2 parity
+        /// Optional `#[derive(Form)]` validator (parity
         /// with the static `FormViewState` path).
         pub(super) validator: Option<super::Validator>,
     }
@@ -7301,7 +7296,7 @@ mod tests {
         assert_eq!(active, "");
     }
 
-    // ---- Validator hook (#80 v0.30.2) ----
+    // ---- Validator hook ----
 
     /// `merge_validator_errors` — validator returns no errors → map
     /// is unchanged.
@@ -7399,7 +7394,7 @@ mod tests {
         );
     }
 
-    // ---- Bulk actions on ListView (#80 v0.30.4) ----
+    // ---- Bulk actions on ListView ----
 
     /// `bulk_actions(true)` flips the flag, the default is off so
     /// existing projects pay no overhead.
@@ -7584,7 +7579,7 @@ mod tests {
         assert_eq!(confirm_delete_template_name(&lv2), "blog/confirm.html");
     }
 
-    // ---- FK display sibling resolution (#80, v0.30.8) ----
+    // ---- FK display sibling resolution ----
 
     /// `with_fk_display(true)` flips the flag, default off.
     #[test]

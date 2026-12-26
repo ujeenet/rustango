@@ -1,4 +1,4 @@
-//! Tenant-scoped **MCP agent** identity (epic #1013, Slice 2 / #1015).
+//! Tenant-scoped **MCP agent** identity.
 //!
 //! An `Agent` is a first-class machine identity that lives in a tenant's
 //! database (modeled like [`crate::auth::User`], not owned by one).
@@ -289,7 +289,7 @@ pub async fn authenticate_agent(
     else {
         // Unknown / inactive agent: still spend an argon2 verification against a
         // fixed dummy hash so the response time doesn't reveal whether the agent
-        // name exists (timing oracle → agent enumeration). #1099.
+        // name exists (timing oracle → agent enumeration).
         super::password::verify_dummy_async_in(HashLane::Credential, secret_half).await?;
         return Ok(None);
     };
@@ -338,12 +338,12 @@ pub async fn authenticate_agent_by_prefix(
 }
 
 // ============================================================= skills
-// Skills are the grant unit (epic #1013, Slice 4 / #1017): a skill bundles a
-// set of tools (+ a prompt + resources, Slice 5). Granting a skill to an agent
+// Skills are the grant unit: a skill bundles a
+// set of tools (+ a prompt + resources). Granting a skill to an agent
 // flattens its tools into the agent's JWT `tools` claim at token-issue time,
 // which is what the `tools/list` / `tools/call` authorization reads.
 
-/// A named bundle of tools (+ an instruction prompt, Slice 5). The grant unit.
+/// A named bundle of tools (+ an instruction prompt). The grant unit.
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "rustango_agent_skills",
@@ -711,25 +711,13 @@ async fn grants_changed(
     Ok(())
 }
 
-// A `notify_credential_revoked` hook used to live here, clearing the
-// MCP raw-key cache on rotation and deletion. It was removed in the
-// review of #1604: it did nothing useful and cost something real.
-//
-// Nothing, because the only production callers of the rotate/revoke
-// functions are `manage` subcommands — a separate, short-lived
-// process whose cache is empty. The serving replica that actually
-// holds the entry was never told, so the window stayed open exactly
-// where it mattered while the CLI reported success.
-//
-// Cost, because the cache key is `(tenant, token)` while the hook
-// matched on `agent_id` alone, and agent ids are per-tenant database
-// sequences — revoking one tenant's agent 7 evicted every tenant's
-// agent 7, each paying a fresh ~12 ms Argon2 verify.
-//
-// Deletion and deactivation never needed it: the per-request liveness
-// check runs on the cache-hit path too. Rotation did, and now goes
-// through `AgentAuthState::secret_rotated_at` instead, which works
-// across processes because it is read from the row.
+// There is no in-process revoke hook for the MCP raw-key cache. The
+// rotate/revoke functions are called by `manage` subcommands, a
+// separate process whose cache is empty, so a hook would never reach
+// the serving replica. Deletion and deactivation are caught by the
+// per-request liveness check, which runs on the cache-hit path too.
+// Rotation goes through `AgentAuthState::secret_rotated_at`, which
+// works across processes because it is read from the row.
 
 /// Resolve `(agent_id, skill_id)` from human identifiers, erroring if either
 /// is missing.
@@ -1019,7 +1007,7 @@ async fn user_key_grants(
     let pinned = granted_skill_ids(pool, agent_id).await?;
 
     // Effective skill ids: pinned∩entitled (scoped) or the full entitlement.
-    // A key with grants is scoped; a pre-#2537 one gets the flag now.
+    // A key with grants is scoped; one without the flag gets it here.
     if !pinned.is_empty() && !agent.is_scoped_key() {
         pin_user_key(pool, agent_id).await?;
     }
@@ -1399,7 +1387,7 @@ impl LiveAgent {
 
 // ====================================================== resources
 
-/// A resource attached to a skill (epic #1013, Slice 5 / #1018). The body is
+/// A resource attached to a skill. The body is
 /// carried in `data.text`; `mime` is the advertised MIME type.
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(

@@ -73,7 +73,7 @@ pub(crate) fn emit_pool_insert(cx: &ModelCtx) -> TokenStream2 {
     } = *cx;
     let root = &cx.root;
     // Audited `insert_pool` (overrides the placeholder set higher up
-    // in the function). v0.23.0-batch22 — both Auto-PK and non-Auto-PK
+    // in the function). Both Auto-PK and non-Auto-PK
     // audited models get insert_pool routing through
     // audit::insert_one_with_audit (per-backend tx wraps INSERT
     // + auto-PK readback + audit emit). Snapshot-style audit (the

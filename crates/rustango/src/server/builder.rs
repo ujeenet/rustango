@@ -47,7 +47,7 @@ pub struct Builder<DB: TenantDb> {
     /// [`Builder::user_model`] for a custom
     /// [`crate::tenancy::TenantUserModel`].
     init_tenancy_fn: crate::tenancy::manage::InitTenancyFn,
-    /// v0.28.0 — configurable URL prefixes (login, admin,
+    /// Configurable URL prefixes (login, admin,
     /// audit, static, brand) + session TTLs. Defaults to
     /// `RouteConfig::default()` (legacy `__`-prefixed paths).
     routes: crate::tenancy::RouteConfig,
@@ -568,7 +568,7 @@ impl<DB: TenantDb> Builder<DB> {
     }
 
     /// Override the URL prefixes (login, admin, audit, static,
-    /// brand) and session TTLs (#74, v0.28.0). Defaults to the
+    /// brand) and session TTLs. Defaults to the
     /// legacy `__`-prefixed paths so upgrades are no-ops.
     /// Friendly preset:
     /// ```ignore
@@ -967,12 +967,12 @@ impl<DB: TenantDb> Builder<DB> {
     ///    against every active org's storage. Per-tenant isolation:
     ///    failures on one tenant don't abort the others.
     ///
-    /// Back-compat with v0.8.1: if `project_root` does **not** contain
+    /// Flat layout: if `project_root` does **not** contain
     /// a `migrations/` subdir but DOES itself contain `*.json`
     /// migration files, it's treated as the migrations dir directly
-    /// (the v0.8.1 single-dir shape). Pass the project root for
+    /// (the single-dir shape). Pass the project root for
     /// multi-app discovery; pass the flat `migrations/` dir for the
-    /// pre-9.0g flat layout.
+    /// flat layout.
     ///
     /// # Errors
     /// I/O failures creating directories or writing bootstrap files;
@@ -1003,7 +1003,7 @@ impl<DB: TenantDb> Builder<DB> {
         // single-dir mode.
         let dirs = crate::migrate::discover_migration_dirs(root);
         if dirs.is_empty() && root_has_json_files(root) {
-            // v0.8.1 shape: user passed the flat migrations dir.
+            // The user passed the flat migrations dir.
             (self.init_tenancy_fn)(root)?;
             self.migrate_registry_then_tenants(root).await?;
             return Ok(self);
@@ -1141,7 +1141,7 @@ impl<DB: TenantDb> Builder<DB> {
         // Picks the prefixed admin routes for a path under its tenant's prefix.
         let dispatch_resolver = Arc::new(self.resolver());
 
-        // v0.27.7 — pre-warm tenant pools on boot when the
+        // Pre-warm tenant pools on boot when the
         // app's `TenantPoolsConfig.prewarm_active_tenants` flag
         // is on. Default is false so existing apps don't take
         // a longer boot time on upgrade. Failures are logged per
@@ -1332,9 +1332,8 @@ impl<DB: TenantDb> Builder<DB> {
         // new credentials — without eviction the operator could
         // change the URL in the DB and the cached pool would happily
         // keep authenticating with stale creds until process restart.
-        // v0.27.8 wired the operator console's
-        // `/orgs/{slug}/impersonate` flow; v0.29 flipped it
-        // from a cookie-domain handoff to a URL-token handoff so
+        // The operator console's `/orgs/{slug}/impersonate` flow uses
+        // a URL-token handoff, not a cookie domain, so
         // it works on Chromium against the `localhost` PSL TLD
         // (where `Domain=.localhost` cookies are silently
         // rejected on subdomains). The operator console now mints
@@ -2359,7 +2358,7 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
 }
 
 /// Whether `root` contains any `*.json` files at the top level. Used
-/// to detect the v0.8.1 single-dir shape of `Builder::migrate(dir)`
+/// to detect the single-dir shape of `Builder::migrate(dir)`
 /// for back-compat — if a user passed the migrations dir itself,
 /// rather than the project root, `discover_migration_dirs` finds
 /// nothing but the dir clearly has migration files.

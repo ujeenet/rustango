@@ -1,12 +1,10 @@
 //! Tri-dialect `prefetch_related` helpers — `fetch_with_prefetch`
 //! and `fetch_with_prefetch_filtered`.
 //!
-//! Extracted from `executor/mod.rs` as part of #116 step 6. The PG-only
-//! `_on` variants (`annotate_count_children`, `annotate_count_children_on`,
-//! `fetch_with_prefetch`) plus the `HasPkValue` trait + `extract_pk_value`
-//! helper stay in `mod.rs` — they're tightly coupled to PG's `PgRow` /
-//! `PgPool` types and the schema-mode tenancy connection path that lives
-//! in mod.rs proper.
+//! The `annotate_count_children` helpers, the `HasPkValue` trait and
+//! `extract_pk_value` stay in `mod.rs` — they're tightly coupled to PG's
+//! `PgRow` / `PgPool` types and the schema-mode tenancy connection path
+//! that lives there.
 
 use super::{
     extract_pk_value, DecodeModel, ExecError, FkPkAccess, HasPkValue, ReusableExecutor,

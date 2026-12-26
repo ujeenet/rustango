@@ -24,7 +24,7 @@
 //! The three templates correspond to the three rustango shapes:
 //!
 //! * `api`        — bare ORM + axum, no admin. For JSON-only services.
-//! * `fullstack`  — ORM + auto-admin (the default; matches the v0.7 README quickstart).
+//! * `fullstack`  — ORM + auto-admin (the default; matches the README quickstart).
 //! * `tenant`     — multi-tenancy enabled, operator console wired,
 //!                  apex/subdomain host dispatch via `Cli::tenancy()`.
 //!
@@ -469,8 +469,8 @@ impl Template {
                 )
             }
             // Track our own version, bumped in lockstep with rustango, so a
-            // published scaffolder always pins a real, current release. It was
-            // hardcoded pre-v0.29 and rotted to `"0.23"`.
+            // published scaffolder always pins a real, current release. A
+            // hardcoded literal would go stale.
             None => format!(
                 r#"{{ {package}version = "{}", default-features = false, features = [{feats}] }}"#,
                 mm_version()
@@ -1154,7 +1154,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Regression guard for #79: every scaffold template must pin
+    /// Every scaffold template must pin
     /// rustango to the same major.minor as the scaffolder build,
     /// not a hardcoded literal that rots silently as the framework
     /// version moves forward.
@@ -1393,7 +1393,7 @@ mod tests {
         }
     }
 
-    /// Regression guard against the original #79 footgun — no
+    /// No
     /// scaffold template may emit a yanked version literal.
     #[test]
     fn no_template_pins_yanked_version() {
@@ -1412,7 +1412,7 @@ mod tests {
         }
     }
 
-    // ---- #86 — Dockerfile + cargo-watch rust service in scaffolder ----
+    // ---- Dockerfile + cargo-watch rust service in scaffolder ----
 
     /// `Dockerfile.dev` emits a working rust toolchain image with
     /// `cargo-watch` preinstalled — the foundation of the hot-reload
@@ -1665,7 +1665,7 @@ mod tests {
         // service when adding the rust one).
         assert!(body.contains("image: postgres:"), "{body}");
         assert!(body.contains("POSTGRES_DB: myapp_dev"), "{body}");
-        // Rust half (#86 additions).
+        // Rust half.
         assert!(body.contains("rust:"), "rust service block missing: {body}");
         assert!(
             body.contains("cargo watch -x run"),
@@ -1732,7 +1732,7 @@ mod tests {
         }
     }
 
-    // ---- #1345 — `--backend` and `--features` ----
+    // ---- `--backend` and `--features` ----
 
     fn parse(argv: &[&str]) -> Result<NewArgs, String> {
         let owned: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();

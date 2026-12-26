@@ -1,6 +1,6 @@
 //! Proc-macros for rustango.
 //!
-//! v0.1 ships `#[derive(Model)]`, which emits:
+//! `#[derive(Model)]` emits:
 //! * a `Model` impl carrying a static `ModelSchema`,
 //! * an `inventory::submit!` so the model is discoverable from the registry,
 //! * an inherent `objects()` returning a `QuerySet<Self>`,
@@ -17,8 +17,8 @@ use syn::{parse_macro_input, DeriveInput};
 /// Resolve the consumer's local name for the `rustango` crate so the
 /// macro-emitted code keeps compiling when a downstream `Cargo.toml`
 /// renames the dep (`[dependencies] orm = { package = "rustango", … }`)
-/// or when the standalone `rustango-orm` crate ships in a future
-/// slice of the [orm-extract epic](https://github.com/ujeenet/rustango/issues/149).
+/// or when the emitted code must resolve through a standalone
+/// `rustango-orm` crate.
 ///
 /// Returns one of:
 /// - `quote!(::rustango)` — the consumer IS the `rustango` crate
@@ -32,8 +32,6 @@ use syn::{parse_macro_input, DeriveInput};
 ///   user's chosen ident.
 /// - `quote!(::rustango)` — fallback when `proc-macro-crate` can't
 ///   read the manifest (rare; preserves today's behavior).
-///
-/// Issue [#142](https://github.com/ujeenet/rustango/issues/142).
 ///
 /// Emitted paths go through `#root::__rt::…` only (guarded by a test).
 pub(crate) fn rustango_root() -> TokenStream2 {

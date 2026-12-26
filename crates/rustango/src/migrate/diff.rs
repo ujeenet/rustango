@@ -879,17 +879,17 @@ pub(crate) fn push_alter_changes(
         }
     }
     // primary_key, min, max, fk, auto changes still reach
-    // `detect_unsupported_field_changes` and surface as the v0.3.1
+    // `detect_unsupported_field_changes` and surface as a
     // hard error — ALTER PRIMARY KEY and CHECK manipulation are
-    // dialect-fiddly and need a follow-up slice.
+    // dialect-fiddly.
 }
 
-/// Detect column metadata changes that even v0.4 can't yet represent
+/// Detect column metadata changes that can't be represented
 /// — primary-key flips, `min`/`max` (CHECK) changes, FK target
-/// changes, `Auto<T>` add/remove. v0.4 added concrete `AlterColumn*`
-/// variants for type/nullable/default/max_length, so those are now
+/// changes, `Auto<T>` add/remove. Type/nullable/default/max_length
+/// have concrete `AlterColumn*` variants, so those are
 /// handled by `detect_changes` and don't surface here. The remaining
-/// items still warrant a clear hard-error pointing at a future slice.
+/// items warrant a clear hard error.
 ///
 /// Returns one human-readable diff line per detected change. Empty on
 /// success. `make_migrations_from` rejects any non-empty result —
@@ -956,10 +956,10 @@ pub fn detect_unsupported_field_changes(
 fn push_field_diffs(table: &str, pf: &FieldSnapshot, cf: &FieldSnapshot, out: &mut Vec<String>) {
     let col = &cf.column;
     // type / nullable / default / max_length are handled by
-    // `detect_changes` as `AlterColumn*` ops in v0.4 — don't
-    // re-surface them here. The remaining items still need a
-    // dedicated slice (PK alters, CHECK alters, FK alters, Auto
-    // wrap/unwrap on existing columns).
+    // `detect_changes` as `AlterColumn*` ops — don't
+    // re-surface them here. The remaining items (PK alters, CHECK
+    // alters, FK alters, Auto wrap/unwrap on existing columns) have
+    // no op.
     if pf.primary_key != cf.primary_key {
         out.push(format!(
             "`{table}.{col}` primary_key changed: {} → {}",
@@ -1053,8 +1053,8 @@ pub struct RenderedBatch {
     pub deferred_fks: Vec<String>,
     /// Non-fatal advisories the writer surfaced during rendering —
     /// e.g. "MySQL has no partial-index syntax; emitted plain UNIQUE
-    /// INDEX, add an application-level uniqueness check". Issue #265
-    /// / T1.3. Empty when there's nothing to flag.
+    /// INDEX, add an application-level uniqueness check".
+    /// Empty when there's nothing to flag.
     pub warnings: Vec<String>,
     /// A SQLite table rebuild that runs after `immediate`, for a change
     /// the engine cannot `ALTER` in place.
@@ -1404,7 +1404,6 @@ pub(crate) fn declared_indexes(current: &SchemaSnapshot, table: &str) -> Vec<Str
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DefaultText {
     Translate,
-    // Engine v2's renderer, wired to the runner in a later phase 1 branch.
     #[cfg_attr(not(test), allow(dead_code))]
     AsWritten,
 }
@@ -2025,7 +2024,7 @@ fn render_changes_split_inner(
             // dialect's quoting, which they did not have: the literal
             // `"` here is a string delimiter on MySQL, so
             // `ALTER TABLE "post" RENAME TO "article"` is `ERROR 1064`,
-            // the same failure as #1461 in the `DropCheckConstraint`
+            // the same failure can hit the `DropCheckConstraint`
             // arm of this same match.
             //
             // Named rather than counted, because the count has now been
@@ -3223,7 +3222,7 @@ fn column_type_by_name(
     match super::snapshot::field_type_from_name(name) {
         Some(t) => dialect.column_type(t, max_length),
         // Unknown type string — fall through to upper-case (preserves
-        // pre-v0.38 behavior for any field type rustango doesn't model).
+        // behavior for any field type rustango doesn't model).
         None => name.to_uppercase(),
     }
 }
@@ -3959,10 +3958,9 @@ mod sql_type_tests {
     #[cfg(feature = "sqlite")]
     #[test]
     fn alter_column_max_length_is_a_no_op_on_sqlite() {
-        // #1220. This used to be `..._errors_on_sqlite`, asserting a
-        // rejection. SQLite gives `VARCHAR(n)` and `TEXT` the same
+        // SQLite gives `VARCHAR(n)` and `TEXT` the same
         // affinity and never enforces the length, so there is no DDL
-        // to emit and nothing to fail — refusing it failed a
+        // to emit and nothing to fail — refusing it would fail a
         // migration over a change that does nothing.
         let snap = empty_snap();
         let changes = vec![SchemaChange::AlterColumnMaxLength {
@@ -3981,7 +3979,7 @@ mod sql_type_tests {
         );
     }
 
-    // -------- CreateM2MTable (#559 tri-dialect) --------
+    // -------- CreateM2MTable (tri-dialect) --------
 
     fn make_create_m2m() -> Vec<SchemaChange> {
         vec![SchemaChange::CreateM2MTable {
@@ -4387,12 +4385,9 @@ mod sql_type_tests {
     /// MySQL renders `DROP INDEX <name> ON <table>` — the form it
     /// actually accepts.
     ///
-    /// This test replaces one that asserted the opposite. The old
-    /// `drop_index_mysql_rejects_until_variant_carries_table` pinned
-    /// the refusal as correct behaviour, so the bug in #1588 had a
-    /// green test defending it: `makemigrations` generated `DropIndex`
-    /// for every index of a dropped model, and the result was
-    /// un-appliable on MySQL straight out of the generator.
+    /// `DropIndex` must carry its table: MySQL needs it, and
+    /// `makemigrations` generates `DropIndex` for every index of a
+    /// dropped model.
     /// InnoDB builds `USING HASH` as a btree, so MySQL refuses it; PG builds it.
     #[cfg(feature = "mysql")]
     #[test]
@@ -4435,7 +4430,7 @@ mod sql_type_tests {
         );
     }
 
-    /// A migration file written before #1588 carries no `table`, and
+    /// A migration file may carry no `table`, and
     /// `#[serde(default)]` gives it an empty one. On MySQL that cannot
     /// be rendered, and the error has to name the file's problem rather
     /// than emit `ON ``` and let the server complain.

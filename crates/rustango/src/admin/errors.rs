@@ -376,7 +376,7 @@ mod tests {
         .into_response();
         let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
-        // Rendered by Tera now, which writes `'` as `&#39;`.
+        // Rendered by Tera, which writes `'` as `&#39;`.
         assert!(html.contains("x&#39;&lt;b&gt;"), "{html}");
     }
 

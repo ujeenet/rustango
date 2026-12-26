@@ -111,7 +111,7 @@ pub(crate) struct OAuthTokenForm {
 }
 
 /// Decode an `Authorization: Basic base64(client_id:client_secret)`
-/// header. Both halves are form-urlencoded (RFC 6749 §2.3.1, #1963).
+/// header. Both halves are form-urlencoded (RFC 6749 §2.3.1).
 /// `None` when it is missing or malformed.
 fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;

@@ -1,7 +1,7 @@
 //! `edit-tenant` — change a tenant's routing and display config.
 //!
-//! The console has edited these since v0.25; the CLI could not, so moving
-//! a tenant to a new hostname or rotating its credential meant a browser.
+//! The console edits these, and without a CLI verb, moving
+//! a tenant to a new hostname or rotating its credential would need a browser.
 //!
 //! The work is in [`crate::tenancy::org_edit`], which both surfaces call:
 //! the write has to be followed by dropping the cached `Org` and, only on

@@ -495,7 +495,7 @@ fn settings_backend(s: &crate::config::CacheSettings) -> Result<SettingsBackend<
 }
 
 /// Build a [`BoxedCache`] from a loaded
-/// [`crate::config::CacheSettings`] section (#87 wiring, v0.29).
+/// [`crate::config::CacheSettings`] section.
 ///
 /// Backend selection from `s.backend`:
 /// - `"memory"` (default) / unset → [`InMemoryCache`]

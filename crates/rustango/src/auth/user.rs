@@ -86,11 +86,11 @@ pub struct User {
     )]
     #[rustango(verbose_name = "Data")]
     pub data: serde_json::Value,
-    /// Timestamp of the last password rotation (v0.28.4, #77).
+    /// Timestamp of the last password rotation.
     /// Set on every reset / change-password verb. Sessions whose
     /// `iat` is strictly less than this value are rejected by
     /// `validate_session`. `None` for accounts that haven't
-    /// rotated since v0.28.4 — those sessions stay valid until
+    /// rotated — those sessions stay valid until
     /// they expire normally.
     #[rustango(
         help_text = "When the password last changed. Security: sessions issued before it are refused."

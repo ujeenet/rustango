@@ -1,9 +1,7 @@
 //! `PoolTx` + `transaction_pool` user-facing helper.
 //!
-//! Extracted from `executor/mod.rs` as part of #116 step 4. The per-
-//! backend `*_tx` operations (`insert_tx`, `update_tx`, …) and
-//! `atomic()` consume `PoolTx`; they still live in `mod.rs` for now
-//! and will move into `pool/tx`-shaped modules in a later step.
+//! The per-backend `*_tx` operations (`insert_tx`, `update_tx`, …) and
+//! `atomic()` consume `PoolTx`.
 
 use super::{Dialect, ExecError};
 use crate::sql::{Pool, PoolId};

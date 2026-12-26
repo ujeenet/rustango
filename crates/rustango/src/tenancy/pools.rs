@@ -1179,7 +1179,7 @@ impl<DB: TenantDb> TenantPools<DB> {
 
     /// Read access to the current config. Used by `Server::Builder`
     /// to decide whether to call [`Self::prewarm_database_tenants`]
-    /// on boot. (#60, v0.27.7)
+    /// on boot.
     #[must_use]
     pub fn pool_config(&self) -> &TenantPoolsConfig {
         &self.config
@@ -1838,7 +1838,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// pool. The scoped pool bakes `search_path` into its
     /// connect options, so a tenant whose `schema_name` changed would
     /// otherwise keep being served a pool pointing at the old schema —
-    /// a cross-tenant read, and the exact failure #1224 was about.
+    /// a cross-tenant read.
     pub async fn invalidate(&self, slug: &str) {
         drop(self.take_cached(slug).await);
     }
@@ -2000,8 +2000,8 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     ///
     /// Here for the same reason as `decommission`: it is the same
     /// erasure, and a surface that can invalidate pools is one that can
-    /// warm them. Without it `prewarm-pools` stays command-line only,
-    /// which is the gap #1341 is about.
+    /// warm them. Without it `prewarm-pools` would be command-line only,
+    /// out of reach of a UI.
     fn prewarm<'a>(
         &'a self,
     ) -> std::pin::Pin<
@@ -2250,7 +2250,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             return Ok(pool);
         }
         // Cache miss — instrument so the cold path is visible in
-        // tracing output. (#60, v0.27.7)
+        // tracing output.
         let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pool_init", slug = %org.slug, mode = "database");
         // `.instrument`, not `enter()`: a guard held across `.await`
         // tags other tasks' events with this tenant.
@@ -2391,8 +2391,8 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// The tenant's pool for manage verbs: [`Self::scoped_pool`], but a
-    /// SQLite file is opened with `mode=rw`, which never creates it (#2393,
-    /// #2569), a schema tenant logs in as the registry, not its role, so
+    /// SQLite file is opened with `mode=rw`, which never creates it,
+    /// a schema tenant logs in as the registry, not its role, so
     /// verbs can change its tables, and a tenant in maintenance is reached.
     /// `true` when the pool is this call's own, to close.
     pub(crate) async fn operator_pool_dyn(
@@ -2547,7 +2547,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// are not pre-warmed.
     ///
     /// Failures on individual tenants don't abort the rest — the
-    /// returned report counts successes / failures. (#60, v0.27.7)
+    /// returned report counts successes / failures.
     ///
     /// # Errors
     /// Returns [`TenancyError`] only for the registry-side `Org`
@@ -4920,7 +4920,7 @@ mod tests {
         assert!(c.database_pool_max_connections >= 1);
     }
 
-    // v0.27.7 — guard the new pool-timeout fields'
+    // Guard the pool-timeout fields'
     // backward-compatible defaults. Pre-warm must default off so
     // upgrading apps don't add boot-time latency surprise; min
     // connections must default 0 so existing pools don't get

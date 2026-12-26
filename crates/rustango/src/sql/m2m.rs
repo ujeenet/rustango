@@ -25,15 +25,11 @@
 //! let has = post.tags_m2m().contains(42, &pool).await?;
 //! ```
 //!
-//! ## Backend coverage (v0.43 bare-name)
+//! ## Backend coverage
 //!
-//! Each CRUD method now ships under a **bare name** (`all`, `add`,
+//! Each CRUD method ships under a **bare name** (`all`, `add`,
 //! `remove`, `set`, `clear`, `contains`) that takes a `&Pool` and
 //! dispatches per-backend through [`crate::sql::Pool`].
-//!
-//! The pre-#891 `&PgPool`-typed wrappers (`fn all(&self, &PgPool)`
-//! etc.) have been removed; the v0.34-era source-compat window
-//! lapsed when v0.35 shipped the tri-dialect Pool.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};

@@ -61,7 +61,7 @@ impl std::error::Error for UnsavedRow {}
 
 /// Server-assigned primary key wrapper. See module docs.
 ///
-/// JSON shape (REST-friendly, since v0.29): `Auto::Set(v)` serializes
+/// JSON shape (REST-friendly): `Auto::Set(v)` serializes
 /// as the bare inner value (`42`); `Auto::Unset` serializes as JSON
 /// `null`. Mirrors how `ForeignKey<T, K>` lowers to its bare PK on
 /// the wire. Deserialize is symmetric — accepts either the bare
@@ -100,9 +100,8 @@ where
 {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         // Three accepted shapes (Auto::Unset is normalized from the
-        // first two; the third is the v0.28 tagged-enum kept for
-        // backwards compat with payloads minted before the wire
-        // shape flipped):
+        // first two; the third is the older tagged-enum kept for
+        // backwards compat with payloads minted with that shape):
         //   1. Bare value:         42                  -> Set(42)
         //   2. Bare null:          null                -> Unset
         //   3. Legacy tag enum:    {"Set": 42} | "Unset"
@@ -252,7 +251,7 @@ where
     }
 }
 
-// ---- MySQL Decode/Type for Auto<T> (v0.23.0-batch22) ----
+// ---- MySQL Decode/Type for Auto<T> ----
 //
 // Mirror of the Postgres impls above so `#[derive(Model)]` types
 // with `Auto<T>` PKs satisfy `FromRow<MySqlRow>` (the macro-emitted
@@ -261,7 +260,7 @@ where
 // `BIGINT AUTO_INCREMENT` resolves to `BIGINT`, same as PG.
 
 // Decoded through `FlatScalar`, which owns the MySQL cell rules
-// (a `Uuid` is `CHAR(36)` text there, #1733).
+// (a `Uuid` is `CHAR(36)` text there).
 #[cfg(feature = "mysql")]
 impl<'r, T: super::FlatScalar> sqlx::Decode<'r, sqlx::MySql> for Auto<T> {
     fn decode(
@@ -368,7 +367,7 @@ mod tests {
         assert_eq!(back, Auto::Unset);
     }
 
-    /// The wire shape since v0.29: bare value, no enum tag.
+    /// The wire shape: bare value, no enum tag.
     #[test]
     fn serialize_set_emits_bare_value() {
         assert_eq!(serde_json::to_string(&Auto::Set(42_i64)).unwrap(), "42");
@@ -396,7 +395,7 @@ mod tests {
         );
     }
 
-    /// Backwards compat: the v0.28 tagged-enum shape still parses.
+    /// Backwards compat: the older tagged-enum shape still parses.
     #[test]
     fn deserialize_accepts_legacy_tagged_enum() {
         assert_eq!(

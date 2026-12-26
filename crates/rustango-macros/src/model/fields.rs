@@ -159,8 +159,7 @@ pub(crate) struct FkRelation {
     pub(crate) nullable: bool,
     /// `#[rustango(related_name = "...")]` per-FK reverse-accessor
     /// override. When set, the reverse helper picks this name instead
-    /// of `default_related_name` / `<child_snake>_set`. Follow-up to
-    /// #816 (issue's "Related" note re: per-FK override).
+    /// of `default_related_name` / `<child_snake>_set`.
     pub(crate) related_name: Option<String>,
 }
 
@@ -323,8 +322,8 @@ pub(crate) fn collect_fields(
                 });
             }
             if info.default_uuid_v7 {
-                // Rust-side UUIDv7 generation (issue #823, Eloquent
-                // `HasUuids`). Auto::Unset → fill with `Uuid::now_v7()`
+                // Rust-side UUIDv7 generation (Eloquent `HasUuids`).
+                // Auto::Unset → fill with `Uuid::now_v7()`
                 // and bind; Auto::Set → bind the user's value. The
                 // column is ALWAYS present in the INSERT statement —
                 // no RETURNING / no DB DEFAULT needed.
@@ -356,9 +355,8 @@ pub(crate) fn collect_fields(
                 // statement that changes it — so every insert relying
                 // on that default wrote the legacy shape forever, while
                 // the migrate sweep converted the rows around it. The
-                // column went permanently mixed and `ORDER BY` inverted
-                // the admin audit log (#1616 rework review,
-                // correctness-001 / dialects-005 / security-002).
+                // column goes permanently mixed and `ORDER BY` inverts
+                // the admin audit log.
                 //
                 // Binding it here makes the stale default unreachable
                 // rather than trying to migrate it: the timestamp comes
@@ -551,7 +549,7 @@ pub(crate) struct FieldInfo<'a> {
     from_row_init: TokenStream2,
     /// Variant of [`Self::from_row_init`] that reads the column via
     /// `format!("{prefix}__{col}")` so a model can be decoded out of
-    /// the aliased columns of a `JOINed` row. Drives slice 9.0d's
+    /// the aliased columns of a `JOINed` row. Drives the
     /// `Self::__rustango_from_aliased_row(row, prefix)` per-Model
     /// helper that `select_related` calls when stitching loaded FKs.
     from_aliased_row_init: TokenStream2,
@@ -608,7 +606,7 @@ pub(crate) struct FieldInfo<'a> {
     /// `Some` when this column was marked
     /// `#[rustango(generated_as = "EXPR")]`. The macro skips it from
     /// every INSERT and UPDATE path; the database recomputes the
-    /// value from `EXPR`. Backlog item #35.
+    /// value from `EXPR`.
     generated_as: Option<String>,
     /// `true` when this column was marked
     /// `#[rustango(default_uuid_v7)]`. Routes `collect_fields` to
@@ -620,7 +618,7 @@ pub(crate) struct FieldInfo<'a> {
     /// `Some` when this FK field carried `#[rustango(related_name =
     /// "...")]`. Threaded into [`FkRelation::related_name`] and
     /// consumed by [`reverse_helper_tokens`] to override the default
-    /// `<child_snake>_set` accessor name. Follow-up to #816.
+    /// `<child_snake>_set` accessor name.
     related_name: Option<String>,
 }
 

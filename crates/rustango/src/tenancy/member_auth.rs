@@ -1076,12 +1076,10 @@ pub(crate) async fn tenant_user(pool: &Pool, id: i64) -> Option<User> {
 /// path is honored, else fall back to `landing`.
 ///
 /// Delegates to `auth_decorators::safe_next`, the one hardened copy of
-/// this rule. The hand-rolled version here checked `starts_with('/')`
-/// and `!starts_with("//")` and accepted `/\evil.example/x`, which a
-/// browser rewrites to `//evil.example/x` — and the result goes
-/// straight into `LOCATION` via `redirect_with_cookie`. Found by the
-/// ratchet added with the #1526 re-fix; the review of PR #1604 caught
-/// the two sibling copies and missed this one.
+/// this rule. A check of only `starts_with('/')` and `!starts_with("//")`
+/// would accept `/\evil.example/x`, which a browser rewrites to
+/// `//evil.example/x`, and the result goes straight into `LOCATION` via
+/// `redirect_with_cookie`.
 fn safe_landing(next: Option<&str>, landing: &str) -> String {
     next.and_then(crate::auth::decorators::safe_next)
         .unwrap_or_else(|| landing.to_owned())

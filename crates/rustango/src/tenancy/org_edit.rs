@@ -1,7 +1,7 @@
 //! Changing a tenant's routing and display config, from either surface.
 //!
-//! The console has edited these since v0.25. The CLI could not, so a
-//! host-pattern change or a credential rotation meant a browser.
+//! The console and the CLI both edit these, so a host-pattern change or a
+//! credential rotation does not require a browser.
 //!
 //! ## Why this is not just an UPDATE
 //!

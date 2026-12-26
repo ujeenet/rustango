@@ -26,7 +26,7 @@ use super::{Bodies, PaginationStyle, ViewSet, WriteAction};
 use crate::core::{FieldType, WriteKind};
 use crate::forms::{absent_is_missing, absent_takes_default, Encoding};
 
-/// A write that hits a unique key answers 409 (`write_failure`, #2164).
+/// A write that hits a unique key answers 409 (`write_failure`).
 fn conflict() -> Response {
     Response::new("conflicts with an existing row")
 }
@@ -358,9 +358,8 @@ impl ViewSet {
         // `tenancy`-only build does not serve — the inverse of the
         // bug being fixed.
         //
-        // The ViewSet has served QUERY since #1112 and the spec never
-        // mentioned it, so every generated SDK, gateway and contract
-        // test was blind to it.
+        // The ViewSet serves QUERY, so the spec must list it, or generated
+        // SDKs, gateways and contract tests are blind to it.
         #[cfg(feature = "admin")]
         if self.openapi_query {
             // `parse_query_body_params` collapses the body to
@@ -1518,8 +1517,8 @@ mod tests {
         assert_eq!(snake("post"), "post");
     }
 
-    /// The ViewSet has mounted QUERY since #1112 and the spec
-    /// never said so, so no generated client could reach it.
+    /// The ViewSet mounts QUERY, and a spec that omits it leaves
+    /// generated clients unable to reach it.
     /// The default must stay 3.1.0-compatible: the QUERY operation is
     /// opt-in because emitting it forces the whole document to 3.2.0,
     /// which a 3.1-pinned generator rejects outright.

@@ -514,7 +514,7 @@ pub enum StorageMode {
 #[text_enum(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BackendKind {
-    /// Postgres — the v0.5+ default. Supports schema-mode + database-mode.
+    /// Postgres — the default. Supports schema-mode + database-mode.
     #[default]
     #[text_enum(alias = "pg", alias = "postgresql")]
     Postgres,

@@ -23,10 +23,10 @@
 
 use serde::{Deserialize, Serialize};
 
-// v0.45 — `SessionSecret` + `sign` were promoted to the
+// `SessionSecret` + `sign` live in the
 // crate-root `crate::auth::signed_cookie` module so the bare `admin` module can
 // reuse the same HMAC primitives without compiling in `tenancy`.
-// The re-exports below keep every pre-existing `crate::tenancy::session::SessionSecret`
+// The re-exports below keep every `crate::tenancy::session::SessionSecret`
 // caller working.
 pub use crate::auth::signed_cookie::{PasswordFingerprint, SessionSecret, SessionSecretError};
 
@@ -331,7 +331,7 @@ pub fn decode(secret: &SessionSecret, value: &str) -> Result<SessionPayload, Ses
     )?)
 }
 
-// `sign` moved to `crate::auth::signed_cookie` in v0.45 — `use` above.
+// `sign` lives in `crate::auth::signed_cookie` — `use` above.
 
 #[cfg(test)]
 mod tests {

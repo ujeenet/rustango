@@ -595,7 +595,7 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- purge-tenant (v0.6 step 6) ----------
+// ---------- purge-tenant ----------
 
 const PURGE_HELP: &str = "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
      HARD-DELETE. There is no undo and no backup is made: take one first.\n  \

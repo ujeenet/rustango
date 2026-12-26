@@ -256,7 +256,7 @@ pub enum SqlError {
         dialect: &'static str,
     },
 
-    /// A `JOIN LATERAL (...)` (Eloquent `joinLateral`, issue #828) was
+    /// A `JOIN LATERAL (...)` (Eloquent `joinLateral`) was
     /// emitted against a dialect without `LATERAL` support. PostgreSQL
     /// and MySQL ≥ 8.0.14 support it; SQLite does not. Rewrite as a
     /// correlated subquery / window function, or use a non-lateral
@@ -532,8 +532,8 @@ pub enum ExecError {
     #[non_exhaustive]
     MissingPrimaryKey { table: &'static str },
 
-    /// A polymorphic relation (generic FK / generic M2M, issues #818 /
-    /// #64) needed the owning model's `content_type_id`, but no
+    /// A polymorphic relation (generic FK / generic M2M)
+    /// needed the owning model's `content_type_id`, but no
     /// `rustango_content_types` row exists for `{table}`. Content types
     /// are normally auto-seeded at migrate time; run the contenttypes
     /// seed (or `migrate`) so the discriminator can be resolved.

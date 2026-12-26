@@ -774,7 +774,7 @@ impl JwtLifecycle {
     /// Verify an access token. Returns the claims on success, `None` if
     /// invalid, expired, blacklisted, or wrong type.
     ///
-    /// Async since v0.52 — the revocation check consults the
+    /// Async because the revocation check consults the
     /// [`crate::auth::jti_store::JtiStore`], which may be a durable backend.
     #[must_use]
     pub async fn verify_access(&self, token: &str) -> Option<JwtClaims> {
@@ -794,7 +794,7 @@ impl JwtLifecycle {
     /// Verify a refresh token. Returns the claims on success, `None` if
     /// invalid, expired, blacklisted, or wrong type.
     ///
-    /// Async since v0.52 — see [`Self::verify_access`].
+    /// Async — see [`Self::verify_access`].
     #[must_use]
     pub async fn verify_refresh(&self, token: &str) -> Option<JwtClaims> {
         let claims = refused_on_store_error(self.verify_token(token).await)?;
@@ -914,7 +914,7 @@ impl JwtLifecycle {
 
     /// Approximate number of currently blacklisted JTIs (for tests
     /// / monitoring). Stores that don't cheaply expose a count
-    /// (e.g. a Redis-backed [`JtiStore`]) return 0. v0.48.
+    /// (e.g. a Redis-backed [`JtiStore`]) return 0.
     #[must_use]
     pub async fn blacklist_size(&self) -> usize {
         self.jti_store().approx_size().await.unwrap_or(0)
@@ -1070,7 +1070,7 @@ impl JwtLifecycle {
 
     pub(crate) async fn is_blacklisted(&self, jti: &str) -> Result<bool, JtiStoreError> {
         // `JtiStore::is_used` doesn't filter by the entry's
-        // expiry the way the pre-v0.48 in-line map did. That's a
+        // expiry. That's a
         // tighter behaviour (a revoked-but-not-yet-pruned JTI stays
         // unusable for slightly longer), and harmless: the token
         // verify path rejects expired tokens before this check is

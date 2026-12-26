@@ -162,7 +162,7 @@ impl FormErrors {
 
     /// Drain every entry from `other` into `self`. Used by composable
     /// validation flows that aggregate per-field + cross-field errors
-    /// into one collection. #436.
+    /// into one collection.
     pub fn merge(&mut self, mut other: FormErrors) {
         for (field, msgs) in other.fields.drain() {
             self.fields.entry(field).or_default().extend(msgs);
@@ -675,12 +675,11 @@ pub(crate) fn collect_values_with(
 /// `auto_now_add` / `auto_now` columns are absent from every client
 /// payload, so a schema-driven writer omits them and the column default
 /// fires. That default cannot be trusted: on a SQLite database created
-/// before #1464 it is still `CURRENT_TIMESTAMP`, and `ALTER TABLE`
+/// before 0.57.5 it can still be `CURRENT_TIMESTAMP`, and `ALTER TABLE`
 /// there has no statement that can replace it. Its
 /// `YYYY-MM-DD HH:MM:SS` sorts below the canonical spelling, so a
 /// cursor keyed on such a column matches every row and serves page one
-/// forever — which is how this was found, in the commerce soak, after
-/// the derive macro's own INSERT path had already been fixed.
+/// forever.
 ///
 /// Separate from [`collect_values`] rather than a flag on it because
 /// the two differ on UPDATE: `auto_now` is restamped there and
@@ -1784,7 +1783,7 @@ mod dynamic_form_tests {
     }
 }
 
-// ============================================================ ModelForm (v0.17.0 J)
+// ============================================================ ModelForm
 
 /// Runtime ModelForm — parse a string-keyed payload into a typed
 /// `(columns, values)` pair against a `T: Model` schema, ready to feed
@@ -2483,7 +2482,7 @@ mod model_form_tests {
         }
     }
 
-    // ---- v0.49 — ModelForm field-include / field-exclude semantics ----
+    // ---- ModelForm field-include / field-exclude semantics ----
 
     /// `<Post as crate::core::Model>::SCHEMA` shorthand for the
     /// builder tests below.
@@ -2599,7 +2598,7 @@ mod model_form_tests {
         assert_eq!(form.included_field_names(), vec!["title", "body"]);
     }
 
-    // ---- #375 — prepare_save / PreparedSave (commit=False) ----
+    // ---- prepare_save / PreparedSave (commit=False) ----
 
     /// A form's database error shows no driver text; only `source()` has it.
     #[test]

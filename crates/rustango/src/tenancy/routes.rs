@@ -6,11 +6,11 @@
 //! user routes, but apps shipping to production want friendly URLs
 //! (`/login`, `/admin`) that match user expectations.
 //!
-//! **v0.29 default flip:** [`RouteConfig::default`] now
+//! [`RouteConfig::default`]
 //! returns the friendly preset (`/login`, `/admin`, `/audit`, …).
-//! Projects that need to keep the v0.28 `__`-prefixed paths must
+//! Projects that need the older `__`-prefixed paths must
 //! opt in via `RouteConfig::legacy()` or set the relevant fields
-//! manually. Migration: existing v0.28 deployments calling
+//! manually. Existing deployments calling
 //! `Default::default()` will see their admin/login URLs change
 //! shape — bookmarks and external integrations need updating.
 //!
@@ -51,10 +51,10 @@ pub(crate) const IMPERSONATION_TTL_ENV: &str = "RUSTANGO_OPERATOR_IMPERSONATION_
 pub struct RouteConfig {
     /// URL of the login form / submit endpoint, on both the
     /// tenant admin and the operator console. Default
-    /// `/login` (since v0.29; was `/__login` pre-flip).
+    /// `/login`.
     pub login_url: String,
     /// URL of the logout endpoint (POST) on both consoles.
-    /// Default `/logout` (since v0.29; was `/__logout` pre-flip).
+    /// Default `/logout`.
     pub logout_url: String,
     /// URL prefix for the per-tenant admin Router. Same value
     /// the `admin_prefix` template variable carries. The
@@ -62,23 +62,21 @@ pub struct RouteConfig {
     /// match between the tenant admin and operator console
     /// when impersonation is enabled, since the operator
     /// console builds the tenant-admin redirect URL from this
-    /// value. Default `/admin` (since v0.29; was `/__admin`).
+    /// value. Default `/admin`.
     pub admin_url: String,
     /// URL of the audit-log view inside the admin. Joined with
     /// `admin_url` in templates as
-    /// `{{ admin_prefix }}{{ audit_url }}`. Default `/audit`
-    /// (since v0.29; was `/__audit`).
+    /// `{{ admin_prefix }}{{ audit_url }}`. Default `/audit`.
     pub audit_url: String,
     /// URL prefix for embedded static assets (rustango.png,
     /// theme tokens) served for the operator console and
-    /// per-tenant admin. Default `/_static` (since v0.29; was
-    /// `/__static__`).
+    /// per-tenant admin. Default `/_static`.
     pub static_url: String,
     /// URL prefix for tenant brand asset serving fallback —
     /// `<brand_url>/{slug}/{filename}` resolves to the org's
     /// uploaded logo / favicon when the configured brand
     /// `Storage` doesn't expose direct URLs. Default
-    /// `/_brand` (since v0.29; was `/__brand__`).
+    /// `/_brand`.
     pub brand_url: String,
     /// URL of the self-serve change-password page on the tenant
     /// admin. GET renders a form (current password
@@ -86,7 +84,7 @@ pub struct RouteConfig {
     /// password and updates `rustango_users.password_hash`. The
     /// route lives outside [`Self::admin_url`] so it stays a
     /// distinct namespace from per-table admin routes. Default
-    /// `/change-password` (since v0.29; was `/__change-password`).
+    /// `/change-password`.
     pub change_password_url: String,
     /// The tenant user's two-factor (TOTP) page: set it up or turn it off.
     /// Reached before the console access check, like
@@ -100,7 +98,7 @@ pub struct RouteConfig {
     /// receive, so it instead 302s to this URL with a `?token=`
     /// query parameter, and the tenant admin sets a host-scoped
     /// cookie (no `Domain=`) which Chromium accepts. Default
-    /// `/_impersonation_handoff` (since v0.29).
+    /// `/_impersonation_handoff`.
     pub impersonation_handoff_url: String,
     /// Tenant-admin session lifetime. Default 7 days. Apps with
     /// tighter compliance requirements lower this; ones with
@@ -157,21 +155,21 @@ impl Default for RouteConfig {
 }
 
 impl RouteConfig {
-    /// Alias for [`RouteConfig::default`] since v0.29 — friendly
+    /// Alias for [`RouteConfig::default`] — friendly
     /// is now the default. Kept for source-compatibility with code
-    /// written against v0.28 that explicitly opted into
+    /// that explicitly opted into
     /// `friendly()`.
     #[must_use]
     pub fn friendly() -> Self {
         Self::default()
     }
 
-    /// Pre-v0.29 default — `/__login`, `/__admin`, `/__audit`,
+    /// The default before 0.29 — `/__login`, `/__admin`, `/__audit`,
     /// `/__static__`, `/__brand__`, `/__change-password`. Use
     /// when:
     /// - your app has user routes at `/admin` or `/login` that
     ///   would collide with the friendly defaults, OR
-    /// - you're upgrading a v0.28 deployment and want to preserve
+    /// - you're upgrading an older deployment and want to preserve
     ///   bookmarks / external integrations / SSO callback URLs
     ///   that point at the `__`-prefixed paths.
     ///
@@ -538,7 +536,7 @@ mod tests {
         );
     }
 
-    /// Since v0.29, `Default::default()` returns the
+    /// `Default::default()` returns the
     /// friendly preset. Apps that haven't opted into `.routes(...)`
     /// see `/login`, `/admin`, `/audit`, etc.
     #[test]
@@ -555,7 +553,7 @@ mod tests {
     }
 
     /// `friendly()` is now an alias for `default()` — same
-    /// shape, kept for source-compat with v0.28 code that
+    /// shape, kept for source-compat with code that
     /// explicitly opted in.
     #[test]
     fn friendly_is_alias_for_default() {
@@ -569,7 +567,7 @@ mod tests {
         assert_eq!(f.change_password_url, d.change_password_url);
     }
 
-    /// `legacy()` returns the pre-v0.29 `__`-prefixed shape.
+    /// `legacy()` returns the `__`-prefixed shape.
     /// Use when upgrading deployments that need to preserve
     /// bookmarks or external integrations.
     #[test]

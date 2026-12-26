@@ -141,7 +141,7 @@ pub(crate) fn load_related_impl_tokens(
         .collect()
 }
 
-/// Emit `impl FkPkAccess for #StructName` — slice 9.0e. Pattern-
+/// Emit `impl FkPkAccess for #StructName`. Pattern-
 /// matches `field_name` against the model's FK fields and returns
 /// the FK's stored PK as `i64`. Used by `fetch_with_prefetch` to
 /// group children by parent PK.
@@ -260,7 +260,7 @@ pub(crate) fn reverse_helper_tokens(
     if fk_relations.is_empty() {
         return Ok(TokenStream2::new());
     }
-    // Method-name resolution per FK (issue #816 + follow-up):
+    // Method-name resolution per FK:
     //   1. Field-level `#[rustango(related_name = "...")]` on the FK
     //      itself — wins over everything else.
     //   2. Container-level `default_related_name = "..."` on the
@@ -346,7 +346,7 @@ pub(crate) fn reverse_helper_tokens(
 /// Emit `{name}_pool` accessor + `set_{name}_for` setter for every
 /// `#[rustango(generic_fk(name, ct_column, pk_column))]` declaration.
 ///
-/// Closes #239 + #240 — `comment.content_object` /
+/// `comment.content_object` /
 /// `comment.content_object = post` ergonomics on top of the existing
 /// `GenericForeignKey { content_type_id, object_pk }` primitive.
 ///
@@ -525,7 +525,7 @@ fn through_checks(struct_name: &syn::Ident, rel: &M2MAttr, path: &syn::Path) -> 
 }
 
 /// Emit `<name>_m2m(&self) -> GenericM2MManager` inherent methods for
-/// every `#[rustango(generic_m2m(...))]` (polymorphic M2M, issue #818).
+/// every `#[rustango(generic_m2m(...))]` (polymorphic M2M).
 pub(crate) fn generic_m2m_accessor_tokens(
     struct_name: &syn::Ident,
     relations: &[GenericM2MAttr],

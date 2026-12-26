@@ -2,7 +2,7 @@
 //! "I just `cargo rustango new`'d" to "I have a tenant + an
 //! operator + a tenant superuser, ready to log in".
 //!
-//! Roadmap #2, v0.30.14. Replaces a 4-5 verb chain a new user
+//! Replaces a 4-5 verb chain a new user
 //! has to learn (`init-tenancy` → `migrate-registry` →
 //! `create-operator` → `create-tenant` → `create-superuser`)
 //! with a single conversational flow.

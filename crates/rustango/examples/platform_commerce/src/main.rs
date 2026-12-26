@@ -139,10 +139,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cache,
         )?)
         .with_health()
-        // #1409. This is the only correct place for the drain: before
-        // 0.57.5 `Cli::run` installed no graceful shutdown at all, so
-        // SIGTERM killed the process and anything written after `run()`
-        // never executed. `docker stop` sends SIGTERM.
+        // This is the only correct place for the drain: without a graceful
+        // shutdown, SIGTERM kills the process and anything written after
+        // `run()` never executes. `docker stop` sends SIGTERM.
         .on_shutdown(move || async move {
             tracing::info!("draining job queue before exit");
             drain.shutdown().await;

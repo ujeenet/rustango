@@ -64,11 +64,9 @@ pub(crate) struct ContainerAttrs {
     pub(crate) excludes: Vec<ExcludeAttr>,
     /// Composite (multi-column) FKs declared via
     /// `#[rustango(fk_composite(name = "…", to = "…", on = (…), from = (…)))]`.
-    /// Sub-slice F.2 of the v0.15.0 `ContentType` plan.
     pub(crate) composite_fks: Vec<CompositeFkAttr>,
     /// Generic ("any model") FKs declared via
     /// `#[rustango(generic_fk(name = "…", ct_column = "…", pk_column = "…"))]`.
-    /// Sub-slice F.4 of the v0.15.0 `ContentType` plan.
     pub(crate) generic_fks: Vec<GenericFkAttr>,
     /// Where this model lives in a tenancy deployment, declared via
     /// `#[rustango(scope = "registry")]` or `#[rustango(scope = "tenant")]`.
@@ -169,15 +167,14 @@ pub(crate) struct ContainerAttrs {
     /// When unset, `display_label_plural()` auto-suffixes `s`.
     pub(crate) verbose_name_plural: Option<String>,
     /// Eloquent-shape **global scopes** from `#[rustango(global_scope(name
-    /// = "...", apply = path::to::fn))]` — issue #820. Each entry pairs
+    /// = "...", apply = path::to::fn))]`. Each entry pairs
     /// a name (used by `QuerySet::without_global_scope`) with a
     /// `fn() -> WhereExpr` path that the macro emits into
     /// `ModelSchema::global_scopes`. Multiple attributes accumulate.
     pub(crate) global_scopes: Vec<GlobalScopeAttr>,
     /// Eloquent `hasManyThrough` / `hasOneThrough` declarations from
     /// `#[rustango(through(name, far, far_fk_column, intermediate,
-    /// intermediate_fk_column, intermediate_pk_column))]` — issue
-    /// [#817](https://github.com/ujeenet/rustango/issues/817). Each
+    /// intermediate_fk_column, intermediate_pk_column))]`. Each
     /// entry emits an inherent `<name>_through(&self)` accessor that
     /// returns a `QuerySet<Far>` filtered via a correlated subquery
     /// (`WHERE far_fk_column IN (SELECT intermediate_pk_column FROM
@@ -185,7 +182,6 @@ pub(crate) struct ContainerAttrs {
     pub(crate) through_relations: Vec<ThroughAttr>,
     /// Eloquent `whereHas` / `whereDoesntHave` declarations from
     /// `#[rustango(reverse_has(name, child, child_fk_column))]` —
-    /// issue [#830](https://github.com/ujeenet/rustango/issues/830).
     /// Each entry emits two associated functions on the parent —
     /// `<name>_exists_expr()` and `<name>_not_exists_expr()` —
     /// returning a `WhereExpr::Exists` / `WhereExpr::NotExists`
@@ -193,7 +189,7 @@ pub(crate) struct ContainerAttrs {
     /// drop the result into `QuerySet::where_raw(...)`.
     pub(crate) reverse_has_relations: Vec<ReverseHasAttr>,
     /// `#[rustango(generic_has(...))]` reverse generic-FK declarations —
-    /// issue #830. Each emits a `Model::generic_reverse_relations()`
+    /// each emits a `Model::generic_reverse_relations()`
     /// entry so the relation-existence family resolves polymorphic
     /// children by name.
     pub(crate) generic_has_relations: Vec<GenericHasAttr>,
@@ -209,8 +205,7 @@ pub(crate) struct GlobalScopeAttr {
     pub(crate) apply: syn::Path,
 }
 
-/// Parsed `#[rustango(through(...))]` declaration. Issue
-/// [#817](https://github.com/ujeenet/rustango/issues/817) — Eloquent
+/// Parsed `#[rustango(through(...))]` declaration, Eloquent
 /// `hasManyThrough` / `hasOneThrough` parity.
 ///
 /// `Country hasManyThrough Post via User` declares as:
@@ -267,8 +262,7 @@ pub(crate) struct ThroughAttr {
 }
 
 /// Parsed `#[rustango(reverse_has(name = "...", child = "...",
-/// child_fk_column = "..."))]` declaration. Issue
-/// [#830](https://github.com/ujeenet/rustango/issues/830) — Eloquent
+/// child_fk_column = "..."))]` declaration, Eloquent
 /// `whereHas` / `whereDoesntHave` parity.
 ///
 /// `Post hasMany Comment` declares as:
@@ -299,7 +293,7 @@ pub(crate) struct ThroughAttr {
 /// Post::objects().where_raw(Post::comments_not_exists_expr()).fetch(&pool)
 /// ```
 ///
-/// As with #817, all column / table identifiers are **SQL names**
+/// As with `through`, all column / table identifiers are **SQL names**
 /// (not Rust field names) so the substrate is independent of the
 /// outstanding multi-hop filter resolver gap. The emitted
 /// `Expr::OuterRef("…")` resolves to the outer queryset's table at
@@ -375,8 +369,8 @@ pub(crate) struct IndexAttr {
     /// the `USING` clause and the backend uses its own default
     /// (btree on every supported dialect).
     pub(crate) method: String,
-    /// Optional `WHERE <expr>` clause for partial indexes. Issue #265 /
-    /// T1.3. Set via `#[rustango(unique_when(columns = "...",
+    /// Optional `WHERE <expr>` clause for partial indexes.
+    /// Set via `#[rustango(unique_when(columns = "...",
     /// condition = "...", name = "..."))]`. `None` for plain indexes.
     pub(crate) where_clause: Option<String>,
     /// Covering-index columns (PG 11+ `INCLUDE (...)` clause).
@@ -408,8 +402,7 @@ pub(crate) struct ExcludeAttr {
 
 /// Parsed form of one `#[rustango(fk_composite(name = "audit_target",
 /// to = "rustango_audit_log", on = ("entity_table", "entity_pk"),
-/// from = ("table_name", "row_pk")))]` declaration. Sub-slice F.2 of
-/// the v0.15.0 `ContentType` plan — multi-column foreign keys live on
+/// from = ("table_name", "row_pk")))]` declaration. Multi-column foreign keys live on
 /// the model, not the field.
 pub(crate) struct CompositeFkAttr {
     /// Logical relation name (free-form Rust identifier).
@@ -424,8 +417,7 @@ pub(crate) struct CompositeFkAttr {
 
 /// Parsed form of one `#[rustango(generic_fk(name = "target",
 /// ct_column = "content_type_id", pk_column = "object_pk"))]`
-/// declaration. Sub-slice F.4 of the v0.15.0 `ContentType` plan —
-/// generic ("any model") FKs live on the model, not the field.
+/// declaration. Generic ("any model") FKs live on the model, not the field.
 pub(crate) struct GenericFkAttr {
     /// Logical relation name (free-form Rust identifier).
     pub(crate) name: String,
@@ -473,7 +465,7 @@ impl M2MThrough {
 }
 
 /// Parsed form of one `#[rustango(generic_m2m(...))]` declaration —
-/// polymorphic many-to-many (Eloquent `morphToMany`, issue #818). The
+/// polymorphic many-to-many (Eloquent `morphToMany`). The
 /// junction carries a `ContentType` discriminator so unrelated models
 /// share one pivot + related set.
 pub(crate) struct GenericM2MAttr {
@@ -642,8 +634,8 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
         // manual per-model annotation. Models that intentionally don't
         // want permission rows (registry-internal types, framework
         // tables operators shouldn't manage directly) opt out via
-        // `#[rustango(permissions = false)]`. v0.27.2 — fixes the
-        // out-of-the-box admin invisibility regression.
+        // `#[rustango(permissions = false)]`. Without the default, models are
+        // invisible in the admin out of the box.
         permissions: true,
         m2m: Vec::new(),
         generic_m2m: Vec::new(),
@@ -684,7 +676,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
             if meta.path.is_ident("table") {
                 let s: LitStr = meta.value()?.parse()?;
                 let name = s.value();
-                // v0.27.3 — macro-time guard against table names
+                // Macro-time guard against table names
                 // that compile but break SQL downstream. Hyphens are
                 // the common footgun: PostgreSQL accepts a quoted
                 // `"intermediate-region"` in CREATE TABLE, but the
@@ -889,7 +881,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
             }
             if meta.path.is_ident("default_order") {
                 // `#[rustango(default_order = "-created_at, status")]`
-                // — issue #291 / T2.5. Comma-separated list; `-prefix`
+                // Comma-separated list; `-prefix`
                 // means descending, `+prefix` or bare name means ascending.
                 // Per-query opt-in via `QuerySet::with_default_order()`.
                 let s: LitStr = meta.value()?.parse()?;
@@ -938,7 +930,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
             }
             if meta.path.is_ident("global_scope") {
                 // `#[rustango(global_scope(name = "active", apply =
-                //  path::to::fn))]` — issue #820. The apply function
+                //  path::to::fn))]`. The apply function
                 // path resolves at macro-expand time in the consumer's
                 // scope; the macro re-emits it verbatim into the
                 // `ModelSchema::global_scopes` slice literal.
@@ -1239,7 +1231,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 // `#[rustango(generic_has(name = "tags",
                 //  child = "Tag", ct_column = "content_type_id",
                 //  pk_column = "object_pk" [, self_pk_column = "id"]))]`
-                //  — issue #830, the reverse generic-FK (GFK) arm of the
+                //  the reverse generic-FK (GFK) arm of the
                 //  relation-existence family.
                 let span = meta.path.span();
                 let mut accessor_name: Option<String> = None;

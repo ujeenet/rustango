@@ -78,7 +78,7 @@ async fn record_event(
     // `CURRENT_TIMESTAMP` and `datetime('now')`.
     //
     // `detail` is a nullable TEXT column, so its NULL was never the
-    // #1450 case — text is what the old binder assumed.
+    // NULL-typing case: the binder types NULL as text.
     // `Order::assigned_picker_id` is the one that mattered.
     let mut event = ShipmentEvent {
         id: Auto::Unset,

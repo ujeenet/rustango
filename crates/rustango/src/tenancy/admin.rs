@@ -855,7 +855,7 @@ async fn handle_request<DB: TenantDb>(
             .await;
             return logout_response(routes, cookie_path);
         }
-        // v0.27.8 — end-impersonation routes. Recognized
+        // End-impersonation routes. Recognized
         // both with and without the configurable admin prefix
         // because the form action template emits the full path
         // (`{{ admin_prefix }}/__end-impersonation`) but a
@@ -887,7 +887,7 @@ async fn handle_request<DB: TenantDb>(
             }
         }
 
-        // v0.28.2 — self-serve change-password page. Lives
+        // Self-serve change-password page. Lives
         // outside `admin_url` so the prefix-strip logic below
         // doesn't rewrite the path before we get here. Requires
         // an authenticated session (handled above) — anonymous
@@ -1197,7 +1197,7 @@ async fn validate_session(
     // superuser. Re-check on every request that the operator still
     // exists, is active and has the same password.
     if let Some(operator_id) = payload.impersonated_by() {
-        // No `sid` means a pre-#2038 cookie that no logout can revoke.
+        // No `sid` means an older cookie that no logout can revoke.
         let Some(sid) = payload.sid.as_deref() else {
             return SessionCheck::Anonymous;
         };
@@ -1367,7 +1367,7 @@ async fn login_form(
     ctx.insert("theme_mode", theme_mode);
     let brand_css = super::branding::build_brand_css(org);
     ctx.insert("brand_css", &brand_css);
-    // v0.28.0 — login form action / static asset paths
+    // Login form action / static asset paths
     // come from RouteConfig so apps can flip to /login etc.
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
@@ -1885,7 +1885,7 @@ fn end_impersonation_response(cookie_path: &str, apex: &super::server::LinkApex)
     resp
 }
 
-// ---------- v0.28.2 self-serve change password ----------
+// ---------- self-serve change password ----------
 
 #[derive(serde::Deserialize)]
 struct ChangePasswordSubmitForm {
@@ -2519,25 +2519,25 @@ fn inner_admin_state(
         .tenant(org)
         // The tenancy session layer gates every route of this admin.
         .gated_upstream()
-        // v0.28.0 — pass the configurable admin prefix
+        // Pass the configurable admin prefix
         // through to the inner admin's chrome_context so
         // template hrefs resolve correctly under any mount.
         .admin_prefix(admin_url_prefix)
         // Configurable audit suffix — drives both route
         // registration and template hrefs. Friendly default
-        // (`/audit`) since v0.29 #85; legacy (`/__audit`)
+        // (`/audit`); legacy (`/__audit`)
         // available via `RouteConfig::legacy()`.
         .audit_url(audit_url)
         // Pass the framework's static-asset URL so
         // admin templates can resolve the favicon link.
         .static_url(static_url)
-        // v0.28.2 — surface the self-serve change-password
+        // Surface the self-serve change-password
         // page in the sidebar.
         .change_password_url(change_password_url)
         // Sidebar Logout posts here (the tenancy-layer logout route),
         // not the bare admin's `{prefix}/logout` which isn't mounted.
         .logout_url(logout_url);
-    // v0.27.8 — propagate the impersonation flag so chrome
+    // Propagate the impersonation flag so chrome
     // renders the banner + audit-log emit picks it up.
     if let Some(operator_id) = impersonated_by {
         builder = builder.impersonated_by(operator_id);
@@ -2866,7 +2866,7 @@ mod sanitize_next_tests {
             "javascript:1",
             // The browser strips TAB, CR and LF while parsing a URL
             // (WHATWG URL 4.1), so each of these leaves as the
-            // protocol-relative `//evil.example` (#1604 security-001).
+            // protocol-relative `//evil.example`.
             "/\x09/evil.example/x",
             "/\x0d/evil.example/x",
             "/\x0a/evil.example/x",

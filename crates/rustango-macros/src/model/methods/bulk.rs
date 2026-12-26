@@ -209,7 +209,7 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> (TokenStream2, TokenStream2) {
         ..
     } = *cx;
     let root = &cx.root;
-    // Tri-dialect `bulk_upsert` — issue #267 / T1.5. Always emitted
+    // Tri-dialect `bulk_upsert`. Always emitted
     // (no postgres-feature gate); routes through the existing
     // `bulk_insert_pool` + per-dialect conflict writer. Its columns come
     // from `__rustango_bulk_rows`, as `bulk_insert`'s do.

@@ -28,7 +28,7 @@ pub(crate) fn emit_aliased_row_helper_my(cx: &ModelCtx) -> TokenStream2 {
         ..
     } = *cx;
     let root = &cx.root;
-    // v0.23.0-batch8 — MySQL counterpart, gated through the
+    // MySQL counterpart, gated through the
     // cfg-aware macro_rules so PG-only builds expand to nothing.
     let from_aliased_row_inits_my = &fields.from_aliased_row_inits_my;
     quote! {

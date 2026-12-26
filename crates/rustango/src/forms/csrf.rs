@@ -109,7 +109,7 @@ pub struct CsrfConfig {
     pub header_name: String,
     /// `Secure` cookie attribute.
     ///
-    /// Defaults to `true` since v0.43 — the safe production default.
+    /// Defaults to `true` — the safe production default.
     /// Browsers will not send a `Secure` cookie over plain HTTP, so
     /// local development against `http://localhost:8080` needs an
     /// explicit opt-out:
@@ -212,9 +212,8 @@ impl Default for CsrfConfig {
 
 impl CsrfConfig {
     /// Opt out of the `Secure` cookie attribute for local HTTP
-    /// development. v0.43 — replaces the pre-v0.43 default of
-    /// `secure: false`, which made dev easy but silently shipped to
-    /// production unless the operator remembered to flip it.
+    /// development. A default of `secure: false` would make dev easy but
+    /// silently ship to production unless the operator remembered to flip it.
     #[must_use]
     pub fn allow_insecure_for_dev(mut self) -> Self {
         self.secure = false;
@@ -1149,7 +1148,7 @@ fn ensure_token_for(
 }
 
 /// Validate a server-rendered form POST. Returns `true` iff the Origin
-/// is the request's own Host (no trusted list; #1695) and
+/// is the request's own Host (no trusted list) and
 /// [`CSRF_COOKIE`] matches `submitted` (the `_csrf` field) in constant time.
 /// The request's scheme is unknown here, so a POST without an Origin is
 /// refused, as the layer refuses one over TLS.

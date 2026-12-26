@@ -142,7 +142,7 @@ pub struct Order {
     pub reference: String,
     pub customer_id: ForeignKey<Customer, i64>,
 
-    /// **The #1450 guard, and the most load-bearing field in this file.**
+    /// **Guards binding NULL into a nullable `bigint`, and is the most load-bearing field in this file.**
     ///
     /// `Option<ForeignKey<..>>` is a nullable `bigint`. Before 0.57.5,
     /// `SqlValue::Null` bound with a *text* type OID, so PostgreSQL
@@ -233,7 +233,7 @@ fn visible_only() -> rustango::core::WhereExpr {
 }
 
 /// Discount codes: scoped, soft-deleted and audited, so one model
-/// carries every write path #1675 fixed.
+/// carries every write path those three add.
 #[allow(dead_code)]
 #[derive(Model, Debug, Clone)]
 #[rustango(

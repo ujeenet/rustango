@@ -560,12 +560,9 @@ fn orders() -> Router {
 
 /// The same model with **no serializer** — the control for `/orders`.
 ///
-/// This route existed because it had to: until #1454 a serializer could
-/// not declare a foreign-key field at all, so a serializer-less ViewSet
-/// was the only way to reach the nullable-`bigint` binder from
-/// HTTP. It is kept now that `OrderSerializer` carries the FK, because
-/// the two together are what distinguish "the binder works" from "the
-/// serializer happens to hide the column".
+/// A serializer-less ViewSet is a second way to reach the
+/// nullable-`bigint` binder from HTTP, next to `OrderSerializer`.
+/// The two together distinguish "the binder works" from "the
 fn orders_raw() -> Router {
     ViewSet::for_model(Order::SCHEMA, ORDER_FIELDS)
         .permissions_for_model::<Order>()
@@ -710,9 +707,9 @@ async fn soak_info(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<ser
         "tenant": t.org.slug,
         "dialect": t.pool().dialect().name(),
         "version": env!("CARGO_PKG_VERSION"),
-        // #1456. A default here means the sizing never reached the
-        // pools, which is a connection-exhaustion outage waiting for
-        // the twentieth tenant rather than a cosmetic mismatch.
+        // A default here means the sizing never reached the pools, which
+        // is a connection-exhaustion outage waiting for the twentieth
+        // tenant rather than a cosmetic mismatch.
         "pool": {
             "max_connections": st.pool_cfg.database_pool_max_connections,
             "min_connections": st.pool_cfg.database_pool_min_connections,

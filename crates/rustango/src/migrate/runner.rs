@@ -1171,23 +1171,13 @@ pub fn render_changes_between(
 }
 
 // ====================================================================
-// `&Pool` file-based ledger runner — v0.23.0-batch12
+// `&Pool` file-based ledger runner
 // ====================================================================
 //
 // Bi-dialect counterpart to `migrate(&PgPool, dir)`. Same semantics
 // (skip already-applied migrations from the ledger, apply each in a
-// transaction by default), same default ledger table name. Skipped
-// in this batch:
-//
-// - Advisory locks. PG and MySQL emit different lock-name shapes
-//   (i64 vs string) and the bind needs per-backend dispatch — that's
-//   batch 13. Until then, concurrent `migrate` calls against the
-//   same DB can race; single-process bootstrap is safe.
-// - migrate_to / unapply / downgrade / migrate_dry_run —
-//   the harder direction-aware paths land in batch 13+ once the
-//   advisory lock dispatch is in place.
-// - Per-Builder customization on the `_pool` path. Default ledger
-//   only for batch 12.
+// transaction by default), same default ledger table name. Concurrent
+// runs are serialized by the migrate lock.
 
 /// Ensure the default ledger table (`__rustango_migrations__`) exists
 /// on either backend. Idempotent — re-running on an existing ledger
@@ -6176,7 +6166,7 @@ async fn apply_nonatomic_pool(
 }
 
 // ====================================================================
-// Direction-aware `_pool` runners — v0.23.0-batch14
+// Direction-aware `_pool` runners
 // ====================================================================
 //
 // `migrate_to` / `unapply` / `unapply_force` /

@@ -1456,7 +1456,7 @@ pub(crate) async fn remove_org_row(
 }
 
 /// Never `DROP SCHEMA … CASCADE` a reserved schema or one another tenant
-/// still uses: rows made before #2290 may share one. The checked name is
+/// still uses: older rows may share one. The checked name is
 /// what the drop takes.
 async fn refuse_shared_schema(
     registry: &crate::sql::Pool,

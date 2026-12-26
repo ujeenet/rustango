@@ -56,13 +56,10 @@ pub struct CustomerSerializer {
 
 /// `reference` → `ref_code`, and the foreign keys.
 ///
-/// The FK fields could not be declared here at all until #1454:
-/// `ForeignKey<T>` implemented none of `Deserialize`, `Default` or
-/// `OpenApiSchema`, and a serializer field must match its model field's
-/// type exactly — so there was no spelling that compiled, and the
-/// nullable-FK write path could only be reached through a
-/// serializer-less ViewSet. They now round-trip as their key, which is
-/// what a REST client sends.
+/// The FK fields round-trip as their key, which is what a REST client
+/// sends. A serializer field must match its model field's type exactly,
+/// so this needs `ForeignKey<T>` to implement `Deserialize`, `Default`
+/// and `OpenApiSchema`.
 #[derive(Serializer, serde::Deserialize, Default)]
 #[serializer(model = Order)]
 #[allow(dead_code)]
@@ -72,7 +69,7 @@ pub struct OrderSerializer {
     #[serializer(source = "reference")]
     pub ref_code: String,
     pub customer_id: ForeignKey<Customer, i64>,
-    /// The #1450 column, now reachable through a serializer.
+    /// A nullable FK, reachable through a serializer.
     #[serializer(source = "assigned_picker_id")]
     pub picker_id: Option<ForeignKey<StaffMember, i64>>,
     pub note: Option<String>,

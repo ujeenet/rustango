@@ -152,7 +152,7 @@ impl Dialect for Postgres {
     // `DROP CHECK` / `DROP FOREIGN KEY` and rejects `IF EXISTS` there;
     // SQLite has no `ALTER TABLE … DROP CONSTRAINT` at all and returns
     // `None`. These were the trait's default body until it became clear
-    // that defaulting to the PG form is what shipped #559 to MySQL.
+    // that defaulting to the PG form would send it to MySQL.
     fn drop_check_constraint_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String> {
         Some(format!(
             "ALTER TABLE {} DROP CONSTRAINT IF EXISTS {}",

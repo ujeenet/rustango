@@ -45,7 +45,6 @@ pub const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 /// forget they're impersonating, long enough for a debugging
 /// session. `RouteConfig::impersonation_ttl` sets it, and
 /// `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` overrides that on the server.
-/// (#78, v0.27.8)
 pub const IMPERSONATION_TTL_SECS: i64 = 60 * 60;
 
 /// Embedded brand image, served at `/__static__/rustango.png`.
@@ -303,7 +302,7 @@ mod tests {
         assert!(matches!(err, SessionError::WrongTenant));
     }
 
-    // v0.27.8 — impersonation cookie shape regression
+    // Impersonation cookie shape regression
     // tests. Pin the wire format so an upgrade can't silently
     // change `imp` semantics.
 
@@ -422,7 +421,7 @@ mod tests {
         assert!(matches!(err, SessionError::Expired));
     }
 
-    /// v0.28.4 — `iat` is set on every newly-minted payload.
+    /// `iat` is set on every newly-minted payload.
     #[test]
     fn new_payload_stamps_iat_at_construction_time() {
         let p = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());

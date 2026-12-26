@@ -2286,7 +2286,7 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    /// security-002 — parallel right credentials wait for each other;
+    /// Parallel right credentials wait for each other;
     /// in-flight successes never refuse one.
     #[tokio::test]
     async fn parallel_successes_are_never_refused() {
@@ -2307,7 +2307,7 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    /// security-002 — one wrong password among in-flight successes
+    /// One wrong password among in-flight successes
     /// counts once; it does not lock the account.
     #[tokio::test]
     async fn one_failure_in_a_good_burst_does_not_lock() {
@@ -2363,7 +2363,7 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    /// tests-001 — an attempt dropped while its runtime shuts down must
+    /// An attempt dropped while its runtime shuts down must
     /// not recurse through `Drop` (stack overflow).
     #[test]
     fn an_attempt_dropped_at_runtime_shutdown_does_not_recurse() {

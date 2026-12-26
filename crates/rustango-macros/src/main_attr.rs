@@ -15,7 +15,7 @@ pub(crate) fn expand_main(args: TokenStream2, item: TokenStream2) -> syn::Result
         ));
     }
 
-    // v0.31.1 (#4): hand-roll the tokio runtime instead of delegating
+    // Hand-roll the tokio runtime instead of delegating
     // to `#[tokio::main]`. Tokio's proc-macro internally emits
     // `::tokio::*` paths that resolve against the user crate's deps,
     // so calling it through the rustango re-export still requires the

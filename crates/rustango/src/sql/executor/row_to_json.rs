@@ -1,10 +1,8 @@
 //! Dynamic row-to-JSON decoders (`row_to_json` family) + tri-dialect
 //! `select_rows_as_json` / `select_one_row_as_json` entry points.
 //!
-//! Extracted from `executor/mod.rs` as part of #116 step 7. The
-//! schema-driven JSON decoders are consumed by the admin/viewset
-//! list/retrieve handlers + `contenttypes::fetch_row_as_json` —
-//! pulling them out drops 500 LOC from mod.rs.
+//! The schema-driven JSON decoders are consumed by the admin/viewset
+//! list/retrieve handlers + `contenttypes::fetch_row_as_json`.
 
 use super::{run_on, ExecError, RowRef, SqlExecutor};
 use crate::core::SelectQuery;

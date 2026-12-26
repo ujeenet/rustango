@@ -1,6 +1,6 @@
 //! `get_or_create` / `update_or_create` helpers.
 //!
-//! Extracted from `executor/mod.rs` as part of #116 step 2. Both
+//! Both
 //! helpers go through `FetcherPool::fetch` then either return
 //! the existing row or invoke the caller's `create_fn` / `update_fn`
 //! closure.

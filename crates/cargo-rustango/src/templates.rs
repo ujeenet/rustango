@@ -859,7 +859,7 @@ other tier needs it set (see `.env.example`).
 /// admin at every subdomain via host-based dispatch. Without Builder,
 /// the tenant template would scaffold a server that 404s on `/admin`
 /// because nothing wires the auto-admin or operator console in — the
-/// v0.8.1 Builder does that work.
+/// Builder does that work.
 ///
 /// Emits `src/main.rs` — the binary, which uses the library target
 /// written by [`lib_rs`].
@@ -1092,7 +1092,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 "##;
 
-// MANAGE_RS_TENANT removed in v0.16 — tenant projects now use the
+// Tenant projects use the
 // same single-binary `Cli::new().tenancy().run()` shape as every
 // other template; src/main.rs is the one entrypoint.
 

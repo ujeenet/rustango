@@ -221,9 +221,8 @@ impl ContentType {
     /// macro-emitted [`ModelShortcuts::all`](crate::orm::shortcuts::ModelShortcuts::all)
     /// (which returns unordered rows).
     ///
-    /// Renamed from `all` to `all_ordered` 2026-06-07 because the
-    /// macro now emits `Model::all` on every model (Eloquent bare-
-    /// name parity — see issue #893).
+    /// Named `all_ordered` because the macro emits `Model::all` on every
+    /// model.
     ///
     /// # Errors
     /// As [`Self::for_model`].
@@ -368,7 +367,7 @@ impl ContentType {
 
     /// [`Self::get_for_model`] keyed by a `&ModelSchema` instead of a
     /// generic `T` — used where the model type is only known at runtime
-    /// (e.g. the polymorphic-M2M manager, issue #818, resolves the
+    /// (e.g. the polymorphic-M2M manager resolves the
     /// owning model's content type from the schema it was built with).
     /// Cached, same as `get_for_model`.
     ///
@@ -491,8 +490,7 @@ where
 }
 
 /// "Generic foreign key" pair — a runtime pointer at any registered
-/// model's row, formed by `(content_type_id, object_pk)`. Sub-slice
-/// F.3 of the v0.15.0 ContentType plan.
+/// model's row, formed by `(content_type_id, object_pk)`.
 ///
 /// Models embed it as two plain columns plus this struct used at
 /// the API surface — there's no dedicated SQL type for "generic
@@ -563,7 +561,7 @@ impl GenericForeignKey {
     /// [`ContentType::by_id`] — returns `Ok(None)` when the
     /// ContentType catalog hasn't been seeded or the id is stale.
     ///
-    /// Issue #36 — the public entry point for callers that need the
+    /// The public entry point for callers that need the
     /// CT metadata (table name, app label, model name) before loading
     /// the related object.
     ///
@@ -577,7 +575,7 @@ impl GenericForeignKey {
     }
 
     /// Load the related object as a JSON map keyed by Rust field
-    /// names — issue #36. Equivalent to the Python `gfk.content_object`
+    /// names. Equivalent to the Python `gfk.content_object`
     /// descriptor, but since the target type is unknown at compile
     /// time we return a `serde_json::Value` (`Object` shape) instead
     /// of a typed `T: Model`.
@@ -955,7 +953,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 // index renderer in the migration system) is currently Postgres-only;
 // when index emission goes bi-dialect that block collapses too.
 
-// ============================================================ v0.34 bi-dialect
+// ============================================================ bi-dialect
 
 /// Bootstrap the `rustango_content_types` table against any
 /// rustango-supported backend. Dispatches the per-dialect DDL through

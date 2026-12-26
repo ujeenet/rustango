@@ -30,8 +30,8 @@ pub(super) fn parse_name_and_model_as(
 ) -> Result<(String, Option<String>, String), MigrateError> {
     let mut name: Option<String> = None;
     let mut model: Option<String> = None;
-    // Phase 2b of #145 — every `make:*` scaffolder emits `use rustango::…`
-    // in its template. A `rustango-orm` consumer (post-#144) needs the
+    // Every `make:*` scaffolder emits `use rustango::…`
+    // in its template. A `rustango-orm` consumer needs the
     // emit to read `use rustango_orm::…` instead. Default stays
     // `"rustango"` so today's invocations stay bit-identical.
     let mut crate_root: Option<String> = None;
@@ -599,7 +599,7 @@ pub struct {name};
 /// `Tenant` extractor instead of capturing a single pool at mount
 /// time. Required for tenancy projects.
 ///
-/// Since v0.30, `tenant_router` carries the full static-router builder
+/// `tenant_router` carries the full static-router builder
 /// chain (filter / search / ordering / pagination / permissions) so
 /// the scaffold demonstrates each knob, with `// uncomment to enable`
 /// markers next to each one.
@@ -627,7 +627,7 @@ pub(super) fn viewset_template_tenant(
 //! `{crate_root}::tenancy::extractors::Tenant`, so the same `router()` serves
 //! every tenant under their own subdomain / schema / database.
 //!
-//! Since v0.30, `tenant_router` carries the full static-router
+//! `tenant_router` carries the full static-router
 //! builder chain — filter_fields / search_fields / ordering /
 //! page_size / permissions_for_model all work in tenant mode too.
 
@@ -788,8 +788,7 @@ pub(super) fn make_api_routes_cmd<W: Write>(
         if a == "--tenant" || a == "--tenant-aware" {
             tenant_aware = true;
         } else if a == "--crate" {
-            // Phase 2b of #145 — same shape as `parse_name_and_model`
-            // gained earlier in this PR; default stays `"rustango"`.
+            // Same shape as `parse_name_and_model`; default stays `"rustango"`.
             let v = iter
                 .next()
                 .cloned()

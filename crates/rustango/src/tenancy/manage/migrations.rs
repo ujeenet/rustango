@@ -382,7 +382,7 @@ pub(super) async fn migrate_all_cmd<W: Write + Send, DB: TenantDb>(
     let mut help = false;
     let mut dry_run = false;
     let mut target: Option<&str> = None;
-    // v0.27.4 — `--fake <name>` backfills a ledger row
+    // `--fake <name>` backfills a ledger row
     // without running the migration SQL. Recovery path for the
     // "tables exist but ledger doesn't know" drift that surfaces
     // as `relation "X" already exists` (Postgres 42P07) on the

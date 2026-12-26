@@ -1325,7 +1325,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // ---- #87 wiring: from_settings ----
+    // ---- from_settings ----
 
     /// Memory backend captures sends so tests can assert on them.
     /// Other backends would either print to stdout or no-op, so
