@@ -8,7 +8,7 @@
 
 ![One Rust struct becomes a table, an admin page and a JSON API](https://raw.githubusercontent.com/ujeenet/rustango/main/docs/img/demo.gif)
 
-It runs on [axum](https://github.com/tokio-rs/axum) and [tokio](https://tokio.rs), with PostgreSQL, MySQL or SQLite. Your handlers stay plain axum handlers.
+It runs on [axum](https://github.com/tokio-rs/axum) and [tokio](https://tokio.rs), with PostgreSQL, MySQL or SQLite. Your handlers stay plain axum handlers. Already on [actix-web](https://actix.rs)? The ORM and migrations work there too; the admin and sign-in need axum. [Rustango with actix-web](https://github.com/ujeenet/rustango/blob/main/docs/actix-web.md).
 
 Rustango comes from years of building products with Laravel and Django. It brings that way of working to Rust: an ORM, migrations, an admin and sign-in that fit together from the first day, for a single app or a multi-tenant SaaS.
 
