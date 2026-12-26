@@ -674,3 +674,7 @@ cargo run -- repair-tenant globex                         # rewrites an old spel
 `repair-tenant` reads the row as raw text and only fixes a value that cannot
 be read, is an old spelling, or names another backend than the tenant's own
 database URL. It never moves a tenant to another mode or backend.
+
+On Postgres it also compares the mode you give with the row. `schema` is
+refused when the row has a `database_url`, and `database` is refused when it
+has none. The message names the mode that fits.
