@@ -132,23 +132,27 @@ impl ServerPlace {
         let port: u16 = port.parse().ok()?;
         let wait = super::db_identity::PROBE_TIMEOUT;
         #[allow(unreachable_patterns)]
-        let dialled: Pool = match pool {
+        let dialled: Option<Pool> = match pool {
             #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => crate::sql::PgPoolOptions::new()
-                .acquire_timeout(wait)
-                .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
-                .into(),
+            Pool::Postgres(p) => Some(
+                crate::sql::PgPoolOptions::new()
+                    .acquire_timeout(wait)
+                    .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
+                    .into(),
+            ),
             #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => crate::sql::MySqlPoolOptions::new()
-                .acquire_timeout(wait)
-                .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
-                .into(),
+            Pool::Mysql(p) => Some(
+                crate::sql::MySqlPoolOptions::new()
+                    .acquire_timeout(wait)
+                    .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
+                    .into(),
+            ),
             _ => {
                 let _ = (host, port, wait);
-                return None;
+                None
             }
         };
-        (Self::of_pool(&dialled).as_ref() == Some(self)).then_some(dialled)
+        dialled.filter(|p| Self::of_pool(p).as_ref() == Some(self))
     }
 }
 
