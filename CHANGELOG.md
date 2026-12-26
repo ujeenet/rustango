@@ -11,6 +11,17 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Upgrading a tenancy project on migrations engine v2 from a version before 0.96 failed: `dbmigrate apply` and the migration at start read the tenants before they added the new column `login_generation`.
 - An app started on a registry that is not migrated yet stops with "the registry database is older than this app: run `migrate`" (the new `TenancyError::RegistryBehind`). Before, it stopped or failed later with a database error about a missing column.
 - An old tenant row can say `postgres` on a SQLite or MySQL registry, and 0.99 refuses such a tenant. Migrating the tenants now corrects the row when the tenant's database URL is of the registry's kind. `repair-tenant` does so too; before, it refused.
+- Upgrading from 0.96–0.98 to 0.99.0 on migrations engine v2, with tenants that have a database login of their own: the first `dbmigrate apply`, or the migration at start, failed for each of them with "column made_by_app does not exist" and worked only the second time. It works the first time now.
+- `showmigrations`, `check` and `forget-pending` work on a registry that is not migrated yet.
+- Tenant jobs: a tenant whose database answers late no longer waits behind tenants whose database never answers. Its first job could wait a minute when many tenants were on a server that hangs. Now the two kinds wait in lines of their own, first come, first served.
+- SQLite: a job claim no longer fails when `migrate` adds columns to the job table under running workers. The connection was lost, and the job waited until its lock ran out.
+- MariaDB with `innodb_snapshot_isolation` on: the error 1020, "Record has changed since last read", counts as a lost conflict. `atomic_retry` runs the block again, an API answers 503 with `Retry-After`, and `atomic` knows that the server undid the whole block. Before, the error was a 500, and later statements of the block ran without a transaction.
+- A write whose audit row meets a deadlock, a lock timeout or a lost connection answers 503 and can be tried again, as when the write itself meets one. Before, it was a 500.
+- ViewSet: a create on a model with an object-permission hook or a queryset scope answers 503 when the database is away or the write lost a conflict, and 409 for a duplicate the database finds at commit. Before, both could be a 500.
+- A tenant setup hook that gives up on `create_database`, by a timeout or a `try_join!`, no longer leaves the database behind. The run waits for it and its rollback drops it. Before, a retry for the same tenant was refused until someone dropped it by hand.
+- `MediaManager::purge_orphans` keeps the row of an unconfirmed upload for 1 h 15 min, as `purge_pending` does. Before, a short age could remove the row while its upload URL still worked, and a file sent later was never cleaned up.
+- PostgreSQL: `migrate-tenant-storage --to schema` refuses a tenant whose database has tables in a schema besides `public`, and names it. Before, only `public` moved, the command reported success, and it told you to drop the old database with the rest still in it.
+- `testkit`: a test on MySQL or MariaDB that ends right after a failed write no longer hangs when its scratch database is dropped. The drop now ends the connections still open on it, as it does on PostgreSQL.
 
 ## [0.99.0] — 2026-12-24
 

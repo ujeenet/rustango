@@ -126,6 +126,16 @@ struct Env {
 
 impl Env {
     async fn new(backend: &Pool) -> Self {
+        let env = Self::empty(backend).await;
+        rustango::testkit::migrate_framework(&env.registry)
+            .await
+            .expect("framework tables");
+        write_migrations(&env.dir("good"));
+        env
+    }
+
+    /// A registry with no table yet, and no migration file.
+    async fn empty(backend: &Pool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(unused_mut))]
         let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
@@ -138,17 +148,12 @@ impl Env {
             _ => unreachable!("unhandled variant"),
         };
         let registry = Pool::connect(&url).await.expect("registry");
-        rustango::testkit::migrate_framework(&registry)
-            .await
-            .expect("framework tables");
-        let env = Self {
+        Self {
             url,
             registry,
             tmp,
             guards,
-        };
-        write_migrations(&env.dir("good"));
-        env
+        }
     }
 
     fn backend(&self) -> BackendKind {
@@ -453,6 +458,51 @@ fn write_migrations(dir: &Path) {
 }
 
 // ----------------------------------------------------------- scenarios
+
+/// `dbmigrate apply` opens each tenant before it changes the registry, so
+/// it reads the login of a tenant from a record without the new column.
+async fn a_tenant_with_its_own_login_upgrades_from_before_0_99(pool: &Pool) {
+    let name = "a_tenant_with_its_own_login_upgrades_from_before_0_99";
+    if Needs::TenantDatabases.unmet(pool, name).await {
+        return;
+    }
+    if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+        let v: Vec<(String,)> = rustango::sql::raw_query_pool("SELECT VERSION()", vec![], pool)
+            .await
+            .unwrap();
+        if v[0].0.contains("MariaDB") {
+            eprintln!("skipping `{name}`: engine v2 does not run on MariaDB");
+            return;
+        }
+    }
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::empty(pool).await;
+    let a = slug("up99");
+    env.clean(&[&a]).await;
+    env.run(&["dbmigrate", "apply"]).await.expect("registry");
+    env.add_server_as("main", None).await;
+    env.run(&[
+        "create-tenant",
+        &a,
+        "--mode",
+        "database",
+        "--server",
+        "main",
+    ])
+    .await
+    .expect("create the tenant");
+    for sql in [
+        "ALTER TABLE rustango_tenant_databases DROP COLUMN made_by_app",
+        "DELETE FROM __rustango_system_v2 WHERE app = 'rustango_tenancy_tenant_database_app'",
+    ] {
+        exec_text(&env.registry, sql).await;
+    }
+    let (done, out) = env.run_out(&["dbmigrate", "apply"]).await;
+    done.unwrap_or_else(|e| panic!("{e}\n{out}"));
+    assert_eq!(env.records(&a).await.len(), 1, "{out}");
+    env.clean(&[&a]).await;
+}
 
 /// The server admin drops the database and the login, then the record
 /// and the row; the CLI prints every step and the run records them.
@@ -1552,6 +1602,7 @@ tri_dialect_test! {
         operations_wait_for_each_other_and_the_record_goes_last,
         an_unreadable_tenant_url_blocks_the_drop,
         purge_drops_a_server_tenant_as_the_admin,
+        a_tenant_with_its_own_login_upgrades_from_before_0_99,
         purge_ends_the_tenants_sessions_on_other_pods,
     purge_reports_a_locked_database_and_runs_again,
         purge_wins_against_a_pod_that_reconnects,

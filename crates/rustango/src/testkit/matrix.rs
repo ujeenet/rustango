@@ -539,7 +539,7 @@ pub async fn drop_table(pool: &Pool, table: &str) {
 #[cfg(all(test, any(feature = "sqlite", feature = "tenancy")))]
 pub(crate) struct OwnDatabase {
     pub(crate) pool: Pool,
-    drop: Option<(String, String)>,
+    drop: Option<(String, String, String)>,
 }
 
 #[cfg(all(test, any(feature = "sqlite", feature = "tenancy")))]
@@ -582,7 +582,7 @@ impl OwnDatabase {
             .expect("a server backend");
         Self {
             pool: own,
-            drop: Some((admin_url, drop)),
+            drop: Some((admin_url, name.as_str().to_owned(), drop)),
         }
     }
 }
@@ -590,7 +590,7 @@ impl OwnDatabase {
 #[cfg(all(test, any(feature = "sqlite", feature = "tenancy")))]
 impl Drop for OwnDatabase {
     fn drop(&mut self) {
-        let Some((admin_url, sql)) = self.drop.take() else {
+        let Some((admin_url, name, sql)) = self.drop.take() else {
             return;
         };
         // Own thread and runtime: this may run inside a test's runtime or its unwind.
@@ -601,6 +601,7 @@ impl Drop for OwnDatabase {
                 .map_err(|e| e.to_string())?;
             rt.block_on(async {
                 let admin = Pool::connect(&admin_url).await.map_err(|e| e.to_string())?;
+                end_mysql_sessions(&admin, &name).await;
                 let res = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 admin.close().await;
                 res.map(drop).map_err(|e| e.to_string())
@@ -1128,6 +1129,28 @@ impl ScratchDb {
     }
 }
 
+/// PostgreSQL's `WITH (FORCE)` for MySQL and MariaDB. Their `DROP DATABASE`
+/// waits for an open transaction, and the drop blocks the test's runtime: a
+/// rollback still queued there would never be sent.
+async fn end_mysql_sessions(admin: &Pool, database: &str) {
+    if admin.dialect().kind() != crate::sql::DialectKind::Mysql {
+        return;
+    }
+    let sql = "SELECT CAST(ID AS SIGNED) FROM information_schema.PROCESSLIST WHERE DB = ?";
+    let open: Result<Vec<(i64,)>, _> =
+        crate::sql::raw_query_pool(sql, vec![database.into()], admin).await;
+    match open {
+        Ok(ids) => {
+            for (id,) in ids {
+                // One that ended by itself meanwhile is an error, and fine.
+                let _ =
+                    crate::sql::raw_execute_pool(&format!("KILL {id}"), Vec::new(), admin).await;
+            }
+        }
+        Err(e) => eprintln!("could not list the sessions on {database}: {e}"),
+    }
+}
+
 impl Drop for ScratchDb {
     fn drop(&mut self) {
         let (admin_url, name, url) = (self.admin_url.clone(), self.name.clone(), self.url.clone());
@@ -1156,6 +1179,7 @@ impl Drop for ScratchDb {
                     "DROP DATABASE IF EXISTS {}{force}",
                     dialect.quote_ident(&name)
                 );
+                end_mysql_sessions(&admin, &name).await;
                 let res = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 // Roles are server-wide; once the database is gone nothing holds them.
                 for role in roles {

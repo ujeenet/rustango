@@ -1529,7 +1529,7 @@ async fn migrate_and_activate<DB: TenantDb>(
         rep.step(ProvisionStep::Activate, Progress::Ok).await;
     }
     if let Some(ctx) = &setup {
-        ctx.keep();
+        ctx.keep().await;
     }
 
     Ok(ProvisionOutcome {
@@ -1658,7 +1658,7 @@ async fn undo_setup(
     ctx: &super::provision_hooks::ProvisionContext,
     rep: &Reporter<'_>,
 ) {
-    let undos = ctx.take_undos();
+    let undos = ctx.take_undos().await;
     if undos.is_empty() {
         return;
     }
@@ -4134,7 +4134,7 @@ pub async fn rerun_setup_in_run<DB: TenantDb>(
         rep.step(ProvisionStep::AppSetup, Progress::Started).await;
         match run_setup(pools, &org, None, true, &rep).await {
             Ok(ctx) => {
-                ctx.keep();
+                ctx.keep().await;
                 rep.step(ProvisionStep::AppSetup, Progress::Ok).await;
                 Ok(())
             }

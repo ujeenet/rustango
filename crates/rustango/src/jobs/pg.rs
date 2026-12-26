@@ -2622,8 +2622,10 @@ async fn pick_one(
         let mut conn = pool.acquire().await?;
         crate::sql::claim_on(&mut conn, &query(&Vec::new()), read).await?
     } else {
-        // A gated claim counts first, so SQLite takes the write lock at the start.
-        let mut tx = match crate::sql::begin_claim(pool, cluster.is_some()).await {
+        // A gated claim counts first and one of every column reads the catalog
+        // first, so SQLite takes the write lock at the start.
+        let reads_first = cluster.is_some() || claim == Claim::Any;
+        let mut tx = match crate::sql::begin_claim(pool, reads_first).await {
             Err(e) if lock_busy(&e) => return Ok((Pick::Busy, false)),
             tx => tx?,
         };
@@ -3972,6 +3974,35 @@ mod tests {
         .await;
         assert!(matches!(picked, Ok(Pick::Empty)));
         assert_eq!(reads, 0, "an idle poll read limits");
+    }
+
+    /// A claim of every column waits for another writer, as each claim does.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_claim_of_every_column_waits_for_a_writer() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Any;
+        impl Job for Any {
+            const NAME: &'static str = "test:any";
+            async fn run(&self) -> Result<(), JobError> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("q.db").display());
+        let pool = Pool::connect(&url).await.expect("pool");
+        PgJobQueue::ensure_table(&pool).await.expect("table");
+        let q = PgJobQueue::with_workers(pool.clone(), 0).allow_unregistered_dispatch();
+        q.enqueue(&Any, Dispatch::now()).await.expect("a job");
+        let writer = crate::sql::begin_claim(&pool, true).await.expect("begin");
+        let done = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            writer.commit().await.expect("commit");
+        });
+        let all = (QueueFilter::All, Skip(None));
+        let job = pick_one(&pool, "w", &TAKE, all.0, &all.1, Claim::Any).await;
+        assert!(matches!(job, Ok((Pick::Job(_), _))), "it did not wait");
+        done.await.expect("the writer");
     }
 
     /// A limited dispatch to a table without the gate is refused, never stored unlimited.

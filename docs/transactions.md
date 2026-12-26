@@ -253,8 +253,9 @@ A closure that ignores an error and returns `Ok` commits the rest of the block
 instead).
 
 Some errors end the whole transaction on the server: a MySQL deadlock (1213), a
-MySQL lock-wait timeout (1205) when the server rolls back on it, an SQLite
-automatic rollback, a lost connection. Every later ORM statement in the block,
+MySQL lock-wait timeout (1205) when the server rolls back on it, a row that
+changed since MariaDB took its snapshot (1020), an SQLite automatic rollback, a
+lost connection. Every later ORM statement in the block,
 and `atomic` itself, then returns `ExecError::AtomicAborted`. MariaDB reports a
 `nowait()` miss as 1205; with the default `innodb_rollback_on_timeout = OFF` it
 undoes only the statement.
@@ -313,7 +314,8 @@ atomic_retry(&pool, RetryOptions::new(3), |_tx| {
 ```
 
 - **What is retried:** a deadlock, a serialization failure, a MySQL lock-wait
-  timeout, a busy SQLite file, no free connection. `ExecError::is_transient()`
+  timeout, a row that changed since MariaDB took its snapshot (1020; on when
+  `innodb_snapshot_isolation` is), a busy SQLite file, no free connection. `ExecError::is_transient()`
   answers the same question in your own code. Every other error returns at once.
 - **Your own error:** show the retry where the database error is, with the
   `RetryError` trait below. An error that holds none is never run again.

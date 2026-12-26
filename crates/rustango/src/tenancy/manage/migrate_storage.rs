@@ -1135,6 +1135,23 @@ struct SchemaPlan {
     moves: Vec<String>,
 }
 
+/// The schemas besides `public` that hold something no extension owns.
+async fn schemas_beside_public(pool: &crate::sql::PgPool) -> Result<Vec<String>, TenancyError> {
+    Ok(crate::sql::sqlx::query_scalar(
+        "SELECT n.nspname::text FROM pg_namespace n \
+         WHERE n.nspname NOT IN ('public', 'information_schema') AND n.nspname !~ '^pg_' \
+           AND EXISTS (SELECT 1 FROM pg_depend d \
+             WHERE d.refclassid = 'pg_namespace'::regclass AND d.refobjid = n.oid \
+               AND d.deptype = 'n' \
+               AND NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.classid = d.classid \
+                               AND e.objid = d.objid AND e.deptype = 'e') \
+               AND d.classid <> 'pg_extension'::regclass) \
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
 /// The extensions it uses go back where the registry has them, or to
 /// `public`, and the registry gets any it lacks (#2210).
 async fn plan_into_schema(
@@ -1148,8 +1165,18 @@ async fn plan_into_schema(
         .max_connections(1)
         .connect(source_url)
         .await?;
+    let left_out = schemas_beside_public(&pool).await;
     let extensions = extensions_used_by(&pool, "public").await;
     pool.close().await;
+    let left_out = left_out?;
+    if !left_out.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "the tenant's database also has data in these schemas: {}; the move takes only \
+             `public`, so they would stay behind. Move their tables into `public`, or drop \
+             them if nothing needs them, then try again",
+            left_out.join(", ")
+        )));
+    }
     let extensions = extensions?;
     let mut create = Vec::new();
     let mut creating = Vec::new();

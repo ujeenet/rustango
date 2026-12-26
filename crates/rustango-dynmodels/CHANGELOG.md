@@ -3,6 +3,13 @@
 All notable changes to `rustango-dynmodels`. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crate has its own version number.
 
+## [0.1.1] — 2026-12-25
+
+### Fixed
+
+- Two workers that start the same `CsvImport` with `resume_as` at one moment no longer save its first rows twice. The
+  later one gets `DynModelError::Busy`.
+
 ## [0.1.0] — 2026-12-24
 
 The first version as a crate of its own. It needs rustango 0.99.

@@ -55,13 +55,16 @@ fail-fast = false
 failure-output = "immediate-final"
 
 # These fail when something else keeps the machine busy: they check how soon a
-# job starts, and which error belongs to a query that ended 10 ms ago. Each
-# takes every slot, so it runs alone, as with one thread.
+# job starts, which error belongs to a query that ended 10 ms ago, and that a
+# heavy query ends within its limit. Each takes every slot, so it runs alone,
+# as with one thread.
 [[profile.live.overrides]]
 filter = """
 binary(=query_spans_live)
 | test(/::silent_tenants_hold_no_other_tenant$/)
+| test(/::late_tenant_passes_the_silent_ones$/)
 | test(/::jobs_run_on_while_the_registry_hangs$/)
+| test(/::a_slow_answer_ends_on_the_server$/)
 """
 threads-required = "num-test-threads"
 

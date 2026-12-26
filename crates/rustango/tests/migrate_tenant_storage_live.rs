@@ -1253,6 +1253,45 @@ async fn migrate_into_an_existing_schema_is_refused_up_front() {
     pool.close().await;
 }
 
+/// Only `public` moves, so data in another schema is named and refused, not
+/// left in a database the operator is then told to drop. An extension's own
+/// schema and an empty one are no reason to refuse.
+#[tokio::test]
+async fn a_move_into_a_schema_refuses_data_beside_public() {
+    let _g = live_lock().lock().await;
+    if pool().await.is_none() || !has_pg_dump() {
+        eprintln!("skipping: DATABASE_URL or pg_dump missing");
+        return;
+    }
+    let (registry, pool) = private_registry("rustango_beside_reg").await;
+    let src = ScratchDb::create(
+        &std::env::var("DATABASE_URL").unwrap(),
+        "rustango_beside_src",
+    )
+    .await;
+    let src_pool = PgPool::connect(src.url()).await.unwrap();
+    for sql in [
+        "CREATE TABLE rustango_users (id BIGSERIAL PRIMARY KEY)",
+        "CREATE SCHEMA empty_one",
+        "CREATE SCHEMA ext",
+        "CREATE EXTENSION citext SCHEMA ext",
+        "CREATE SCHEMA reporting",
+        "CREATE TABLE reporting.sales (id INT)",
+    ] {
+        sqlx_exec(&src_pool, sql).await;
+    }
+    src_pool.close().await;
+    movable_tenant(&pool, "beside", src.url()).await;
+    let pools = TenantPools::new(pool.clone());
+    let err = move_into_schema(&pools, registry.url(), "beside", "beside_s")
+        .await
+        .expect_err("data would stay behind");
+    assert!(err.contains("these schemas: reporting;"), "{err}");
+    assert!(org_row(&pool, "beside").await.active, "left inactive");
+    assert!(!schema_exists(&pool, "beside_s").await);
+    pool.close().await;
+}
+
 /// Without the client tools the move is refused while the tenant is online.
 #[tokio::test]
 async fn a_move_without_pg_dump_is_refused_while_online() {

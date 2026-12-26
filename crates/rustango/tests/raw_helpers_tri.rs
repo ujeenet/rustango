@@ -323,6 +323,53 @@ async fn a_lost_block_runs_again_and_commits_once(pool: &Pool) {
     assert_eq!(bodies(pool).await, ["hot", "run 3"]);
 }
 
+/// PG and a MariaDB with `innodb_snapshot_isolation` refuse to change a row
+/// newer than the snapshot, and undo the whole transaction.
+async fn a_row_changed_since_the_snapshot_restarts_the_block(pool: &Pool) {
+    let maria = "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'";
+    let refuses = match kind(pool) {
+        DialectKind::Postgres => true,
+        DialectKind::Mysql => {
+            let v: Vec<(String, String)> = raw_query_pool(maria, vec![], pool).await.unwrap();
+            !v.is_empty()
+        }
+        _ => false,
+    };
+    if !refuses {
+        return;
+    }
+    add(pool, "hot").await.unwrap();
+    let p = impatient(pool).await;
+    if kind(&p) == DialectKind::Mysql {
+        let on = "SET SESSION innodb_snapshot_isolation = ON";
+        raw_execute_pool(on, vec![], &p).await.unwrap();
+    }
+    let runs = Arc::new(AtomicU32::new(0));
+    atomic_retry(&p, quick(3), |_tx| {
+        let (p, other, runs) = (p.clone(), pool.clone(), runs.clone());
+        Box::pin(async move {
+            let run = runs.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(count(&p, Note::objects()).await, 1);
+            add(&p, "early").await?;
+            let touch = "UPDATE rawh_note SET n = n + 1 WHERE body = 'hot'";
+            if run == 1 {
+                raw_execute_pool(touch, vec![], &other).await?;
+            }
+            let r = raw_execute_pool(touch, vec![], &p).await;
+            if run == 1 {
+                assert!(r.as_ref().unwrap_err().is_transient(), "{r:?}");
+                let late = add(&p, "late").await;
+                assert!(matches!(late, Err(ExecError::AtomicAborted)), "{late:?}");
+            }
+            r
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert_eq!(bodies(pool).await, ["early", "hot"]);
+}
+
 async fn the_attempts_are_bounded(pool: &Pool) {
     add(pool, "hot").await.unwrap();
     let p = impatient(pool).await;
@@ -755,6 +802,7 @@ tri_dialect_test! {
         a_skipped_insert_has_no_id,
         an_insert_in_a_block_rolls_back_alone,
         a_lost_block_runs_again_and_commits_once,
+        a_row_changed_since_the_snapshot_restarts_the_block,
         the_attempts_are_bounded,
         another_error_is_not_retried,
         an_open_block_is_never_retried_inside,

@@ -844,6 +844,16 @@ impl TenantDatabase {
     /// # Errors
     /// A registry read failure.
     pub async fn of_org(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
+        match Self::own_of(registry, org).await {
+            // A migrate opens the tenants before it adds the column.
+            Err(e) if e.is_missing_column() => {
+                super::upgrade::own_database_before_migration(registry, org).await
+            }
+            read => read,
+        }
+    }
+
+    async fn own_of(registry: &Pool, org: &Org) -> Result<Option<Self>, crate::sql::ExecError> {
         let own = || Self::objects().where_(Self::made_by_app.eq(false));
         if let Some(id) = org.id.get().copied() {
             let linked = own()

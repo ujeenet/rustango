@@ -8,6 +8,7 @@ use rustango::sql::CounterPool as _;
 use rustango::testkit::matrix::live_lock;
 use serde_json::json;
 
+use super::import::begin_again;
 use super::tests::{col, f, id, model, places, refused, row, table, text};
 use super::*;
 use crate::{CsvExport, CsvImport, CsvProblem, DynType};
@@ -425,6 +426,36 @@ async fn two_workers_write_no_row_twice() {
             csv.run(&log, file(&text), pool).await.unwrap();
         }
         assert_eq!(log.objects().count(pool).await.unwrap(), 3000, "{at}");
+    }
+}
+
+/// A worker that read "nothing done" just before another one saved its first
+/// rows must not set the progress back: those rows would go in twice.
+#[tokio::test]
+async fn a_late_start_keeps_the_progress_of_the_other_worker() {
+    let _g = live_lock().lock().await;
+    for p in places("a_late_start_keeps_the_progress_of_the_other_worker").await {
+        let (e, at) = (&p.editor, p.label);
+        let pool = e.pool();
+        e.create(&table("ud_late", vec![col("n", DynType::I64)]), "")
+            .await
+            .unwrap();
+        let log = model(e, "ud_late").await;
+        let rows: String = (0..600).map(|n| format!("{n}\n")).collect();
+        let csv = CsvImport::new().keep_good_rows().resume_as("late");
+        // It stops at the broken line, with 600 rows saved.
+        let broken = format!("n\n{rows}\"7\n");
+        refused!(csv.run(&log, file(&broken), pool).await, Csv, at);
+        let read = || async {
+            let all = DynImport::objects().fetch(pool).await.unwrap();
+            all.into_iter().find(|r| r.name == "late").unwrap()
+        };
+        let before = read().await;
+        assert_eq!(before.read_rows, 600, "{at}");
+        let begun = begin_again(before.id.clone(), ("ud_late", 1, 1), pool);
+        assert!(!begun.await.unwrap(), "{at}");
+        let after = read().await;
+        assert_eq!((after.read_rows, after.mark), (600, before.mark), "{at}");
     }
 }
 

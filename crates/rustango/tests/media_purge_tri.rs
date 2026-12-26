@@ -268,6 +268,28 @@ async fn a_pending_row_outlives_its_upload_url(pool: &Pool) {
     assert_eq!(row_count(pool, old).await, 0);
 }
 
+/// The orphan sweep waits for the upload URL too: a file sent after the row
+/// is gone is one nothing finds.
+async fn a_deleted_pending_row_outlives_its_upload_url(pool: &Pool) {
+    let mgr = manager(pool, GatedStorage::default());
+    let id = seed_pending(&mgr, pool).await;
+    let uploaded = |at: chrono::DateTime<Utc>| async move {
+        Media::objects()
+            .where_(Media::id.eq(id))
+            .update()
+            .set("uploaded_at", at)
+            .set("deleted_at", Utc::now() - chrono::Duration::minutes(1))
+            .execute(pool)
+            .await
+            .expect("age the row");
+    };
+    uploaded(Utc::now() - chrono::Duration::minutes(5)).await;
+    assert_eq!(mgr.purge_orphans(Duration::ZERO).await.unwrap(), 0);
+    assert_eq!(row_count(pool, id).await, 1, "its upload URL still works");
+    uploaded(Utc::now() - chrono::Duration::hours(2)).await;
+    assert_eq!(mgr.purge_orphans(Duration::ZERO).await.unwrap(), 1);
+}
+
 /// `total` soft-deleted rows with generated-shape keys numbered `0`.. in id order.
 async fn seed_orphans(pool: &Pool, total: usize) {
     use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
@@ -432,6 +454,7 @@ tri_dialect_test!(
         finalize_cannot_revive_a_claimed_row,
         storage_error_keeps_the_row_for_the_next_sweep,
         a_pending_row_outlives_its_upload_url,
+        a_deleted_pending_row_outlives_its_upload_url,
         the_orphan_sweep_reads_a_bounded_page,
         failed_orphans_do_not_starve_the_rest,
         generic_writes_cannot_repoint_a_row,
