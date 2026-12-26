@@ -153,7 +153,9 @@ untouched.
 
 ---
 
-## Unreleased
+## 0.99.2
+
+Without tenants and without `rustango-telemetry`, nothing in your code changes. There is no migration of its own.
 
 - **`rustango-telemetry` 0.2 has no wrappers.** Only for apps that use 0.1. Remove `traced_queue`, `traced_cache`, `traced_storage`, `traced_mailer`, `trace_logins()` and the crate's features `jobs`, `cache`, `storage`, `email` and `login`. Handlers take `Extension<Arc<DatabaseJobQueue>>` again. For a cache, disk or mailer you build yourself use `rustango::cache::observed`, `storage::observed` or `email::observed`. The table is in [the telemetry guide](docs/telemetry.md#coming-from-version-01).
 

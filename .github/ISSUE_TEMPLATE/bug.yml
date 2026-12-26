@@ -20,7 +20,7 @@ body:
     id: version
     attributes:
       label: rustango version and features
-      placeholder: 0.99.1, sqlite + batteries
+      placeholder: 0.99.2, sqlite + batteries
     validations:
       required: true
   - type: dropdown

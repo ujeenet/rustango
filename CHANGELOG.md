@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.2] — 2026-12-26
+
 ### Added
 
 - A start page for new projects and `Cli::with_welcome()`: your first model, its table, admin page and API. Outside `dev` and `test` it only says that the app runs.
