@@ -1394,9 +1394,6 @@ pub fn patch_vary_headers(headers: &mut HeaderMap, new_names: &[&str]) {
 
 // ---------------------------------------------------------------- Tests
 
-#[allow(dead_code)]
-fn _trait_check(_h: &HeaderMap) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

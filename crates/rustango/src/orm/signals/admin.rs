@@ -30,7 +30,6 @@
 //!   after it succeeds. Delete works the same way.
 //! - A panic in a receiver stops the rest of the chain.
 
-use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -272,8 +271,3 @@ pub fn clear_all() {
     PRE_DELETE.clear();
     POST_DELETE.clear();
 }
-
-// Keeps the `Any` import, so this file matches the other signal
-// modules if a context ever grows a typed extras bag.
-#[allow(dead_code)]
-fn _ensure_any_imported(_: &dyn Any) {}

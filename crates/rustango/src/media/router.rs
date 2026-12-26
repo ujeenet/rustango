@@ -113,10 +113,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Media, MediaCollection, MediaError, MediaManager, MediaStatus, MediaTag, UploadIntent,
+    Media, MediaCollection, MediaError, MediaManager, MediaTag, UploadIntent,
 };
 
-#[allow(dead_code)]
 const DEFAULT_PRESIGN_TTL_SECS: u64 = 3600;
 
 /// What a request names — the row an authorizer is deciding about.
@@ -1592,10 +1591,6 @@ async fn media_with_tag_handler(
     }
     Ok(Json(out))
 }
-
-// Keeps the `MediaStatus` import used even if no handler names it.
-#[allow(dead_code)]
-fn _media_status_marker(_: MediaStatus) {}
 
 #[cfg(test)]
 mod classify_tests {
