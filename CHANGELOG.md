@@ -19,6 +19,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cargo rustango new`: `.env.example` sets `RUSTANGO_ENV=dev`, and the SQLite README starts without Docker.
 - Notes for 0.80.0 and older are in `history/`.
 
+### Fixed
+
+- Tenants: sibling claims follow a server that gets a new host name, when both names are proven to be one server.
+
 ## [0.99.1] — 2026-12-25
 
 ### Fixed

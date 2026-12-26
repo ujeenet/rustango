@@ -123,6 +123,37 @@ impl ServerPlace {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// `pool`'s login dialled at this place instead, on first use. `None`
+    /// when the options would not dial exactly this place, as with a socket.
+    fn dial(&self, pool: &Pool) -> Option<Pool> {
+        let server = self.0.split('/').next()?;
+        let (host, port) = server.rsplit_once(':')?;
+        let port: u16 = port.parse().ok()?;
+        let wait = super::db_identity::PROBE_TIMEOUT;
+        #[allow(unreachable_patterns)]
+        let dialled: Option<Pool> = match pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => Some(
+                crate::sql::PgPoolOptions::new()
+                    .acquire_timeout(wait)
+                    .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
+                    .into(),
+            ),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => Some(
+                crate::sql::MySqlPoolOptions::new()
+                    .acquire_timeout(wait)
+                    .connect_lazy_with((*p.connect_options()).clone().host(host).port(port))
+                    .into(),
+            ),
+            _ => {
+                let _ = (host, port, wait);
+                None
+            }
+        };
+        dialled.filter(|p| Self::of_pool(p).as_ref() == Some(self))
+    }
 }
 
 /// Where a claimed name must be unique. Postgres: its place. MySQL: the
@@ -352,18 +383,19 @@ pub(crate) async fn claimed_by_schema(
     let Some(place) = ServerPlace::of_pool(registry) else {
         return Ok(Vec::new());
     };
-    let here: Vec<TenantSibling> = TenantSibling::objects()
-        .where_(TenantSibling::place.eq(place.as_str().to_owned()))
-        .fetch(registry)
-        .await?;
-    let Some(owner) = here
+    let mut claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    at_registry(registry, &mut claims);
+    let here = |c: &&TenantSibling| c.place == place.as_str();
+    let Some(owner) = claims
         .iter()
+        .filter(here)
         .find(|c| c.logical.is_none() && c.physical == schema)
     else {
         return Ok(Vec::new());
     };
-    Ok(here
+    Ok(claims
         .iter()
+        .filter(here)
         .filter(|c| c.org_slug == owner.org_slug && c.logical.is_some())
         .map(|c| c.physical.clone())
         .collect())
@@ -417,6 +449,165 @@ pub(crate) async fn schema_tenant_siblings(
         }
     }
     Ok((own, common))
+}
+
+/// One tenant's claims at a place that is another name of their server.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Renamed {
+    from: String,
+    to: String,
+    slug: String,
+}
+
+/// Read every schema tenant's `claims` at the registry's present place, and
+/// return what changed. A schema lives in the database that holds its claim,
+/// so any other place there is an older name of the registry. Only a schema
+/// tenant claims its own name on Postgres.
+fn at_registry(registry: &Pool, claims: &mut [TenantSibling]) -> Vec<Renamed> {
+    if registry.dialect().kind() != crate::sql::DialectKind::Postgres {
+        return Vec::new();
+    }
+    let Some(place) = ServerPlace::of_pool(registry) else {
+        return Vec::new();
+    };
+    let mut renamed: Vec<Renamed> = claims
+        .iter()
+        .filter(|c| c.logical.is_none() && c.place != place.as_str())
+        .map(|c| Renamed {
+            from: c.place.clone(),
+            to: place.as_str().to_owned(),
+            slug: c.org_slug.clone(),
+        })
+        .collect();
+    renamed.sort();
+    apply(claims, &renamed);
+    renamed
+}
+
+fn apply(claims: &mut [TenantSibling], renamed: &[Renamed]) {
+    if renamed.is_empty() {
+        return;
+    }
+    let to: BTreeMap<(&str, &str), &str> = renamed
+        .iter()
+        .map(|r| ((&*r.slug, &*r.from), &*r.to))
+        .collect();
+    for c in claims {
+        if let Some(place) = to.get(&(&*c.org_slug, &*c.place)) {
+            c.place = (*place).to_owned();
+        }
+    }
+}
+
+/// Store `renamed`, whose claims in `claims` have their new place already.
+///
+/// # Errors
+/// [`SchemaAliasError::Collision`] when another tenant claimed one of the
+/// names under the new place; driver errors.
+async fn store_renamed(registry: &Pool, renamed: &[Renamed]) -> Result<(), TenancyError> {
+    use crate::sql::UpdaterPool as _;
+    // `renamed` is sorted, so each pair of places is one run of slugs.
+    for group in renamed.chunk_by(|a, b| (&a.from, &a.to) == (&b.from, &b.to)) {
+        for part in group.chunks(500) {
+            let slugs: Vec<String> = part.iter().map(|r| r.slug.clone()).collect();
+            let (from, to) = (&part[0].from, &part[0].to);
+            let moved = TenantSibling::objects()
+                .where_(TenantSibling::place.eq(from.clone()))
+                .where_(TenantSibling::org_slug.is_in(slugs))
+                .update()
+                .set_typed(TenantSibling::place.set(to.clone()))
+                .execute(registry)
+                .await;
+            match moved {
+                Ok(n) => {
+                    tracing::info!(target: "rustango::tenancy", claims = n, from = %from, to = %to,
+                        "schema aliases: the server has a new name; claims updated");
+                }
+                Err(e) if e.is_unique_violation() => {
+                    return Err(SchemaAliasError::Collision {
+                        name: format!("a name claimed at {from}"),
+                        with: format!("another tenant's claim at {to}"),
+                    }
+                    .into())
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How to reach a database tenant's server as it is named now.
+enum Reach<'a> {
+    Pool(&'a Pool),
+    Login(&'a super::logins::PoolLogin),
+}
+
+/// `org`'s `claims` with each place that is another name of `place`'s
+/// server changed to `place`, stored too. A place not proven to be that
+/// server stays, and the caller refuses it.
+async fn settle(
+    registry: &Pool,
+    org: &Org,
+    place: &ServerPlace,
+    reach: Option<Reach<'_>>,
+    claims: &mut [TenantSibling],
+) -> Result<(), TenancyError> {
+    let mut renamed = Vec::new();
+    match reach {
+        _ if org.storage_mode == StorageMode::Schema => renamed = at_registry(registry, claims),
+        None => {}
+        Some(reach) => {
+            let old: std::collections::BTreeSet<String> = claims
+                .iter()
+                .filter(|c| c.place != place.as_str())
+                .map(|c| c.place.clone())
+                .collect();
+            if old.is_empty() {
+                return Ok(());
+            }
+            let opened = match reach {
+                Reach::Pool(_) => None,
+                Reach::Login(l) => Some(super::db_identity::probe_login(&org.slug, l).await),
+            };
+            let now = match (&reach, &opened) {
+                (Reach::Pool(p), _) => Some(*p),
+                (_, Some(Ok(p))) => Some(p),
+                (_, Some(Err(e))) => {
+                    tracing::warn!(target: "rustango::tenancy", tenant = %org.slug, error = %e,
+                        "schema aliases: the tenant's server cannot be reached; claims keep their place");
+                    None
+                }
+                _ => None,
+            };
+            for from in old {
+                let Some((now, then)) =
+                    now.and_then(|now| Some((now, ServerPlace(from.clone()).dial(now)?)))
+                else {
+                    continue;
+                };
+                let same = super::db_identity::same_database(now, &then).await;
+                then.close().await;
+                match same {
+                    Ok(true) => renamed.push(Renamed {
+                        from,
+                        to: place.as_str().to_owned(),
+                        slug: org.slug.clone(),
+                    }),
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(target: "rustango::tenancy", tenant = %org.slug, from = %from, error = %e,
+                            "schema aliases: cannot tell whether the claimed place is the same server");
+                    }
+                }
+            }
+            if let Some(Ok(p)) = opened {
+                p.close().await;
+            }
+            apply(claims, &renamed);
+        }
+    }
+    store_renamed(registry, &renamed).await
 }
 
 /// The wants `claims` (one tenant's) lack. A logical name claimed as
@@ -640,10 +831,18 @@ pub(crate) async fn prepare(
             }
         }
     }
-    let claims: Vec<TenantSibling> = TenantSibling::objects()
+    let mut claims: Vec<TenantSibling> = TenantSibling::objects()
         .where_(TenantSibling::org_slug.eq(org.slug.clone()))
         .fetch(registry)
         .await?;
+    settle(
+        registry,
+        org,
+        &place,
+        Some(Reach::Pool(tenant)),
+        &mut claims,
+    )
+    .await?;
     let mine: Vec<&TenantSibling> = claims.iter().collect();
     let new = unclaimed(&place, &wants, &mine)?;
     claim(
@@ -801,7 +1000,9 @@ pub(crate) async fn backfill<DB: TenantDb>(
     let registry = pools.registry();
     let registry_place = ServerPlace::of_pool(registry);
     let scope = Scope::of(registry);
-    let claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    let mut claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    let renamed = at_registry(registry, &mut claims);
+    store_renamed(registry, &renamed).await?;
     let mut owner: BTreeMap<(String, String), String> = claims
         .iter()
         .map(|c| {
@@ -813,12 +1014,15 @@ pub(crate) async fn backfill<DB: TenantDb>(
         .collect();
     let mut rows = Vec::new();
     for org in Org::objects().fetch(registry).await? {
-        let mine: Vec<&TenantSibling> = claims.iter().filter(|c| c.org_slug == org.slug).collect();
+        let mut mine: Vec<TenantSibling> = claims
+            .iter()
+            .filter(|c| c.org_slug == org.slug)
+            .cloned()
+            .collect();
         if all_claimed(&rule, &org, &mine) {
             continue;
         }
-        let (place, own, claim_own) = match claim_target(pools, &org, registry_place.as_ref()).await
-        {
+        let target = match claim_target(pools, &org, registry_place.as_ref()).await {
             Ok(Some(target)) => target,
             Ok(None) => continue,
             Err(e) => {
@@ -827,11 +1031,11 @@ pub(crate) async fn backfill<DB: TenantDb>(
                 continue;
             }
         };
-        let names = crate::sql::schema_alias::names_for_tenant(&own);
+        let names = crate::sql::schema_alias::names_for_tenant(&target.own);
         if !names.is_mapped() {
             continue;
         }
-        let wants = match wanted(&rule, &names, &own, claim_own) {
+        let wants = match wanted(&rule, &names, &target.own, target.claim_own) {
             Ok((wants, _)) => wants,
             Err(e) => {
                 tracing::warn!(target: "rustango::tenancy", tenant = %org.slug, error = %e,
@@ -842,13 +1046,16 @@ pub(crate) async fn backfill<DB: TenantDb>(
         for w in &wants {
             taken.check(&w.physical)?;
         }
-        for w in unclaimed(&place, &wants, &mine)? {
+        let place = &target.place;
+        settle(registry, &org, place, target.reach(), &mut mine).await?;
+        let mine: Vec<&TenantSibling> = mine.iter().collect();
+        for w in unclaimed(place, &wants, &mine)? {
             let key = (scope.key(place.as_str()).to_owned(), w.physical.clone());
             if let Some(other) = owner.get(&key).filter(|o| **o != org.slug) {
                 return Err(taken_by_other(w.physical, other).into());
             }
             owner.insert(key, org.slug.clone());
-            rows.push(claim_row(&org, &place, w));
+            rows.push(claim_row(&org, place, w));
         }
     }
     let added = rows.len();
@@ -861,7 +1068,7 @@ pub(crate) async fn backfill<DB: TenantDb>(
 fn all_claimed(
     rule: &crate::sql::schema_alias::SchemaAliasRule,
     org: &Org,
-    mine: &[&TenantSibling],
+    mine: &[TenantSibling],
 ) -> bool {
     let has = |logical: Option<&str>| mine.iter().any(|c| c.logical.as_deref() == logical);
     org.storage_mode == StorageMode::Database
@@ -869,8 +1076,23 @@ fn all_claimed(
         && rule.per_tenant().all(|l| has(Some(l)))
 }
 
-/// Where `org`'s names live, its own name, and whether that is claimed:
-/// read from the registry, no tenant connection. `None` on SQLite.
+/// Where a tenant's names live, its own name, and whether that is claimed.
+struct ClaimTarget {
+    place: ServerPlace,
+    own: String,
+    claim_own: bool,
+    /// A database tenant's login; none in schema mode.
+    login: Option<super::logins::PoolLogin>,
+}
+
+impl ClaimTarget {
+    fn reach(&self) -> Option<Reach<'_>> {
+        self.login.as_ref().map(Reach::Login)
+    }
+}
+
+/// `org`'s [`ClaimTarget`], read from the registry with no tenant
+/// connection. `None` on SQLite.
 ///
 /// # Errors
 /// The tenant URL cannot be resolved or names no database.
@@ -878,9 +1100,14 @@ async fn claim_target<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     registry_place: Option<&ServerPlace>,
-) -> Result<Option<(ServerPlace, String, bool)>, TenancyError> {
+) -> Result<Option<ClaimTarget>, TenancyError> {
     if org.storage_mode == StorageMode::Schema {
-        return Ok(registry_place.map(|p| (p.clone(), org.effective_schema().to_owned(), true)));
+        return Ok(registry_place.map(|p| ClaimTarget {
+            place: p.clone(),
+            own: org.effective_schema().to_owned(),
+            claim_own: true,
+            login: None,
+        }));
     }
     let login = pools.pool_login(org).await?;
     let url = login.url();
@@ -895,7 +1122,12 @@ async fn claim_target<DB: TenantDb>(
     })?;
     // A Postgres database tenant's siblings are schemas inside its database.
     let claim_own = BackendKind::of_url(url) == Some(BackendKind::MySql);
-    Ok(Some((place, own, claim_own)))
+    Ok(Some(ClaimTarget {
+        place,
+        own,
+        claim_own,
+        login: Some(login),
+    }))
 }
 
 // ---------------------------------------------------------------- create
@@ -952,7 +1184,8 @@ pub(crate) async fn check_unique(
         taken.check(&w.physical)?;
     }
     let scope = Scope::of(registry);
-    let claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    let mut claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    at_registry(registry, &mut claims);
     if let Some(h) = claims.iter().find(|h| {
         h.org_slug != new.slug
             && scope.key(&h.place) == scope.key(new.place.as_str())
@@ -1083,7 +1316,7 @@ pub(crate) async fn for_purge<DB: TenantDb>(
     if !separate(org) {
         return Ok(PurgeSiblings::default());
     }
-    let claims: Vec<TenantSibling> = TenantSibling::objects()
+    let mut claims: Vec<TenantSibling> = TenantSibling::objects()
         .where_(TenantSibling::org_slug.eq(org.slug.clone()))
         .fetch(registry)
         .await?;
@@ -1092,20 +1325,21 @@ pub(crate) async fn for_purge<DB: TenantDb>(
         return Ok(PurgeSiblings::default());
     }
     let registry_place = ServerPlace::of_pool(registry);
-    let Some((place, own, claim_own)) = claim_target(pools, org, registry_place.as_ref()).await?
-    else {
+    let Some(target) = claim_target(pools, org, registry_place.as_ref()).await? else {
         return Ok(PurgeSiblings::default());
     };
+    let (place, own) = (&target.place, &target.own);
+    settle(registry, org, place, target.reach(), &mut claims).await?;
     let mut new = Vec::new();
     if let Some(rule) = rule {
-        let names = crate::sql::schema_alias::names_for_tenant(&own);
+        let names = crate::sql::schema_alias::names_for_tenant(own);
         if names.is_mapped() {
-            let (wants, _) = wanted(&rule, &names, &own, claim_own)?;
+            let (wants, _) = wanted(&rule, &names, own, target.claim_own)?;
             let mine: Vec<&TenantSibling> = claims.iter().collect();
-            new = unclaimed(&place, &wants, &mine)?
+            new = unclaimed(place, &wants, &mine)?
                 .into_iter()
                 .filter(|w| w.logical.is_some())
-                .map(|w| claim_row(org, &place, w))
+                .map(|w| claim_row(org, place, w))
                 .collect();
         }
     }

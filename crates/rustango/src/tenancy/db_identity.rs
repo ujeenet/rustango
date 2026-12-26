@@ -22,7 +22,7 @@ pub(crate) enum DbIdentity {
 }
 
 /// How long a probe waits for a server: it only adds a check, so it is short.
-const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Where a table is: its server, database and, on Postgres, schema. Two pools
 /// with other logins or host names still compare equal.
@@ -101,12 +101,7 @@ impl DbIdentity {
         ) {
             return Self::of_url(login.url()).await;
         }
-        let pool = login
-            .connect(slug, |url| async move {
-                crate::sql::Pool::connect_with_timeout(&url, PROBE_TIMEOUT).await
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+        let pool = probe_login(slug, login).await?;
         let id = Self::of_pool(&pool).await;
         pool.close().await;
         id
@@ -184,6 +179,61 @@ impl DbIdentity {
             database,
         }))
     }
+}
+
+/// A short-lived pool on a tenant's server login.
+pub(crate) async fn probe_login(
+    slug: &str,
+    login: &super::logins::PoolLogin,
+) -> Result<crate::sql::Pool, String> {
+    login
+        .connect(slug, |url| async move {
+            crate::sql::Pool::connect_with_timeout(&url, PROBE_TIMEOUT).await
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Whether both pools are proven to be on one server database. Two MySQL
+/// servers can share a [`DbIdentity`] (a copied data directory, twin host
+/// names), so there one pool must also see a lock the other holds.
+pub(crate) async fn same_database(
+    a: &crate::sql::Pool,
+    b: &crate::sql::Pool,
+) -> Result<bool, String> {
+    let (one, two) = (DbIdentity::of_pool(a).await?, DbIdentity::of_pool(b).await?);
+    if one.is_none() || one != two {
+        return Ok(false);
+    }
+    if a.dialect().kind() != crate::sql::DialectKind::Mysql {
+        return Ok(true);
+    }
+    sees_lock(a, b).await.map_err(|e| e.to_string())
+}
+
+/// Whether a lock held through `a` is refused through `b`. Both connections
+/// close as they drop, which frees the lock.
+async fn sees_lock(
+    a: &crate::sql::Pool,
+    b: &crate::sql::Pool,
+) -> Result<bool, crate::sql::ExecError> {
+    use crate::sql::{raw_query_on, Login, LoginName};
+    let Some(emitter) = a.dialect().logins() else {
+        return Ok(false);
+    };
+    let Ok(name) = LoginName::new(format!("same-{}", crate::crypto::random::random_hex(24))) else {
+        return Ok(false);
+    };
+    let lock = emitter.login_lock_sql(&Login::new(name));
+    let (mut held, mut other) = (a.acquire().await?, b.acquire().await?);
+    held.close_on_drop();
+    other.close_on_drop();
+    let taken: Vec<(Option<String>,)> =
+        raw_query_on(&lock.sql, lock.params().to_vec(), &mut held).await?;
+    let again: Vec<(Option<String>,)> =
+        raw_query_on(&lock.sql, lock.params().to_vec(), &mut other).await?;
+    let answer = |rows: &[(Option<String>,)]| rows.first().and_then(|(v,)| v.clone());
+    Ok(answer(&taken).as_deref() == Some("1") && answer(&again).as_deref() == Some("0"))
 }
 
 /// `path`'s canonical form, case-folded: Windows paths ignore case, and
