@@ -187,7 +187,7 @@ async fn stamped_pool() -> Pool {
     pool
 }
 
-/// #2527: a `ModelForm` update restamps `auto_now`.
+/// A `ModelForm` update restamps `auto_now`.
 #[tokio::test]
 async fn model_form_update_restamps_auto_now() {
     let pool = stamped_pool().await;
@@ -217,7 +217,7 @@ async fn model_form_update_restamps_auto_now() {
     );
 }
 
-/// #2528: a `ModelForm` insert that leaves out a defaulted field gets the column default.
+/// A `ModelForm` insert that leaves out a defaulted field gets the column default.
 #[tokio::test]
 async fn model_form_insert_applies_column_default() {
     let pool = stamped_pool().await;

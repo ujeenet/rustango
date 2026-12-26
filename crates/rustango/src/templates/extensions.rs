@@ -99,7 +99,7 @@ impl TemplateFunction {
 inventory::collect!(TemplateFunction);
 
 /// Every name ends with `""`, so this escapes all templates, not just
-/// Tera's default `.html`/`.htm`/`.xml` (#1721).
+/// Tera's default `.html`/`.htm`/`.xml`.
 const ESCAPE_EVERY_TEMPLATE: &str = "";
 
 /// A Tera that HTML-escapes every template, whatever its name, with
@@ -483,7 +483,7 @@ mod tests {
             tera.add_raw_template(name, "{{ x }}").unwrap();
             assert_eq!(tera.render(name, &ctx).unwrap(), "&lt;script&gt;", "{name}");
         }
-        // Tera's own default leaves a `.tera` template raw (#1721).
+        // Tera's own default leaves a `.tera` template raw.
         let mut bare = Tera::default();
         bare.add_raw_template("a.tera", "{{ x }}").unwrap();
         assert_eq!(bare.render("a.tera", &ctx).unwrap(), "<script>");

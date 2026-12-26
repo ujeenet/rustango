@@ -441,7 +441,7 @@ pub(super) struct Reporter<'a> {
     observer: Option<&'a dyn ProvisionObserver>,
     store: Option<RunStore<'a>>,
     /// Pick up a tenant a failed run left inactive, instead of refusing
-    /// its slug (#1883).
+    /// its slug.
     resume: bool,
     /// The request being tried: a name it may still replace is no failure.
     trying: Option<ProvisionRequest>,
@@ -462,7 +462,7 @@ struct RunStore<'a> {
 }
 
 /// A step transition the store may record. No `Failed`: a failure goes
-/// through [`Reporter::fail`], which withholds its cause (#2212).
+/// through [`Reporter::fail`], which withholds its cause.
 enum Progress {
     Started,
     Ok,
@@ -538,7 +538,7 @@ impl<'a> Reporter<'a> {
             return;
         };
         let attach = || super::provision_store::attach_org(store.registry, store.run_id, org_id);
-        // One retry: this is the run's only org link (#2061).
+        // One retry: this is the run's only org link.
         if let Err(e) = match attach().await {
             Err(_) => attach().await,
             ok => ok,
@@ -660,7 +660,7 @@ impl Reporter<'_> {
             .await;
     }
 
-    /// The observer gets `cause`; the store gets `text` (#2198).
+    /// The observer gets `cause`; the store gets `text`.
     async fn step_failed(&self, step: ProvisionStep, cause: String, text: Option<RunText>) {
         if let (Some(store), Some(text)) = (&self.store, text) {
             self.write(step.as_str(), "failed", &text).await;
@@ -1026,7 +1026,7 @@ async fn recorded<DB: TenantDb>(
 ///
 /// A retry resumes: if the slug's Org was made by a provision run that
 /// failed and is still inactive, it is migrated and activated instead of
-/// refused as taken (#1883).
+/// refused as taken.
 ///
 /// # Errors
 /// As [`provision_tenant`]. The run is closed either way.
@@ -1075,7 +1075,7 @@ async fn in_run<DB: TenantDb>(
 
     // Close the run whatever happened, error paths included. A run
     // stuck at `running` is the ambiguity this table removes.
-    // The stored error is operator-safe; the failed step logged the cause (#2198).
+    // The stored error is operator-safe; the failed step logged the cause.
     let (state, error) = match &result {
         Ok(outcome) => match &outcome.migrations {
             MigrationsOutcome::Failed(_) => (RunState::Failed, rep.run_error(None)),
@@ -1208,7 +1208,7 @@ async fn provision_reported<DB: TenantDb>(
     // ---- 3. Provision storage ----
     //
     // Before the row, not after: a failed `INSERT` must not leave an
-    // orphan schema behind. An existing schema is refused (#2394).
+    // orphan schema behind. An existing schema is refused.
     provision_storage(pools, schema.as_ref(), rep).await?;
 
     // ---- 4. Register the org ----
@@ -2487,7 +2487,7 @@ fn refuse_registry_url_as(
 }
 
 /// [`refuse_registry_url`] against the database the registry pool is
-/// connected to (#2320).
+/// connected to.
 #[cfg(test)]
 fn refuse_registry_pool(tenant_url: &str, registry: &crate::sql::Pool) -> Result<(), String> {
     refuse_registry_pool_as(tenant_url, tenant_url, registry)
@@ -2531,7 +2531,7 @@ fn refuse_endpoint(
 }
 
 /// Where a connection lands, as the backend's sqlx options read it, so
-/// `?host=`, sockets, `PG*` env and default ports resolve as the pool did (#2320).
+/// `?host=`, sockets, `PG*` env and default ports resolve as the pool did.
 #[derive(Debug, PartialEq, Eq)]
 enum Endpoint {
     #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -2843,7 +2843,7 @@ fn new_org_row(
 }
 
 /// `CREATE SCHEMA` on the registry. An existing schema is refused, not
-/// adopted: it may hold another app's data, and `purge-tenant` drops it (#2394).
+/// adopted: it may hold another app's data, and `purge-tenant` drops it.
 /// A resumed run never gets here; its schema is already in place.
 ///
 /// Schema mode is Postgres-only: `CREATE SCHEMA` and `SET search_path`
@@ -3910,7 +3910,7 @@ async fn migrate_new_tenant<DB: TenantDb>(
 ) -> MigrationsOutcome {
     // Forward every migration event to the reporter, so a caller
     // watching a provisioning run sees the same per-migration detail
-    // `manage migrate` prints (#1320). The reporter decides what to do
+    // `manage migrate` prints. The reporter decides what to do
     // with them — the observer gets them now, the store when the lock
     // is released.
     let forward = move |event: tenant_migrate::TenantMigrationEvent| rep.migration(event);
@@ -4650,7 +4650,7 @@ mod validation_tests {
             "pg_toast",           // reserved
             "pg_anything",        // the whole `pg_` namespace is reserved
             "information_schema", // reserved
-            "public",             // the registry's schema (#1868)
+            "public",             // the registry's schema
             "extensions",         // the migration engine's
         ] {
             assert!(
@@ -4792,7 +4792,7 @@ mod validation_tests {
         assert_eq!(out.host_pattern.as_deref(), Some("acme.example.com"));
     }
 
-    /// The default host pattern uses `[tenancy] apex_domain` too (#2225).
+    /// The default host pattern uses `[tenancy] apex_domain` too.
     #[test]
     fn the_default_host_pattern_reads_the_apex_setting() {
         // Under the lock: another test sets RUSTANGO_APEX_DOMAIN while holding it.
@@ -4914,7 +4914,7 @@ mod validation_tests {
         );
     }
 
-    /// #1932: the query is split off before the path, so a `/` inside it
+    /// The query is split off before the path, so a `/` inside it
     /// is not the database segment and TLS options carry over.
     #[test]
     fn a_server_url_keeps_its_query_string() {
@@ -5081,7 +5081,7 @@ mod validation_tests {
     }
 }
 
-/// #2320: the registry refusal reads a tenant URL the way the pool did.
+/// The registry refusal reads a tenant URL the way the pool did.
 /// Every URL names its port or shares the pool's default, so `PG*` env can't skew it.
 #[cfg(test)]
 mod registry_endpoint_tests {

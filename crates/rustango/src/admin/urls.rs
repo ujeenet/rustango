@@ -14,7 +14,7 @@ use axum::routing::{get, post};
 
 /// Path segment for a model's create form. The route below and the
 /// post-save redirect in [`super::views`] both read it, so they cannot
-/// name different paths (#1635).
+/// name different paths.
 pub(crate) const CREATE_SEGMENT: &str = "new";
 use axum::Router;
 
@@ -54,7 +54,7 @@ pub(crate) type AdminActionRegistry =
     HashMap<&'static str, HashMap<&'static str, RegisteredAction>>;
 
 /// Set once this process builds an admin without
-/// [`Builder::with_session_auth`]; read by `check --deploy` (#1627).
+/// [`Builder::with_session_auth`]; read by `check --deploy`.
 static UNGATED_ADMIN_BUILT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -117,7 +117,7 @@ impl Builder {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum AdminDatabase {
     /// A single-database app: `migrate` runs only the tenant-scope system
-    /// chain, so registry-only tables such as `rustango_orgs` are absent (#2365).
+    /// chain, so registry-only tables such as `rustango_orgs` are absent.
     #[default]
     Single,
     /// A tenancy registry, set by [`Builder::registry_mode`].
@@ -191,7 +191,7 @@ pub(crate) struct Config {
     /// The database this admin serves, which decides the models it lists.
     pub(crate) database: AdminDatabase,
     /// The tenancy layer gates every route around this admin, so
-    /// `check --deploy` must not call it ungated (#1627).
+    /// `check --deploy` must not call it ungated.
     pub(crate) gated_upstream: bool,
     /// `Some(operator_id)` when the session is an operator
     /// impersonation. Drives the "you are impersonating" banner and
@@ -916,7 +916,7 @@ impl Builder {
                 // mints the token that `chrome_context` reads, then
                 // `require_session` authenticates. The layer sits
                 // outside so it sees `csrf_context`'s cookie and adds
-                // no second one (#1711).
+                // no second one.
                 .route_layer(axum::middleware::from_fn_with_state(
                     gate,
                     super::login_view::require_session,
@@ -1388,7 +1388,7 @@ impl AppState {
 
     /// Whether this admin serves `table` at all, whoever asks.
     pub(crate) fn serves(&self, table: &str) -> bool {
-        // Only tables this database holds (#2360, #2365).
+        // Only tables this database holds.
         if super::helpers::served_entry(table)
             .is_some_and(|e| !self.config.database.holds(e.schema))
         {
@@ -1725,7 +1725,7 @@ mod scope_filter_tests {
 
     #[tokio::test]
     async fn single_database_admin_hides_registry_only_tables() {
-        // Single-database `migrate` never creates them (#2365).
+        // Single-database `migrate` never creates them.
         let state = state_with(AdminDatabase::Single);
         #[cfg(feature = "tenancy")]
         assert!(!state.is_visible("rustango_orgs"));
@@ -1757,7 +1757,7 @@ mod scope_filter_tests {
         assert!(state.is_visible("rustango_users"));
         #[cfg(feature = "tenancy")]
         assert!(!state.is_visible("rustango_orgs"));
-        // `is_visible` is the gate custom views and docs use too (#2360).
+        // `is_visible` is the gate custom views and docs use too.
         assert!(!state.is_visible("rustango_translations"));
     }
 

@@ -1,4 +1,4 @@
-//! Built-in HTTP endpoints for JWT auth (#81).
+//! Built-in HTTP endpoints for JWT auth.
 //!
 //! The framework already ships every primitive needed to issue and
 //! verify JWTs against the per-tenant `rustango_users` table —
@@ -54,7 +54,7 @@ use crate::tenancy::TenantDb;
 // ---------------------------------------------------------------- Config
 
 /// Knobs for [`JwtAuth`]. All have sensible defaults; override
-/// when integrating with non-default URL prefixes (#74), shorter
+/// when integrating with non-default URL prefixes, shorter
 /// access TTLs, custom signing keys, etc.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -65,11 +65,11 @@ pub struct Config {
     pub access_ttl_secs: i64,
     /// Refresh token lifetime in seconds. Default 7 days.
     pub refresh_ttl_secs: i64,
-    /// Longest a login lasts across refreshes, in seconds. Default 30 days (#1854).
+    /// Longest a login lasts across refreshes, in seconds. Default 30 days.
     pub refresh_absolute_ttl_secs: i64,
     /// A rotated refresh token sent again within about this many seconds
     /// (up to twice it) is a client retry: 401 without revoking the chain.
-    /// Default 10; `0` treats every reuse as theft (#1854).
+    /// Default 10; `0` treats every reuse as theft.
     pub refresh_reuse_grace_secs: i64,
     /// Refreshes one user may make per minute, per process; past it a 429.
     /// Default 30; `0` turns the limit off.
@@ -203,7 +203,7 @@ impl Config {
 
     fn signing_key(&self) -> crate::auth::signed_cookie::SessionSecret {
         // `RUSTANGO_SESSION_SECRET` is base64, and this used to take the
-        // raw string bytes (#1396). A 32-character base64 secret is 24
+        // raw string bytes. A 32-character base64 secret is 24
         // bytes of key — it cleared the 32-byte floor below while the
         // cookie layer, which decodes, rejected the same value. One
         // variable, two keys, and the assert measuring the wrong thing.
@@ -378,7 +378,7 @@ impl JwtAuth {
     }
 
     /// [`Self::router`] for a `Tenant<DB>` other than the default, e.g.
-    /// SQLite in a build that also enables `postgres` (#1778).
+    /// SQLite in a build that also enables `postgres`.
     #[must_use]
     pub fn router_for<DB>(&self) -> Router<()>
     where
@@ -419,7 +419,7 @@ impl JwtAuth {
     /// stops a token minted on `acme` being replayed on `sju`. A token
     /// without that claim is refused, and so is an MCP agent token. The
     /// user row is read from `tenant`'s pool, so a logout or password
-    /// change ends the token at once (#2118).
+    /// change ends the token at once.
     /// Takes what it needs from `tenant` up front, so the future is `Send`
     /// for any `DB`, as in #1778.
     pub fn verify_for_tenant<DB: TenantDb>(
@@ -449,7 +449,7 @@ impl JwtAuth {
     }
 }
 
-/// Compile-time: `verify_for_tenant` is `Send` for a generic `DB` (#1778).
+/// Compile-time: `verify_for_tenant` is `Send` for a generic `DB`.
 #[allow(dead_code)]
 fn verify_for_tenant_is_send<DB: TenantDb>(auth: &JwtAuth, t: &Tenant<DB>) {
     fn send<T: Send>(_: T) {}
@@ -462,7 +462,7 @@ fn verify_for_tenant_is_send<DB: TenantDb>(auth: &JwtAuth, t: &Tenant<DB>) {
 /// The order is the point. `tenant` is what stops a token signed on
 /// one subdomain being replayed on another, so a hook must not be able
 /// to overwrite it — and a hook that tries is a mistake worth ignoring
-/// rather than a request worth honouring (#1190).
+/// rather than a request worth honouring.
 fn login_claims(
     hook: Option<&ClaimsHook>,
     ctx: &ClaimsContext<'_>,
@@ -473,7 +473,7 @@ fn login_claims(
     custom
 }
 
-/// Router-owned claims that tie a refresh chain to one login (#1854).
+/// Router-owned claims that tie a refresh chain to one login.
 /// `jwt.refresh` copies custom claims, so every rotation carries them.
 pub(crate) struct RefreshSession {
     /// Fingerprint of the password hash at login.
@@ -486,7 +486,7 @@ pub(crate) struct RefreshSession {
     sxp: Option<i64>,
 }
 
-/// What a bearer path checks a login session against (#2247).
+/// What a bearer path checks a login session against.
 pub(crate) struct SessionCheck<'a> {
     pub(crate) pwf_secret: &'a crate::auth::signed_cookie::SessionSecret,
     /// Where revoked families are recorded; `None` skips that check.
@@ -523,7 +523,7 @@ impl RefreshSession {
                 pwf_secret,
                 &user.password_hash,
             ),
-            // After the last logout, so a login in that second still refreshes (#2036).
+            // After the last logout, so a login in that second still refreshes.
             sat: crate::auth::signed_cookie::issued_at(user.sessions_revoked_at),
             fam: crate::tenancy::jwt_lifecycle::random_jti(),
             sxp: None,
@@ -566,7 +566,7 @@ impl RefreshSession {
     }
 
     /// The one session check every bearer path runs: family unrevoked,
-    /// under the cap, and `user`'s row still admits it (#2119, #2247).
+    /// under the cap, and `user`'s row still admits it.
     pub(crate) async fn admits(
         &self,
         check: &SessionCheck<'_>,
@@ -741,7 +741,7 @@ async fn login_in(
         tenant: Some(t.org.slug.clone()),
     };
 
-    // Rate limits and the account lock, before the lookup (#1609). Same
+    // Rate limits and the account lock, before the lookup. Same
     // scope as the tenant admin login, which shares the user table.
     let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant.clone());
     let mut attempt = door.begin(&scope, &ip, &body.username).await?;
@@ -1109,7 +1109,7 @@ pub struct RefreshOutput {
 
 /// Rotate a refresh token. Each is single use; replaying a rotated one
 /// revokes the whole chain. A password change or the absolute cap
-/// (`Config::refresh_absolute_ttl_secs`) also ends it (#1854).
+/// (`Config::refresh_absolute_ttl_secs`) also ends it.
 fn refresh<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
@@ -1127,7 +1127,7 @@ async fn refresh_in(
     let tenant = bound_tenant(&auth, &t)?;
     let jwt = auth.lifecycle();
     // Revocation is checked by the rotation below; decoding without it
-    // lets a replayed token be told apart and its family revoked (#1854).
+    // lets a replayed token be told apart and its family revoked.
     let claims = jwt.decode_refresh(&body.refresh).ok_or_else(refused)?;
     // Audit N3 — bind refresh to the resolved tenant. Without this, a
     // refresh token minted on tenant A could be POSTed to tenant B's
@@ -1210,7 +1210,7 @@ async fn refresh_in(
 /// Revoke the session — the access token's `jti`, and the refresh
 /// token's when the client sends it.
 ///
-/// The refresh half matters more than it looks (#1402). Logging out used
+/// The refresh half matters more than it looks. Logging out used
 /// to revoke only the bearer, so the refresh token survived with its full
 /// seven-day life and could mint fresh access tokens indefinitely — on a
 /// credential the endpoint never looked at. A user who clicks log out on
@@ -1305,9 +1305,9 @@ async fn logout_in(
         Err(refusal) => (None, Some(refusal)),
     };
 
-    // The family too, so every token of this login ends (#2119). Read from
+    // The family too, so every token of this login ends. Read from
     // any token signed for this tenant, expired or already rotated, so a
-    // thief's rotated refresh dies with it (#2419).
+    // thief's rotated refresh dies with it.
     // A revocation the store did not record leaves the session live: say so.
     let refuse = |_| not_recorded("logout was not recorded; try again");
     for token in std::iter::once(bearer.0.as_str()).chain(refresh.as_deref()) {
@@ -1366,7 +1366,7 @@ async fn logout_in(
 ///
 /// Validates the token's `tenant` claim against the resolved
 /// request tenant so a JWT minted on one subdomain can't be replayed
-/// against another, and refuses a token whose session has ended (#2086).
+/// against another, and refuses a token whose session has ended.
 fn me<T: Into<TenantScope>>(
     State(auth): State<JwtAuth>,
     t: T,
@@ -1413,7 +1413,7 @@ async fn me_in(auth: JwtAuth, t: TenantScope, bearer: Bearer) -> Result<Json<Use
 /// 3. the user row, **read per request**, so deactivating an account, a
 ///    password change or a logout takes effect immediately rather than
 ///    whenever the access token happens to expire. Only tokens minted by
-///    `/login` or `/refresh` pass: they carry the session it checks (#2086).
+///    `/login` or `/refresh` pass: they carry the session it checks.
 ///
 /// ```no_run
 /// use axum::{middleware, Router};
@@ -1441,7 +1441,7 @@ pub fn require_bearer(
     bearer_in(auth, t, req, next)
 }
 
-/// [`require_bearer`] for a `Tenant<DB>` other than the default (#1778).
+/// [`require_bearer`] for a `Tenant<DB>` other than the default.
 pub fn require_bearer_for<DB: TenantDb>(
     State(auth): State<JwtAuth>,
     t: Tenant<DB>,
@@ -1496,7 +1496,7 @@ async fn bearer_in(
 }
 
 /// The user a tenant access token acts as. `Ok(None)` when the row is gone
-/// or the token's session has ended: a logout or password change (#2086).
+/// or the token's session has ended: a logout or password change.
 async fn session_user(
     auth: &JwtAuth,
     token: &str,
@@ -1685,7 +1685,7 @@ mod tests {
     }
 
     /// The claims hook reaches the token, and the router's `tenant`
-    /// binding survives a hook that tries to replace it (#1190).
+    /// binding survives a hook that tries to replace it.
     #[test]
     fn the_claims_hook_adds_claims_but_cannot_rewrite_tenant() {
         let ctx = ClaimsContext {
@@ -2055,7 +2055,7 @@ mod tests {
     }
 
     /// A custom store reaches the lifecycle the router hands its
-    /// handlers, rather than being dropped on the floor (#1190).
+    /// handlers, rather than being dropped on the floor.
     #[tokio::test]
     async fn a_custom_jti_store_is_installed() {
         use crate::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
@@ -2128,7 +2128,7 @@ mod tests {
     }
 
     /// Two configs stay two. Under the old `OnceLock` the first one's key
-    /// signed for both, so B accepted A's token (#1190).
+    /// signed for both, so B accepted A's token.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn each_jwt_auth_keeps_its_own_key() {
@@ -2162,7 +2162,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    /// #1848 — an MCP agent token from the same lifecycle is not a user bearer.
+    /// An MCP agent token from the same lifecycle is not a user bearer.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_agent_token_is_not_a_user_bearer() {
@@ -2180,7 +2180,7 @@ mod tests {
         assert!(auth.verify_for_tenant(&token, &t).await.is_err());
     }
 
-    /// #2118 — a logout or a password change ends a token for `verify_for_tenant` too.
+    /// A logout or a password change ends a token for `verify_for_tenant` too.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn verify_for_tenant_refuses_an_ended_session() {
@@ -2205,7 +2205,7 @@ mod tests {
         assert!(auth.verify_for_tenant(&token, &t).await.is_err(), "logout");
     }
 
-    /// #2118 review — a deactivated user's token is refused.
+    /// A deactivated user's token is refused.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn verify_for_tenant_refuses_an_inactive_user() {
@@ -2311,7 +2311,7 @@ mod tests {
         issue_login_pair(auth, user, id, &tenant()).unwrap().refresh
     }
 
-    /// #1854 — a password change ends the refresh chain.
+    /// A password change ends the refresh chain.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_password_change_ends_the_refresh_chain() {
@@ -2344,7 +2344,7 @@ mod tests {
         assert_eq!(rotate(&auth, &pool, &resign(&claims)).await, None);
     }
 
-    /// #2036 — a logout's cut-off ends refresh chains started before it.
+    /// A logout's cut-off ends refresh chains started before it.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_logout_ends_the_refresh_chain() {
@@ -2369,7 +2369,7 @@ mod tests {
         assert!(rotate(&auth, &pool, &fresh).await.is_some());
     }
 
-    /// #1854 — the cap counts from login, not from the last rotation.
+    /// The cap counts from login, not from the last rotation.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_absolute_cap_survives_rotation() {
@@ -2383,7 +2383,7 @@ mod tests {
         assert_eq!(rotate(&auth, &pool, &second).await, None);
     }
 
-    /// #1854 — replaying a rotated token revokes the chain it belongs to.
+    /// Replaying a rotated token revokes the chain it belongs to.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn replaying_a_rotated_token_revokes_the_family() {
@@ -2437,7 +2437,7 @@ mod tests {
         assert!(rotate(&auth, &pool, &winner).await.is_some(), "chain alive");
     }
 
-    /// #2247 — `JwtBackend` ends a login token with its session, like `require_bearer`.
+    /// `JwtBackend` ends a login token with its session, like `require_bearer`.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn jwt_backend_refuses_an_ended_login_session() {
@@ -2695,7 +2695,7 @@ mod tests {
     }
 
     /// `Config::with_jwt_settings` honors TOML access/refresh TTLs
-    /// when set; falls through to the Config default when None (#87).
+    /// when set; falls through to the Config default when None.
     #[cfg(feature = "config")]
     #[test]
     fn with_jwt_settings_overrides_ttls() {

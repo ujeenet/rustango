@@ -13,7 +13,7 @@ pub async fn run(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
     // (`Tag::set_target_for::<Post>`) can resolve the CT id.
     contenttypes::ensure_seeded(pool).await?;
 
-    // #253 — seed the admin user used by the session-login form.
+    // Seed the admin user used by the session-login form.
     // `RUSTANGO_DEMO_USER` / `RUSTANGO_DEMO_PASS` override the name and
     // the random password, which is printed only on this first boot.
     let existing_admin: Vec<AdminUser> = AdminUser::objects().fetch(pool).await?;

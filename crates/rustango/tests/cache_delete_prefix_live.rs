@@ -1,4 +1,4 @@
-//! Tri-dialect coverage for `DatabaseCache::delete_prefix` (#1227).
+//! Tri-dialect coverage for `DatabaseCache::delete_prefix`.
 //!
 //! The SQLite arm lives in `cache_db_backend_sqlite_live.rs`. This file
 //! covers Postgres and MySQL, because the statement is

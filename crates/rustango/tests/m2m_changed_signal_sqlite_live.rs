@@ -69,7 +69,7 @@ async fn add_fires_with_add_action_and_single_dst_pk() {
     assert_eq!(got[0].dst_pks, vec![SqlValue::I64(7)]);
 }
 
-/// `without_signals` silences `m2m_changed` like every other signal (#1929).
+/// `without_signals` silences `m2m_changed` like every other signal.
 #[tokio::test]
 async fn without_signals_suppresses_m2m_changed() {
     let _g = suite_lock().lock().await;

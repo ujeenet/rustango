@@ -1,7 +1,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "testkit"))]
 //! Backing test for `docs/logging.md` — the access-log and tenant sections.
 //!
-//! A log line says *which* tenant the request was for — issue #1463.
+//! A log line says *which* tenant the request was for.
 //!
 //! Tenant identity is an axum extractor, so it lives in the request and
 //! dies with it. Every access-log line named the method, path, status
@@ -97,7 +97,7 @@ async fn log_line_for(host: &str, layer: AccessLogLayer) -> String {
     let (pool, _dir) = registry().await;
     let buf = CaptureWriter::default();
     let writer = buf.clone();
-    // `with_ansi(false)`: enabling the `ansi` feature (#1480) made
+    // `with_ansi(false)`: enabling the `ansi` feature made
     // `fmt` colour by default, and escape codes land *between* the
     // characters a substring assertion looks for — `tenant=acme`
     // becomes `\x1b[3mtenant\x1b[0m\x1b[2m=\x1b[0macme`. A test that
@@ -270,7 +270,7 @@ async fn tenant_field_off_never_labels() {
     );
 }
 
-/// #1745 — behind `Builder::real_ip` the access log names the client
+/// Behind `Builder::real_ip` the access log names the client
 /// the trusted proxy forwarded, not the proxy. The builder mounts the
 /// log on the outermost router, so a `RealIpLayer` on the api router
 /// would run too late. Tenant host: the console logs on its own too.

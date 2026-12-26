@@ -113,7 +113,7 @@ pub async fn create_tables_in_schema(
 }
 
 /// The models' indexes, `unique_together` among them, as the migrate
-/// renderer emits them (#2120). `None` is the current schema.
+/// renderer emits them. `None` is the current schema.
 async fn emit_indexes(
     pool: &Pool,
     models: &[&'static ModelSchema],
@@ -188,7 +188,7 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
     let snapshot = crate::migrate::SchemaSnapshot::from_models(&framework_models());
     // The sixth copy of this loop used to live here, matching English
     // error text. It is the path most live suites use to build their
-    // tables, so a genuinely failed setup reported `Ok` (#1646).
+    // tables, so a genuinely failed setup reported `Ok`.
     crate::migrate::apply_idempotent(pool, &snapshot)
         .await
         .map_err(|e| MigrateError::Validation(format!("{e}")))?;
@@ -370,7 +370,7 @@ pub fn admin_user() -> crate::admin::AdminUser {
 }
 
 /// `router` behind a CSP with no `'unsafe-inline'`: scripts and styles
-/// run only with the per-request nonce (#1703).
+/// run only with the per-request nonce.
 #[cfg(feature = "admin")]
 #[must_use]
 pub fn with_strict_csp(router: axum::Router) -> axum::Router {
@@ -503,7 +503,7 @@ pub fn reset_org_cache() {
     crate::tenancy::reset_org_cache();
 }
 
-/// The `check --deploy` SSO scan (#2359), reachable from integration tests.
+/// The `check --deploy` SSO scan, reachable from integration tests.
 #[cfg(all(feature = "sso", any(feature = "tenancy", feature = "admin-sso")))]
 pub mod sso_check {
     #[cfg(feature = "admin-sso")]

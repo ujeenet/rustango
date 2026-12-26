@@ -1,4 +1,4 @@
-//! SIGTERM stops the server *and* lets the code after it run (#1409).
+//! SIGTERM stops the server *and* lets the code after it run.
 //!
 //! `tokio::signal::ctrl_c()` is **SIGINT only** on Unix. Every serve
 //! path waited on it or on nothing, and SIGTERM's default disposition

@@ -8,7 +8,7 @@ async fn app() -> axum::Router {
     // nothing has loaded `.env` for it. Without this, the database address is
     // unset and every test here panics before reaching the database.
     // CI exports it instead, which is why this gate stayed green while
-    // the same code failed on a contributor's machine (#1299).
+    // the same code failed on a contributor's machine.
     rustango::env::load_dotenv();
 
     let pool = Pool::connect_from_env()

@@ -11,7 +11,7 @@
 //! Run `new` with no arguments on a terminal for the wizard (`wizard.rs`),
 //! which asks the same questions as numbered menus and then prints the
 //! equivalent command line. It sets the same fields the flags do, so there is
-//! one code path deciding what a project contains (#1345).
+//! one code path deciding what a project contains.
 //!
 //! Three axes, independent:
 //!
@@ -426,7 +426,7 @@ impl Template {
 
     /// rustango features this template needs, before `--features` extras.
     ///
-    /// The backend is deliberately absent (#1211) — see [`Template::rustango_dep`].
+    /// The backend is deliberately absent — see [`Template::rustango_dep`].
     pub fn base_features(self) -> &'static [&'static str] {
         match self {
             // Bare ORM + axum + manage dispatcher; no auto-admin UI.
@@ -442,9 +442,9 @@ impl Template {
     /// `path` is `--rustango-path`: it swaps the crates.io source for a local
     /// checkout while keeping the same feature selection, so an in-repo example
     /// needs no hand edit and the generate-and-check test can validate the
-    /// working tree rather than the last release (#1211).
+    /// working tree rather than the last release.
     ///
-    /// RELEASE ORDER IS LOAD-BEARING (#1217). A version-pinned project resolves
+    /// RELEASE ORDER IS LOAD-BEARING. A version-pinned project resolves
     /// against the *published* rustango, while this list is written against the
     /// tree in this repo; naming a feature the release lacks fails at
     /// resolution, before anything compiles. Two things prevent that: all four
@@ -470,7 +470,7 @@ impl Template {
             }
             // Track our own version, bumped in lockstep with rustango, so a
             // published scaffolder always pins a real, current release. It was
-            // hardcoded pre-v0.29 and rotted to `"0.23"` (#79).
+            // hardcoded pre-v0.29 and rotted to `"0.23"`.
             None => format!(
                 r#"{{ {package}version = "{}", default-features = false, features = [{feats}] }}"#,
                 mm_version()
@@ -560,14 +560,14 @@ struct NewArgs {
     /// `--features a,b`: rustango opt-ins on top of the template's own.
     features: Vec<String>,
     /// `--rustango-path <dir>`: emit a path dependency instead of the crates.io
-    /// version. For in-repo examples and for testing the working tree (#1211).
+    /// version. For in-repo examples and for testing the working tree.
     rustango_path: Option<String>,
     /// `--alias rgo`: what the project calls the dependency.
     dep: DepName,
 }
 
 /// `new`'s command line before defaults. `None` = the flag was absent, so the
-/// wizard asks rather than overriding a given flag (#2286).
+/// wizard asks rather than overriding a given flag.
 #[derive(Debug)]
 struct NewFlags {
     name: String,
@@ -736,7 +736,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
                     .ok_or_else(|| "--template requires a value".to_owned())?;
                 template = Some(Template::parse(v)?);
             }
-            // #1211 — the equals form is universal CLI convention (cargo's own
+            // The equals form is universal CLI convention (cargo's own
             // flags take it) and used to be rejected as an unknown flag.
             _ if arg.starts_with("--template=") => {
                 template = Some(Template::parse(&arg["--template=".len()..])?);
@@ -744,7 +744,7 @@ fn parse_new_flags(args: &[String], interactive: bool) -> Result<NewFlags, Strin
             _ if arg.starts_with("-t=") => {
                 template = Some(Template::parse(&arg["-t=".len()..])?);
             }
-            // #1211 — generate against a local checkout instead of crates.io.
+            // Generate against a local checkout instead of crates.io.
             // Every in-repo example has to hand-rewrite the dependency line
             // otherwise, and without this the "does a generated project
             // compile?" test can only ever validate the last *release*, not
@@ -838,7 +838,7 @@ fn split_features(raw: &str) -> Vec<String> {
 /// These pass the identifier check but produce a project whose manifest
 /// cargo will not even load — "the binary target name `build` is forbidden,
 /// it conflicts with cargo's build directory names". Better to refuse before
-/// writing fifteen files the user then has to delete (#1358).
+/// writing fifteen files the user then has to delete.
 const RESERVED_TARGET_NAMES: &[&str] = &["build", "deps", "examples", "incremental"];
 
 fn validate_name(name: &str) -> Result<(), String> {
@@ -862,7 +862,7 @@ fn validate_name(name: &str) -> Result<(), String> {
         ));
     }
     // The templates write `use <crate>::urls` and `mod <name>`: a keyword
-    // does not parse and `std` shadows the real one (#1913).
+    // does not parse and `std` shadows the real one.
     let ident = name.replace('-', "_");
     if RESERVED_IDENTS.contains(&ident.as_str()) {
         return Err(format!(
@@ -870,7 +870,7 @@ fn validate_name(name: &str) -> Result<(), String> {
              built-in crate name, so the generated code would not compile"
         ));
     }
-    // The library would share its name with a dependency (#2287).
+    // The library would share its name with a dependency.
     if let Some(dep) = templates::dependency_names().find(|d| d.replace('-', "_") == ident) {
         return Err(format!(
             "`{name}` cannot be a project name — the generated project depends on \
@@ -997,7 +997,7 @@ fn write_project(root: &Path, args: &NewArgs) -> Result<(), String> {
         &templates::readme(name, template, backend),
     )?;
 
-    // Tiered settings (#87) — config/default.toml for shared knobs +
+    // Tiered settings — config/default.toml for shared knobs +
     // one <env>_settings.toml per tier. Runtime picks the tier from
     // RUSTANGO_ENV (default `dev`), so a fresh `cargo run` works
     // without any TOML edits.
@@ -1115,7 +1115,7 @@ mod tests {
         );
     }
 
-    /// #1702 — the templates that ship `config/*.toml` load them, or the
+    /// The templates that ship `config/*.toml` load them, or the
     /// `[security]` headers (and every other setting) never apply.
     #[test]
     fn templates_with_config_files_load_them() {
@@ -1171,7 +1171,7 @@ mod tests {
         }
     }
 
-    /// Tiered settings (#87 slice 3) — every fresh project must
+    /// Tiered settings — every fresh project must
     /// ship `default.toml` + the three `<env>_settings.toml` tiers.
     /// The runtime auto-selects via `RUSTANGO_ENV`, defaulting to
     /// `dev`, so `cargo run` Just Works without explicit env vars.
@@ -1214,7 +1214,7 @@ mod tests {
 
     /// Every scaffolded example (one with a `config/`) holds what
     /// `cargo rustango new` emits today for one backend; regenerate,
-    /// don't hand-edit (#1801). `cookbook_blog` is hand-written; only the
+    /// don't hand-edit. `cookbook_blog` is hand-written; only the
     /// apps in `PROD_TUNED` tune `prod_settings.toml`, and no tier has root keys.
     #[test]
     fn example_configs_match_the_templates() {
@@ -1440,8 +1440,8 @@ mod tests {
         );
     }
 
-    /// #1272 — fullstack generates the admin helper and mounts it, names
-    /// no driver pool, and puts it behind a login (#1627).
+    /// Fullstack generates the admin helper and mounts it, names
+    /// no driver pool, and puts it behind a login.
     #[test]
     fn fullstack_mounts_a_gated_driver_neutral_admin() {
         let urls = templates::urls_rs_for(Template::Fullstack, &[]);
@@ -1478,7 +1478,7 @@ mod tests {
             "{main}"
         );
         assert!(!urls.contains("from_env_or_random"), "{urls}");
-        // #1216: no verb may need DATABASE_URL before `Cli::run`.
+        // No verb may need DATABASE_URL before `Cli::run`.
         assert!(!main.contains("DATABASE_URL"), "{main}");
         for body in [&urls, &main] {
             for driver in ["PgPool", "SqlitePool", "MySqlPool"] {
@@ -1498,7 +1498,7 @@ mod tests {
             .any(|e| holds_a_file(&e.path()))
     }
 
-    /// #1988, #2396 — the image carries the folders its engine reads, and
+    /// The image carries the folders its engine reads, and
     /// every path it copies exists in a fresh project, or `docker build`
     /// fails. Only engine v1 (MariaDB) reads `system/migrations/`; the
     /// README says the same.
@@ -1899,7 +1899,7 @@ mod tests {
 
     /// Four names pass the identifier check and then produce a manifest
     /// cargo refuses to load — "the binary target name `build` is
-    /// forbidden" (#1358). Refused before anything is written.
+    /// forbidden". Refused before anything is written.
     #[test]
     fn names_cargo_forbids_as_a_binary_target_are_refused() {
         for n in ["build", "deps", "examples", "incremental"] {
@@ -1917,7 +1917,7 @@ mod tests {
     }
 
     /// `use type::urls` does not parse and a crate named `std` breaks the
-    /// prelude, so the generated project would not build (#1913).
+    /// prelude, so the generated project would not build.
     #[test]
     fn keywords_and_builtin_crate_names_are_refused() {
         for n in [
@@ -2059,7 +2059,7 @@ mod tests {
     }
 
     /// A project named like one of its own dependencies does not build, so
-    /// every name the generated manifest depends on is refused (#2287).
+    /// every name the generated manifest depends on is refused.
     #[test]
     fn names_of_template_dependencies_are_refused() {
         let jobs = vec!["jobs".to_owned()];
@@ -2085,7 +2085,7 @@ mod tests {
     }
 
     /// The compose DB uses a published password, so its port stays on
-    /// loopback (#2287).
+    /// loopback.
     #[test]
     fn compose_binds_the_database_to_loopback() {
         for (backend, port) in [(Backend::Postgres, "5432"), (Backend::Mysql, "3306")] {
@@ -2104,7 +2104,7 @@ mod tests {
 
     /// `.env.example` must not ship a `RUSTANGO_SESSION_SECRET` value: a
     /// placeholder is not valid base64, so outside prod it falls back to
-    /// the ./var key and the project looks configured when it is not (#1359).
+    /// the ./var key and the project looks configured when it is not.
     #[test]
     fn the_env_template_ships_no_live_session_secret() {
         let env = templates::env_example("app", Template::Tenant, Backend::Postgres);
@@ -2187,7 +2187,7 @@ mod tests {
         let my = templates::docker_compose(name, Backend::Mysql);
         assert!(my.contains("image: mysql:8"), "{my}");
         assert!(my.contains("MYSQL_DATABASE: app_dev"), "{my}");
-        // #1742: the stock `_ai_ci` default ignores case.
+        // The stock `_ai_ci` default ignores case.
         assert!(my.contains("--collation-server=utf8mb4_0900_as_cs"), "{my}");
         assert!(my.contains("depends_on:"), "{my}");
     }

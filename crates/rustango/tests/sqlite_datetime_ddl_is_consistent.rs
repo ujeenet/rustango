@@ -1,5 +1,5 @@
 //! No `SQLite` DDL in this crate may default a datetime to
-//! `CURRENT_TIMESTAMP` (#1464).
+//! `CURRENT_TIMESTAMP`.
 //!
 //! `SQLite` has no datetime type, so such a column is TEXT and compares
 //! **lexicographically**. `CURRENT_TIMESTAMP` writes
@@ -87,8 +87,7 @@ fn no_sqlite_ddl_defaults_a_datetime_to_current_timestamp() {
             // `DATETIME`, `TIMESTAMP` and untyped SQLite columns
             // through — every one of them valid SQLite storing the same
             // broken text, and SQLite's type affinity means the
-            // declared type does not even decide how it is stored
-            // (#1616 rework review, tests-001).
+            // declared type does not even decide how it is stored.
             //
             // MySQL DDL in this crate is backtick-quoted; SQLite and PG
             // use double quotes or bare identifiers. PG is then

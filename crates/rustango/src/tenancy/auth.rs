@@ -100,7 +100,7 @@ pub struct Operator {
     #[rustango(verbose_name = "Password changed at")]
     pub password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
-    /// every device (#1855).
+    /// every device.
     #[rustango(
         help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
     )]
@@ -185,7 +185,7 @@ inventory::submit! {
     )
 }
 
-// One role must not grant superuser or take another account (#2521).
+// One role must not grant superuser or take another account.
 // Ungated: `tenancy` implies `admin`, so a tenancy build always locks these.
 crate::auth::object_permissions::lock_user_credentials!(User, "rustango_users");
 crate::register_admin_superuser_fields!(User, Add, [email]);
@@ -212,7 +212,7 @@ impl NewUser<'_> {
 
 /// A row whose password matched, before any second factor. A weak stored
 /// hash is replaced only by `complete`, so a password alone cannot change
-/// the fingerprint that ends the user's other sessions (#2093).
+/// the fingerprint that ends the user's other sessions.
 /// Fingerprint a session from the hash `complete` returns, not this one.
 #[must_use = "call `complete` once every factor has passed"]
 pub struct PasswordVerified<T> {
@@ -375,7 +375,7 @@ pub(crate) async fn check_operator_password(
     Ok(Some(PasswordVerified { row: op, upgrade }))
 }
 
-/// Tri-dialect tenant user login, with the SSO password rules (v0.38). Takes the
+/// Tri-dialect tenant user login, with the SSO password rules. Takes the
 /// unified [`crate::sql::Pool`] enum so the same body runs on PG,
 /// SQLite, and MySQL — the underlying ORM `_pool` helper picks the
 /// right placeholder + identifier-quoting rules per dialect.
@@ -592,7 +592,7 @@ async fn check_user_password(
 /// Declaring the model on `rustango_users` is what makes it the user
 /// table: `makemigrations` builds the table from it. Register it instead
 /// of the framework [`User`], never beside it.
-/// [`crate::manage::Cli::user_model`] checks this contract at startup (#1203).
+/// [`crate::manage::Cli::user_model`] checks this contract at startup.
 ///
 /// ```ignore
 /// #[derive(rustango::Model)]
@@ -628,7 +628,7 @@ pub const REQUIRED_USER_COLUMNS: &[&str] = &[
     "active",
     "created_at",
     "data",
-    // Read by every session check (#1338, #2036).
+    // Read by every session check.
     "password_changed_at",
     "sessions_revoked_at",
 ];
@@ -779,7 +779,7 @@ mod tests {
 
     impl TenantUserModel for MissingDataColumn {}
 
-    /// #1203 — `user_model` is a startup check, not a no-op.
+    /// `user_model` is a startup check, not a no-op.
     #[cfg(feature = "manage")]
     #[test]
     #[should_panic(expected = "missing required column")]

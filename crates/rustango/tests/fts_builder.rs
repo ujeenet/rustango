@@ -1,4 +1,4 @@
-//! Full-text-search builder — closes #295 / T2.4.
+//! Full-text-search builder.
 //!
 //! Pins the PG emission shape for `SearchVector` / `SearchQuery` /
 //! `SearchRank` / `SearchHeadline` and verifies MySQL + SQLite reject

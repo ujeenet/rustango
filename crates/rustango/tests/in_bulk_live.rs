@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG tests for `QuerySet::in_bulk` + `in_bulk_on` (issue #24).
+//! Live PG tests for `QuerySet::in_bulk` + `in_bulk_on`.
 //! Verifies the IN-list filter and the keyed-HashMap return shape.
 //! Skips silently when `DATABASE_URL` is unset.
 

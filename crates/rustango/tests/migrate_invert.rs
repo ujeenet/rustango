@@ -234,7 +234,7 @@ fn invert_fails_fast_on_first_irreversible_op() {
     assert!(format!("{err}").contains("ALTER USER"));
 }
 
-// ---------------- AlterField + Rename inverts (v0.4 Slice 3) ----------------
+// ---------------- AlterField + Rename inverts ----------------
 
 #[test]
 fn invert_alter_column_type_swaps_from_and_to() {

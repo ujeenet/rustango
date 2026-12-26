@@ -1,4 +1,4 @@
-//! `#[rustango(editable = false)]` field attribute (#449).
+//! `#[rustango(editable = false)]` field attribute.
 //!
 //! Covers:
 //! - macro threads the value through to `FieldSchema::editable`

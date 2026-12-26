@@ -1,4 +1,4 @@
-//! Logout ends a user's signed sessions server-side, on every backend (#1855).
+//! Logout ends a user's signed sessions server-side, on every backend.
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "sso"))]
 

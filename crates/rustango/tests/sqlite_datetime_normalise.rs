@@ -244,8 +244,7 @@ async fn a_non_sqlite_pool_is_untouched() {
     // nothing until the first query, and the dialect check returns
     // before any query is issued. So the test exercised the sqlite
     // path while claiming to cover the non-sqlite one, and removing
-    // the early return entirely left all 14 tests in this file green
-    // (#1616 review, tests-002).
+    // the early return entirely left all 14 tests in this file green.
     //
     // Gated on `postgres` because that is the honest scope: in a
     // sqlite-only build a non-sqlite pool cannot be constructed at all
@@ -363,7 +362,7 @@ async fn a_framework_table_is_swept() {
     // And the row actually changed. The report is a claim the sweep
     // makes about itself; asserting only that leaves a sweep which
     // lists the column and rewrites nothing indistinguishable from one
-    // that works (#1616 rework review, tests-007).
+    // that works.
     let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
         "SELECT occurred_at FROM rustango_audit_log",
         Vec::new(),

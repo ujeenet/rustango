@@ -1,9 +1,9 @@
-//! MCP Slice 3 (#1016) — tool registry + `tools/list` + `tools/call`.
+//! MCP Slice 3 — tool registry + `tools/list` + `tools/call`.
 //!
 //! Exercises the public `register_mcp_tool!` → `list_tools` / `call_tool`
 //! path directly (an `McpContext` is built from a sqlite pool + a synthetic
 //! `McpAgent`), so no HTTP `TenantContext` is needed — the full transport
-//! e2e is Slice 6 (#1019). Acceptance:
+//! e2e is Slice 6. Acceptance:
 //!   * a registered tool is callable end-to-end                → `add`
 //!   * an unregistered tool name errors and never executes      → TOOL_NOT_FOUND
 //!   * a tool outside the agent's set is refused (fail-closed)  → TOOL_FORBIDDEN
@@ -42,8 +42,8 @@ rustango::register_mcp_tool!(
     },
 );
 
-// A tool that panics — must be caught and surfaced as an internal error
-// (#1096), not unwound into the transport.
+// A tool that panics — must be caught and surfaced as an internal error,
+// not unwound into the transport.
 rustango::register_mcp_tool!(
     "boom",
     "Panics on purpose",
@@ -56,7 +56,7 @@ rustango::register_mcp_tool!(
 );
 
 // A tool that ran and failed with a domain error — MCP isError semantics
-// (#1099) surface this as a successful result with isError:true, not a
+//  surface this as a successful result with isError:true, not a
 // JSON-RPC error.
 rustango::register_mcp_tool!(
     "flaky",
@@ -98,7 +98,7 @@ async fn a_tools_writes_are_audited_under_the_agent() {
     assert_eq!(out["structuredContent"]["source"], "mcp:agent:1");
 }
 
-/// An aborted call still leaves its audit row (#1963).
+/// An aborted call still leaves its audit row.
 #[tokio::test]
 async fn aborted_call_is_still_audited() {
     let pool = Pool::Sqlite(

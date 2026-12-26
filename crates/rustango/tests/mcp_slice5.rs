@@ -1,4 +1,4 @@
-//! MCP Slice 5 (#1018) — prompts + resources from skills.
+//! MCP Slice 5 — prompts + resources from skills.
 //!
 //! Acceptance (sqlite live): a granted skill's prompt is returned by
 //! `prompts/get` and its resources by `resources/read`; an ungranted

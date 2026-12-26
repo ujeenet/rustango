@@ -168,7 +168,7 @@ impl CancelGuard {
 
 impl Drop for CancelGuard {
     /// Removes the slot only while it is still this call's: a later call
-    /// reusing the request id keeps its own (#1963).
+    /// reusing the request id keeps its own.
     fn drop(&mut self) {
         let mut reg = registry_lock();
         if reg
@@ -264,7 +264,7 @@ mod tests {
         cancel(&acme(), 1, "req-42");
     }
 
-    /// The first call's guard must not unregister a second call with the same id (#1963).
+    /// The first call's guard must not unregister a second call with the same id.
     #[test]
     fn earlier_guard_drop_keeps_a_reused_request_id() {
         let first = CancelGuard::register(&acme(), 7, "dup");

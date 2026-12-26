@@ -3,7 +3,7 @@
 //! [`LoginThrottle::begin`](crate::auth::login_throttle::LoginThrottle::begin) runs before the user lookup and reserves, in
 //! order, an account-lock attempt, a per-IP token and a token from the
 //! scope's global limit. Reserving before the password check means a
-//! parallel burst cannot all pass a peek (#2378). A request refused by
+//! parallel burst cannot all pass a peek. A request refused by
 //! one check spends nothing from the later ones. A limit full only with
 //! attempts still in flight in this process makes the next one wait, so
 //! parallel right credentials are delayed, never refused.
@@ -692,7 +692,7 @@ impl LoginThrottle {
     }
 
     /// Per-IP and global limits counted in `cache`, so every replica on
-    /// one Redis or database cache shares them (#1809). On a cache error
+    /// one Redis or database cache shares them. On a cache error
     /// they count in process, unless [`Self::on_store_error`] says deny.
     ///
     /// Fixed windows: a burst across a window edge can reach 2× a limit.
@@ -1026,7 +1026,7 @@ impl LoginThrottle {
     }
 
     /// Run a signed-in user's current-password check through the gate, so a
-    /// stolen session cannot guess it at hash speed (#1873). A miss counts
+    /// stolen session cannot guess it at hash speed. A miss counts
     /// toward the same account lock as the login form.
     ///
     /// # Errors
@@ -1536,7 +1536,7 @@ pub fn configure_shared(throttle: LoginThrottle) -> bool {
 }
 
 /// The `[auth] login_*` gate; `false` if app code already set one.
-// Only `manage` applies settings (#1948).
+// Only `manage` applies settings.
 #[cfg(all(feature = "config", feature = "manage"))]
 pub(crate) fn configure_from_settings(throttle: LoginThrottle) -> bool {
     SHARED.set_from_settings(throttle)
@@ -2251,7 +2251,7 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    /// #2378 — a parallel burst of wrong keys from one IP gets no more
+    /// A parallel burst of wrong keys from one IP gets no more
     /// than the per-IP limit checked.
     #[tokio::test]
     async fn per_request_burst_is_capped_by_the_ip_limit() {
@@ -2265,7 +2265,7 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    /// #2378 — a burst of wrong passwords at one Basic account gets
+    /// A burst of wrong passwords at one Basic account gets
     /// `max_attempts` guesses, then the account is locked.
     #[tokio::test]
     async fn basic_burst_is_capped_by_the_account_lock() {
@@ -2404,7 +2404,7 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
-    /// Two replicas on one cache share the per-IP and global limits (#1809).
+    /// Two replicas on one cache share the per-IP and global limits.
     #[tokio::test]
     async fn replicas_on_one_cache_share_the_limits() {
         let cache: BoxedCache = Arc::new(crate::cache::InMemoryCache::new());

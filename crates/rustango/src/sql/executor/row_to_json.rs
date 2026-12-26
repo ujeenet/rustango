@@ -13,8 +13,8 @@ use crate::sql::Pool;
 /// Schema-driven decode of a Postgres row into a JSON object.
 /// Walks `fields` and pulls each column out via `try_get`,
 /// mapping the model's `FieldType` to the right Rust type, then
-/// to JSON. Used by the viewset list/retrieve handlers (#80) and
-/// by `contenttypes::fetch_row_as_json` (#89).
+/// to JSON. Used by the viewset list/retrieve handlers and
+/// by `contenttypes::fetch_row_as_json`.
 ///
 /// Failures on individual columns degrade gracefully to
 /// `Value::Null` — the response shape stays stable even if one
@@ -22,14 +22,14 @@ use crate::sql::Pool;
 /// says NOT NULL because of a manual SQL edit). Strict
 /// row-to-T decoding lives on the Model derive's `from_row` path
 /// and is the right tool when you control the data shape.
-// #562 — single `hex_encode` implementation lives in `crate::hex`;
+// Single `hex_encode` implementation lives in `crate::hex`;
 // the `row_to_json` family used to ship a verbatim copy. Re-export
 // so the local `hex_encode(...)` call sites in the `Binary` arm
 // stay byte-identical.
 use crate::hex::hex_encode;
 
 /// True when the cell is SQL NULL or missing. sqlx-sqlite decodes NULL
-/// as `0` / `false` / `""` instead of erroring (#1766), so check first.
+/// as `0` / `false` / `""` instead of erroring, so check first.
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 pub(super) fn cell_is_null<R: sqlx::Row, I: sqlx::ColumnIndex<R>>(row: &R, index: I) -> bool {
     use sqlx::ValueRef as _;
@@ -200,7 +200,7 @@ fn cells_of<'a>(fields: &'a [&'static crate::core::FieldSchema]) -> impl Iterato
 
 /// Generic body for the PG + MySQL `row_to_json` variants — they
 /// emit byte-identical match-on-`FieldType` decode tables. Issue
-/// #562: extract into a generic-over-`sqlx::Row` function so the
+/// Extract into a generic-over-`sqlx::Row` function so the
 /// 60-arm decode table lives once and both backends call into the
 /// same code path. SQLite has slight divergences (chrono permissive
 /// types) and continues to live in [`row_to_json_sqlite`].
@@ -691,7 +691,7 @@ fn joined_columns(joins: &[crate::core::Join]) -> Vec<(String, crate::core::join
         .collect()
 }
 
-/// v0.37 — copy joined-table columns (`<alias>__<col>`) into the
+/// Copy joined-table columns (`<alias>__<col>`) into the
 /// JSON row. The compile_select writer aliases joined columns this
 /// way and the admin's `read_joined_value_as_html_json` reads them
 /// out by the same key. Decoded as nullable strings — the admin only

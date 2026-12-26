@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! Fake-initial reconcile for system migrations (#1167 / #1174).
+//! Fake-initial reconcile for system migrations.
 //!
 //! When a subsystem that used to build its tables via lazy `ensure_table`
 //! DDL becomes managed by a system migration, the first `migrate` after the

@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! Creating a tenant from the operator console (#1322), end to end
+//! Creating a tenant from the operator console, end to end
 //! through the real router.
 //!
 //! SQLite, because the console is tri-dialect and this needs no server.
@@ -455,7 +455,7 @@ async fn the_probe_refuses_the_registry_instead_of_blessing_it() {
     );
 }
 
-/// A provisioner told a secret reference still knows its pool's file (#2320).
+/// A provisioner told a secret reference still knows its pool's file.
 #[tokio::test]
 async fn the_probe_refuses_the_registry_pool_when_its_url_is_a_reference() {
     let b = boot_with(Some("env://REGISTRY_DATABASE_URL")).await;
@@ -1204,7 +1204,7 @@ async fn drop_registry_table(b: &Booted, table: &str) {
         .unwrap();
 }
 
-/// #2193 — a provision that fails in the driver re-renders the form
+/// A provision that fails in the driver re-renders the form
 /// without the driver text.
 #[tokio::test]
 async fn a_failed_create_withholds_the_driver_text() {
@@ -1239,7 +1239,7 @@ async fn a_failed_create_withholds_the_driver_text() {
     );
     assert!(html.contains("Could not create the tenant"), "{html}");
 
-    // #2198 — the run's stored log says the step failed, not why.
+    // The run's stored log says the step failed, not why.
     for uri in ["/orgs/provision/1", "/orgs/provision/1/stream"] {
         let resp = b
             .app
@@ -1261,7 +1261,7 @@ async fn a_failed_create_withholds_the_driver_text() {
     }
 }
 
-/// #2193 — a stream whose store read fails sends an opaque `error` event.
+/// A stream whose store read fails sends an opaque `error` event.
 #[tokio::test]
 async fn a_failed_stream_read_withholds_the_driver_text() {
     let b = boot().await;
@@ -1289,7 +1289,7 @@ async fn a_failed_stream_read_withholds_the_driver_text() {
     assert!(body.contains("Could not read the run"), "{body}");
 }
 
-/// #2209 — a migration that fails in the driver shows no driver text in
+/// A migration that fails in the driver shows no driver text in
 /// the run log, on the run page or in the stream.
 #[tokio::test]
 async fn a_failed_migration_withholds_the_driver_text() {
@@ -1366,7 +1366,7 @@ async fn a_failed_migration_withholds_the_driver_text() {
     }
 }
 
-/// #2212 — a failed connection check shows the advice, not the driver's words.
+/// A failed connection check shows the advice, not the driver's words.
 #[tokio::test]
 async fn a_failed_connection_check_withholds_the_driver_text() {
     let b = boot().await;

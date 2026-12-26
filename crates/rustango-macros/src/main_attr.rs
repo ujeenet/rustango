@@ -61,13 +61,13 @@ pub(crate) fn expand_main(args: TokenStream2, item: TokenStream2) -> syn::Result
 
     // `logging = false` drops the block entirely, so a later
     // `Cli::with_logging()` is the first installer and its
-    // `[logging]` settings actually take effect (#1465).
+    // `[logging]` settings actually take effect.
     let logging_prologue = if logging {
         quote! {
             // `Setup`'s defaults, not a copy of them: filter, format and
-            // the `Color::Auto` rule live in one place (#1493).
+            // the `Color::Auto` rule live in one place.
             // `logging` and this macro share the `runtime` gate.
-            // The real `RUST_LOG` still wins over `./.env`'s (#2204).
+            // The real `RUST_LOG` still wins over `./.env`'s.
             let _ = #root::__rt::logging::Setup::new()
                 .with_default_env_filter(#root::__rt::runtime::main_default_filter())
                 .with_format(#root::__rt::runtime::main_format())
@@ -178,7 +178,7 @@ mod main_attr_tests {
 
     /// Asserts on the expansion rather than on `parse_main_args`,
     /// because the defect was a subscriber reaching the output, not
-    /// an argument being misread (#1465).
+    /// an argument being misread.
     #[test]
     fn logging_false_emits_no_subscriber() {
         let out = expand("logging = false");

@@ -1,5 +1,5 @@
 //! `ensure_table` must tolerate another process doing the same
-//! thing at the same moment (#1458).
+//! thing at the same moment.
 //!
 //! `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` are
 //! **not atomic** on PostgreSQL: two sessions can both pass the
@@ -30,7 +30,7 @@ use rustango::jobs::DatabaseJobQueue;
 use rustango::sql::Pool;
 
 /// Skip when unconfigured; **fail loudly** when configured but
-/// unreachable (#1440).
+/// unreachable.
 async fn pool_or_skip() -> Option<Pool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     if !url.starts_with("postgres") {

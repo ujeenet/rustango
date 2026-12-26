@@ -1,4 +1,4 @@
-//! Backing test for `docs/security.md` — CSRF on admin mutations (#1395).
+//! Backing test for `docs/security.md` — CSRF on admin mutations.
 //!
 //! The page said the auto-admin "enables CSRF on every mutation by
 //! default, and there is no way to opt out". Neither half was true: the
@@ -253,7 +253,7 @@ fn csrf_cookies(resp: &axum::response::Response) -> Vec<String> {
         .collect()
 }
 
-/// #1711 — a first visit sets one CSRF cookie, not two different ones,
+/// A first visit sets one CSRF cookie, not two different ones,
 /// and a login posted with it goes through.
 #[tokio::test]
 async fn a_first_visit_sets_one_csrf_cookie_that_logs_in() {
@@ -424,7 +424,7 @@ async fn signed_in_as(superuser: bool) -> (axum::Router, String, String) {
     (app, format!("rustango_csrf={token}; {session}"), token)
 }
 
-/// #1694 — the gate reads the session cookie: a signed-in GET is served.
+/// The gate reads the session cookie: a signed-in GET is served.
 #[tokio::test]
 async fn a_signed_in_admin_passes_the_session_gate() {
     let (app, cookie, _) = signed_in().await;
@@ -567,7 +567,7 @@ async fn the_translation_editor_saves_with_its_rendered_token() {
     assert!(String::from_utf8_lossy(&html).contains(r#"name="tr:en:greeting" value="Hello""#));
 }
 
-/// #1694 — logout reads the session cookie, so the signal names the user.
+/// Logout reads the session cookie, so the signal names the user.
 #[tokio::test]
 async fn logout_signal_names_the_signed_in_user() {
     use rustango::orm::signals::auth::{connect_user_logged_out, disconnect_user_logged_out};
@@ -669,7 +669,7 @@ fn every_admin_post_form_renders_a_csrf_token() {
     );
 }
 
-/// #2131 — basic auth rides the browser like a session cookie, so a
+/// Basic auth rides the browser like a session cookie, so a
 /// basic-auth admin refuses a tokenless mutation and renders a token.
 #[tokio::test]
 async fn a_basic_auth_admin_has_csrf_too() {
@@ -718,7 +718,7 @@ async fn a_basic_auth_admin_has_csrf_too() {
     );
 }
 
-/// #2131 — an app behind its own cookie auth can add the same protection.
+/// An app behind its own cookie auth can add the same protection.
 #[tokio::test]
 async fn protect_with_csrf_guards_an_app_gated_admin() {
     let app = rustango::admin::protect_with_csrf(
@@ -748,7 +748,7 @@ async fn protect_with_csrf_guards_an_app_gated_admin() {
     assert_eq!(ok.status(), StatusCode::SEE_OTHER, "created");
 }
 
-/// #1703 — the signed-in admin pages run under a strict CSP.
+/// The signed-in admin pages run under a strict CSP.
 #[tokio::test]
 async fn signed_in_admin_pages_pass_a_strict_csp() {
     let (app, cookie, token) = signed_in().await;
@@ -790,7 +790,7 @@ async fn signed_in_admin_pages_pass_a_strict_csp() {
     }
 }
 
-/// #2131 — `protect_with_csrf` around a session admin still sets one
+/// `protect_with_csrf` around a session admin still sets one
 /// token, the one its form renders.
 #[tokio::test]
 async fn nested_csrf_layers_keep_one_token() {

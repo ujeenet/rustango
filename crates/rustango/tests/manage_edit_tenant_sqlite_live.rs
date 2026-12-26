@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! `edit-tenant` (#1344).
+//! `edit-tenant`.
 //!
 //! Changing a tenant's routing was console-only, so moving one to a new
 //! hostname or rotating its credential meant a browser pointed at
@@ -302,7 +302,7 @@ async fn only_a_real_url_change_evicts_the_pool() {
 }
 
 /// `--activate --deactivate` used to resolve last-wins and take the tenant
-/// **offline** while printing `updated` and exiting 0 (#1355).
+/// **offline** while printing `updated` and exiting 0.
 #[tokio::test]
 async fn contradictory_activation_flags_are_refused() {
     let b = boot().await;
@@ -330,7 +330,7 @@ async fn contradictory_activation_flags_are_refused() {
 }
 
 /// `menu` off a terminal used to print 50 lines and exit 0, so a mistyped
-/// command in CI looked like a successful step (#1357).
+/// command in CI looked like a successful step.
 #[tokio::test]
 async fn the_menu_refuses_to_run_without_a_terminal() {
     let b = boot().await;
@@ -362,7 +362,7 @@ async fn an_unknown_tenant_is_named() {
     assert!(err.contains("nosuchtenant"), "{err}");
 }
 
-/// #1931: a host another tenant answers on, as its base or an extra
+/// A host another tenant answers on, as its base or an extra
 /// host, would route by row order, so it is refused.
 #[tokio::test]
 async fn a_host_another_tenant_uses_is_refused() {
@@ -475,7 +475,7 @@ async fn own_extra_hosts_are_not_a_clash_and_case_is_ignored() {
     assert!(err.contains("another tenant"), "{err}");
 }
 
-/// #2320: every path that writes a tenant URL refuses the registry's own
+/// Every path that writes a tenant URL refuses the registry's own
 /// database, or tenant migrations run over the registry.
 #[tokio::test]
 async fn no_path_points_a_tenant_at_the_registry_database() {

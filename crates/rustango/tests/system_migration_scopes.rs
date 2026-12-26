@@ -8,7 +8,7 @@
 //! nothing else — and `migrate_system` only ever *applies*
 //! tenant-scoped migrations, so the registry-scoped `0001` it used to
 //! emit was written, never applied, and then collided with `relation
-//! already exists` the day the project enabled tenancy (#1307).
+//! already exists` the day the project enabled tenancy.
 //!
 //! Both feature configurations are asserted in one file: the
 //! behaviour flips on `tenancy`, and a test that only ran in one of

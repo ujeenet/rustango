@@ -66,7 +66,7 @@ fn now_emits_a_utc_instant_on_every_dialect() {
     }
 
     // SQLite must NOT emit bare `CURRENT_TIMESTAMP`. It did until
-    // #1464: a SQLite datetime column is TEXT compared
+    // A SQLite datetime column is TEXT compared
     // lexicographically, so `CURRENT_TIMESTAMP`'s
     // `YYYY-MM-DD HH:MM:SS` and the RFC3339 every other write path
     // produces are two shapes in one column, and comparisons across
@@ -265,7 +265,7 @@ fn pg_mysql_extract_quarter_works() {
 
 #[test]
 fn sqlite_extract_quarter_synthesizes_from_month() {
-    // #1037 — SQLite has no quarter token in strftime, so quarter is
+    // SQLite has no quarter token in strftime, so quarter is
     // synthesized from the month: ((month + 2) / 3).
     let q = update_set(extract_quarter(F("created_at")));
     let sql = Sqlite.compile_update(&q).unwrap().sql;

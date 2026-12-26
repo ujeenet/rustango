@@ -66,7 +66,7 @@ pub struct AppState {
     pub registry: rustango::sql::Pool,
     /// Reported on `/_soak/info` so the driver can assert the process
     /// actually applied the deployment's sizing rather than silently
-    /// falling back to the defaults (#1456).
+    /// falling back to the defaults.
     pub pool_cfg: rustango::tenancy::TenantPoolsConfig,
 }
 
@@ -123,7 +123,7 @@ pub fn api(
 }
 
 /// One `JwtAuth` for the process: a second one would keep its own
-/// revocation list, and a logout through it would not stick (#1190).
+/// revocation list, and a logout through it would not stick.
 fn jwt_auth() -> JwtAuth {
     JwtAuth::new(JwtConfig::default())
 }
@@ -160,7 +160,7 @@ pub fn order_actions(auth: &JwtAuth) -> Router<AppState> {
 }
 
 /// Promotions over the API. The global scope hides `visible = false`
-/// rows from list, detail, update and delete (#1746).
+/// rows from list, detail, update and delete.
 fn promotions() -> Router {
     ViewSet::for_model(
         Promotion::SCHEMA,
@@ -180,7 +180,7 @@ fn promotions() -> Router {
     .tenant_router("/api/v1/promotions")
 }
 
-/// The card code is the primary key, and a create keeps it (#1671).
+/// The card code is the primary key, and a create keeps it.
 fn gift_cards() -> Router {
     ViewSet::for_model(GiftCard::SCHEMA, &["code", "balance_cents"])
         .permissions_for_model::<GiftCard>()
@@ -234,7 +234,7 @@ fn promotion_pages(auth: &JwtAuth) -> Router<AppState> {
 }
 
 /// `GET /api/v1/account` for scripts, over HTTP Basic against the
-/// tenant's users; the login rate limits apply to it too (#1609).
+/// tenant's users; the login rate limits apply to it too.
 fn account() -> Router<AppState> {
     use rustango::tenancy::auth_backends::{BoxedBackend, ModelBackend};
     use rustango::tenancy::middleware::{CurrentUser, RouterAuthExt as _};
@@ -304,7 +304,7 @@ fn probe_routes() -> Router<AppState> {
     Router::new()
         .route("/_soak/ip", get(probes::client_ip))
         // Refuses every IPv4 client. On a dual-stack listener those
-        // arrive as `::ffff:a.b.c.d` and must still match (#1673).
+        // arrive as `::ffff:a.b.c.d` and must still match.
         .merge(
             Router::new()
                 .route("/_soak/v4-blocked", get(|| async { "reached" }))
@@ -351,7 +351,7 @@ async fn scopes_row(t: Tenant<crate::Db>, Path(pk): Path<i64>) -> ProbeResult {
 }
 
 /// The registry is MySQL on `saas-my`, which is where long keys used
-/// to truncate (#1674).
+/// to truncate.
 async fn dbcache(State(st): State<AppState>, Json(b): Json<serde_json::Value>) -> ProbeResult {
     probes::dbcache(&st.registry, b).await
 }
@@ -562,7 +562,7 @@ fn orders() -> Router {
 ///
 /// This route existed because it had to: until #1454 a serializer could
 /// not declare a foreign-key field at all, so a serializer-less ViewSet
-/// was the only way to reach the nullable-`bigint` binder (#1450) from
+/// was the only way to reach the nullable-`bigint` binder from
 /// HTTP. It is kept now that `OrderSerializer` carries the FK, because
 /// the two together are what distinguish "the binder works" from "the
 /// serializer happens to hide the column".
@@ -574,7 +574,7 @@ fn orders_raw() -> Router {
         .tenant_router("/api/v1/orders-raw")
 }
 
-/// The bulk-create endpoint (#1403).
+/// The bulk-create endpoint.
 fn order_lines() -> Router {
     ViewSet::for_model(
         OrderLine::SCHEMA,

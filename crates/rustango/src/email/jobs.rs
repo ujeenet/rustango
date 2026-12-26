@@ -119,7 +119,7 @@ async fn send(mailer: &BoxedMailer, email: &Email) -> Result<(), JobError> {
 /// Register the email job and its mailer on `queue`, once at startup.
 /// Calling it again on the same queue replaces the mailer.
 ///
-/// Each in-memory queue keeps its own mailer (#2334). Database queues
+/// Each in-memory queue keeps its own mailer. Database queues
 /// share one `rustango_jobs` table, so any of them may send any queued
 /// mail: use one mailer per jobs table, or give each queue its own
 /// `PgJobQueue::queue_name`.
@@ -379,7 +379,7 @@ mod tests {
     }
 
     /// Two queues keep their own mailers; the second registration must
-    /// not reroute the first queue's mail (#2334).
+    /// not reroute the first queue's mail.
     #[tokio::test]
     async fn two_queues_send_through_their_own_mailers() {
         let _g = lock().lock().await;
@@ -432,7 +432,7 @@ mod tests {
     }
 
     /// Retries span minutes, so a short relay outage does not dead-letter
-    /// the mail (#2332).
+    /// the mail.
     #[test]
     fn email_retries_span_several_minutes() {
         let total: Duration = (0..EmailJob::MAX_ATTEMPTS - 1)
@@ -456,7 +456,7 @@ mod tests {
     }
 
     /// A message the mailer rejects will never send; retrying it only
-    /// delays the dead letter (#1923).
+    /// delays the dead letter.
     #[tokio::test]
     async fn a_rejected_message_dead_letters_without_retry() {
         let _g = lock().lock().await;
@@ -495,7 +495,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// An invalid message is refused at dispatch, not queued (#1923).
+    /// An invalid message is refused at dispatch, not queued.
     #[tokio::test]
     async fn dispatch_refuses_an_invalid_message() {
         let _g = lock().lock().await;

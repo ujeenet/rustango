@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Every framework writer stamps its own timestamps (#1464).
+//! Every framework writer stamps its own timestamps.
 //!
 //! The ORM's `auto_now_add` / `auto_now` are covered by
 //! `auto_now_add_sqlite_format`. This file covers the writers that do

@@ -1,5 +1,5 @@
 #![cfg(feature = "mysql")]
-//! A migration that fails after committing DDL on MySQL (#1588 part 2).
+//! A migration that fails after committing DDL on MySQL.
 //!
 //! Reads `MYSQL_TEST_URL`; skips silently when unset.
 //!
@@ -38,7 +38,7 @@ fn unique(prefix: &str) -> String {
 }
 
 /// A migration that fails after committing DDL reports the state it
-/// left behind, and how to get out of it (#1588 part 2).
+/// left behind, and how to get out of it.
 ///
 /// This is the shape from the report: `DropTable` succeeds, the next
 /// operation fails, and because MySQL commits DDL immediately the
@@ -202,7 +202,7 @@ async fn a_failure_before_any_ddl_is_still_a_plain_driver_error() {
 }
 
 /// Data operations before a failing DDL are committed by MySQL, so the
-/// error must say so rather than claim a clean rollback (#2151).
+/// error must say so rather than claim a clean rollback.
 #[tokio::test]
 async fn data_committed_before_a_failing_ddl_is_reported() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
@@ -321,7 +321,7 @@ async fn fresh_table(my: &rustango::sql::MySqlPool, table: &str) {
 }
 
 /// A `begin` that fails after the explicit commit still reports the
-/// committed data (#2177 review).
+/// committed data.
 #[tokio::test]
 async fn a_failed_begin_after_the_commit_is_reported() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
@@ -392,7 +392,7 @@ async fn a_failed_begin_after_the_commit_is_reported() {
 }
 
 /// Atomic unapply on MySQL reports data committed before a failing DDL
-/// the same way apply does (#2177 review).
+/// the same way apply does.
 #[tokio::test]
 async fn unapply_reports_data_committed_before_a_failing_ddl() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {

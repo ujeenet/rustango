@@ -1,5 +1,5 @@
 //! End-to-end live test for `ViewSet::limit_offset_pagination()` on
-//! SQLite (issue #1010). `?limit=&offset=` windowing:
+//! SQLite. `?limit=&offset=` windowing:
 //! asserts the window walks by offset, echoes `count`/`limit`/`offset`,
 //! defaults sensibly, and clamps hostile bounds.
 
@@ -143,7 +143,7 @@ async fn limit_offset_clamps_hostile_bounds() {
     seed(&app, 4).await;
 
     // A hostile `limit` clamps to the ViewSet's ceiling — `max_page_size`,
-    // which defaults to 100 (#1196). It used to be a hard-coded 1000 that no
+    // which defaults to 100. It used to be a hard-coded 1000 that no
     // app could lower. `offset` below 0 clamps to 0.
     let body = body_json(
         app.clone()

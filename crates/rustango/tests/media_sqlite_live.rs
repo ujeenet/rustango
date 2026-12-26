@@ -1,7 +1,7 @@
 #![cfg(all(feature = "sqlite", feature = "media", feature = "testkit"))]
 //! Live integration test for the tri-dialect MediaManager on SQLite.
 //!
-//! v0.38 slice 29 — every MediaManager query is dispatched per
+//! Every MediaManager query is dispatched per
 //! backend through `crate::sql::Pool`. PG-specific idioms (`ANY($1)`,
 //! `NOW() - INTERVAL`, `DELETE … USING`, `ON CONFLICT DO UPDATE`,
 //! `INSERT … RETURNING`) are rewritten portably (`IN (?, ?, …)`,
@@ -291,7 +291,7 @@ impl rustango::storage::Storage for RecordsType {
     }
 }
 
-/// #1904 — the MIME reaches storage, but a client-declared active type
+/// The MIME reaches storage, but a client-declared active type
 /// (it would run on the bucket origin) is stored as octet-stream.
 #[tokio::test]
 async fn save_bytes_hands_a_safe_mime_to_storage() {
@@ -440,7 +440,7 @@ async fn bucket_manager_with(
     (MediaManager::new(pool, registry), disk, sq)
 }
 
-/// #2057: an active MIME is signed, and reported, as octet-stream.
+/// An active MIME is signed, and reported, as octet-stream.
 #[tokio::test]
 async fn begin_upload_signs_a_safe_type_and_the_declared_size() {
     let (mgr, disk, _) = bucket_manager().await;
@@ -481,7 +481,7 @@ async fn begin_upload_refuses_a_disk_that_cannot_enforce_the_put() {
     assert!(rows.is_empty(), "a Pending row was left");
 }
 
-/// #1851: finalize checks the object, not the client's claim.
+/// Finalize checks the object, not the client's claim.
 #[tokio::test]
 async fn finalize_refuses_an_object_of_another_size_or_type() {
     use rustango::media::{MediaStatus, UploadIntent};
@@ -503,7 +503,7 @@ async fn finalize_refuses_an_object_of_another_size_or_type() {
     }
 }
 
-/// #1905: a failed row insert must not leave an object no sweep finds.
+/// A failed row insert must not leave an object no sweep finds.
 #[tokio::test]
 async fn save_bytes_removes_the_object_when_the_row_insert_fails() {
     let (mgr, disk, sq) = bucket_manager().await;

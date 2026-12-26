@@ -66,7 +66,7 @@ mod field_attr_tests {
         assert!(e.contains("#[rustango(text_enum)]"), "{e}");
     }
 
-    /// `citext`, `vector` and `geometry` on the wrong type are errors, not no-ops (#1937).
+    /// `citext`, `vector` and `geometry` on the wrong type are errors, not no-ops.
     #[test]
     fn type_specific_attrs_reject_other_types() {
         let f: syn::FieldsNamed = syn::parse_quote!({
@@ -117,7 +117,7 @@ mod field_attr_tests {
         }
     }
 
-    /// `manager(ext)` emitted a trait nobody could add methods to; it is refused (#2132).
+    /// `manager(ext)` emitted a trait nobody could add methods to; it is refused.
     #[test]
     fn manager_ext_is_refused() {
         let input: DeriveInput = syn::parse_quote! {
@@ -472,7 +472,7 @@ mod field_attr_tests {
         }
     }
 
-    /// A raw ident derives names without `r#`; this used to panic (#1937).
+    /// A raw ident derives names without `r#`; this used to panic.
     #[test]
     fn raw_idents_derive_plain_names() {
         let ident: syn::Ident = syn::parse_quote!(r#type);

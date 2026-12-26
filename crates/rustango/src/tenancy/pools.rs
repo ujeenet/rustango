@@ -22,9 +22,9 @@
 //! LRU past their cap: the most idle entry is evicted and the new
 //! tenant takes the slot. The cap is the live pool count, so the
 //! connection budgets below are real. Before 0.57.12 database mode
-//! refused forever (#1527) and schema mode rebuilt a pool per request
-//! (#1528). Each entry remembers the `database_url` / schema it was
-//! built from; an `Org` naming another one is a miss (#1882).
+//! refused forever and schema mode rebuilt a pool per request.
+//! Each entry remembers the `database_url` / schema it was
+//! built from; an `Org` naming another one is a miss.
 //!
 //! Schema-mode tenants don't consume the *database* cache. Their
 //! separate caches hold the `search_path`-scoped pools
@@ -81,7 +81,7 @@ pub struct TenantPoolsConfig {
     /// without flooding upstream PG. Default: 16.
     pub database_pool_max_connections: u32,
 
-    // v0.27.7 — connection-time tuning (#60). Pre-fix, every tenant
+    // Connection-time tuning. Pre-fix, every tenant
     // pool was built with `PgPoolOptions::new().max_connections(...)`
     // and nothing else, leaving sqlx's defaults to drive timeout /
     // lifetime / idle behavior. Defaults are reasonable but apps
@@ -123,7 +123,7 @@ pub struct TenantPoolsConfig {
     /// pre-warmed: their pools are built on first use. Default: `false`.
     pub prewarm_active_tenants: bool,
 
-    // v0.53 — schema-mode scoped-pool caching (#1235).
+    // Schema-mode scoped-pool caching.
     /// Maximum number of schema-mode *scoped* pools cached
     /// simultaneously — the `search_path`-baked pools handed out by
     /// [`TenantPools::scoped_pool`].
@@ -137,7 +137,7 @@ pub struct TenantPoolsConfig {
     /// tenant takes its slot. Safe here because a scoped pool is
     /// cheap to rebuild: same server, only `search_path` differs.
     /// Before 0.57.12 it returned an uncached pool per call instead,
-    /// uncapped (#1528).
+    /// uncapped.
     ///
     /// Budget the worst case as `max_cached_scoped_pools *
     /// (scoped_pool_max_connections + scoped_held_pool_max_connections)`
@@ -177,7 +177,7 @@ pub struct TenantPoolsConfig {
     pub max_pool_builds_per_minute: u32,
 
     /// The app's media disks. With the `media` feature, purging a tenant
-    /// deletes its `rustango_media` objects from them first (#2569).
+    /// deletes its `rustango_media` objects from them first.
     /// Default: `None` (objects are counted and left).
     pub media_storage: Option<crate::storage::StorageRegistry>,
 
@@ -457,7 +457,7 @@ pub(super) struct CachedPool<DB: Database> {
 }
 
 /// What a cached pool was built from. An `Org` naming another source is
-/// a miss, so an edit made by another process reaches this one (#1882).
+/// a miss, so an edit made by another process reaches this one.
 /// No `Debug`: the URL can carry a password.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum PoolSource {
@@ -932,7 +932,7 @@ pub struct TenantPools<DB: TenantDb> {
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     schema_near_cap: NearCapLatch,
     cache: RwLock<HashMap<String, CachedPool<DB>>>,
-    /// Schema-mode scoped pools, keyed by `slug` (#1235). Separate
+    /// Schema-mode scoped pools, keyed by `slug`. Separate
     /// from `cache` so the two capacity budgets can't cannibalise
     /// each other. Generic over `DB` rather than `PgPool`-typed so
     /// this file still builds under `--no-default-features --features
@@ -994,7 +994,7 @@ const MAINTENANCE_RECHECK: std::time::Duration = if cfg!(test) {
 /// about it while it is still headroom and not an incident.
 ///
 /// Warns **once per crossing**, not once per insert: a cache at its cap
-/// inserts on every miss (#1528). Latches on the way up, resets below
+/// inserts on every miss. Latches on the way up, resets below
 /// the threshold. One per cache, so caches cannot reset each other.
 struct NearCapLatch {
     mode: &'static str,
@@ -1835,7 +1835,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// and wants the next acquire to rebuild from the new URL.
     ///
     /// Evicts both the database-mode pool and the schema-mode scoped
-    /// pool (#1235). The scoped pool bakes `search_path` into its
+    /// pool. The scoped pool bakes `search_path` into its
     /// connect options, so a tenant whose `schema_name` changed would
     /// otherwise keep being served a pool pointing at the old schema —
     /// a cross-tenant read, and the exact failure #1224 was about.
@@ -1884,7 +1884,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 }
 
-/// v0.38 — backend-erasing handle for tenant-pool invalidation.
+/// Backend-erasing handle for tenant-pool invalidation.
 /// Used by the operator console (and any other surface that needs
 /// to evict a tenant pool after a configuration change) to avoid
 /// being generic over `DB`. Implemented by every `TenantPools<DB>`.
@@ -2253,7 +2253,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         // tracing output. (#60, v0.27.7)
         let span = tracing::info_span!(target: "rustango::tenancy::pools", "tenant_pool_init", slug = %org.slug, mode = "database");
         // `.instrument`, not `enter()`: a guard held across `.await`
-        // tags other tasks' events with this tenant (#1884).
+        // tags other tasks' events with this tenant.
         async {
             let _slot = self
                 .gate
@@ -2298,7 +2298,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             // A pool built from an older source is replaced, not kept.
             cache.remove(&org.slug);
             // Evict rather than refuse: refusing left tenant 65 down until
-            // restart (#1527).
+            // restart.
             for slug in evict_to_fit(&mut cache, self.config.max_cached_database_pools) {
                 tracing::info!(
                     target: "rustango::tenancy::pools",
@@ -2817,7 +2817,7 @@ impl TenantPools<sqlx::Postgres> {
             }
             cache.remove(&org.slug);
             // Evict rather than skip the cache: skipping built a
-            // fresh pool per request, uncapped (#1528). Safe here
+            // fresh pool per request, uncapped. Safe here
             // because a scoped pool is cheap to rebuild.
             for slug in evict_to_fit(&mut cache, self.config.max_cached_scoped_pools) {
                 tracing::info!(
@@ -3773,7 +3773,7 @@ mod sqlite_without_create_tests {
 }
 
 /// The `application_name` a tenant's PG pool connects with. A purge ends
-/// only sessions carrying it (#2291). The id keeps it under PG's 63 bytes.
+/// only sessions carrying it. The id keeps it under PG's 63 bytes.
 pub(crate) fn tenant_session_tag(org_id: i64) -> String {
     format!("rustango-tenant:{org_id}")
 }
@@ -3797,7 +3797,7 @@ fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a,
     }
 }
 
-/// #560 — provisioning a database-mode SQLite tenant against a URL
+/// Provisioning a database-mode SQLite tenant against a URL
 /// like `sqlite:///var/data/<slug>.db` failed because the generic
 /// `PoolOptions<DB>::connect` path has no hook to set
 /// `SqliteConnectOptions::create_if_missing(true)`. Operators had to
@@ -4753,7 +4753,7 @@ mod tests {
     /// The near-cap warning fires on the crossing, not on every
     /// insert. A cache sitting at its cap inserts on every miss, so an
     /// unbounded warn there floods the log with the very message meant
-    /// to be noticed (#1528).
+    /// to be noticed.
     ///
     /// Asserts the latch rather than the log line: the state machine
     /// is what decides whether the warn repeats, and a test that
@@ -4802,7 +4802,7 @@ mod tests {
     }
 
     /// The cold-path span must not stay entered across `.await`, or
-    /// other work on the thread logs under this tenant (#1884).
+    /// other work on the thread logs under this tenant.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_pool_init_span_does_not_leak_onto_other_tasks() {
@@ -4920,7 +4920,7 @@ mod tests {
         assert!(c.database_pool_max_connections >= 1);
     }
 
-    // v0.27.7 (#60) — guard the new pool-timeout fields'
+    // v0.27.7 — guard the new pool-timeout fields'
     // backward-compatible defaults. Pre-warm must default off so
     // upgrading apps don't add boot-time latency surprise; min
     // connections must default 0 so existing pools don't get

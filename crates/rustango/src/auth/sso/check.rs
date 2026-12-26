@@ -1,4 +1,4 @@
-//! Providers that will refuse every existing user, for `check --deploy` (#2359).
+//! Providers that will refuse every existing user, for `check --deploy`.
 //!
 //! SSO signs in by link only. A provider with no link rows signs in nobody
 //! already in its user table unless email linking is on and some user may use

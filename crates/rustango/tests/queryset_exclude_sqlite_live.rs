@@ -1,5 +1,5 @@
-//! Live SQLite test for `QuerySet::exclude`
-//! (#1030). Covers the filter/exclude inverse pair, `__lookup` suffixes
+//! Live SQLite test for `QuerySet::exclude`.
+//! Covers the filter/exclude inverse pair, `__lookup` suffixes
 //! through exclude, chained-excludes-AND, and the NULL-row semantics of
 //! `NOT (col = v)`.
 

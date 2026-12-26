@@ -73,7 +73,7 @@ pub struct Widget {
     pub label: String,
 }
 
-/// A unique column, for the tenant CreateView duplicate (#2033).
+/// A unique column, for the tenant CreateView duplicate.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "ten_vs_code")]
 #[allow(dead_code)]
@@ -168,7 +168,7 @@ fn tenant_ctx(pool: &rustango::sql::PgPool) -> Arc<TenantContext<rustango::sql::
     ))
 }
 
-/// #2076 — one client's spent budget on one tenant leaves another's intact.
+/// One client's spent budget on one tenant leaves another's intact.
 #[tokio::test]
 async fn throttle_budgets_are_per_tenant() {
     let _g = live_lock().lock().await;
@@ -257,7 +257,7 @@ async fn unknown_tenants_are_throttled() {
     }
 }
 
-/// Tenant template views on the same model, for the bad-URL-PK 404 (#1950).
+/// Tenant template views on the same model, for the bad-URL-PK 404.
 #[cfg(feature = "template_views")]
 fn template_views_router() -> axum::Router {
     use rustango::templates::views::{CreateView, DeleteView, DetailView, UpdateView};
@@ -293,7 +293,7 @@ fn template_views_router() -> axum::Router {
         )
 }
 
-/// A duplicate on the tenant CreateView is a form error, not a 500 (#2033).
+/// A duplicate on the tenant CreateView is a form error, not a 500.
 #[cfg(feature = "template_views")]
 #[tokio::test]
 async fn tenant_create_view_duplicate_is_a_form_error() {

@@ -2,7 +2,7 @@
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds; pattern is refutable on multi-backend builds.
 //! Live integration test for the tri-dialect job queue on SQLite.
 //!
-//! v0.38 slice 27 — the bundled queue (struct name kept as `PgJobQueue`
+//! The bundled queue (struct name kept as `PgJobQueue`
 //! for back-compat) now runs on SQLite via a transaction-bounded
 //! `UPDATE … RETURNING` pickup. SQLite serializes writers globally so
 //! the pickup is implicitly mutually-exclusive without `FOR UPDATE

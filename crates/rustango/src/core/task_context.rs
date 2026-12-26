@@ -358,7 +358,7 @@ mod tests {
     }
 
     /// A tenant user's id is recorded only on writes known to go to that
-    /// tenant; elsewhere it falls back to `system` (#1229).
+    /// tenant; elsewhere it falls back to `system`.
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn a_tenant_bound_source_stays_in_its_tenant() {

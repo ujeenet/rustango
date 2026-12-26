@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG end-to-end tests for GROUP BY auto-inference (issue #75).
+//! Live PG end-to-end tests for GROUP BY auto-inference.
 //! The emission tests pin the SQL strings; this confirms the database
 //! actually groups rows the way we expect.
 //!

@@ -1,6 +1,6 @@
 //! The admin audit feed's per-user table scope renders valid SQL on
-//! every backend (#1858), and a model table named `audit` can't open it (#1979).
-//! Huge `?page=` values are empty pages (#1865). Facets read a bounded
+//! every backend, and a model table named `audit` can't open it.
+//! Huge `?page=` values are empty pages. Facets read a bounded
 //! number of values.
 
 #![cfg(all(
@@ -28,7 +28,7 @@ pub struct Audit {
 
 const SEEN: &str = "audscope_seen";
 const HIDDEN: &str = "audscope_hidden";
-/// Tables whose rows a hook hides (#2342).
+/// Tables whose rows a hook hides.
 const QS_HOOKED: &str = "audscope_qshooked";
 const VIEW_HOOKED: &str = "audscope_viewhooked";
 
@@ -114,7 +114,7 @@ async fn home_names_audit_to_readers_only(pool: &Pool) {
 }
 
 /// A table whose rows a hook hides keeps its snapshots out of a
-/// non-superuser's feed and home page; a superuser still sees them (#2342).
+/// non-superuser's feed and home page; a superuser still sees them.
 async fn feed_hides_hook_scoped_tables(pool: &Pool) {
     let perms = [
         audit::VIEW_CODENAME,
@@ -163,7 +163,7 @@ async fn feed_with_no_viewable_table_is_empty(pool: &Pool) {
     assert!(!body.contains("mark-audscope"), "{body}");
 }
 
-/// Facet links and the cleanup redirect carry the admin prefix (#1916).
+/// Facet links and the cleanup redirect carry the admin prefix.
 async fn feed_urls_carry_the_admin_prefix(pool: &Pool) {
     let perms = [
         audit::VIEW_CODENAME,

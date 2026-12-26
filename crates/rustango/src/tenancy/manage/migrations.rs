@@ -19,7 +19,7 @@ pub(super) async fn migrate_tenants_cmd<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    // No `--dry-run` here: refusing it beats migrating every tenant (#1909).
+    // No `--dry-run` here: refusing it beats migrating every tenant.
     super::args::parse(
         args,
         &super::args::Spec {
@@ -330,7 +330,7 @@ pub(super) async fn showmigrations_cmd<W: Write, DB: TenantDb>(
     .map_err(TenancyError::Migrate)
 }
 
-/// A non-zero exit for any failed tenant, so a deploy can't go on half-migrated (#1844).
+/// A non-zero exit for any failed tenant, so a deploy can't go on half-migrated.
 pub(super) fn tenant_failures(failed: usize, total: usize) -> Result<(), TenancyError> {
     if failed == 0 {
         return Ok(());
@@ -382,7 +382,7 @@ pub(super) async fn migrate_all_cmd<W: Write + Send, DB: TenantDb>(
     let mut help = false;
     let mut dry_run = false;
     let mut target: Option<&str> = None;
-    // v0.27.4 (#64) — `--fake <name>` backfills a ledger row
+    // v0.27.4 — `--fake <name>` backfills a ledger row
     // without running the migration SQL. Recovery path for the
     // "tables exist but ledger doesn't know" drift that surfaces
     // as `relation "X" already exists` (Postgres 42P07) on the
@@ -488,7 +488,7 @@ pub(super) async fn migrate_all_cmd<W: Write + Send, DB: TenantDb>(
 
 /// Run the single-tenant `migrate` runner with `args` against the registry,
 /// over the registry-scoped migrations only: the whole dir would put
-/// tenant tables in the registry (#1909).
+/// tenant tables in the registry.
 async fn run_registry_scoped<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
@@ -831,7 +831,7 @@ pub(super) fn init_tenancy_cmd_with<W: Write>(
     Ok(())
 }
 
-// ---------- migrate --fake ---------- (#64)
+// ---------- migrate --fake ----------
 
 /// Stamp `names` into `ledger` for **every active tenant**.
 ///

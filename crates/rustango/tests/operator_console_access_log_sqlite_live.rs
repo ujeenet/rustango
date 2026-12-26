@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
-//! #1788 — an operator-console request logs one access-log line, with or
+//! An operator-console request logs one access-log line, with or
 //! without `Builder::observability`, and so does the standalone console.
 
 use axum::body::Body;

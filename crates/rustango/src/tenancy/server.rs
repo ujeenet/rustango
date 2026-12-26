@@ -189,7 +189,7 @@ pub(crate) fn tenant_scheme_setting() -> Option<String> {
 
 /// `{scheme}://{host}{port_suffix}` for a link into a tenant host. The
 /// scheme is [`tenant_scheme_setting`], else https wherever cookies are
-/// `Secure`, so a handoff token is not sent in clear by default (#2425).
+/// `Secure`, so a handoff token is not sent in clear by default.
 pub(crate) fn tenant_origin(host: &str, port_suffix: &str) -> String {
     let scheme = pick_tenant_scheme(
         tenant_scheme_setting(),
@@ -329,7 +329,7 @@ mod apex_tests {
         assert!(tenant_link(&ported, "/x", None, &apex).is_err());
     }
 
-    /// #2425 — a handoff link defaults to https where cookies are Secure.
+    /// A handoff link defaults to https where cookies are Secure.
     #[test]
     fn tenant_links_default_to_https_when_cookies_are_secure() {
         assert_eq!(pick_tenant_scheme(None, true, "acme.example.com"), "https");
@@ -347,7 +347,7 @@ mod apex_tests {
         );
     }
 
-    /// #2425 — loopback is an address or `localhost`, port or not; a
+    /// Loopback is an address or `localhost`, port or not; a
     /// public name that starts with `127.` is not loopback.
     #[test]
     fn only_real_loopback_hosts_keep_http() {
@@ -373,7 +373,7 @@ mod apex_tests {
         }
     }
 
-    /// A second, different apex keeps the first (and warns) (#2225).
+    /// A second, different apex keeps the first (and warns).
     #[test]
     fn the_first_apex_setting_wins() {
         let _g = APEX_TEST_LOCK.blocking_lock();

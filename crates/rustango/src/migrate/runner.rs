@@ -611,7 +611,7 @@ pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
     // Cascade only emitted for PG — MySQL parses it as syntax error.
     let cascade = dialect.kind() == crate::sql::DialectKind::Postgres;
     let models = bootstrap_models();
-    // Phase 1 — drop FK constraints, so table drop order can't matter.
+    // Drop FK constraints, so table drop order can't matter.
     // The mirror of `apply_all`'s two-phase create. Without it MySQL, which
     // enforces FKs and has no `DROP TABLE … CASCADE`, fails as soon as a
     // parent is dropped before its child. Best-effort: a constraint
@@ -622,7 +622,7 @@ pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
             let _ = crate::sql::caught(pool, drop).await;
         }
     }
-    // Phase 2 — drop the tables themselves.
+    // Drop the tables themselves.
     for model in &models {
         let sql =
             ddl::drop_table_sql_with_dialect(dialect, model, /* if_exists */ true, cascade);
@@ -6182,7 +6182,7 @@ async fn apply_nonatomic_pool(
 // `migrate_to` / `unapply` / `unapply_force` /
 // `downgrade` / `migrate_dry_run` — bi-dialect counterparts
 // to the existing PgPool functions. Same semantics, advisory-locked
-// via `with_migrate_lock_pool` (batch 13).
+// via `with_migrate_lock_pool`.
 //
 // `migrate_embedded` follows the same pattern but isn't yet
 // emitted — the embed_migrations! macro and its callers are

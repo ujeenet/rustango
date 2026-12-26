@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! `manage inspectdb` view-walking on SQLite — closes #293 / T2.10.
+//! `manage inspectdb` view-walking on SQLite.
 //!
 //! Creates a fixture DB with a table AND a view, runs inspectdb, and
 //! asserts the emitted source contains:

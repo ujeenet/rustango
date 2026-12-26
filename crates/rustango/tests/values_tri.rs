@@ -1,5 +1,5 @@
 //! `QuerySet::values_dict` / `values_list` / `values_list_flat` on every
-//! backend — one body, three dialects (#22, #1461).
+//! backend — one body, three dialects.
 //!
 //! Replaces `values_live.rs` (PostgreSQL, 5 scenarios) and
 //! `values_sqlite_live.rs` (SQLite, 3). MySQL had none.
@@ -223,7 +223,7 @@ async fn values_list_flat_decodes_a_boolean_column(pool: &Pool) {
 }
 
 /// A bool reads as `Bool` and a JSON column as `Json` on every backend;
-/// MySQL gave `I64` and `Null` (#2296).
+/// MySQL gave `I64` and `Null`.
 async fn values_keep_bool_and_json_types(pool: &Pool) {
     let qs = || Post::objects().where_(Post::id.eq(1_i64));
     let dict = qs()
@@ -248,7 +248,7 @@ async fn values_keep_bool_and_json_types(pool: &Pool) {
 }
 
 /// An aggregate alias named like a bool column is not that column: it keeps
-/// its own type, while a real group-by column still reads as `Bool` (#2296).
+/// its own type, while a real group-by column still reads as `Bool`.
 async fn aggregate_alias_does_not_take_the_column_type(pool: &Pool) {
     let rows = Post::objects()
         .where_(Post::id.eq(4_i64))
@@ -269,7 +269,7 @@ async fn aggregate_alias_does_not_take_the_column_type(pool: &Pool) {
 }
 
 /// A bool grouped through a join reads as `Bool`, with and without a
-/// derived table; MySQL and SQLite gave `I64` (#2322).
+/// derived table; MySQL and SQLite gave `I64`.
 async fn joined_group_bool_keeps_its_type(pool: &Pool) {
     let both = [SqlValue::Bool(false), SqlValue::Bool(true)];
     for distinct in [false, true] {
@@ -307,7 +307,7 @@ async fn joined_group_bool_keeps_its_type(pool: &Pool) {
     }
 }
 
-/// A joined column a `values` projection carries reads as `Bool` too (#2322).
+/// A joined column a `values` projection carries reads as `Bool` too.
 async fn joined_projection_bool_keeps_its_type(pool: &Pool) {
     let want = vec![
         SqlValue::Bool(false),
@@ -337,7 +337,7 @@ async fn joined_projection_bool_keeps_its_type(pool: &Pool) {
 }
 
 /// NULL must error into a bare `i64` and read as `None` into
-/// `Option<i64>`; SQLite used to hand back `0` (#1773).
+/// `Option<i64>`; SQLite used to hand back `0`.
 async fn values_list_flat_null_needs_an_option(pool: &Pool) {
     let flat = || {
         Post::objects()
@@ -365,7 +365,7 @@ async fn values_list_flat_null_needs_an_option(pool: &Pool) {
 }
 
 /// `pluck_pairs` reads NULL like the flat decode: an error into a bare
-/// `i64`, `None` into `Option<i64>` (#1808).
+/// `i64`, `None` into `Option<i64>`.
 async fn pluck_pairs_null_needs_an_option(pool: &Pool) {
     let posts = || Post::objects().order_by(&[("id", false)]);
     let err = posts()
@@ -509,7 +509,7 @@ async fn seed_typed(pool: &Pool) -> Vec<SqlValue> {
 
 /// Every value read through `values_list`, `values_dict` and a grouped
 /// `values().annotate()` keeps its declared type, and NULL stays `Null`.
-/// PG lost SMALLINT/REAL/TIME, SQLite returned dates as text (#2486).
+/// PG lost SMALLINT/REAL/TIME, SQLite returned dates as text.
 async fn values_decode_every_type(pool: &Pool) {
     let want = seed_typed(pool).await;
     let mut nulls = vec![SqlValue::I64(2)];

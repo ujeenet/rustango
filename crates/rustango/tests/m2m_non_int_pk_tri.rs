@@ -1,5 +1,5 @@
-//! M2M managers on models with a String or Uuid PK bind the real key (#1926),
-//! on the source and the destination side (#1950).
+//! M2M managers on models with a String or Uuid PK bind the real key,
+//! on the source and the destination side.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -276,14 +276,14 @@ async fn string_pk_rows_stay_per_source(pool: &Pool) {
 }
 
 /// A key too long for the junction column is an error, not a silent
-/// MySQL truncation (#1966); the through model's bounds hold on SQLite too (#2136).
+/// MySQL truncation; the through model's bounds hold on SQLite too.
 async fn too_long_key_is_an_error(pool: &Pool) {
     let long = post(&"x".repeat(100));
     assert!(
         long.tags_m2m().add(1, pool).await.is_err(),
         "add accepted it"
     );
-    // Refused before any statement runs, so no DELETE goes out (#2152).
+    // Refused before any statement runs, so no DELETE goes out.
     let tags = long.tags_m2m();
     let res = rustango::testkit::assertions::assert_num_queries(0, tags.set(&[1], pool)).await;
     assert!(res.is_err(), "set accepted it");
@@ -330,7 +330,7 @@ async fn text_keys_on_an_unregistered_junction(pool: &Pool) {
     assert_eq!(got, ["drama"]);
 }
 
-/// `set` splits a list past the backend's bind limit like `bulk_insert` (#2136).
+/// `set` splits a list past the backend's bind limit like `bulk_insert`.
 async fn set_past_the_bind_limit(pool: &Pool) {
     let n = i64::try_from(pool.dialect().max_bind_params() / 2 + 1).expect("fits");
     let ids: Vec<i64> = (0..n).collect();
@@ -375,7 +375,7 @@ async fn unsaved_source_is_refused(pool: &Pool) {
     assert_eq!(NoteTag::objects().count(pool).await.expect("count"), 1);
 }
 
-/// String destination keys bind and read back as text (#1950).
+/// String destination keys bind and read back as text.
 async fn string_destination_keys_round_trip(pool: &Pool) {
     let (a, b) = (Shelf { id: 1 }, Shelf { id: 2 });
     a.labels_m2m().add("rust", pool).await.expect("add");
@@ -396,7 +396,7 @@ async fn string_destination_keys_round_trip(pool: &Pool) {
 }
 
 /// Uuid destination keys read back on every backend: MySQL keeps CHAR(36) text,
-/// SQLite a 16-byte blob or, for a raw-SQL row, text (#1950).
+/// SQLite a 16-byte blob or, for a raw-SQL row, text.
 async fn uuid_destination_keys_round_trip(pool: &Pool) {
     let rack = Rack { id: 1 };
     let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
@@ -425,7 +425,7 @@ async fn uuid_destination_keys_round_trip(pool: &Pool) {
     }
 }
 
-/// A key that doesn't fit the `dst` column converts when it parses, else errors (#1950).
+/// A key that doesn't fit the `dst` column converts when it parses, else errors.
 async fn mistyped_destination_keys_are_checked(pool: &Pool) {
     let p = post("abc-slug");
     p.tags_m2m()

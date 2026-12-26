@@ -22,7 +22,7 @@ pub type ApiRouter = Router<()>;
 /// What every tenancy app's `main` builds before serving.
 ///
 /// Generic over the backend; `Builder::from_env()` infers it from the URL's pool.
-/// v0.38 — every internal handle (`registry`, `pools`) is per-backend;
+/// Every internal handle (`registry`, `pools`) is per-backend;
 /// sqlite + mysql tenancy apps get the same bundled operator-console +
 /// tenant-admin shape by constructing via [`Builder::from_pool`].
 pub struct Builder<DB: TenantDb> {
@@ -47,7 +47,7 @@ pub struct Builder<DB: TenantDb> {
     /// [`Builder::user_model`] for a custom
     /// [`crate::tenancy::TenantUserModel`].
     init_tenancy_fn: crate::tenancy::manage::InitTenancyFn,
-    /// v0.28.0 (#74) — configurable URL prefixes (login, admin,
+    /// v0.28.0 — configurable URL prefixes (login, admin,
     /// audit, static, brand) + session TTLs. Defaults to
     /// `RouteConfig::default()` (legacy `__`-prefixed paths).
     routes: crate::tenancy::RouteConfig,
@@ -1141,7 +1141,7 @@ impl<DB: TenantDb> Builder<DB> {
         // Picks the prefixed admin routes for a path under its tenant's prefix.
         let dispatch_resolver = Arc::new(self.resolver());
 
-        // v0.27.7 (#60) — pre-warm tenant pools on boot when the
+        // v0.27.7 — pre-warm tenant pools on boot when the
         // app's `TenantPoolsConfig.prewarm_active_tenants` flag
         // is on. Default is false so existing apps don't take
         // a longer boot time on upgrade. Failures are logged per
@@ -1168,9 +1168,9 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }
 
-        // v0.27.2 — persist generated secrets to disk so dev
+        // Persist generated secrets to disk so dev
         // `cargo run` cycles don't sign every operator out on
-        // restart (#69). Production should still set
+        // restart. Production should still set
         // `RUSTANGO_SESSION_SECRET`. Two distinct paths so a
         // tenant cookie and an operator cookie can't be confused.
         // Audit M2 — prod tier requires a valid RUSTANGO_SESSION_SECRET
@@ -1332,8 +1332,8 @@ impl<DB: TenantDb> Builder<DB> {
         // new credentials — without eviction the operator could
         // change the URL in the DB and the cached pool would happily
         // keep authenticating with stale creds until process restart.
-        // v0.27.8 (#78) wired the operator console's
-        // `/orgs/{slug}/impersonate` flow; v0.29 (#88) flipped it
+        // v0.27.8 wired the operator console's
+        // `/orgs/{slug}/impersonate` flow; v0.29 flipped it
         // from a cookie-domain handoff to a URL-token handoff so
         // it works on Chromium against the `localhost` PSL TLD
         // (where `Domain=.localhost` cookies are silently
@@ -1401,7 +1401,7 @@ impl<DB: TenantDb> Builder<DB> {
         if let Some(p) = &provisioner {
             crate::tenancy::provision::set_admin_provisioner(p.clone());
         }
-        // Handoff URL on the tenant admin where the token gets redeemed (#88);
+        // Handoff URL on the tenant admin where the token gets redeemed;
         // the tenant admin then reads its own `routes.admin_url` to redirect.
         let console = operator_console::OperatorConsole::new(self.pools.clone(), operator_secret)
             .brand_storage(brand_storage)

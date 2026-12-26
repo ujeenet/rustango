@@ -72,7 +72,7 @@ pub(crate) fn expand_q(input: TokenStream2) -> syn::Result<TokenStream2> {
         // The escaped-LIKE lookups delegate to the typed Column
         // methods, which escape the value and pair it with the
         // *Escaped ops so `%` / `_` match literally on every dialect
-        // (#1257) — the macro no longer owns any pattern wrapping.
+        //  — the macro no longer owns any pattern wrapping.
         "iexact" => quote! {
             #root::__rt::core::Column::iexact(#path::#base_ident, ::std::string::ToString::to_string(&(#value)))
         },

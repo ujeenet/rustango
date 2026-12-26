@@ -131,7 +131,7 @@ fn default_index_method() -> String {
 /// Snapshot of one many-to-many junction table.
 ///
 /// Equality and order ignore which end is the source: a mirrored
-/// declaration is the same table, and a flip must not rebuild it (#2000).
+/// declaration is the same table, and a flip must not rebuild it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct M2MTableSnapshot {
@@ -677,7 +677,7 @@ impl SchemaSnapshot {
     }
 
     /// Carry `prev`'s entries for tables whose model is now unmanaged or a
-    /// view: migrations stop owning the table but never drop it (#2576).
+    /// view: migrations stop owning the table but never drop it.
     pub(crate) fn keep_unmanaged(&mut self, prev: &Self) {
         let kept: std::collections::HashSet<&str> = prev
             .tables
@@ -790,7 +790,7 @@ impl SchemaSnapshot {
     }
 
     /// Apply a hand-written `RenameTable` / `RenameColumn`; one already in
-    /// the snapshot is a no-op (#2573).
+    /// the snapshot is a no-op.
     pub(crate) fn apply_rename(&mut self, change: &super::SchemaChange) {
         use super::SchemaChange as SC;
         let swap = |s: &mut String, from: &str, to: &str| {
@@ -890,7 +890,7 @@ impl SchemaSnapshot {
     }
 
     /// Add what branch `theirs` changed since `base`, so a merge node holds
-    /// both branches and nothing unmigrated (#2574).
+    /// both branches and nothing unmigrated.
     ///
     /// # Errors
     /// What both branches changed differently, left unmerged.
@@ -1360,7 +1360,7 @@ fn m2m_snapshots(schema: &ModelSchema) -> impl Iterator<Item = M2MTableSnapshot>
 }
 
 /// One table holds one pair of FKs, so declarations may differ only by
-/// which side is the source. Picking one by sort order lost rows (#2000).
+/// which side is the source. Picking one by sort order lost rows.
 fn junction_conflict(out: &[M2MTableSnapshot]) -> Option<String> {
     out.iter().enumerate().find_map(|(i, a)| {
         out[..i]

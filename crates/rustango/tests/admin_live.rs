@@ -539,7 +539,7 @@ async fn create_submit_inserts_row_and_redirects() {
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     let app = rustango::admin::router(pool.clone());
-    // v0.46+ — `_continue=1` keeps the historical "redirect to the
+    // `_continue=1` keeps the historical "redirect to the
     // freshly-created row" behaviour. The default `Save` button now
     // sends users to the list view.
     let response = app
@@ -683,7 +683,7 @@ async fn edit_submit_updates_row_and_redirects() {
     seed(&pool).await;
 
     let app = rustango::admin::router(pool.clone());
-    // v0.46+ — assert the historical "stay on the row" behaviour via
+    // Assert the historical "stay on the row" behaviour via
     // an explicit `_continue=1`. The bare `_save` button now sends
     // users back to the list view.
     let response = app
@@ -1956,7 +1956,7 @@ async fn sidebar_renders_on_admin_pages() {
 
 #[tokio::test]
 async fn list_filter_attr_renders_facet_card_with_distinct_values() {
-    // Slice 10.4: `admin(list_filter = "color")` should render a
+    // `admin(list_filter = "color")` should render a
     // right-rail card listing each distinct color with its row count
     // and a toggle URL. With seeded rows red/green/blue (one each),
     // we expect three list items + counts.
@@ -2031,7 +2031,7 @@ async fn list_filter_active_value_highlights_and_filters_rows() {
 
 #[tokio::test]
 async fn actions_attr_renders_action_picker_and_checkboxes() {
-    // Slice 10.6: `admin(actions = "delete_selected")` shows the
+    // `admin(actions = "delete_selected")` shows the
     // action `<select>` and a `_selected` checkbox per row.
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
@@ -2116,7 +2116,7 @@ async fn delete_selected_action_removes_named_rows() {
 
 #[tokio::test]
 async fn unknown_action_returns_400() {
-    // Action name not in `admin.actions` allowlist → 400 (#2346). Prevents a
+    // Action name not in `admin.actions` allowlist → 400. Prevents a
     // user from naming an arbitrary string and expecting it to run.
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
@@ -2173,7 +2173,7 @@ pub struct FkChild {
 
 #[tokio::test]
 async fn list_filter_renders_fk_target_display_name() {
-    // Slice 10.7: when a `list_filter` field is a FK, the facet card
+    // When a `list_filter` field is a FK, the facet card
     // shows the FK target's `display` value next to its count instead
     // of the raw PK number.
     let _g = live_lock().lock().await;
@@ -2247,7 +2247,7 @@ pub struct FsDoc {
 
 #[tokio::test]
 async fn fieldsets_render_legend_and_groups_fields() {
-    // Slice 10.5: each fieldset renders as `<fieldset><legend>...</legend>`
+    // Each fieldset renders as `<fieldset><legend>...</legend>`
     // wrapping its named fields. Two-section configuration shows two
     // legends in document order.
     let _g = live_lock().lock().await;
@@ -2297,7 +2297,7 @@ async fn fieldsets_render_legend_and_groups_fields() {
 
 #[tokio::test]
 async fn readonly_fields_render_input_as_readonly_on_edit() {
-    // Slice 10.5: `readonly_fields` flips matching inputs to
+    // `readonly_fields` flips matching inputs to
     // `readonly` on the edit form so operators see the value but
     // can't change it.
     let _g = live_lock().lock().await;
@@ -2336,7 +2336,7 @@ async fn readonly_fields_render_input_as_readonly_on_edit() {
 
 #[tokio::test]
 async fn readonly_fields_are_skipped_on_update_submit() {
-    // Slice 10.5: even if the operator manipulates the form to POST
+    // Even if the operator manipulates the form to POST
     // a new value for a readonly field, server-side `update_submit`
     // skips that column so the stored value is unchanged.
     let _g = live_lock().lock().await;
@@ -2401,7 +2401,7 @@ pub struct UaPost {
 /// A user-defined action runs its handler in the admin's transaction.
 #[tokio::test]
 async fn user_defined_action_runs_via_register_action() {
-    // v0.11.0: register a custom handler on `Builder`. POSTing
+    // Register a custom handler on `Builder`. POSTing
     // `action=publish_selected` flips the targeted rows'
     // `is_published` flag via the user-supplied closure.
     let _g = live_lock().lock().await;
@@ -2500,7 +2500,7 @@ async fn allowlisted_action_without_handler_returns_500() {
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_string(resp).await;
     // The generic `ApiError` envelope; the `register_action` hint is
-    // logged server-side, not sent (#1193).
+    // logged server-side, not sent.
     assert!(
         body.contains(r#""error":"internal_error""#) && body.contains("correlation_id"),
         "expected JSON error envelope: {body}"

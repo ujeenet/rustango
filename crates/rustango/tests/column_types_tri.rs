@@ -44,7 +44,7 @@ pub struct Session {
     pub label: String,
 }
 
-/// A DB-generated UUID PK; its DEFAULT must exist on every backend (#1987).
+/// A DB-generated UUID PK; its DEFAULT must exist on every backend.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "coltypes_voucher", app = "column_types_tri")]
 pub struct Voucher {
@@ -93,7 +93,7 @@ async fn seed_tokens(pool: &Pool) {
     }
 }
 
-/// #1733: MySQL bound a Uuid as 16 raw bytes into its CHAR(36) column.
+/// MySQL bound a Uuid as 16 raw bytes into its CHAR(36) column.
 async fn uuid_fields_round_trip_through_the_orm(pool: &Pool) {
     seed_tokens(pool).await;
     let rows: Vec<Token> = Token::objects()
@@ -206,7 +206,7 @@ async fn uuid_cells_decode_as_json(pool: &Pool) {
     );
 }
 
-/// #1708: MySQL `TEXT` refused anything past 64 KiB.
+/// MySQL `TEXT` refused anything past 64 KiB.
 async fn unbounded_string_holds_more_than_64_kib(pool: &Pool) {
     let body = "a".repeat(70_000);
     let mut page = Page {

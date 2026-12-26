@@ -145,7 +145,7 @@ async fn purging_a_row_reclaims_its_tag_links() {
     );
 }
 
-/// #1573: `purge` keeps the row on error, so it must keep its links too.
+/// `purge` keeps the row on error, so it must keep its links too.
 #[tokio::test]
 async fn a_failed_purge_keeps_the_tag_links() {
     let (mgr, pool) = manager_with_pool().await;
@@ -854,7 +854,7 @@ async fn purge_pending_stops_at_one_batch() {
     );
 }
 
-/// #1677: a deleted collection kept its `unique` slug, so recreating
+/// A deleted collection kept its `unique` slug, so recreating
 /// the folder failed forever.
 #[tokio::test]
 async fn a_deleted_collections_slug_can_be_reused() {

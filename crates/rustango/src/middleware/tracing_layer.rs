@@ -23,7 +23,7 @@
 //! That independence is the point. The span used to take its list
 //! *from* the access-log layer, so turning the log off left the span
 //! on `default_redact_params()` and wrote a configured key in clear
-//! text — one config section quietly narrowing another (#1610). The
+//! text — one config section quietly narrowing another. The
 //! list now reaches the span directly, and `server::Builder` derives
 //! it from the access log only when no explicit list was given.
 //!

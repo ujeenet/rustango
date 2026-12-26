@@ -445,7 +445,7 @@ async fn non_atomic_migration_runs_outside_a_tx() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---------- unapply (Slice 4) ----------
+// ---------- unapply ----------
 
 #[tokio::test]
 async fn unapply_round_trips_a_schema_only_migration() {
@@ -862,7 +862,7 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---------- migrate_to / downgrade (Slice 5) ----------
+// ---------- migrate_to / downgrade ----------
 
 /// Build three sequential schema-only migrations creating tables A, B, C.
 /// Returns `(dir, mig_names, table_names)` — caller cleans up.

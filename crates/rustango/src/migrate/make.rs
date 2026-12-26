@@ -762,7 +762,7 @@ fn on_delete_repairs(
 /// The framework's `system/migrations/` dir and where its files came from.
 ///
 /// Built only by [`SystemChain::prepare`], so a tenant cannot re-probe a dir
-/// the registry or an earlier tenant filled and take it for shipped (#1988).
+/// the registry or an earlier tenant filled and take it for shipped.
 #[derive(Debug, Clone)]
 pub(crate) struct SystemChain {
     dir: std::path::PathBuf,
@@ -798,7 +798,7 @@ impl SystemChain {
     /// may already sit in a ledger for other content.
     ///
     /// # Errors
-    /// A generation error, so `migrate` never applies a stale chain (#2014).
+    /// A generation error, so `migrate` never applies a stale chain.
     pub(crate) fn prepare(
         project_root: &Path,
         scopes: &[crate::core::ModelScope],
@@ -1060,7 +1060,7 @@ fn merged_branches<'a>(chain: &[&'a Migration], m: &'a Migration) -> Vec<&'a str
 
 /// `head`'s snapshot plus the renames hand-written into it and the copies
 /// before it: `--empty` copies its parent's snapshot and the edit never
-/// updates it (#2573). A snapshot that differs from its parent's already
+/// updates it. A snapshot that differs from its parent's already
 /// holds its ops, so the walk stops there.
 pub(super) fn effective_snapshot(chain: &[&Migration], head: &Migration) -> SchemaSnapshot {
     let parent = |m: &Migration| {
@@ -1225,7 +1225,7 @@ fn leaves<'a>(chain: &[&'a Migration]) -> Vec<&'a Migration> {
 }
 
 /// Leaves that branch from one history, grouped per root, each sorted by
-/// name. Side chains with their own root are not branches (#2574).
+/// name. Side chains with their own root are not branches.
 fn branched_leaves<'a>(chain: &[&'a Migration]) -> Vec<Vec<&'a Migration>> {
     let mut groups: std::collections::BTreeMap<&str, Vec<&Migration>> = Default::default();
     for leaf in leaves(chain) {
@@ -2115,7 +2115,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Two `--empty` renames in a row: both reach the next diff (#2573).
+    /// Two `--empty` renames in a row: both reach the next diff.
     #[test]
     fn stacked_empty_renames_reach_the_baseline() {
         let dir = tempdir();
@@ -2306,7 +2306,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Diffing one branch would re-add the other's column (#2574).
+    /// Diffing one branch would re-add the other's column.
     #[test]
     fn makemigrations_refuses_a_branched_chain() {
         let dir = branched_dir();
@@ -2329,7 +2329,7 @@ mod tests {
     }
 
     /// The merge snapshot joins both branches and keeps an unmigrated
-    /// model edit out, so the next diff still emits it (#2574).
+    /// model edit out, so the next diff still emits it.
     #[test]
     fn merge_joins_the_branches_not_the_models() {
         let dir = branched_dir();

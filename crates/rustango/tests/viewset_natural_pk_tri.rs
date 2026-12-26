@@ -1,4 +1,4 @@
-//! `ViewSet` writes on a model whose PK the client supplies (#1671).
+//! `ViewSet` writes on a model whose PK the client supplies.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -32,7 +32,7 @@ pub struct Token {
     pub name: String,
 }
 
-/// A server-side v7 PK and a database-computed column (#1725).
+/// A server-side v7 PK and a database-computed column.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "vs_natural_pk_doc")]
 #[rustango(app = "vs_natural_pk_tri")]
@@ -181,7 +181,7 @@ async fn update_cannot_change_the_pk(pool: &Pool) {
     assert_eq!(rows[0].name, "Renamed");
 }
 
-/// #2075 — a duplicate key is a `409 Conflict`, single or bulk.
+/// A duplicate key is a `409 Conflict`, single or bulk.
 async fn a_duplicate_key_is_409(pool: &Pool) {
     let row = r#"{"slug":"rust","name":"Rust"}"#;
     let (status, _) = send(pool, Method::POST, "/tags", row).await;

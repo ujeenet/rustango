@@ -288,7 +288,7 @@ fn name_override_beats_heuristic_even_for_initial() {
 
 #[test]
 fn multiple_create_tables_after_initial_names_after_tables() {
-    // v0.31.1 — the auto-name heuristic was upgraded so a diff that
+    // The auto-name heuristic was upgraded so a diff that
     // is exclusively `CreateTable`s (plus their indexes) produces a
     // descriptive name like `create_<a>_and_<b>` instead of the
     // unhelpful `auto`. Pre-v0.31.1 this test asserted "0002_auto";
@@ -454,7 +454,7 @@ fn user_table_with_age_i64() -> TableSnapshot {
 
 #[test]
 fn type_change_emits_alter_column_type_op() {
-    // v0.4 Slice 3: i32 → i64 used to be the v0.3.1 hard error;
+    // i32 → i64 used to be the v0.3.1 hard error;
     // now `make_migrations_from` produces a concrete `AlterColumnType` op.
     let dir = fresh_dir("type_change");
     let prev = snapshot_with(vec![user_table_with_age_i32()]);

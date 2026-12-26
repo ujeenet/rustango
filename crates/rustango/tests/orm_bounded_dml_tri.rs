@@ -1,6 +1,6 @@
 //! `update()` / `delete()` honour `limit`, `offset` and `order_by` on
-//! every backend (#1666). They used to drop them and touch every row.
-//! A set operation is refused outright, with or without a bound (#2452).
+//! every backend. They used to drop them and touch every row.
+//! A set operation is refused outright, with or without a bound.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -217,7 +217,7 @@ async fn unbounded_paths_unchanged(pool: &Pool) {
 }
 
 async fn anti_join_delete(pool: &Pool) {
-    // The media orphan-link sweep (#1578): delete links whose item is gone.
+    // The media orphan-link sweep: delete links whose item is gone.
     use rustango::core::{subquery::outer_ref, Column as _};
     rustango::testkit::matrix::fresh_table::<Link>(pool).await;
     for (id, item_id) in [(1, 1), (2, 99), (3, 5), (4, 98)] {
@@ -574,7 +574,7 @@ async fn nested_in_wraps_once(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "bdml_child").await;
 }
 
-/// `difference` used to be dropped, so the excluded rows went too (#2452).
+/// `difference` used to be dropped, so the excluded rows went too.
 async fn set_operation_dml_is_refused(pool: &Pool) {
     let pinned = || Item::objects().filter("id", 1_i64);
     let e = Item::objects()

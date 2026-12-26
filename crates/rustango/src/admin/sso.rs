@@ -339,7 +339,7 @@ async fn sso_callback(
         }
     };
     let ttl = policy.session_ttl(session::DEFAULT_TTL_SECS, user.is_superuser);
-    // A confirmed device owes its code first, as on the password login (#2249).
+    // A confirmed device owes its code first, as on the password login.
     #[cfg(feature = "totp")]
     match super::totp_store::confirmed_secret_checked(&state.pool, uid).await {
         Ok(None) => {}
@@ -348,7 +348,7 @@ async fn sso_callback(
                 .await;
         }
         Err(e) => {
-            // Fail closed: an unreadable device is not "no second factor" (#1644).
+            // Fail closed: an unreadable device is not "no second factor".
             tracing::error!(target: "rustango::admin::sso", user_id = uid, error = %e, "cannot read the TOTP device");
             return login_error(&state, "config");
         }
@@ -451,7 +451,7 @@ fn clear_cookie(resp: &mut Response, name: &str) {
     }
 }
 
-/// The TOTP step after an SSO sign-in (#2249). The IdP proved who the
+/// The TOTP step after an SSO sign-in. The IdP proved who the
 /// user is; a signed, short-lived cookie carries that to the code form.
 #[cfg(feature = "totp")]
 mod second_factor {

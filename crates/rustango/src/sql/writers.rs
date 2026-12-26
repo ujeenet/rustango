@@ -55,7 +55,7 @@ pub(super) struct Sql<'d> {
     pub scope_stack: Vec<Scope>,
     /// `(scope depth, qualifier)` for bare columns: the one carrier for
     /// predicates, ORDER BY and `Expr::Column`. A nested query pushes a
-    /// scope frame, so it never inherits it (#2411).
+    /// scope frame, so it never inherits it.
     pub qualifier: Option<(usize, Qualifier)>,
     /// Whether `Expr::Aggregate` is legal here. True only inside an
     /// aggregating query's projection, HAVING or ORDER BY, which are
@@ -1149,7 +1149,7 @@ fn write_insert_head(b: &mut Sql<'_>, target: &'static ModelSchema, columns: &[&
 /// A SELECT that may correlate to the enclosing query through `OuterRef`.
 pub(super) fn write_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), SqlError> {
     let scope = b.correlated_scope(query.model);
-    // Only the outermost SELECT may widen its select list (#2567).
+    // Only the outermost SELECT may widen its select list.
     let top_level = b.scope_stack.is_empty();
     write_select_as(b, query, scope, top_level)
 }
@@ -1210,7 +1210,7 @@ pub(super) fn write_compound_with_total(
 }
 
 /// A DISTINCT SELECT plus a `__rustango_total` column. `COUNT(*) OVER ()`
-/// runs before DISTINCT, so the total is a counting subquery instead (#1966).
+/// runs before DISTINCT, so the total is a counting subquery instead.
 pub(super) fn write_distinct_with_total(
     b: &mut Sql<'_>,
     query: &SelectQuery,
@@ -6239,7 +6239,7 @@ pub(super) fn write_bulk_update_pg(
     }
     b.sql.push_str(" FROM (VALUES ");
     // A NULL takes its column's cast: an all-NULL column in VALUES
-    // is otherwise typed text. Only here does a vector NULL need one (#1970).
+    // is otherwise typed text. Only here does a vector NULL need one.
     let casts: Vec<Option<BindCast>> = std::iter::once(pk_field.column)
         .chain(query.update_columns.iter().copied())
         .map(|c| {
@@ -6300,7 +6300,7 @@ pub(super) fn write_where_with_search(
     search: Option<&SearchClause>,
     model: Option<&'static ModelSchema>,
 ) -> Result<(), SqlError> {
-    // A query with no column to match it matches nothing (#2391).
+    // A query with no column to match it matches nothing.
     let search = search.filter(|s| !s.query.is_empty());
     let has_search = search.is_some();
     let has_where = !where_clause.is_empty();
@@ -6771,7 +6771,7 @@ fn write_rel_scopes(b: &mut Sql<'_>, table: &str) -> Result<(), SqlError> {
 }
 
 /// `= NULL` matches no row, so an `Eq` / `Ne` against NULL is written
-/// `IS NULL` / `IS NOT NULL`, the rule for every predicate (#2413).
+/// `IS NULL` / `IS NOT NULL`, the rule for every predicate.
 fn null_test(op: Op, value: &SqlValue) -> Option<&'static str> {
     match (op, value) {
         (Op::Eq, SqlValue::Null) => Some(" IS NULL"),

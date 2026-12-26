@@ -1,5 +1,5 @@
 //! Live test for admin list-view rendering of `#[rustango(generic_fk)]`
-//! columns as clickable target links. Issue #241.
+//! columns as clickable target links.
 //!
 //! Seeds a Comment model carrying `(content_type_id, object_pk)`
 //! pointing at two different target tables (Post + Article), declares
@@ -281,7 +281,7 @@ async fn seed_comment_on_post(p: &rustango::sql::Pool) -> (i64, i64) {
     (*c.id.get().unwrap(), post_pk)
 }
 
-// #2341: the detail page links under the admin prefix, like the list.
+// The detail page links under the admin prefix, like the list.
 #[tokio::test]
 async fn detail_view_gfk_link_keeps_admin_prefix() {
     let _g = live_lock().lock().await;
@@ -305,7 +305,7 @@ async fn detail_view_gfk_link_keeps_admin_prefix() {
     );
 }
 
-// #2341: a target table the user cannot view gets no label or link.
+// A target table the user cannot view gets no label or link.
 #[tokio::test]
 async fn gfk_target_without_view_perm_is_not_labelled() {
     let _g = live_lock().lock().await;

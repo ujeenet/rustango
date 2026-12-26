@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::where_has(name)` /
-//! `QuerySet::where_doesnt_have(name)` — issue #830 slice 1
+//! `QuerySet::where_doesnt_have(name)`
 //! (relation-name → correlated `EXISTS` resolver).
 //!
 //! Builds on the existing macro-emitted `<name>_exists_expr()` /

@@ -44,7 +44,7 @@ pub struct Post {
     pub author_id: ForeignKey<Author>,
     pub published_at: chrono::DateTime<chrono::Utc>,
     /// Demo bool column — rendered as a checkbox glyph in the admin
-    /// list + detail views (v0.32).
+    /// list + detail views.
     #[rustango(default = "false")]
     pub featured: bool,
 }
@@ -54,7 +54,7 @@ pub struct Post {
 // list view (declared in `admin.list_display` above) and the detail
 // view (every registered computed field gets an extra row).
 //
-// v0.36: closure receives the row as `serde_json::Value` (tri-
+// Closure receives the row as `serde_json::Value` (tri-
 // dialect — works the same on PG / MySQL / SQLite) instead of
 // `&PgRow`. Use `row.get("col").and_then(|v| v.as_str())` to read
 // string columns; `.as_i64()` / `.as_bool()` / `.as_f64()` for

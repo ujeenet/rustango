@@ -38,7 +38,7 @@ pub fn api(
         // `RouteConfig::legacy()`. Keeping the two apps' URL maps
         // identical is what lets one set of API tests drive both.
         // Session auth on, so the admin has a login, CSRF and the login
-        // rate limits (#1609, #1711).
+        // rate limits.
         .nest(
             "/__admin",
             rustango::admin::Builder::new(pool)

@@ -1,5 +1,5 @@
 //! Live test for the GenericForeignKey `<select>` picker on the
-//! standalone create/edit form. Issue #244.
+//! standalone create/edit form.
 //!
 //! Without this slice, a model carrying `#[rustango(generic_fk(...))]`
 //! shows raw `<input type="number">` widgets for the `content_type_id`

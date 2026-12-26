@@ -1,7 +1,7 @@
 //! Changing a tenant's routing and display config, from either surface.
 //!
 //! The console has edited these since v0.25. The CLI could not, so a
-//! host-pattern change or a credential rotation meant a browser (#1344).
+//! host-pattern change or a credential rotation meant a browser.
 //!
 //! ## Why this is not just an UPDATE
 //!
@@ -190,7 +190,7 @@ pub async fn apply_with_secrets(
 
 /// The one write path for an `Org` edit: the console's form values and
 /// [`apply`]'s patch both pass the routing validators and the host-clash
-/// check here (#1931).
+/// check here.
 pub(crate) async fn apply_values(
     registry: &Pool,
     secrets: &TenantSecrets,
@@ -243,7 +243,7 @@ pub(crate) async fn apply_values_if(
     let mut database_url_rotated = false;
     // Claimed in the UPDATE's transaction below.
     let mut claims: Vec<ClaimKey> = Vec::new();
-    // An operator activated it, so no provisioning retry may resume it (#2292).
+    // An operator activated it, so no provisioning retry may resume it.
     let activating = values
         .iter()
         .any(|(c, v)| *c == "active" && matches!(v, SqlValue::Bool(true)));

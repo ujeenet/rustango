@@ -1,6 +1,6 @@
 //! Live regression for v0.36 slice 2 — `select_rows_as_json` +
 //! `select_one_row_as_json` against SQLite. Proves the
-//! tri-dialect JSON fetch path admin (slice 4) will consume.
+//! tri-dialect JSON fetch path admin will consume.
 
 #![cfg(feature = "sqlite")]
 

@@ -86,7 +86,7 @@ pub struct Owner {
     pub name: String,
 }
 
-/// An FK facet with more values than the facet shows (#2344).
+/// An FK facet with more values than the facet shows.
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "adminls_pet",
@@ -677,7 +677,7 @@ async fn skip_count_tables_skip_facet_and_date_scans(pool: &Pool) {
     assert!(skipped + 4 <= counted, "{skipped} vs {counted}");
 }
 
-/// A line break in a string PK, saved as LF, is percent-encoded into the redirect, not a panic (#1862).
+/// A line break in a string PK, saved as LF, is percent-encoded into the redirect, not a panic.
 async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let req = Request::builder()
         .method("POST")
@@ -698,7 +698,7 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;
 }
 
-/// A secret or unshown field is no URL filter; a displayed one is (#2031).
+/// A secret or unshown field is no URL filter; a displayed one is.
 async fn url_filters_skip_secret_and_unshown_fields(pool: &Pool) {
     seed_slug(pool, "x", "alpha", Some(1)).await;
     seed_slug(pool, "y", "beta", Some(2)).await;
@@ -714,7 +714,7 @@ async fn url_filters_skip_secret_and_unshown_fields(pool: &Pool) {
     );
 }
 
-/// The NULL facet links `?rank__isnull=1`, which lists only NULL rows (#2006).
+/// The NULL facet links `?rank__isnull=1`, which lists only NULL rows.
 async fn null_facet_lists_the_null_rows(pool: &Pool) {
     seed_slug(pool, "x", "k", None).await;
     seed_slug(pool, "y", "k", Some(3)).await;
@@ -771,7 +771,7 @@ async fn reserved_name_facets_filter(pool: &Pool) {
     assert!(body.contains(r#"href="/adm/adminls_car""#), "{body}");
 }
 
-/// The empty-string facet links `?tag__isempty=1`, which lists only those rows (#2081).
+/// The empty-string facet links `?tag__isempty=1`, which lists only those rows.
 async fn empty_facet_lists_the_empty_rows(pool: &Pool) {
     for (name, tag) in [("plain-row", ""), ("red-row", "red")] {
         let mut t = Tagged {
@@ -793,7 +793,7 @@ async fn empty_facet_lists_the_empty_rows(pool: &Pool) {
 }
 
 /// A facet reads only the values it shows, not every one; the "+N more"
-/// count stays exact and an active value past the cut still shows (#2344).
+/// count stays exact and an active value past the cut still shows.
 async fn facet_reads_only_the_values_it_shows(pool: &Pool) {
     let _g = OWNERS_LOCK.lock().await;
     let mut owners = Vec::new();
@@ -831,7 +831,7 @@ async fn facet_reads_only_the_values_it_shows(pool: &Pool) {
     assert!(body.contains("+5 more"), "{body}");
 }
 
-/// An FK facet value past the cut is reachable through its show-all link (#2350).
+/// An FK facet value past the cut is reachable through its show-all link.
 async fn fk_facet_past_the_cut_is_reachable(pool: &Pool) {
     for i in 0..20 {
         let mut o = Owner {
@@ -901,7 +901,7 @@ async fn uncounted_fk_facet_reads_an_active_value_past_the_cut(pool: &Pool) {
     assert!(body.contains("owner-19"), "active FK value hidden: {body}");
 }
 
-/// The capped facet counts NULL as one more value (#2344).
+/// The capped facet counts NULL as one more value.
 async fn capped_facet_counts_null_as_a_value(pool: &Pool) {
     for i in 0..20 {
         seed_slug(pool, &format!("r{i:02}"), "k", Some(i)).await;
@@ -913,7 +913,7 @@ async fn capped_facet_counts_null_as_a_value(pool: &Pool) {
     assert!(body.contains("+6 more"), "{body}");
 }
 
-/// `?owner_id=01` names a shown value; the facet lists it once (#2344).
+/// `?owner_id=01` names a shown value; the facet lists it once.
 async fn noncanonical_active_value_is_listed_once(pool: &Pool) {
     let _g = OWNERS_LOCK.lock().await;
     let mut first = None;
@@ -942,7 +942,7 @@ async fn noncanonical_active_value_is_listed_once(pool: &Pool) {
     );
 }
 
-/// A bulk action past the bind-safe key cap is a 400 and writes nothing (#2049).
+/// A bulk action past the bind-safe key cap is a 400 and writes nothing.
 async fn bulk_action_selection_is_capped(pool: &Pool) {
     let id = seed(pool, "kept-row", false).await;
     let mut form = String::from("action=delete_selected");
@@ -959,7 +959,7 @@ async fn bulk_action_selection_is_capped(pool: &Pool) {
 }
 
 /// A query with no searchable column matches nothing, in autocomplete and
-/// the changelist (#2391).
+/// the changelist.
 async fn autocomplete_without_search_columns_is_empty(pool: &Pool) {
     let mut c = Counter {
         id: Auto::default(),

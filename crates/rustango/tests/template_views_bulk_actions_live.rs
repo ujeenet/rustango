@@ -1,4 +1,4 @@
-// PG-only: raw `PgPool` and `ANY($1)` binds (#2125).
+// PG-only: raw `PgPool` and `ANY($1)` binds.
 #![cfg(all(feature = "postgres", feature = "template_views", feature = "tenancy"))]
 //! Live end-to-end test for `ListView::bulk_actions` (#80, v0.30.4).
 //!
@@ -105,7 +105,7 @@ fn build_app(pool: rustango::sql::PgPool) -> axum::Router {
         let pool = pool.clone();
         let pks = pks.to_vec();
         Box::pin(async move {
-            // v0.38 — bulk-action handlers receive the unified
+            // Bulk-action handlers receive the unified
             // `crate::sql::Pool` enum. Tests pinned to PG unwrap
             // explicitly; real handlers route through `_pool`
             // helpers and stay dialect-agnostic.

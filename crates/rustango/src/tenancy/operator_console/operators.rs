@@ -322,7 +322,7 @@ pub(super) async fn operator_set_active(
     };
 
     // The rules — no-op first, then self-deactivation, then last-active —
-    // live in `tenancy::operators` so the CLI enforces the same ones (#1344).
+    // live in `tenancy::operators` so the CLI enforces the same ones.
     // Ordering is load-bearing and documented there.
     let me = match super::operator_id(&op) {
         Ok(id) => id,
@@ -510,7 +510,7 @@ async fn one_operator(
         .map_err(|e| withheld(op, "Could not read the operator", &e))
 }
 
-/// [`super::withheld`], logged under the acting operator (#2171).
+/// [`super::withheld`], logged under the acting operator.
 fn withheld(op: &auth::Operator, what: &str, e: &dyn std::fmt::Display) -> String {
     super::withheld_in(
         &tracing::error_span!(target: "rustango::tenancy::operator_console::operators", "operator_console", operator = %op.username),

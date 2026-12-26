@@ -1,5 +1,5 @@
 //! `#[rustango::main]` reads `RUST_LOG` from `./.env` for its filter,
-//! and nothing else from that file (#2204).
+//! and nothing else from that file.
 //!
 //! Its own binary with one test: the global subscriber, env and cwd are
 //! process-wide.

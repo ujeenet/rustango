@@ -123,7 +123,7 @@ fn from_settings_io_error_on_missing_directory() {
     }
 }
 
-/// `languages = ["pt-BR"]` admits `pt_BR.json`: both spell one locale (#2288).
+/// `languages = ["pt-BR"]` admits `pt_BR.json`: both spell one locale.
 #[test]
 fn from_settings_allowlist_matches_normalised_locales() {
     let dir = tempdir();

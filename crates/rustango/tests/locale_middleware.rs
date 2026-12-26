@@ -97,7 +97,7 @@ async fn unknown_cookie_value_falls_back_to_accept_language() {
 }
 
 /// URL-prefix locale (`/en/foo` / `/fr/foo`) — the documented
-/// composition pattern with `Router::nest`. Issue #424.
+/// composition pattern with `Router::nest`.
 #[tokio::test]
 async fn router_nest_per_locale_pattern() {
     fn locale_router(lang: &'static str) -> Router {

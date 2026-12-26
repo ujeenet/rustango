@@ -1,4 +1,4 @@
-//! v0.38 — proof that `Tenant<sqlx::Sqlite>` extracts at runtime
+//! Proof that `Tenant<sqlx::Sqlite>` extracts at runtime
 //! through `TenantPools<sqlx::Sqlite>::acquire`. Pairs with
 //! `tenant_pools_sqlite_live.rs` (unit-level pool test).
 //!

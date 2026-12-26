@@ -242,7 +242,7 @@ async fn migrate_tenant_storage_rejects_unknown_slug() {
     );
 }
 
-/// #1864 — database → schema restores the rows into the target schema.
+/// Database → schema restores the rows into the target schema.
 /// `psql -c` ignored the piped dump, so the schema stayed empty.
 #[tokio::test]
 async fn migrate_tenant_storage_restores_rows_into_a_schema() {
@@ -269,7 +269,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     )
     .await;
     let src_url = src_db.url().to_owned();
-    // Stored as a secret reference: the move resolves it (#2384).
+    // Stored as a secret reference: the move resolves it.
     std::env::set_var("RUSTANGO_T2384_SRC", &src_url);
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
@@ -323,11 +323,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
                 == 1
         }
     };
-    // A new registry lacks them, so the move has to create them (#2210).
+    // A new registry lacks them, so the move has to create them.
     for ext in ["citext", "pg_trgm", "dblink", "earthdistance", "cube"] {
         assert!(!extension(ext).await, "the new registry has {ext}");
     }
-    // An untrusted extension the tenant uses is refused up front (#2210).
+    // An untrusted extension the tenant uses is refused up front.
     let src = PgPool::connect(&src_url).await.unwrap();
     for stmt in [
         "CREATE EXTENSION dblink",
@@ -355,7 +355,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     .await
     .unwrap();
     assert_eq!(left, 0, "the failed restore left its schema");
-    // Offline for the move, active again after a failed one (#2383).
+    // Offline for the move, active again after a failed one.
     assert!(org_row(&pool, "t1864").await.active, "left inactive");
     // An inactive tenant is not activated by a failed move either.
     set_active(&pool, "t1864", false).await;
@@ -367,7 +367,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     set_active(&pool, "t1864", true).await;
 
     let src = PgPool::connect(&src_url).await.unwrap();
-    // Extension types and opclasses move too (#2210).
+    // Extension types and opclasses move too.
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS citext",
         "CREATE EXTENSION IF NOT EXISTS pg_trgm",
@@ -379,10 +379,10 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
         sqlx_exec(&src, stmt).await;
     }
     src.close().await;
-    // Known limit (#2383): a suspension made during the move is undone by it.
+    // Known limit: a suspension made during the move is undone by it.
     let out = migrate("0").await.unwrap_or_else(|e| panic!("{e}"));
     assert!(org_row(&pool, "t1864").await.active, "left inactive");
-    // Names the old database as stored, never resolved (#2384) or `purge-tenant` (#2382).
+    // Names the old database as stored, never resolved or `purge-tenant`.
     let src_name = src_url.rsplit('/').next().unwrap();
     assert!(
         out.contains("the database at env://RUSTANGO_T2384_SRC; once")
@@ -428,7 +428,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_schema() {
     );
 }
 
-/// #2189 — schema → database lands the rows in the new database's `public`.
+/// Schema → database lands the rows in the new database's `public`.
 #[tokio::test]
 async fn migrate_tenant_storage_restores_rows_into_a_database() {
     let _g = live_lock().lock().await;
@@ -453,14 +453,14 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         "rustango_t2189_dst",
     )
     .await;
-    // Extension types and opclasses move too (#2210).
+    // Extension types and opclasses move too.
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS citext",
         "CREATE EXTENSION IF NOT EXISTS pg_trgm",
         "CREATE SCHEMA t2189_ext",
         "CREATE EXTENSION earthdistance WITH SCHEMA t2189_ext CASCADE",
         "CREATE SCHEMA t2189_src",
-        // In the tenant's own schema: the dump creates it (#2386).
+        // In the tenant's own schema: the dump creates it.
         "CREATE EXTENSION hstore WITH SCHEMA t2189_src",
         "CREATE TABLE t2189_src.places (id INT, at t2189_ext.earth)",
         // Only an array of it: the extension is found through the element.
@@ -472,7 +472,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         sqlx_exec(&pool, stmt).await;
     }
     let dst_url = dst_db.url().to_owned();
-    // Resolved to connect, stored as given (#2384).
+    // Resolved to connect, stored as given.
     std::env::set_var("RUSTANGO_T2384_DST", &dst_url);
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
@@ -529,7 +529,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     .unwrap();
     assert_eq!(left, 0, "a refused move restored something");
     sqlx_exec(&dst, "DROP TABLE public.junk").await;
-    // An untrusted extension is refused only while the target lacks it (#2385).
+    // An untrusted extension is refused only while the target lacks it.
     let err = migrate("0").await.unwrap_err().to_string();
     assert!(
         err.contains("earthdistance") && err.contains("--allow-extension"),
@@ -560,7 +560,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
         sqlx_exec(&dst, stmt).await;
     }
 
-    // Interrupted while offline: back to active, nothing restored (#2383).
+    // Interrupted while offline: back to active, nothing restored.
     let interrupt = async {
         wait_inactive(&pool, "t2189", 3).await;
         let pid = std::process::id().to_string();
@@ -602,7 +602,7 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     assert_eq!(held, 1);
 
     // Offline before the dump: a write made during the drain moves, and
-    // an edit made meanwhile survives (#2383).
+    // an edit made meanwhile survives.
     let edit = async {
         wait_inactive(&pool, "t2189", 3).await;
         sqlx_exec(
@@ -623,11 +623,11 @@ async fn migrate_tenant_storage_restores_rows_into_a_database() {
     let out = out.unwrap_or_else(|e| panic!("{e}"));
     assert!(started.elapsed().as_secs() >= 3, "no drain wait");
     assert!(out.contains("edit-tenant t2189 --activate"), "{out}");
-    // The reference as given, never the resolved URL (#2384).
+    // The reference as given, never the resolved URL.
     let dst_name = dst_url.rsplit('/').next().unwrap();
     assert!(out.contains("target: env://RUSTANGO_T2384_DST"), "{out}");
     assert!(!out.contains(dst_name), "printed the resolved URL: {out}");
-    // Names the old schema, never `purge-tenant` (#2382).
+    // Names the old schema, never `purge-tenant`.
     assert!(
         out.contains("schema `t2189_src` on the registry")
             && out.contains("`DROP SCHEMA \"t2189_src\" CASCADE` there by hand"),
@@ -863,7 +863,7 @@ async fn sqlx_exec(pool: &PgPool, sql: &str) {
 }
 
 /// A migrated registry of the test's own: other suites' extensions on the
-/// shared DB stay out of reach (#2223).
+/// shared DB stay out of reach.
 async fn private_registry(prefix: &str) -> (ScratchDb, PgPool) {
     let db = ScratchDb::create(&std::env::var("DATABASE_URL").unwrap(), prefix).await;
     let pool = PgPool::connect(db.url()).await.unwrap();
@@ -979,7 +979,7 @@ async fn a_foreign_owned_extension_on_the_target_is_refused_up_front() {
     sqlx_exec(&shared, &format!("DROP ROLE {role}")).await;
 }
 
-/// Moving into a schema another tenant uses is refused before any copy (#2290).
+/// Moving into a schema another tenant uses is refused before any copy.
 #[tokio::test]
 async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     let _g = live_lock().lock().await;

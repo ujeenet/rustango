@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(re, VerifyOutcome::Match { needs_rehash: None });
     }
 
-    /// #1875 — an argon2id hash below today's cost is upgraded on login.
+    /// An argon2id hash below today's cost is upgraded on login.
     #[cfg(feature = "passwords")]
     #[test]
     fn chain_rehashes_weaker_argon2id() {

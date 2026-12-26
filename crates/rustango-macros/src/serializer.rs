@@ -9,7 +9,7 @@ use syn::{Data, DeriveInput, Fields, LitStr};
 pub(crate) struct SerializerContainerAttrs {
     model: syn::Path,
     /// `#[serializer(validate = "fn_name")]` on the struct — the
-    /// cross-field validation hook (#436). The named inherent method
+    /// cross-field validation hook. The named inherent method
     /// must take `&self` and return
     /// `Result<(), rustango::forms::FormErrors>`. The macro-emitted
     /// `validate()` runs every per-field validator first; then calls
@@ -124,7 +124,7 @@ pub(crate) fn parse_serializer_container_attrs(
                 return Ok(());
             }
             if meta.path.is_ident("validate") {
-                // #436 — container-level `validate = "fn_name"` for
+                // Container-level `validate = "fn_name"` for
                 // cross-field validation. Field-level
                 // `#[serializer(validate = "...")]` on a field is
                 // parsed separately in `parse_serializer_field_attrs`.
@@ -584,7 +584,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 quote! { #ident: Self::#method_ident(model) }
             }
         } else if let Some(slug_field) = &fi.attrs.slug {
-            // v0.44 — SlugRelatedField. Source defaults to the field
+            // SlugRelatedField. Source defaults to the field
             // name on this struct; override via `source = "..."`. The
             // source field on the model is expected to be a
             // `ForeignKey<T>`; the slug field on the parent is named
@@ -767,7 +767,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             })
         })
         .collect();
-    // #436 — cross-field `validate(&self)`. If the
+    // Cross-field `validate(&self)`. If the
     // container declared `#[serializer(validate = "fn_name")]`,
     // the macro-generated `validate(&self)` runs every per-field
     // validator first, then calls the user's cross-field method,
@@ -788,7 +788,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     let has_run_validations = has_validators || has_constraints;
     // Shared body: declarative field constraints first (length / range /
     // choices, serializer-attr-or-model), then per-field validators, then
-    // the cross-field hook. Field rules run only where `__sent(name)` (#1995).
+    // the cross-field hook. Field rules run only where `__sent(name)`.
     let checks = quote! {
         let mut __errors = #root::__rt::forms::FormErrors::default();
         #( #constraint_blocks )*
@@ -948,7 +948,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
 
     // `readable_source_fields`: model columns the JSON output copies
     // straight from the model, so `?ordering=` cannot sort on a column
-    // the API never shows (#1845).
+    // the API never shows.
     let readable: Vec<&FieldInfo> = fields_info
         .iter()
         .filter(|fi| {

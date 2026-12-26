@@ -1,5 +1,5 @@
-//! Sync (no-DB) tests for `QuerySet::iterator` argument validation
-//! (issue #23). Runtime semantics live in `iterator_live.rs`; this
+//! Sync (no-DB) tests for `QuerySet::iterator` argument validation.
+//! Runtime semantics live in `iterator_live.rs`; this
 //! file pins the construction-time guards.
 
 use rustango::Model;

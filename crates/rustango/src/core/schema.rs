@@ -1,7 +1,7 @@
 //! Schema types: what every model in the registry looks like at runtime.
 
 // A new public struct here must be `#[non_exhaustive]` with a `const fn`
-// constructor, so it can grow without a breaking release (#1661).
+// constructor, so it can grow without a breaking release.
 #![deny(clippy::exhaustive_structs)]
 
 use super::{FieldType, SqlValue};
@@ -32,7 +32,7 @@ pub struct FieldSchema {
     /// Maximum string length in characters. Only meaningful for `FieldType::String`.
     ///
     /// A key needs one: MySQL cannot index the LONGTEXT an unbounded
-    /// `String` becomes (#2575).
+    /// `String` becomes.
     ///
     /// ```compile_fail
     /// #[derive(rustango::Model)]
@@ -340,7 +340,7 @@ pub enum FieldCast {
     Other,
 }
 
-/// Each keyed `String` shape is refused without `max_length` (#2575):
+/// Each keyed `String` shape is refused without `max_length`:
 /// primary key, field index, a container index on a renamed column, and
 /// a foreign key. The first block is the twin that compiles.
 /// ```
@@ -556,8 +556,8 @@ impl FieldSchema {
         self.auto && matches!(self.ty, FieldType::Uuid) && self.default.is_none()
     }
 
-    /// Whether a form or request body may set this column in `kind`
-    /// (#1725). A natural PK is input on insert, never on update; an
+    /// Whether a form or request body may set this column in `kind`.
+    /// A natural PK is input on insert, never on update; an
     /// `editable = false` field never is.
     #[must_use]
     pub fn accepts_input(&self, kind: WriteKind) -> bool {
@@ -2634,26 +2634,26 @@ pub trait Model: Sized + Send + Sync + 'static {
     }
 
     /// Audited runner for `QuerySet::update().execute`; the macro
-    /// sets it on audited models (#1747).
+    /// sets it on audited models.
     #[doc(hidden)]
     fn __rustango_audited_update() -> Option<crate::orm::audit::AuditedUpdate> {
         None
     }
 
     /// Audited runner for a `DeleteQuery` built from a queryset, such as
-    /// `Prunable` (#1782).
+    /// `Prunable`.
     #[doc(hidden)]
     fn __rustango_audited_delete() -> Option<crate::orm::audit::AuditedDelete> {
         None
     }
 
-    /// Audited `create` recorder for a schema-driven insert (#1816).
+    /// Audited `create` recorder for a schema-driven insert.
     #[doc(hidden)]
     fn __rustango_audited_create() -> Option<crate::orm::audit::AuditedCreate> {
         None
     }
 
-    /// Audited `update` recorder for a one-row update in a transaction (#2010).
+    /// Audited `update` recorder for a one-row update in a transaction.
     #[doc(hidden)]
     fn __rustango_audited_update_record() -> Option<crate::orm::audit::AuditedUpdateRecord> {
         None
@@ -2699,7 +2699,7 @@ impl ModelEntry {
         }
     }
 
-    /// The model's audited runners, so schema-driven views can reach them (#1794).
+    /// The model's audited runners, so schema-driven views can reach them.
     #[must_use]
     pub const fn with_audited(
         mut self,
@@ -2711,7 +2711,7 @@ impl ModelEntry {
         self
     }
 
-    /// The model's audited `create` recorder (#1816).
+    /// The model's audited `create` recorder.
     #[must_use]
     pub const fn with_audited_create(
         mut self,
@@ -2721,7 +2721,7 @@ impl ModelEntry {
         self
     }
 
-    /// The model's audited one-row `update` recorder (#2010).
+    /// The model's audited one-row `update` recorder.
     #[must_use]
     pub const fn with_audited_update_record(
         mut self,
@@ -2960,7 +2960,7 @@ inventory::collect!(GenericM2MEntry);
 /// Every [`FieldSchema`] field, for the derive to build as a literal.
 ///
 /// Exhaustive on purpose: a new schema field is a compile error in the
-/// derive instead of a silent `new()` default (#1720).
+/// derive instead of a silent `new()` default.
 #[doc(hidden)]
 #[allow(clippy::exhaustive_structs)]
 #[derive(Debug, Clone, Copy)]
@@ -3060,7 +3060,7 @@ impl FieldSchema {
 /// Every [`ModelSchema`] field, for the derive to build as a literal.
 ///
 /// Exhaustive on purpose: a new schema field is a compile error in the
-/// derive instead of a silent `new()` default (#1720).
+/// derive instead of a silent `new()` default.
 #[doc(hidden)]
 #[allow(clippy::exhaustive_structs)]
 #[derive(Debug, Clone, Copy)]
@@ -3197,7 +3197,7 @@ impl ModelSchema {
 /// Every [`AdminConfig`] field, for the derive to build as a literal.
 ///
 /// Exhaustive on purpose: a new schema field is a compile error in the
-/// derive instead of a silent `new()` default (#1720).
+/// derive instead of a silent `new()` default.
 #[doc(hidden)]
 #[allow(clippy::exhaustive_structs)]
 #[derive(Debug, Clone, Copy)]

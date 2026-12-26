@@ -8,7 +8,7 @@
 //!
 //! This has now happened three times in one release:
 //!
-//! * #1503 — `Format` was inserted under `Setup`'s doc, so `Format`'s
+//! * `Format` was inserted under `Setup`'s doc, so `Format`'s
 //!   page opened "Builder for the tracing-subscriber config" with a
 //!   `Self::install` link resolving nowhere, and `Setup` — the public
 //!   entry point — had no page at all.

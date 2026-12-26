@@ -145,7 +145,7 @@ pub enum QueryError {
     },
 
     /// `update()`/`delete()` on a `union`/`intersection`/`difference`:
-    /// the statement cannot carry the set operation, so it is refused (#2452).
+    /// the statement cannot carry the set operation, so it is refused.
     #[error("`{model}`: update()/delete() refused: the queryset has a set operation")]
     #[non_exhaustive]
     SetOperationDml { model: &'static str },
@@ -292,7 +292,7 @@ impl QueryError {
 
 impl QueryError {
     /// `(field, message)` when a field's declared rules rejected the value:
-    /// the client's error, not the server's (#2529).
+    /// the client's error, not the server's.
     #[must_use]
     #[cfg_attr(
         not(any(feature = "admin", feature = "tenancy", feature = "template_views")),

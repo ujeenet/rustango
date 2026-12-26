@@ -1,4 +1,4 @@
-//! `SqlValue::Null` goes into a column of any type (#1450).
+//! `SqlValue::Null` goes into a column of any type.
 //!
 //! It was bound as `None::<String>`, which sends the parameter to
 //! PostgreSQL with the **text** OID. Postgres then refuses it anywhere

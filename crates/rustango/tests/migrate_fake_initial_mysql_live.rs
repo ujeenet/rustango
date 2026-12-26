@@ -1,5 +1,5 @@
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
-//! Fake-initial reconcile on live MySQL (#1167 / #1174).
+//! Fake-initial reconcile on live MySQL.
 //!
 //! Reads `MYSQL_TEST_URL`; skips silently when unset. Proves the
 //! ensure→system-migration upgrade path on the strict dialect: a

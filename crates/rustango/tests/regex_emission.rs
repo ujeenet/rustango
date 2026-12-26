@@ -1,5 +1,5 @@
 //! Tri-dialect emission tests for `__regex` / `__iregex` lookups
-//! (issue #26) — `Q::regex("name", "^foo.*")` / `Q::iregex(...)`
+//!  — `Q::regex("name", "^foo.*")` / `Q::iregex(...)`
 //! plus the negated forms. PG uses native
 //! `~` / `~*` / `!~` / `!~*` POSIX operators; MySQL and SQLite use
 //! `REGEXP` with an inline `(?i)` / `(?-i)` flag (SQLite delegates to

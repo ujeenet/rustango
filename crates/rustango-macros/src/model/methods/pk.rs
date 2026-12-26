@@ -71,7 +71,7 @@ pub(crate) fn emit_assign_auto_pk_pool_impl(cx: &ModelCtx) -> TokenStream2 {
         ..
     } = *cx;
     let root = &cx.root;
-    // Slice 17.1 — `AssignAutoPkPool` impl lets `apply_auto_pk`
+    // `AssignAutoPkPool` impl lets `apply_auto_pk`
     // dispatch to the right per-backend body without the macro emitting
     // any `#[cfg(feature = …)]` arm into consumer code. Always emitted
     // so audited models with non-Auto PKs (which still go through
@@ -102,7 +102,7 @@ pub(crate) fn emit_assign_auto_pk_pool_impl(cx: &ModelCtx) -> TokenStream2 {
                 }
             })
             .collect();
-        // #1028 — decode each `generated_as` column from the same
+        // Decode each `generated_as` column from the same
         // RETURNING row (PG/SQLite). Plain-typed fields, so the field's
         // own type drives the decode (no `Auto<T>` wrapper).
         let generated_assigns: Vec<TokenStream2> = fields

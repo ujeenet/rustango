@@ -270,7 +270,7 @@ fn sso_routes(config: MemberAuthConfig, h: Handlers) -> Router<()> {
     }
     let login = config.login_base.trim_end_matches('/').to_owned();
     let mut router = Router::new();
-    // A path-prefix tenant reaches the same routes under its prefix (#2145).
+    // A path-prefix tenant reaches the same routes under its prefix.
     for mount in ["", "/{prefix}"] {
         router = router
             .route(&format!("{mount}{login}/providers"), h.providers.clone())
@@ -288,7 +288,7 @@ fn sso_routes(config: MemberAuthConfig, h: Handlers) -> Router<()> {
 }
 
 /// [`member_sso_router`] for a `Tenant<DB>` other than the default, e.g.
-/// SQLite in a build that also enables `postgres` (#1741).
+/// SQLite in a build that also enables `postgres`.
 ///
 /// # Panics
 /// As [`member_sso_router`].
@@ -323,7 +323,7 @@ struct ListPath {
 }
 
 /// Where this request's member routes live: `/` or the tenant's path
-/// prefix. Every URL and cookie path the handlers emit goes through it (#2145).
+/// prefix. Every URL and cookie path the handlers emit goes through it.
 struct Mount {
     /// `/` or the prefix (`/acme`), no trailing slash.
     path: String,
@@ -348,7 +348,7 @@ impl Mount {
         (!prefixed || mount.path != "/").then_some(mount)
     }
 
-    /// The mount `org` is served under at `request_path` (#2098).
+    /// The mount `org` is served under at `request_path`.
     fn at(org: &crate::core::tenant::Org, request_path: &str, login_base: &str) -> Self {
         Self {
             path: super::routes::cookie_path(org, request_path).to_owned(),
@@ -392,7 +392,7 @@ impl Mount {
     }
 
     /// The absolute callback URL for a slug — must match at begin + callback.
-    /// `None` when the host is not plain `host[:port]` (#2173).
+    /// `None` when the host is not plain `host[:port]`.
     fn callback_uri(&self, parts: &Parts, slug: &str) -> Option<String> {
         Some(format!(
             "{}{}/sso/{slug}/callback",
@@ -419,13 +419,13 @@ struct BeginParams {
 
 /// Best-effort external scheme+host for building absolute redirect URIs:
 /// the request scheme + `Host`. `X-Forwarded-Proto` / `X-Forwarded-Host`
-/// count only from a proxy named in `RealIpLayer::trust_proxies` (#1842).
+/// count only from a proxy named in `RealIpLayer::trust_proxies`.
 /// Default scheme is `https` for non-local hosts, `http` for
 /// `localhost` / `127.` so local plain-HTTP dev works.
 ///
 /// The result MUST be byte-identical at begin and callback — the
 /// `redirect_uri` is part of the OAuth2 signature the IdP validates.
-/// `None` when the host is not plain `host[:port]` (#2173).
+/// `None` when the host is not plain `host[:port]`.
 #[must_use]
 pub(crate) fn external_base(parts: &Parts) -> Option<String> {
     let headers = &parts.headers;
@@ -1002,7 +1002,7 @@ async fn holds_permissions(pool: &Pool, user_id: i64) -> bool {
 }
 
 /// Whether some active user with an email is not privileged, so email
-/// linking could sign them in (#2359).
+/// linking could sign them in.
 pub(crate) async fn any_email_linkable(pool: &Pool) -> Result<bool, crate::sql::ExecError> {
     let ids = crate::query::QuerySet::<User>::new()
         .filter("active", true)
@@ -1238,7 +1238,7 @@ fn sso_error(failure: SsoFailure, mount: &Mount) -> Response {
     let back = crate::text::html_escape(&mount.login_url());
     let message = crate::text::html_escape(failure.message());
     let title = failure.title();
-    // The inlined theme carries the request's nonce: strict CSP (#2144).
+    // The inlined theme carries the request's nonce: strict CSP.
     let style = crate::styles::inline_style();
     let html = format!(
         "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -1279,7 +1279,7 @@ mod tests {
         SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec())
     }
 
-    /// #2560 — provisioning a user from any verified email is opt-in.
+    /// Provisioning a user from any verified email is opt-in.
     #[test]
     fn member_sso_does_not_auto_provision_by_default() {
         assert!(!MemberAuthConfig::default().auto_provision);
@@ -1306,7 +1306,7 @@ mod tests {
         );
     }
 
-    /// #2144: the SSO error page passes a strict CSP: no style attribute,
+    /// The SSO error page passes a strict CSP: no style attribute,
     /// and its `<style>` carries the request's nonce.
     #[tokio::test]
     async fn sso_error_page_passes_a_strict_csp() {
@@ -1352,7 +1352,7 @@ mod tests {
         b.body(()).unwrap().into_parts().0
     }
 
-    /// A client can't pick the `redirect_uri` host with forwarded headers (#1842).
+    /// A client can't pick the `redirect_uri` host with forwarded headers.
     #[test]
     fn external_base_ignores_forwarded_headers_from_an_untrusted_peer() {
         let parts = parts_with(&[
@@ -1423,7 +1423,7 @@ mod tests {
         );
     }
 
-    /// The `redirect_uri` never takes userinfo from the Host (#2173).
+    /// The `redirect_uri` never takes userinfo from the Host.
     #[test]
     fn external_base_refuses_a_host_with_userinfo() {
         for host in ["good.com:1@evil.com:2", "good.com@evil.com"] {
@@ -1442,7 +1442,7 @@ mod tests {
         assert_eq!(external_base(&parts), None);
     }
 
-    /// #2251 — logout clears the member cookie at the path SSO minted it with.
+    /// Logout clears the member cookie at the path SSO minted it with.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn logout_clears_the_cookie_where_it_was_minted() {
@@ -1524,7 +1524,7 @@ mod tests {
         assert_eq!(safe_landing(None, "/home"), "/home");
         // The case the hand-rolled version accepted: starts with `/`,
         // is not `//`, and the browser rewrites `\` to `/` so it
-        // leaves as protocol-relative `//evil.com/x` (#1526).
+        // leaves as protocol-relative `//evil.com/x`.
         assert_eq!(safe_landing(Some("/\\evil.com/x"), "/"), "/");
         assert_eq!(safe_landing(Some("/%5Cevil.com/x"), "/"), "/");
     }

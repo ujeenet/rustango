@@ -1,4 +1,4 @@
-//! A NULL cell decodes as JSON `null` on every backend (#1766).
+//! A NULL cell decodes as JSON `null` on every backend.
 //!
 //! sqlx-sqlite decodes NULL into `0` / `false` / `""` without erroring,
 //! so SQLite returned `0` for an unset FK while PG and MySQL returned `null`.

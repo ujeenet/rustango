@@ -1,5 +1,5 @@
 //! Tri-dialect emission tests for `.offset(N)` without a paired
-//! `.limit(M)`. Issue #560.
+//! `.limit(M)`.
 //!
 //! MySQL's grammar requires a `LIMIT` whenever `OFFSET` appears —
 //! `SELECT … OFFSET 10` alone raises `ERROR 1064`. The fix is to

@@ -114,7 +114,7 @@ async fn tenant_pools_sqlite_cache_persists() {
 }
 
 /// Past the cap the cache evicts its most idle tenant instead of
-/// refusing (#1527). Asserts both halves: the over-cap tenant is
+/// refusing. Asserts both halves: the over-cap tenant is
 /// served, and the cache stays bounded.
 #[tokio::test]
 async fn database_cache_evicts_the_idle_tenant_instead_of_refusing() {
@@ -195,7 +195,7 @@ async fn seed_marker(url: &str, name: &str) -> rustango::sql::SqlitePool {
 }
 
 /// Another process moved the tenant: the fresh Org names a new URL, so
-/// the cached pool must not be served (#1882). Covers a stale pool
+/// the cached pool must not be served. Covers a stale pool
 /// re-inserted by a build that raced an invalidate, too.
 #[tokio::test]
 async fn cached_pool_follows_a_database_url_change_without_invalidate() {

@@ -1,4 +1,4 @@
-//! No live suite may swallow a broken database (#1440).
+//! No live suite may swallow a broken database.
 //!
 //! The idiom this forbids:
 //!

@@ -125,7 +125,7 @@ impl AppBuilder {
         let dialect = self.pool.dialect();
         for schema in schemas {
             let mut sql = ddl::create_table_sql_with_dialect(dialect, schema);
-            // v0.45 — make `bootstrap` idempotent so a second run
+            // Make `bootstrap` idempotent so a second run
             // against the same SQLite file (the common dev-restart
             // shape) doesn't panic with "table already exists".
             // All three supported dialects (PG, MySQL, SQLite)
@@ -230,7 +230,7 @@ impl AppBuilder {
         Ok(())
     }
 
-    /// The router `serve` runs. A handler panic is a logged 500 (#2069).
+    /// The router `serve` runs. A handler panic is a logged 500.
     fn into_app(self) -> Router {
         let app = crate::http::error_format::tag_framework_fallbacks(
             self.api.unwrap_or_else(Router::new),
@@ -331,7 +331,7 @@ mod tests {
         }
     }
 
-    /// #2069 — a panicking handler is an opaque 500, not a dropped connection.
+    /// A panicking handler is an opaque 500, not a dropped connection.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_panicking_handler_is_a_500() {
@@ -382,7 +382,7 @@ mod tests {
         );
     }
 
-    /// #2168 — a user layer added after `catch_panics` sees the panic 500.
+    /// A user layer added after `catch_panics` sees the panic 500.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_user_layer_outside_catch_panics_sees_the_panic_500() {

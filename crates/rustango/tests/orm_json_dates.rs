@@ -306,7 +306,7 @@ mod pg_live {
         // Absent means "not configured for PG" and skips. Set-but-
         // unreachable is a broken database and must fail: `.ok()?` made
         // the two the same outcome, so this suite reported green
-        // against a port nothing was listening on (#1434).
+        // against a port nothing was listening on.
         let url = std::env::var("DATABASE_URL").ok()?;
         let pg = rustango::sql::PgPool::connect(&url)
             .await
@@ -416,7 +416,7 @@ mod mysql_live {
     async fn fresh_pool() -> Option<Pool> {
         // Absent means "not configured for MySQL" and skips.
         // Set-but-unreachable is a broken database and must fail —
-        // same reasoning as the PG arm above (#1434).
+        // same reasoning as the PG arm above.
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
         let my = rustango::sql::MySqlPool::connect(&url)
             .await

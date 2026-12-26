@@ -65,7 +65,7 @@ pub(crate) fn inventory_entries_dedup_by_table() -> Vec<&'static ModelEntry> {
 /// the config — they're set per-request by the tenancy admin from
 /// the resolved [`crate::core::tenant::Org`].
 pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> serde_json::Value {
-    // #253 slice B — pick up the request-scoped AdminSession via
+    // Pick up the request-scoped AdminSession via
     // the task-local installed by `require_session`. Falling back
     // to `None` when called outside an admin request keeps
     // non-admin chrome callers (tests, hand-rendered pages) working.
@@ -121,7 +121,7 @@ pub(crate) fn chrome_context_with_session(
         .brand_tagline
         .as_deref()
         .or(state.config.subtitle.as_deref());
-    // #1395 — every admin template's POST form renders `csrf_input`, and
+    // Every admin template's POST form renders `csrf_input`, and
     // this is the one place all of them get their variables from. The
     // token comes from the request-scoped task-local installed by
     // `csrf_context`; outside a request there is none, and the empty
@@ -166,17 +166,17 @@ pub(crate) fn chrome_context_with_session(
         "tenant_brand_css": state.config.tenant_brand_css.as_deref(),
         // The toast a write's redirect asked for.
         "notice": super::notice::current().map(super::notice::Notice::view),
-        // v0.27.8 (#78) — impersonation banner. Templates render
+        // v0.27.8 — impersonation banner. Templates render
         // an unmissable warning when this is non-null so the
         // operator can't accidentally mutate tenant data while
         // forgetting they're impersonating.
         "impersonated_by_operator_id": state.config.impersonated_by,
-        // v0.27.9 (#59) — URL prefix the admin Router is mounted
+        // v0.27.9 — URL prefix the admin Router is mounted
         // under. Templates use `{{ admin_prefix }}{{ audit_url }}` etc.
         // so hrefs resolve correctly regardless of mount path.
         "admin_prefix": &state.config.admin_prefix,
         "admin_home": admin_home(&state.config.admin_prefix),
-        // v0.30.19 — URL prefix for embedded static assets
+        // URL prefix for embedded static assets
         // (logo + favicon). Templates use {{ static_url }}/icon.png
         // for favicons.
         "static_url": &state.config.static_url,
@@ -189,7 +189,7 @@ pub(crate) fn chrome_context_with_session(
         "can_view_audit": state.audit_reader().is_some(),
         // The Jobs page link, for a holder of `rustango_jobs.view`.
         "can_view_jobs": can_view_jobs(state),
-        // v0.28.2 (#77) — sidebar "Change password" link target.
+        // v0.28.2 — sidebar "Change password" link target.
         // Threaded from the tenant admin's RouteConfig.
         "change_password_url": state.config.change_password_url.clone().or_else(|| {
             state.config.session_secret.as_ref()
@@ -204,14 +204,14 @@ pub(crate) fn chrome_context_with_session(
         "logout_url": state.config.logout_url.clone().unwrap_or_else(
             || format!("{}/logout", state.config.admin_prefix)
         ),
-        // #253 — Logout button visibility. The bare admin's
+        // Logout button visibility. The bare admin's
         // session middleware redirects unauthenticated requests to
         // `/login`, so by the time chrome renders we know any
         // visitor is logged in. Templates show the button when
         // `session_user` is non-null. Tenancy admins thread their
         // own session info through a parallel path; this signal is
         // only set when the bare admin's `with_session_auth` is on.
-        // #253 slice B — per-user chrome info. When a request-bound
+        // Per-user chrome info. When a request-bound
         // `AdminSession` is available the sidebar renders "Signed in
         // as <username>" + the (superuser) badge. When session auth
         // is configured but no session was threaded (e.g. older
@@ -333,7 +333,7 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
 
 /// Resolve `table` to a `ModelSchema`, or the 404 / 403 [`AppState::hidden`] picks.
 /// Folds the `lookup_model(...).ok_or(AdminError::TableNotFound { table })`
-/// pattern repeated across every CRUD handler (issue #562). Takes
+/// pattern repeated across every CRUD handler. Takes
 /// `table` by reference so the caller can keep ownership for further
 /// use; the error variant clones internally on the not-found path.
 ///
@@ -366,7 +366,7 @@ pub(crate) fn resolve_model(
 /// let pk_value = forms::parse_pk_string(pk_field, &pk_raw).map_err(AdminError::Form)?;
 /// ```
 ///
-/// Issue #562. Returns the model, the PK `FieldSchema`, and the parsed
+///  Returns the model, the PK `FieldSchema`, and the parsed
 /// `SqlValue` ready to bind in a `WHERE pk = ?` clause.
 pub(crate) async fn resolve_model_and_pk(
     state: &AppState,
@@ -447,7 +447,7 @@ pub(crate) fn admin_config_or_default(model: &'static ModelSchema) -> crate::cor
 }
 
 /// Columns `?q=` searches, for the list and autocomplete alike:
-/// `search_fields` when set, else the searchable fields. Never a secret (#2228).
+/// `search_fields` when set, else the searchable fields. Never a secret.
 /// "Secret" is [`is_secret_field`].
 #[must_use]
 pub(crate) fn search_columns(
@@ -472,7 +472,7 @@ pub(crate) fn search_columns(
 
 /// `true` when the list may filter on `field` from the URL: a
 /// `list_filter`, displayed or FK column, or an inline's parent pin.
-/// Never a secret, so a URL cannot probe its value (#2031).
+/// Never a secret, so a URL cannot probe its value.
 /// Every FK column is allowed on purpose: inline and facet links filter on it.
 #[must_use]
 pub(crate) fn url_filterable(
@@ -616,8 +616,8 @@ pub(crate) fn fk_display_targets(state: &AppState, model: &'static ModelSchema) 
 /// `ListSelectRelated::Only(&[...])` for a whitelist).
 ///
 /// A target row outside its own queryset hooks joins nothing, so its
-/// display name stays hidden (#2080). A target with a "view" hook is not
-/// joined: its names go through the hook instead (#2267).
+/// display name stays hidden. A target with a "view" hook is not
+/// joined: its names go through the hook instead.
 pub(crate) fn build_fk_joins(
     state: &AppState,
     model: &'static ModelSchema,
@@ -657,7 +657,7 @@ pub(crate) fn build_fk_joins(
 
 /// A list page's URL: its base path plus the filter state as query
 /// pairs. Every link on the page derives from one value, so a pager,
-/// facet or date link cannot keep a different subset (#1916).
+/// facet or date link cannot keep a different subset.
 #[derive(Clone, Debug)]
 pub(crate) struct ListQuery {
     base: String,
@@ -732,7 +732,7 @@ impl ListQuery {
     }
 }
 
-// #806 — was a byte-identical copy of `crate::http::url_codec::url_encode`;
+// Was a byte-identical copy of `crate::http::url_codec::url_encode`;
 // route through the canonical codec.
 use crate::http::url_codec::url_encode;
 
@@ -778,7 +778,7 @@ pub(crate) fn fk_map_from_joined_rows_json(
     map
 }
 
-/// v0.37 — JSON-bridge counterpart of [`render_cell`]. Same FK-link
+/// JSON-bridge counterpart of [`render_cell`]. Same FK-link
 /// resolution logic, but reads the row through `serde_json::Value`
 /// so it compiles + runs against any backend.
 pub(crate) fn render_cell_json(
@@ -953,7 +953,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         .unwrap_or(crate::core::AdminConfig::DEFAULT);
     let locked = state.locked_fields(model, form_write(pk_locked));
 
-    // #244 — collect every `generic_fk(...)` `ct_column` so the row
+    // Collect every `generic_fk(...)` `ct_column` so the row
     // closure can swap a raw integer input for a ContentType `<select>`
     // when that column is being rendered. Empty when the model has no
     // `generic_fk` declarations OR the caller didn't pre-load the CT
@@ -1036,7 +1036,7 @@ pub(crate) fn render_form_with_inlines_and_picker(
         // default. Unknown names fall back automatically —
         // `render_input_with_widget` logs the warning.
         let widget_override = widget_override(&admin_cfg, f);
-        // #244 — swap raw integer input for a ContentType `<select>`
+        // Swap raw integer input for a ContentType `<select>`
         // on fields named as a `generic_fk` ct_column.
         let mut input_html = if gfk_ct_columns.contains(f.column) {
             render::render_gfk_select(&shown, value, lock_input, gfk_picker_cts)
@@ -1314,7 +1314,7 @@ mod tests {
         assert!(!is_secret_field(&cfg, &opted_out));
     }
 
-    /// List and detail FK cells link under the mounted prefix (#1916).
+    /// List and detail FK cells link under the mounted prefix.
     #[test]
     fn fk_cell_links_under_the_admin_prefix() {
         let mut f = FieldSchema::new("author", "author_id", FieldType::I64);

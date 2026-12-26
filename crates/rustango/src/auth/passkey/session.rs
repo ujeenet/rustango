@@ -1,4 +1,4 @@
-//! Stateless challenge round-trip for the passkey ceremonies (#392).
+//! Stateless challenge round-trip for the passkey ceremonies.
 //!
 //! A WebAuthn ceremony spans two requests — the `*_options` call issues a
 //! challenge, and the `verify_*` call checks the client echoed it back.
@@ -8,7 +8,7 @@
 //! into an opaque token you can stuff in a cookie — the same
 //! transport-agnostic pattern as `oauth2::seal_flow`. Tampering or a wrong
 //! signing key fails the open. A token is bound to its ceremony, expires
-//! after [`CHALLENGE_TTL`] and opens only once (#1841).
+//! after [`CHALLENGE_TTL`] and opens only once.
 //!
 //! ```ignore
 //! use rustango::auth::passkey::CeremonyPurpose::Registration;
@@ -34,7 +34,7 @@ use base64::Engine as _;
 
 use crate::crypto::sealed::{Expiring, SealedToken};
 
-/// How long a sealed challenge stays valid (#1841).
+/// How long a sealed challenge stays valid.
 pub const CHALLENGE_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// Clock skew tolerated between the replica that sealed and the one that opens.

@@ -1,5 +1,5 @@
 //! End-to-end live test for `assert_num_queries` against a real
-//! SQLite pool (issue #431). Verifies the per-task counter
+//! SQLite pool. Verifies the per-task counter
 //! actually fires from every instrumented `_pool` and `_tx` entry
 //! point in [`rustango::sql`].
 //!

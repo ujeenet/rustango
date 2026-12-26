@@ -311,11 +311,11 @@ pub(crate) async fn migrate_dry_run_cmd<W: Write>(
 
 /// Everything a plain `migrate` does: the framework's system chain and the
 /// project chain via `project`, in [`crate::migrate::chains::migrate_chains`]'s order, then
-/// the framework bootstrap DDL. The `Cli` auto-migrate shares it (#2056).
+/// the framework bootstrap DDL. The `Cli` auto-migrate shares it.
 ///
 /// In tenancy mode the system chain is applied per tenant by
 /// `tenancy::migrate`; a single-database project gets it here, before its
-/// own migrations so user models may FK framework tables (#1171).
+/// own migrations so user models may FK framework tables.
 ///
 /// # Errors
 /// As [`crate::migrate::chains::migrate_chains`], plus the bootstrap DDL.
@@ -366,7 +366,7 @@ pub(super) async fn after_chains<W: Write>(
     ensure_bootstrap_tables(pool).await?;
     ensure_tenant_bootstrap_tables(pool).await?;
 
-    // #1464 — rows written by the pre-fix SQLite default are stored as
+    // Rows written by the pre-fix SQLite default are stored as
     // `YYYY-MM-DD HH:MM:SS` and do not compare or sort against a
     // timestamp bound from Rust. Correcting the DDL fixes new rows and
     // leaves every existing database silently wrong, so the stored
@@ -720,7 +720,7 @@ pub(super) fn json_names(dir: &Path) -> Result<std::collections::HashSet<String>
 /// audit log, content types, media, …) is tenant-scoped.
 ///
 /// Generation is a no-op once the files exist (normally written by
-/// `makemigrations` and committed); a generation error fails `migrate` (#2014).
+/// `makemigrations` and committed); a generation error fails `migrate`.
 pub(super) fn system_chain(dir: &Path) -> Result<crate::migrate::make::SystemChain, MigrateError> {
     crate::migrate::make::SystemChain::for_migrations_dir(
         dir,

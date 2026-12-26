@@ -89,7 +89,7 @@ const PG_UNDEFINED_TABLE: &str = "42P01";
 
 /// MySQL `ER_NO_SUCH_TABLE`. An error *number*, not a `SQLSTATE` —
 /// MySQL reports `42S02` for it, so this must be read off
-/// `MySqlDatabaseError::number()` and never off `code()` (#1646).
+/// `MySqlDatabaseError::number()` and never off `code()`.
 #[cfg(feature = "mysql")]
 const MYSQL_NO_SUCH_TABLE: u16 = 1146;
 
@@ -332,7 +332,7 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
 
-    /// #1703 — the table-missing page's inline style carries the CSP nonce.
+    /// The table-missing page's inline style carries the CSP nonce.
     #[tokio::test]
     async fn table_missing_page_style_carries_the_nonce() {
         let nonce = crate::testkit::secrets::password("nonce");
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(seen.len(), 32, "expected all distinct correlation ids");
     }
 
-    /// The table-missing page escapes `'` too; this copy used to skip it (#1663).
+    /// The table-missing page escapes `'` too; this copy used to skip it.
     #[tokio::test]
     async fn table_missing_page_escapes_the_apostrophe() {
         let resp = AdminError::TableMissing {

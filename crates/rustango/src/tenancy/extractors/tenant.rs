@@ -518,7 +518,7 @@ tenant_conn!("sqlite", sqlx::Sqlite, sqlx::SqliteConnection, Sqlite);
 pub enum TenantRejection {
     /// No `TenantContext` extension, so the server was not built with
     /// `rustango::server::Builder`. Also when the context the request
-    /// uses is another backend's (#1826).
+    /// uses is another backend's.
     MissingContext,
     /// No tenant matches the request's host, header or path.
     NotFound,
@@ -650,7 +650,7 @@ mod rejection_tests {
         }
     }
 
-    /// A wrong setup is a 500 that withholds its cause (#1193).
+    /// A wrong setup is a 500 that withholds its cause.
     #[tokio::test]
     async fn an_internal_rejection_withholds_its_cause() {
         let _env = crate::error::test_env::lock();
@@ -664,7 +664,7 @@ mod rejection_tests {
     }
 }
 
-/// #1826 — with two contexts mounted, an extractor serves the tenant
+/// With two contexts mounted, an extractor serves the tenant
 /// that `request_org` (auth, sessions) resolved, or rejects.
 #[cfg(all(test, feature = "sqlite"))]
 mod one_context_tests {

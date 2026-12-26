@@ -140,7 +140,7 @@ async fn add_hook_blocks_create_submit_with_403() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-// #1762: the bulk actions run the same per-row hooks.
+// The bulk actions run the same per-row hooks.
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "op_bulk",
@@ -247,7 +247,7 @@ async fn restore_selected_refuses_when_a_row_hook_denies() {
     assert_eq!(live_ids(&pool).await, vec![1]);
 }
 
-// #1805: a custom action needs the `change` hook and a hook named after it.
+// A custom action needs the `change` hook and a hook named after it.
 static TOUCHED: std::sync::Mutex<Vec<rustango::core::SqlValue>> = std::sync::Mutex::new(Vec::new());
 
 fn record(ctx: rustango::admin::ActionCtx<'_>) -> rustango::admin::AdminActionFuture<'_> {
@@ -388,7 +388,7 @@ async fn action_ctx_has_the_checked_rows_and_actor() {
     assert!(no_org, "a bare admin has no tenant");
 }
 
-// #2231: the "view" hook hides rows from the list, autocomplete and FK facet names.
+// The "view" hook hides rows from the list, autocomplete and FK facet names.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "op_note", admin(list_display = "id", list_filter = "post_id"))]
 #[allow(dead_code)]
@@ -399,7 +399,7 @@ pub struct OpNote {
     pub post_id: i64,
 }
 
-/// FK cells show the post's name (#2267).
+/// FK cells show the post's name.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "op_cite")]
 #[allow(dead_code)]
@@ -463,7 +463,7 @@ async fn view_hook_hides_fk_facet_names() {
     assert!(!body.contains("theirs-row"), "a denied row's name shows");
 }
 
-// #1818: an action registered with `ActionPerm::Delete` needs `delete`, not `change`.
+// An action registered with `ActionPerm::Delete` needs `delete`, not `change`.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "op_purge", admin(actions = "purge_selected, tidy_selected"))]
 #[allow(dead_code)]

@@ -1,5 +1,5 @@
 #![cfg(feature = "casts")]
-//! Unit coverage for attribute casts (#819): a `Cast<C>` field maps to a
+//! Unit coverage for attribute casts: a `Cast<C>` field maps to a
 //! plain `TEXT` column (`FieldType::String`) — the `CastValue` impl does
 //! the logical↔stored transform at bind/decode time, so no special DDL.
 

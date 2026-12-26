@@ -36,11 +36,11 @@ pub(crate) struct FieldAttrs {
     /// `#[rustango(max_digits = P, decimal_places = S)]` on a `Decimal`.
     pub(crate) max_digits: Option<u32>,
     pub(crate) decimal_places: Option<u32>,
-    /// `#[rustango(vector(dims = N))]` — pgvector column dimension (#824).
+    /// `#[rustango(vector(dims = N))]` — pgvector column dimension.
     /// Threaded into `FieldType::Vector(N)` at emission. `None` → an
     /// unconstrained `vector` column.
     pub(crate) vector_dims: Option<u32>,
-    /// `#[rustango(geometry(srid = N))]` — PostGIS geometry SRID (#443).
+    /// `#[rustango(geometry(srid = N))]` — PostGIS geometry SRID.
     /// Threaded into `FieldType::Geometry(N)` at emission. `None` → an
     /// unconstrained `geometry(Point)` column (SRID 0).
     pub(crate) geometry_srid: Option<u32>,
@@ -90,7 +90,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) index_unique: bool,
     pub(crate) index_name: Option<String>,
     /// Index access method (`"btree"` / `"gin"` / …). Defaults to
-    /// `"btree"`. Issue #34.
+    /// `"btree"`.
     pub(crate) index_method: String,
     /// `#[rustango(generated_as = "EXPR")]` — emit `GENERATED ALWAYS
     /// AS (EXPR) STORED` in the column DDL. Read-only from app code:
@@ -134,7 +134,7 @@ pub(crate) struct FieldAttrs {
     /// "form may submit empty even when DB is NOT NULL". Threaded into
     /// `FieldSchema::blank`. Defaults to `false`.
     pub(crate) blank: bool,
-    /// `#[rustango(citext)]` / `#[rustango(citext = true)]` (#344) —
+    /// `#[rustango(citext)]` / `#[rustango(citext = true)]` —
     /// case-insensitive text column. Threaded into
     /// `FieldSchema::case_insensitive`. Only meaningful for `String`
     /// fields; the macro errors at derive time if applied elsewhere.
@@ -325,7 +325,7 @@ pub(crate) fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
                 return Ok(());
             }
             // `#[rustango(vector(dims = N))]` — pgvector column
-            // dimension (#824). Nested-meta form so it reads like the
+            // dimension. Nested-meta form so it reads like the
             // other typed-column attrs.
             if meta.path.is_ident("vector") {
                 meta.parse_nested_meta(|inner| {
@@ -338,8 +338,8 @@ pub(crate) fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
                 })?;
                 return Ok(());
             }
-            // `#[rustango(geometry(srid = N))]` — PostGIS geometry SRID
-            // (#443). Nested-meta form, mirroring `vector(dims = N)`.
+            // `#[rustango(geometry(srid = N))]` — PostGIS geometry SRID.
+            // Nested-meta form, mirroring `vector(dims = N)`.
             if meta.path.is_ident("geometry") {
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("srid") {
@@ -449,7 +449,7 @@ pub(crate) fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
                 return Ok(());
             }
             if meta.path.is_ident("citext") {
-                // Case-insensitive text column (#344). Two forms:
+                // Case-insensitive text column. Two forms:
                 //   #[rustango(citext)]          — flag form, true
                 //   #[rustango(citext = true)]   — explicit
                 //   #[rustango(citext = false)]  — explicit opt-out
@@ -502,7 +502,7 @@ pub(crate) fn parse_field_attrs(field: &syn::Field) -> syn::Result<FieldAttrs> {
             }
             if meta.path.is_ident("default_uuid_v7") {
                 parse_flag(&meta, "default_uuid_v7")?;
-                // Backend-neutral counterpart of `auto_uuid` — issue #823.
+                // Backend-neutral counterpart of `auto_uuid`.
                 // No SQL DEFAULT (the macro fills the value Rust-side
                 // before binding); just mark the field as PK + Auto
                 // so the insert path is the `Auto::Unset → generate`

@@ -775,7 +775,7 @@ async fn the_client_hook_reaches_tenant_providers_on_host_and_prefix() {
         .all(|(src, p)| *src == LinkSource::Tenant && p == "oidc"));
 }
 
-/// A tenant SSO login gets `iat` = the logout cut-off + 1 (#1855).
+/// A tenant SSO login gets `iat` = the logout cut-off + 1.
 #[tokio::test]
 async fn a_tenant_sso_login_lands_after_the_logout_cutoff() {
     let _g = SUITE.lock().await;
@@ -911,7 +911,7 @@ async fn a_link_in_one_tenant_does_not_sign_into_another() {
     );
 }
 
-/// #1992 — a flow begun for one tenant's provider is refused at another
+/// A flow begun for one tenant's provider is refused at another
 /// provider's or tenant's callback.
 #[tokio::test]
 async fn a_flow_completes_only_where_it_began() {
@@ -1134,7 +1134,7 @@ async fn shared_and_tenant_providers_with_one_slug_do_not_share_links() {
     );
 }
 
-/// A tenant without its own provider table signs in with a shared one (#2366).
+/// A tenant without its own provider table signs in with a shared one.
 #[tokio::test]
 async fn shared_provider_serves_a_tenant_without_a_provider_table() {
     let _g = SUITE.lock().await;
@@ -1145,7 +1145,7 @@ async fn shared_provider_serves_a_tenant_without_a_provider_table() {
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
 }
 
-/// `check --deploy` names the providers that refuse every existing user (#2359).
+/// `check --deploy` names the providers that refuse every existing user.
 #[tokio::test]
 async fn check_deploy_names_providers_that_refuse_every_user() {
     let _g = SUITE.lock().await;
@@ -1219,7 +1219,7 @@ async fn check_deploy_knows_sign_up() {
 }
 
 /// A shared provider names every active tenant it refuses; a tenant without
-/// the links table has no links (#2359).
+/// the links table has no links.
 #[tokio::test]
 async fn check_deploy_lists_every_refused_active_tenant() {
     let _g = SUITE.lock().await;
@@ -1250,7 +1250,7 @@ async fn check_deploy_lists_every_refused_active_tenant() {
     );
 }
 
-/// A registry that can't list tenants is a warning; the rest of the check runs (#2359).
+/// A registry that can't list tenants is a warning; the rest of the check runs.
 #[tokio::test]
 async fn check_deploy_runs_when_tenants_cannot_be_listed() {
     let dir = tempfile::tempdir().unwrap();
@@ -1274,7 +1274,7 @@ async fn check_deploy_runs_when_tenants_cannot_be_listed() {
     );
 }
 
-/// A tenant pool that won't open is reported without its database URL (#2359).
+/// A tenant pool that won't open is reported without its database URL.
 #[tokio::test]
 async fn check_deploy_reports_an_unopenable_tenant_without_its_url() {
     let _g = SUITE.lock().await;
@@ -1314,7 +1314,7 @@ async fn check_deploy_reports_an_unopenable_tenant_without_its_url() {
     assert!(!out.contains(&secrets::password("hunter2")), "{out}");
 }
 
-/// A table probe that fails is an error, not "no tables" (#2359).
+/// A table probe that fails is an error, not "no tables".
 #[tokio::test]
 async fn check_reports_a_failed_table_probe() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
@@ -1325,7 +1325,7 @@ async fn check_reports_a_failed_table_probe() {
 }
 
 /// Email linking never signs in a privileged account, so a provider whose
-/// only users are privileged still refuses everyone (#2359).
+/// only users are privileged still refuses everyone.
 #[tokio::test]
 async fn check_deploy_names_an_email_linking_provider_with_only_privileged_users() {
     let _g = SUITE.lock().await;
@@ -2018,7 +2018,7 @@ async fn bare_admin() -> (Router, Pool, Idp) {
     rustango::auth::sso::link::ensure_table(&pool)
         .await
         .unwrap();
-    // The sign-in reads the TOTP device table when `totp` is on (#2249).
+    // The sign-in reads the TOTP device table when `totp` is on.
     #[cfg(feature = "totp")]
     rustango::admin::totp_store::ensure_table(&pool)
         .await
@@ -2087,7 +2087,7 @@ async fn bare_admin_never_links_by_email_and_signs_in_by_link() {
     assert!(!signed_in(&resp), "{}", location(&resp));
 }
 
-/// `check --deploy` names an admin provider with no links (#2359).
+/// `check --deploy` names an admin provider with no links.
 #[tokio::test]
 async fn check_deploy_names_an_unlinked_admin_provider() {
     let _g = SUITE.lock().await;
@@ -2122,7 +2122,7 @@ async fn check_deploy_names_an_unlinked_admin_provider() {
     assert!(!check().await.contains("[sso]"));
 }
 
-/// A bare-admin SSO login gets `iat` = the logout cut-off + 1 (#1855).
+/// A bare-admin SSO login gets `iat` = the logout cut-off + 1.
 #[tokio::test]
 async fn a_bare_admin_sso_login_lands_after_the_logout_cutoff() {
     use base64::Engine as _;
@@ -2401,7 +2401,7 @@ async fn a_bare_admin_sso_next_survives_the_totp_step() {
     assert_eq!(location(&done), "/cms-admin");
 }
 
-/// #2249 — SSO for a user with a confirmed TOTP device asks for the code first.
+/// SSO for a user with a confirmed TOTP device asks for the code first.
 #[cfg(feature = "totp")]
 #[tokio::test]
 async fn a_bare_admin_sso_login_owes_the_totp_code() {
@@ -2615,7 +2615,7 @@ async fn member_callback_signs_in_by_link_only() {
         env.secret.clone(),
         env.secret.clone(),
     ));
-    // #2560: the default refuses an unknown email.
+    // The default refuses an unknown email.
     let strict = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx.clone()));
     env.idp.assert("sub-stranger", "stranger@example.com");
@@ -2668,7 +2668,7 @@ async fn member_callback_signs_in_by_link_only() {
     assert!(!member("sub-new", "new@example.com").await, "inactive");
 }
 
-/// #2145 — a path-prefix tenant's member SSO runs under its prefix, and
+/// A path-prefix tenant's member SSO runs under its prefix, and
 /// the IdP is sent back there.
 #[tokio::test]
 async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
@@ -2740,7 +2740,7 @@ async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
     );
 }
 
-/// #2559 — every SSO surface fires `user_logged_in` and `user_login_failed`,
+/// Every SSO surface fires `user_logged_in` and `user_login_failed`,
 /// naming the tenant (`-` for none).
 #[tokio::test]
 async fn sso_sign_ins_fire_the_auth_signals() {
@@ -3044,7 +3044,7 @@ async fn audit_sources(env: &Env, table: &str, pk: &str) -> Vec<String> {
         .collect()
 }
 
-/// #2424 — shared provider create, email-link and delete each write an audit row.
+/// Shared provider create, email-link and delete each write an audit row.
 #[tokio::test]
 async fn shared_provider_changes_are_audited() {
     let _g = SUITE.lock().await;
@@ -3071,7 +3071,7 @@ async fn shared_provider_changes_are_audited() {
     }
 }
 
-/// #2424 — an operator's own password change writes an audit row.
+/// An operator's own password change writes an audit row.
 #[tokio::test]
 async fn an_operator_password_change_is_audited() {
     let _g = SUITE.lock().await;

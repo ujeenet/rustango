@@ -1,5 +1,5 @@
 #![cfg(feature = "mysql")]
-//! v0.41 — MySQL parity for `manage inspectdb`. Mirrors
+//! MySQL parity for `manage inspectdb`. Mirrors
 //! `inspectdb_sqlite_live.rs`.
 //!
 //! Reads `MYSQL_TEST_URL`. Tests skip silently when unset.

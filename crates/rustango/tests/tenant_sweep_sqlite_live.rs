@@ -1,4 +1,4 @@
-//! Live regressions for the per-tenant sweep fan-out (#1226).
+//! Live regressions for the per-tenant sweep fan-out.
 //!
 //! The framework's "run this from the scheduler" helpers all take one
 //! pool, which under tenancy means one tenant. `tenancy::for_each_tenant`
@@ -197,7 +197,7 @@ mod job_source {
         }
     }
 
-    /// #1229 — a job a tenant-A user dispatched writes `user:<id>` on A's
+    /// A job a tenant-A user dispatched writes `user:<id>` on A's
     /// rows only: in tenant B that id is someone else, so B gets `system`.
     #[tokio::test]
     async fn a_tenant_users_job_does_not_stamp_other_tenants() {
@@ -278,7 +278,7 @@ mod job_source {
         }
     }
 
-    /// #2123 — a job writing to its own tenant through `with_tenant`
+    /// A job writing to its own tenant through `with_tenant`
     /// records the tenant user who dispatched it.
     #[tokio::test]
     async fn a_job_writing_to_its_own_tenant_keeps_the_user() {

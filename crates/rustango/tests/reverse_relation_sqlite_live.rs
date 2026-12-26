@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for the reverse-FK accessor pair (#816).
+//! Live SQLite tests for the reverse-FK accessor pair.
 //!
 //! Each FK declaration on a child model auto-emits a `<name>_pool`
 //! method on the parent type. The default name is `<child>_set`;

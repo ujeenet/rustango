@@ -349,7 +349,7 @@ impl S3Storage {
             let authority = no_scheme.split('/').next().unwrap_or(no_scheme);
             let bucket = &self.cfg.bucket;
             // Virtual-hosted on a custom endpoint: the bucket goes in the
-            // host, unless the endpoint already names it (#1904).
+            // host, unless the endpoint already names it.
             let named =
                 authority == bucket.as_str() || authority.starts_with(&format!("{bucket}."));
             if self.cfg.path_style || named {
@@ -460,7 +460,7 @@ impl S3Storage {
         };
 
         // Canonical headers: lowercase, sorted by name. A content type
-        // is signed too, so S3 stores the one we sent (#1904).
+        // is signed too, so S3 stores the one we sent.
         let mut headers: Vec<(&str, String)> = Vec::with_capacity(9);
         if let Some(ct) = canonical_header_value(put.content_type.as_deref())? {
             headers.push(("content-type", ct));
@@ -870,7 +870,7 @@ impl S3Storage {
         let content_type = canonical_header_value(put.content_type.as_deref())?;
 
         // Always sign `host`. A PUT signs its content type and length
-        // too, so S3 refuses a body of another size or type (#1851).
+        // too, so S3 refuses a body of another size or type.
         let mut signed: Vec<(&str, String)> = vec![("host", host.clone())];
         if method == "PUT" {
             if let Some(ct) = content_type {
@@ -1019,7 +1019,7 @@ impl Storage for S3Storage {
             .signed_request("HEAD", key, &[], Body::Bytes(b""), &PutConditions::new())
             .await?;
         let status = resp.status();
-        // Only a 404 means absent; a 403 or 503 must not read as "gone" (#1904).
+        // Only a 404 means absent; a 403 or 503 must not read as "gone".
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(false);
         }
@@ -1485,7 +1485,7 @@ mod tests {
         );
     }
 
-    /// #1851: the declared size is signed, so S3 refuses any other body.
+    /// The declared size is signed, so S3 refuses any other body.
     #[tokio::test]
     async fn presigned_put_url_signs_the_content_length() {
         let s = store(cfg());
@@ -1535,7 +1535,7 @@ mod tests {
         assert!(!url.contains("content-type"));
     }
 
-    /// #1570: a page of presigns derives the SigV4 key once, not per row.
+    /// A page of presigns derives the SigV4 key once, not per row.
     #[tokio::test]
     async fn presigning_a_page_derives_the_signing_key_once() {
         let s = store(cfg());
@@ -1673,7 +1673,7 @@ mod tests {
         );
     }
 
-    // -------- request shape against a local mock (#1904) --------
+    // -------- request shape against a local mock --------
 
     /// Answer one request with `status`; yields the raw request head.
     async fn mock(status: u16) -> (String, tokio::task::JoinHandle<String>) {
@@ -1866,7 +1866,7 @@ mod tests {
         }
     }
 
-    /// A redirect is an answer, not a hop to the host it names (#1780).
+    /// A redirect is an answer, not a hop to the host it names.
     #[tokio::test]
     async fn redirects_are_not_followed() {
         let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1880,7 +1880,7 @@ mod tests {
         assert!(hop.await.is_err(), "the redirect was followed");
     }
 
-    /// An endpoint that connects but never answers hits the read timeout (#2220).
+    /// An endpoint that connects but never answers hits the read timeout.
     #[tokio::test]
     async fn stalled_endpoint_times_out() {
         let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1888,7 +1888,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         let call = tokio::spawn(async move { storage.exists("a.png").await });
         // Connect on the real clock: a paused one jumps to the connect
-        // timeout while the loopback handshake is still in flight (#2358).
+        // timeout while the loopback handshake is still in flight.
         let accept = tokio::time::timeout(DEFAULT_CONNECT_TIMEOUT, stalled.accept());
         let _held = accept.await.expect("the client never connected").unwrap().0;
         tokio::time::pause();

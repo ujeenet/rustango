@@ -29,11 +29,11 @@ use super::session::CURRENT_CSRF_TOKEN;
 /// a fresh browser has nothing to match against.
 pub(crate) async fn csrf_context(request: Request<Body>, next: Next) -> Response {
     // Nested (tenant admin around the bare admin): the outer token wins,
-    // or the page would render one token and set another cookie (#2131).
+    // or the page would render one token and set another cookie.
     if super::session::current_csrf_token().is_some() {
         return next.run(request).await;
     }
-    // The outer layer's cookie name and `Secure` flag, or it checks a cookie never set (#2160).
+    // The outer layer's cookie name and `Secure` flag, or it checks a cookie never set.
     let (token, set_cookie) =
         crate::forms::csrf::ensure_token_under_layer(request.headers(), request.extensions());
 
@@ -43,7 +43,7 @@ pub(crate) async fn csrf_context(request: Request<Body>, next: Next) -> Response
     // request already carried the cookie, and re-sending it would be
     // noise on every admin response.
     // Never on a publicly cacheable response (a brand asset): a shared
-    // cache would hand the same token to everyone (#1714 review).
+    // cache would hand the same token to everyone.
     let cacheable = crate::forms::csrf::is_publicly_cacheable(response.headers());
     if let Some(cookie) = set_cookie.filter(|_| !cacheable) {
         if let Ok(v) = HeaderValue::from_str(&cookie) {
@@ -91,7 +91,7 @@ mod tests {
         assert!(asset.headers().get(VARY).is_none());
     }
 
-    /// #2160 — the page's token rides in the outer layer's cookie, and
+    /// The page's token rides in the outer layer's cookie, and
     /// no second cookie is set.
     #[tokio::test]
     async fn the_token_cookie_follows_the_outer_layer() {

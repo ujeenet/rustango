@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant under postgres-only builds.
-//! Live PG end-to-end test for `Model::save_partial` (issue #66).
+//! Live PG end-to-end test for `Model::save_partial`.
 //! Confirms the UPDATE narrows correctly against a real Postgres
 //! backend and that an `Auto<T>`-PK model behaves the same.
 //!

@@ -110,7 +110,7 @@ fn sqlmigrate_is_pure_no_writes() {
     );
 }
 
-/// #2025 — the preview renders for the target dialect, from the previous
+/// The preview renders for the target dialect, from the previous
 /// snapshot, so MySQL shows the FK drop a column drop runs first.
 #[test]
 fn preview_renders_for_the_target_dialect() {

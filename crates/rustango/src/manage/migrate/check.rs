@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Warn when the database's default collation ignores case (#1742).
+/// Warn when the database's default collation ignores case.
 pub(super) async fn collation_audit(pool: &Pool, audit: &mut DeployAuditFindings) {
     let Some(sql) = pool.dialect().default_collation_sql() else {
         return;
@@ -65,7 +65,7 @@ pub(super) fn collation_warning(collation: &str) -> Option<String> {
     }
 }
 
-/// Warn about bare-admin SSO providers that refuse every admin user (#2359)
+/// Warn about bare-admin SSO providers that refuse every admin user
 /// or weaken sign-in.
 #[cfg(feature = "admin-sso")]
 pub(super) async fn sso_link_audit(pool: &Pool, audit: &mut DeployAuditFindings) {

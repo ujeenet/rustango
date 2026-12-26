@@ -210,7 +210,7 @@ impl MySql {
 #[cfg(feature = "mysql")]
 impl MySql {
     /// The INSERT without `RETURNING`; the id comes from the reply, so an
-    /// INSERT naming no column is still a write (#2416).
+    /// INSERT naming no column is still a write.
     pub(crate) fn compile_insert_auto_id(
         &self,
         query: Cow<'_, InsertQuery>,
@@ -343,7 +343,7 @@ impl Dialect for MySql {
     }
 
     /// MySQL reads `\` as an escape inside a string literal under the
-    /// default `sql_mode`, so it is doubled along with `'` (#2232).
+    /// default `sql_mode`, so it is doubled along with `'`.
     /// On a `NO_BACKSLASH_ESCAPES` server the `\` is stored doubled.
     fn quote_literal(&self, text: &str) -> String {
         format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
@@ -655,13 +655,13 @@ impl Dialect for MySql {
             // equivalent, so the column is TEXT and the bind and
             // decode paths reject them.
             FieldType::Array(_) => "TEXT".into(),
-            // Ditto for PG range columns (#343).
+            // Ditto for PG range columns.
             FieldType::Range(_) => "TEXT".into(),
-            // Ditto for PG hstore columns (#342).
+            // Ditto for PG hstore columns.
             FieldType::HStore => "TEXT".into(),
-            // Ditto for pgvector `vector` columns (#824).
+            // Ditto for pgvector `vector` columns.
             FieldType::Vector(_) => "TEXT".into(),
-            // Ditto for PostGIS `geometry` columns (#443).
+            // Ditto for PostGIS `geometry` columns.
             FieldType::Geometry(_) => "TEXT".into(),
         }
     }
@@ -737,7 +737,7 @@ impl Dialect for MySql {
     }
 
     // Columns inherit it, and a `_ci` one makes `=` and `unique` ignore
-    // case and accents, unlike PG and SQLite (#1742).
+    // case and accents, unlike PG and SQLite.
     fn default_collation_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(DEFAULT_COLLATION_NAME AS CHAR) FROM information_schema.SCHEMATA \
@@ -1384,7 +1384,7 @@ impl Dialect for MySql {
                 }
                 sql.push_str(" ON DUPLICATE KEY UPDATE ");
                 // The id rides inside the first assignment: assigning the
-                // auto-increment PK fails with 1869 in a batch (#2200).
+                // auto-increment PK fails with 1869 in a batch.
                 let mut id = model.primary_key().filter(|f| f.is_serial()).map(|pk| {
                     let mut id = String::new();
                     write_my_ident(&mut id, pk.column);
@@ -1610,7 +1610,7 @@ fn my_target_is_only_unique_key(model: &ModelSchema, caller_set: &[&str], target
 /// `<col> = IF(LAST_INSERT_ID(<id>), <col>, <col>)`: a no-op write that
 /// sets the insert id and leaves `ON UPDATE CURRENT_TIMESTAMP` alone.
 /// `<col>` avoids the auto-increment column, whose assignment fails with
-/// 1869 once two rows of one batch collide (#2200); a table whose other
+/// 1869 once two rows of one batch collide; a table whose other
 /// columns are all generated falls back to it and can still hit 1869.
 fn write_my_skip_marker(sql: &mut String, model: &ModelSchema, id: &str) -> Result<(), SqlError> {
     let plain = |f: &&FieldSchema| !f.is_serial() && f.generated_as.is_none();
@@ -1850,7 +1850,7 @@ mod tests {
 
     #[test]
     fn unbounded_string_is_longtext() {
-        // #1708: TEXT caps at 64 KiB; PG and SQLite text has no cap.
+        // TEXT caps at 64 KiB; PG and SQLite text has no cap.
         assert_eq!(MySql.column_type(FieldType::String, None), "LONGTEXT");
         assert_eq!(
             MySql.column_type(FieldType::String, Some(64)),
@@ -2061,7 +2061,7 @@ mod tests {
         );
     }
 
-    /// #2200: assigning the auto-increment PK fails with 1869 in a batch.
+    /// Assigning the auto-increment PK fails with 1869 in a batch.
     #[test]
     fn conflict_do_nothing_on_auto_pk_assigns_another_column() {
         let model = with_pk(

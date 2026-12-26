@@ -49,7 +49,7 @@ async fn fresh(pool: &rustango::sql::PgPool) {
         .await
         .unwrap();
     // The permission models now declare their composite UNIQUE
-    // constraints as `unique_together` (v0.47), so the framework's
+    // constraints as `unique_together`, so the framework's
     // schema — whether emitted by the inventory-driven auto-DDL or the
     // migration engine — carries them. To exercise ON CONFLICT against a
     // clean, constraint-carrying baseline we drop the four permission

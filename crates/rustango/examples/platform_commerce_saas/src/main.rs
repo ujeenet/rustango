@@ -83,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The shared page cache. `from_settings_async`, not `from_settings`:
     // the sync one panics for `backend = "redis"` because `RedisCache`
-    // pings the server on construction (#1400). An unreachable Redis is
+    // pings the server on construction. An unreachable Redis is
     // a boot failure by design — six instances silently each keeping
     // their own in-memory cache is not a working page cache.
     let cache = rustango::cache::from_settings_async(&settings.cache)

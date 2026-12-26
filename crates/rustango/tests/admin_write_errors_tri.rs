@@ -1,7 +1,7 @@
-//! Admin write errors on every backend: a bad action is a 400 (#2346);
-//! a refused write shows a plain message, never the driver's text (#2345);
-//! deleting a referenced row is a 409 naming a visible referrer (#2340); a bad
-//! inline row re-renders the form and saves no inline row (#2339);
+//! Admin write errors on every backend: a bad action is a 400;
+//! a refused write shows a plain message, never the driver's text;
+//! deleting a referenced row is a 409 naming a visible referrer; a bad
+//! inline row re-renders the form and saves no inline row;
 //! `admin_post_save` and the audit row follow the commit, never a rollback.
 
 #![cfg(all(
@@ -199,7 +199,7 @@ async fn seed_parent(pool: &Pool, name: &str) -> i64 {
     *p.id.get().expect("pk")
 }
 
-/// An action the model does not list is the client's error (#2346).
+/// An action the model does not list is the client's error.
 async fn unknown_action_is_a_400(pool: &Pool) {
     let p = seed_parent(pool, "p").await;
     let (status, body) = post(
@@ -387,7 +387,7 @@ fn inline_form_for(child: &str, rows: &[(&str, &str)]) -> String {
     form
 }
 
-/// An unparsable inline value refuses the POST, parent included (#2339).
+/// An unparsable inline value refuses the POST, parent included.
 async fn bad_inline_value_rerenders_the_form(pool: &Pool) {
     let p = seed_parent(pool, "p").await;
     let form = inline_form(&[("1", "ok"), ("abc", "bad")]);
@@ -398,7 +398,7 @@ async fn bad_inline_value_rerenders_the_form(pool: &Pool) {
     assert_eq!(parent_names(pool).await, ["p"]);
 }
 
-/// A bad value or PK on an existing inline row refuses too, not skips (#2339).
+/// A bad value or PK on an existing inline row refuses too, not skips.
 async fn bad_existing_inline_row_rerenders_the_form(pool: &Pool) {
     let p = seed_parent(pool, "p").await;
     seed_child(pool, p, "c").await;
@@ -482,7 +482,7 @@ async fn post_save_sees_the_committed_edit(pool: &Pool) {
     assert_eq!(seen, ["renamed"], "post_save before the commit");
 }
 
-/// A refused inline write rolls back the inline rows and the parent edit (#2339).
+/// A refused inline write rolls back the inline rows and the parent edit.
 async fn refused_inline_write_rolls_back(pool: &Pool) {
     let p = seed_parent(pool, "p").await;
     seed_child(pool, p, "taken").await;

@@ -1627,7 +1627,7 @@ impl ViewSet {
     /// honored; unknown ones are dropped, so a client cannot sort on
     /// a sensitive column. Unset (the default) means the fields the
     /// response renders to this caller, so a `requires_perm` field sorts
-    /// only for holders of its codename; none when it renders none (#1996).
+    /// only for holders of its codename; none when it renders none.
     /// An empty slice makes nothing sortable.
     pub fn ordering_fields(mut self, fields: &[&str]) -> Self {
         self.assert_known_names("ordering_fields", fields.iter().copied(), false);
@@ -2293,7 +2293,7 @@ impl Budget {
     }
 }
 
-/// Distinct throttle keys kept before the store sweeps (#1999).
+/// Distinct throttle keys kept before the store sweeps.
 const MAX_THROTTLE_KEYS: usize = 100_000;
 
 /// One client's fixed window for one action.
@@ -2369,7 +2369,7 @@ impl ThrottleStore {
 
     /// Drop ended windows, which act like absent ones; if every window is
     /// still live, drop the eighth with the least spent share of `max`,
-    /// the cheapest to lose (#1999).
+    /// the cheapest to lose.
     fn make_room(&self, windows: &mut HashMap<String, ThrottleWindow>, now: Instant) {
         if windows.len() < self.cap {
             return;
@@ -2390,7 +2390,7 @@ impl ThrottleStore {
 }
 
 /// A request's tenant, resolved but not connected yet, so the
-/// throttle can run between the two (#2076).
+/// throttle can run between the two.
 enum Scope {
     /// A static pool: no tenant.
     Static,
@@ -2590,7 +2590,7 @@ impl ViewSet {
     }
 
     /// The fields a request body may set, before per-request pins.
-    /// [`WriteSet`] and the OpenAPI request schemas both read this (#1922).
+    /// [`WriteSet`] and the OpenAPI request schemas both read this.
     fn body_fields(&self, kind: crate::core::WriteKind) -> Vec<&'static crate::core::FieldSchema> {
         let exposed = self.effective_fields();
         let serializer = self
@@ -2603,7 +2603,7 @@ impl ViewSet {
             .filter(|f| serializer.map_or(true, |w| w.contains(&f.name)))
             // `editable = false`: server-owned, never request input.
             .filter(|f| f.editable)
-            // Only DELETE stamps the soft-delete column; a body never sets it (#2074).
+            // Only DELETE stamps the soft-delete column; a body never sets it.
             .filter(|f| self.schema.soft_delete_column != Some(f.column))
             .collect()
     }
@@ -2975,7 +2975,7 @@ impl ViewSetState {
 
 /// Build a JSON response with `status` and `body`. The 3-line
 /// `Response::builder()` chain repeated verbatim in [`ViewSet::success`]
-/// / [`json_error`] now lives here (#808 part 7).
+/// / [`json_error`] now lives here.
 fn json_with_status(status: StatusCode, body: Value) -> Response {
     Response::builder()
         .status(status)
@@ -3026,7 +3026,7 @@ fn strict_refusal(message: &str, errs: &crate::forms::FormErrors) -> Response {
 /// model columns, still finds the value.
 ///
 /// The model-column key of a renamed field is dropped: the serializer
-/// never validated it, so it must not reach the write (#1994).
+/// never validated it, so it must not reach the write.
 ///
 /// Returns `None` when nothing needs renaming, which is the common
 /// case and costs no allocation.
@@ -3125,7 +3125,7 @@ fn serializer_validate(
 }
 
 /// The body the serializer validates: the JSON as sent, or a form
-/// typed by its model fields, so a form cannot skip validation (#1993).
+/// typed by its model fields, so a form cannot skip validation.
 fn write_json(
     state: &ViewSetState,
     kind: crate::core::WriteKind,
@@ -3157,7 +3157,7 @@ fn write_json(
     Value::Object(form.iter().map(|(k, v)| (k.clone(), typed(k, v))).collect())
 }
 
-/// The fields one write request may set, decided once (#1845).
+/// The fields one write request may set, decided once.
 ///
 /// Create and update read the body only through this, so the field list,
 /// the serializer and the filter backends' pins cannot disagree.
@@ -3308,7 +3308,7 @@ impl WriteSet {
             .body_fields(write)
             .into_iter()
             .filter(|f| !pinned.iter().any(|(p, _)| p.name == f.name))
-            // Only DELETE stamps the soft-delete column; a body never sets it (#2074).
+            // Only DELETE stamps the soft-delete column; a body never sets it.
             .filter(|f| schema.soft_delete_column != Some(f.column))
             .filter(|f| !superuser_only.contains(&f.name))
             .filter(|f| !perm_locked.fields.contains(&f.name))
@@ -3516,7 +3516,7 @@ impl WriteSet {
     /// The INSERT's `(column, value)` list: writable fields from `form`,
     /// the server-stamped timestamps, then the pins.
     fn insert_values(&self, body: FormBody<'_>) -> Result<Vec<(&'static str, SqlValue)>, Refusal> {
-        // An omitted defaulted field is left to the column default (#2528).
+        // An omitted defaulted field is left to the column default.
         let skip: Vec<&str> = self
             .schema
             .scalar_fields()
@@ -3589,7 +3589,7 @@ impl WriteSet {
         Ok(out)
     }
 
-    /// The model's field rules, checked here so a rejection is a 400 (#2529).
+    /// The model's field rules, checked here so a rejection is a 400.
     fn check(&self, values: &[(&'static str, SqlValue)]) -> Result<(), Refusal> {
         for (column, value) in values {
             let Some(field) = self.schema.scalar_fields().find(|f| f.column == *column) else {
@@ -3667,7 +3667,7 @@ fn scope_filters(
     parts: &axum::http::request::Parts,
     params: &HashMap<String, String>,
 ) -> Vec<WhereExpr> {
-    // A soft-deleted row reads as gone to every action (#1998).
+    // A soft-deleted row reads as gone to every action.
     let mut all = state.vs.hooks.row_scope(state.vs.schema, parts);
     all.extend(
         state
@@ -3712,7 +3712,7 @@ async fn enter(
 ) -> Result<(axum::http::request::Parts, Body, AcquiredConn), Response> {
     let (mut parts, body) = req.into_parts();
     // Resolve, throttle, then connect: the budget is per tenant, and a
-    // throttled request must not touch the tenant pool (#2076).
+    // throttled request must not touch the tenant pool.
     let scope = state.resolve(&parts).await?;
     // A credential bound to another tenant, or to none, is refused
     // outright, as the codename gates refuse it: its user id is not this
@@ -3847,7 +3847,7 @@ fn warn_counting_in_process(e: &crate::cache::CacheError) {
 }
 
 /// Who a throttle budget belongs to: the tenant, then the client.
-/// Built only from a resolved [`Scope`], so no key can skip the tenant (#2076).
+/// Built only from a resolved [`Scope`], so no key can skip the tenant.
 struct ThrottleClient {
     who: Bucket,
     /// The `nest` the request came through, for [`Budget::name`].
@@ -3857,7 +3857,7 @@ struct ThrottleClient {
 impl ThrottleClient {
     /// The user under [`ThrottleKey::User`], else the trusted client IP
     /// (IPv6 by /64), else one shared bucket. Never a raw forwarding
-    /// header (#1745).
+    /// header.
     fn new(by: ThrottleKey, parts: &axum::http::request::Parts, scope: &Scope) -> Self {
         let user = match by {
             ThrottleKey::User => Self::user(parts, scope),
@@ -3937,7 +3937,7 @@ fn no_content() -> Response {
         .unwrap()
 }
 
-/// Why a filter query param was refused, as a `400` (#2227).
+/// Why a filter query param was refused, as a `400`.
 #[derive(Debug)]
 enum FilterError {
     /// The `__lookup` suffix is not one the ViewSet supports.
@@ -3972,7 +3972,7 @@ impl FilterError {
 ///   optionally followed by `__gt`, `__gte`, `__lt`, `__lte` or `__ne`
 ///
 /// An empty value is no filter, as in the admin: on a nullable field
-/// it would parse to NULL and `col = NULL` matches nothing (#2226).
+/// it would parse to NULL and `col = NULL` matches nothing.
 /// An unknown lookup or a bad value is an error, never a dropped filter.
 fn build_lookup_filter(
     field: &'static crate::core::FieldSchema,
@@ -4238,7 +4238,7 @@ async fn run_list(
                 filters.push(predicate);
             }
             Ok(None) => {}
-            // A backend may own keys like `price__min` (#2264), if declared.
+            // A backend may own keys like `price__min`, if declared.
             Err(FilterError::UnknownLookup)
                 if state.vs.backend_params.iter().any(|k| k == param_key) =>
             {
@@ -4310,7 +4310,7 @@ async fn run_list(
         })
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_order_by(&state.vs));
-    // The PK breaks ties so rows cannot repeat or vanish across pages (#2047).
+    // The PK breaks ties so rows cannot repeat or vanish across pages.
     let order_by = state.vs.schema.with_pk_tiebreak(order_by);
 
     let fields = state.effective_fields();
@@ -4522,7 +4522,7 @@ async fn render_admitted(
     render_list(acq, (&q, related), fields).await
 }
 
-/// `.ordering(..)`, else the model's `default_order`, as ListView and the admin do (#2047).
+/// `.ordering(..)`, else the model's `default_order`, as ListView and the admin do.
 fn default_order_by(vs: &ViewSet) -> Vec<crate::core::OrderItem> {
     let schema = vs.schema;
     let builder: Vec<(&str, bool)> = vs
@@ -4557,7 +4557,7 @@ async fn handle_query(
 ) -> Response {
     // `enter` reads only `parts`, so the body is still unconsumed
     // and the params can be parsed from it here. QUERY spends the list
-    // throttle: it returns the same rows as GET (#1997).
+    // throttle: it returns the same rows as GET.
     let (parts, body, acq) = match enter(&state, req, state.vs.perms.list_need(), "list").await {
         Ok(x) => x,
         Err(resp) => return resp,
@@ -5213,7 +5213,7 @@ async fn handle_create(
         Ok(x) => x,
         Err(resp) => return resp,
     };
-    // A bulk create spends one throttle unit per row (#1999).
+    // A bulk create spends one throttle unit per row.
     let client = state
         .vs
         .throttle
@@ -5774,7 +5774,6 @@ async fn create_one(
 /// allows, `null` when the read-back hides it; a row outside a queryset
 /// scope or the "view" hook refuses the batch with a 403.
 ///
-/// Issue #435.
 async fn create_many(
     state: &Arc<ViewSetState>,
     acq: &mut AcquiredConn,
@@ -5879,7 +5878,7 @@ async fn create_many(
     // The trade-off: N round-trips per request. We document
     // accordingly in the issue + viewset docs.
     //
-    // All N inside one transaction (#1403). Validation was atomic and
+    // All N inside one transaction. Validation was atomic and
     // the writes were not, which is worse than plainly non-atomic: a
     // unique or foreign-key violation on entry 5 committed entries 0-4,
     // returned `400 bulk entry 5`, and listed none of them — so the
@@ -5945,7 +5944,7 @@ async fn create_many(
                     }
                     // The entry index is what the caller can act on; the
                     // driver text behind it names tables and constraints,
-                    // so it goes to the log only (#1525). The body must
+                    // so it goes to the log only. The body must
                     // not claim a server fault on a 400.
                     //
                     // Only a *database rejection* is the client's doing.
@@ -6586,7 +6585,7 @@ impl Removal<'_> {
             app.hook(Event::BeforeDelete, budget, on, at, &mut no_values)
                 .await?;
         }
-        // A soft-delete model stamps its column, as the admin does (#1998).
+        // A soft-delete model stamps its column, as the admin does.
         let stamp = schema.soft_delete_column.map(|col| {
             let mut query = crate::orm::soft_delete::__mark_query(
                 schema,
@@ -6966,7 +6965,7 @@ pub(crate) async fn extract_create_body(
 
 /// A JSON object's top-level members, typed as sent.
 ///
-/// With `typed`, keys are decoded by their model field (#2530): null on
+/// With `typed`, keys are decoded by their model field: null on
 /// a NOT NULL field is refused, and a Decimal number keeps its digits.
 fn json_object_to_body(
     obj: &serde_json::Map<String, Value>,
@@ -7032,7 +7031,7 @@ fn body_types(state: &ViewSetState, kind: crate::core::WriteKind) -> BodyTypes {
     }
 }
 
-/// Every ViewSet error is an `ApiError`, and a 5xx withholds its cause (#1193).
+/// Every ViewSet error is an `ApiError`, and a 5xx withholds its cause.
 #[cfg(test)]
 mod envelope_tests {
     use super::{json_error, json_server_error, throttled_response, StatusCode};
@@ -7104,7 +7103,7 @@ mod body_tests {
         req.into_parts().0
     }
 
-    /// A streamed body over an outer cap is a 413, not a 400 (#1673).
+    /// A streamed body over an outer cap is a 413, not a 400.
     #[tokio::test]
     async fn an_over_cap_body_is_413() {
         let body = Body::new(http_body_util::Limited::new(Body::from("[1,2,3,4]"), 4));
@@ -7264,7 +7263,7 @@ mod throttle_store_tests {
         store.windows.lock().unwrap().len()
     }
 
-    /// Ended windows are swept once the store is full, so it stays bounded (#1999).
+    /// Ended windows are swept once the store is full, so it stays bounded.
     #[test]
     fn a_full_store_drops_ended_windows() {
         let store = ThrottleStore::new(4);
@@ -7316,7 +7315,7 @@ mod throttle_store_tests {
         assert!((0..3).all(|n| windows.contains_key(&format!("s{n}"))));
     }
 
-    /// A rejected spend charges nothing (#1999 review).
+    /// A rejected spend charges nothing.
     #[test]
     fn a_rejected_spend_is_free() {
         let store = ThrottleStore::new(4);
@@ -7866,7 +7865,7 @@ mod tenant_router_tests {
 }
 
 /// A submitted PK wins over MySQL's `LAST_INSERT_ID()`, which is 0 for a
-/// non-auto PK and would read back `WHERE pk = 0` (#1671).
+/// non-auto PK and would read back `WHERE pk = 0`.
 #[cfg(all(test, feature = "mysql", feature = "tenancy"))]
 mod created_pk_tests {
     use super::*;
@@ -8107,7 +8106,7 @@ mod lookup_tests {
         assert!(matches!(f.value, SqlValue::Bool(false)));
     }
 
-    /// #2226: `""` on a nullable field parsed to NULL, so `col = NULL`.
+    /// `""` on a nullable field parsed to NULL, so `col = NULL`.
     #[test]
     fn an_empty_value_is_no_filter() {
         for lk in [None, Some("ne"), Some("in"), Some("isnull")] {
@@ -8117,7 +8116,7 @@ mod lookup_tests {
         }
     }
 
-    /// #2227: these used to drop the filter and widen the response.
+    /// These used to drop the filter and widen the response.
     #[test]
     fn an_unknown_lookup_or_a_bad_value_is_an_error() {
         static DATE: FieldSchema = FieldSchema::new("on", "on", FieldType::Date);
@@ -8231,7 +8230,7 @@ mod default_order_tests {
         FieldSchema::new("title", "title", FieldType::String),
     ];
 
-    /// No `.ordering(..)`: `default_order`, then the PK as a tiebreak (#2047).
+    /// No `.ordering(..)`: `default_order`, then the PK as a tiebreak.
     #[test]
     fn the_list_orders_by_default_order_then_the_pk() {
         let mut schema = ModelSchema::new("vs_do", "vs_do");

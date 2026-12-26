@@ -495,7 +495,7 @@ async fn user_key_can_be_scoped_to_a_skillset() {
     );
 }
 
-/// #2537 — revoking a scoped key's last pinned skill leaves it with
+/// Revoking a scoped key's last pinned skill leaves it with
 /// nothing, not the owner's full entitlement.
 #[tokio::test]
 async fn scoped_key_without_grants_gets_nothing() {
@@ -558,7 +558,7 @@ async fn scoped_key_without_grants_gets_nothing() {
     assert_eq!(fs, vec!["billing", "coach"]);
 }
 
-/// #2537 review — a grant pins a user key for good, a key minted before
+/// A grant pins a user key for good, a key minted before
 /// the flag stays scoped when its last grant goes, and a superuser's
 /// scoped key gets nothing once revoked.
 #[tokio::test]

@@ -414,7 +414,7 @@ mod tests {
     }
 
     /// The default caps buffering, and a body over the cap or of
-    /// unknown length passes through whole instead of blanked (#1866).
+    /// unknown length passes through whole instead of blanked.
     #[tokio::test]
     async fn large_and_streamed_bodies_pass_through_intact() {
         let big = "x".repeat(64);

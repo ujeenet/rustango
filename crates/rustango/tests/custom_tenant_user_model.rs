@@ -1,4 +1,4 @@
-//! A downstream model may own a framework table (#1168).
+//! A downstream model may own a framework table.
 //!
 //! The documented custom-user-model path has a project declare
 //! `rustango_users` with extra columns. The built-in `User` derive is

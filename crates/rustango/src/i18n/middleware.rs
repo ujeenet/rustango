@@ -78,7 +78,7 @@ impl ActiveLocale {
         ext.get::<Self>().cloned()
     }
 
-    /// `true` for right-to-left scripts (#429). Convenience that
+    /// `true` for right-to-left scripts. Convenience that
     /// routes through [`crate::i18n::is_rtl_language`] so handler
     /// code can branch on bidi without re-importing the helper.
     #[must_use]
@@ -222,7 +222,7 @@ where
         req.extensions_mut().insert(ActiveLocale(picked));
         let by_cookie = self.middleware.config.cookie_name.is_some();
         let fut = self.inner.call(req);
-        // The locale came from these headers, so a shared cache must key on them (#1924).
+        // The locale came from these headers, so a shared cache must key on them.
         Box::pin(async move {
             let mut resp = fut.await?;
             crate::http::vary::add_vary(resp.headers_mut(), "Accept-Language");
@@ -249,7 +249,7 @@ mod tests {
         b.body(Body::empty()).unwrap()
     }
 
-    /// #1924 — the response names the headers the locale was picked from.
+    /// The response names the headers the locale was picked from.
     #[tokio::test]
     async fn response_varies_on_accept_language_and_cookie() {
         use tower::{Layer as _, ServiceExt as _};

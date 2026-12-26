@@ -1,4 +1,4 @@
-//! `sql::explain_pool` on every backend — one body, three dialects (#272, #1461).
+//! `sql::explain_pool` on every backend — one body, three dialects.
 //!
 //! Replaces `explain_pool_live.rs`, `explain_pool_mysql_live.rs` and
 //! `explain_pool_sqlite_live.rs`. Those three shared a model, a query and

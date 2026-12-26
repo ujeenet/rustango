@@ -109,7 +109,7 @@ fn render_gfk_cell(
 }
 
 /// Content types of the GFK targets in `rows`, by id. A target table the
-/// user may not view is left out, so its cell gets no label or link (#2341).
+/// user may not view is left out, so its cell gets no label or link.
 async fn gfk_ct_map(
     state: &AppState,
     rows: &[serde_json::Value],
@@ -266,7 +266,7 @@ const RESERVED_PARAMS: &[&str] = &[
     "year",
     "month",
     "day",
-    // `trashed=1` lists the soft-deleted rows (#1918).
+    // `trashed=1` lists the soft-deleted rows.
     "trashed",
     // The clicked column header.
     ListSort::PARAM,
@@ -274,14 +274,14 @@ const RESERVED_PARAMS: &[&str] = &[
     super::notice::Notice::PARAM,
 ];
 
-/// Most keys one `IN` list binds: under every dialect's bind cap (#2049).
+/// Most keys one `IN` list binds: under every dialect's bind cap.
 const MAX_IN_KEYS: usize = 10_000;
 
 /// The explicit equality suffix, for a field named like a reserved param.
 const EXACT: &str = "__exact";
 
 /// How a list URL param selects rows on one field. NULL and `""` get a
-/// `=1` suffix form, since `?field=` reads as "no filter" (#2006, #2081).
+/// `=1` suffix form, since `?field=` reads as "no filter".
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FieldLookup {
     Eq,
@@ -403,7 +403,7 @@ impl ListSelection {
 
         // Build per-field filters from extra query params. Unknown fields
         // and unparseable values are dropped: a bad URL should not 500.
-        // Field filters stay apart so a facet can count without its own (#2004).
+        // Field filters stay apart so a facet can count without its own.
         let mut field_filters: Vec<(&'static str, Filter)> = Vec::new();
         let mut filters: Vec<Filter> = Vec::new();
         // The URL pairs of the field filters in force.
@@ -425,7 +425,7 @@ impl ListSelection {
                 continue;
             }
             let (name, lookup) = FieldLookup::parse(key);
-            // Only fields the list shows or filters on (#2031).
+            // Only fields the list shows or filters on.
             let Some(field) = model
                 .field(name)
                 .filter(|f| url_filterable(model, admin_cfg, f))
@@ -667,7 +667,7 @@ pub(crate) async fn table_view(
             crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
         });
     }
-    // The detail page's "view" hook hides a row here too (#2231); the
+    // The detail page's "view" hook hides a row here too; the
     // PK filter above already did, unless the table was too big to scan.
     rows.retain(|row| {
         crate::auth::object_permissions::is_allowed(model.table, "view", &parts, Some(row))
@@ -765,7 +765,7 @@ pub(crate) async fn table_view(
     )
     .await;
 
-    // The whole filter state; every link below derives from it (#1916).
+    // The whole filter state; every link below derives from it.
     let mut list_query = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
     if let Some(qv) = q.as_deref() {
         list_query.push("q", qv);
@@ -1519,7 +1519,7 @@ pub(crate) async fn fetch_capped_facet(
     active_source: Option<SelectQuery>,
     is_active: impl Fn(&FacetRow) -> bool,
 ) -> Result<(Vec<FacetRow>, usize), AdminError> {
-    // One past the cap tells whether there are more (#2344).
+    // One past the cap tells whether there are more.
     let mut rows = fetch_facet_counts(pool, source.clone(), field, is_bool, Some(cap + 1)).await?;
     let mut total = rows.len();
     if total > cap {
@@ -1604,7 +1604,7 @@ pub(crate) async fn fetch_facet_counts(
 }
 
 /// FK cell names for `rows`: joined ones, plus the names of targets with a
-/// "view" hook, read through it so a denied row keeps its raw key (#2267),
+/// "view" hook, read through it so a denied row keeps its raw key,
 /// and the pks of targets an FK on another column links to.
 async fn fk_map_for_rows(
     state: &AppState,
@@ -1646,7 +1646,7 @@ async fn fk_map_for_rows(
 }
 
 /// `on value -> (display value, pk)` for an FK facet's keys, inside the
-/// target's queryset hooks (#2029) and in bind-capped chunks (#2049).
+/// target's queryset hooks and in bind-capped chunks.
 async fn fk_display_names(
     state: &AppState,
     parts: &axum::http::request::Parts,
@@ -1717,7 +1717,7 @@ pub(super) async fn fk_first_rows(
 }
 
 /// Columns an FK name lookup reads: the whole row when a "view" hook
-/// needs it (#2231), else the keys, display and pk columns.
+/// needs it, else the keys, display and pk columns.
 fn fk_name_columns(
     target: &'static crate::core::ModelSchema,
     keys: &[&'static FieldSchema],
@@ -1763,7 +1763,7 @@ fn fk_name_entries<'r>(
 }
 
 /// The URL form of a facet key, the shape `parse_form_value` reads back.
-/// SQLite and MySQL hand a bool back as `1`/`0` (#1730).
+/// SQLite and MySQL hand a bool back as `1`/`0`.
 fn facet_value_string(v: &SqlValue, is_bool: bool) -> String {
     match v {
         SqlValue::Null => String::new(),
@@ -1788,7 +1788,7 @@ fn sql_int(v: Option<&SqlValue>) -> i64 {
 //
 // Breadcrumb and drill children for the list view's clickable
 // year/month/day strip. Each child bucket is one filtered `COUNT(*)`
-// over the list's rows, so the counts match the filtered list (#2004).
+// over the list's rows, so the counts match the filtered list.
 
 /// Years before the newest this many are not listed in the strip.
 const MAX_YEAR_BUCKETS: i32 = 200;
@@ -2209,7 +2209,7 @@ impl<'a> SortLinks<'a> {
 }
 
 /// `admin.ordering`, else the model's `default_order`, then the PK as a
-/// tiebreak so paging is stable (#1917).
+/// tiebreak so paging is stable.
 fn list_order_by(
     model: &'static crate::core::ModelSchema,
     admin_cfg: &crate::core::AdminConfig,
@@ -2395,13 +2395,13 @@ pub(crate) async fn autocomplete_view(
         return Ok(axum::Json(serde_json::json!({ "results": [] })));
     };
 
-    // With no search column, a query matches nothing (#2391).
+    // With no search column, a query matches nothing.
     let search = (!q.is_empty()).then(|| SearchClause {
         columns: search_columns(model, &admin_cfg),
         query: q.clone(),
     });
 
-    // The "view" hook runs after the read (#2231), so read up to
+    // The "view" hook runs after the read, so read up to
     // `AUTOCOMPLETE_MAX_PAGES` pages to fill `limit` past denied rows.
     let scalar_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let mut results: Vec<serde_json::Value> = Vec::new();
@@ -2780,7 +2780,7 @@ pub(crate) async fn create_submit(
         create_form_again(state_ref, parts_ref, model, form_ref, &why).await
     };
     // `readonly_fields` are display-only, so they are not form input.
-    // An auto PK never is; a `default_uuid_v7` one is stamped (#1725).
+    // An auto PK never is; a `default_uuid_v7` one is stamped.
     let admin_cfg = admin_config_or_default(model);
     if let Some(why) = closed {
         return Ok(refused(why).await);
@@ -2860,7 +2860,7 @@ pub(crate) async fn create_submit(
         tenant: state.config.tenant.clone(),
     })
     .await;
-    // An `audit(...)` model's entry commits with the INSERT, as on edit (#2101).
+    // An `audit(...)` model's entry commits with the INSERT, as on edit.
     let emit = crate::orm::audit::DiffEmit::for_model(model);
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     #[cfg(feature = "tenancy")]
@@ -2997,7 +2997,7 @@ fn claim_refusal(
 }
 
 /// The form error for a failed write. Never the driver's text: it holds
-/// table, constraint and SQL (#2345); that goes to the log under an id.
+/// table, constraint and SQL; that goes to the log under an id.
 fn write_error(
     state: &AppState,
     model: &'static crate::core::ModelSchema,
@@ -3061,7 +3061,7 @@ fn dangling_field(
 }
 
 /// Fill read-only, NOT NULL timestamps with no default: the form never
-/// sends them and the INSERT would fail (#1763).
+/// sends them and the INSERT would fail.
 fn stamp_readonly_timestamps(
     model: &'static crate::core::ModelSchema,
     admin_cfg: &crate::core::AdminConfig,
@@ -3582,11 +3582,11 @@ pub(crate) async fn update_submit(
     }
     // "Before" is the locked row, "after" the form. The per-request
     // `with_source(User { id })` gives a "who changed what" trail. An
-    // `audit(...)` model's entry commits with the UPDATE (#2060); others
+    // `audit(...)` model's entry commits with the UPDATE; others
     // keep the best-effort emit after it.
     let emit = crate::orm::audit::DiffEmit::for_model(model);
     // Parent and inline writes share one transaction: a refused inline
-    // row rolls the parent back too (#2339).
+    // row rolls the parent back too.
     // An extra host is checked after its UPDATE: retried once, as on create.
     #[cfg(feature = "tenancy")]
     let inline_hosts = inline_plan.extra_hosts();
@@ -3937,7 +3937,7 @@ async fn delete_row(
     )
     .await;
     let list_url = format!("{}/{}", state.config.admin_prefix, model.table);
-    // An `audit(...)` model's entry commits with the write, as on edit (#2390).
+    // An `audit(...)` model's entry commits with the write, as on edit.
     let emit = crate::orm::audit::DiffEmit::for_model(model);
     let accounts = AccountRemoval::of(&state.pool, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
@@ -3959,7 +3959,7 @@ async fn delete_row(
             return Err(e);
         }
     };
-    // Deleted or moved out of scope since the read: keep their write (#1929).
+    // Deleted or moved out of scope since the read: keep their write.
     let Some(before_row) = before_row else {
         rollback_quietly(tx, model.table).await;
         return Ok(Redirect::to(&list_url).into_response());
@@ -4326,13 +4326,13 @@ async fn run_action(
 
     let admin_cfg = admin_config_or_default(model);
     if !admin_cfg.actions.iter().any(|a| *a == action) {
-        // A client error (#2346): the allowlist is the model's own.
+        // A client error: the allowlist is the model's own.
         return Err(AdminError::BadRequest(format!(
             "`{action}` is not an action of `{}`",
             model.name
         )));
     }
-    // Pick and permission-check the write before any row signal (#1928).
+    // Pick and permission-check the write before any row signal.
     let Some(write) = BulkWrite::plan(&state, model, &action)? else {
         return back();
     };
@@ -4432,12 +4432,12 @@ async fn run_action(
         // Built-in restore: clear the soft-delete column, where NULL means live.
         BulkWrite::Restore(col) => Some(BuiltinWrite::Mark(*col, None)),
     };
-    // An `audit(...)` model's entries commit with the write (#2390).
+    // An `audit(...)` model's entries commit with the write.
     let emit = crate::orm::audit::DiffEmit::for_model(model);
     let accounts = AccountRemoval::of(&state.pool, model).await?;
     let mut tx = crate::sql::write_tx(&state.pool).await?;
     // Judged again on the rows locked here: the read above may be stale. A
-    // row deleted or moved out of scope since keeps its own write (#1929).
+    // row deleted or moved out of scope since keeps its own write.
     let locked = lock_judged(
         &mut tx,
         &parts,
@@ -4734,7 +4734,7 @@ impl BulkWrite {
     }
 }
 
-/// One admin pre/post signal per row of a bulk action, in row order (#1928).
+/// One admin pre/post signal per row of a bulk action, in row order.
 async fn send_row_signals(
     state: &AppState,
     table: &'static str,
@@ -4935,7 +4935,7 @@ mod tests {
         );
         // Spelled out rather than built from `CREATE_SEGMENT`: against the
         // const this would pass whatever the const said. This used to
-        // assert `/add`, which no route has ever served (#1635).
+        // assert `/add`, which no route has ever served.
         assert_eq!(url, "/__admin/post/new");
     }
 
@@ -4980,7 +4980,7 @@ mod tests {
     }
 
     /// Admin ordering wins, then `default_order`, and the PK always
-    /// closes the order so ties page stably (#1917).
+    /// closes the order so ties page stably.
     #[test]
     fn list_order_falls_back_and_ends_on_the_pk() {
         use crate::core::{AdminConfig, FieldSchema, FieldType, ModelSchema};

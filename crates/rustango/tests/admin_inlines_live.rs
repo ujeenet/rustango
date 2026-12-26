@@ -1,6 +1,5 @@
 //! Live test for admin inlines — tabular / stacked read-only display
 //! of child rows on the parent detail page.
-//! Issue #50 slice 1.
 //!
 //! Spins up two models (`il_blog` + `il_blog_post`), registers an
 //! inline pointing the child at the parent, inserts one parent row +

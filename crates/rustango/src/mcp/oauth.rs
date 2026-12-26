@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(basic_auth(&HeaderMap::new()), None);
     }
 
-    /// Both halves are form-urlencoded, RFC 6749 §2.3.1 (#1963).
+    /// Both halves are form-urlencoded, RFC 6749 §2.3.1.
     #[test]
     fn basic_auth_percent_decodes_both_halves() {
         let mut h = HeaderMap::new();

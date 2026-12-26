@@ -1,4 +1,4 @@
-//! [`RouteConfig`] — apex / tenant URL prefixes (v0.28.0).
+//! [`RouteConfig`] — apex / tenant URL prefixes.
 //!
 //! Pre-0.28, every framework-internal URL was hardcoded:
 //! `/__login`, `/__logout`, `/__admin`, `/__audit`, `/__static__`,
@@ -81,7 +81,7 @@ pub struct RouteConfig {
     /// `/_brand` (since v0.29; was `/__brand__`).
     pub brand_url: String,
     /// URL of the self-serve change-password page on the tenant
-    /// admin (v0.28.2). GET renders a form (current password
+    /// admin. GET renders a form (current password
     /// + new password + confirm); POST verifies the current
     /// password and updates `rustango_users.password_hash`. The
     /// route lives outside [`Self::admin_url`] so it stays a

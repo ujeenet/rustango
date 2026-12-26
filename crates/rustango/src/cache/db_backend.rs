@@ -26,7 +26,7 @@
 //! - SQLite:   `cache_key TEXT PRIMARY KEY, value TEXT NOT NULL, expires INTEGER NOT NULL DEFAULT 0`
 //!
 //! `VARBINARY` makes MySQL compare keys byte for byte, as PG and SQLite do;
-//! a default `VARCHAR` collation matched `user:1` to `User:1` (#1757).
+//! a default `VARCHAR` collation matched `user:1` to `User:1`.
 //!
 //! A key longer than 255 bytes is stored as its first 190 bytes plus
 //! `#` and its SHA-256, so it fits MySQL's column and stays unique. A
@@ -393,7 +393,7 @@ impl DatabaseCache {
     }
 
     /// Drop `key` only if it is still expired, so a `set` racing the
-    /// read is not lost (#1906).
+    /// read is not lost.
     async fn delete_if_expired(&self, key: &str) -> Result<u64, CacheError> {
         let dialect = self.pool.dialect();
         let table = crate::sql::quote_qualified(dialect, &self.table);
@@ -438,7 +438,7 @@ impl DatabaseCache {
 }
 
 impl DatabaseCache {
-    /// One upsert, so parallel callers never lose a count (#1871). The TTL
+    /// One upsert, so parallel callers never lose a count. The TTL
     /// is set on insert only; an expired or non-i64 value restarts at `by`.
     /// Overflow is an error, not a saturation: PG and MySQL raise it.
     /// `None`, and no change, when the result would pass `max`.
@@ -823,7 +823,7 @@ impl Cache for DatabaseCache {
         self.add_within(key, i64::from(by), Some(max), ttl).await
     }
 
-    /// One `UPDATE` of a live row, so a racing `delete` stays deleted (#2300).
+    /// One `UPDATE` of a live row, so a racing `delete` stays deleted.
     /// Inside a block on the cache's pool: whether the row is live now, and
     /// the `UPDATE` queued.
     /// One `UPDATE` of a live row, so a racing `delete` stays deleted.
@@ -1037,7 +1037,7 @@ mod tests {
         assert!(names.contains(DEFAULT_INDEXES[0].name), "{names:?}");
     }
 
-    /// The expired-read cleanup must spare a value a racing `set` just wrote (#1906).
+    /// The expired-read cleanup must spare a value a racing `set` just wrote.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn expired_cleanup_spares_a_fresh_value() {

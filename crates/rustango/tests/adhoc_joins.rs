@@ -1,4 +1,4 @@
-//! Tri-dialect emission tests for ad-hoc joins (issue #80). The
+//! Tri-dialect emission tests for ad-hoc joins. The
 //! standard JOIN keyword + ON predicate is SQL-92 — emission is
 //! identical across PG / MySQL / SQLite for `INNER` and `LEFT`; the
 //! divergent cases are `RIGHT` (no SQLite) and `FULL OUTER` (PG only).

@@ -98,7 +98,7 @@ pub struct User {
     #[rustango(verbose_name = "Password changed at")]
     pub password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
-    /// every device (#1855).
+    /// every device.
     #[rustango(
         help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
     )]

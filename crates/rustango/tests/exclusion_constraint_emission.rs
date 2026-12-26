@@ -1,4 +1,4 @@
-//! PG `EXCLUDE` constraint migration primitive (issue #32). Adds
+//! PG `EXCLUDE` constraint migration primitive. Adds
 //! the `SchemaChange::AddExclusionConstraint` + `DropExclusionConstraint`
 //! variants so users can encode booking-conflict-style constraints
 //! in their migration files.
@@ -200,7 +200,7 @@ fn invert_add_exclusion_yields_drop() {
     ));
 }
 
-/// The inverse comes from the predecessor snapshot (#2241).
+/// The inverse comes from the predecessor snapshot.
 #[test]
 fn invert_drop_exclusion_rebuilds_it_from_the_snapshot() {
     use rustango::migrate::{invert, Operation, SchemaSnapshot};

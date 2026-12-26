@@ -1,4 +1,4 @@
-//! MCP Slice 2 (#1015) — Agent identity + scoped-JWT auth.
+//! MCP Slice 2 — Agent identity + scoped-JWT auth.
 //!
 //! Covers the four acceptance points without standing up a full HTTP
 //! `TenantContext` (the end-to-end HTTP loop is Slice 6 / #1019):

@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG test for `QuerySet::defer` / `QuerySet::only` (issue #20).
+//! Live PG test for `QuerySet::defer` / `QuerySet::only`.
 //! Verifies the projection actually skips columns at the wire level —
 //! the returned HashMap should contain the kept keys and NOT contain
 //! the deferred ones. Skips silently when `DATABASE_URL` is unset.

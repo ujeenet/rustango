@@ -1,5 +1,5 @@
 //! `AggregateBuilder::fetch_on` / `ValuesQuerySet::fetch_on` — tenant-scoped
-//! aggregates (#1172).
+//! aggregates.
 //!
 //! In schema-per-tenant Postgres the tenant is selected by `SET search_path`
 //! on the **checked-out connection**, so a terminal that resolves against the

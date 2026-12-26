@@ -1,6 +1,6 @@
 //! Backend abstraction for macro-emitted code.
 //!
-//! Slice 17.1 — backend trait dispatch — replaces `#[cfg(feature = "…")]`
+//! Backend trait dispatch — replaces `#[cfg(feature = "…")]`
 //! arms emitted by `#[derive(Model)]` with helper-function calls and
 //! type aliases that compile in any consumer-side feature
 //! configuration. The cfg evaluation moves entirely into rustango's

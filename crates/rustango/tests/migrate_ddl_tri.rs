@@ -1,5 +1,5 @@
 //! Migration DDL executed against every backend — one body, three
-//! dialects (#559, #1461).
+//! dialects.
 //!
 //! Covers dropping a CHECK constraint, dropping a composite FK, and
 //! renaming a table and a column. Every one of those was emitted as
@@ -47,7 +47,7 @@
 //! | idempotent? | yes | **no** — error 3821 | n/a |
 //!
 //! SQLite has no `ALTER TABLE DROP CONSTRAINT`, so the migrate runner
-//! rebuilds the table (#2127). The SQLite arm here asserts the render
+//! rebuilds the table. The SQLite arm here asserts the render
 //! hands the change to that rebuild; `migrate_autodetect_tri` runs it.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
@@ -154,7 +154,7 @@ fn render(pool: &Pool, change: SchemaChange) -> Result<Vec<String>, String> {
     })
 }
 
-/// SQLite applies `change` by a table rebuild only the runner runs (#2127);
+/// SQLite applies `change` by a table rebuild only the runner runs;
 /// `migrate_autodetect_tri` proves the rebuilt table enforces it.
 fn assert_rebuilds(pool: &Pool, change: SchemaChange, table: &str) {
     let snap = SchemaSnapshot::from_models(&[Widget::SCHEMA, Parent::SCHEMA, Child::SCHEMA]);

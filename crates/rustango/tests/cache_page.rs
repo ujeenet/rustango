@@ -1,4 +1,4 @@
-//! Integration tests for `CachePageLayer` + header builders (issue #55).
+//! Integration tests for `CachePageLayer` + header builders.
 //! Uses `InMemoryCache` + axum's `oneshot` to exercise the layer
 //! end-to-end without a network.
 
@@ -330,7 +330,7 @@ async fn multi_value_headers_survive_round_trip() {
     // cache HIT. Uses `Link` — a legitimately multi-valued *and*
     // cacheable header. (This test used to use `Set-Cookie`, which is
     // now deliberately never cached — see
-    // `response_setting_a_cookie_is_never_cached` (#1251).)
+    // `response_setting_a_cookie_is_never_cached`.)
     use axum::http::{HeaderName, HeaderValue};
     let link = HeaderName::from_static("link");
     let cache = Arc::new(InMemoryCache::new());
@@ -463,7 +463,7 @@ async fn oversize_body_bypasses_cache_not_500() {
             .and_then(|h| h.to_str().ok()),
         Some("BYPASS")
     );
-    // The whole body still reaches the client, not an empty one (#2218).
+    // The whole body still reaches the client, not an empty one.
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(body.len(), 2 * (1 << 20));
     assert!(body.iter().all(|b| *b == b'A'));
@@ -582,7 +582,7 @@ async fn host_header_partitions_cache_by_default() {
     assert_eq!(COUNTER.load(Ordering::SeqCst), 2);
 }
 
-// ---------------------------------------------------------------- QUERY (#1111)
+// ---------------------------------------------------------------- QUERY
 
 use rustango::http::query_string::QueryRouterExt as _;
 
@@ -801,7 +801,7 @@ async fn get_and_query_do_not_collide() {
     assert_eq!(body_to_string(q.into_body()).await, "q0:q=x");
 }
 
-// -------------------------------------------------------------- #1251
+// --------------------------------------------------------------
 // A cached page must never carry one user's identity to another.
 
 /// A 200 that mints a `Set-Cookie` is per-user and must not be cached:
@@ -1098,7 +1098,7 @@ fn cache_status(resp: &axum::response::Response) -> Option<&str> {
         .and_then(|h| h.to_str().ok())
 }
 
-/// A gzip body is not replayed to a client that sent no `Accept-Encoding` (#2219).
+/// A gzip body is not replayed to a client that sent no `Accept-Encoding`.
 #[cfg(feature = "compression")]
 #[tokio::test]
 async fn compressed_response_is_not_replayed_to_other_encodings() {
@@ -1133,7 +1133,7 @@ async fn compressed_response_is_not_replayed_to_other_encodings() {
     assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
 }
 
-/// One language is not replayed to every client under `LocaleMiddleware` (#2219).
+/// One language is not replayed to every client under `LocaleMiddleware`.
 #[tokio::test]
 async fn localized_response_is_not_replayed_to_other_languages() {
     use rustango::i18n::middleware::{ActiveLocale, LocaleMiddleware};
@@ -1162,7 +1162,7 @@ async fn localized_response_is_not_replayed_to_other_languages() {
     assert_eq!(body_to_string(resp.into_body()).await, "en");
 }
 
-/// `Vary: *` is never cached (#2219).
+/// `Vary: *` is never cached.
 #[tokio::test]
 async fn vary_star_is_not_cached() {
     let app: Router = Router::new()

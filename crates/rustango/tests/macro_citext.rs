@@ -141,7 +141,7 @@ async fn assert_citext_works(admin: rustango::sql::Pool, pool: rustango::sql::Po
     .await;
 }
 
-/// The bootstrap paths create `citext` too, not only file migrations (#2271).
+/// The bootstrap paths create `citext` too, not only file migrations.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn testkit_tables_create_citext_on_a_fresh_database() {

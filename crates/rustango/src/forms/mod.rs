@@ -301,7 +301,7 @@ pub fn parse_pk_string(field: &FieldSchema, raw: &str) -> Result<SqlValue, FormE
         | FieldType::Json
         | FieldType::Decimal
         | FieldType::Binary
-        // #341 / #343 / #342 / #824 / #443 — array / range / hstore /
+        // Array / range / hstore /
         // vector / geometry can't be a PK.
         | FieldType::Array(_)
         | FieldType::Range(_)
@@ -330,7 +330,7 @@ pub(crate) enum Encoding {
 }
 
 /// A non-PK field an INSERT leaves to its column `DEFAULT` when the body
-/// omits it (#2528). A PK must be sent: MySQL cannot read a defaulted one back.
+/// omits it. A PK must be sent: MySQL cannot read a defaulted one back.
 pub(crate) fn absent_takes_default(field: &FieldSchema, encoding: Encoding) -> bool {
     field.default.is_some()
         && !field.primary_key
@@ -449,7 +449,7 @@ fn parse_plain(
         detail: e.to_string(),
     };
     match field.ty {
-        // Strict: junk such as `nope` is an error, not `true` (#2530).
+        // Strict: junk such as `nope` is an error, not `true`.
         FieldType::Bool => checkbox(raw)
             .map(SqlValue::Bool)
             .ok_or_else(|| make_parse_err("bool", &"expected true or false")),
@@ -541,7 +541,7 @@ fn parse_plain(
             .or_else(|_| chrono::NaiveTime::parse_from_str(raw, "%H:%M"))
             .map(SqlValue::Time)
             .map_err(|e| make_parse_err("Time", &e)),
-        // #341 — PG array column from a form field: comma-separated
+        // PG array column from a form field: comma-separated
         // input (`a, b, c`). Empty / whitespace-only input → empty array.
         // A JSON array (a REST body) is read as one, so items keep commas; a
         // `null` item is refused, and so is a non-string one for text in JSON.
@@ -586,10 +586,10 @@ fn parse_plain(
                     .map_err(|e| make_parse_err("array<i64>", &e)),
             }
         }
-        // #343 — PG range column from a form field: the raw input is a
+        // PG range column from a form field: the raw input is a
         // range literal (`[1,10)`), bound as-is and implicit-cast by PG.
         FieldType::Range(_) => Ok(SqlValue::RangeLiteral(raw.to_owned())),
-        // #342 — PG hstore column from a form field: a JSON object
+        // PG hstore column from a form field: a JSON object
         // (`{"k":"v"}`, null values allowed) parsed into key→value pairs.
         FieldType::HStore => {
             let map: std::collections::BTreeMap<String, Option<String>> = json_text(raw)
@@ -598,14 +598,14 @@ fn parse_plain(
                 .map_err(|e| make_parse_err("hstore (JSON object)", &e))?;
             Ok(SqlValue::HStore(map.into_iter().collect()))
         }
-        // #824 — pgvector column from a form field: a JSON array of
+        // Pgvector column from a form field: a JSON array of
         // numbers (`[0.1, 0.2, 0.3]`).
         FieldType::Vector(_) => {
             let vec: Vec<f32> = parse_max(raw, MAX_JSON_BYTES)
                 .map_err(|e| make_parse_err("vector (JSON array of numbers)", &e))?;
             Ok(SqlValue::Vector(vec))
         }
-        // #443 — PostGIS geometry from a form field: a JSON Point object
+        // PostGIS geometry from a form field: a JSON Point object
         // (`{"x": 1.5, "y": -2.25, "srid": 4326}`; `srid` defaults to 4326).
         FieldType::Geometry(_) => {
             let p: crate::sql::Point = parse_max(raw, 4096)
@@ -659,7 +659,7 @@ pub(crate) fn collect_values_with(
         //
         // Dropping them is right for an UPDATE. For an INSERT, use
         // [`collect_insert_values`] — the timestamps among them have to
-        // be supplied rather than left to the column default (#1464).
+        // be supplied rather than left to the column default.
         // A generated column is computed by the database; writing it fails.
         if field.auto || field.generated_as.is_some() || skip.contains(&field.name) {
             continue;
@@ -730,7 +730,7 @@ pub(crate) fn collect_insert_values_with(
 /// it, so an explicit value always wins.
 ///
 /// See [`collect_insert_values`] for why the database default is not
-/// good enough (#1464).
+/// good enough.
 pub fn stamp_auto_timestamps(
     model: &'static ModelSchema,
     columns: &mut Vec<&'static str>,
@@ -749,7 +749,7 @@ pub fn stamp_auto_timestamps(
 }
 
 /// Restamp every `auto_now` column an UPDATE's `set` list does not
-/// already carry; `auto_now_add` is left alone (#2527).
+/// already carry; `auto_now_add` is left alone.
 pub(crate) fn stamp_auto_now(model: &'static ModelSchema, set: &mut Vec<(&'static str, SqlValue)>) {
     let now = chrono::Utc::now();
     for f in model.scalar_fields() {
@@ -867,7 +867,7 @@ impl ModelForm {
     /// are set, so `.fields(&["a", "b", "c"]).exclude(&["b"])`
     /// produces `["a", "c"]`. Excluding a field also drops it from
     /// validation / INSERT / UPDATE. `auto` and generated fields are always
-    /// excluded, and so is the PK on update (#1725).
+    /// excluded, and so is the PK on update.
     pub fn exclude(mut self, fields: &[&str]) -> Self {
         for f in fields {
             self.exclude_fields.push((*f).to_owned());
@@ -902,7 +902,7 @@ impl ModelForm {
         {
             return false;
         }
-        // An omitted defaulted field takes the column default (#2528).
+        // An omitted defaulted field takes the column default.
         if kind == crate::core::WriteKind::Insert
             && absent_takes_default(field, Encoding::Form)
             && !self.data.contains_key(field.name)
@@ -915,7 +915,7 @@ impl ModelForm {
         }
     }
 
-    /// v0.49 — test-only accessor returning the field NAMES the form
+    /// Test-only accessor returning the field NAMES the form
     /// currently includes (after applying `fields(...)` /
     /// `exclude(...)` and `FieldSchema::accepts_input`). Useful for asserting
     /// the builder semantics without driving a full validate/save.
@@ -953,7 +953,7 @@ impl ModelForm {
                 continue;
             }
             let raw = self.data.get(field.name).map(String::as_str);
-            // The write re-checks these; a form reports them per field (#1893).
+            // The write re-checks these; a form reports them per field.
             let checked = parse_form_value(field, raw)
                 .map_err(|e| e.to_string())
                 .and_then(|v| {
@@ -1180,7 +1180,7 @@ impl PreparedSave {
         }
 
         // INSERT, not UPDATE — so the server-assigned timestamps are
-        // stamped here (#1464). `should_include` drops every `auto`
+        // stamped here. `should_include` drops every `auto`
         // field, which is right for the payload and wrong for the
         // statement: nothing else supplies them and the column default
         // cannot be trusted. The UPDATE branch above restamps only
@@ -1197,7 +1197,7 @@ impl PreparedSave {
             generated: vec![],
             table_lock_wait: None,
         };
-        // Audited models write their `create` row in the insert's transaction (#1821).
+        // Audited models write their `create` row in the insert's transaction.
         Ok(crate::orm::audit::insert(pool, &query, self.pk_field).await?)
     }
 }
@@ -2016,7 +2016,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
                 }
             }
             // A NULL never collides in a unique index, and `= None` now
-            // matches NULLs (#2413).
+            // matches NULLs.
             let has_null = bound
                 .iter()
                 .any(|(_, v)| matches!(v, crate::core::SqlValue::Null));
@@ -2040,7 +2040,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
                     pk_v.clone(),
                 )));
             }
-            // Through the ORM, like the serializer's check (#2011).
+            // Through the ORM, like the serializer's check.
             let select = crate::core::SelectQuery::new(T::SCHEMA)
                 .where_clause(crate::core::WhereExpr::And(predicates));
             let hits =
@@ -2350,7 +2350,7 @@ mod model_form_tests {
         pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
     }
 
-    /// #2527: an update restamps `auto_now`, never `auto_now_add`.
+    /// An update restamps `auto_now`, never `auto_now_add`.
     #[test]
     fn into_update_query_restamps_only_auto_now() {
         let p = HashMap::from([("title".to_owned(), "t".to_owned())]);
@@ -2414,7 +2414,7 @@ mod model_form_tests {
             .expect("known key");
     }
 
-    /// #2530: a Bool accepts only the known spellings; junk is not `true`.
+    /// A Bool accepts only the known spellings; junk is not `true`.
     #[test]
     fn bool_parse_is_strict() {
         let on = <Flags as crate::core::Model>::SCHEMA.field("on").unwrap();
@@ -2509,7 +2509,7 @@ mod model_form_tests {
         pub name: String,
     }
 
-    /// A natural PK is form input on insert, and pinned on update (#1725).
+    /// A natural PK is form input on insert, and pinned on update.
     #[test]
     fn modelform_keeps_a_natural_pk_on_insert_only() {
         let schema = <Tag as crate::core::Model>::SCHEMA;

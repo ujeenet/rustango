@@ -1,7 +1,7 @@
 //! Tri-dialect emission tests for the `__year` / `__month` /
 //! `__day` / `__date` / `__week_day` / `__hour` / `__minute` /
 //! `__second` / `__quarter` / `__week` field-lookup transforms on
-//! `.filter()` — issue #829.
+//! `.filter()`.
 //!
 //! The parser dispatches to the existing `Extract*` / `TruncDate`
 //! scalar fns (already tri-dialect via `ScalarFn` and the writer

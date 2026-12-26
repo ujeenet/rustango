@@ -35,7 +35,7 @@
 //! submodules carry their own gates.
 
 /// The tri-dialect harness: run one test body against every backend
-/// that is compiled in and configured (#1461).
+/// that is compiled in and configured.
 #[cfg(any(test, feature = "testkit"))]
 pub mod matrix;
 

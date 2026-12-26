@@ -251,7 +251,7 @@ impl AccessLogLayer {
 /// ```
 ///
 /// `catch_panics` is not mounted here: it goes inside CORS and the
-/// security headers, so each caller mounts it under those (#1541).
+/// security headers, so each caller mounts it under those.
 ///
 /// `access_log: None` means `[logging] access_log = false`: the log
 /// line goes away, but **the span and request id stay**. That setting
@@ -300,7 +300,7 @@ pub(crate) fn observability(
     // One arm, not two. The span used to fall back to the default
     // list whenever the access log was off, so `[logging]
     // access_log = false` silently narrowed an `[audit]` setting
-    // and a configured param was logged in clear text (#1610).
+    // and a configured param was logged in clear text.
     let span = crate::middleware::tracing_layer::TracingLayer::new()
         .redact(redact.query)
         .redact_paths(redact.paths);
@@ -496,7 +496,7 @@ fn emit(p: Pending, response: &mut Response<Body>) {
     // `url.query` goes out only when the request had one. OTel says
     // to omit it otherwise, `tracing_layer` does the same, and a
     // collector may reject an empty keyword field. A `None` field is
-    // not recorded, so one field list covers both shapes (#1493).
+    // not recorded, so one field list covers both shapes.
     let url_query = (!query.is_empty()).then(|| tracing::field::display(&query));
     // The level is part of the static callsite, hence the macro.
     macro_rules! emit {
@@ -551,7 +551,7 @@ fn tenant_label(
 
 /// The client IP for the line. With `use_real_ip` on it is
 /// [`crate::middleware::rate_limit::client_ip`] (a `TrustedRealIp`, else the
-/// socket); off, the socket. Never a raw forwarding header (#1745).
+/// socket); off, the socket. Never a raw forwarding header.
 fn resolve_client_ip(req: &Request, use_real_ip: bool) -> Option<std::net::IpAddr> {
     if use_real_ip {
         crate::middleware::real_ip::client_ip(req.extensions(), req.headers())
@@ -605,7 +605,7 @@ pub(crate) fn redact_query<'a>(
     raw: &'a str,
     names: &crate::secret_keys::SecretNames,
 ) -> std::borrow::Cow<'a, str> {
-    // Decode the key: `pass%77ord=` is `password=` to the handler (#1957).
+    // Decode the key: `pass%77ord=` is `password=` to the handler.
     let hidden = |pair: &str| {
         pair.split_once('=').is_some_and(|(k, _)| {
             if k.contains(['%', '+']) {
@@ -794,7 +794,7 @@ mod tests {
     }
 
     /// A forged `X-Forwarded-For` / `X-Real-IP` never names the client,
-    /// trust on or off: only `TrustedRealIp` or the socket do (#1745).
+    /// trust on or off: only `TrustedRealIp` or the socket do.
     #[test]
     fn resolve_client_ip_ignores_raw_forwarding_headers() {
         use axum::body::Body;
@@ -909,14 +909,14 @@ mod tests {
         assert_eq!(r, "a=1&b=2");
     }
 
-    /// Runs twice per request, so a clean query is not copied (#1493).
+    /// Runs twice per request, so a clean query is not copied.
     #[test]
     fn redact_query_borrows_a_clean_query() {
         let r = redact_query_list("page=2&sort=name&q=a%20b", &default_redact_params());
         assert!(matches!(r, std::borrow::Cow::Borrowed(_)), "{r:?}");
     }
 
-    /// #1818 — a custom list without `token` still hides the handoff token.
+    /// A custom list without `token` still hides the handoff token.
     #[test]
     fn a_custom_list_still_redacts_the_framework_token() {
         let r = redact_query_list(
@@ -1140,7 +1140,7 @@ mod observability_mount_tests {
     }
 
     /// As above, with an explicit span redact list — the thing that
-    /// used to be unreachable when the access log was off (#1610).
+    /// used to be unreachable when the access log was off.
     async fn captured_handler_line_redacting(
         access_log: Option<AccessLogLayer>,
         redact: Vec<String>,
@@ -1183,7 +1183,7 @@ mod observability_mount_tests {
     }
 
     /// Turning the access log off must not narrow the span's redact
-    /// list to the defaults (#1610).
+    /// list to the defaults.
     ///
     /// The two settings live in different config sections, so
     /// `[logging] access_log = false` silently disarmed an `[audit]
@@ -1241,7 +1241,7 @@ mod observability_mount_tests {
     }
 
     /// A panicking handler answers an opaque 500 carrying the request
-    /// id, and the panic is logged with that id (#1541).
+    /// id, and the panic is logged with that id.
     #[tokio::test]
     async fn a_panicking_handler_is_a_logged_500() {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -1421,7 +1421,7 @@ mod observability_mount_tests {
         assert_eq!(errors, [line("WARN", false, "/missing", 404, ip, "-")]);
     }
 
-    /// A query string adds `url.query` and changes nothing else (#1493).
+    /// A query string adds `url.query` and changes nothing else.
     #[tokio::test]
     async fn a_query_adds_url_query_and_nothing_else() {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -1433,7 +1433,7 @@ mod observability_mount_tests {
     }
 
     /// Backs `docs/logging.md`: plain `fmt` never prints the span's
-    /// response fields; only a span-close reader sees them (#1493).
+    /// response fields; only a span-close reader sees them.
     #[tokio::test]
     async fn fmt_shows_span_response_fields_only_on_close() {
         let _l = lock().lock().unwrap_or_else(|e| e.into_inner());

@@ -61,7 +61,7 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> (TokenStream2, TokenStream2) {
         let returning_cols = &fields.returning_cols;
         let uniformity = &fields.bulk_auto_uniformity;
         let fill_in_place = &fields.bulk_fill_in_place;
-        // The DB-filled `Auto` picks the path; Rust-filled ones fill per row (#1950).
+        // The DB-filled `Auto` picks the path; Rust-filled ones fill per row.
         let first_auto_ident = fields
             .first_db_auto
             .as_ref()
@@ -214,7 +214,7 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> (TokenStream2, TokenStream2) {
     // `bulk_insert_pool` + per-dialect conflict writer. Its columns come
     // from `__rustango_bulk_rows`, as `bulk_insert`'s do.
     // Audited models audit each written row; MySQL, with no RETURNING,
-    // is refused there (#1747, #1795).
+    // is refused there.
     let run_conflict_bulk_insert = match (audited_fields.is_some(), primary_key.is_some()) {
         (false, _) => quote!(#root::__rt::sql::bulk_insert_pool(&_query, pool).await),
         (true, true) => quote! {
@@ -413,7 +413,7 @@ pub(crate) fn emit_bulk_update(cx: &ModelCtx) -> TokenStream2 {
                         // rather than the fn so a real unreachability elsewhere
                         // in this body still warns. Without it every PK-only
                         // model warns in the *user's* crate, which they cannot
-                        // act on (#1290).
+                        // act on.
                         #[allow(unreachable_code)]
                         _update_columns.push(_col);
                     }

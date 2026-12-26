@@ -1,6 +1,6 @@
 //! Tri-dialect emission tests for the relation eager-aggregate family
 //! `QuerySet::annotate_count` / `annotate_sum` / `annotate_avg` /
-//! `annotate_max` / `annotate_min` / `annotate_exists` — issue #830
+//! `annotate_max` / `annotate_min` / `annotate_exists`
 //! slice 4/5 (`withCount`/`withSum`/`withExists`/… by relation name).
 //!
 //! Each method resolves the named reverse-FK relation via
@@ -224,7 +224,7 @@ fn annotate_count_composes_with_a_where_filter() {
     );
 }
 
-// ---- scalar Subquery as a projected annotation (#1036) ----
+// ---- scalar Subquery as a projected annotation ----
 
 #[test]
 fn pg_scalar_subquery_annotation_projects_correlated_select() {

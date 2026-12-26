@@ -1,5 +1,5 @@
 //! The generated `docker-compose.yml` must not throw away the developer's
-//! database (#1309).
+//! database.
 //!
 //! Without a named volume, a database container's data lives in its
 //! writable layer. `docker compose down` deletes it and `up -d` returns an

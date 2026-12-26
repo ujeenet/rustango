@@ -127,7 +127,7 @@ fn from_settings_file_backend_without_dir_is_refused() {
     let _ = from_settings(&s);
 }
 
-/// #1233 — an entry must be readable for the *whole* TTL it was
+/// An entry must be readable for the *whole* TTL it was
 /// promised, including immediately after the write.
 ///
 /// The old encoding stamped `expires_at` in whole seconds and expired on
@@ -161,7 +161,7 @@ async fn entry_is_readable_immediately_even_across_a_second_boundary() {
     }
 }
 
-/// #1233 — sub-second TTLs were unrepresentable: `as_secs()` truncated
+/// Sub-second TTLs were unrepresentable: `as_secs()` truncated
 /// them to `0`, so `expires_at == now` and the entry was born expired.
 #[tokio::test]
 async fn sub_second_ttl_is_honored_not_truncated_to_zero() {
@@ -328,7 +328,7 @@ fn concurrent_adds_over_expired_entry_have_exactly_one_winner() {
 }
 
 /// Expire `dir`'s one entry by setting its stored `expires_at` to epoch + 1 ms,
-/// so the test does not depend on a wall-clock TTL running out (#2165).
+/// so the test does not depend on a wall-clock TTL running out.
 fn backdate_only_entry(dir: &std::path::Path) {
     let mut files = std::fs::read_dir(dir)
         .unwrap()

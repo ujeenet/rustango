@@ -28,7 +28,7 @@
 //! This header used to say "CI runs it with the rest: `cargo test -p
 //! cargo-rustango -- --ignored`". It did not — the only `--ignored` in
 //! `ci.yml` was scoped to `--test generated_project_compiles`, so both
-//! tests here ran nowhere while the file asserted they ran (#1592).
+//! tests here ran nowhere while the file asserted they ran.
 //! `scaffolded_projects` now names this suite explicitly.
 
 use std::path::{Path, PathBuf};
@@ -77,7 +77,7 @@ fn manage(root: &Path, args: &[&str]) -> String {
         .args(args)
         .env("CARGO_TARGET_DIR", shared_target())
         .env("CARGO_INCREMENTAL", "0")
-        // Pick deps the running toolchain supports; the repo pins 1.94 (#2310).
+        // Pick deps the running toolchain supports; the repo pins 1.94.
         .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
         .output()
         .unwrap_or_else(|e| panic!("run manage {args:?}: {e}"));
@@ -102,7 +102,7 @@ fn check(root: &Path) -> (bool, usize, String) {
         ])
         .env("CARGO_TARGET_DIR", shared_target())
         .env("CARGO_INCREMENTAL", "0")
-        // Pick deps the running toolchain supports; the repo pins 1.94 (#2310).
+        // Pick deps the running toolchain supports; the repo pins 1.94.
         .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
         .output()
         .expect("run cargo check");

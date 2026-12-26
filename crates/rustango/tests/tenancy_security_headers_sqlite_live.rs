@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
-//! #1699, #1700 — `server::Builder`'s security headers, Host allowlist
+//! `server::Builder`'s security headers, Host allowlist
 //! and HTTPS redirect reach both branches of the Host dispatch: the
 //! operator console and the tenant side (app routes, login, admin),
 //! which the api-router layers never covered.
@@ -93,7 +93,7 @@ async fn nothing_is_added_without_the_setter() {
     assert_eq!(xfo(&app, "acme.localhost", "/login").await, None);
 }
 
-/// #1700 — an allowlist without the apex refuses the operator console
+/// An allowlist without the apex refuses the operator console
 /// too, so the layer cannot sit on the tenant branch alone.
 #[tokio::test]
 async fn the_host_allowlist_covers_the_console() {
@@ -109,7 +109,7 @@ async fn the_host_allowlist_covers_the_console() {
     );
 }
 
-/// #1700 — a disallowed Host is refused on the tenant login and admin,
+/// A disallowed Host is refused on the tenant login and admin,
 /// not only on the api routes.
 #[tokio::test]
 async fn the_host_allowlist_covers_both_branches() {
@@ -132,7 +132,7 @@ async fn the_host_allowlist_covers_both_branches() {
     );
 }
 
-/// #1700 — plain HTTP is redirected on both branches.
+/// Plain HTTP is redirected on both branches.
 #[tokio::test]
 async fn the_https_redirect_covers_both_branches() {
     use rustango::middleware::ssl_redirect::SslRedirectLayer;
@@ -150,7 +150,7 @@ async fn the_https_redirect_covers_both_branches() {
     }
 }
 
-/// #1541 — a panicking api route's 500 carries the security headers.
+/// A panicking api route's 500 carries the security headers.
 #[tokio::test]
 async fn a_panic_500_carries_the_headers() {
     let (app, _tmp) = app(true).await;
@@ -165,7 +165,7 @@ async fn a_panic_500_carries_the_headers() {
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
 }
 
-/// #2105 — with observability and headers off, a panic is still an opaque 500.
+/// With observability and headers off, a panic is still an opaque 500.
 #[tokio::test]
 async fn a_panic_is_a_500_without_observability() {
     let (app, _tmp) = app(false).await;
@@ -183,7 +183,7 @@ async fn a_panic_is_a_500_without_observability() {
     assert_eq!(v["message"], "internal server error");
 }
 
-/// #1703 — under a strict nonce CSP the console login nonces its tags,
+/// Under a strict nonce CSP the console login nonces its tags,
 /// and the header's placeholder is filled with that same nonce.
 #[tokio::test]
 async fn the_console_login_passes_a_strict_csp() {

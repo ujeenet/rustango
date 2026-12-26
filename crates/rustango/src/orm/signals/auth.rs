@@ -366,7 +366,7 @@ pub async fn send_user_login_failed(ctx: UserLoginFailedContext) {
 
 /// Build [`AuthRequestMeta`] from request parts: `User-Agent`, and the
 /// client IP from [`crate::middleware::real_ip::client_ip`] (a `TrustedRealIp`,
-/// else the socket). Raw forwarding headers are never read (#1745).
+/// else the socket). Raw forwarding headers are never read.
 #[cfg(feature = "admin")]
 pub fn meta_from_parts(
     extensions: &axum::http::Extensions,

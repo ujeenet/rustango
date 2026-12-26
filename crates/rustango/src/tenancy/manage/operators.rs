@@ -3,7 +3,7 @@
 //!
 //! `create-operator` and `reset-operator-password` already existed; seeing
 //! who exists and turning one off did not, so an operator who left the
-//! company could only be disabled through the console (#1344).
+//! company could only be disabled through the console.
 //!
 //! Both verbs go through [`crate::tenancy::operators`], the engine the
 //! console calls, so the lockout rules are enforced once rather than
@@ -56,7 +56,7 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    // A second positional was once ignored (#1952).
+    // A second positional was once ignored.
     let parsed = super::args::parse(
         args,
         &super::args::Spec {
@@ -68,7 +68,7 @@ pub(super) async fn set_operator_active<W: Write + Send, DB: TenantDb>(
         },
     )?;
     // `--on --off` is refused rather than last-wins: guessing revokes or
-    // restores access, and both are wrong to do silently (#1355).
+    // restores access, and both are wrong to do silently.
     let active = parsed.on_off()?;
     let username = match parsed.positional(0) {
         Some(u) => u.clone(),

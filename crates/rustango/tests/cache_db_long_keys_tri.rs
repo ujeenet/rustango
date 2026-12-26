@@ -1,5 +1,5 @@
 //! `DatabaseCache` keys longer than MySQL's `VARCHAR(255)` round-trip
-//! and stay distinct, on every dialect (#1674), and compare exactly (#1757).
+//! and stay distinct, on every dialect, and compare exactly.
 
 #![cfg(all(
     feature = "cache",
@@ -15,7 +15,7 @@ use rustango::tri_dialect_test;
 async fn noop(_: &Pool) {}
 
 /// A fresh cache on `table`. Each scenario names its own, so parallel
-/// runs on one live database never drop each other's table (#1945).
+/// runs on one live database never drop each other's table.
 async fn fresh(pool: &Pool, table: &str) -> DatabaseCache {
     let cache = DatabaseCache::new(pool.clone(), table);
     let _ = cache.drop_table().await;
@@ -89,7 +89,7 @@ async fn prefix_delete_reaches_long_keys(pool: &Pool) {
 }
 
 /// Keys compare byte for byte: case and accents are not folded, and a
-/// prefix delete stays inside its exact namespace (#1757).
+/// prefix delete stays inside its exact namespace.
 async fn keys_compare_exactly(pool: &Pool) {
     let cache = fresh(pool, "rustango_cache_long_exact").await;
     cache.set("User:1", "upper", None).await.unwrap();

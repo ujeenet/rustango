@@ -98,7 +98,7 @@ pub(crate) async fn with_link_changes<T>(
 }
 
 /// Where writes go. With `pool` set (a `with_tenant` pass), a source
-/// bound to `tenant` is kept only on writes through that pool (#2123).
+/// bound to `tenant` is kept only on writes through that pool.
 #[derive(Clone)]
 pub(crate) struct WriteScope {
     tenant: String,
@@ -116,7 +116,7 @@ enum Via<'a> {
 
 /// Read the active audit source. Returns [`AuditSource::System`] when no
 /// [`with_source`] scope is active, and when the source belongs to one
-/// tenant but the writes are not known to go to that tenant (#1229).
+/// tenant but the writes are not known to go to that tenant.
 #[must_use]
 pub fn current_source() -> AuditSource {
     let source = AUDIT_SOURCE
@@ -137,7 +137,7 @@ pub fn current_source() -> AuditSource {
 
 /// `source` as written through `via`. Inside a pool-bound scope the
 /// tenant-bound source is kept only on that pool's writes; anywhere
-/// else, a tenant B pool or the registry, it is `system` (#2123).
+/// else, a tenant B pool or the registry, it is `system`.
 fn source_token(source: &AuditSource, via: Via<'_>) -> String {
     let Some(scope) = WRITE_TENANT.try_with(|w| w.pool.clone()).ok().flatten() else {
         return source.as_token();
@@ -191,7 +191,7 @@ where
 }
 
 /// Run `fut` with its writes going to `tenant`, as a per-tenant sweep
-/// does; with `pool`, only writes through that pool count (#2123).
+/// does; with `pool`, only writes through that pool count.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn writing_to_tenant<F, T>(
     tenant: String,
@@ -280,7 +280,7 @@ impl PendingEntry {
     }
 
     /// An `Update` entry holding the field diff, or `None` when nothing
-    /// changed, so a no-op save writes no audit row (#1907).
+    /// changed, so a no-op save writes no audit row.
     #[must_use]
     pub fn update_diff(
         entity_table: &'static str,
@@ -797,7 +797,7 @@ pub(crate) async fn emit_security(
 
 /// Codename a non-superuser needs to read the admin audit feed. Rows
 /// are still limited to tables they hold `{table}.view` on. Not a CRUD
-/// action, so no table's `{table}.view` grants it (#1979).
+/// action, so no table's `{table}.view` grants it.
 pub const VIEW_CODENAME: &str = "rustango_audit_log.view_feed";
 
 /// Codename a non-superuser needs to run the admin audit cleanup.
@@ -1312,7 +1312,7 @@ pub(crate) async fn update_one_with_row_diff_tx(
 }
 
 /// INSERT `query` in the caller's `tx`, then build its entry from the new
-/// PK. With [`DiffEmit::InTx`] the entry commits with the row (#2101);
+/// PK. With [`DiffEmit::InTx`] the entry commits with the row;
 /// otherwise it comes back for the caller's best-effort emit.
 #[cfg(feature = "admin")]
 pub(crate) async fn insert_one_with_entry_tx(
@@ -1713,7 +1713,7 @@ pub type AuditedCreate = for<'a, 't> fn(
 >;
 
 /// Audited `update` recorder, through `Model::__rustango_audited_update_record`:
-/// re-reads the updated row by PK in the update's transaction (#2010).
+/// re-reads the updated row by PK in the update's transaction.
 pub type AuditedUpdateRecord = for<'a, 't> fn(
     &'a mut crate::sql::PoolTx<'t>,
     crate::core::SqlValue,
@@ -1722,7 +1722,7 @@ pub type AuditedUpdateRecord = for<'a, 't> fn(
 >;
 
 /// A one-row update that can run inside a caller's transaction with its
-/// audit entry (#2010). Absent for a model whose audit runs only on a pool.
+/// audit entry. Absent for a model whose audit runs only on a pool.
 #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 #[derive(Clone, Copy)]
 pub(crate) struct TxUpdate(Option<UpdateRecorder>);
@@ -1988,7 +1988,7 @@ where
 }
 
 /// Emit an entry for the row with primary key `pk` after an update in
-/// `tx`, read in `tx` (#2010).
+/// `tx`, read in `tx`.
 ///
 /// # Errors
 /// As the re-read SELECT and the emit.
@@ -2055,7 +2055,7 @@ pub(crate) fn audits_creates(model: &crate::core::ModelSchema) -> bool {
 }
 
 /// Run `query` and return the new row's PK, writing a `create` audit row
-/// in the same transaction when its model is audited (#1816).
+/// in the same transaction when its model is audited.
 ///
 /// Crate-private: an `on_conflict` insert may write no row, which the
 /// create audit can't tell apart from a new one.
@@ -2139,7 +2139,7 @@ pub(crate) async fn insert_returning_tx(
     Ok((pk, returning))
 }
 
-/// Run `query`, auditing each row when its model is audited (#1794). The
+/// Run `query`, auditing each row when its model is audited. The
 /// choke point for schema-driven writes that have no `M` to call.
 ///
 /// # Errors
@@ -2173,7 +2173,7 @@ pub async fn update_as(
     }
 }
 
-/// Run `query`, auditing each deleted row when its model is audited (#1794).
+/// Run `query`, auditing each deleted row when its model is audited.
 ///
 /// # Errors
 /// As [`delete_many_with_audit`] or [`crate::sql::delete_pool`].
@@ -2236,7 +2236,7 @@ where
 
 /// Run a conflict-handling bulk insert (`bulk_upsert`,
 /// `bulk_insert_or_ignore`) with one audit row per row it wrote, in
-/// one transaction (#1795). Each row is first tried with `DoNothing`; only
+/// one transaction. Each row is first tried with `DoNothing`; only
 /// the rows that skipped go to the `DoUpdate`, audited as `Update`.
 ///
 /// The first pass runs one statement per row. On PG a row deleted by
@@ -2484,7 +2484,7 @@ mod tx_update_tests {
     }
 
     /// A hand-written entry with a pool runner but no recorder keeps its
-    /// audit: no in-transaction update for it (#2010 review).
+    /// audit: no in-transaction update for it.
     #[test]
     fn a_pool_only_audited_update_never_runs_in_a_transaction() {
         use crate::core::{Model as _, ModelEntry};

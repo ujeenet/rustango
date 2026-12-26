@@ -1,4 +1,4 @@
-//! Bulk create is atomic in the writes, not just the validation (#1403).
+//! Bulk create is atomic in the writes, not just the validation.
 //!
 //! `docs/viewsets.md` said "validated atomically (one bad element
 //! rejects the whole batch)". Validation was atomic; the writes were
@@ -20,7 +20,7 @@
 //! Run on all three backends, because the fix is a transaction and
 //! transaction semantics are where dialects differ. SQLite always runs;
 //! Postgres and MySQL run when their URL is set, and **fail loudly**
-//! when it is set but unreachable (#1440).
+//! when it is set but unreachable.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 

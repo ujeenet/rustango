@@ -1,4 +1,4 @@
-//! #1248 — every link and image in a published documentation page must
+//! Every link and image in a published documentation page must
 //! resolve, in every locale.
 //!
 //! A reader found three 404s on the docs site; an audit turned up 160
@@ -88,8 +88,8 @@ fn link_targets(text: &str) -> Vec<String> {
 /// hyphens. A dropped separator leaves its spaces behind, so `Auth &
 /// tenancy` becomes `auth--tenancy` with two hyphens.
 ///
-/// Verified against the English pages, which resolve 100% under this rule
-/// (#1354). That is what makes it safe to assert on the translations.
+/// Verified against the English pages, which resolve 100% under this rule.
+/// That is what makes it safe to assert on the translations.
 fn heading_slug(heading: &str) -> String {
     heading
         .trim()
@@ -113,7 +113,7 @@ fn heading_ids(text: &str) -> HashSet<String> {
         .collect()
 }
 
-/// `#fragment` links must resolve too (#1354).
+/// `#fragment` links must resolve too.
 ///
 /// The translations translated their **headings** and kept the **English
 /// anchors**, so every table of contents in `de` / `fr` / `es` pointed at
@@ -336,7 +336,7 @@ fn every_locale_page_has_every_english_section() {
     );
 }
 
-/// #1305 — a repo link naming a path that is not in the tree.
+/// A repo link naming a path that is not in the tree.
 ///
 /// A reader hit three 404s here. They resolved on their own, which is
 /// the tell: these URLs pin `/main/`, and `main` only moves at
@@ -407,7 +407,7 @@ fn every_repo_link_names_a_path_that_exists() {
     );
 }
 
-/// #1405 — crates.io resolves a README's relative links against the
+/// Crates.io resolves a README's relative links against the
 /// crate dir (`crates/rustango/`), where `docs/` and `UPGRADING.md` 404.
 #[test]
 fn readme_links_are_absolute_and_exist() {
@@ -452,7 +452,7 @@ fn readme_links_are_absolute_and_exist() {
     );
 }
 
-/// #1304 — a heading that names a release goes stale on the next one.
+/// A heading that names a release goes stale on the next one.
 ///
 /// `## What's new (v0.41 / v0.42)` sat at the top of the ORM guide for
 /// fourteen releases. Near the top of a page, a version that old reads

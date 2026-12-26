@@ -679,7 +679,7 @@ impl RateLimitLayer {
         let retry = if rate > 0.0 {
             ((1.0 - tokens) / rate).ceil() as u64
         } else {
-            // Capacity 0 never refills; one period is a sane header, not u64::MAX (#2299).
+            // Capacity 0 never refills; one period is a sane header, not u64::MAX.
             self.refill_period.as_secs()
         };
         retry.max(1)
@@ -777,7 +777,7 @@ mod tests {
         assert!(retry_after >= 1);
     }
 
-    /// #2299 — a zero-capacity limiter must not send `Retry-After: u64::MAX`.
+    /// A zero-capacity limiter must not send `Retry-After: u64::MAX`.
     #[tokio::test]
     async fn zero_capacity_retry_after_is_one_period() {
         let l = RateLimitLayer::global(0, Duration::from_secs(60));
@@ -802,7 +802,7 @@ mod tests {
         assert_eq!(b("::ffff:10.0.0.1"), b("10.0.0.1"));
     }
 
-    /// One IPv6 client rotating through its /64 stays in one bucket (#1748).
+    /// One IPv6 client rotating through its /64 stays in one bucket.
     #[test]
     fn per_ip_keys_ipv6_by_its_64() {
         let l = RateLimitLayer::per_ip(1, Duration::from_secs(60));

@@ -1,5 +1,5 @@
 //! `TenantPoolsConfig` must be reachable from the builders apps
-//! actually use (#1456).
+//! actually use.
 //!
 //! The type was public, documented in `docs/manage.md`, and
 //! unreachable: every route to a running server built
@@ -89,7 +89,7 @@ fn no_path_builds_tenant_pools_while_ignoring_the_override() {
 
     // The verb dispatch path is one method for every backend now; its
     // behaviour is `manage::tests::sqlite_tenancy_verbs_honour_with_tenant_pools`.
-    // This text check passed while the SQLite/MySQL arms ignored it (#1914).
+    // This text check passed while the SQLite/MySQL arms ignored it.
 
     // The one tenancy serve path, which goes through `Builder::from_pool`.
     let applied = src.matches("builder.tenant_pools(cfg)").count();

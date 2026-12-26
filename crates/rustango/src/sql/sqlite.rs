@@ -226,7 +226,7 @@ impl Dialect for Sqlite {
         true
     }
 
-    /// `INTEGER PRIMARY KEY` is the rowid, which skips a DEFAULT (#2137).
+    /// `INTEGER PRIMARY KEY` is the rowid, which skips a DEFAULT.
     /// Any other spelling keeps INTEGER affinity and honours it.
     fn defaulted_integer_pk_type(&self) -> Option<&'static str> {
         Some("BIGINT")
@@ -515,7 +515,7 @@ impl Dialect for Sqlite {
 
     /// sqlx stores a UUID as a 16-byte blob, which `LIKE` never matches,
     /// so it is matched in its dashed lowercase text form, as Postgres
-    /// prints it (#2229).
+    /// prints it.
     fn like_operand(&self, qualified_col: &str, ty: Option<FieldType>) -> String {
         if ty != Some(FieldType::Uuid) {
             return qualified_col.to_owned();
@@ -964,7 +964,7 @@ mod tests {
         temporary: false,
     };
 
-    /// #2416: SQLite has no `DEFAULT` in VALUES; NULL fills an integer PK.
+    /// SQLite has no `DEFAULT` in VALUES; NULL fills an integer PK.
     #[test]
     fn bulk_insert_of_no_columns_fills_an_integer_pk_with_null() {
         let q = crate::core::BulkInsertQuery::new(&MODEL, vec![], vec![vec![], vec![]])

@@ -1,9 +1,9 @@
-//! Relation fetches on every backend: NULL FKs under `select_related` (#2293),
-//! shared select_related hops (#2294), bind-cap batching (#2295), M2M `set`
-//! with repeated ids (#2297), `prefetch_generic` on an i32 PK (#2298),
-//! reverse-generic prefetch batching (#2318), bare columns under joins
-//! (#2411), filter-only joins projecting nothing (#2412) and `None` as
-//! `IS NULL` (#2413).
+//! Relation fetches on every backend: NULL FKs under `select_related`,
+//! shared select_related hops, bind-cap batching, M2M `set`
+//! with repeated ids, `prefetch_generic` on an i32 PK,
+//! reverse-generic prefetch batching, bare columns under joins,
+//! filter-only joins projecting nothing and `None` as
+//! `IS NULL`.
 //!
 //! The cap tests use 33k rows (x2 binds = 66k) or 70k keys: past SQLite's
 //! 32,766 and PG/MySQL's 65,535.
@@ -585,7 +585,7 @@ fn loaded<T>(fk: &Option<ForeignKey<T>>) -> Option<&T> {
 }
 
 /// Two chains under one hop both load; the second used to re-decode
-/// `editor` and drop what the first stitched on (#2294).
+/// `editor` and drop what the first stitched on.
 async fn sibling_chains_under_one_hop_both_load(pool: &Pool) {
     seed_articles(pool).await;
     let rows: Vec<Article> = Article::objects()
@@ -630,7 +630,7 @@ async fn sibling_chains_three_levels_both_load(pool: &Pool) {
     );
 }
 
-/// A NULL FK two hops down leaves only that hop unloaded (#2293).
+/// A NULL FK two hops down leaves only that hop unloaded.
 async fn null_fk_on_a_deeper_hop(pool: &Pool) {
     seed_articles(pool).await;
     Profile {
@@ -673,7 +673,7 @@ async fn null_fk_on_a_deeper_hop(pool: &Pool) {
     assert!(editor.agency.is_none());
 }
 
-/// `__isnull` across a NULL FK joins the relation and must not fail (#2293).
+/// `__isnull` across a NULL FK joins the relation and must not fail.
 async fn isnull_across_a_null_fk(pool: &Pool) {
     seed_articles(pool).await;
     let rows: Vec<Article> = Article::objects()
@@ -688,7 +688,7 @@ fn article_ids(rows: &[Article]) -> Vec<i64> {
     rows.iter().map(|a| a.id).collect()
 }
 
-/// `id` is on both joined tables; bare `F` columns must point at the base (#2411).
+/// `id` is on both joined tables; bare `F` columns must point at the base.
 async fn bare_columns_qualified_under_joins(pool: &Pool) {
     use rustango::core::{funcs::abs, F};
     seed_articles(pool).await;
@@ -728,7 +728,7 @@ async fn bare_columns_qualified_under_joins(pool: &Pool) {
     assert_eq!(shifts.iter().map(|s| s.id).collect::<Vec<_>>(), vec![2]);
 }
 
-/// A join only used to filter adds no columns, even with `values()` (#2412).
+/// A join only used to filter adds no columns, even with `values()`.
 async fn filter_joins_project_nothing(pool: &Pool) {
     seed_articles(pool).await;
     // Two editors named Ada, each with a "dup" article: a projected
@@ -1906,7 +1906,7 @@ async fn prefetch_generic_on_a_renamed_pk_column(pool: &Pool) {
     );
 }
 
-/// `prefetch_reverse_generic_for` splits its parent keys too (#2318).
+/// `prefetch_reverse_generic_for` splits its parent keys too.
 async fn prefetch_reverse_generic_past_the_bind_cap(pool: &Pool) {
     use rustango::orm::contenttypes::{self, ContentType};
     contenttypes::ensure_seeded(pool)

@@ -493,7 +493,7 @@ async fn source_renamed_field_updates_on_partial_update() {
     assert_eq!(v["title"], "Orig", "untouched field preserved");
 }
 
-/// #1386 — the error naming the field a client cannot see.
+/// The error naming the field a client cannot see.
 ///
 /// `source = "body"` exists to hide the model's column behind the name
 /// the API publishes. The write loop walks model fields, so a missing
@@ -762,7 +762,7 @@ fn form(method: Method, uri: &str, body: &str) -> Request<Body> {
         .unwrap()
 }
 
-/// A form-urlencoded body runs the same serializer checks as JSON (#1993).
+/// A form-urlencoded body runs the same serializer checks as JSON.
 #[tokio::test]
 async fn form_body_runs_serializer_validation() {
     let app = widget_router().await;
@@ -831,7 +831,7 @@ fn json_req(method: Method, uri: &str, body: &str) -> Request<Body> {
         .unwrap()
 }
 
-/// #1994: the model column behind a `source` rename is not writable,
+/// The model column behind a `source` rename is not writable,
 /// by JSON or form, on POST, PUT or PATCH.
 #[tokio::test]
 async fn a_renamed_fields_model_column_is_not_writable() {
@@ -904,7 +904,7 @@ fn spec_body(vs: rustango::api::viewset::ViewSet, path: &str, method: &str) -> s
     v[method]["requestBody"]["content"]["application/json"]["schema"].clone()
 }
 
-/// #1922: write bodies were the item schema, so a `read_only` field was
+/// Write bodies were the item schema, so a `read_only` field was
 /// offered, a `write_only` one hidden, and a `source` rename spelled as output.
 #[cfg(feature = "openapi")]
 #[test]

@@ -1,4 +1,4 @@
-//! MCP Slice 1 (#1014) acceptance — an MCP client completes `initialize` +
+//! MCP Slice 1 acceptance — an MCP client completes `initialize` +
 //! `ping` over the Streamable-HTTP transport, and the router mounts.
 //!
 //! Run: `cargo test -p rustango --features mcp --test mcp_slice1`.
@@ -76,7 +76,7 @@ async fn unknown_method_is_method_not_found() {
 
 #[tokio::test]
 async fn resources_templates_list_is_routed_not_method_not_found() {
-    // #1099: the spec method exists. Over the unauthed transport it's
+    // The spec method exists. Over the unauthed transport it's
     // auth-required (INVALID_REQUEST) — crucially NOT method-not-found, which
     // proves the dispatch arm is wired (returns an empty list once authed).
     let (status, body) =
@@ -98,7 +98,7 @@ async fn notification_is_accepted_with_no_body() {
     assert_eq!(body, Value::Null);
 }
 
-/// A null id or a wrong `jsonrpc` is an invalid request, not a notification (#1963).
+/// A null id or a wrong `jsonrpc` is an invalid request, not a notification.
 #[tokio::test]
 async fn null_id_and_wrong_version_are_invalid_requests() {
     for msg in [
@@ -132,7 +132,7 @@ async fn malformed_json_is_parse_error() {
     assert_eq!(body["id"], Value::Null);
 }
 
-/// The unauthenticated routers have no SSE stream: it needs an agent token (#1802).
+/// The unauthenticated routers have no SSE stream: it needs an agent token.
 #[tokio::test]
 async fn unauthenticated_routers_do_not_mount_the_sse_stream() {
     #[cfg_attr(not(feature = "sqlite"), allow(unused_mut))]

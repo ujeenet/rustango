@@ -1,4 +1,4 @@
-//! `make:job` must scaffold a `jobs::Job` (#1455).
+//! `make:job` must scaffold a `jobs::Job`.
 //!
 //! It used to emit a struct holding a `PgPool` with an inherent
 //! `run(self: Arc<Self>)` and a comment wiring it to
@@ -103,7 +103,7 @@ fn make_job_says_what_run_receives() {
 }
 
 /// `MAX_ATTEMPTS` is a total-attempt ceiling, and the docs called it a
-/// retry ceiling for long enough (#1410) that the template should not
+/// retry ceiling for long enough that the template should not
 /// repeat the mistake.
 #[test]
 fn make_job_describes_max_attempts_correctly() {

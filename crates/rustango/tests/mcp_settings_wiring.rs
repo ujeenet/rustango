@@ -84,7 +84,7 @@ fn well_known() -> Request<Body> {
         .unwrap()
 }
 
-/// #2299 — `rate_limit_per_minute = 0` means unlimited, not "refuse all".
+/// `rate_limit_per_minute = 0` means unlimited, not "refuse all".
 #[tokio::test]
 async fn rate_limit_zero_is_unlimited() {
     let settings = McpSettings::default().with_rate_limit_per_minute(Some(0));

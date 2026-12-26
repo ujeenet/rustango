@@ -90,7 +90,7 @@ pub enum MigrateError {
         /// DDL **statements** committed before the failure. Counted
         /// per statement, not per operation: one operation can render
         /// several, and each commits on its own. Can be zero when only
-        /// data operations committed (#2151).
+        /// data operations committed.
         ddl_applied: usize,
         /// The driver error that stopped it.
         source: Box<sqlx::Error>,

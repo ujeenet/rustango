@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! Pre-warming tenant pools from the operator console (#1341).
+//! Pre-warming tenant pools from the operator console.
 //!
 //! `prewarm-pools` was command-line only, so the one thing worth doing
 //! right after a deploy, a registry restart, or a credential rotation

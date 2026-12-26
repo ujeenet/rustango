@@ -1,4 +1,4 @@
-//! UPDATE runs the same field checks as INSERT; ModelForm checks them too (#1893).
+//! UPDATE runs the same field checks as INSERT; ModelForm checks them too.
 
 #![cfg(all(
     feature = "forms",
@@ -35,7 +35,7 @@ pub struct Note {
 }
 
 /// Same table as [`Contact`] minus the validator: stands in for a row
-/// written before `validate_email` stopped trimming (#1897).
+/// written before `validate_email` stopped trimming.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "val1897_contact", app = "val1893")]
 pub struct LegacyContact {

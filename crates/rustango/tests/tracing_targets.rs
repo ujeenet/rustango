@@ -1,4 +1,4 @@
-//! #1234 — every `tracing` event must live under the `rustango::` target
+//! Every `tracing` event must live under the `rustango::` target
 //! root, so that the conventional `RUST_LOG=rustango=warn` actually
 //! reaches it.
 //!

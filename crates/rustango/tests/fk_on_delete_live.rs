@@ -104,7 +104,7 @@ fn schema_carries_fk_on_delete_action() {
 
 #[test]
 fn ddl_renders_on_delete_clause() {
-    // PR #720 — on SQLite the FK constraint is emitted INLINE inside
+    // On SQLite the FK constraint is emitted INLINE inside
     // CREATE TABLE (since SQLite has no `ALTER TABLE ADD CONSTRAINT
     // FOREIGN KEY`); `create_constraints_sql_with_dialect` returns
     // empty for SQLite. Inspect `create_table_sql_with_dialect`
@@ -190,7 +190,7 @@ async fn cascade_deletes_dependent_rows_at_runtime() {
 }
 
 // =====================================================================
-// The path deployments actually run — #1549.
+// The path deployments actually run.
 //
 // Everything above renders from a `ModelSchema`, which is the path
 // `ddl.rs` owns and which always emitted `ON DELETE` correctly. System
@@ -367,7 +367,7 @@ async fn sqlite_actually_cascades_the_delete() {
 }
 
 // =====================================================================
-// The upgrade path — #1549.
+// The upgrade path.
 //
 // Adding `on_delete` to `RelationSnapshot` changes what an *existing*
 // snapshot compares equal to. Every snapshot written before this release
@@ -428,7 +428,7 @@ fn an_upgrade_is_not_an_unsupported_change() {
 }
 
 /// ...but it is a schema change: `None → Some` emits the op that corrects
-/// an existing database (#1557, #1573).
+/// an existing database.
 #[test]
 fn an_upgrade_alters_each_declared_action() {
     let changes = detect_changes(&snapshot_without_on_delete(), &models());
@@ -479,7 +479,7 @@ fn a_changed_on_delete_action_is_an_op() {
     }
 }
 
-/// No clause is `NO ACTION` on every backend, so the two never diff (#1573).
+/// No clause is `NO ACTION` on every backend, so the two never diff.
 #[test]
 fn no_action_and_no_clause_are_equal() {
     let base = SchemaSnapshot::from_models(&[<PostDefault as rustango::core::Model>::SCHEMA]);

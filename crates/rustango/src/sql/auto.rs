@@ -284,7 +284,7 @@ impl<T: super::FlatScalar> sqlx::Type<sqlx::MySql> for Auto<T> {
     }
 }
 
-// ---- SQLite Decode/Type for Auto<T> (v0.27 Phase 3) ----
+// ---- SQLite Decode/Type for Auto<T> ----
 //
 // Mirror of the Postgres + MySQL impls above so `#[derive(Model)]`
 // types with `Auto<T>` PKs satisfy `FromRow<SqliteRow>`.

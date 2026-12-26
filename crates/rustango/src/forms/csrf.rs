@@ -90,7 +90,7 @@ pub fn with_config(cfg: CsrfConfig) -> CsrfLayer {
 }
 
 /// Who sets the cookie's `Secure` flag: an explicit [`with_config`], or
-/// the session policy under a default [`layer`] (#2117).
+/// the session policy under a default [`layer`].
 #[derive(Debug, Clone, Copy)]
 enum SecureFrom {
     Config,
@@ -137,7 +137,7 @@ pub struct CsrfConfig {
     /// It used to be that an empty list skipped the check entirely,
     /// which left the default deployment on bare unsigned
     /// double-submit — forgeable by anyone able to write a cookie on
-    /// the parent domain (#1529).
+    /// the parent domain.
     pub trusted_origins: Vec<String>,
     /// URL path prefixes exempt from CSRF enforcement on unsafe
     /// methods. Default `[]`. Intended for `navigator.sendBeacon`
@@ -285,7 +285,7 @@ impl CsrfConfig {
 ///   (same-origin POST is the common case). An Origin that is not
 ///   `scheme://host` — empty, the opaque `null`, a bare hostname —
 ///   never counts as same-origin, and a plain `http://` Origin does
-///   not match a request that visibly arrived over TLS (#1529).
+///   not match a request that visibly arrived over TLS.
 /// * Origin matches an entry in `trusted_origins` (exact or
 ///   `*.subdomain.example.com` wildcard) → allow.
 /// * Anything else → reject.
@@ -293,7 +293,7 @@ impl CsrfConfig {
 /// An empty `trusted_origins` no longer skips the check: the
 /// request's own `Host` is the implicit trusted origin, so
 /// same-origin traffic passes with no configuration and a foreign
-/// Origin is rejected by default (#1529).
+/// Origin is rejected by default.
 /// Split an `Origin` header into `(scheme, host[:port])`.
 ///
 /// `None` when it is not `scheme://host` — an empty header, the
@@ -373,8 +373,7 @@ fn origin_allowed_in(
         // dangling-CNAME takeover, or a network attacker on any
         // plaintext `http://*.example.com` (`Secure` stops the cookie
         // being *sent* over HTTP, not *written*). Origin is what
-        // catches that, so it must not be skippable by omitting it
-        // (#1529).
+        // catches that, so it must not be skippable by omitting it.
         //
         // Plain HTTP keeps the old behaviour, so server-to-server and
         // curl callers on internal networks are not locked out by an
@@ -389,7 +388,7 @@ fn origin_allowed_in(
         // An Origin that is not `scheme://host` is not same-origin.
         // This used to fall back to comparing the raw header against
         // Host, so `Origin: example.com` — and the opaque `Origin:
-        // null` a sandboxed iframe sends — could match (#1529).
+        // null` a sandboxed iframe sends — could match.
         if let Some((scheme, origin_host)) = split_origin(origin) {
             let host_matches = origin_host.trim_end_matches('/') == host;
             // Whenever the request visibly arrived over TLS, a plain
@@ -432,7 +431,7 @@ fn origin_allowed_in(
 /// The port is stripped first. Matching the raw authority meant
 /// `https://sub.example.com:8443` missed a `https://*.example.com`
 /// entry the operator believed covered it, and the symptom was a 403
-/// that reads as flaky rather than as a config problem (#1529).
+/// that reads as flaky rather than as a config problem.
 fn wildcard_matches(authority: &str, wild: &str) -> bool {
     let (Some((host, _)), Some((wild_host, _))) = (
         crate::http::urls::split_host_port(authority),
@@ -448,7 +447,7 @@ fn wildcard_matches(authority: &str, wild: &str) -> bool {
 }
 
 /// The outermost CSRF layer on this request, in its extensions; `checked`
-/// once it verified the token, so an inner layer need not (#1722).
+/// once it verified the token, so an inner layer need not.
 #[derive(Clone)]
 pub(crate) struct ActiveCsrf {
     cfg: Arc<CsrfConfig>,
@@ -457,7 +456,7 @@ pub(crate) struct ActiveCsrf {
 }
 
 /// Name and `Secure` flag of the CSRF cookie: every `Set-Cookie` this
-/// module writes goes through here, so the two can't drift (#2117).
+/// module writes goes through here, so the two can't drift.
 #[derive(Debug, Clone)]
 pub(crate) struct CsrfCookieSpec {
     name: String,
@@ -687,11 +686,11 @@ where
         }
         Box::pin(async move {
             let mut req = req;
-            // An outer layer's names win (#1722). If it verified the token,
+            // An outer layer's names win. If it verified the token,
             // defer; if it skipped an exempt path, check here without them.
             let active = req.extensions().get::<ActiveCsrf>().cloned();
             // The outer layer seeds the cookie; a second one here would not
-            // match the token the page rendered (#2131).
+            // match the token the page rendered.
             let nested = active.is_some();
             let (cfg, secure_from) = match active {
                 Some(a) if a.checked => return inner.call(req).await,
@@ -825,7 +824,7 @@ async fn check_request(
     reject: &Rejection,
 ) -> Result<Request<Body>, Response<Body>> {
     // Origin-header defense-in-depth. Always runs; an empty
-    // `trusted_origins` means same-host only (#1529). A report
+    // `trusted_origins` means same-host only. A report
     // only logs, so one sent without an Origin is taken.
     let no_origin = !req.headers().contains_key(axum::http::header::ORIGIN);
     if !((report && no_origin) || origin_allowed(&req, &cfg.trusted_origins)) {
@@ -1118,12 +1117,12 @@ pub fn ensure_token(
     cookie_name: &str,
 ) -> (String, Option<String>) {
     // No layer config here, so `Secure` follows the session cookie policy:
-    // the boot override, else the prod tier (#1608).
+    // the boot override, else the prod tier.
     ensure_token_for(headers, &CsrfCookieSpec::session_policy(cookie_name))
 }
 
 /// [`ensure_token`] for the cookie, name and `Secure`, of the CSRF layer
-/// on this request (#2117, #2160).
+/// on this request.
 #[cfg(feature = "admin")]
 pub(crate) fn ensure_token_under_layer(
     headers: &axum::http::HeaderMap,
@@ -1138,7 +1137,7 @@ fn ensure_token_for(
 ) -> (String, Option<String>) {
     // Reuse only a token this module could have minted. A sibling
     // subdomain can plant any cookie value, and the token is rendered
-    // into pages (#1712 review).
+    // into pages.
     if let Some(existing) = read_csrf_cookie_from_headers(headers, &spec.name) {
         if is_minted_token(&existing) {
             return (existing, None);
@@ -1177,7 +1176,7 @@ pub(crate) fn verify_form_token_at(
 }
 
 /// [`verify_form_token_at`] against the cookie of the CSRF layer on this
-/// request, so it checks the cookie [`ensure_token_under_layer`] set (#2160).
+/// request, so it checks the cookie [`ensure_token_under_layer`] set.
 #[cfg(feature = "admin")]
 pub(crate) fn verify_form_token_under_layer(
     (uri, headers): (&axum::http::Uri, &axum::http::HeaderMap),
@@ -1211,7 +1210,7 @@ fn verify_form_token_named(
 }
 
 /// The one double-submit check: both tokens present, non-empty and
-/// equal in constant time (#1693).
+/// equal in constant time.
 fn tokens_match(cookie: Option<&str>, submitted: Option<&str>) -> bool {
     match (cookie, submitted) {
         (Some(c), Some(s)) if !c.is_empty() => {
@@ -1236,7 +1235,7 @@ fn forbid_response(detail: &'static str) -> Response<Body> {
     crate::http::error_format::tagged(response, csrf_failed(detail))
 }
 
-// ============================================================== template helpers (issue #15)
+// ============================================================== template helpers
 
 /// Render the hidden `<input>` HTML that posts the token back to the
 /// middleware. Use this when you already have the token string and
@@ -1409,7 +1408,7 @@ mod tests {
             .unwrap()
     }
 
-    /// The default config must reject a cross-origin POST (#1529).
+    /// The default config must reject a cross-origin POST.
     ///
     /// This is the whole point of the issue: an attacker who can write
     /// a cookie on the parent domain — XSS on a sibling subdomain, a
@@ -1437,7 +1436,7 @@ mod tests {
     }
 
     /// A missing Origin must not be a way around the check on HTTPS —
-    /// otherwise anything able to omit the header skips it (#1529).
+    /// otherwise anything able to omit the header skips it.
     #[test]
     fn a_missing_origin_is_refused_over_tls_only() {
         let empty: Vec<String> = Vec::new();
@@ -1455,7 +1454,7 @@ mod tests {
 
     /// A wildcard entry covers a non-default port. Matching the raw
     /// authority made this a silent false negative that reads as a
-    /// flaky 403 (#1529).
+    /// flaky 403.
     #[test]
     fn a_wildcard_entry_matches_a_non_default_port() {
         let trusted = vec!["https://*.example.com".to_owned()];
@@ -1592,7 +1591,7 @@ mod tests {
 
     /// The minted cookie carries `Secure` when the policy asks for it.
     /// It never did, in any tier, which put the token on the wire in
-    /// plaintext (#1608).
+    /// plaintext.
     #[test]
     fn ensure_token_marks_the_cookie_secure_under_a_secure_policy() {
         // `SECURE_COOKIES_OVERRIDE` is a `OnceLock`, and nextest runs
@@ -1722,7 +1721,7 @@ mod tests {
         assert_eq!(url_decode_strict("a%20b+c").as_deref(), Some("a b c"));
     }
 
-    // ---- template helpers (issue #15) ----
+    // ---- template helpers ----
 
     #[test]
     fn csrf_input_html_uses_form_field_constant() {
@@ -1762,7 +1761,7 @@ mod tests {
         );
     }
 
-    /// #1693 — an empty cookie with an empty token is refused on
+    /// An empty cookie with an empty token is refused on
     /// every entry point: the form helper, the header and the form body.
     #[tokio::test]
     async fn an_empty_cookie_and_empty_token_are_refused() {
@@ -1837,7 +1836,7 @@ mod tests {
         assert_eq!(send(custom).await.2, "Token");
     }
 
-    /// #1695 — a matching pair from a foreign Origin is refused.
+    /// A matching pair from a foreign Origin is refused.
     #[test]
     fn verify_form_token_checks_origin() {
         let with = |origin: Option<&str>, proto: Option<&str>| {
@@ -1957,7 +1956,7 @@ mod tests {
         assert!(!sets_cookie(&resp, "other_cookie"));
     }
 
-    /// #1714 — no CSRF cookie rides on a publicly cacheable response.
+    /// No CSRF cookie rides on a publicly cacheable response.
     #[tokio::test]
     async fn no_cookie_is_seeded_on_a_public_cacheable_response() {
         use tower::ServiceExt as _;
@@ -1986,7 +1985,7 @@ mod tests {
             .is_some());
     }
 
-    /// #1714 — a large form (a long text field) is not refused for its
+    /// A large form (a long text field) is not refused for its
     /// size when it carries a valid token.
     #[tokio::test]
     async fn a_large_form_with_a_valid_token_passes() {
@@ -2310,7 +2309,7 @@ mod tests {
         assert!(!sets_cookie(&resp, "rustango_csrf"));
     }
 
-    /// IPv6 authorities compare whole addresses, not `[` (#2043).
+    /// IPv6 authorities compare whole addresses, not `[`.
     #[test]
     fn wildcard_compares_ipv6_addresses() {
         assert!(!wildcard_matches("[::1]:8443", "[::2]"));

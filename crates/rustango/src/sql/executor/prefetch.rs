@@ -1,5 +1,5 @@
 //! Tri-dialect `prefetch_related` helpers — `fetch_with_prefetch`
-//! and `fetch_with_prefetch_filtered` (issue #298 / T2.1).
+//! and `fetch_with_prefetch_filtered`.
 //!
 //! Extracted from `executor/mod.rs` as part of #116 step 6. The PG-only
 //! `_on` variants (`annotate_count_children`, `annotate_count_children_on`,
@@ -63,7 +63,7 @@ where
 }
 
 /// `fetch_with_prefetch` with a user-supplied **filtered** child
-/// queryset. Issue #298 / T2.1.
+/// queryset.
 ///
 /// Drop-in replacement for [`fetch_with_prefetch`] when the
 /// caller wants to **filter / order / limit** the child fetch:

@@ -290,7 +290,7 @@ async fn migrate_pool_ledger_round_trips() {
     assert!(applied.is_empty());
 }
 
-/// #1742: the stock `mysql:8` database defaults to `utf8mb4_0900_ai_ci`
+/// The stock `mysql:8` database defaults to `utf8mb4_0900_ai_ci`
 /// (MariaDB to another `_ci` one), so `check --deploy` must name it.
 #[tokio::test]
 async fn check_deploy_warns_on_a_case_insensitive_database() {

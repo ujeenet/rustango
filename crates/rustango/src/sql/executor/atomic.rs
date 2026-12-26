@@ -1,8 +1,8 @@
 //! `atomic()` + `on_commit()` — a closure-scoped transaction and its
-//! after-commit hooks, rolled into one helper. Issue #44.
+//! after-commit hooks, rolled into one helper.
 //!
 //! The outermost block owns the transaction; a nested block on the same
-//! pool runs in a savepoint on it (#1666). Each block's future carries its
+//! pool runs in a savepoint on it. Each block's future carries its
 //! own context in a task-local, so `join!`ed blocks cannot see each other's.
 
 use std::future::Future;
@@ -1507,7 +1507,7 @@ enum End {
 }
 
 /// An [`atomic`] block that always rolls back, so a nested `atomic` on
-/// `pool` runs in a savepoint of it (#1761).
+/// `pool` runs in a savepoint of it.
 pub(crate) async fn rolled_back<F, T>(pool: &Pool, f: F) -> Result<T, ExecError>
 where
     F: for<'tx> FnOnce(

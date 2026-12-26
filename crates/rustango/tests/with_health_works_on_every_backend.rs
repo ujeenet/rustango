@@ -1,5 +1,5 @@
 //! `Cli::with_health()` must mount `/health` and `/ready` on every
-//! serving path, not only Postgres (#1457).
+//! serving path, not only Postgres.
 //!
 //! ## This file was wrong three times; read before editing
 //!
@@ -15,7 +15,7 @@
 //!    leaving the comment passed all three tests.
 //! 3. **v3** stripped comments first, and still missed: `runserver` has
 //!    **three** serving paths, not two. The third is the `!pg_scheme`
-//!    fallback *inside* the Postgres arm (#560), taken by a
+//!    fallback *inside* the Postgres arm, taken by a
 //!    multi-backend build on a `sqlite://` or `mysql://` URL — exactly
 //!    what the soak fleet's own `--features postgres,mysql,sqlite`
 //!    image runs. The slice ended at the `#[cfg(feature = "postgres")]`

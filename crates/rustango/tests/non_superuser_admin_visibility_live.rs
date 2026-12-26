@@ -3,10 +3,10 @@
 //! admin as a non-superuser" loop that #61–#66 collectively broke.
 //!
 //! What this catches end-to-end:
-//!   - #61: `auto_create_permissions` actually runs (we invoke it
+//!   - `auto_create_permissions` actually runs (we invoke it
 //!     here and assert the seeded codenames exist in
 //!     `rustango_permissions`).
-//!   - #62: framework models with the default `permissions = true`
+//!   - Framework models with the default `permissions = true`
 //!     produce CRUD codenames so a non-superuser can be granted
 //!     `<table>.view` and the admin renders them.
 //!   - The full visibility chain: `admin::Builder::with_user_perms`
@@ -113,7 +113,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
             "expected `rustango_users.{action}` codename after auto_create_permissions"
         );
     }
-    // #2061: the reserved codenames too, as `auto_create_permissions` seeds.
+    // The reserved codenames too, as `auto_create_permissions` seeds.
     for codename in [
         rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
         rustango::orm::audit::VIEW_CODENAME,

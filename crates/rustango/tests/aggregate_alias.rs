@@ -1,5 +1,5 @@
 //! Tri-dialect emission tests for `.alias()` — non-projected
-//! annotation. Issue #268.
+//! annotation.
 //!
 //! Acceptance:
 //! 1. `.alias(name, expr)` registers the aggregate but the writer **omits

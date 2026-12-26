@@ -228,7 +228,7 @@ async fn ordering_fields_whitelist_drops_off_list_names() {
 }
 
 // ===================================================================
-// #1282 — with no explicit `ordering_fields`, the allowlist defaults to
+// With no explicit `ordering_fields`, the allowlist defaults to
 // the fields the ViewSet EXPOSES, not every column on the model.
 //
 // The old default skipped the allowlist check entirely when
@@ -243,7 +243,7 @@ async fn ordering_fields_whitelist_drops_off_list_names() {
 /// would come back in secret order, which is exactly the leak.
 ///
 /// Seeds through an unrestricted ViewSet: a `fields()` one cannot write
-/// `secret_score` (#1845).
+/// `secret_score`.
 async fn seed_divergent(pool: &Pool) {
     let app = rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, POST_FIELDS)
         .allow_anonymous()
@@ -364,7 +364,7 @@ impl rustango::api::serializer::ModelSerializer for HandPost {
     }
 }
 
-/// An empty readable set allows no `?ordering=`, not every column (#1996).
+/// An empty readable set allows no `?ordering=`, not every column.
 #[tokio::test]
 async fn ordering_is_closed_when_the_serializer_renders_no_model_field() {
     let pool = fresh_pool().await;

@@ -104,7 +104,7 @@ pub mod security_headers;
 /// `'nonce-__RUSTANGO_NONCE__'` in the CSP header, so inline
 /// `<script nonce="...">` tags pass a strict CSP. See
 /// [`csp_nonce::CspNonceLayer`]. Built with `admin` too: `[security]`
-/// mounts it so the bundled admin pages pass a strict CSP (#1703).
+/// mounts it so the bundled admin pages pass a strict CSP.
 #[cfg(any(feature = "admin", feature = "csp-nonce"))]
 pub mod csp_nonce;
 

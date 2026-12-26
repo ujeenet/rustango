@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres")]
-//! Live PG end-to-end sanity test for `.filter("field__lookup", value)`
-//! (issue #71). Emission already covered by [`filter_lookup.rs`]; this file
+//! Live PG end-to-end sanity test for `.filter("field__lookup", value)`.
+//! Emission already covered by [`filter_lookup.rs`]; this file
 //! proves that each major suffix family actually round-trips against a real
 //! Postgres backend.
 //!

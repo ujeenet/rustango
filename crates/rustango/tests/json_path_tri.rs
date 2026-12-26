@@ -1,5 +1,4 @@
-//! JSON path lookups on every backend — one body, three dialects
-//! (#296, #1461).
+//! JSON path lookups on every backend — one body, three dialects.
 //!
 //! Replaces `json_path_mysql_live.rs` and `json_path_sqlite_live.rs`.
 //! **PostgreSQL had no JSON-path suite at all**, which is the odd part:
@@ -135,7 +134,7 @@ async fn count_text_eq(pool: &Pool, key: &str, s: &str) -> i64 {
         .expect("count")
 }
 
-/// #1898: MySQL compared a JSON column to the JSON bound as text.
+/// MySQL compared a JSON column to the JSON bound as text.
 async fn json_equality_matches(pool: &Pool) {
     let v = serde_json::json!({"n": 1, "b": true});
     Demo {
@@ -196,7 +195,7 @@ async fn json_column_equality_compares_values(pool: &Pool) {
     );
 }
 
-/// #1898: SQLite's as_text path returned the number 1 and the bool 1.
+/// SQLite's as_text path returned the number 1 and the bool 1.
 async fn json_as_text_is_text(pool: &Pool) {
     Demo {
         id: Auto::Unset,

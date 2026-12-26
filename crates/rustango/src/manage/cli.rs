@@ -1886,7 +1886,7 @@ impl Cli {
                     .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             }
         }
-        // v0.30.11 — install logging here (the outermost dispatch
+        // Install logging here (the outermost dispatch
         // point) so the WorkerGuard outlives BOTH the runserver
         // future AND the management-verb dispatch path. Installing
         // inside `runserver` would let the guard drop early when
@@ -2243,7 +2243,7 @@ impl Cli {
             return Err("Cli::tenancy() requires the `tenancy` feature".into());
         }
 
-        // v0.38 — `manage::migrate::run` accepts `&Pool` now, so the
+        // `manage::migrate::run` accepts `&Pool` now, so the
         // non-tenancy dispatch path opens through `Pool::connect()`
         // which routes by URL scheme to PG / MySQL / SQLite. This is
         // what makes `cargo run -- migrate` work against a sqlite
@@ -3284,7 +3284,7 @@ impl Default for Cli {
 /// `GET /` for a per-tenant index handler, and merging welcome's
 /// `GET /` triggered axum's "Overlapping method route" panic).
 ///
-/// v0.30.15 — wrap the merge in `catch_unwind` so the conflict
+/// Wrap the merge in `catch_unwind` so the conflict
 /// surfaces as a `tracing::warn!` instead of a process abort.
 /// `Router` implements `UnwindSafe` so the catch is sound; the
 /// fallback returns the original router unchanged.

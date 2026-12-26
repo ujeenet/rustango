@@ -1,4 +1,4 @@
-//! v0.41 — MySQL parity for the tri-dialect audit log helpers.
+//! MySQL parity for the tri-dialect audit log helpers.
 //!
 //! Mirrors `audit_pool_sqlite_live.rs`. Covers:
 //! - `ensure_table` creates the audit table with the MySQL shape

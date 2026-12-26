@@ -1,5 +1,5 @@
 #![cfg(all(feature = "mysql", feature = "jobs-postgres", feature = "testkit"))]
-//! v0.41 — live MySQL parity for the tri-dialect job queue.
+//! Live MySQL parity for the tri-dialect job queue.
 //!
 //! Mirrors `jobs_sqlite_live.rs`. MySQL 8.0+ uses `FOR UPDATE SKIP
 //! LOCKED` for atomic multi-worker pickup (same path as Postgres);

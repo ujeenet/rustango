@@ -170,7 +170,7 @@ async fn admin_form_creates_then_viewset_isolates_per_tenant() {
 
     // 1. Login as alice on acme tenant.
     // GET the form first so the CSRF cookie is seeded and the token
-    // can be echoed back, as a browser does (#1607).
+    // can be echoed back, as a browser does.
     let csrf = {
         let html = client
             .get(format!("http://{BIND}/login"))
@@ -206,7 +206,7 @@ async fn admin_form_creates_then_viewset_isolates_per_tenant() {
     );
 
     // 2. POST the admin create form for cookbook_author. It echoes the
-    // same CSRF token: admin writes check it too (#1713).
+    // same CSRF token: admin writes check it too.
     let create_body = [
         ("name", "ada lovelace"),
         ("email", "ada@example.com"),

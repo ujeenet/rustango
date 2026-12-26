@@ -1,8 +1,8 @@
 //! `ViewSet` and the template views apply the model's global scopes:
-//! a row every `QuerySet` hides is not listed, counted, read or written (#1746).
-//! The ViewSet list follows `default_order` (#2047).
-//! The ViewSet soft-deletes on `DELETE` and hides soft-deleted rows (#1998);
-//! so do the template views (#2082).
+//! a row every `QuerySet` hides is not listed, counted, read or written.
+//! The ViewSet list follows `default_order`.
+//! The ViewSet soft-deletes on `DELETE` and hides soft-deleted rows;
+//! so do the template views.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -764,7 +764,7 @@ async fn memos(pool: &Pool) -> Vec<Memo> {
         .expect("memos")
 }
 
-/// DELETE stamps `deleted_at`, and every action then treats the row as gone (#1998).
+/// DELETE stamps `deleted_at`, and every action then treats the row as gone.
 async fn viewset_soft_deletes_and_hides_deleted_rows(pool: &Pool) {
     let mut pks = Vec::new();
     for tag in ["a", "b"] {
@@ -828,7 +828,7 @@ async fn memo(pool: &Pool, pk: i64) -> Memo {
         .expect("memo row")
 }
 
-/// A request body cannot stamp or clear `deleted_at` (#2074).
+/// A request body cannot stamp or clear `deleted_at`.
 async fn viewset_body_cannot_set_deleted_at(pool: &Pool) {
     let pks = seed_memos(pool, &["a"]).await;
     let uri = format!("/api/memos/{}", pks[0]);
@@ -850,7 +850,7 @@ async fn viewset_body_cannot_set_deleted_at(pool: &Pool) {
     );
 }
 
-/// DeleteView and `delete_selected` soft-delete; the other template views hide the row (#2082).
+/// DeleteView and `delete_selected` soft-delete; the other template views hide the row.
 async fn template_views_soft_delete_and_hide_deleted_rows(pool: &Pool) {
     let pks = seed_memos(pool, &["a", "b", "c"]).await;
     let (status, body) = send(
@@ -948,7 +948,7 @@ async fn viewset_destroy_cascades_into_trashed_children(pool: &Pool) {
     assert_eq!(left, 0, "the books go with their shelf");
 }
 
-/// The list follows the model's `default_order`, ties broken by the PK (#2047).
+/// The list follows the model's `default_order`, ties broken by the PK.
 async fn viewset_lists_in_default_order(pool: &Pool) {
     // Explicit PKs, inserted out of order, so a tie shows the tiebreak.
     for (id, rank) in [(4, 1), (3, 2), (2, 1), (1, 3)] {

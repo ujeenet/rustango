@@ -3,7 +3,7 @@
 //! Five subsystems create their own table on first use — audit, TOTP,
 //! passkeys, API keys, permissions. Each swallowed the failure by
 //! matching `"already exists"` in the error text, which needed the
-//! server to speak English (#1642).
+//! server to speak English.
 //!
 //! **The logged-ERROR symptom is PostgreSQL-only.** A failing
 //! `CREATE TABLE` writes two lines to PG's server log and none to
@@ -60,9 +60,9 @@ fn is_add_column(stmt: &str) -> bool {
 /// `ER_DUP_ENTRY` — a genuinely failed unique index — read as success.
 ///
 /// * **Postgres** delegates to [`crate::sql::is_pg_dup_object_error`],
-///   which also covers the `23505` concurrent-create race (#1458).
+///   which also covers the `23505` concurrent-create race.
 /// * **MySQL** matches `number()`, because its `SQLSTATE`s are far too
-///   coarse: `42000` is also a syntax error and TEXT-in-index (#1646).
+///   coarse: `42000` is also a syntax error and TEXT-in-index.
 ///   Deliberately *not* [`crate::sql::is_mysql_dup_index_error`], which
 ///   matches that catch-all.
 /// * **SQLite** reports nothing usable either way, so it keeps the text
@@ -147,7 +147,7 @@ fn idempotent(stmt: &str, dialect: DialectKind) -> std::borrow::Cow<'_, str> {
 /// policy cannot drift between them.
 ///
 /// FK targets are pinned to the schema the tables are created in, so a
-/// missing target fails instead of binding to another schema (#1645).
+/// missing target fails instead of binding to another schema.
 ///
 /// # Errors
 /// Any driver failure that is not "already exists".
@@ -555,7 +555,7 @@ pub(crate) async fn plan_groups(
         if let Some(SC::AddColumn { table, column }) = group.first() {
             let f = snapshot.table(table).and_then(|t| t.field(column));
             if f.is_some_and(|f| !f.nullable && f.default.is_none() && !f.primary_key) {
-                // An empty table has no rows to fill (#2066).
+                // An empty table has no rows to fill.
                 no_rows = is_empty(pool, table).await?;
                 if !no_rows {
                     let batch = Err("NOT NULL with no default, so rows have no value".to_owned());
@@ -689,7 +689,7 @@ impl FilledTableRetry {
     }
 }
 
-/// The AddColumn of `group` for a SQLite table with rows (#2017): `now()`
+/// The AddColumn of `group` for a SQLite table with rows: `now()`
 /// frozen to the current time, or a UUID column added without its DEFAULT
 /// and backfilled per row. The ORM binds both columns on insert.
 pub(super) fn filled_table_retry(

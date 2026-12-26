@@ -1,5 +1,5 @@
 //! Some ungated CI job must **compile** every test suite, whatever
-//! features gate it (#1572).
+//! features gate it.
 //!
 //! ## The hole this guards
 //!

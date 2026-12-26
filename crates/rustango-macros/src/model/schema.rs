@@ -521,7 +521,7 @@ pub(crate) fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         .unwrap_or(&[]);
     let autocomplete_fields_lits = autocomplete_fields.iter().map(String::as_str);
 
-    // #352 — list_select_related accepts "all" | "none" | "field, field, …".
+    // list_select_related accepts "all" | "none" | "field, field, …".
     let list_select_related_tokens = match admin.list_select_related.as_deref() {
         None | Some("all") => quote!(#root::__rt::core::ListSelectRelated::All),
         Some("none") => quote!(#root::__rt::core::ListSelectRelated::None),
@@ -535,7 +535,7 @@ pub(crate) fn admin_config_tokens(admin: Option<&AdminAttrs>) -> TokenStream2 {
         }
     };
 
-    // #359 — formfield_overrides: parse "field:widget,field2:widget2" into
+    // formfield_overrides: parse "field:widget,field2:widget2" into
     // a Vec<(String, String)>. Empty / unset → no overrides.
     let formfield_pairs: Vec<(&str, &str)> = admin
         .formfield_overrides

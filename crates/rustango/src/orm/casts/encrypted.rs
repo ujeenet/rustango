@@ -1,4 +1,4 @@
-//! `EncryptedString` — the reference [`CastValue`] built-in (#819).
+//! `EncryptedString` — the reference [`CastValue`] built-in.
 //! Encrypts at rest with XChaCha20-Poly1305 (AEAD), key derived from the
 //! `RUSTANGO_SECRET_KEY` environment variable.
 //!

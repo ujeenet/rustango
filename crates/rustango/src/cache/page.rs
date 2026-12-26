@@ -671,7 +671,7 @@ where
             let bytes = match collect_capped(body, MAX_CACHEABLE_BODY_BYTES).await {
                 Ok(Ok(b)) => b,
                 Ok(Err(whole)) => {
-                    // Too large to store: send it all, uncached (#2218).
+                    // Too large to store: send it all, uncached.
                     let mut resp = Response::from_parts(parts, whole);
                     resp.headers_mut()
                         .insert(X_CACHE_STATUS, HeaderValue::from_static("BYPASS"));
@@ -976,7 +976,7 @@ fn bad_query_body() -> Response<Body> {
     resp
 }
 
-/// The first `Vary` token outside the key, if any (#2219).
+/// The first `Vary` token outside the key, if any.
 /// `credentials` count: such requests skip this cache, so every entry
 /// was made without them.
 fn unkeyed_vary(

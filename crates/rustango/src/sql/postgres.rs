@@ -437,7 +437,7 @@ impl Dialect for Postgres {
         true
     }
 
-    /// A renamed column keeps its UNIQUE constraint's old name (#2133).
+    /// A renamed column keeps its UNIQUE constraint's old name.
     fn unique_index_names_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT c.conname::text FROM pg_constraint c \
@@ -509,11 +509,11 @@ impl Dialect for Postgres {
         }
     }
 
-    // #344 — CITextField. Postgres ships the `citext` extension that
+    // CITextField. Postgres ships the `citext` extension that
     // provides a case-insensitive text type; once the extension is
     // installed, a `CITEXT` column compares case-insensitively. Migrations
-    // run `ci_text_extension_sql` before the first CITEXT column (#2240).
-    // In `public`, so every tenant's `search_path` finds it (#2269).
+    // run `ci_text_extension_sql` before the first CITEXT column.
+    // In `public`, so every tenant's `search_path` finds it.
     fn ci_text_type(&self, _max_length: Option<u32>) -> String {
         // CITEXT has no length parameter; `max_length` is advisory.
         "CITEXT".to_owned()
@@ -574,11 +574,11 @@ impl Dialect for Postgres {
                 | "tablespaces"
                 | "json_path"
                 | "json_query"
-                // pgvector similarity search (#824). Requires the
+                // pgvector similarity search. Requires the
                 // `vector` extension to be installed/enabled.
                 | "pgvector"
                 | "vector"
-                // PostGIS geometry columns (#443). Requires the
+                // PostGIS geometry columns. Requires the
                 // `postgis` extension to be installed/enabled.
                 | "postgis"
                 | "geometry"
@@ -595,7 +595,7 @@ impl Dialect for Postgres {
     }
 
     fn null_cast(&self, ty: FieldType) -> Option<&'static str> {
-        // #562 — the PG `null_cast` table was character-identical to
+        // The PG `null_cast` table was character-identical to
         // the trait-default `cast_type` table 14 variants long.
         // Delegate so the canonical token table lives in one place
         // (`Dialect::cast_type` default impl); divergence between
@@ -612,7 +612,7 @@ impl Dialect for Postgres {
     }
 
     /// `bigint LIKE text` has no operator, so a non-text column is
-    /// cast first (#2229, #2263).
+    /// cast first.
     fn like_operand(&self, qualified_col: &str, ty: Option<FieldType>) -> String {
         match ty {
             Some(ty) if ty != FieldType::String => format!("CAST({qualified_col} AS TEXT)"),

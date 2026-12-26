@@ -1,6 +1,6 @@
 //! A purged tenant's media files: listed before its storage goes, deleted
 //! after. The list waits in the purge run's events until the files are gone,
-//! so a purge that stopped in between finds it again (#2569).
+//! so a purge that stopped in between finds it again.
 
 use super::db_identity::DbIdentity;
 use super::decommission::{refuse_twins, Report};

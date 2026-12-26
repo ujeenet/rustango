@@ -722,7 +722,7 @@ pub struct SelectQuery {
     pub compound_offset: Option<i64>,
     /// Aliases of the [`Self::joins`] a typed fetch decodes into the
     /// model's `ForeignKey`s: the `select_related` ones. Other joins
-    /// only filter, order or project into value rows (#2412).
+    /// only filter, order or project into value rows.
     pub select_related: Vec<&'static str>,
     /// Stop the whole statement after this long, on MySQL and MariaDB. SQLite
     /// has no such limit; on Postgres the caller's transaction sets
@@ -1550,7 +1550,7 @@ impl InsertQuery {
     }
 }
 
-/// The one field-limit check behind every INSERT row (#2153).
+/// The one field-limit check behind every INSERT row.
 fn validate_row(
     model: &'static ModelSchema,
     columns: &[&'static str],
@@ -2618,7 +2618,7 @@ impl PartialEq for AggregateQuery {
 }
 
 /// Each block builds one IR struct with `..X::new(..)` from outside the
-/// crate, which only `#[non_exhaustive]` forbids (#1661). Dropping the
+/// crate, which only `#[non_exhaustive]` forbids. Dropping the
 /// attribute makes that block compile, and fail.
 ///
 /// ```compile_fail

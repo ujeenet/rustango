@@ -49,8 +49,8 @@ fn select_model_cols(query: &SelectQuery) -> Vec<TypedCol> {
 }
 
 /// An aggregate's group columns and expressions, then its totals, as projected.
-/// A joined `alias.col` comes back as `alias__col`, typed by the joined model
-/// (#2322). Totals take [`total_type`]'s type; a sized Decimal reads at its
+/// A joined `alias.col` comes back as `alias__col`, typed by the joined model.
+/// Totals take [`total_type`]'s type; a sized Decimal reads at its
 /// scale. A relation aggregate is typed by its child table's column.
 ///
 /// [`total_type`]: crate::core::value_type::total_type
@@ -355,7 +355,7 @@ impl FlatScalar for Option<rust_decimal::Decimal> {
 flat_scalar!(u8, u16, u32, u64);
 
 /// The one place a UUID cell is decoded. MySQL keeps it as `CHAR(36)` text,
-/// and sqlx's `Uuid` there wants 16 raw bytes (#1733).
+/// and sqlx's `Uuid` there wants 16 raw bytes.
 #[doc(hidden)]
 pub struct UuidCell(uuid::Uuid);
 
@@ -580,7 +580,7 @@ mod flat_scalar_tests {
     }
 }
 
-/// Decode column 0, checking NULL first: sqlx-sqlite reads NULL as `0` (#1773).
+/// Decode column 0, checking NULL first: sqlx-sqlite reads NULL as `0`.
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 fn decode_flat<R, U>(row: &R) -> Result<U, sqlx::Error>
 where
@@ -747,7 +747,7 @@ pub fn try_get_flat_sqlite<U>(
     match *row {}
 }
 
-/// Decode a `(K, V)` row, each cell NULL-checked (#1808).
+/// Decode a `(K, V)` row, each cell NULL-checked.
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 fn decode_pair<R, K, V>(row: &R) -> Result<(K, V), sqlx::Error>
 where

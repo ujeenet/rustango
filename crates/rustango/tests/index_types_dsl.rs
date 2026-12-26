@@ -1,4 +1,4 @@
-//! Index access-method DSL (issue #34). Adds `method = "..."` to the
+//! Index access-method DSL. Adds `method = "..."` to the
 //! `#[rustango(index(...))]` attribute and threads it through the
 //! migration snapshot + DDL writer. PG emits `USING <method>`; MySQL
 //! only honours `hash`; SQLite always emits btree (silent fallback).

@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "webhook"))]
-//! Inbound provisioning webhook (#1323).
+//! Inbound provisioning webhook.
 //!
 //! The acceptance list, each one a way this goes wrong in production:
 //! a forged or unsigned delivery is refused; the signature is checked
@@ -388,7 +388,7 @@ async fn two_simultaneous_deliveries_create_one_tenant() {
     }
 
     // One accepted, the rest de-duplicated; the loser of the unique-key
-    // race is a duplicate too, never a 500 (#1933).
+    // race is a duplicate too, never a 500.
     let statuses: Vec<_> = resps.iter().map(|r| r.status()).collect();
     assert_eq!(
         statuses
@@ -430,7 +430,7 @@ async fn two_simultaneous_deliveries_create_one_tenant() {
 }
 
 /// The race, forced: a trigger opens a twin run under the same key
-/// between this delivery's idempotency check and its insert (#1933).
+/// between this delivery's idempotency check and its insert.
 #[tokio::test]
 async fn a_delivery_that_loses_the_key_race_gets_the_twin_run() {
     let holder = tempfile::tempdir().expect("tenants dir");
@@ -611,7 +611,7 @@ async fn age_run(b: &Booted, run_id: i64) {
 }
 
 /// A run left `running` by a dead pod no longer answers every retry with
-/// `duplicate: running` forever; the retry runs again (#1883).
+/// `duplicate: running` forever; the retry runs again.
 #[tokio::test]
 async fn a_retry_after_an_interrupted_run_provisions_again() {
     let holder = tempfile::tempdir().expect("tenants dir");
@@ -723,7 +723,7 @@ async fn half_made_at(b: &Booted, url: &str, slug: &str, key: &str, own: bool) -
 }
 
 /// A retry picks up the tenant its failed run left inactive, instead of
-/// failing on "slug already exists" (#1883).
+/// failing on "slug already exists".
 #[tokio::test]
 async fn a_retry_resumes_the_tenant_a_failed_run_left_behind() {
     let holder = tempfile::tempdir().expect("tenants dir");
@@ -896,7 +896,7 @@ async fn the_console_cannot_activate_a_half_made_tenant() {
     assert!(!orgs[0].active, "the refused edit activated the tenant");
 }
 
-/// Any console edit of an active org unlinks it too (#2292).
+/// Any console edit of an active org unlinks it too.
 #[tokio::test]
 async fn a_retry_does_not_revive_a_tenant_edited_while_active() {
     use rustango::tenancy::org_edit::{apply, OrgPatch};
@@ -916,7 +916,7 @@ async fn a_retry_does_not_revive_a_tenant_edited_while_active() {
     assert!(!orgs[0].active, "a replay revived a suspended tenant");
 }
 
-/// Activated by hand, then deactivated: a replay leaves it suspended (#2292).
+/// Activated by hand, then deactivated: a replay leaves it suspended.
 #[tokio::test]
 async fn a_retry_does_not_revive_a_deactivated_tenant() {
     use rustango::core::Column as _;
@@ -945,7 +945,7 @@ async fn a_retry_does_not_revive_a_deactivated_tenant() {
 }
 
 /// A run left `running` after it activated the org (its close failed) is
-/// unlinked too, so once reaped as failed it cannot revive the org (#2292).
+/// unlinked too, so once reaped as failed it cannot revive the org.
 #[tokio::test]
 async fn a_reaped_run_does_not_revive_a_deactivated_tenant() {
     let holder = tempfile::tempdir().expect("tenants dir");

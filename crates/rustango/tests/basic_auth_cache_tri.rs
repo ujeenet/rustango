@@ -1,4 +1,4 @@
-//! #2617 — a verified HTTP Basic credential skips argon2 for a short
+//! A verified HTTP Basic credential skips argon2 for a short
 //! while, but a password change or a deactivation is never masked.
 
 #![cfg(all(feature = "tenancy", feature = "admin", feature = "testkit"))]

@@ -809,7 +809,7 @@ mod tests {
     }
 
     /// Control must come back from a verb that reached for stdin itself —
-    /// the menu used to deadlock there (#1360).
+    /// the menu used to deadlock there.
     ///
     /// A `Cursor` cannot drive the verb's *own* prompt: `manage_interactive`
     /// reads the process's stdin, which under `cargo test` is not a

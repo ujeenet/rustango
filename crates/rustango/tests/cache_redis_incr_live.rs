@@ -1,4 +1,4 @@
-//! `RedisCache::incr` against a live Redis (#1280).
+//! `RedisCache::incr` against a live Redis.
 //!
 //! The bug: `incr` set the window TTL with `EXPIRE key secs NX`. That
 //! flag is **Redis 7.0+** — on 6.x the server answers `ERR wrong number
@@ -165,7 +165,7 @@ async fn set_forever_ignores_the_default_ttl() {
     assert!(!redis.exists("lapses").await.unwrap());
 }
 
-/// #1677: a sub-second-precision TTL was cut to whole seconds, so a
+/// A sub-second-precision TTL was cut to whole seconds, so a
 /// 2900 ms entry was gone at 2 s while `InMemoryCache` still had it.
 #[tokio::test]
 async fn ttl_keeps_millisecond_precision() {
@@ -189,7 +189,7 @@ async fn ttl_keeps_millisecond_precision() {
     }
 }
 
-/// #2300 — `touch` extends a live key and never recreates a missing one.
+/// `touch` extends a live key and never recreates a missing one.
 #[tokio::test]
 async fn touch_extends_only_live_keys() {
     let _g = live_lock().lock().await;

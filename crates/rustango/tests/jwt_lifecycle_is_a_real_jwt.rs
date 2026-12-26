@@ -1,4 +1,4 @@
-//! `JwtLifecycle` issues actual JWTs (#1397).
+//! `JwtLifecycle` issues actual JWTs.
 //!
 //! It used to emit `base64url(payload).base64url(signature)` — two
 //! segments, no JOSE header, no `alg`, signed over the payload alone.

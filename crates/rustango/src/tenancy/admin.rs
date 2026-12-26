@@ -480,7 +480,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
         // Built once: each request brings its own pool, perms and branding.
         let admin_router = crate::admin::per_request_router(&routes.audit_url);
 
-        // CSRF on every tenant admin write (#1713): tenant hosts are
+        // CSRF on every tenant admin write: tenant hosts are
         // same-site, so `SameSite=Lax` lets `t02` post to `t01`. Same
         // pair as the console: the layer checks token and Origin, and
         // inside it `csrf_context` sets the token every form renders.
@@ -560,7 +560,7 @@ async fn handle_request<DB: TenantDb>(
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
 ) -> Response {
-    // v0.38 — `registry_url` is unused now that schema-mode pool
+    // `registry_url` is unused now that schema-mode pool
     // construction lives on `TenantPools<Postgres>::scoped_pool`.
     // Kept in the signature so the published `TenantAdminBuilder::new`
     // contract is unchanged.
@@ -583,8 +583,8 @@ async fn handle_request<DB: TenantDb>(
         Err(e) => return TenantRejection::page("tenancy::admin::resolve", e),
     };
 
-    // A path-prefix tenant's admin lives under its prefix (#2059).
-    // Cookies are scoped the same way, so they keep apart too (#2098).
+    // A path-prefix tenant's admin lives under its prefix.
+    // Cookies are scoped the same way, so they keep apart too.
     let cookie_path = super::routes::cookie_path(&org, parts.uri.path());
     let prefixed;
     let routes = if cookie_path == "/" {
@@ -855,7 +855,7 @@ async fn handle_request<DB: TenantDb>(
             .await;
             return logout_response(routes, cookie_path);
         }
-        // v0.27.8 (#78) — end-impersonation routes. Recognized
+        // v0.27.8 — end-impersonation routes. Recognized
         // both with and without the configurable admin prefix
         // because the form action template emits the full path
         // (`{{ admin_prefix }}/__end-impersonation`) but a
@@ -887,7 +887,7 @@ async fn handle_request<DB: TenantDb>(
             }
         }
 
-        // v0.28.2 (#77) — self-serve change-password page. Lives
+        // v0.28.2 — self-serve change-password page. Lives
         // outside `admin_url` so the prefix-strip logic below
         // doesn't rewrite the path before we get here. Requires
         // an authenticated session (handled above) — anonymous
@@ -1085,7 +1085,7 @@ async fn handle_request<DB: TenantDb>(
 enum SessionCheck {
     Authenticated {
         actor: SessionActor,
-        /// The cookie's issued-at, so logout's cut-off covers it (#1855).
+        /// The cookie's issued-at, so logout's cut-off covers it.
         iat: i64,
     },
     Anonymous,
@@ -1093,7 +1093,7 @@ enum SessionCheck {
 }
 
 /// Who a live session acts as. An impersonating operator is named by id
-/// only: a tenant user can take any username (#2110).
+/// only: a tenant user can take any username.
 #[derive(Debug)]
 enum SessionActor {
     User {
@@ -1101,12 +1101,12 @@ enum SessionActor {
         id: i64,
         username: String,
         is_superuser: bool,
-        /// The user's cut-off, for logout (#1855).
+        /// The user's cut-off, for logout.
         sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
         /// When this session expires, Unix seconds.
         exp: i64,
     },
-    /// An operator from the console's "Open admin as superuser" (#78).
+    /// An operator from the console's "Open admin as superuser".
     Operator { id: i64 },
 }
 
@@ -1367,7 +1367,7 @@ async fn login_form(
     ctx.insert("theme_mode", theme_mode);
     let brand_css = super::branding::build_brand_css(org);
     ctx.insert("brand_css", &brand_css);
-    // v0.28.0 (#74) — login form action / static asset paths
+    // v0.28.0 — login form action / static asset paths
     // come from RouteConfig so apps can flip to /login etc.
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
@@ -1415,14 +1415,14 @@ async fn login_form(
         }
     }
     // Seed the double-submit CSRF token so the first GET already
-    // carries one; without it the first POST would always fail
-    // (#1607). The cookie rides on this response.
+    // carries one; without it the first POST would always fail.
+    // The cookie rides on this response.
     // Under `build()` the request's token (and its cookie) comes from
-    // `csrf_context`; minting a second one here would not match (#1713).
+    // `csrf_context`; minting a second one here would not match.
     #[cfg(feature = "csrf")]
     let set_cookie = seed_csrf(&mut ctx, headers, extensions);
 
-    // v0.27.5 — log render errors instead of silently rendering an
+    // Log render errors instead of silently rendering an
     // empty body. The previous `unwrap_or_default()` hid a real
     // template-include resolution bug from the operator.
     ctx.insert(
@@ -1497,7 +1497,7 @@ async fn login_submit(
     };
     let next = tenant_next(form.next.as_deref(), routes, cookie_path);
 
-    // Login CSRF (#1607): reject before the user lookup, so a forged
+    // Login CSRF: reject before the user lookup, so a forged
     // POST costs nothing and cannot probe usernames by timing.
     // `SameSite=Lax` does not cover this — login CSRF sets a *new*
     // session rather than replaying an existing one, which is what
@@ -1515,7 +1515,7 @@ async fn login_submit(
     let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
-    // Rate limits and the account lock, before the lookup (#1609).
+    // Rate limits and the account lock, before the lookup.
     let scope = crate::auth::login_throttle::LoginScope::Tenant(tenant);
     let mut attempt = match door.begin(&scope, &ip, &form.username).await {
         Ok(a) => a,
@@ -1828,7 +1828,7 @@ fn extract_token_param(query: &str) -> Option<String> {
 }
 
 /// Revoke the request's impersonation cookie, if it is one; the
-/// operator stays signed in to the console (#2038).
+/// operator stays signed in to the console.
 async fn end_impersonation_session(headers: &HeaderMap, cfg: &TenantSessionConfig, org: &Org) {
     let (Some(value), Some(tenant)) = (
         read_cookie(headers, tenant_console::COOKIE_NAME),
@@ -1885,7 +1885,7 @@ fn end_impersonation_response(cookie_path: &str, apex: &super::server::LinkApex)
     resp
 }
 
-// ---------- v0.28.2 (#77) self-serve change password ----------
+// ---------- v0.28.2 self-serve change password ----------
 
 #[derive(serde::Deserialize)]
 struct ChangePasswordSubmitForm {
@@ -2222,7 +2222,7 @@ async fn change_password_submit(
             return crate::auth::login_throttle::LoginRefused::Busy.into_response();
         }
         Err(e) => {
-            // The hasher's text stays in the log, not the redirect URL (#2021).
+            // The hasher's text stays in the log, not the redirect URL.
             warn!(target: "rustango::tenancy::admin", error = %e, "change-password hash");
             return redir_err("Could not update the password; please try again.");
         }
@@ -2410,7 +2410,7 @@ fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     crate::http::cookies::cookie_from_headers(headers, name).map(str::to_owned)
 }
 
-// The crate's one query-value encoder (#1663); it also escapes `/`.
+// The crate's one query-value encoder; it also escapes `/`.
 use crate::http::url_codec::url_encode as urlencoding_lite;
 
 // Percent-decoder consolidated into [`crate::http::url_codec`] — same
@@ -2511,7 +2511,7 @@ fn inner_admin_state(
     let logout_url = routes.logout_url.as_str();
     let audit_url = routes.audit_url.as_str();
     let static_url = routes.static_url.as_str();
-    // v0.27.7 — `tenant_mode()` filters registry-scoped models
+    // `tenant_mode()` filters registry-scoped models
     // (Org / Operator) out of the sidebar / index so the tenant
     // admin can't surface cross-tenant data.
     let mut builder = crate::admin::Builder::new(pool)
@@ -2519,7 +2519,7 @@ fn inner_admin_state(
         .tenant(org)
         // The tenancy session layer gates every route of this admin.
         .gated_upstream()
-        // v0.28.0 (#74) — pass the configurable admin prefix
+        // v0.28.0 — pass the configurable admin prefix
         // through to the inner admin's chrome_context so
         // template hrefs resolve correctly under any mount.
         .admin_prefix(admin_url_prefix)
@@ -2528,16 +2528,16 @@ fn inner_admin_state(
         // (`/audit`) since v0.29 #85; legacy (`/__audit`)
         // available via `RouteConfig::legacy()`.
         .audit_url(audit_url)
-        // v0.30.19 — pass the framework's static-asset URL so
+        // Pass the framework's static-asset URL so
         // admin templates can resolve the favicon link.
         .static_url(static_url)
-        // v0.28.2 (#77) — surface the self-serve change-password
+        // v0.28.2 — surface the self-serve change-password
         // page in the sidebar.
         .change_password_url(change_password_url)
         // Sidebar Logout posts here (the tenancy-layer logout route),
         // not the bare admin's `{prefix}/logout` which isn't mounted.
         .logout_url(logout_url);
-    // v0.27.8 (#78) — propagate the impersonation flag so chrome
+    // v0.27.8 — propagate the impersonation flag so chrome
     // renders the banner + audit-log emit picks it up.
     if let Some(operator_id) = impersonated_by {
         builder = builder.impersonated_by(operator_id);
@@ -2648,7 +2648,7 @@ async fn serve_brand_asset(slug: &str, filename: &str, brand_storage: &BoxedStor
         .await
 }
 
-/// A resolver failure is a 500 whose body withholds the driver text (#1684).
+/// A resolver failure is a 500 whose body withholds the driver text.
 #[cfg(all(test, feature = "sqlite"))]
 mod resolver_error_tests {
     use super::*;
@@ -2972,7 +2972,7 @@ mod sanitize_next_tests {
     }
 }
 
-/// #1627 — the tenant admin is gated by the tenancy session layer, so
+/// The tenant admin is gated by the tenancy session layer, so
 /// building it must not raise `check --deploy`'s ungated warning.
 #[cfg(all(test, feature = "sqlite"))]
 mod ungated_flag_tests {

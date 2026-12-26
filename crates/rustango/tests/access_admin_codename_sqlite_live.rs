@@ -1,7 +1,7 @@
 #![allow(irrefutable_let_patterns)] // Pool is single-variant under sqlite-only builds.
 //! Live SQLite regression for the `auth.access_admin` reserved
 //! codename + the `permission_required` gate's underlying perm
-//! resolution. Closes #311.
+//! resolution.
 //!
 //! Exercises:
 //!   1. `seed_reserved_codename` inserts a `rustango_permissions`

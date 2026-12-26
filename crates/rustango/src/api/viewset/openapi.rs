@@ -360,7 +360,7 @@ impl ViewSet {
         //
         // The ViewSet has served QUERY since #1112 and the spec never
         // mentioned it, so every generated SDK, gateway and contract
-        // test was blind to it (#1401).
+        // test was blind to it.
         #[cfg(feature = "admin")]
         if self.openapi_query {
             // `parse_query_body_params` collapses the body to
@@ -552,7 +552,7 @@ impl ViewSet {
     }
 
     /// The body a write accepts, from the same field set the handlers
-    /// read: no server-set columns, `required` only where absence is a 400 (#1922).
+    /// read: no server-set columns, `required` only where absence is a 400.
     fn request_schema(&self, body: Body) -> Schema {
         let kind = match body {
             Body::Create => WriteKind::Insert,
@@ -589,7 +589,7 @@ impl ViewSet {
                 .description(format!("Lookup field ({name})"));
         }
         // The parameter must be spelled the same as the route capture, which
-        // `ViewSet::pk_param` can rename (#1194) — otherwise the generated
+        // `ViewSet::pk_param` can rename — otherwise the generated
         // spec documents a path variable the server never binds.
         Parameter::path(self.pk_param_name(), schema).description(format!("Primary key ({name})"))
     }
@@ -784,7 +784,7 @@ pub(super) fn field_type_to_schema(t: FieldType) -> Schema {
             s.format = Some("hex".into());
             s
         }
-        // #341 — PG array column: `type: array` with element-typed items.
+        // PG array column: `type: array` with element-typed items.
         FieldType::Array(elem) => {
             use crate::core::ArrayElem;
             let items = match elem {
@@ -794,19 +794,19 @@ pub(super) fn field_type_to_schema(t: FieldType) -> Schema {
             };
             Schema::array_of(items)
         }
-        // #343 — PG range column: serialized as a range-literal string
+        // PG range column: serialized as a range-literal string
         // (`"[1,10)"`), so a `string` schema is the honest shape.
         FieldType::Range(_) => Schema::string(),
-        // #342 — PG hstore: a string→string map → `object` with
+        // PG hstore: a string→string map → `object` with
         // string-typed additionalProperties.
         FieldType::HStore => Schema {
             type_: Some("object".into()),
             additional_properties: Some(Box::new(Schema::string())),
             ..Default::default()
         },
-        // #824 — pgvector embedding: a JSON array of numbers.
+        // Pgvector embedding: a JSON array of numbers.
         FieldType::Vector(_) => Schema::array_of(Schema::number()),
-        // #443 — PostGIS Point: a JSON object `{ x, y, srid }`.
+        // PostGIS Point: a JSON object `{ x, y, srid }`.
         FieldType::Geometry(_) => {
             <crate::sql::Point as crate::api::openapi::OpenApiSchema>::openapi_schema()
         }
@@ -1257,7 +1257,7 @@ mod tests {
         assert!(!has(item.get.as_ref(), "429"));
     }
 
-    /// #2164: create and update map a unique violation to 409.
+    /// Create and update map a unique violation to 409.
     #[test]
     fn writes_list_the_conflict_response() {
         let paths = vs().openapi_paths("/api/posts", "Post");
@@ -1280,7 +1280,7 @@ mod tests {
         assert!(v["responses"]["409"].is_object(), "DELETE: {v}");
     }
 
-    /// #2207: PUT/PATCH answer 400 and 204, and create a bare 201, as the handlers do.
+    /// PUT/PATCH answer 400 and 204, and create a bare 201, as the handlers do.
     #[test]
     fn writes_list_every_status_the_handlers_return() {
         let paths = vs().openapi_paths("/api/posts", "Post");
@@ -1311,7 +1311,7 @@ mod tests {
         }
     }
 
-    /// #1922: the item schema as a request body required the `Auto` id
+    /// The item schema as a request body required the `Auto` id
     /// and made PATCH require every field.
     #[test]
     fn write_bodies_leave_out_the_auto_id_and_patch_requires_nothing() {
@@ -1518,7 +1518,7 @@ mod tests {
         assert_eq!(snake("post"), "post");
     }
 
-    /// #1401 — the ViewSet has mounted QUERY since #1112 and the spec
+    /// The ViewSet has mounted QUERY since #1112 and the spec
     /// never said so, so no generated client could reach it.
     /// The default must stay 3.1.0-compatible: the QUERY operation is
     /// opt-in because emitting it forces the whole document to 3.2.0,

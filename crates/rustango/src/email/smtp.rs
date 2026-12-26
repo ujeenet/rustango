@@ -1,4 +1,4 @@
-//! Production SMTP mailer — issue #48.
+//! Production SMTP mailer.
 //!
 //! Gated behind the `email-smtp` feature so default builds don't pull
 //! in `lettre` + `rustls` + the rest of the SMTP transport stack.
@@ -67,7 +67,7 @@ impl TlsMode {
 
     /// Strict form for `[mail].smtp_tls`: `none`, `starttls` or `implicit`
     /// (plus `plain` / `off` / `smtps`). `tls` is refused: it reads as
-    /// STARTTLS but meant implicit TLS (#1923).
+    /// STARTTLS but meant implicit TLS.
     ///
     /// # Errors
     /// [`MailError::Config`] for `tls` or an unknown value.
@@ -372,7 +372,7 @@ const RESERVED_HEADERS: &[&str] = &[
     "content-transfer-encoding",
 ];
 
-/// One `Email.headers` entry as a raw lettre header (#1923).
+/// One `Email.headers` entry as a raw lettre header.
 fn custom_header(name: &str, value: &str) -> Result<HeaderValue, MailError> {
     if RESERVED_HEADERS
         .iter()

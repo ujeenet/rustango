@@ -284,7 +284,7 @@ pub fn create_constraints_sql_with_dialect(
 /// The name of the UNIQUE constraint on `table.column`, at most 63 bytes.
 ///
 /// PostgreSQL's own `makeObjectName` rule, so it matches the name PG gave
-/// tables created with a bare inline `UNIQUE` (#1880).
+/// tables created with a bare inline `UNIQUE`.
 #[must_use]
 pub fn unique_constraint_name(table: &str, column: &str) -> String {
     const LABEL: &str = "key";
@@ -328,7 +328,7 @@ pub(crate) fn unique_clause(dialect: &dyn Dialect, table: &str, column: &str) ->
     )
 }
 
-/// Refuse an FK action `dialect` would accept and not enforce (#1573):
+/// Refuse an FK action `dialect` would accept and not enforce:
 /// the `String`/`Vec<String>` renderers above cannot return the error.
 pub(crate) fn check_on_delete(dialect: &dyn Dialect, model: &ModelSchema) -> Result<(), String> {
     if dialect.supports_on_delete_set_default() {
@@ -528,7 +528,7 @@ fn is_ci_text(field: &FieldSchema) -> bool {
     field.case_insensitive && matches!(field.ty, FieldType::String)
 }
 
-/// The extension `models` need before their CITEXT columns, if any (#2271).
+/// The extension `models` need before their CITEXT columns, if any.
 pub(crate) fn ci_text_extension_sql(
     dialect: &dyn Dialect,
     models: &[&ModelSchema],
@@ -919,7 +919,7 @@ mod tests {
         );
     }
 
-    /// The names PostgreSQL 16 picked for a bare inline `UNIQUE` (#1880).
+    /// The names PostgreSQL 16 picked for a bare inline `UNIQUE`.
     #[test]
     fn unique_constraint_name_matches_postgres() {
         assert_eq!(unique_constraint_name("post", "slug"), "post_slug_key");

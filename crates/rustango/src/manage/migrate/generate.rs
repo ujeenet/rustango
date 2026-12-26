@@ -9,7 +9,7 @@ use super::*;
 /// Most emit a **type** (`make:viewset Widget` → `struct WidgetViewSet`), so
 /// PascalCase is the right rule. `make:test` emits a **file of test functions**
 /// — `tests/post_smoke.rs` — where snake_case is the Rust convention and the
-/// name `docs/manage.md` itself documents (#1214).
+/// name `docs/manage.md` itself documents.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NameShape {
     /// PascalCase, e.g. `PostViewSet`.
@@ -92,7 +92,7 @@ pub(super) fn parse_name_and_model_as(
         }
         _ => {}
     }
-    // The file becomes `pub mod <snake>;`: `pub mod type;` does not parse (#1913).
+    // The file becomes `pub mod <snake>;`: `pub mod type;` does not parse.
     let module = pascal_to_snake(&name);
     if name == "Self" || crate::migrate::scaffold::is_reserved_module_name(&module) {
         return Err(MigrateError::Validation(format!(
@@ -349,7 +349,7 @@ pub(super) fn make_viewset_cmd<W: Write>(
     has_feature: impl Fn(&str) -> bool,
 ) -> Result<(), MigrateError> {
     // Tenancy projects need a different scaffold shape — the
-    // single-pool `#[derive(ViewSet)]` is fatal for them (#80) — so
+    // single-pool `#[derive(ViewSet)]` is fatal for them — so
     // this command toggles between two templates. Resolution order:
     //
     //   1. `--no-tenant` flag → pool template (escape hatch when
@@ -595,7 +595,7 @@ pub struct {name};
 
 /// Template emitted by `make:viewset <Name> --tenant`. Uses the
 /// runtime-built `ViewSet::for_model(...).tenant_router(...)` shape
-/// (#80) so each request resolves the per-tenant connection via the
+///  so each request resolves the per-tenant connection via the
 /// `Tenant` extractor instead of capturing a single pool at mount
 /// time. Required for tenancy projects.
 ///
@@ -627,7 +627,7 @@ pub(super) fn viewset_template_tenant(
 //! `{crate_root}::tenancy::extractors::Tenant`, so the same `router()` serves
 //! every tenant under their own subdomain / schema / database.
 //!
-//! Since v0.30 (#80), `tenant_router` carries the full static-router
+//! Since v0.30, `tenant_router` carries the full static-router
 //! builder chain — filter_fields / search_fields / ordering /
 //! page_size / permissions_for_model all work in tenant mode too.
 
@@ -765,7 +765,7 @@ pub(super) fn package_name_from_cargo_toml(src: &str) -> Option<String> {
 
 /// `manage make:api_routes <app> [--tenant]` — emit
 /// `src/<app>/api_routes.rs`, the per-app composer that merges
-/// every viewset's router into a single `Router<()>` (#82).
+/// every viewset's router into a single `Router<()>`.
 ///
 /// Mirrors the working pattern in tango/src/regions/api_routes.rs:
 /// each per-model file under `viewsets/` exposes a router fn, and
@@ -1069,7 +1069,7 @@ pub struct {name} {{
     write_generated(w, &format!("{snake}.rs"), body)
 }
 
-/// Scaffold a real [`crate::jobs::Job`] (#1455).
+/// Scaffold a real [`crate::jobs::Job`].
 ///
 /// This verb used to emit a struct holding a `PgPool` with an inherent
 /// `run(self: Arc<Self>)` and a comment wiring it to
@@ -1137,7 +1137,7 @@ impl Job for {name} {{
     write_generated(w, &format!("{snake}.rs"), body)
 }
 
-/// Scaffold a fixed-interval scheduler task (#1455).
+/// Scaffold a fixed-interval scheduler task.
 ///
 /// This is the shape `make:job` used to emit, under the name it should
 /// always have had — and routed through `sql::Pool` rather than the
@@ -1197,7 +1197,7 @@ impl {name} {{
 /// is what `docker stop`, Kubernetes and systemd actually send — so the
 /// drain never runs, the container is `SIGKILL`ed after its grace period,
 /// and in-flight jobs are lost with nothing logged. `shutdown_signal()`
-/// takes both (#1409). Encoding that once is the whole point of this
+/// takes both. Encoding that once is the whole point of this
 /// verb.
 pub(super) fn make_worker_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
     let (name, _, crate_root) = parse_name_and_model(args)?;
@@ -1377,7 +1377,7 @@ pub async fn {snake}(req: Request<Body>, next: Next) -> Response<Body> {{
 }
 
 pub(super) fn make_test_cmd<W: Write>(args: &[String], w: &mut W) -> Result<(), MigrateError> {
-    // Identifier, not type name (#1214). `docs/manage.md` documents
+    // Identifier, not type name. `docs/manage.md` documents
     // `make:test post_smoke`, and that invocation used to be rejected — a test
     // file holds `#[test] fn`s, and `fn PostSmoke()` would warn under
     // `non_snake_case`. `PostSmoke` still works and still lands on
@@ -1397,7 +1397,7 @@ fn app() -> Router {{
     // This test touches no database. As soon as it does — the moment
     // `app()` opens a pool from the environment — uncomment this. A test
     // in `tests/` is its own crate and never runs `main`, so nothing has
-    // loaded `.env` for it and the variables read as unset (#1299).
+    // loaded `.env` for it and the variables read as unset.
     // {crate_root}::env::load_dotenv();
 
     Router::new().route("/hello", get(|| async {{ "hi" }}))

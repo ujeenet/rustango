@@ -1,5 +1,5 @@
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
-//! Squash reconciliation on live MySQL (#1167).
+//! Squash reconciliation on live MySQL.
 //!
 //! Reads `MYSQL_TEST_URL`; skips silently when unset. MySQL is the strict
 //! dialect here — a re-run `CREATE TABLE` fails with error 1050 — so this is
@@ -152,7 +152,7 @@ async fn squash_reconciles_on_mysql_without_colliding() {
     println!("MySQL squash reconcile OK");
 }
 
-/// `migrate <target>` must reconcile a squash too, not re-CREATE (#2243).
+/// `migrate <target>` must reconcile a squash too, not re-CREATE.
 #[tokio::test]
 async fn migrate_to_reconciles_a_squash_on_mysql() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {

@@ -1,5 +1,5 @@
 //! `auto_now_add` on `SQLite` must store a timestamp that a Rust-bound
-//! `DateTime<Utc>` can be compared against (#1464).
+//! `DateTime<Utc>` can be compared against.
 //!
 //! The column is written by `SQLite`'s own `CURRENT_TIMESTAMP`, because
 //! `auto_now_add` requires `Auto<..>` so the macro skips the column on

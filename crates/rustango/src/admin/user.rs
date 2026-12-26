@@ -87,7 +87,7 @@ pub struct AdminUser {
     #[rustango(verbose_name = "Joined at")]
     pub(crate) joined_at: Auto<chrono::DateTime<chrono::Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
-    /// every device (#1855).
+    /// every device.
     #[rustango(
         help_text = "Set on logout. Security: sessions issued at or before it are refused on every device."
     )]

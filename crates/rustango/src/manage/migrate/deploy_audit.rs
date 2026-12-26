@@ -16,7 +16,7 @@ pub(crate) struct DeployAuditEnv {
     pub database_style_conflict: Option<String>,
     pub apex_domain: ApexDomain,
     pub bind: Option<String>,
-    /// An admin was built without session auth (#1627).
+    /// An admin was built without session auth.
     pub ungated_admin: bool,
     /// `RUSTANGO_DISCLOSE_ERRORS` is on: 5xx bodies carry driver errors and SQL.
     pub disclose_errors: bool,
@@ -101,7 +101,7 @@ pub(super) const SIGNED_BY_SESSION_SECRET: &str = "session cookies and JWTs";
 /// var (`SECRET_KEY` — never read by the framework). The
 /// framework reads `RUSTANGO_SESSION_SECRET` for HMAC-signing
 /// the operator-console + tenant-admin cookies AND the JWT
-/// payloads issued by `auth_routes::JwtAuth` (#81). Same key
+/// payloads issued by `auth_routes::JwtAuth`. Same key
 /// covers both surfaces.
 pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindings) {
     if env.ungated_admin {
@@ -165,7 +165,7 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
             );
         }
         // Decode it the way the runtime does, rather than measuring the
-        // encoded string (#1396). A 32-character base64 secret is 24
+        // encoded string. A 32-character base64 secret is 24
         // bytes of key: the old `s.len() >= 32` reported "length OK" for
         // a value the cookie layer then refused, so a green check meant
         // nothing about whether the app would come up with sessions.
@@ -232,7 +232,7 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
     }
 }
 
-/// Login security state that each replica keeps to itself (#1534).
+/// Login security state that each replica keeps to itself.
 #[cfg(feature = "cache")]
 pub(crate) fn login_store_audit(
     lockout: &crate::auth::account_lockout::Lockout,
@@ -531,7 +531,7 @@ pub fn settings_audit_check(
         );
     }
 
-    // Empty list = same-host only (#1529); a cross-host SPA's POSTs get 403.
+    // Empty list = same-host only; a cross-host SPA's POSTs get 403.
     if settings.security.csrf_trusted_origins.is_empty() {
         out.info.push(
             "[security] csrf_trusted_origins = [] in prod tier — the CSRF Origin check accepts \
@@ -601,7 +601,7 @@ pub fn settings_audit_check(
         );
     }
 
-    // [routes] legacy_preset = true is a deliberate choice (#85) but
+    // [routes] legacy_preset = true is a deliberate choice but
     // worth surfacing in audit output so operators rationalize the
     // `/__admin` shape against the current default.
     if matches!(settings.routes.legacy_preset, Some(true)) {
@@ -678,7 +678,7 @@ pub fn settings_audit_check(
         }
     }
 
-    // [mcp] deploy audit (#1099) — only when the MCP server is compiled in.
+    // [mcp] deploy audit — only when the MCP server is compiled in.
     // The agent-token HMAC key (RUSTANGO_SESSION_SECRET) is already audited in
     // the env pass; here we flag MCP-specific config that affects access.
     if crate::config::Settings::detected_features()

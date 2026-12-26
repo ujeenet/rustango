@@ -720,7 +720,7 @@ fn search_alone_emits_or_chain_with_one_param_per_column() {
     let mut q = empty_select();
     q.search = Some(SearchClause::new(vec!["name", "is_active"], "ali"));
     let stmt = pg().compile_select(&q).unwrap();
-    // #438 — one param + placeholder per column instead of one shared
+    // One param + placeholder per column instead of one shared
     // `$1` repeated. Lets MySQL/SQLite (positional `?`) round-trip
     // multi-column search; PG accepts either shape and the new one is
     // a hair more explicit. #2229 — the bool column is cast to text.
@@ -779,7 +779,7 @@ fn empty_search_query_emits_no_clause() {
     assert!(stmt.params().is_empty());
 }
 
-/// A query with no column to search matches nothing (#2391).
+/// A query with no column to search matches nothing.
 #[test]
 fn empty_search_columns_match_nothing() {
     let mut q = empty_select();

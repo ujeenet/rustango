@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use super::fk_choices::FkWidget;
 use crate::core::{FieldSchema, FieldType};
 
-/// Escape for HTML body or attribute context: the crate's one escaper (#1663).
+/// Escape for HTML body or attribute context: the crate's one escaper.
 pub(crate) use crate::text::html_escape as escape;
 
 /// Parse a form-payload string into a typed [`serde_json::Value`]
@@ -178,7 +178,7 @@ pub(crate) fn render_gfk_select(
 /// Delegates to [`render_input_with_widget`] with no widget override.
 /// Call sites that have an [`AdminConfig`](crate::core::AdminConfig)
 /// in scope should use [`render_input_with_widget`] directly and pass
-/// the override (#359) so per-model `formfield_overrides` apply.
+/// the override so per-model `formfield_overrides` apply.
 #[cfg(any(test, feature = "tenancy"))]
 pub(crate) fn render_input(field: &FieldSchema, value: &str, pk_locked: bool) -> String {
     render_input_with_widget(field, value, pk_locked, None)
@@ -461,7 +461,7 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
         FieldType::Binary => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" pattern="[0-9a-f]*" inputmode="latin"{readonly} class="mono">"#
         ),
-        // #341 — PG array: comma-separated text input (the form parser
+        // PG array: comma-separated text input (the form parser
         // splits on `,`). Placeholder hints the expected shape.
         // A line break inside an element needs more than one line.
         FieldType::Array(_) if value.contains(['\r', '\n']) => {
@@ -470,19 +470,19 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
         FieldType::Array(_) => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" placeholder="comma, separated, values"{required}{readonly}>"#
         ),
-        // #343 — PG range: a range-literal text input (`[lower,upper)`).
+        // PG range: a range-literal text input (`[lower,upper)`).
         FieldType::Range(_) => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" placeholder="[lower,upper)"{required}{readonly}>"#
         ),
-        // #342 — PG hstore: a JSON-object text input (`{{"k":"v"}}`).
+        // PG hstore: a JSON-object text input (`{{"k":"v"}}`).
         FieldType::HStore => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" placeholder="{{&quot;key&quot;: &quot;value&quot;}}"{required}{readonly}>"#
         ),
-        // #824 — pgvector: a JSON-array text input (`[0.1, 0.2, ...]`).
+        // pgvector: a JSON-array text input (`[0.1, 0.2, ...]`).
         FieldType::Vector(_) => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" placeholder="[0.1, 0.2, ...]"{required}{readonly}>"#
         ),
-        // #443 — PostGIS Point: a JSON-object text input (`{{"x":..,"y":..}}`).
+        // PostGIS Point: a JSON-object text input (`{{"x":..,"y":..}}`).
         FieldType::Geometry(_) => format!(
             r#"<input type="text" name="{name}" id="{name}" value="{val}" placeholder="{{&quot;x&quot;: 0, &quot;y&quot;: 0, &quot;srid&quot;: 4326}}"{required}{readonly}>"#
         ),
@@ -499,7 +499,7 @@ fn lossless_widget<'w>(widget: &'w str, value: &str) -> &'w str {
     }
 }
 
-/// Render the named built-in widget override (#359). Returns `None`
+/// Render the named built-in widget override. Returns `None`
 /// when the widget name is unknown OR is incompatible with the
 /// field's [`FieldType`] (e.g. `"color"` applied to an integer),
 /// signaling the caller to fall through to
@@ -736,21 +736,21 @@ pub(crate) fn render_value_json(row: &serde_json::Value, field: &FieldSchema) ->
         FieldType::Json => serde_json::to_string(v)
             .map(|s| format!(r#"<span class="cell-json">{}</span>"#, escape(&s)))
             .unwrap_or_default(),
-        // #341 — PG array: compact JSON form in the list cell.
+        // PG array: compact JSON form in the list cell.
         FieldType::Array(_) => serde_json::to_string(v)
             .map(|s| escape(&s))
             .unwrap_or_default(),
-        // #343 — PG range: literal string in the list cell.
+        // PG range: literal string in the list cell.
         FieldType::Range(_) => escape(v.as_str().unwrap_or("")),
-        // #342 — PG hstore: compact JSON object in the list cell.
+        // PG hstore: compact JSON object in the list cell.
         FieldType::HStore => serde_json::to_string(v)
             .map(|s| escape(&s))
             .unwrap_or_default(),
-        // #824 — pgvector: compact JSON array in the list cell.
+        // pgvector: compact JSON array in the list cell.
         FieldType::Vector(_) => serde_json::to_string(v)
             .map(|s| escape(&s))
             .unwrap_or_default(),
-        // #443 — PostGIS Point: compact JSON object in the list cell.
+        // PostGIS Point: compact JSON object in the list cell.
         FieldType::Geometry(_) => serde_json::to_string(v)
             .map(|s| escape(&s))
             .unwrap_or_default(),
@@ -824,15 +824,15 @@ pub(crate) fn read_joined_value_as_html_json(
             }
         }),
         FieldType::Json => None,
-        // #341 — arrays aren't a meaningful select_related join target.
+        // Arrays aren't a meaningful select_related join target.
         FieldType::Array(_) => None,
-        // #343 — ranges aren't a meaningful select_related join target.
+        // Ranges aren't a meaningful select_related join target.
         FieldType::Range(_) => None,
-        // #342 — hstore isn't a meaningful select_related join target.
+        // Hstore isn't a meaningful select_related join target.
         FieldType::HStore => None,
-        // #824 — vector isn't a meaningful select_related join target.
+        // Vector isn't a meaningful select_related join target.
         FieldType::Vector(_) => None,
-        // #443 — geometry isn't a meaningful select_related join target.
+        // Geometry isn't a meaningful select_related join target.
         FieldType::Geometry(_) => None,
     };
     text.map(|s| escape(&s))
@@ -1044,7 +1044,7 @@ mod tests {
         );
     }
 
-    /// A `1`/`0` bool checks and unchecks the box like `true`/`false` (#1730).
+    /// A `1`/`0` bool checks and unchecks the box like `true`/`false`.
     #[test]
     fn integer_bool_renders_as_a_checkbox_value() {
         let f = field("flag", "flag", FieldType::Bool);
@@ -1059,7 +1059,7 @@ mod tests {
         assert!(render_value_json(&json!({ "flag": 1 }), &f).contains("yes"));
     }
 
-    /// Joined and JSON-read bool cells turn `1`/`0` into `true`/`false` (#1730).
+    /// Joined and JSON-read bool cells turn `1`/`0` into `true`/`false`.
     #[test]
     fn integer_bool_reads_as_a_bool_in_joined_and_json_cells() {
         let f = field("flag", "flag", FieldType::Bool);
@@ -1179,7 +1179,7 @@ mod tests {
         assert!(!html.contains("<b>"));
     }
 
-    /// A locked input is never read back, so it must not block submit (#1763).
+    /// A locked input is never read back, so it must not block submit.
     #[test]
     fn locked_input_is_not_required() {
         let f = field("created_at", "created_at", FieldType::DateTime);

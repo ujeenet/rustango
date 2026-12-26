@@ -132,7 +132,7 @@ pub(crate) fn parse_prepopulated_list(raw: &str) -> Vec<(String, Vec<String>)> {
 /// into `(field_name, widget_name)` pairs. Empty entries, missing `:`,
 /// and empty halves drop silently — the macro layer only enforces shape,
 /// not field-name vs. widget-name validity (those checks happen at
-/// `AdminConfig` consumption time). Issue #359.
+/// `AdminConfig` consumption time).
 pub(crate) fn parse_formfield_overrides(raw: &str) -> Vec<(String, String)> {
     raw.split(',')
         .map(str::trim)

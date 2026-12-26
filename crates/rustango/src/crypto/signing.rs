@@ -69,7 +69,7 @@ pub struct Signer {
     sep: char,
 }
 
-/// The key is redacted (#1875).
+/// The key is redacted.
 impl std::fmt::Debug for Signer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Signer")

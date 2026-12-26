@@ -1,5 +1,5 @@
 //! Two registries in one process keep their own resolver caches and
-//! breaker (#2077). Registry A is a SQLite file; B is the backend under test.
+//! breaker. Registry A is a SQLite file; B is the backend under test.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds.

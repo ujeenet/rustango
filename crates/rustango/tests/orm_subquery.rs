@@ -15,7 +15,7 @@
 //! - eager relation-count column
 //! - scalar subquery embedded in a WHERE comparison
 //! - scalar subquery projected as an annotation column, via
-//!   `annotate_subquery` / `scalar_subquery` (#1036)
+//!   `annotate_subquery` / `scalar_subquery`
 //! - `OuterRef` outside a subquery is a programming error (pinned)
 //!
 //! NOTES (compile-time API absences, no runtime pin possible):
@@ -164,7 +164,7 @@ mod scenarios {
     ///   all → Bob, Cara — *including* bookless Cara
     ///   (`where_doesnt_have_filter`, which emits NOT EXISTS rather
     ///   than a negated join predicate). String-keyed `exclude()` over
-    ///   a relation is still missing — issue #1030.
+    ///   a relation is still missing.
     pub async fn check_exclude_relation_spanning_semantics(pool: &Pool) {
         let unpublished = || {
             Book::objects()
@@ -274,7 +274,7 @@ mod scenarios {
     }
 
     /// A correlated scalar subquery projected
-    /// as a column (#1036). Each author's newest book title; bookless
+    /// as a column. Each author's newest book title; bookless
     /// Cara projects NULL. Lowers through `RelatedAggregate` — same
     /// per-row scalar path as `annotate_count`, no JOIN, no writer
     /// changes.
@@ -357,7 +357,7 @@ mod pg_live {
         // Absent means "not configured for PG" and skips. Set-but-
         // unreachable is a broken database and must fail: `.ok()?` made
         // the two the same outcome, so this suite reported green
-        // against a port nothing was listening on (#1434).
+        // against a port nothing was listening on.
         let url = std::env::var("DATABASE_URL").ok()?;
         let pg = rustango::sql::PgPool::connect(&url)
             .await
@@ -481,7 +481,7 @@ mod mysql_live {
     async fn fresh_pool() -> Option<Pool> {
         // Absent means "not configured for MySQL" and skips.
         // Set-but-unreachable is a broken database and must fail —
-        // same reasoning as the PG arm above (#1434).
+        // same reasoning as the PG arm above.
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
         let my = rustango::sql::MySqlPool::connect(&url)
             .await

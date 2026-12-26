@@ -157,7 +157,7 @@ impl JwtClaims {
         self.custom.get(key)
     }
 
-    /// The user id, if this token may act as a user in `scope` (#1848).
+    /// The user id, if this token may act as a user in `scope`.
     ///
     /// # Errors
     /// The reason it may not; see [`UserTokenScope`].
@@ -236,7 +236,7 @@ pub(crate) fn write_tenant_claims(
 }
 
 /// Where a user access token is presented. The one check that decides
-/// whether its `sub` names a user there (#1848).
+/// whether its `sub` names a user there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UserTokenScope<'a> {
@@ -775,7 +775,7 @@ impl JwtLifecycle {
     /// invalid, expired, blacklisted, or wrong type.
     ///
     /// Async since v0.52 — the revocation check consults the
-    /// [`crate::auth::jti_store::JtiStore`], which may be a durable backend (#1191).
+    /// [`crate::auth::jti_store::JtiStore`], which may be a durable backend.
     #[must_use]
     pub async fn verify_access(&self, token: &str) -> Option<JwtClaims> {
         refused_on_store_error(self.check_access(token).await)
@@ -972,7 +972,7 @@ impl JwtLifecycle {
     }
 
     /// A refresh token's claims by signature, expiry and `typ`, ignoring
-    /// revocation, so a replayed token can be told from a forged one (#1854).
+    /// revocation, so a replayed token can be told from a forged one.
     pub(crate) fn decode_refresh(&self, token: &str) -> Option<JwtClaims> {
         self.decode_unexpired(token)
             .filter(|c| c.typ == TokenType::Refresh)
@@ -985,7 +985,7 @@ impl JwtLifecycle {
             .filter(|c| c.typ == TokenType::Access)
     }
 
-    /// Mark a refresh-token family dead until `exp` (#1854). Only as
+    /// Mark a refresh-token family dead until `exp`. Only as
     /// strong as the JTI store: a process-local one forgets on restart.
     pub(crate) async fn revoke_family(&self, fam: &str, exp: i64) -> Result<(), RevokeFailed> {
         let r = self.record_revoked(&family_key(fam), exp).await;
@@ -999,7 +999,7 @@ impl JwtLifecycle {
     }
 
     /// Record a refresh attempt on a token not yet redeemed, in a
-    /// `grace`-second time bucket (#1854).
+    /// `grace`-second time bucket.
     pub(crate) async fn note_refresh_attempt(&self, jti: &str, grace: i64) {
         if grace <= 0 || or_closed(self.jti_store().is_used(jti).await, true) {
             return;
@@ -1036,7 +1036,7 @@ impl JwtLifecycle {
 
     /// Decode + verify signature only — does NOT check expiry or blacklist.
     /// Used for `revoke` so we can blacklist even an already-expired token's
-    /// JTI, and at logout to end its family (#2419).
+    /// JTI, and at logout to end its family.
     pub(crate) fn decode_signed(&self, token: &str) -> Option<JwtClaims> {
         // Three segments only: the older two-part shape is gone.
         let mut payload = self
@@ -1069,7 +1069,7 @@ impl JwtLifecycle {
     }
 
     pub(crate) async fn is_blacklisted(&self, jti: &str) -> Result<bool, JtiStoreError> {
-        // v0.48 — `JtiStore::is_used` doesn't filter by the entry's
+        // `JtiStore::is_used` doesn't filter by the entry's
         // expiry the way the pre-v0.48 in-line map did. That's a
         // tighter behaviour (a revoked-but-not-yet-pruned JTI stays
         // unusable for slightly longer), and harmless: the token
@@ -1079,7 +1079,7 @@ impl JwtLifecycle {
     }
 }
 
-/// `true` when refresh family `fam` was revoked in `store` (#1854).
+/// `true` when refresh family `fam` was revoked in `store`.
 pub(crate) async fn family_revoked_in(
     store: &dyn JtiStore,
     fam: &str,
@@ -1121,7 +1121,7 @@ fn grace_key(jti: &str, bucket: i64) -> String {
 }
 
 pub(crate) fn random_jti() -> String {
-    // v0.42 — OsRng (OS CSPRNG) for JWT identifier material. A
+    // OsRng (OS CSPRNG) for JWT identifier material. A
     // predictable JTI lets an attacker pre-mint blacklist entries
     // and bypass token revocation.
     use rand::{rngs::OsRng, RngCore};
@@ -1672,7 +1672,7 @@ mod tests {
         assert!(j.refresh(&pair.refresh).await.is_none());
     }
 
-    // v0.48 — `with_jti_store` lets two JwtLifecycle handles share
+    // `with_jti_store` lets two JwtLifecycle handles share
     // revocation state. This is the multi-instance hook: in a
     // horizontally-scaled deployment process A revokes a token,
     // process B sees the revocation. The default in-memory store

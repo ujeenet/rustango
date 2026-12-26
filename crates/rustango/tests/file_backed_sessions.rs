@@ -3,7 +3,7 @@
 //! Rustango's `SessionStore` is a thin wrapper over the `Cache`
 //! trait, so any `Cache` implementation becomes a session backend
 //! for free. This test pins that composition for the file-system
-//! backend (#408): a `SessionStore::new(Arc::new(FileCache::new(dir)))`
+//! backend: a `SessionStore::new(Arc::new(FileCache::new(dir)))`
 //! round-trips through disk, survives a fresh `SessionStore`
 //! instance built on the same directory (process-restart durability),
 //! and respects `destroy()`.

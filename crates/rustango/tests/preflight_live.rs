@@ -1,6 +1,6 @@
 #![cfg(feature = "tenancy")]
-//! Tenant-database pre-flight (#1319) and the connect-failure taxonomy
-//! (#1306), on all three dialects.
+//! Tenant-database pre-flight and the connect-failure taxonomy,
+//! on all three dialects.
 //!
 //! The point is not "did it return an error" — the old code managed
 //! that. It is that **connection refused on :5432**, **database `acme`
@@ -323,7 +323,7 @@ mod pg {
             .await;
     }
 
-    /// #1306: pointing a `postgres://` URL at a server that does not
+    /// Pointing a `postgres://` URL at a server that does not
     /// speak the Postgres protocol must read as "wrong server on this
     /// port", not as a locale problem. MySQL stands in for "a different
     /// server", which is exactly the shape of the original bug.

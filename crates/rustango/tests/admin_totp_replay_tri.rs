@@ -1,4 +1,4 @@
-//! Admin TOTP codes are single use on every backend (#1672).
+//! Admin TOTP codes are single use on every backend.
 
 #![cfg(all(
     feature = "admin",
@@ -178,7 +178,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// #1756 — an unfinished re-enroll keeps the old factor gating login.
+/// An unfinished re-enroll keeps the old factor gating login.
 async fn a_pending_reenroll_keeps_the_old_factor(pool: &Pool) {
     let old = enroll(pool).await;
     let new = TotpSecret::generate();
@@ -216,7 +216,7 @@ async fn a_pending_reenroll_keeps_the_old_factor(pool: &Pool) {
     assert_eq!(dev.pending_secret().unwrap().to_base32(), newer.to_base32());
 }
 
-/// #1756 — confirming swaps the secret; the old one stops working.
+/// Confirming swaps the secret; the old one stops working.
 async fn finishing_a_reenroll_swaps_the_secret(pool: &Pool) {
     let old = enroll(pool).await;
     let t = now();
@@ -291,7 +291,7 @@ async fn ensure_table_adds_the_pending_column(pool: &Pool) {
     assert_eq!(gate.to_base32(), old.to_base32());
 }
 
-/// #1756 — the old factor signing in drops an unfinished re-enroll.
+/// The old factor signing in drops an unfinished re-enroll.
 async fn signing_in_drops_a_pending_reenroll(pool: &Pool) {
     let old = enroll(pool).await;
     let new = TotpSecret::generate();

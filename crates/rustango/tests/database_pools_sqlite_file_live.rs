@@ -87,7 +87,7 @@ async fn template_opens_a_per_tenant_file_on_disk() {
     assert_eq!(slug, "beta");
 }
 
-/// File tenants evict past the cap instead of refusing (#1527).
+/// File tenants evict past the cap instead of refusing.
 #[tokio::test]
 async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
     let dir = TempDir::new().expect("tempdir");
@@ -123,7 +123,7 @@ async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
     }
 }
 
-/// A fresh Org with a new `database_url` is a cache miss, not the old pool (#1882).
+/// A fresh Org with a new `database_url` is a cache miss, not the old pool.
 #[tokio::test]
 async fn cached_pool_follows_a_database_url_change() {
     let dir = TempDir::new().expect("tempdir");

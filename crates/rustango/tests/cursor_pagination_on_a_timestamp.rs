@@ -1,5 +1,5 @@
 //! Cursor pagination must work on a timestamp, and must refuse an
-//! unusable column where it is configured (#1459).
+//! unusable column where it is configured.
 //!
 //! `cursor_pagination_desc("placed_at")` used to be accepted at build
 //! time and then return **500 on every request**:
@@ -510,8 +510,7 @@ async fn walk_all_labels(pool: &Pool) -> Vec<String> {
     // The walk must END, and must not repeat a row. Both were invisible
     // before: this returned `seen.sort(); seen.dedup()`, so a re-emitted
     // row and a cursor that never terminates — the two canonical #1464
-    // symptoms — were erased by the helper before any assertion saw them
-    // (#1616 rework review, tests-010).
+    // symptoms — were erased by the helper before any assertion saw them.
     assert!(
         exhausted,
         "the cursor did not terminate within {MAX_PAGES} pages; it is \

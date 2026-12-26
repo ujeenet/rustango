@@ -1,4 +1,4 @@
-//! MCP Slice 4 (#1017) — skills: catalog + grants + tool authorization.
+//! MCP Slice 4 — skills: catalog + grants + tool authorization.
 //!
 //! Acceptance (sqlite live, no HTTP — e2e is Slice 6 / #1019):
 //!   * granting a skill flattens its tools into `resolve_agent_grants`,

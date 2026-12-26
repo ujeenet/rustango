@@ -177,7 +177,7 @@ where
 }
 
 /// `Err` is the response to send instead: the body was consumed and
-/// could not be read whole, so the handler must not see it empty (#1866).
+/// could not be read whole, so the handler must not see it empty.
 async fn maybe_rewrite(
     req: Request<Body>,
     cfg: &MethodOverrideConfig,
@@ -257,7 +257,7 @@ fn form_method(bytes: &[u8], field: &str) -> Option<Method> {
     None
 }
 
-// The crate's form decoder; the old copy decoded bytes as Latin-1 (#1663).
+// The crate's form decoder; the old copy decoded bytes as Latin-1.
 use crate::http::url_codec::url_decode as percent_decode_string;
 
 fn percent_decode_eq(encoded: &str, expected: &str) -> bool {
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(&bytes[..], b"get");
     }
 
-    /// An over-limit form used to reach the handler with an empty body (#1866).
+    /// An over-limit form used to reach the handler with an empty body.
     #[tokio::test]
     async fn body_above_limit_is_413_and_never_reaches_the_handler() {
         let p = StdArc::new(AtomicBool::new(false));
@@ -571,7 +571,7 @@ mod tests {
         assert_eq!(percent_decode_string("a%21"), "a!");
     }
 
-    /// UTF-8, not Latin-1: `%C3%A9` is one `é`, not `Ã©` (#1663).
+    /// UTF-8, not Latin-1: `%C3%A9` is one `é`, not `Ã©`.
     #[test]
     fn percent_decode_reads_utf8() {
         assert_eq!(percent_decode_string("caf%C3%A9"), "café");

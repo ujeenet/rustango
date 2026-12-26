@@ -54,7 +54,7 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
         mode: request.mode(),
         database: std::sync::Mutex::new(None),
     };
-    // Recorded, like the console's provisioning (#1344). A tenant created
+    // Recorded, like the console's provisioning. A tenant created
     // from a shell used to leave no run at all, so the run history — and
     // `list-runs` — described only what the console had done, and a CLI
     // provision that died halfway left nothing to find. Recording is
@@ -501,7 +501,7 @@ fn parse_create_tenant_args(
             return bad("database mode needs --database-url <url> or --server <name>")
         }
     };
-    // v0.33 — guard the unsupported pairs early so a clear error
+    // Guard the unsupported pairs early so a clear error
     // surfaces instead of a generic schema-mode failure deep in the
     // pool layer.
     if let Some(backend) = out.backend {

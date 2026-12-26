@@ -4,7 +4,7 @@
 //! Anything the macro output and the runtime both name lives here.
 
 // A new public enum here must be `#[non_exhaustive]`, so it can grow
-// without a breaking release (#1661).
+// without a breaking release.
 #![deny(clippy::exhaustive_enums)]
 
 pub mod aggregates;

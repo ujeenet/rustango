@@ -1,7 +1,7 @@
 #![cfg(feature = "postgres")]
 //! Live PostgreSQL test for `QuerySet::join_lateral` — a correlated
-//! `JOIN LATERAL (...)` where the subquery references the outer table
-//! (issue #828). Demonstrates the "top-N per group" shape: a LIMIT-1
+//! `JOIN LATERAL (...)` where the subquery references the outer table.
+//! Demonstrates the "top-N per group" shape: a LIMIT-1
 //! lateral subquery correlated to each customer.
 //!
 //! Skips silently when `DATABASE_URL` is unset (runs in CI's

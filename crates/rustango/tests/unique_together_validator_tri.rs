@@ -81,7 +81,7 @@ async fn validator_returns_err_on_collision(pool: &Pool) {
     let err = check_unique_together(UtvMembership::SCHEMA, &values(1, 2), None, pool)
         .await
         .unwrap_err();
-    // #1872: on Postgres the probe failed to decode, so this said
+    // On Postgres the probe failed to decode, so this said
     // "unique_together check failed" instead.
     assert_eq!(
         err.non_field(),
@@ -155,7 +155,7 @@ async fn model_form_flags_a_collision(pool: &Pool) {
 }
 
 async fn model_form_skips_a_partial_unique_index(pool: &Pool) {
-    // #2011: a repeat outside the index predicate is legal.
+    // A repeat outside the index predicate is legal.
     rustango::testkit::matrix::fresh_table::<UtvPartial>(pool).await;
     let mut row = UtvPartial {
         id: Auto::Unset,
@@ -169,7 +169,7 @@ async fn model_form_skips_a_partial_unique_index(pool: &Pool) {
         .expect("partial index does not cover this row");
 }
 
-/// #2120: `fresh_table` built no `unique_together` index, so this passed.
+/// `fresh_table` built no `unique_together` index, so this passed.
 async fn the_table_itself_rejects_a_duplicate_pair(pool: &Pool) {
     seed(pool, 1, 2).await;
     let mut dup = UtvMembership {
@@ -180,7 +180,7 @@ async fn the_table_itself_rejects_a_duplicate_pair(pool: &Pool) {
     assert!(dup.save(pool).await.is_err(), "duplicate pair inserted");
 }
 
-/// `None` now writes `IS NULL` (#2413); a NULL pair must still pass.
+/// `None` now writes `IS NULL`; a NULL pair must still pass.
 async fn a_null_in_the_pair_never_collides(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<UtvNullable>(pool).await;
     let mut row = UtvNullable {

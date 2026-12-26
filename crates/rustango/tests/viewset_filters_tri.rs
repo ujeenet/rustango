@@ -126,14 +126,14 @@ async fn get(pool: &Pool, uri: &str) -> (StatusCode, Vec<String>, String) {
     (status, names, body)
 }
 
-/// #2226: `?category_id=` used to compare to NULL and return no rows.
+/// `?category_id=` used to compare to NULL and return no rows.
 async fn an_empty_value_is_no_filter(pool: &Pool) {
     let (status, names, body) = get(pool, "/items?category_id=").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(names, ["alpha", "beta", "gamma"], "{body}");
 }
 
-/// #2227: a bad value or an unknown lookup used to drop the filter.
+/// A bad value or an unknown lookup used to drop the filter.
 async fn a_bad_filter_is_400_naming_the_param(pool: &Pool) {
     for uri in [
         "/items?category_id=abc",
@@ -150,7 +150,7 @@ async fn a_bad_filter_is_400_naming_the_param(pool: &Pool) {
     }
 }
 
-/// #2227: ORM lookups the ViewSet did not know.
+/// ORM lookups the ViewSet did not know.
 async fn orm_lookups_filter(pool: &Pool) {
     for (uri, want) in [
         ("/items?name__iexact=ALPHA", &["alpha"][..]),
@@ -175,7 +175,7 @@ async fn orm_lookups_filter(pool: &Pool) {
     }
 }
 
-/// #2264: with a filter backend, an unknown lookup is the backend's key.
+/// With a filter backend, an unknown lookup is the backend's key.
 async fn a_backend_owns_unknown_lookups(pool: &Pool) {
     let (status, names, body) = get(pool, "/priced?price__min=20").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -198,7 +198,7 @@ async fn a_typo_lookup_is_400_with_a_backend(pool: &Pool) {
     }
 }
 
-/// #2264: LIKE on a non-string column was a DB error on PostgreSQL.
+/// LIKE on a non-string column was a DB error on PostgreSQL.
 async fn a_like_lookup_on_a_number_is_400(pool: &Pool) {
     for uri in [
         "/items?category_id__iexact=1",

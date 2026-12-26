@@ -1,6 +1,6 @@
 //! Docs and comments spell env overrides `RUSTANGO__SECTION__KEY`.
 //! A single `_` after the prefix is never read, so a doc using it
-//! leaves the setting unset (#2257).
+//! leaves the setting unset.
 
 use std::path::{Path, PathBuf};
 

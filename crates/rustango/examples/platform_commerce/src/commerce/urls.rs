@@ -110,7 +110,7 @@ pub fn api(
 }
 
 /// Promotions over the API. The global scope hides `visible = false`
-/// rows from list, detail, update and delete (#1746).
+/// rows from list, detail, update and delete.
 fn promotions(pool: &Pool) -> Router<AppState> {
     ViewSet::for_model(
         Promotion::SCHEMA,
@@ -131,7 +131,7 @@ fn promotions(pool: &Pool) -> Router<AppState> {
     .with_state(())
 }
 
-/// The card code is the primary key, and a create keeps it (#1671).
+/// The card code is the primary key, and a create keeps it.
 fn gift_cards(pool: &Pool) -> Router<AppState> {
     ViewSet::for_model(GiftCard::SCHEMA, &["code", "balance_cents"])
         .allow_anonymous() // soak only: no single-database sign-in yet
@@ -182,7 +182,7 @@ fn promotion_pages(pool: &Pool) -> Router<AppState> {
 }
 
 /// A retried payment POST must not charge twice, and must not replay
-/// another caller's answer (#1668).
+/// another caller's answer.
 fn payments(cache: rustango::cache::BoxedCache) -> Router<AppState> {
     Router::new()
         .route("/api/v1/payments", post(probes::payment))
@@ -194,7 +194,7 @@ fn probe_routes() -> Router<AppState> {
     Router::new()
         .route("/_soak/ip", get(probes::client_ip))
         // Refuses every IPv4 client. On a dual-stack listener those
-        // arrive as `::ffff:a.b.c.d` and must still match (#1673).
+        // arrive as `::ffff:a.b.c.d` and must still match.
         .merge(
             Router::new()
                 .route("/_soak/v4-blocked", get(|| async { "reached" }))
@@ -370,7 +370,7 @@ fn orders_raw(pool: &Pool) -> Router<AppState> {
 
 /// The bulk-create endpoint. A JSON **array** body inserts many rows in
 /// one transaction; one constraint violation must roll the whole batch
-/// back and leave zero rows (#1403). `unique_together(order_id,
+/// back and leave zero rows. `unique_together(order_id,
 /// product_id)` on the model is what makes that provokable from a test.
 fn order_lines(pool: &Pool) -> Router<AppState> {
     ViewSet::for_model(

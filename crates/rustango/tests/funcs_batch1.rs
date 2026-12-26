@@ -73,7 +73,7 @@ fn cast_emits_dialect_specific_type_token() {
 #[test]
 fn cast_to_json_on_mysql() {
     let e = funcs::cast(F("name"), FieldType::Json);
-    // MySQL 5.7+ has `CAST(x AS JSON)` (#1898).
+    // MySQL 5.7+ has `CAST(x AS JSON)`.
     let sql = my(&e).unwrap();
     assert!(sql.contains("CAST(`name` AS JSON)"), "{sql}");
 }

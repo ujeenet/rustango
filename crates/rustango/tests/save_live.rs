@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live test for the derive's `save()` method (v0.7 slice 1).
+//! Live test for the derive's `save()` method.
 //!
 //! `save()` is generated only for models whose primary key is
 //! `Auto<T>`. Unset PK → INSERT (with RETURNING populating the PK).

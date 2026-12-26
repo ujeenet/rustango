@@ -1,5 +1,5 @@
 //! Emission tests for Postgres FTS scalar functions
-//! (`to_tsvector`, `plainto_tsquery`, `ts_rank`) — issue #28
+//! (`to_tsvector`, `plainto_tsquery`, `ts_rank`)
 //! follow-up. PG emits the native calls; MySQL and SQLite reject
 //! at compile time with `OpNotSupportedInDialect`.
 //!

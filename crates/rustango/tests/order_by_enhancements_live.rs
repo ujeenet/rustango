@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG tests for ORDER BY enhancements (issue #76). The emission
+//! Live PG tests for ORDER BY enhancements. The emission
 //! tests pin the SQL strings; this confirms NULLs land where the
 //! `NullsOrder` says they should and Expr items sort the way the
 //! expression dictates.

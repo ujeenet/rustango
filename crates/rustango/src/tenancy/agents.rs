@@ -28,7 +28,7 @@ use crate::sql::{Auto, ExecError, Pool};
         list_display = "name, user_id, active, secret_prefix, created_at",
         search_fields = "name",
         ordering = "name",
-        // `data` holds a user key's scope (#2537).
+        // `data` holds a user key's scope.
         readonly_fields = "secret_prefix, secret_hash, created_at, secret_rotated_at, data",
     )
 )]
@@ -98,7 +98,7 @@ redacted_debug!(Agent { id, name, secret_prefix, active, created_at, secret_rota
 
 impl Agent {
     /// Whether this user key was minted with pinned skills. A scoped key
-    /// keeps its scope when its last grant goes, so it gets nothing (#2537).
+    /// keeps its scope when its last grant goes, so it gets nothing.
     #[must_use]
     pub fn is_scoped_key(&self) -> bool {
         self.data.get("scoped").and_then(serde_json::Value::as_bool) == Some(true)
@@ -106,14 +106,14 @@ impl Agent {
 }
 
 // An agent is minted by `create_agent`, which shows the secret once;
-// an admin form could only store a row nobody can use (#1763).
+// an admin form could only store a row nobody can use.
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_agents",
     "add",
     |_, _| false
 );
-// The owner decides who the credential signs in as (#2520).
+// The owner decides who the credential signs in as.
 #[cfg(feature = "admin")]
 crate::register_admin_superuser_fields!(Agent, Add, [user_id]);
 #[cfg(feature = "admin")]
@@ -307,7 +307,7 @@ async fn check_agent_secret(agent: Agent, secret: &str) -> Result<Option<Agent>,
 
 /// Authenticate a full `prefix.secret` credential by its **secret prefix**
 /// (the lookup half) rather than the agent name — the shape a bearer token
-/// carries when the raw credential itself is presented (epic #1013), where the
+/// carries when the raw credential itself is presented, where the
 /// client never knows the agent's name. Same fail-closed + timing-neutral
 /// contract as [`authenticate_agent`].
 ///
@@ -330,14 +330,14 @@ pub async fn authenticate_agent_by_prefix(
         .next()
         .filter(|a| a.active)
     else {
-        // Timing-neutral for unknown prefixes (#1099).
+        // Timing-neutral for unknown prefixes.
         super::password::verify_dummy_async_in(HashLane::Credential, secret).await?;
         return Ok(None);
     };
     check_agent_secret(agent, secret).await
 }
 
-// ============================================================= skills (Slice 4)
+// ============================================================= skills
 // Skills are the grant unit (epic #1013, Slice 4 / #1017): a skill bundles a
 // set of tools (+ a prompt + resources, Slice 5). Granting a skill to an agent
 // flattens its tools into the agent's JWT `tools` claim at token-issue time,
@@ -375,7 +375,7 @@ pub struct AgentSkill {
     #[rustango(help_text = "What the skill lets an agent do.")]
     #[rustango(verbose_name = "Description")]
     pub description: String,
-    /// MCP prompt body surfaced via `prompts/get` (Slice 5).
+    /// MCP prompt body surfaced via `prompts/get`.
     #[rustango(help_text = "Prompt text agents get from `prompts/get` for this skill.")]
     #[rustango(verbose_name = "Instructions")]
     pub instructions: String,
@@ -627,7 +627,7 @@ pub async fn grant_skill(
 }
 
 /// Mark a user key scoped before its grants change: a pinned key that
-/// loses its last grant must get nothing, not widen (#2537).
+/// loses its last grant must get nothing, not widen.
 async fn pin_user_key(pool: &Pool, agent_id: i64) -> Result<(), ExecError> {
     use crate::core::Column as _;
     use crate::sql::{FetcherPool as _, UpdaterPool as _};
@@ -1332,7 +1332,7 @@ pub async fn agent_owner_is_active(pool: &Pool, user_id: i64) -> Result<bool, Ag
 /// lingering until the token expires.
 ///
 /// Returns `false` (reject) when the agent row is absent, inactive, owned by
-/// another user, or its secret was rotated since `secret_prefix` (#1962), and
+/// another user, or its secret was rotated since `secret_prefix`, and
 /// — for a user-owned key — when the owning user is missing or inactive.
 ///
 /// # Errors
@@ -1397,7 +1397,7 @@ impl LiveAgent {
     }
 }
 
-// ====================================================== resources (Slice 5)
+// ====================================================== resources
 
 /// A resource attached to a skill (epic #1013, Slice 5 / #1018). The body is
 /// carried in `data.text`; `mime` is the advertised MIME type.

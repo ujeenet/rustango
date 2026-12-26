@@ -107,7 +107,7 @@ macro_rules! pk_or_404 {
 }
 
 /// The rows of `model` this request reaches: global scopes, live rows
-/// (#2082) and the queryset scopes, as a ViewSet's.
+///  and the queryset scopes, as a ViewSet's.
 fn row_scope(model: &'static ModelSchema, parts: &Parts) -> Vec<WhereExpr> {
     #[cfg(feature = "admin")]
     return crate::auth::object_permissions::Hooks::All.row_scope(model, parts);
@@ -367,7 +367,7 @@ pub type BulkActionTxFn = Arc<
 /// Tenant-mode counterpart — runs against the per-request tenant
 /// connection from [`crate::tenancy::extractors::Tenant::conn`]. Wired via
 /// [`ListView::tenant_action`].
-/// v0.38 — PG-only by signature (takes `&mut PgConnection`). Sqlite/
+/// PG-only by signature (takes `&mut PgConnection`). Sqlite/
 /// MySQL tenants get the tri-dialect `Pool`-based variant
 /// [`TenantBulkActionPoolFn`] below.
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
@@ -415,7 +415,7 @@ pub enum BulkActionHandler {
     Tx(BulkActionTxFn),
     #[cfg(all(feature = "tenancy", feature = "postgres"))]
     Tenant(TenantBulkActionFn),
-    /// Tri-dialect tenant-mode handler (Pool-based). Issue #560.
+    /// Tri-dialect tenant-mode handler (Pool-based).
     #[cfg(feature = "tenancy")]
     TenantPool(TenantBulkActionPoolFn),
 }
@@ -867,7 +867,7 @@ impl ListView {
         }
     }
 
-    // #807 — `template`, `context_object_name`, `fields` are
+    // `template`, `context_object_name`, `fields` are
     // byte-identical setters across the CBV impls; emitted via
     // `cbv_setters!`.
     cbv_setters!(template, context_object_name, fields);
@@ -1209,7 +1209,6 @@ impl ListView {
     /// [`Self::tenant_action`] but takes the per-request `&Pool` from
     /// [`crate::tenancy::extractors::Tenant::pool`] instead of `&mut PgConnection`.
     /// Works on Postgres, MySQL, and SQLite tenants uniformly.
-    /// Issue #560.
     ///
     /// Use this everywhere going forward — `tenant_action` is kept
     /// for backwards compatibility on PG-only deployments.
@@ -1302,7 +1301,7 @@ fn same_action_name(a: &str, b: &str) -> bool {
 /// or `/posts/` produce the same canonical path. Used by every CBV
 /// `router` / `tenant_router` that mounts an off-root sub-path
 /// (e.g. `<prefix>/{pk}`, `<prefix>/new`, `<prefix>/{pk}/edit`,
-/// `<prefix>/{pk}/delete`). Issue #807.
+/// `<prefix>/{pk}/delete`).
 ///
 /// `suffix` must include the leading `/` — `mount_path("/posts",
 /// "/{pk}")` returns `"/posts/{pk}"`. The leading slash on
@@ -1425,7 +1424,7 @@ async fn handle_list(
         &params,
     );
 
-    // v0.30.17 — stamp the CSRF token into the context AND set the
+    // Stamp the CSRF token into the context AND set the
     // cookie on the response. ListView's bulk-action POST is gated
     // by the router's CSRF layer; without this the
     // form-rendered token is empty and every legitimate POST 403s.
@@ -1540,7 +1539,7 @@ async fn handle_list_action(
         Err(resp) => return resp,
     };
 
-    // v0.30.7 — confirmation gate for the built-in delete_selected.
+    // Confirmation gate for the built-in delete_selected.
     // When `with_delete_confirmation(true)` is on AND the action
     // matches the built-in DELETE name AND the form lacks a
     // `confirmed=true` flag, render the confirmation template
@@ -1693,7 +1692,7 @@ impl DetailView {
         }
     }
 
-    // #807 — byte-identical setters emitted via `cbv_setters!`.
+    // Byte-identical setters emitted via `cbv_setters!`.
     cbv_setters!(template, fields, context_object_name);
     cbv_access!(["view"], ["view"]);
 
@@ -1704,7 +1703,7 @@ impl DetailView {
     /// Field name must exist on the schema (Rust field name OR
     /// SQL column name); unknown names produce a 500 at request
     /// time. The `unknown lookup field …` detail is logged, and
-    /// reaches the response body only on the debug tier (#1525).
+    /// reaches the response body only on the debug tier.
     ///
     /// ```ignore
     /// // /posts/{slug} → SELECT … WHERE slug = $1
@@ -1760,7 +1759,7 @@ async fn handle_detail(
     parts: Parts,
     Path(pk): Path<String>,
 ) -> Response {
-    // #379 — `lookup_field` opt-in: probe by the named column
+    // `lookup_field` opt-in: probe by the named column
     // instead of the PK. Validate the name maps to a real field
     // up front so the predicate carries a real `&'static str`
     // column ident.
@@ -1784,7 +1783,7 @@ async fn handle_detail(
     render_with_csrf(&state.tera, &state.vs.template, ctx, &parts)
 }
 
-/// Resolve the DetailView lookup column (#379). Returns the PK
+/// Resolve the DetailView lookup column. Returns the PK
 /// field when `lookup_field` is `None`; otherwise the named
 /// field. Errors when the schema has no PK and no lookup_field
 /// set, or when the lookup_field name doesn't resolve.
@@ -1856,7 +1855,7 @@ impl DeleteView {
         }
     }
 
-    // #807 — byte-identical setters emitted via `cbv_setters!`.
+    // Byte-identical setters emitted via `cbv_setters!`.
     cbv_setters!(template, success_url, fields);
     cbv_access!(["delete"], ["delete"]);
 
@@ -2067,7 +2066,7 @@ impl CreateView {
         }
     }
 
-    // #807 — byte-identical setters emitted via `cbv_setters!`.
+    // Byte-identical setters emitted via `cbv_setters!`.
     cbv_setters!(template, success_url);
     cbv_access!(["add"], ["add"]);
 
@@ -2261,7 +2260,7 @@ impl UpdateView {
         }
     }
 
-    // #807 — byte-identical setters emitted via `cbv_setters!`.
+    // Byte-identical setters emitted via `cbv_setters!`.
     cbv_setters!(template, success_url);
     cbv_access!(["change"], ["change"]);
 
@@ -2439,7 +2438,7 @@ struct FormField {
 
 /// Walk the schema and produce the form-fields slice. Skips:
 /// - the primary key on update (UpdateView pins it from the URL); a
-///   natural PK is input on create (#1725)
+///   natural PK is input on create
 /// - `Auto<T>` fields generally (server-assigned)
 /// - `generated_as` columns (DB-computed)
 /// - relations whose target is a foreign table (FK/M2M handling
@@ -2506,15 +2505,15 @@ fn field_type_label(ty: crate::core::FieldType) -> &'static str {
         T::Json => "json",
         T::Decimal => "decimal",
         T::Binary => "binary",
-        // #341 — PG array columns.
+        // PG array columns.
         T::Array(_) => "array",
-        // #343 — PG range columns.
+        // PG range columns.
         T::Range(_) => "range",
-        // #342 — PG hstore columns.
+        // PG hstore columns.
         T::HStore => "hstore",
-        // #824 — pgvector columns.
+        // Pgvector columns.
         T::Vector(_) => "vector",
-        // #443 — PostGIS geometry columns.
+        // PostGIS geometry columns.
         T::Geometry(_) => "geometry",
     }
 }
@@ -2772,7 +2771,7 @@ fn success_url_fields<'t>(
 }
 
 /// A URL-path PK (or lookup) value bound as the field's type, or `None`
-/// when it does not parse, so the caller 404s instead of a PG cast 500 (#1950).
+/// when it does not parse, so the caller 404s instead of a PG cast 500.
 fn coerce_pk(field: &crate::core::FieldSchema, raw: &str) -> Option<SqlValue> {
     match crate::forms::parse_pk_string(field, raw) {
         // Only a type no key can have falls back; a refused key stays refused.
@@ -2832,7 +2831,7 @@ async fn handle_create_post(
             &parts,
         );
     }
-    // Schema-driven INSERT: nothing else supplies these (#1464).
+    // Schema-driven INSERT: nothing else supplies these.
     crate::forms::stamp_auto_timestamps(state.schema, &mut columns, &mut values);
     match create_insert(
         (&state.pool, &parts),
@@ -2897,7 +2896,7 @@ async fn create_insert(
     let fields = success
         .fields(schema)
         .map_err(|e| WriteFailed::Error(template_error(&e)))?;
-    // An audited create needs the new PK for its audit row (#1821).
+    // An audited create needs the new PK for its audit row.
     let audited_pk = schema
         .primary_key()
         .filter(|_| crate::orm::audit::audits_creates(schema));
@@ -3082,7 +3081,7 @@ async fn update_row(
         .copied()
         .zip(values.iter().cloned())
         .collect();
-    // An empty form stays an error, not a bare restamp (#2527).
+    // An empty form stays an error, not a bare restamp.
     if !stamped.is_empty() {
         crate::forms::stamp_auto_now(schema, &mut stamped);
     }
@@ -3140,7 +3139,7 @@ async fn update_outcome(
     match written {
         Ok(Some(n)) => Ok(n),
         Ok(None) => Err(WriteFailed::Error(refused())),
-        // A taken unique value is a form error, as on create (#2073).
+        // A taken unique value is a form error, as on create.
         Err(e) if e.is_unique_violation() => Err(WriteFailed::Refused(
             duplicate_errors(
                 pool,
@@ -3252,7 +3251,7 @@ async fn handle_update_post(
     }
 }
 
-/// Whether a form may set `f`; only DeleteView stamps the soft-delete column (#2082).
+/// Whether a form may set `f`; only DeleteView stamps the soft-delete column.
 fn takes_input(schema: &ModelSchema, f: &FieldSchema, kind: crate::core::WriteKind) -> bool {
     f.accepts_input(kind) && schema.soft_delete_column != Some(f.column)
 }
@@ -3572,7 +3571,7 @@ fn resolve_order_by(
     spec: &[(String, bool)],
 ) -> Result<Vec<crate::core::OrderItem>, String> {
     let mut out = Vec::with_capacity(spec.len());
-    // No builder order: the model's `default_order`, as the admin list does (#2005).
+    // No builder order: the model's `default_order`, as the admin list does.
     if spec.is_empty() {
         out.extend(schema.default_order.iter().filter_map(|(name, desc)| {
             schema
@@ -3699,7 +3698,7 @@ impl std::fmt::Display for ListFilterError {
 /// The `%` and `_` characters in the user's search input are
 /// escaped via the framework's `core::escape_like` (paired with
 /// `Op::ILikeEscaped`, which emits `ESCAPE '!'`) so they match
-/// literally rather than acting as wildcards on any dialect (#1257).
+/// literally rather than acting as wildcards on any dialect.
 /// This matches the viewset's behavior (defense against pattern
 /// injection).
 fn build_list_where(
@@ -3715,7 +3714,7 @@ fn build_list_where(
 
     // Exact-match filters from `?field=value` query params.
     for (key, val) in params {
-        // #809 — was a hand-rolled reserved-key skip list
+        // Was a hand-rolled reserved-key skip list
         // (`"page" | "page_size" | "search"`) that had drifted
         // from viewset's (which also includes `"ordering"` and
         // `"cursor"`). Now sourced from the shared
@@ -3756,7 +3755,7 @@ fn build_list_where(
         let q = reject_nul(q)?;
         // Escape LIKE metacharacters (`!`-based, portable) and pair
         // with `Op::ILikeEscaped` so `ESCAPE '!'` is emitted — the only
-        // way the escaping is honored on SQLite (#1257).
+        // way the escaping is honored on SQLite.
         let pattern = format!("%{}%", crate::core::escape_like(q));
         let mut or_branches: Vec<WhereExpr> = Vec::new();
         for name in search_fields {
@@ -3784,7 +3783,7 @@ fn build_list_where(
     })
 }
 
-/// A `?field=value` filter typed as its field (#1915). `None` ignores the
+/// A `?field=value` filter typed as its field. `None` ignores the
 /// filter: an empty value, an unknown bool word, or anything unparsable.
 fn filter_value(field: &crate::core::FieldSchema, raw: &str) -> Option<SqlValue> {
     use crate::core::FieldType as T;
@@ -3809,7 +3808,7 @@ fn filter_value(field: &crate::core::FieldSchema, raw: &str) -> Option<SqlValue>
 }
 
 /// The request's CSRF cookie as its CSRF layer configures it: an app's
-/// `CsrfConfig` name (#1722) and `Secure` flag (#2117).
+/// `CsrfConfig` name and `Secure` flag.
 struct CsrfCookie {
     headers: axum::http::HeaderMap,
     spec: crate::forms::csrf::CsrfCookieSpec,
@@ -3835,7 +3834,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for CsrfCookie {
     }
 }
 
-/// Stamp `csrf_token` and `csrf_input` into the context (issue #15).
+/// Stamp `csrf_token` and `csrf_input` into the context.
 fn stamp_csrf(csrf: &CsrfCookie, ctx: &mut Context) -> Option<String> {
     crate::forms::csrf::stamp_cookie_into_context(&csrf.headers, &csrf.spec, ctx)
 }
@@ -3850,7 +3849,7 @@ fn render_with_csrf(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) ->
 }
 
 /// Every CBV router with a POST route goes through here, so each
-/// write must carry the token [`stamp_csrf`] rendered (#1669).
+/// write must carry the token [`stamp_csrf`] rendered.
 fn csrf_protected(router: Router<()>) -> Router<()> {
     router.route_layer(crate::forms::csrf::layer())
 }
@@ -4113,7 +4112,7 @@ async fn resolve_fk_displays_pool(
     }
 }
 
-// v0.38 — `resolve_fk_displays_conn` removed; tenant handlers now
+// `resolve_fk_displays_conn` removed; tenant handlers now
 // use `Tenant::pool()` + `resolve_fk_displays_pool` directly.
 
 /// One FK column we need to resolve: which local field to read
@@ -4129,7 +4128,7 @@ struct FkLookup {
     target_pk_column: &'static str,
     target_display_column: &'static str,
     target_display_field_name: &'static str,
-    /// Distinct non-null source values, typed as the target column (#1915).
+    /// Distinct non-null source values, typed as the target column.
     distinct_values: Vec<SqlValue>,
 }
 
@@ -4247,12 +4246,12 @@ fn build_fk_display_query(fk: &FkLookup, parts: &Parts) -> SelectQuery {
     // SQL writer project against the IN clause.
     let target = lookup_target_schema(fk.target_table)
         .expect("target table existed when collecting lookups");
-    // #810 — IN-list lookup via the `by_pk_in` constructor; a target
+    // IN-list lookup via the `by_pk_in` constructor; a target
     // row its own scopes hide gets no `_display`.
     SelectQuery::by_pk_in(target, fk.target_pk_column, fk.distinct_values.clone()).visible(parts)
 }
 
-/// v0.38 — operates on JSON rows from `select_rows_as_json`
+/// Operates on JSON rows from `select_rows_as_json`
 /// instead of raw PgRow. The dialect-aware row → JSON conversion
 /// already covered every column type in [`crate::sql::row_to_json`] /
 /// `row_to_json_my` / `row_to_json_sqlite`, so the FK display
@@ -4373,7 +4372,7 @@ async fn fetch_pks_as_objects_pool(
     listed: Option<&[String]>,
 ) -> Result<Vec<Value>, Response> {
     let pks = visible_pks_pool(schema, pk_field, (pool, parts), pks, ("delete", None)).await?;
-    // #810 — IN-list lookup via the `by_pk_in` constructor.
+    // IN-list lookup via the `by_pk_in` constructor.
     let q = SelectQuery::by_pk_in(schema, pk_field.column, pks).visible(parts);
     let fields = match listed {
         Some(names) => listed_scalars(schema, &[names]),
@@ -4658,7 +4657,7 @@ async fn locked_delete_pks(
     Ok(pks.to_vec())
 }
 
-// v0.38 — `run_delete_selected_conn` removed; tenant handlers now
+// `run_delete_selected_conn` removed; tenant handlers now
 // use `run_delete_selected_pool` against `Tenant::pool()`.
 
 /// Resolve the projection set — the caller's explicit `fields`
@@ -4715,7 +4714,7 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             // class of content #1525 removed from 5xx bodies — and it
             // was reachable on any deployment that had not set
             // `RUSTANGO_ENV`, i.e. the default, eleven lines above a
-            // comment promising no leak (#1604 review, security-006).
+            // comment promising no leak.
             //
             // `template_debug::enabled()` alone still governs whether
             // this is a *dev* build; `disclose_server_errors` governs
@@ -4733,7 +4732,7 @@ fn render(tera: &Tera, name: &str, mut ctx: Context, parts: &Parts) -> Response 
             // `warn!` above, and the body says only that it failed.
             // It used to interpolate `{e}`, directly under a comment
             // promising no leak — Tera errors quote template source
-            // and the context keys around the failure (#1525, #1543).
+            // and the context keys around the failure.
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "template render error".to_owned(),
@@ -4748,7 +4747,7 @@ fn read_failed(what: &str, e: &crate::sql::ExecError) -> Response {
     crate::http::api_errors::ApiError::page_fault(&format!("rustango::template_views: {what}"), e)
 }
 
-/// A logged `500`; the body withholds `msg`, which may carry driver text (#1955).
+/// A logged `500`; the body withholds `msg`, which may carry driver text.
 fn template_error(msg: &str) -> Response {
     let body = crate::error::body::server_error_body("rustango::template_views", &msg);
     (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
@@ -4841,7 +4840,7 @@ async fn handle_template_view(
 
 /// No-model CBV that returns an HTTP redirect to a fixed URL.
 /// Use for canonical URL migrations (old `/about-us` → new `/about`),
-/// short links, or "click here to go there" flows. Issue #13.
+/// short links, or "click here to go there" flows.
 ///
 /// ```ignore
 /// use rustango::templates::views::RedirectView;
@@ -4998,7 +4997,7 @@ where
         }
     }
 
-    // #807 — `template` + `success_url` are byte-identical setters
+    // `template` + `success_url` are byte-identical setters
     // across the CBV impls; emitted via `cbv_setters!`.
     cbv_setters!(template, success_url);
 
@@ -5026,7 +5025,7 @@ where
     tera: Arc<Tera>,
 }
 
-/// Render the form template with the CSRF token stamped in (#2234).
+/// Render the form template with the CSRF token stamped in.
 fn render_standalone_form<F>(
     state: &StandaloneFormViewState<F>,
     ctx: Context,
@@ -5148,7 +5147,7 @@ mod tenant {
             Ok(v) => v,
             Err(msg) => return template_error(&msg),
         };
-        // v0.38 — use the tenant's tri-dialect Pool enum; runs the
+        // Use the tenant's tri-dialect Pool enum; runs the
         // same code on PG / MySQL / SQLite. Routes through
         // select_rows_as_json + count_rows_pool.
         let pool = t.pool().clone();
@@ -5182,7 +5181,7 @@ mod tenant {
             &params,
         );
 
-        // v0.30.17 — same CSRF stamping as the static-pool variant
+        // Same CSRF stamping as the static-pool variant
         // (handle_list above). Without it, ListView with bulk_actions
         // mounted under a CSRF-protected scope can't post anything.
         let set_cookie = super::stamp_csrf(&csrf, &mut ctx);
@@ -5220,7 +5219,7 @@ mod tenant {
             Err(resp) => return resp,
         };
 
-        // v0.30.7 — confirmation gate for built-in delete_selected.
+        // Confirmation gate for built-in delete_selected.
         // Tenant variant: fetch confirm-page rows via the
         // backend-erasing pool. Same JSON shape as the static path.
         if state.vs.confirm_delete
@@ -5290,7 +5289,7 @@ mod tenant {
                     }),
                     Err(resp) => Err(resp),
                 },
-                // #560 — tri-dialect tenant handler. Works on PG /
+                // Tri-dialect tenant handler. Works on PG /
                 // MySQL / SQLite tenants uniformly.
                 super::BulkActionHandler::TenantPool(f) => match visible().await {
                     Ok(pks) => Ok(f(&pool, &pks).await),
@@ -5336,7 +5335,7 @@ mod tenant {
         Path(pk): Path<String>,
         t: TenantScope,
     ) -> Response {
-        // #379 — `lookup_field` opt-in: probe by the named column
+        // `lookup_field` opt-in: probe by the named column
         // instead of the PK. Tenant variant mirrors the
         // non-tenant `handle_detail`.
         let lookup =
@@ -5461,7 +5460,7 @@ mod tenant {
                 .page()
                 .render(&super::FormMode::Create, &form, &errors, &csrf, &parts);
         }
-        // Schema-driven INSERT: nothing else supplies these (#1464).
+        // Schema-driven INSERT: nothing else supplies these.
         crate::forms::stamp_auto_timestamps(state.schema, &mut columns, &mut values);
         let insert = super::create_insert(
             (t.pool(), &parts),
@@ -5932,7 +5931,7 @@ mod tests {
         assert!(!out[0].is_desc(), "PK fallback is ASC");
     }
 
-    /// No builder order: the model's `default_order` applies, then the PK (#2005).
+    /// No builder order: the model's `default_order` applies, then the PK.
     #[test]
     fn resolve_order_by_empty_uses_model_default_order() {
         let mut s = schema_two_fields().clone();
@@ -6812,7 +6811,7 @@ mod tests {
     }
 
     /// A PK that does not parse is `None` (a 404), not a text bind
-    /// PostgreSQL rejects with a 500 (#1950).
+    /// PostgreSQL rejects with a 500.
     #[test]
     fn coerce_pk_integer_field_rejects_garbage() {
         let s = schema_two_fields();
@@ -6896,7 +6895,7 @@ mod tests {
             SqlValue::Uuid(_) => {} // success — variant matches
             other => panic!("expected Uuid, got {other:?}"),
         }
-        // A garbage UUID is a 404, not a text bind (#1950).
+        // A garbage UUID is a 404, not a text bind.
         assert!(coerce_pk(pk, "not-a-uuid").is_none());
     }
 
@@ -7743,7 +7742,7 @@ mod tests {
             .tenant_router("/posts", tera);
     }
 
-    // ---- TemplateView / RedirectView / FormView (issue #13) ----
+    // ---- TemplateView / RedirectView / FormView ----
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -7951,7 +7950,7 @@ mod tests {
     }
 
     /// A template that renders `{{ csrf_input | safe }}` gets the token on
-    /// GET, and posting it back with the GET's cookie passes the CSRF layer (#2234).
+    /// GET, and posting it back with the GET's cookie passes the CSRF layer.
     #[tokio::test]
     async fn form_view_round_trips_the_rendered_csrf_token() {
         use crate::forms::{Form, FormErrors};
@@ -8030,7 +8029,7 @@ mod tests {
         assert_eq!(body, "<p>my form</p>");
     }
 
-    /// The POST re-render carries the token too, so a fix-and-resubmit works (#2234).
+    /// The POST re-render carries the token too, so a fix-and-resubmit works.
     #[tokio::test]
     async fn form_view_rerender_keeps_the_csrf_token() {
         let mut tera = Tera::default();
@@ -8074,7 +8073,7 @@ mod tests {
     }
 
     /// An app's CSRF layer config reaches the CBVs: the form carries the
-    /// token of its cookie, and the POST passes its check (#1722).
+    /// token of its cookie, and the POST passes its check.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn cbv_uses_the_apps_csrf_cookie_name() {
@@ -8142,7 +8141,7 @@ mod tests {
     }
 
     /// The CBV's cookie takes `Secure` from the layer's `CsrfConfig::secure`,
-    /// whatever the session policy says (#2117).
+    /// whatever the session policy says.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn cbv_cookie_follows_the_layers_secure_flag() {
@@ -8179,7 +8178,7 @@ mod tests {
     }
 
     /// With only the CBV's own default layer, `Secure` follows the session
-    /// policy, so plain-HTTP dev keeps its cookie (#2117 review).
+    /// policy, so plain-HTTP dev keeps its cookie.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn cbv_cookie_without_an_app_layer_follows_the_session_policy() {
@@ -8234,7 +8233,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 
-    /// Every CBV router with a POST route rejects a write without the token (#1669).
+    /// Every CBV router with a POST route rejects a write without the token.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn cbv_post_without_csrf_token_is_forbidden() {
@@ -8304,7 +8303,7 @@ mod tests {
     }
 
     /// Every `tenant_router` with a POST route rejects a write without the
-    /// token, before tenant resolution (#1669).
+    /// token, before tenant resolution.
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn cbv_tenant_post_without_csrf_token_is_forbidden() {

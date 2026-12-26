@@ -98,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The storefront page cache. `from_settings_async`, not
     // `from_settings`: the sync one panics for `backend = "redis"`
-    // because `RedisCache` pings the server on construction (#1400). An
+    // because `RedisCache` pings the server on construction. An
     // unreachable Redis is a boot failure by design — instances each
     // silently keeping their own in-memory cache is not a page cache.
     let cache = rustango::cache::from_settings_async(&settings.cache)

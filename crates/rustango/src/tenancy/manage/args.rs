@@ -29,7 +29,7 @@ pub(super) fn next_value<'a, I: Iterator<Item = &'a String>>(
 /// Refuse every argument, for a verb that takes none.
 ///
 /// Silently ignoring them means a typo'd flag (`list-operators -active`) or a
-/// misremembered argument runs the bare verb and exits 0 (#1356, #1952).
+/// misremembered argument runs the bare verb and exits 0.
 pub(super) fn no_args(args: &[String], verb: &str) -> Result<(), TenancyError> {
     crate::cli_args::no_args(args, verb).map_err(Into::into)
 }
@@ -57,7 +57,7 @@ pub(super) fn positionals<const N: usize>(
 /// Used by every verb that takes a positional `<slug>` (or `<username>`)
 /// as its first argument — without this check, `cargo run -- <verb>
 /// --help` is silently parsed as `<verb> "--help"` and ends up
-/// creating a row literally named `--help` (#79). Returns
+/// creating a row literally named `--help`. Returns
 /// the usage for the help case, or a clear "expected positional <name>
 /// first, got flag `…`" error for any other leading flag.
 ///

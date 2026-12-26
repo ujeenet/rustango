@@ -185,7 +185,7 @@ pub(super) fn makemigrations<W: Write>(
 }
 
 /// A migrated registry model marks a tenancy project. Unmanaged ones
-/// don't: `Translation` is registry-scoped in every build (#2360).
+/// don't: `Translation` is registry-scoped in every build.
 pub(super) fn has_registry_models() -> bool {
     inventory::iter::<crate::core::ModelEntry>
         .into_iter()

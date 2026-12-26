@@ -1,5 +1,5 @@
 //! Live test for the typed GenericForeignKey accessor + setter
-//! emitted by `#[rustango(generic_fk(...))]` — issues #239 + #240.
+//! emitted by `#[rustango(generic_fk(...))]`.
 //!
 //! Runs against in-memory SQLite — no live DB infra needed.
 

@@ -1,5 +1,5 @@
 //! There is one HTML escaper (`text::html_escape`) and one XML escaper
-//! (`text::xml_escape_into`); everything else imports them (#1663).
+//! (`text::xml_escape_into`); everything else imports them.
 //!
 //! Twelve private copies had drifted, two of them missing `'`. A text
 //! check, like `one_redirect_sanitizer`: the property is "nobody wrote

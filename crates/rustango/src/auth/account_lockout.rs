@@ -256,7 +256,7 @@ impl Lockout {
     }
 
     /// Count an attempt before its password is checked, so a parallel
-    /// burst cannot all pass [`Self::is_locked`] at once (#2378): at most
+    /// burst cannot all pass [`Self::is_locked`] at once: at most
     /// `max_attempts` are counted or in flight per window. Report a
     /// counted one with [`Self::reserved_failed`],
     /// [`Self::reserved_succeeded`] or [`Self::release`]. A cache error
@@ -675,7 +675,7 @@ pub(crate) const CHECK_DEPLOY_NOTE: &str =
      its own failed logins";
 
 /// The `[auth]` settings lockout; `false` if app code already set one.
-// Only `manage` applies settings (#1948).
+// Only `manage` applies settings.
 #[cfg(all(feature = "config", feature = "manage"))]
 pub(crate) fn configure_from_settings(lockout: Lockout) -> bool {
     SHARED_LOCKOUT.set_from_settings(lockout)
@@ -739,7 +739,7 @@ mod tests {
         assert!(l.is_locked("alice").await);
     }
 
-    /// #2378 — reservations count before the verify, so a burst stops at
+    /// Reservations count before the verify, so a burst stops at
     /// the limit and the last failure locks.
     #[tokio::test]
     async fn reserve_caps_a_burst_and_failures_lock() {
@@ -1062,7 +1062,7 @@ mod tests {
         );
     }
 
-    /// #1809 — a lockout on `NullCache` never locks, so it must be flagged.
+    /// A lockout on `NullCache` never locks, so it must be flagged.
     #[cfg(feature = "admin")]
     #[tokio::test]
     async fn a_null_cache_lockout_never_locks_and_is_flagged() {

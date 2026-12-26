@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG test for HAVING auto-routing (issue #74). The
+//! Live PG test for HAVING auto-routing. The
 //! integration target from the issue body: "authors with > N
 //! published posts" — confirms the routed predicates execute
 //! end-to-end and the right row counts come back.

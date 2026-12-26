@@ -1,5 +1,5 @@
 //! A project whose own `0001` creates framework tables (a pre-system-chain
-//! scaffold) must migrate a fresh database on every backend (#2055, #2052).
+//! scaffold) must migrate a fresh database on every backend.
 //! SQLite does not check FK targets at `CREATE TABLE`, so PG and MySQL matter.
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
@@ -24,7 +24,7 @@ enum Backend {
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
 
-/// The server database's guard; dropping it drops the database (#2222).
+/// The server database's guard; dropping it drops the database.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 type DbGuard = Option<scratch_db::ScratchDb>;
 #[cfg(not(any(feature = "postgres", feature = "mysql")))]
@@ -608,7 +608,7 @@ async fn drop_a_system_index(
     panic!("no live system index to drop");
 }
 
-/// #2016 — a second dir's regenerated system chain restores a dropped index.
+/// A second dir's regenerated system chain restores a dropped index.
 async fn dropped_index_is_restored(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
     let Some((_, url, _db)) = fresh(backend, tmp.path(), "idxgone").await else {
@@ -632,7 +632,7 @@ async fn dropped_index_is_restored(backend: Backend) {
     );
 }
 
-/// #2016 — a converged index whose name is taken by one on other columns is reported.
+/// A converged index whose name is taken by one on other columns is reported.
 async fn clashing_index_is_reported(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
     let Some((_, url, _db)) = fresh(backend, tmp.path(), "idxclash").await else {
@@ -766,7 +766,7 @@ fn a_leaf_table(first: &Value, not: &str) -> (String, Value) {
     (t["name"].as_str().unwrap().to_owned(), pk.clone())
 }
 
-/// #2053 / #2083 — a pending project FK to a system table created in, or
+/// A pending project FK to a system table created in, or
 /// after, a system step that waits for the project chain. SQLite does not
 /// check FK targets at `CREATE TABLE`.
 async fn project_fk_to_waiting_system_table(backend: Backend, same_step: bool) {
@@ -954,7 +954,7 @@ async fn fk_to_a_waiting_system_step(backend: Backend) {
     project_fk_to_waiting_system_table(backend, true).await;
 }
 
-/// #2094 — a later system step drops an index the project's table never got.
+/// A later system step drops an index the project's table never got.
 async fn drop_index_on_owned(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
     let Some((pool, _, _db)) = fresh(backend, tmp.path(), "dropidx").await else {
@@ -989,7 +989,7 @@ async fn drop_index_on_owned(backend: Backend) {
     manage_migrate(&pool, &dir).await.expect("second run");
 }
 
-/// #2139 — an index a later step drops and re-creates is there on an owned table.
+/// An index a later step drops and re-creates is there on an owned table.
 async fn recreated_index_on_owned(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
     let Some((pool, _, _db)) = fresh(backend, tmp.path(), "reidx").await else {
@@ -1163,7 +1163,7 @@ async fn has_fk(pool: &Pool, table: &str, to: &str) -> bool {
     n > 0
 }
 
-/// #2084 — a framework table the project drops comes back with the FKs
+/// A framework table the project drops comes back with the FKs
 /// other tables had to it: PG's `DROP TABLE … CASCADE` takes them.
 async fn dropped_table_gets_its_fks_back(backend: Backend) {
     #[allow(unreachable_patterns)]
@@ -1338,7 +1338,7 @@ async fn owned_table_dropped_later(backend: Backend) {
     }
 }
 
-/// #2066 — an empty project table gets a NOT NULL column with no default.
+/// An empty project table gets a NOT NULL column with no default.
 async fn not_null_column_on_empty_table(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
     let Some((pool, _, _db)) = fresh(backend, tmp.path(), "notnull").await else {
@@ -1391,7 +1391,7 @@ async fn concurrent_migrates(backend: Backend) {
     assert!(has_column(&a, table, column).await);
 }
 
-/// #2055 — a later system step creates tables with an FK to the project's
+/// A later system step creates tables with an FK to the project's
 /// `rustango_users` and adds a column elsewhere; on PG/MySQL it must wait.
 async fn fk_to_project_table(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
@@ -1477,7 +1477,7 @@ async fn fk_to_project_table(backend: Backend) {
     manage_migrate(&pool, &dir).await.expect("second run");
 }
 
-/// #2052 — an old scaffold's first `makemigrations` writes `system/` as one
+/// An old scaffold's first `makemigrations` writes `system/` as one
 /// step from today's models; the project's older `rustango_admin_users`
 /// must still get the new column when another process migrates.
 async fn single_step_chain_converges_project_table(backend: Backend) {
@@ -1614,7 +1614,7 @@ async fn schema_mode_tenant_converges() {
     assert_eq!(n, 1, "t1.{table}.{column}");
 }
 
-/// #1718 — a tenant FK to a table its schema lacks must not bind to `public`'s;
+/// A tenant FK to a table its schema lacks must not bind to `public`'s;
 /// one to a registry table must.
 #[cfg(feature = "postgres")]
 #[tokio::test]
@@ -1755,7 +1755,7 @@ async fn post_migrate_receiver_can_migrate() {
     assert_eq!(seen, Some(Ok(())), "the receiver's migrate");
 }
 
-/// #2027 — migrates waiting on the lock must not hold the pool the holder needs.
+/// Migrates waiting on the lock must not hold the pool the holder needs.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn waiters_leave_the_pool_free(backend: Backend) {
     use rustango::sql::sqlx;
@@ -1862,7 +1862,7 @@ async fn migrate_lock_held(backend: Backend, url: &str) -> bool {
     }
 }
 
-/// A slow migrate in one database doesn't block a migrate in another (#1991).
+/// A slow migrate in one database doesn't block a migrate in another.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn lock_is_per_database(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();
@@ -1916,7 +1916,7 @@ async fn lock_is_per_database_mysql() {
     lock_is_per_database(Backend::Mysql).await;
 }
 
-/// #2222 — a test that panics still drops its database.
+/// A test that panics still drops its database.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn panicking_test_drops_its_database(backend: Backend) {
     let tmp = tempfile::tempdir().unwrap();

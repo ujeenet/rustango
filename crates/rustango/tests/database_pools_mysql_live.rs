@@ -77,7 +77,7 @@ async fn pool_cached_on_repeat_acquire() {
 }
 
 /// `Tenant<MySql>` resolves from a `TenantContext<MySql>`; `t.pool()` and
-/// the deferred `pool_conn()` both reach the tenant's database (#1802).
+/// the deferred `pool_conn()` both reach the tenant's database.
 #[tokio::test]
 async fn tenant_extractor_reads_the_database_tenant_context() {
     use std::sync::Arc;

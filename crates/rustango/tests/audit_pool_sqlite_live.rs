@@ -1,4 +1,4 @@
-//! v0.37 slice 1 — tri-dialect audit helpers exercised against a
+//! Tri-dialect audit helpers exercised against a
 //! real SQLite pool.
 //!
 //! Covers:
@@ -275,7 +275,7 @@ async fn audit_log_table_quotes_identifiers_per_dialect() {
     let _ = audit::emit_many(&pool, &[]).await.unwrap();
 }
 
-// v0.37 slice 2 — the activity-feed list/count/facet helpers used
+// The activity-feed list/count/facet helpers used
 // by `admin/audit.rs::audit_log_view` against a real SQLite pool.
 // Proves the dialect-emitter SQL renders correctly for placeholders
 // (`?`) and identifier quoting (double-quote).
@@ -442,7 +442,7 @@ async fn the_retention_delete_uses_the_occurred_at_index() {
 /// so the guard was skipped and the bare range judged it, where `' '`
 /// (0x20) sorts below `'T'` (0x54) and makes every same-date legacy row
 /// "older" than a canonical cutoff whatever its hour. Rows *after* the
-/// cutoff were deleted (#1616 rework review, security-001).
+/// cutoff were deleted.
 ///
 /// The fixture is deliberately that spelling. A bare 19-character value
 /// survives the old predicate too, so the obvious fixture would have

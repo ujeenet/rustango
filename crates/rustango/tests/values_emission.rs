@@ -1,5 +1,5 @@
 //! Tri-dialect emission tests for `QuerySet::values_dict` /
-//! `values_list` / `values_list_flat` (issue #22). Pure projection
+//! `values_list` / `values_list_flat`. Pure projection
 //! — no GROUP BY — emits `SELECT col1, col2 FROM table …` on every
 //! dialect.
 

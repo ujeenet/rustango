@@ -372,7 +372,7 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
 }
 
 /// Splits an authority into host and port; `[v6]:port` keeps the brackets
-/// on the host (#2043). `None` when the port is not digits, so
+/// on the host. `None` when the port is not digits, so
 /// `good.com:1@evil.com` is refused rather than read as `good.com`.
 pub(crate) fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
     let (host, rest) = match authority.find(']') {
@@ -441,7 +441,7 @@ pub(crate) fn path_under_prefix(path: &str, prefix: &str) -> bool {
 }
 
 /// A `Host` header that is only `host[:port]`, so it is safe to put in a
-/// URL: `good.com:1@evil.com` or `a@evil.com` never parse (#2173).
+/// URL: `good.com:1@evil.com` or `a@evil.com` never parse.
 #[cfg_attr(
     not(any(
         feature = "_http_layers",
@@ -1734,7 +1734,7 @@ mod querystring_tests {
         );
     }
 
-    /// Only `host[:port]` goes into a URL; userinfo or a path never does (#2173).
+    /// Only `host[:port]` goes into a URL; userinfo or a path never does.
     #[test]
     fn host_authority_refuses_what_is_not_a_host() {
         for good in [
@@ -1766,7 +1766,7 @@ mod querystring_tests {
         }
     }
 
-    /// `[v6]:port` splits after the bracket, not at its first colon (#2043).
+    /// `[v6]:port` splits after the bracket, not at its first colon.
     #[test]
     fn split_host_port_handles_ipv6() {
         assert_eq!(split_host_port("[::1]:8080"), Some(("[::1]", Some(8080))));

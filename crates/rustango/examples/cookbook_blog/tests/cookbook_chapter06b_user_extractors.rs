@@ -261,7 +261,7 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     // Step 2 — log in via the tenant `/login` cookie route.
     //
     // GET the form first, as a browser does: it seeds the CSRF cookie
-    // and carries the matching token in a hidden field (#1607). The
+    // and carries the matching token in a hidden field. The
     // cookie jar holds the cookie; the form has to echo the token.
     let csrf = {
         let html = client

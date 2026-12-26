@@ -115,7 +115,7 @@ macro_rules! register_admin_superuser_fields {
 }
 
 /// The superuser grant, the password and superuser rows of a user table are
-/// superuser-only (#2521). Email differs per feature, so callers add it.
+/// superuser-only. Email differs per feature, so callers add it.
 macro_rules! lock_user_credentials {
     ($model:ty, $table:literal) => {
         crate::register_admin_superuser_fields!($model, Add, [is_superuser]);

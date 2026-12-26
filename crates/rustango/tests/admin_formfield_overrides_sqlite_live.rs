@@ -174,7 +174,7 @@ async fn get_text(pool: Pool, uri: &str) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-// #2228: `?q=` must not probe a secret column, in the list or autocomplete.
+// `?q=` must not probe a secret column, in the list or autocomplete.
 #[tokio::test]
 async fn search_skips_secret_fields() {
     let pool = fresh_pool().await;

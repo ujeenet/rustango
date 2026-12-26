@@ -1,7 +1,7 @@
-//! Tri-dialect emission tests for PG aggregate functions (issue #33):
+//! Tri-dialect emission tests for PG aggregate functions:
 //! `array_agg`, `string_agg`, `jsonb_agg`. `array_agg` / `jsonb_agg`
 //! stay PG-only (non-PG emits `SqlError::AggregateNotSupportedInDialect`);
-//! `string_agg` is database-agnostic (#1024) — it
+//! `string_agg` is database-agnostic — it
 //! lowers to GROUP_CONCAT (MySQL) / group_concat (SQLite).
 
 use rustango::core::{AggregateExpr, AggregateQuery, SqlValue};
@@ -110,7 +110,7 @@ fn string_agg_distinct_emits_distinct() {
 
 #[test]
 fn string_agg_lowers_on_mysql_and_sqlite() {
-    // #1024 — `string_agg` runs on every backend. MySQL maps to
+    // `string_agg` runs on every backend. MySQL maps to
     // GROUP_CONCAT (delimiter inlined into SEPARATOR), SQLite to
     // group_concat (delimiter bound as a parameter).
     let q = aggregate_query(AggregateExpr::string_agg("tag", ", "), "tags");
@@ -129,7 +129,7 @@ fn string_agg_lowers_on_mysql_and_sqlite() {
     assert_eq!(sq.params(), vec![SqlValue::String(", ".into())]);
 }
 
-// ---------- any_value (#1025) ----------
+// ---------- any_value ----------
 
 #[test]
 fn any_value_emits_per_dialect() {
@@ -162,7 +162,7 @@ fn any_value_emits_per_dialect() {
     );
 }
 
-// ---------- string_agg ORDER BY (#1026) ----------
+// ---------- string_agg ORDER BY ----------
 
 #[test]
 fn string_agg_ordered_emits_per_dialect() {

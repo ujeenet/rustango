@@ -2,7 +2,7 @@
 // under `--all-features`, so each module's `let Pool::X(..) = .. else`
 // is refutable in one configuration and not the other.
 #![allow(irrefutable_let_patterns)]
-//! Migration progress reporting (#1320) — execution-based, all three
+//! Migration progress reporting — execution-based, all three
 //! dialects.
 //!
 //! The runner used to be silent for the length of a run. These assert

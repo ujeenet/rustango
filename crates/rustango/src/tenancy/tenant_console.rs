@@ -72,8 +72,8 @@ pub struct TenantSessionPayload {
     /// Expiry as Unix seconds.
     pub exp: i64,
     /// `Some(operator_id)` when this cookie was minted by the
-    /// operator console's "Open admin as superuser →" flow
-    /// (#78). The tenant admin treats it as superuser, renders
+    /// operator console's "Open admin as superuser →" flow.
+    /// The tenant admin treats it as superuser, renders
     /// an impersonation banner, and tags audit-log entries with
     /// `source = "operator:<id>:impersonating"`. `None` for
     /// regular tenant-user logins.
@@ -91,7 +91,7 @@ pub struct TenantSessionPayload {
     /// operator's for impersonation. A password change ends the session.
     #[serde(default)]
     pub pwf: PasswordFingerprint,
-    /// An impersonation's id, its handoff `jti`: ending it revokes this id (#2038).
+    /// An impersonation's id, its handoff `jti`: ending it revokes this id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
 }
@@ -129,9 +129,9 @@ impl TenantSessionPayload {
 
     /// Mint an impersonation payload — operator-as-superuser
     /// for the named tenant. Distinct from [`Self::new`] so
-    /// the call site reads as intent. (#78) `pwf` is the
+    /// the call site reads as intent. `pwf` is the
     /// operator's [`PasswordFingerprint`]; `sid` names the session so it
-    /// can be revoked alone (#2038).
+    /// can be revoked alone.
     #[must_use]
     pub fn impersonation(
         operator_id: i64,
@@ -155,7 +155,7 @@ impl TenantSessionPayload {
 
     /// `true` for impersonation payloads (operator opened the
     /// tenant admin from the operator console). The middleware
-    /// uses this to switch on the auth path. (#78)
+    /// uses this to switch on the auth path.
     #[must_use]
     pub fn is_impersonation(&self) -> bool {
         self.imp.is_some()
@@ -303,7 +303,7 @@ mod tests {
         assert!(matches!(err, SessionError::WrongTenant));
     }
 
-    // v0.27.8 (#78) — impersonation cookie shape regression
+    // v0.27.8 — impersonation cookie shape regression
     // tests. Pin the wire format so an upgrade can't silently
     // change `imp` semantics.
 
@@ -422,7 +422,7 @@ mod tests {
         assert!(matches!(err, SessionError::Expired));
     }
 
-    /// v0.28.4 (#77) — `iat` is set on every newly-minted payload.
+    /// v0.28.4 — `iat` is set on every newly-minted payload.
     #[test]
     fn new_payload_stamps_iat_at_construction_time() {
         let p = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());

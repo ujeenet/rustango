@@ -140,7 +140,7 @@ fn lateral_errors_cleanly_on_sqlite() {
 }
 
 // ---------------------------------------------------------------------------
-// #1035 — a window/aggregate query as a derived-table source. Window
+// A window/aggregate query as a derived-table source. Window
 // functions compile to an `AggregateQuery`; `join_sub` now accepts one
 // (via `impl Into<DerivedSource>`), so the "filter on a window result"
 // idiom (rank ≤ N per group) is expressible as a derived table.

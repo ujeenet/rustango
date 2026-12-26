@@ -27,7 +27,7 @@ pub struct Job {
 fn compile_with_capture<F: FnOnce()>(f: F) -> String {
     let buf: CaptureWriter = CaptureWriter::default();
     let buf_clone = buf.clone();
-    // `with_ansi(false)`: enabling the `ansi` feature (#1480) made
+    // `with_ansi(false)`: enabling the `ansi` feature made
     // `fmt` colour by default, and escape codes land *between* the
     // characters a substring assertion looks for — `tenant=acme`
     // becomes `\x1b[3mtenant\x1b[0m\x1b[2m=\x1b[0macme`. A test that

@@ -1,5 +1,5 @@
-//! ModelForm and the admin report the PK the INSERT wrote (#1894), refuse
-//! before writing when MySQL cannot read it back (#1978), and fill v7 PKs (#1725).
+//! ModelForm and the admin report the PK the INSERT wrote, refuse
+//! before writing when MySQL cannot read it back, and fill v7 PKs.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -47,7 +47,7 @@ pub struct Coupon {
     pub name: String,
 }
 
-/// A plain integer PK with a DB default: not AUTO_INCREMENT (#1986).
+/// A plain integer PK with a DB default: not AUTO_INCREMENT.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "pk1986_ticket", app = "pk1894")]
 pub struct Ticket {
@@ -68,7 +68,7 @@ pub struct Line {
     pub doubled: f64,
 }
 
-/// A Rust-filled v7 PK, with an inline child that has one too (#1725).
+/// A Rust-filled v7 PK, with an inline child that has one too.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "pk1725_doc", app = "pk1894")]
 pub struct V7Doc {
@@ -96,7 +96,7 @@ rustango::register_admin_inline!(
     fields = &["doc_id", "title"],
 );
 
-/// Every column has a default, so a create may write none (#2416, #2528).
+/// Every column has a default, so a create may write none.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "pk2416_flag", app = "pk1894")]
 pub struct Flag {
@@ -238,7 +238,7 @@ async fn db_default_pk_is_read_or_refused_before_the_insert(pool: &Pool) {
     }
 }
 
-/// #1986: MySQL took `LAST_INSERT_ID()` (0) as a DB-default integer PK.
+/// MySQL took `LAST_INSERT_ID()` (0) as a DB-default integer PK.
 async fn db_default_integer_pk_is_read_or_refused(pool: &Pool) {
     let q = rustango::core::InsertQuery::new(Ticket::SCHEMA, vec!["name"], vec!["T".into()])
         .returning(vec!["id"]);
@@ -255,7 +255,7 @@ async fn db_default_integer_pk_is_read_or_refused(pool: &Pool) {
             .iter()
             .map(|t| t.id)
             .collect();
-        // #2137: SQLite's `INTEGER PRIMARY KEY` rowid skipped the default.
+        // SQLite's `INTEGER PRIMARY KEY` rowid skipped the default.
         assert_eq!(ids, [7]);
     }
 }
@@ -346,7 +346,7 @@ async fn inline_row_fills_a_v7_pk(pool: &Pool) {
     assert_eq!(lines[0].doc_id, doc);
 }
 
-/// #2416: an INSERT naming no column. MySQL needs `() VALUES ()`.
+/// An INSERT naming no column. MySQL needs `() VALUES ()`.
 async fn an_insert_of_only_defaults_writes_them(pool: &Pool) {
     let app =
         rustango::api::viewset::ViewSet::for_model(Flag::SCHEMA, &["id", "status", "is_public"])

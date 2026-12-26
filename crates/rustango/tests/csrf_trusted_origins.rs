@@ -4,7 +4,7 @@
 //!
 //! Behavior:
 //! * On unsafe methods the Origin must be same-host or match a
-//!   trusted entry. An empty list means same-host only (#1529).
+//!   trusted entry. An empty list means same-host only.
 //! * `https://*.example.com` wildcard matches any subdomain.
 
 #![cfg(feature = "csrf")]
@@ -57,7 +57,7 @@ async fn post_with_headers(app: Router, host: &str, origin: Option<&str>) -> Sta
 }
 
 /// An empty `trusted_origins` checks the Origin against the request's
-/// own Host instead of skipping the check (#1529).
+/// own Host instead of skipping the check.
 ///
 /// This test used to assert the opposite — that a cross-origin POST
 /// with a matching token pair returned 200 — which is the attack
@@ -171,7 +171,7 @@ async fn with_trusted_origins_replaces_list() {
     );
 }
 
-// ---------------------------------------------------------------- #1529
+// ----------------------------------------------------------------
 
 /// Like `post_with_headers`, plus an arbitrary extra header — used to
 /// present the request as having arrived over TLS.

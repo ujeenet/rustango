@@ -1,5 +1,5 @@
 //! A host write waits for a concurrent claim of the same host, then
-//! refuses it, instead of both tenants getting it (#2099).
+//! refuses it, instead of both tenants getting it.
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 

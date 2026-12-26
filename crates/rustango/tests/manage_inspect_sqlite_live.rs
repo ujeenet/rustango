@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! `list-runs`, `show-run`, `audit-log` (#1344).
+//! `list-runs`, `show-run`, `audit-log`.
 //!
 //! The console renders all three. Nothing printed them, so "did that
 //! provision finish?" and "who deactivated this tenant?" — the questions
@@ -296,7 +296,7 @@ async fn an_empty_trail_reports_rather_than_printing_a_bare_header() {
 }
 
 /// A typo'd filter used to come back as "(no runs)", which reads as
-/// "there are none" — the wrong answer to "did that migration run?" (#1356).
+/// "there are none" — the wrong answer to "did that migration run?".
 #[tokio::test]
 async fn an_invalid_filter_is_refused_not_answered_with_nothing() {
     let b = boot().await;

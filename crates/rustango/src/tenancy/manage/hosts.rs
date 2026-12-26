@@ -3,7 +3,7 @@
 //!
 //! The operator console has bound extra hostnames since #1318; the CLI could
 //! not, so the action could not run in a deploy hook or on a box with no
-//! browser (#1344). These are argv over [`crate::tenancy::org_host`], the
+//! browser. These are argv over [`crate::tenancy::org_host`], the
 //! same engine the console posts to.
 //!
 //! No `rename-host`: [`org_host::generation`] fingerprints the table by row
@@ -50,8 +50,8 @@ fn positional_or_ask(
 /// Record a direction, refusing a second one that disagrees.
 ///
 /// Last-wins is a guess, and the guess is exactly what these verbs refuse
-/// to make: `--on --off` used to park a live host and report success
-/// (#1355). Repeating the *same* direction is harmless and allowed.
+/// to make: `--on --off` used to park a live host and report success.
+/// Repeating the *same* direction is harmless and allowed.
 pub(super) fn set_direction(
     slot: &mut Option<bool>,
     value: bool,
@@ -92,7 +92,7 @@ fn slug_host_spec(verb: &str) -> Spec<'_> {
 }
 
 /// The slug and hostname every host verb needs. Flags may sit anywhere,
-/// and a flag's value is never one of them (#1910).
+/// and a flag's value is never one of them.
 fn slug_and_host(parsed: &Parsed, verb: &str) -> Result<(String, String), TenancyError> {
     let slug = positional_or_ask(
         parsed.positional(0),

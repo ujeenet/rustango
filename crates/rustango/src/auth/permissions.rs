@@ -88,7 +88,7 @@ pub use crate::auth::grants::{
 use crate::auth::user::User;
 use crate::tenancy::TenancyError;
 
-// ------------------------------------------------------------------ Reserved codenames (issue #311)
+// ------------------------------------------------------------------ Reserved codenames
 
 /// The codename that lets a non-superuser into an admin; defined with the access rule.
 pub use crate::admin::access::ACCESS_ADMIN_CODENAME;
@@ -382,7 +382,7 @@ pub struct UserPermission {
 /// # Errors
 /// Driver failures other than "already exists".
 pub async fn ensure_tables(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
-    // Drift-free (v0.47): emit the permission tables straight from their
+    // Drift-free: emit the permission tables straight from their
     // `Model::SCHEMA` via the migration engine's render path — tables +
     // FK constraints + the composite-unique indexes — instead of the old
     // hand-written per-dialect `ENSURE_SQL` strings. Idempotent: `render`
@@ -1575,7 +1575,6 @@ pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), Tena
 
     // Seed the framework-reserved codenames first — they aren't
     // model-bound so the inventory loop below doesn't cover them.
-    // Issue #311.
     seed_reserved_codename(
         pool,
         AUTH_NAMESPACE,
@@ -1661,7 +1660,7 @@ mod admin_config_tests {
     use super::*;
     use crate::core::Model;
 
-    /// v0.28 — every model in this module participates in the auto-admin.
+    /// Every model in this module participates in the auto-admin.
     /// Without admin config, list views render every column raw — usable
     /// but noisy. The configs below pick sensible `list_display` so
     /// operators see role/user IDs + codenames at a glance.

@@ -1,5 +1,4 @@
-//! `__regex` / `__iregex` on every backend — one body, three dialects
-//! (#26, #1461).
+//! `__regex` / `__iregex` on every backend — one body, three dialects.
 //!
 //! Replaces `regex_live.rs` (PostgreSQL) and `regex_sqlite_live.rs`
 //! (SQLite). The two files were not testing the same thing at all, and

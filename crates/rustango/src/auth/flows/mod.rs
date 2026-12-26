@@ -18,7 +18,7 @@
 //! use std::time::Duration;
 //!
 //! let secret: &[u8] = b"32-byte-app-secret-...";
-//! // The request's tenant; confirm checks the same scope (#2472).
+//! // The request's tenant; confirm checks the same scope.
 //! let scope = LinkScope::from(&tenant);
 //!
 //! // Step 1: issue
@@ -71,7 +71,6 @@ pub enum AuthFlowError {
     /// `confirm_password_reset` rejected the new password — too
     /// short, too common, or otherwise out-of-spec. Message is the
     /// validator's complaint, suitable for surfacing to the user.
-    /// Issue #391.
     #[error("password rejected: {0}")]
     WeakPassword(String),
     /// The database failed; the link is not used up. Log the text, do not
@@ -84,7 +83,7 @@ pub enum AuthFlowError {
     /// magic-link / reset link.
     #[error("token already used")]
     AlreadyUsed,
-    /// The link was issued for another tenant or audience (#2472).
+    /// The link was issued for another tenant or audience.
     #[error("token is for another scope")]
     WrongScope,
     /// The tenant's SSO rules let this user sign in only through SSO.
@@ -149,7 +148,7 @@ impl From<crate::sql::ExecError> for AuthFlowError {
 
 /// Who a link is for: one tenant, or an app-chosen audience. Signed into
 /// the link and required again on redeem, so a link from one tenant cannot
-/// act on the same user id in another (#2472).
+/// act on the same user id in another.
 ///
 /// A multi-tenant app takes it from the request's tenant
 /// (`LinkScope::from(&tenant)`, a `Tenant` or `TenantScope`) and confirms
@@ -374,7 +373,7 @@ impl PasswordReset {
     /// public callback (e.g. `"https://app.example.com/auth/reset"`).
     /// `user_id` is encoded as a query param so the verifier can identify
     /// the account. The signed issue time lets a password change since end
-    /// the link (#2248). `scope` names the tenant whose pool will redeem it.
+    /// the link. `scope` names the tenant whose pool will redeem it.
     #[must_use]
     pub fn issue(
         scope: &LinkScope,
@@ -457,19 +456,19 @@ impl PasswordReset {
 ///
 /// The new password must pass [`crate::auth::passwords::strength_score`] —
 /// the same policy `docs/auth-passwords.md` documents, so a password
-/// refused at registration can no longer be set by resetting (#1399).
+/// refused at registration can no longer be set by resetting.
 ///
 /// The link works only while `password_changed_at` is older than it, so
-/// any password change, this reset included, ends every older link (#2248).
+/// any password change, this reset included, ends every older link.
 ///
-/// Sessions carry a fingerprint of the password hash (#1338), so the new
+/// Sessions carry a fingerprint of the password hash, so the new
 /// hash ends every session issued before the reset, an attacker's
-/// included. It also stamps `password_changed_at` as a record (#1449).
+/// included. It also stamps `password_changed_at` as a record.
 ///
 /// Pairs with [`PasswordReset::issue`] — issue the URL, email it,
 /// and call this helper from your POST `/password-reset/confirm`
 /// endpoint to land the new password. Pass `&tenant` as `target` in a
-/// multi-tenant app; a link issued for another scope is refused (#2472).
+/// multi-tenant app; a link issued for another scope is refused.
 ///
 /// # Errors
 /// - [`AuthFlowError`] from `PasswordReset::verify` (Malformed,
@@ -493,7 +492,7 @@ pub async fn confirm_password_reset(
     check_password_strength(new_password)?;
     sso_allows_password(pool, registry, user_id).await?;
     // Not a delegation to `_into`: this form owns `rustango_users`, so it
-    // also stamps `password_changed_at` and ends existing sessions (#1449).
+    // also stamps `password_changed_at` and ends existing sessions.
     write_password_hash(
         pool,
         user_id,
@@ -509,11 +508,11 @@ pub async fn confirm_password_reset(
 /// As [`confirm_password_reset`] but writes the new hash into a
 /// caller-named table / columns. Use when the user model lives in a
 /// custom table (e.g. tenant `app_users`) rather than the framework's
-/// default `rustango_users`. Issue #391.
+/// default `rustango_users`.
 ///
 /// **Writes only the password column.** Framework sessions end on the new
 /// hash; a session check your app writes itself must compare the hash too,
-/// or stamp its own column in the same transaction (#1736).
+/// or stamp its own column in the same transaction.
 ///
 /// SSO rules (`sso_only`, `password_login`) apply only when `user_table` is
 /// the tenant or bare-admin user table; any other table is not checked.
@@ -553,7 +552,7 @@ pub async fn confirm_password_reset_into(
 
 /// As [`confirm_password_reset`] but the link is **single-use**: the
 /// token is recorded in `cache` and a replay returns
-/// [`AuthFlowError::AlreadyUsed`] (#1399).
+/// [`AuthFlowError::AlreadyUsed`].
 ///
 /// `docs/auth-flows.md` recommends single-use for reset links; this is
 /// the helper that can honour it. Without it a leaked copy of the reset
@@ -583,7 +582,7 @@ pub async fn confirm_password_reset_single_use(
     sso_allows_password(pool, registry, user_id).await?;
     consume_single_use(url, cache).await?;
     // As with the non-single-use form: this one owns `rustango_users`,
-    // so it stamps `password_changed_at` too (#1449).
+    // so it stamps `password_changed_at` too.
     write_password_hash(
         pool,
         user_id,
@@ -726,8 +725,8 @@ impl Rotation {
 /// single-use confirm helpers.
 ///
 /// `rotation`, when given, stamps `password_changed_at` in the same UPDATE
-/// so older sessions end (#1449), and the UPDATE lands only if the password
-/// has not changed since the link was issued (#2248). `None` for a
+/// so older sessions end, and the UPDATE lands only if the password
+/// has not changed since the link was issued. `None` for a
 /// caller-named table, which may have no such column.
 #[cfg(feature = "passwords")]
 async fn write_password_hash(
@@ -749,7 +748,7 @@ async fn write_password_hash(
         })?;
     if let Some(rotation) = rotation {
         let written = rotate_user_password(pool, user_id, hash, &rotation).await?;
-        // A changed password (or a missing row) ends the link (#2248).
+        // A changed password (or a missing row) ends the link.
         return if written == 0 {
             Err(AuthFlowError::Expired)
         } else {
@@ -775,7 +774,7 @@ async fn write_password_hash(
 }
 
 /// The `rustango_users` columns a reset writes. Built by hand so the
-/// UPDATE goes through the ORM in builds without `tenancy`'s `User` (#2273).
+/// UPDATE goes through the ORM in builds without `tenancy`'s `User`.
 #[cfg(feature = "passwords")]
 static RESET_USERS: crate::core::ModelSchema = {
     use crate::core::{FieldSchema, FieldType};
@@ -972,7 +971,7 @@ fn extract_query(url: &str, key: &str) -> Option<String> {
 /// remaining lifetime; a repeat within that window returns
 /// [`AuthFlowError::AlreadyUsed`].
 ///
-/// One atomic `add`, so of two concurrent redemptions one wins (#1853).
+/// One atomic `add`, so of two concurrent redemptions one wins.
 /// Fails closed: a cache error, or a cache that stores nothing, refuses.
 #[cfg(feature = "cache")]
 async fn consume_single_use(
@@ -1013,7 +1012,7 @@ fn single_use_ttl(url: &str) -> Duration {
         .unwrap_or(Duration::from_secs(3600))
 }
 
-// #806 — was byte-identical to `crate::http::url_codec::url_encode`
+// Was byte-identical to `crate::http::url_codec::url_encode`
 // (RFC 3986 unreserved set — the right alphabet for OAuth-style
 // `?next=...` redirect targets). Route through the canonical codec.
 // Percent-decoder consolidated into [`crate::http::url_codec`] — see the
@@ -1105,7 +1104,7 @@ mod tests {
         }
     }
 
-    /// #2472 — every link kind is refused outside the scope it was issued for.
+    /// Every link kind is refused outside the scope it was issued for.
     #[test]
     fn links_are_refused_in_another_scope() {
         let other = LinkScope::unbound("globex");
@@ -1127,7 +1126,7 @@ mod tests {
         );
     }
 
-    /// #2472 — the scope is signed: rewriting it breaks the signature.
+    /// The scope is signed: rewriting it breaks the signature.
     #[test]
     fn a_rewritten_scope_fails_the_signature() {
         let url =
@@ -1146,7 +1145,7 @@ mod tests {
         })
     }
 
-    /// #2472 — a tenant scope names the org id, so a slug reused after a
+    /// A tenant scope names the org id, so a slug reused after a
     /// purge, or an audience of the same name, does not match.
     #[cfg(all(feature = "tenancy", feature = "testkit"))]
     #[test]
@@ -1207,7 +1206,7 @@ mod tests {
         );
     }
 
-    /// #2472 — confirm through `&Tenant` takes pool and scope from one
+    /// Confirm through `&Tenant` takes pool and scope from one
     /// value: its own links reset, another tenant's are refused.
     #[cfg(all(feature = "tenancy", feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
@@ -1506,7 +1505,7 @@ mod tests {
         }
     }
 
-    /// #1853 — two simultaneous redemptions of one link: exactly one wins.
+    /// Two simultaneous redemptions of one link: exactly one wins.
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn concurrent_redemptions_of_one_link_yield_one() {
@@ -1526,7 +1525,7 @@ mod tests {
         assert_eq!(u8::from(a.is_ok()) + u8::from(b.is_ok()), 1, "{a:?} {b:?}");
     }
 
-    /// #1853 — a cache that keeps nothing cannot enforce single use, so it refuses.
+    /// A cache that keeps nothing cannot enforce single use, so it refuses.
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn a_null_cache_refuses_single_use() {
@@ -1572,7 +1571,7 @@ mod tests {
         }
     }
 
-    /// #1853 — a failed marker write would leave the link reusable, so it refuses.
+    /// A failed marker write would leave the link reusable, so it refuses.
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn a_failed_marker_write_refuses() {

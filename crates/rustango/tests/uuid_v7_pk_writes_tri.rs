@@ -1,4 +1,4 @@
-//! `default_uuid_v7` PKs on audited inserts and bulk writes (#1934).
+//! `default_uuid_v7` PKs on audited inserts and bulk writes.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -124,7 +124,7 @@ async fn audited_insert_fills_the_pk(pool: &Pool) {
     assert_eq!(Note::objects().fetch(pool).await.expect("fetch").len(), 2);
 }
 
-/// A skipped `insert_or_ignore` leaves no unsaved id behind (#1937).
+/// A skipped `insert_or_ignore` leaves no unsaved id behind.
 async fn skipped_insert_or_ignore_keeps_the_pk_unset(pool: &Pool) {
     let mut first = item("dup", 1);
     assert!(first.insert_or_ignore(pool).await.expect("first insert"));
@@ -134,7 +134,7 @@ async fn skipped_insert_or_ignore_keeps_the_pk_unset(pool: &Pool) {
     assert!(matches!(second.id, Auto::Unset), "{:?}", second.id);
 }
 
-/// The RETURNING variant and a failed insert reset the Rust-filled fields too (#1937).
+/// The RETURNING variant and a failed insert reset the Rust-filled fields too.
 async fn unsaved_insert_or_ignore_resets_rust_filled_fields(pool: &Pool) {
     let badge = |name: &str| Badge {
         id: Auto::Unset,
@@ -254,7 +254,7 @@ async fn db_pk_is_read_back_beside_a_rust_filled_auto(pool: &Pool) {
     assert_eq!(stored[0].id.get(), Some(&id));
 }
 
-/// A set PK beside an unset `auto_now_add` stamps the clock, not NULL (#1950).
+/// A set PK beside an unset `auto_now_add` stamps the clock, not NULL.
 async fn pg_bulk_insert_set_pk_fills_unset_timestamps(pool: &Pool) {
     #[cfg(feature = "postgres")]
     if let Some(pg) = pool.as_postgres() {

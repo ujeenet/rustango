@@ -58,7 +58,7 @@
 //! * It does NOT drop the source data after a successful move. The
 //!   final message names the old schema or database; drop it by hand
 //!   once the new side is healthy. Not with `purge-tenant`: that drops
-//!   the tenant's *new* storage and its Org row (#2382).
+//!   the tenant's *new* storage and its Org row.
 //! * It does NOT create the target database. Database-mode targets
 //!   need `createdb` / `CREATE DATABASE` to have run already.
 //! * It does NOT verify the data row counts match between source
@@ -91,7 +91,7 @@ pub(super) struct MigrateStorageArgs {
     schema_name: Option<String>,
     /// Untrusted extensions the move may create (`--allow-extension`).
     allow_extensions: Vec<String>,
-    /// How long the tenant stays inactive before the dump (#2383).
+    /// How long the tenant stays inactive before the dump.
     drain_secs: u64,
     dry_run: bool,
 }
@@ -136,7 +136,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         )));
     }
     // Secret references (`env://…`) resolve to connect; only the
-    // reference is printed and stored (#2384).
+    // reference is printed and stored.
     let source_ref = match current {
         StorageMode::Schema => registry_url.to_owned(),
         StorageMode::Database => org.database_url.clone().unwrap_or_default(),
@@ -252,7 +252,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
                 .await?,
             )
         }
-        // A database-mode tenant lives in `public` (#2189).
+        // A database-mode tenant lives in `public`.
         (None, Some(schema)) => into_public(pools, &parsed, &target_url, schema).await?,
         (None, None) => Restore::Dump {
             extensions: Vec::new(),
@@ -262,7 +262,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     };
 
     // 3. Offline for the move: a write to the old copy after the dump
-    // would be lost (#2383).
+    // would be lost.
     let id = org
         .id
         .get()
@@ -374,14 +374,14 @@ async fn into_public(
 ) -> Result<Restore, TenancyError> {
     check_public_is_replaceable(target_url).await?;
     // The dump names their objects where the registry has them; they
-    // move with the tables into `public` (#2210).
+    // move with the tables into `public`.
     let used = extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
     refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
     let pool = crate::sql::PgPoolOptions::new()
         .max_connections(1)
         .connect(target_url)
         .await?;
-    // Only what the target lacks needs trust to create (#2385).
+    // Only what the target lacks needs trust to create.
     let refused = async {
         let missing = missing_on(&pool, &used, schema.as_str()).await?;
         let present = used
@@ -394,7 +394,7 @@ async fn into_public(
     pool.close().await;
     refused?;
     // One in the tenant's schema comes with the dump, which creates
-    // that schema; `before` cannot (#2386).
+    // that schema; `before` cannot.
     let (own, other): (Vec<&Extension>, _) = used.iter().partition(|e| e.schema == schema.as_str());
     let extensions = own.iter().map(|e| e.name.clone()).collect();
     let before = other.iter().flat_map(|e| e.create_in(&e.schema)).collect();
@@ -429,7 +429,7 @@ enum Restore {
 }
 
 /// SIGINT / SIGTERM, caught while the tenant is offline so the move can
-/// bring it back (#2383).
+/// bring it back.
 struct Interrupt {
     #[cfg(unix)]
     signals: [tokio::signal::unix::Signal; 2],
@@ -768,7 +768,7 @@ fn shown(conninfo: &str) -> String {
 }
 
 /// Where the old copy is and how to drop it. Never `purge-tenant`: it
-/// drops the tenant's current (new) storage and its Org row (#2382).
+/// drops the tenant's current (new) storage and its Org row.
 /// `purge-tenant`'s check that no other tenant shares it is not done here.
 fn old_copy_advice(
     source_schema: Option<&SchemaName>,
@@ -1019,8 +1019,8 @@ async fn extensions_used_by(
 }
 
 /// The extensions of `used` that `pool`'s database lacks. One it has must
-/// sit where the dump names it, or the restore fails after the drain
-/// (#2385); one in the tenant's schema the dump creates itself (#2386).
+/// sit where the dump names it, or the restore fails after the drain;
+/// one in the tenant's schema the dump creates itself.
 async fn missing_on<'e>(
     pool: &crate::sql::PgPool,
     used: &'e [Extension],
@@ -1126,7 +1126,7 @@ fn refuse_fixed<'e>(fixed: impl Iterator<Item = &'e Extension>) -> Result<(), Te
 
 /// Restore a database-mode tenant's `public` into `schema` on the
 /// registry. pg_dump names every object `public.`, so `public` is renamed
-/// in a staging database first (#1864).
+/// in a staging database first.
 struct SchemaPlan {
     schema: SchemaName,
     /// Extensions the registry lacks, created before the restore.
@@ -1153,7 +1153,7 @@ async fn schemas_beside_public(pool: &crate::sql::PgPool) -> Result<Vec<String>,
 }
 
 /// The extensions it uses go back where the registry has them, or to
-/// `public`, and the registry gets any it lacks (#2210).
+/// `public`, and the registry gets any it lacks.
 async fn plan_into_schema(
     registry: &crate::sql::PgPool,
     source_url: &str,
@@ -1279,7 +1279,7 @@ async fn pg_dump_to_psql(
     }
 
     let mut restore_cmd = target.psql();
-    // psql reads no stdin once `-c` is given, so `-f -` (#1864); all in
+    // psql reads no stdin once `-c` is given, so `-f -`; all in
     // one transaction, in this order.
     restore_cmd.arg("--single-transaction");
     for stmt in before {
@@ -1387,7 +1387,7 @@ fn error_lines(s: &str) -> String {
 }
 
 /// The target's `public` must be empty and ours to drop, or the restore
-/// fails at `DROP SCHEMA public` (#2189).
+/// fails at `DROP SCHEMA public`.
 async fn check_public_is_replaceable(target_url: &str) -> Result<(), TenancyError> {
     use crate::sql::PgPoolOptions;
     let pool = PgPoolOptions::new()
@@ -1436,7 +1436,7 @@ async fn check_public_is_replaceable(target_url: &str) -> Result<(), TenancyErro
 
 /// Check `rustango_users` is reachable at the new location; rows or not.
 /// Schema-qualified: through the search_path, `public.rustango_users`
-/// passed for an empty target schema (#1864).
+/// passed for an empty target schema.
 async fn smoke_check(target_url: &str, target_schema: Option<&str>) -> Result<(), TenancyError> {
     use crate::sql::PgPoolOptions;
     let pool = PgPoolOptions::new()
@@ -1523,7 +1523,7 @@ mod tests {
         assert_eq!(parsed.allow_extensions, ["postgis", "dblink"]);
     }
 
-    /// #2383 — waits out the tenant cache TTL unless told otherwise.
+    /// Waits out the tenant cache TTL unless told otherwise.
     #[test]
     fn parse_args_drain_secs() {
         let parsed = parse_args(&s(&["acme", "--to", "schema"])).unwrap();
@@ -1679,7 +1679,7 @@ mod tests {
         assert!(tail.ends_with("pg_dump: aborting"), "{tail}");
     }
 
-    /// #2384 — a printed conninfo never shows its password.
+    /// A printed conninfo never shows its password.
     #[test]
     fn shown_masks_keyword_and_url_passwords() {
         assert_eq!(
@@ -1701,7 +1701,7 @@ mod tests {
         assert!(err.contains("`acme` was deleted or reactivated"), "{err}");
     }
 
-    /// #1864 — an empty target schema fails even with `public.rustango_users`
+    /// An empty target schema fails even with `public.rustango_users`
     /// present. Own database, so `public` is ours; skips without `DATABASE_URL`.
     #[tokio::test]
     async fn smoke_check_looks_only_in_the_target_schema() {

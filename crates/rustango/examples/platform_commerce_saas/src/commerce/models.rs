@@ -34,7 +34,7 @@ pub struct Customer {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     /// `unique`, so a duplicate in a bulk POST rolls the whole batch
-    /// back (#1403).
+    /// back.
     #[rustango(max_length = 254, unique)]
     pub email: String,
     #[rustango(max_length = 120)]
@@ -83,14 +83,14 @@ pub struct Product {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     /// The bulk-create rollback trigger. A 50-item POST whose 30th row
-    /// repeats an existing SKU must leave **zero** rows behind (#1403).
+    /// repeats an existing SKU must leave **zero** rows behind.
     #[rustango(max_length = 64, unique)]
     pub sku: String,
     #[rustango(max_length = 200)]
     pub name: String,
     /// Published as `blurb` by `ProductSerializer` — a `source` rename,
     /// so a validation error on this field must name `blurb` and not
-    /// leak the column name (#1386).
+    /// leak the column name.
     pub description: Option<String>,
     /// Integer cents. Floats are the wrong type for money and the
     /// showcase example makes the same choice.
@@ -222,7 +222,7 @@ pub struct ShipmentEvent {
 }
 
 /// Only `visible` promotions exist for the API, the template views and
-/// the `Model::*` shortcuts (#1675, #1746). Hidden rows are the scope's
+/// the `Model::*` shortcuts. Hidden rows are the scope's
 /// proof: the soak seeds them and checks nothing reaches them.
 fn visible_only() -> rustango::core::WhereExpr {
     rustango::core::WhereExpr::Predicate(rustango::core::Filter::new(
@@ -249,7 +249,7 @@ pub struct Promotion {
     #[rustango(max_length = 64, unique)]
     pub code: String,
     /// Free text a merchant types; the template view renders it through
-    /// `urlize` (#1669).
+    /// `urlize`.
     #[rustango(max_length = 500)]
     pub label: String,
     pub amount_cents: i64,
@@ -260,7 +260,7 @@ pub struct Promotion {
 }
 
 /// A natural primary key: the code printed on the card is the key.
-/// ViewSet create must keep it (#1671).
+/// ViewSet create must keep it.
 #[allow(dead_code)]
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "commerce_gift_card", display = "code")]
@@ -271,7 +271,7 @@ pub struct GiftCard {
 }
 
 // Order lines edit inline under their order in the admin; a line posted
-// under another order must not move or change (#1667).
+// under another order must not move or change.
 rustango::register_admin_inline!(
     parent = "commerce_order",
     child = "commerce_order_line",

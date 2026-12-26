@@ -171,7 +171,7 @@ async fn exec(pool: &Pool, sql: &str, names: &[&str]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-// ---------------------------------------------------------------- #1880
+// ----------------------------------------------------------------
 
 /// Dropping `unique` on a table+column too long for a plain
 /// `{table}_{column}_key`: PG shortened the inline name, so the DROP
@@ -207,7 +207,7 @@ async fn unique_drops_on_long_names(pool: &Pool) {
         pool.dialect().name()
     );
 
-    // PG drops it by name, MySQL by its catalog name, SQLite rebuilds (#1676).
+    // PG drops it by name, MySQL by its catalog name, SQLite rebuilds.
     chain
         .step(pool, with(false))
         .await
@@ -221,7 +221,7 @@ async fn unique_drops_on_long_names(pool: &Pool) {
     .expect("no longer unique");
 }
 
-// ---------------------------------------------------------------- #1877
+// ----------------------------------------------------------------
 
 /// A new FK column references its target and a new unique column is
 /// unique. Both used to land as a bare `ADD COLUMN`.
@@ -281,7 +281,7 @@ async fn add_column_keeps_fk_and_unique(pool: &Pool) {
         pool.dialect().name()
     );
 
-    // MySQL refused to drop the FK column (1828) (#1981).
+    // MySQL refused to drop the FK column (1828).
     chain
         .undo(pool, &added)
         .await
@@ -314,7 +314,7 @@ async fn fk_column_drops(pool: &Pool) {
 }
 
 /// A `now()` column added to a table with rows, forward and by unapply.
-/// SQLite refuses a non-constant DEFAULT there (#2017).
+/// SQLite refuses a non-constant DEFAULT there.
 async fn now_column_adds_to_a_filled_table(pool: &Pool) {
     now_column_adds(pool, "mad_nw_item", true).await;
 }
@@ -543,14 +543,14 @@ async fn long_fk_names_apply(pool: &Pool) {
     }
 }
 
-// ---------------------------------------------------------------- #1879
+// ----------------------------------------------------------------
 
 /// Dropping a column drops its index and CHECK first. SQLite refused
 /// the column; MySQL took the index with it and then failed the drop.
 async fn column_drops_after_its_index_and_check(pool: &Pool) {
     let t = "mad_dc_item";
     let chain = Chain::new(pool, "dc", &[t]).await;
-    // SQLite adds the CHECK by a rebuild (#2127).
+    // SQLite adds the CHECK by a rebuild.
     let checks_json = json!([{"name": "mad_dc_ck", "table": t, "expr": "p >= 0"}]);
     chain
         .step(
@@ -714,7 +714,7 @@ async fn composite_fk_drops_before_its_parent(pool: &Pool) {
     };
     let uq = json!([{"name": "mad_dx_ab_uq", "table": parent, "columns": ["a", "b"],
                      "unique": true}]);
-    // A new table's composite FK comes once, with its CREATE (#1983).
+    // A new table's composite FK comes once, with its CREATE.
     chain
         .step(
             pool,
@@ -733,7 +733,7 @@ async fn composite_fk_drops_before_its_parent(pool: &Pool) {
         "the composite FK holds on {}",
         pool.dialect().name()
     );
-    // SQLite drops it by a rebuild (#2127).
+    // SQLite drops it by a rebuild.
     chain
         .step(pool, json!({"tables": [kid(false)]}))
         .await
@@ -748,7 +748,7 @@ async fn composite_fk_drops_before_its_parent(pool: &Pool) {
     .expect("the composite FK is gone");
 }
 
-// ---------------------------------------------------------------- #1878
+// ----------------------------------------------------------------
 
 /// `String(max_length = 50)` → `i32` ends as an integer column. The
 /// length change used to run after the type change and put TEXT back.
@@ -865,7 +865,7 @@ async fn type_change_into_a_string_keeps_its_length(pool: &Pool) {
     );
 }
 
-// ---------------------------------------------------------------- #1881
+// ----------------------------------------------------------------
 
 /// A CHECK whose expression changes under the same name is replaced.
 async fn edited_check_is_replaced(pool: &Pool) {
@@ -1085,7 +1085,7 @@ async fn not_null_with_default_backfills(pool: &Pool) {
     );
 }
 
-// ---------------------------------------------------------------- #1557
+// ----------------------------------------------------------------
 
 /// `SELECT COUNT(*)` of `t`.
 async fn rows(pool: &Pool, t: &str) -> i64 {
@@ -1103,7 +1103,7 @@ async fn on_delete_reaches_an_existing_table(pool: &Pool) {
 }
 
 /// No `on_delete` and an explicit `NO ACTION` are one schema: neither way
-/// writes a migration, so SQLite never rebuilds for nothing (#1573).
+/// writes a migration, so SQLite never rebuilds for nothing.
 async fn no_action_is_not_a_change(pool: &Pool) {
     let (a, b) = ("mad_noact_author", "mad_noact_book");
     for (first, second) in [(None, Some("NO ACTION")), (Some("NO ACTION"), None)] {
@@ -1128,7 +1128,7 @@ async fn no_action_is_not_a_change(pool: &Pool) {
 }
 
 /// `SET DEFAULT` resets the child where the server enforces it, and is
-/// refused where InnoDB would accept it and then block the delete (#1573).
+/// refused where InnoDB would accept it and then block the delete.
 async fn set_default_is_enforced_or_refused(pool: &Pool) {
     let (a, b) = ("mad_setdef_author", "mad_setdef_book");
     let chain = Chain::new(pool, "mad_setdef", &[b, a]).await;
@@ -1174,7 +1174,7 @@ async fn set_default_is_enforced_or_refused(pool: &Pool) {
     assert_eq!(got, [(0,)], "{}", refused.why);
 }
 
-/// The model-based DDL path refuses it on MySQL too (#2180).
+/// The model-based DDL path refuses it on MySQL too.
 async fn set_default_is_refused_by_create_tables(pool: &Pool) {
     drop_table(pool, "mad_sdm_child").await;
     drop_table(pool, "mad_sdm_parent").await;
@@ -1394,7 +1394,7 @@ async fn rebuild_keeps_unknown_columns(pool: &Pool) {
     }
 }
 
-// ---------------------------------------------------------------- #1982
+// ----------------------------------------------------------------
 
 /// A column in a table-level UNIQUE drops; SQLite refused it. Rows and
 /// the AUTOINCREMENT high-water mark survive the rebuild.
@@ -1440,7 +1440,7 @@ async fn unique_column_drops(pool: &Pool) {
     assert_eq!(got, [(1, 1), (2, 2), (4, 4)], "rows kept, id 3 not reused");
 }
 
-// ---------------------------------------------------------------- #2121
+// ----------------------------------------------------------------
 
 impl Chain {
     /// A hand-edited migration to `after` whose ops are `forward`.
@@ -1634,7 +1634,7 @@ async fn rebuild_uses_the_shape_at_its_op(pool: &Pool) {
     assert_eq!(got, [(7,)]);
 }
 
-/// #2140 — a rebuild before a RenameTable of the same table keeps its CHECK,
+/// A rebuild before a RenameTable of the same table keeps its CHECK,
 /// which the final snapshot keys by the new name.
 async fn rebuild_before_rename_keeps_checks(pool: &Pool) {
     let (t, u) = ("mad_rk_old", "mad_rk_new");
@@ -1677,7 +1677,7 @@ async fn rebuild_before_rename_keeps_checks(pool: &Pool) {
     );
 }
 
-/// #2149 — an FK column's UNIQUE dropped before its table is renamed: MySQL
+/// An FK column's UNIQUE dropped before its table is renamed: MySQL
 /// still finds the FK that the index backs.
 async fn fk_unique_drop_before_rename(pool: &Pool) {
     let (a, t, u) = ("mad_fr_author", "mad_fr_old", "mad_fr_new");
@@ -1722,7 +1722,7 @@ async fn fk_unique_drop_before_rename(pool: &Pool) {
     }
 }
 
-/// #2188 review — the FK that comes back before a rename names the tables
+/// The FK that comes back before a rename names the tables
 /// as they are then: a self-FK, and a target renamed later.
 async fn fk_comes_back_under_names_at_its_op(pool: &Pool) {
     let (t, u) = ("mad_sf_old", "mad_sf_new");
@@ -1811,7 +1811,7 @@ async fn fk_comes_back_under_names_at_its_op(pool: &Pool) {
     );
 }
 
-/// #2188 review — an ON DELETE change before a rename of its table.
+/// An ON DELETE change before a rename of its table.
 async fn on_delete_change_before_rename(pool: &Pool) {
     let (a, t, u) = ("mad_odr_author", "mad_odr_old", "mad_odr_new");
     let chain = Chain::new(pool, "odr", &[u, t, a]).await;
@@ -1857,7 +1857,7 @@ async fn on_delete_change_before_rename(pool: &Pool) {
     assert_eq!(got, [(None,)], "SET NULL on {}", pool.dialect().name());
 }
 
-/// #2188 review — a column's UNIQUE dropped before a rename keeps the
+/// A column's UNIQUE dropped before a rename keeps the
 /// declared unique index on it.
 async fn declared_index_survives_unique_drop_before_rename(pool: &Pool) {
     let (t, u) = ("mad_di_old", "mad_di_new");
@@ -1902,7 +1902,7 @@ async fn declared_index_survives_unique_drop_before_rename(pool: &Pool) {
     );
 }
 
-/// #2190 — a composite FK added before its table is renamed.
+/// A composite FK added before its table is renamed.
 async fn composite_fk_add_before_rename(pool: &Pool) {
     let (parent, t, u) = ("mad_cr_parent", "mad_cr_old", "mad_cr_new");
     let chain = Chain::new(pool, "cr", &[u, t, parent]).await;
@@ -1948,7 +1948,7 @@ async fn composite_fk_add_before_rename(pool: &Pool) {
     );
 }
 
-/// #2195 review — as above, with its columns and its target renamed later.
+/// As above, with its columns and its target renamed later.
 async fn composite_fk_add_before_target_and_column_renames(pool: &Pool) {
     let (p, p2, t, u) = (
         "mad_cc_parent",
@@ -2401,7 +2401,7 @@ async fn dry_run_follows_a_squash(pool: &Pool) {
     );
 }
 
-// ---------------------------------------------------------------- #1676
+// ----------------------------------------------------------------
 
 /// A squash whose tables exist under another ledger still runs its change
 /// to a table it does not create; it was recorded with the change skipped.
@@ -2508,7 +2508,7 @@ async fn alter_then_add_on_one_table(pool: &Pool) {
     assert_eq!(got, [(3, None)]);
 }
 
-// ---------------------------------------------------------------- #2126
+// ----------------------------------------------------------------
 
 /// A cross-ledger squash whose other changes the first ledger already
 /// applied fakes, data op and M2M junction included, as it did before.
@@ -2681,7 +2681,7 @@ async fn unique_drop_after_a_rename(pool: &Pool) {
         )
         .await
         .expect("rename");
-    // Every backend finds the old name in the catalog (#2133).
+    // Every backend finds the old name in the catalog.
     chain
         .step(pool, unique("d", false))
         .await
@@ -2729,7 +2729,7 @@ async fn alter_column_unapplies(pool: &Pool) {
     .expect("nullable and not unique again");
 }
 
-// ---------------------------------------------------------------- #2240
+// ----------------------------------------------------------------
 
 /// A new PG database, which has no `citext` yet; `None` elsewhere.
 async fn fresh_pg(pool: &Pool, tag: &str) -> Option<(Pool, String)> {
@@ -2816,7 +2816,7 @@ async fn citext_column_on_a_fresh_database(shared: &Pool) {
     }
 }
 
-// ---------------------------------------------------------------- #2238
+// ----------------------------------------------------------------
 
 /// A max_length or type change keeps a CITEXT column case-insensitive:
 /// PG turned it into VARCHAR or TEXT.
@@ -2874,7 +2874,7 @@ async fn assert_ci_equal(pool: &Pool, t: &str, column: &str) {
     );
 }
 
-// ---------------------------------------------------------------- #2239
+// ----------------------------------------------------------------
 
 /// Turning `case_insensitive` on and off reaches the column; makemigrations
 /// wrote nothing for it.
@@ -3023,7 +3023,7 @@ async fn db_table_comment_applies(pool: &Pool) {
 }
 
 /// Dropping the index an FK uses, then its whole table; MySQL refused
-/// both with 1553 (#2244).
+/// both with 1553.
 async fn fk_index_drops(pool: &Pool) {
     let (a, b) = ("mad_fi_author", "mad_fi_book");
     let chain = fk_index_chain(pool, "fi", a, b, false).await;
@@ -3058,7 +3058,7 @@ async fn fk_index_drops(pool: &Pool) {
 }
 
 /// Another index serves the FK, so a plain DROP INDEX is enough: no FK
-/// drop and table-copy re-add, which an orphan row would now fail (#2244).
+/// drop and table-copy re-add, which an orphan row would now fail.
 async fn fk_index_drop_keeps_a_served_fk(pool: &Pool) {
     let (a, b) = ("mad_fo_author", "mad_fo_book");
     let chain = fk_index_chain(pool, "fo", a, b, true).await;
@@ -3092,7 +3092,7 @@ async fn fk_index_drop_keeps_a_served_fk(pool: &Pool) {
 }
 
 /// DropIndex, then an alter of the FK column in the same migration: the FK
-/// came back twice on MySQL (1826) (#2244).
+/// came back twice on MySQL (1826).
 async fn fk_index_drop_then_alter(pool: &Pool) {
     let (a, b) = ("mad_fa_author", "mad_fa_book");
     let chain = fk_index_chain(pool, "fa", a, b, false).await;
@@ -3111,7 +3111,7 @@ async fn fk_index_drop_then_alter(pool: &Pool) {
 }
 
 /// An alter of the FK column, then DropIndex, in one migration: both
-/// re-added the FK on MySQL (1826) (#2244).
+/// re-added the FK on MySQL (1826).
 async fn fk_alter_then_index_drop(pool: &Pool) {
     let (a, b) = ("mad_fb_author", "mad_fb_book");
     let chain = fk_index_chain(pool, "fb", a, b, false).await;
@@ -3130,7 +3130,7 @@ async fn fk_alter_then_index_drop(pool: &Pool) {
 }
 
 /// DropIndex, then a rename of the FK column in the same migration: the
-/// re-add named the old column on MySQL (1072) (#2244).
+/// re-add named the old column on MySQL (1072).
 async fn fk_index_drop_then_rename(pool: &Pool) {
     let (a, b) = ("mad_fz_author", "mad_fz_book");
     let chain = fk_index_chain(pool, "fz", a, b, false).await;
@@ -3159,7 +3159,7 @@ async fn fk_index_drop_then_rename(pool: &Pool) {
 }
 
 /// A shape the runner cannot rebuild at the DropIndex is an error, not a
-/// reason to drop the FK for good (#2244).
+/// reason to drop the FK for good.
 async fn fk_index_drop_refuses_an_unknown_shape(pool: &Pool) {
     if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
         return; // Only MySQL takes FKs off for an index drop.
@@ -3202,7 +3202,7 @@ async fn composite_fks_needing(pool: &Pool, t: &str, index: &str) -> Option<Vec<
 }
 
 /// Dropping the index a composite FK uses, though another index starts with
-/// its first column; MySQL refused it with 1553 (#2326). An index that also
+/// its first column; MySQL refused it with 1553. An index that also
 /// serves it, in the same column order, leaves the FK alone.
 async fn composite_fk_index_drops(pool: &Pool) {
     let (a, b) = ("mad_ci_author", "mad_ci_book");
@@ -3323,7 +3323,7 @@ async fn fk_index_chain(pool: &Pool, tag: &str, a: &str, b: &str, served: bool) 
 }
 
 /// An `Auto` PK widened to i64 hands out ids past 2^31; PG's sequence
-/// stayed `AS integer` (#2245).
+/// stayed `AS integer`.
 async fn auto_pk_widens_its_sequence(pool: &Pool) {
     let t = "mad_aw_item";
     let chain = Chain::new(pool, "aw", &[t]).await;
@@ -3357,7 +3357,7 @@ async fn auto_pk_widens_its_sequence(pool: &Pool) {
 }
 
 /// Two FKs whose names cut to the same 63 bytes are refused before any
-/// DDL; PG and MySQL failed mid-migration (#2245).
+/// DDL; PG and MySQL failed mid-migration.
 async fn fk_name_collision_is_refused(pool: &Pool) {
     let (a, b) = (
         "mad_fn_author",
@@ -3383,7 +3383,7 @@ async fn fk_name_collision_is_refused(pool: &Pool) {
     }
 }
 
-/// A junction column renamed keeps its rows (#2245).
+/// A junction column renamed keeps its rows.
 async fn m2m_column_rename_keeps_rows(pool: &Pool) {
     let (post, tag, through) = ("mad_mr_post", "mad_mr_tag", "mad_mr_post_tags");
     let chain = Chain::new(pool, "mr", &[through, post, tag]).await;
@@ -3463,7 +3463,7 @@ fn fks_named(pool: &Pool, t: &str, cols: &[&str]) -> Option<Vec<(String, String)
 }
 
 /// A renamed junction column's FK takes the new column's name, through a
-/// swap and an unapply; it kept the old one (#2307).
+/// swap and an unapply; it kept the old one.
 async fn m2m_column_rename_renames_its_fk(pool: &Pool) {
     let (post, tag, through) = ("mad_mf_post", "mad_mf_tag", "mad_mf_post_tags");
     let chain = Chain::new(pool, "mf", &[through, post, tag]).await;
@@ -3520,7 +3520,7 @@ async fn m2m_column_rename_renames_its_fk(pool: &Pool) {
 }
 
 /// A renamed FK column's FK takes its name, and a later op on that FK in the
-/// same migration adds it once, both ways; it was added twice (#2307 review).
+/// same migration adds it once, both ways; it was added twice.
 async fn fk_column_rename_then_fk_op(pool: &Pool) {
     let (a, b) = ("mad_rfo_author", "mad_rfo_book");
     let chain = Chain::new(pool, "rfo", &[b, a]).await;
@@ -3605,7 +3605,7 @@ async fn fk_column_rename_then_fk_op(pool: &Pool) {
     assert!(orphan.is_err(), "the FK is back");
 }
 
-/// A `db_comment` lands with CreateTable and AddColumn too (#2270).
+/// A `db_comment` lands with CreateTable and AddColumn too.
 async fn db_comment_on_create_and_add_column(pool: &Pool) {
     let t = "mad_cc_item";
     let chain = Chain::new(pool, "cc", &[t]).await;
@@ -3640,7 +3640,7 @@ async fn db_comment_on_create_and_add_column(pool: &Pool) {
     assert_eq!(column_comment(pool, t, "d").await, expect("uuid"));
 }
 
-// ---------------------------------------------------------------- #2241
+// ----------------------------------------------------------------
 
 /// Unapplying a dropped EXCLUDE puts it back; it always errored.
 async fn dropped_exclude_unapplies(pool: &Pool) {
@@ -3673,7 +3673,7 @@ async fn dropped_exclude_unapplies(pool: &Pool) {
     }
 }
 
-// ---------------------------------------------------------------- #2242
+// ----------------------------------------------------------------
 
 /// A type change on a column with a DEFAULT: PG said the default
 /// "cannot be cast automatically". The new default applies after.
@@ -3735,7 +3735,7 @@ async fn type_change_with_a_default(pool: &Pool) {
     assert_eq!(got, [(3,)], "the old default is back");
 }
 
-// ---------------------------------------------------------------- #2576
+// ----------------------------------------------------------------
 
 /// Registered as `managed = false`; its table came from a managed past.
 #[derive(rustango::Model)]
@@ -3786,7 +3786,7 @@ async fn unmanaged_model_keeps_its_table(pool: &Pool) {
     );
 }
 
-// ---------------------------------------------------------------- #2573
+// ----------------------------------------------------------------
 
 /// The documented `--empty` rename: the next diff starts from the
 /// renamed shape instead of emitting Add+Drop.
@@ -4082,7 +4082,7 @@ async fn renamed_table_in_a_tenant_schema() {
     run(format!("DROP TABLE public.{old}")).await;
 }
 
-// ---------------------------------------------------------------- #2574
+// ----------------------------------------------------------------
 
 /// Two branches' `0002`s: makemigrations refuses until `--merge`, and the
 /// merge snapshot keeps an unmigrated model edit for the next diff.

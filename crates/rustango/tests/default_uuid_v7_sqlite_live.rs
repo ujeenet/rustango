@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for `#[rustango(default_uuid_v7)]` — issue #823.
+//! Live SQLite tests for `#[rustango(default_uuid_v7)]`.
 //!
 //! Confirms:
 //! * An `Auto<Uuid>` PK with `default_uuid_v7` gets a freshly

@@ -55,7 +55,7 @@ fn callback_migration(name: &str, callback_name: &str) -> Migration {
         name: name.to_owned(),
         created_at: "2026-05-22T00:00:00Z".into(),
         prev: None,
-        // The loader refuses a callback in an atomic migration (#1626).
+        // The loader refuses a callback in an atomic migration.
         atomic: false,
         scope: Default::default(),
         replaces: Vec::new(),

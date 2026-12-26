@@ -445,7 +445,7 @@ async fn the_migrate_routes_require_a_session() {
     );
 }
 
-/// #2212 — a console migrate run whose migration fails stores no driver
+/// A console migrate run whose migration fails stores no driver
 /// text, in its events or its `error`.
 #[tokio::test]
 async fn a_failed_migration_stores_no_driver_text() {

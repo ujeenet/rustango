@@ -3,7 +3,7 @@
 use quote::quote;
 use std::fmt::Write as _;
 
-/// A field's name without the `r#` of a raw ident: `r#type` is `type` (#1937).
+/// A field's name without the `r#` of a raw ident: `r#type` is `type`.
 pub(crate) fn ident_name(ident: &syn::Ident) -> String {
     syn::ext::IdentExt::unraw(ident).to_string()
 }

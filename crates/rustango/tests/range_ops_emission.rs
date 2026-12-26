@@ -2,7 +2,7 @@
 //! issue #31. Range values bind as `SqlValue::RangeLiteral(String)`;
 //! PG implicit-casts to the column's range type at execute time.
 //!
-//! Same ORM-extractability principle as the array slice (#30): every
+//! Same ORM-extractability principle as the array slice: every
 //! variant lives in `core/` (Op, SqlValue::RangeLiteral, Column trait
 //! methods) + `sql/` (Dialect `write_range_op` + per-backend rejects).
 

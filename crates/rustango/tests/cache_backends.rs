@@ -539,7 +539,7 @@ async fn get_or_does_not_write_default_back() {
     assert!(!c.has_key("ghost").await.unwrap());
 }
 
-/// #1253 — `InMemoryCache::incr` must be atomic under concurrency.
+/// `InMemoryCache::incr` must be atomic under concurrency.
 /// The trait default is get-parse-set, which loses updates; the counters
 /// built on it (lockout, distributed lock, rate limit) rely on this.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -567,7 +567,7 @@ async fn inmemory_incr_is_atomic_under_contention() {
     assert_eq!(final_val, 100, "incr lost updates under contention");
 }
 
-/// #1254 — `InMemoryCache::add` (set-if-absent) must be atomic: exactly
+/// `InMemoryCache::add` (set-if-absent) must be atomic: exactly
 /// one of many racing callers may create the key. The trait default is
 /// a racy exists+set; `DistributedLock` acquire relies on this.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

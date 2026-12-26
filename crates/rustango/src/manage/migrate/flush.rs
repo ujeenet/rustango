@@ -48,7 +48,7 @@ pub(super) fn parse_flush_args(args: &[String]) -> Result<FlushArgs, MigrateErro
 pub(crate) enum FlushScope<'a> {
     /// Every managed model: single-tenant `manage flush`.
     All,
-    /// Tenant-scoped models only (#2284). `schema` names a schema-mode
+    /// Tenant-scoped models only. `schema` names a schema-mode
     /// tenant; PG names are qualified so `search_path` never falls through to `public`.
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     Tenant { schema: Option<&'a str> },
@@ -79,7 +79,7 @@ pub(super) fn registers_tables(s: &crate::core::ModelSchema) -> bool {
     }
 }
 
-/// `flush` may touch this model: managed, not a view (#2285), in scope (#2284).
+/// `flush` may touch this model: managed, not a view, in scope.
 pub(super) fn flush_eligible(s: &crate::core::ModelSchema, scope: FlushScope<'_>) -> bool {
     s.managed
         && !s.is_view
@@ -376,7 +376,7 @@ pub(crate) async fn flush_cmd<W: Write>(
         }
     } else {
         // MySQL / SQLite: one transaction, junctions then children before
-        // parents, so a failure leaves every table as it was (#2285).
+        // parents, so a failure leaves every table as it was.
         match delete_all_in_tx(pool, &junctions, &flush_plan(&targets)).await {
             Ok(()) => cleared = junctions.len() + targets.len(),
             Err(failed) => failures.push(failed),

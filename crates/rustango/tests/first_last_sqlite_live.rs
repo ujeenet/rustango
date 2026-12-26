@@ -1,4 +1,4 @@
-//! v0.45 — live SQLite coverage for `QuerySet::first`,
+//! Live SQLite coverage for `QuerySet::first`,
 //! `last`, `earliest`, `latest`.
 //!
 //! Builder sugar over `order_by + limit(1) + fetch`. No DB-side

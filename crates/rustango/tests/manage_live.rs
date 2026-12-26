@@ -365,7 +365,7 @@ async fn list_tenants_prints_all_orgs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Database-mode PG tenants seed the reserved codenames too (#1933).
+/// Database-mode PG tenants seed the reserved codenames too.
 #[tokio::test]
 async fn migrate_tenants_seeds_reserved_perms_in_a_database_mode_tenant() {
     let _g = live_lock().lock().await;
@@ -491,7 +491,7 @@ async fn migrate_tenants_runs_against_active_only() {
     res.unwrap();
     assert!(out.contains(&slug), "{out}");
     assert!(out.contains("migration"), "{out}");
-    // #1320 — the verb reports each migration as it lands, not just a
+    // The verb reports each migration as it lands, not just a
     // summary once the whole run is over. `app/` distinguishes the
     // project's chain from the framework's `system/` one, which numbers
     // independently and would otherwise look like a repeat.
@@ -516,7 +516,7 @@ async fn migrate_tenants_runs_against_active_only() {
 }
 
 /// A new schema tenant applies a migration `public`'s ledger already lists:
-/// it reads its own ledger, not `public`'s through the search path (#2143).
+/// it reads its own ledger, not `public`'s through the search path.
 #[tokio::test]
 async fn a_new_schema_tenant_does_not_read_publics_project_ledger() {
     let _g = live_lock().lock().await;
@@ -643,7 +643,7 @@ async fn purge_tenant_schema_mode_drops_schema_and_org_row() {
         .await
         .unwrap();
 
-    // Brand files in the default store go with the tenant (#1933).
+    // Brand files in the default store go with the tenant.
     let brand = tempfile::tempdir().unwrap();
     std::env::set_var(
         rustango::tenancy::branding::BRAND_STORAGE_ROOT_ENV,
@@ -1239,7 +1239,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     .0;
     assert_eq!(user_count, 1);
 
-    // 6b. set-superuser / reset-password update the schema-mode row (#1952).
+    // 6b. set-superuser / reset-password update the schema-mode row.
     for parts in [
         &["set-superuser", &slug, "alice", "--off"][..],
         &[
@@ -1263,7 +1263,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     assert!(!is_super, "set-superuser --off did not land");
     assert!(rustango::auth::passwords::verify(&secrets::password("hunter3"), &hash).unwrap());
 
-    // 6c. flush --tenant with no filter clears the tenant schema (#2284).
+    // 6c. flush --tenant with no filter clears the tenant schema.
     let (out, res) = run(&pools, &url, &dir, &["flush", "--tenant", &slug, "--yes"]).await;
     res.unwrap_or_else(|e| {
         panic!(
@@ -1371,7 +1371,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Two tenants never share a schema: a purge of one would drop the other (#2290).
+/// Two tenants never share a schema: a purge of one would drop the other.
 #[tokio::test]
 async fn create_tenant_refuses_a_schema_another_tenant_uses() {
     use rustango::sql::FetcherPool as _;
@@ -1460,7 +1460,7 @@ async fn create_tenant_refuses_a_schema_another_tenant_uses() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The console's create form refuses a schema another tenant uses (#2290).
+/// The console's create form refuses a schema another tenant uses.
 #[tokio::test]
 async fn console_create_refuses_a_schema_another_tenant_uses() {
     use axum::body::{to_bytes, Body};
@@ -1564,7 +1564,7 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
 }
 
 /// A schema is free when only a database-mode tenant has that slug, or a
-/// schema tenant has it as slug but lives elsewhere (#2290).
+/// schema tenant has it as slug but lives elsewhere.
 #[tokio::test]
 async fn create_tenant_allows_a_schema_no_tenant_lives_in() {
     let _g = live_lock().lock().await;
@@ -1622,7 +1622,7 @@ async fn create_tenant_allows_a_schema_no_tenant_lives_in() {
 }
 
 /// `check --deploy` reports tenants whose database never answers, in slug
-/// order, checking them at once rather than waiting out each (#2359).
+/// order, checking them at once rather than waiting out each.
 #[cfg(feature = "sso")]
 #[tokio::test]
 async fn check_deploy_does_not_wait_on_silent_tenants() {
@@ -1682,7 +1682,7 @@ async fn check_deploy_does_not_wait_on_silent_tenants() {
 }
 
 /// `check --deploy` reads a schema-mode tenant in its own schema, never
-/// `public` (#2359).
+/// `public`.
 #[cfg(feature = "sso")]
 #[tokio::test]
 async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
@@ -1756,7 +1756,7 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
 }
 
 /// A schema-mode tenant whose schema is missing is reported, not checked
-/// against `public` (#2359).
+/// against `public`.
 #[cfg(feature = "sso")]
 #[tokio::test]
 async fn check_deploy_skips_a_schema_mode_tenant_without_its_schema() {

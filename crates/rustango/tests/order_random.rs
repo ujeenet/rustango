@@ -1,4 +1,4 @@
-//! Tri-dialect emission tests for `.order_random()` — issue #77.
+//! Tri-dialect emission tests for `.order_random()`.
 //! PG + SQLite use `RANDOM()`, MySQL uses `RAND()`. The IR has no
 //! direction / NULLS slot; the writer emits exactly
 //! `ORDER BY <fn>()` (no `DESC`, no `NULLS …`).

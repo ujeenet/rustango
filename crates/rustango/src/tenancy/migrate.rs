@@ -149,7 +149,7 @@ impl TenantMigrationReport {
 #[non_exhaustive]
 pub enum Chain {
     /// The framework's own tables, applied first — the project's
-    /// migrations may FK into them (#1171).
+    /// migrations may FK into them.
     System,
     /// The project's own migrations.
     Project,
@@ -283,7 +283,7 @@ async fn prepare_siblings(
 ///
 /// The caller prepares `chain` once per run from the project root, never
 /// from a scoped temp copy or an app folder, so every tenant sees the
-/// committed `system/migrations/` and the same origin (#1988).
+/// committed `system/migrations/` and the same origin.
 async fn migrate_with_system<F, Fut>(
     pool: &crate::sql::Pool,
     chain: &crate::migrate::make::SystemChain,
@@ -411,7 +411,7 @@ impl ScopedProject {
 ///
 /// # Errors
 /// A database error.
-/// v0.38 — generic over the registry backend. Routes through the
+/// Generic over the registry backend. Routes through the
 /// tri-dialect [`migrate_registry_pool`].
 #[doc(hidden)]
 pub async fn migrate_registry<DB: TenantDb>(
@@ -468,9 +468,9 @@ pub async fn migrate_registry_pool(
 
 /// What the registry gets after its chains run, whichever way they ran.
 async fn registry_after_migrate(registry: &crate::sql::Pool) -> Result<(), TenancyError> {
-    // Tenancy's `migrate` never reaches the single-database path (#2360).
+    // Tenancy's `migrate` never reaches the single-database path.
     crate::migrate::ensure::ensure_bootstrap_tables(registry).await?;
-    // (#89) Auto-seed the `rustango_content_types` registry-side
+    //  Auto-seed the `rustango_content_types` registry-side
     // catalog — the operator console's audit log + permissions UI
     // consult it to resolve `entity_table` strings back to a stable
     // per-model identifier. Bi-dialect via
@@ -482,7 +482,7 @@ async fn registry_after_migrate(registry: &crate::sql::Pool) -> Result<(), Tenan
             "contenttypes::ensure_seeded failed for registry pool",
         );
     }
-    // #1464 — the single-database `migrate` runs this at the end of its
+    // The single-database `migrate` runs this at the end of its
     // own path, and tenancy never reaches that: `tenancy::manage`
     // intercepts the `migrate` verb before the fall-through, precisely
     // so migrations stay scope-aware. That left the registry and every
@@ -1016,7 +1016,7 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     // Framework tenant tables (users, roles, permissions, api_keys,
     // audit_log, content_types) come from the makemigrations-generated
     // system-app migrations and MUST be applied BEFORE the tenant's user
-    // migrations, which may FK into them (issue #1171).
+    // migrations, which may FK into them.
     let system_progress = chain_observer(observer, &org.slug, Chain::System);
     let project_progress = chain_observer(observer, &org.slug, Chain::Project);
     let applied = migrate_with_system(
@@ -1043,7 +1043,7 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     .await?;
     crate::migrate::ensure::ensure_tenant_bootstrap_tables(&inner_pool).await?;
     seed_tenant_rows(&inner_pool, &org.slug).await;
-    // #1464 — see the registry seam. SQLite tenancy is
+    // See the registry seam. SQLite tenancy is
     // database-per-tenant, so a missed tenant is a whole database left
     // holding a shape the ORM no longer compares against.
     normalise_datetimes_quietly(&inner_pool, &org.slug).await;
@@ -1096,7 +1096,7 @@ async fn normalise_datetimes_quietly(pool: &crate::sql::Pool, scope: &str) {
     }
 }
 
-/// Tri-dialect tenant migration dispatch (v0.38). On PG, downcasts
+/// Tri-dialect tenant migration dispatch. On PG, downcasts
 /// to `TenantPools<sqlx::Postgres>` and calls [`migrate_tenants`]
 /// (which handles both schema-mode + database-mode tenants); on any
 /// other backend, calls [`migrate_tenants_db`] (database-mode only —
@@ -1155,7 +1155,7 @@ async fn existed_here(pool: &crate::sql::Pool, table: &str) -> bool {
 }
 
 /// A pre-existing tenant's new passkey table shadows `public`'s on the
-/// search path, so passkeys kept there stop working (#2518). Rows are not copied: user
+/// search path, so passkeys kept there stop working. Rows are not copied: user
 /// ids overlap across tenants, so only the operator knows whose they are.
 #[cfg(all(feature = "postgres", feature = "passkey"))]
 async fn warn_hidden_public_passkeys(registry: &crate::sql::Pool, slug: &str, schema: &str) {
@@ -1205,12 +1205,12 @@ async fn run_for_one_tenant(
             let pool = build_schema_scoped_pool(registry_url, &schema, timeout).await?;
             // Framework tenant tables (rustango_users/roles/permissions/…)
             // come from the system-app migrations and MUST be applied
-            // BEFORE the tenant's user migrations, which may FK into them
-            // (issue #1171). Applying user migrations first breaks a fresh
+            // BEFORE the tenant's user migrations, which may FK into them.
+            // Applying user migrations first breaks a fresh
             // tenant whose model references e.g. rustango_users.
             let dbpool: crate::sql::Pool = pool.clone().into();
             // A tenant with users before this run that has no passkey table
-            // read its passkeys from `public` (#2518).
+            // read its passkeys from `public`.
             #[cfg(feature = "passkey")]
             let reads_public_passkeys = existed_here(&dbpool, "rustango_users").await
                 && !existed_here(&dbpool, PASSKEY_TABLE).await;
@@ -1236,7 +1236,7 @@ async fn run_for_one_tenant(
                     },
                 )
                 .await?;
-                // Lands in the tenant schema, not `public` (#2364).
+                // Lands in the tenant schema, not `public`.
                 crate::migrate::ensure::ensure_tenant_bootstrap_tables(&dbpool).await?;
                 Ok::<_, TenancyError>(applied)
             }
@@ -1273,7 +1273,7 @@ async fn run_for_one_tenant(
                 return Err(e);
             }
             seed_tenant_rows(&dbpool, &org.slug).await;
-            // #1464 — schema mode is PG-only, so the sweep is a no-op
+            // Schema mode is PG-only, so the sweep is a no-op
             // here today. Wired anyway: the invariant is "every database
             // the migrator touches gets swept", and an exception that
             // happens to be harmless is how the single-database-only
@@ -1287,7 +1287,7 @@ async fn run_for_one_tenant(
         StorageMode::Database => {
             // A tenant pool never creates its SQLite file; a migration does.
             pools.create_sqlite_file(org).await?;
-            // System-app migrations before user migrations (issue #1171).
+            // System-app migrations before user migrations.
             let dbpool: crate::sql::Pool =
                 (*pools.database_pool_for_org(org).await?).clone().into();
             *databases = tenant_databases(crate::sql::schema_alias::pool_target_name(&dbpool));
@@ -1314,7 +1314,7 @@ async fn run_for_one_tenant(
             .await?;
             crate::migrate::ensure::ensure_tenant_bootstrap_tables(&dbpool).await?;
             seed_tenant_rows(&dbpool, &org.slug).await;
-            // #1464 — database mode on a non-PG backend is exactly the
+            // Database mode on a non-PG backend is exactly the
             // deployment shape the sweep exists for.
             normalise_datetimes_quietly(&dbpool, &org.slug).await;
             let names = applied.iter().map(|m| m.name.clone()).collect();

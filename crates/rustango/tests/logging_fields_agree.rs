@@ -1,5 +1,4 @@
-//! The two request layers must name the same things the same way
-//! (#1480).
+//! The two request layers must name the same things the same way.
 //!
 //! `access_log` and `tracing_layer` both describe an HTTP request, and
 //! before the rename they agreed on two field names out of six —

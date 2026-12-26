@@ -144,7 +144,7 @@ where
 /// Write through this from a job: a tenant-bound audit source (the
 /// tenant admin's user) is recorded only on writes through `org`'s pool
 /// inside `f`. Any other pool, the registry or another tenant, records
-/// `system`, and so does a write outside `with_tenant` (#2123).
+/// `system`, and so does a write outside `with_tenant`.
 ///
 /// The pool is the tenant's cached one when cached, else a small one of
 /// its own, closed when `f` returns: a sweep never evicts a request pool,

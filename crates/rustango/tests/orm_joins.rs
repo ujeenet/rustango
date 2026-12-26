@@ -143,7 +143,7 @@ mod scenarios {
 
     /// `filter("author__name", "Ada")` implicit-join filter —
     /// relation-spanning string lookups now resolve the FK chain into
-    /// LEFT JOINs + an aliased predicate (#1031). Single-hop, multi-hop
+    /// LEFT JOINs + an aliased predicate. Single-hop, multi-hop
     /// with a lookup suffix, and span-over-a-`select_related`-path (one
     /// JOIN, not two) all work.
     pub async fn check_relation_spanning_filter_joins(pool: &Pool) {
@@ -325,7 +325,7 @@ mod scenarios {
     /// correlated subqueries — structurally immune — and #1038 lets two
     /// of them chain in ONE query (`AggregateBuilder::annotate_count`).
     pub async fn check_relation_counts_never_inflate(pool: &Pool) {
-        // Two relation counts in ONE query (#1038). Post 1 has 3 comments
+        // Two relation counts in ONE query. Post 1 has 3 comments
         // + 2 likes, Post 2 has 0 comments + 1 like — never 6/6.
         let rows = Post::objects()
             .annotate_count("comments")
@@ -430,7 +430,7 @@ mod pg_live {
         // Absent means "not configured for PG" and skips. Set-but-
         // unreachable is a broken database and must fail: `.ok()?` made
         // the two the same outcome, so this suite reported green
-        // against a port nothing was listening on (#1434).
+        // against a port nothing was listening on.
         let url = std::env::var("DATABASE_URL").ok()?;
         let pg = rustango::sql::PgPool::connect(&url)
             .await
@@ -544,7 +544,7 @@ mod mysql_live {
     async fn fresh_pool() -> Option<Pool> {
         // Absent means "not configured for MySQL" and skips.
         // Set-but-unreachable is a broken database and must fail —
-        // same reasoning as the PG arm above (#1434).
+        // same reasoning as the PG arm above.
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
         let my = rustango::sql::MySqlPool::connect(&url)
             .await

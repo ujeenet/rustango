@@ -88,7 +88,7 @@ pub struct Reading {
     pub meas: rustango::sql::ForeignKey<Meas>,
 }
 
-/// Comments ending in `\`, which closed nothing on MySQL (#2232).
+/// Comments ending in `\`, which closed nothing on MySQL.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "orm_dialect_tri_noted")]
 #[rustango(app = "orm_dialect_tri")]
@@ -715,7 +715,7 @@ fn reported_id(r: InsertReturningPool) -> i64 {
     }
 }
 
-/// #1887: MySQL wrote `id = id`, so a model without an `id` column failed.
+/// MySQL wrote `id = id`, so a model without an `id` column failed.
 async fn insert_or_ignore_on_a_natural_pk(pool: &Pool) {
     let mut first = Code {
         code: "a".into(),
@@ -735,7 +735,7 @@ async fn insert_or_ignore_on_a_natural_pk(pool: &Pool) {
     assert_eq!(rows[0].n, 1, "the duplicate must not overwrite");
 }
 
-/// #1887: MySQL counted the skip as an affected row and said true.
+/// MySQL counted the skip as an affected row and said true.
 async fn insert_or_ignore_reports_a_skip_on_an_auto_pk(pool: &Pool) {
     assert!(post("x", None)
         .insert_or_ignore(pool)
@@ -795,7 +795,7 @@ async fn skip_in_a_tx_leaves_no_stale_id(pool: &Pool) {
     tx.commit().await.expect("commit");
 }
 
-/// #1887: MySQL's LAST_INSERT_ID() named a stale row after an update.
+/// MySQL's LAST_INSERT_ID() named a stale row after an update.
 async fn upsert_reports_the_updated_row(pool: &Pool) {
     post("a", None).insert(pool).await.expect("seed a");
     post("b", None).insert(pool).await.expect("seed b");
@@ -823,7 +823,7 @@ fn post_rows(rows: &[(&str, &str)]) -> BulkInsertQuery {
     BulkInsertQuery::new(Post::SCHEMA, vec!["slug", "title"], rows)
 }
 
-/// #2200: MySQL failed with 1869 when two rows of one batch collided.
+/// MySQL failed with 1869 when two rows of one batch collided.
 async fn batch_conflicts_inside_one_insert(pool: &Pool) {
     let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
     // Exact duplicates: the first row wins on every backend.
@@ -876,7 +876,7 @@ async fn batch_conflicts_inside_one_insert(pool: &Pool) {
     assert_eq!(got, want);
 }
 
-/// #1888: PG typed an all-NULL VALUES column as text.
+/// PG typed an all-NULL VALUES column as text.
 async fn bulk_update_sets_null_in_every_row(pool: &Pool) {
     post("a", Some(5)).insert(pool).await.expect("seed a");
     post("b", Some(6)).insert(pool).await.expect("seed b");
@@ -936,7 +936,7 @@ fn same_id(alias: &'static str) -> WhereExpr {
     }
 }
 
-/// #1890: a union's first branch dropped its derived-table join.
+/// A union's first branch dropped its derived-table join.
 async fn union_keeps_the_first_branch_join(pool: &Pool) {
     seed(pool, &[("a", "a"), ("b", "b"), ("c", "c")]).await;
     let only_a = Post::objects().filter("slug", "a").compile().expect("sub");
@@ -949,7 +949,7 @@ async fn union_keeps_the_first_branch_join(pool: &Pool) {
     assert_eq!(slugs(&rows), ["a", "b"]);
 }
 
-/// #1890: `values_list_flat` on a union projected only part of it.
+/// `values_list_flat` on a union projected only part of it.
 async fn union_values_list_flat_in_a_subquery(pool: &Pool) {
     seed(pool, &[("a", "a"), ("b", "b"), ("c", "c")]).await;
     let ids = Post::objects()
@@ -966,7 +966,7 @@ async fn union_values_list_flat_in_a_subquery(pool: &Pool) {
     assert_eq!(slugs(&rows), ["a", "b"]);
 }
 
-/// #1890: a paginated union counted its first branch only.
+/// A paginated union counted its first branch only.
 async fn paginated_union_counts_every_branch(pool: &Pool) {
     seed(pool, &[("a", "a"), ("b", "b"), ("c", "c")]).await;
     let qs = Post::objects()
@@ -981,7 +981,7 @@ async fn paginated_union_counts_every_branch(pool: &Pool) {
     assert_eq!(slugs(&page.rows), ["a"]);
 }
 
-/// #1890: a union's page with an offset still counts every branch.
+/// A union's page with an offset still counts every branch.
 async fn paginated_union_with_an_offset(pool: &Pool) {
     seed(pool, &[("a", "a"), ("b", "b"), ("c", "c")]).await;
     let union = || {
@@ -1004,7 +1004,7 @@ async fn paginated_union_with_an_offset(pool: &Pool) {
     assert_eq!(slugs(&page.rows), ["b", "c"]);
 }
 
-/// #1890: a union's first branch dropped its DISTINCT.
+/// A union's first branch dropped its DISTINCT.
 async fn union_all_keeps_the_first_branch_distinct(pool: &Pool) {
     seed(pool, &[("a", "apple"), ("b", "apple"), ("c", "banana")]).await;
     let mut titles = Post::objects()
@@ -1025,7 +1025,7 @@ async fn union_all_keeps_the_first_branch_distinct(pool: &Pool) {
     );
 }
 
-/// #1890: the MySQL / SQLite `distinct_on` fallback dropped search and
+/// The MySQL / SQLite `distinct_on` fallback dropped search and
 /// derived-table joins.
 async fn distinct_on_keeps_search_and_derived_joins(pool: &Pool) {
     seed(pool, &[("a", "apple"), ("b", "apple"), ("c", "banana")]).await;
@@ -1051,7 +1051,7 @@ async fn distinct_on_keeps_search_and_derived_joins(pool: &Pool) {
     assert_eq!(slugs(&rows), ["b"]);
 }
 
-/// #1966: a DISTINCT page counted the rows before DISTINCT.
+/// A DISTINCT page counted the rows before DISTINCT.
 async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
     seed_meas(pool, 1, "2024-01-01T00:00:00Z").await;
     seed_meas(pool, 2, "2024-01-02T00:00:00Z").await;
@@ -1126,7 +1126,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
     assert_eq!((page.total, slugs(&page.rows)), (2, vec!["a"]));
 }
 
-/// #1890: `paginate()` sent no ORDER BY, so a page followed heap order.
+/// `paginate()` sent no ORDER BY, so a page followed heap order.
 async fn paginate_orders_by_pk(pool: &Pool) {
     seed(pool, &[("a", "a"), ("b", "b"), ("c", "c")]).await;
     // An UPDATE moves the row to the end of a PostgreSQL heap.
@@ -1142,7 +1142,7 @@ async fn paginate_orders_by_pk(pool: &Pool) {
     assert_eq!(got, ["a", "b"], "the first page is the two lowest PKs");
 }
 
-/// #1901: `values()` read a Uuid or bytes column as Null (SQLite and PG)
+/// `values()` read a Uuid or bytes column as Null (SQLite and PG)
 /// or a Uuid as text (MySQL).
 async fn values_decode_uuid_and_bytes(pool: &Pool) {
     let tok = uuid::uuid!("6f1c2a4e-9b7d-4c3a-8e21-0d5f4b6a7c89");
@@ -1178,7 +1178,7 @@ async fn values_decode_uuid_and_bytes(pool: &Pool) {
     assert_eq!(agg[0]["token"], want[0]);
 }
 
-/// #2229: search and `__icontains` on an int or UUID column failed on PG.
+/// Search and `__icontains` on an int or UUID column failed on PG.
 async fn ilike_on_int_and_uuid_columns(pool: &Pool) {
     let mut ids = Vec::new();
     for tok in [
@@ -1213,7 +1213,7 @@ async fn ilike_on_int_and_uuid_columns(pool: &Pool) {
     }
 }
 
-/// #2263: case-sensitive LIKE, and any LIKE through a relation, on an
+/// Case-sensitive LIKE, and any LIKE through a relation, on an
 /// int or UUID column failed on PG.
 async fn like_on_int_and_uuid_columns(pool: &Pool) {
     seed_meas(pool, 14, "2024-01-06T10:00:00Z").await;
@@ -1241,7 +1241,7 @@ async fn like_on_int_and_uuid_columns(pool: &Pool) {
     assert_eq!(rows.expect("like uuid").len(), 1);
 }
 
-/// #2232: MySQL inlined the delimiter with only `'` doubled, so a `\`
+/// MySQL inlined the delimiter with only `'` doubled, so a `\`
 /// broke the statement.
 async fn string_agg_delimiter_with_backslash(pool: &Pool) {
     seed(pool, &[("a", "x"), ("b", "y")]).await;
@@ -1264,7 +1264,7 @@ async fn string_agg_delimiter_with_backslash(pool: &Pool) {
     }
 }
 
-/// #2232: a comment ending in `\` must create the table and read back as written.
+/// A comment ending in `\` must create the table and read back as written.
 async fn comment_with_backslash(pool: &Pool) {
     if pool.dialect().kind() != rustango::sql::DialectKind::Mysql {
         return; // `setup` already created the table on every backend.
@@ -1284,7 +1284,7 @@ async fn comment_with_backslash(pool: &Pool) {
     assert_eq!(got, [("C:\\path 'q' \\'\\".to_owned(),)]);
 }
 
-/// #2004: `values()` read date and timestamp cells as Null on PG and MySQL.
+/// `values()` read date and timestamp cells as Null on PG and MySQL.
 async fn values_decode_dates_and_timestamps(pool: &Pool) {
     if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
         return; // SQLite stores both as text.
@@ -1300,7 +1300,7 @@ async fn values_decode_dates_and_timestamps(pool: &Pool) {
     assert_eq!(dict[0]["taken_on"], SqlValue::Date(at.date_naive()));
 }
 
-/// #1900: MySQL's `/` gave 3.5 for two integers, stored as 4.
+/// MySQL's `/` gave 3.5 for two integers, stored as 4.
 async fn integer_division_truncates(pool: &Pool) {
     use rustango::core::{BinOp, Expr};
     seed_meas(pool, 7, "2024-01-01T00:00:00Z").await;
@@ -1319,7 +1319,7 @@ async fn integer_division_truncates(pool: &Pool) {
     assert_eq!(rows[0].n, 3);
 }
 
-/// #1900: PostgreSQL's `__second` rounded 59.7 up to 60.
+/// PostgreSQL's `__second` rounded 59.7 up to 60.
 async fn second_lookup_truncates(pool: &Pool) {
     seed_meas(pool, 0, "2024-01-01T10:00:59.7Z").await;
     let n = Meas::objects()
@@ -1330,7 +1330,7 @@ async fn second_lookup_truncates(pool: &Pool) {
     assert_eq!(n, 1);
 }
 
-/// #1900: a date lookup across a relation reads the joined column.
+/// A date lookup across a relation reads the joined column.
 async fn relation_date_lookup(pool: &Pool) {
     seed_meas(pool, 0, "2024-01-06T23:30:00Z").await;
     let day = chrono::NaiveDate::from_ymd_opt(2024, 1, 6).unwrap();
@@ -1677,7 +1677,7 @@ tri_dialect_test! {
     ],
 }
 
-/// #1900: PostgreSQL date lookups followed the session TimeZone, while
+/// PostgreSQL date lookups followed the session TimeZone, while
 /// MySQL and SQLite read the stored UTC value.
 #[cfg(feature = "postgres")]
 #[tokio::test]
@@ -1714,7 +1714,7 @@ async fn pg_date_lookups_use_utc() {
     }
 }
 
-/// #1900: a DATE has no zone, so the UTC shift must skip it. On a Tokyo
+/// A DATE has no zone, so the UTC shift must skip it. On a Tokyo
 /// session `date AT TIME ZONE 'UTC'` is the day before.
 #[cfg(feature = "postgres")]
 #[tokio::test]
@@ -1744,7 +1744,7 @@ async fn pg_date_column_is_not_shifted() {
     }
 }
 
-/// #2004: a PG `timestamp` (no zone) cell decodes as UTC, not Null.
+/// A PG `timestamp` (no zone) cell decodes as UTC, not Null.
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_values_decode_a_timestamp_without_zone() {
@@ -1772,7 +1772,7 @@ async fn pg_values_decode_a_timestamp_without_zone() {
     assert_eq!(dict[0]["at"], SqlValue::DateTime(at));
 }
 
-/// #1935: `upsert` took a field `index(unique)` or a partial unique index
+/// `upsert` took a field `index(unique)` or a partial unique index
 /// as its conflict target. `upsert` is PostgreSQL-only.
 #[cfg(feature = "postgres")]
 mod upsert_target_pg {
@@ -1843,7 +1843,7 @@ mod upsert_target_pg {
     }
 }
 
-/// #1899: NUMERIC affinity stores a whole decimal as INTEGER, which the
+/// NUMERIC affinity stores a whole decimal as INTEGER, which the
 /// SQLite row decoder (admin, API) showed as null.
 #[cfg(feature = "sqlite")]
 #[tokio::test]

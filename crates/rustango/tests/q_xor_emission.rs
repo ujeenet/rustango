@@ -1,4 +1,4 @@
-//! Tri-dialect SQL-emission tests for `WhereExpr::Xor` (issue #27).
+//! Tri-dialect SQL-emission tests for `WhereExpr::Xor`.
 //! `Q(a) ^ Q(b)` means "an odd number of operands evaluate to true".
 //! Native logical XOR exists on MySQL but not PG / SQLite,
 //! so the writer emits a portable rewrite uniformly:

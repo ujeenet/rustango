@@ -16,7 +16,7 @@
 //! S3 and `feature_combos`, and the S3 half used a **frozen literal**
 //! rather than reading the directory — so it omitted `s3_live_presign`
 //! and would have missed any suite added after it was written. A guard
-//! with the shape it exists to prevent (#1592). Renamed and generalised
+//! with the shape it exists to prevent. Renamed and generalised
 //! together, because the name was the thing making that easy to miss.
 //!
 //! ## Why this needs a guard at all
@@ -31,7 +31,7 @@
 //! | **MySQL** | `mysql_live` names every target one at a time | **a line in `ci.yml`, or it never runs** |
 //!
 //! `MYSQL_TEST_URL` is unset in every other job, and a MySQL suite whose
-//! URL is unset skips silently by design (#1440). So a `*_mysql_live.rs`
+//! URL is unset skips silently by design. So a `*_mysql_live.rs`
 //! file that nobody added to the allowlist compiles, reports `ok`, and
 //! tests nothing — for as long as it exists.
 //!
@@ -1201,7 +1201,7 @@ jobs:
 }
 
 // =====================================================================
-// The media live suites — #1548.
+// The media live suites.
 //
 // 22 tests across `media_live` and `media_collections_tags_live` short-
 // circuit on a missing env var and report `ok`. `maybe_setup()` needs
@@ -1273,7 +1273,7 @@ fn the_s3_job_sets_every_variable_its_suites_read() {
 /// "media_collections_tags_live"]` — which did not read `tests/` at all
 /// and omitted `s3_live_presign`. A third S3-reading suite added
 /// afterwards would have skipped silently with this guard still green.
-/// **The guard had the shape it was written to prevent** (#1592).
+/// **The guard had the shape it was written to prevent**.
 ///
 /// ## How a suite is detected
 ///
@@ -1302,7 +1302,7 @@ fn every_env_gated_live_suite_is_named_in_its_job() {
     // (job, how a suite declares it needs that job, human name)
     let families: [(&str, Detect, &str); 4] = [
         ("redis_live", Detect::Reads("REDIS_TEST_URL"), "Redis"),
-        // Eight suites with a MySQL arm ran nowhere on MySQL (#1678).
+        // Eight suites with a MySQL arm ran nowhere on MySQL.
         ("mysql_live", Detect::MySqlArm, "MySQL"),
         (
             "s3_live",
@@ -1402,7 +1402,7 @@ enum Detect {
 }
 
 /// Naming a suite in a job proves nothing if the job skips ordinary PRs.
-/// PRs into `develop` needed the `ci` label, so most merged untested (#1678).
+/// PRs into `develop` needed the `ci` label, so most merged untested.
 #[test]
 fn the_gate_opens_for_prs_into_develop() {
     let path = repo_root().join(".github/workflows/ci.yml");

@@ -70,7 +70,7 @@ fn the_picker_column_is_still_nullable() {
     assert!(note.nullable, "note is the nullable-TEXT control");
 }
 
-/// The storefront escapes product text fields (#1636).
+/// The storefront escapes product text fields.
 #[test]
 fn the_storefront_escapes_product_text() {
     let p = super::models::Product {

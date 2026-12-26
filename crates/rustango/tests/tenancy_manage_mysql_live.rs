@@ -135,7 +135,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
         "list-tenants should mention `acme`, got:\n{out}"
     );
 
-    // Step 5: flush --tenant clears the tenant database, never the registry (#2284).
+    // Step 5: flush --tenant clears the tenant database, never the registry.
     let run = |args: &[&str]| {
         let args = rustango::testkit::routed_args(args);
         let pools = &pools;

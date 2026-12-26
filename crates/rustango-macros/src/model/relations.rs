@@ -11,7 +11,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned as _;
 
-/// Guard before decoding a `select_related` target (#2293): a NULL nullable
+/// Guard before decoding a `select_related` target: a NULL nullable
 /// FK leaves the relation unloaded; a set FK whose row is missing is an error.
 pub(crate) fn join_guard_tokens(rel: &FkRelation, receiver: &TokenStream2) -> TokenStream2 {
     let root = rustango_root();
@@ -587,7 +587,7 @@ pub(crate) fn generic_m2m_accessor_tokens(
 
 /// Emit `<name>_exists_expr()` + `<name>_not_exists_expr()`
 /// associated functions for each `#[rustango(reverse_has(...))]`
-/// attribute. Issue #830.
+/// attribute.
 ///
 /// The two emitted functions return ready-to-use `WhereExpr` nodes
 /// that downstream callers drop into
@@ -799,7 +799,7 @@ pub(crate) fn reverse_has_accessor_tokens(
 }
 
 /// Emit `<name>_through(&self) -> QuerySet<Far>` accessors for each
-/// `#[rustango(through(...))]` attribute. Issue #817.
+/// `#[rustango(through(...))]` attribute.
 ///
 /// Each accessor builds a correlated subquery via
 /// `WhereExpr::InSubquery`: the inner `SelectQuery` reads from the

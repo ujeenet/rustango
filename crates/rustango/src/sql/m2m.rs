@@ -141,13 +141,13 @@ impl M2MManager {
             vec![src.clone(), dst.clone()],
         );
         let link = vec![eq(self.src_col, src.clone()), eq(self.dst_col, dst.clone())];
-        // A skipped duplicate changed nothing, so it fires no signal (#2221).
+        // A skipped duplicate changed nothing, so it fires no signal.
         if !insert_link(self.link_key(), link, &query, pool).await? {
             return Ok(());
         }
-        // #410 — fire m2m_changed after successful junction-row write.
+        // Fire m2m_changed after successful junction-row write.
         // `signals` is an optional feature, so every emission below is gated
-        // (#1208) — these statements were unconditional while the module is not.
+        //  — these statements were unconditional while the module is not.
         #[cfg(feature = "signals")]
         self.signal(
             M2mAction::Add,
@@ -174,7 +174,7 @@ impl M2MManager {
         if delete(self.junction(), filters, pool).await? == 0 {
             return Ok(());
         }
-        // #410 — fire m2m_changed after successful junction-row remove.
+        // Fire m2m_changed after successful junction-row remove.
         #[cfg(feature = "signals")]
         self.signal(
             M2mAction::Remove,
@@ -345,7 +345,7 @@ impl LinkKey {
     }
 }
 
-/// The junction as a schema the emitters compile against (#2136): the
+/// The junction as a schema the emitters compile against: the
 /// registered through model, else one naming just the manager's columns.
 pub(crate) fn junction(through: &'static str, cols: &[&'static str]) -> &'static ModelSchema {
     let cols: Vec<_> = cols
@@ -898,7 +898,7 @@ fn values<K: Into<SqlValue>>(keys: Vec<K>) -> Vec<SqlValue> {
     keys.into_iter().map(Into::into).collect()
 }
 
-/// The source PK bound as-is (#1926); an unsaved source has none.
+/// The source PK bound as-is; an unsaved source has none.
 fn src_key(pk: &SqlValue, through: &'static str) -> Result<SqlValue, ExecError> {
     match pk {
         SqlValue::Null => Err(ExecError::M2mUnsavedSource { through }),
@@ -907,7 +907,7 @@ fn src_key(pk: &SqlValue, through: &'static str) -> Result<SqlValue, ExecError> 
 }
 
 /// [`dst_key`] for each id, first occurrence kept: a repeated id
-/// (`tags=1&tags=1`) would hit the junction's unique key in `set` (#2297).
+/// (`tags=1&tags=1`) would hit the junction's unique key in `set`.
 /// Exact match only: on MySQL's case-insensitive collation `"a"` and `"A"`
 /// still collide.
 fn dst_keys<K: Clone + Into<SqlValue>>(
@@ -926,7 +926,7 @@ fn dst_keys<K: Clone + Into<SqlValue>>(
     Ok(out)
 }
 
-/// A destination key bound as the `dst` column's type (#1950): integers widen to
+/// A destination key bound as the `dst` column's type: integers widen to
 /// `i64`, a parseable string converts, any other mismatch is an error, not a PG 500.
 fn dst_key(
     v: impl Into<SqlValue>,
@@ -977,7 +977,7 @@ fn dst_column_type(through: &str, dst_col: &str) -> Option<FieldType> {
 // ============================================================ polymorphic (generic) M2M
 
 /// Manages the rows in a **polymorphic** junction table for one source
-/// instance — Eloquent's `morphToMany` / `morphedByMany` (issue #818).
+/// instance — Eloquent's `morphToMany` / `morphedByMany`.
 ///
 /// Unlike [`M2MManager`], the pivot carries a ContentType discriminator
 /// so two unrelated models (e.g. `Post` and `Video`) can share one
@@ -987,7 +987,7 @@ fn dst_column_type(through: &str, dst_col: &str) -> Option<FieldType> {
 /// [`crate::orm::contenttypes::ContentType::get_for_schema`] (cached).
 ///
 /// The `content_type_id` column is bound as an `i64`; a non-integer one is
-/// not supported yet (#2050).
+/// not supported yet.
 ///
 /// Constructed by the macro-generated `<name>_m2m()` method on any model
 /// declaring `#[rustango(generic_m2m(...))]` — do not build directly.
@@ -1165,7 +1165,7 @@ impl GenericM2MManager {
     /// Fire `m2m_changed` for a junction mutation (reuses the monomorphic
     /// signal context; `src_col` reports the polymorphic `pk_col`).
     ///
-    /// Gated with its call sites (#1208) — the parameter type comes from the
+    /// Gated with its call sites — the parameter type comes from the
     /// optional `signals` module, so the signature itself cannot exist without
     /// the feature.
     #[cfg(feature = "signals")]

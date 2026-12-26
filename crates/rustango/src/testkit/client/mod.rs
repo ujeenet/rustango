@@ -1158,7 +1158,7 @@ mod tests {
         assert!(text.contains("age=30"));
     }
 
-    // ---------- cookie jar (issue #41) ----------
+    // ---------- cookie jar ----------
 
     fn cookie_app() -> Router {
         use axum::http::{header, HeaderMap, HeaderValue};
@@ -1277,7 +1277,7 @@ mod tests {
         assert_eq!(c.cookie("csrftoken").as_deref(), Some("xyz"));
     }
 
-    // ---------- browser parity (#1958) ----------
+    // ---------- browser parity ----------
 
     fn csrf_app() -> Router {
         use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -1666,7 +1666,7 @@ mod tests {
         assert_eq!(resolve_location("/a/b/c", ".."), "/a/");
     }
 
-    // ---------- get_following_redirects (issue #41 follow-up) ----------
+    // ---------- get_following_redirects ----------
 
     fn redirect_app() -> Router {
         use axum::http::{header, HeaderMap, HeaderValue, StatusCode};

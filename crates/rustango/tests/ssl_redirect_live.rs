@@ -52,7 +52,7 @@ async fn plain_http_redirects_to_https() {
     assert_eq!(loc, "https://example.com/api/users?page=2");
 }
 
-/// A Host with userinfo must not steer the redirect elsewhere (#2173).
+/// A Host with userinfo must not steer the redirect elsewhere.
 #[tokio::test]
 async fn host_with_userinfo_is_refused_not_redirected() {
     for host in ["good.com:1@evil.com:2", "good.com@evil.com"] {
@@ -65,7 +65,7 @@ async fn host_with_userinfo_is_refused_not_redirected() {
     }
 }
 
-/// HTTP/2 has no `Host`; the URI authority is used, and checked too (#2181).
+/// HTTP/2 has no `Host`; the URI authority is used, and checked too.
 #[tokio::test]
 async fn authority_without_host_still_redirects() {
     let no_host = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();

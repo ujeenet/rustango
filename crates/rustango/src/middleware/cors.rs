@@ -388,7 +388,7 @@ fn attach_cors_headers(
     response: &mut Response<Body>,
 ) {
     // The answer depends on Origin unless it is always `*`, refusals
-    // included, so a shared cache must key on it (#1867).
+    // included, so a shared cache must key on it.
     let always_wildcard = matches!(cfg.allow_origin, AllowOrigin::Any) && cfg.allow_credentials;
     if !always_wildcard {
         crate::http::vary::add_vary(response.headers_mut(), "Origin");
@@ -510,7 +510,7 @@ mod tests {
     }
 
     /// A refused origin and an echoed Any-mode origin both vary by
-    /// `Origin`; only the always-`*` policy does not (#1867).
+    /// `Origin`; only the always-`*` policy does not.
     #[test]
     fn vary_origin_is_sent_unless_the_answer_is_always_star() {
         let vary = |cfg: &CorsLayer, origin: Option<&str>| {

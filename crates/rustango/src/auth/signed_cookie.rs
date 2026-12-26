@@ -534,7 +534,7 @@ impl Expiring for PendingSecondFactor {
 }
 
 /// Column every session principal (tenant user, operator, admin user)
-/// stamps on logout; sessions issued at or before it are refused (#1855).
+/// stamps on logout; sessions issued at or before it are refused.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) const SESSIONS_REVOKED_AT: &str = "sessions_revoked_at";
 
@@ -704,7 +704,7 @@ mod tests {
     }
 
     /// A logout ends sessions issued in its own second; the next login's
-    /// `iat` lands after the cut-off (#1855).
+    /// `iat` lands after the cut-off.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     #[test]
     fn a_logout_cutoff_ends_older_sessions_but_not_the_next_login() {
@@ -719,7 +719,7 @@ mod tests {
         assert!(session_survives(&secret, &pwf, next, "$h", None, cut));
     }
 
-    /// The cut-off covers a cookie minted ahead of this node's clock (#1855).
+    /// The cut-off covers a cookie minted ahead of this node's clock.
     #[cfg(any(feature = "admin", feature = "tenancy"))]
     #[test]
     fn a_logout_cutoff_covers_a_cookie_from_a_faster_clock() {

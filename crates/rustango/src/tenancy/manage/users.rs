@@ -1,7 +1,7 @@
 //! User-account verbs: `create-operator` (registry-side) and
 //! `create-user` (per-tenant).
 //!
-//! v0.38 — generic over the tenant backend via `TenantPools<DB>`.
+//! Generic over the tenant backend via `TenantPools<DB>`.
 //! The per-tenant verbs (create-user / set-superuser / reset-password)
 //! rely on `scoped_tenant_pool` which on PG dispatches through schema-
 //! mode + database-mode, and on sqlite/mysql resolves to database-mode
@@ -20,7 +20,7 @@ use crate::tenancy::manage_interactive;
 use crate::tenancy::pools::TenantPools;
 use crate::tenancy::TenantDb;
 
-/// Switches every new-password verb takes (#2589).
+/// Switches every new-password verb takes.
 const PASSWORD_SWITCHES: [&str; 3] = ["--generate", "--password-stdin", "--skip-validation"];
 const CHANGE_PASSWORD_SWITCHES: [&str; 4] = [
     "--generate",
@@ -46,7 +46,7 @@ fn password_error(verb: &str, e: manage_interactive::NewPasswordError) -> Tenanc
     }
 }
 
-/// A generated password, or one read and validated like the forms (#2589).
+/// A generated password, or one read and validated like the forms.
 fn new_password(verb: &str, parsed: &Parsed, prompt: &str) -> Result<(String, bool), TenancyError> {
     use manage_interactive::PasswordInput;
     let password = parsed.value("--password")?.map(str::to_owned);
@@ -66,7 +66,7 @@ fn new_password(verb: &str, parsed: &Parsed, prompt: &str) -> Result<(String, bo
         .map_err(err)
 }
 
-// ---------- create-operator (Slice 6) ----------
+// ---------- create-operator ----------
 
 pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
@@ -132,7 +132,7 @@ pub(super) async fn create_operator_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- create-user (Slice 6) ----------
+// ---------- create-user ----------
 
 /// The error of a refused new user: a taken name or email in words, by the key
 /// that refused it; any other error as it came.
@@ -163,7 +163,7 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
     w: &mut W,
 ) -> Result<(), TenancyError> {
     // Flags may sit anywhere: `create-user acme --superuser` once made a
-    // user named `--superuser` (#1910).
+    // user named `--superuser`.
     let parsed = parse(
         args,
         &Spec {
@@ -216,19 +216,19 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
 
     let hash = crate::tenancy::password::hash_async(&plain).await?;
 
-    // v0.38 — open a tenant-scoped Pool enum (handles schema-mode on
+    // Open a tenant-scoped Pool enum (handles schema-mode on
     // PG, database-mode on any backend). Then drive the read/write
     // through the tri-dialect ORM (FetcherPool::fetch +
     // Model::save_pool) so the same code runs on PG / MySQL / SQLite.
     use crate::sql::FetcherPool as _;
     let scoped = scoped_tenant_pool(pools, registry_url, &slug).await?;
 
-    // v0.27.6 — first-user-auto-superuser. When a tenant has zero
+    // First-user-auto-superuser. When a tenant has zero
     // existing rows in `rustango_users`, the first user is implicitly
     // promoted to superuser even if `--superuser` wasn't passed.
     let mut auto_promoted = false;
     if !is_superuser {
-        // `?`, not a default: a failed read is not "no users" (#1910).
+        // `?`, not a default: a failed read is not "no users".
         let existing: Vec<crate::auth::User> =
             crate::auth::User::objects().limit(1).fetch(&scoped).await?;
         if existing.is_empty() {
@@ -301,7 +301,7 @@ pub(super) async fn create_superuser_cmd<W: Write + Send, DB: TenantDb>(
     create_user_cmd(pools, registry_url, &forwarded, w).await
 }
 
-// ---------- set-superuser (v0.27.6) ----------
+// ---------- set-superuser ----------
 
 /// `set-superuser <slug> <username> [--on|--off]` toggles
 /// `rustango_users.is_superuser` on an existing tenant user. The
@@ -529,7 +529,7 @@ pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- reset-operator-password (v0.27.6) ----------
+// ---------- reset-operator-password ----------
 
 /// `reset-operator-password <username> [--password <s>]` updates an
 /// operator's password hash on the registry pool. Recovery path
@@ -622,7 +622,7 @@ pub(super) async fn change_password_cmd<W: Write + Send, DB: TenantDb>(
     let (new_plain, generated) = new_password("change-password", &parsed, "New password: ")?;
 
     let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
-    // v0.38 — read the existing user row via the tri-dialect ORM.
+    // Read the existing user row via the tri-dialect ORM.
     use crate::sql::FetcherPool as _;
     let users: Vec<crate::auth::User> = crate::auth::User::objects()
         .where_(crate::auth::User::username.eq(username.clone()))

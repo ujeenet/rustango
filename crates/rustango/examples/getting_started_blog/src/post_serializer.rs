@@ -13,7 +13,7 @@ pub struct PostSerializer {
 
     // `Post.author_id` is NOT NULL with no default, so it has to be
     // writable here — a field the serializer omits is dropped on POST,
-    // and the INSERT fails on the missing column (#1299).
+    // and the INSERT fails on the missing column.
     pub author_id: i64,
 
     #[serializer(read_only)]                            // include in GET, ignore in POST/PUT

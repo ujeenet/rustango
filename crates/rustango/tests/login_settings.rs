@@ -1,6 +1,6 @@
 //! The `[auth]` login keys reach the gate, the lockout and the hash
-//! queue, and a value set in code wins over them in either order
-//! (#1609, #1732); `argon2_*` reach the hasher (#1728). Own binary: it sets process-global state, in order.
+//! queue, and a value set in code wins over them in either order;
+//! `argon2_*` reach the hasher. Own binary: it sets process-global state, in order.
 
 #![cfg(all(
     feature = "config",
@@ -107,7 +107,7 @@ async fn auth_keys_reach_the_gate_and_code_wins() {
     );
 }
 
-/// `[auth] argon2_*` set the cost of new hashes; code wins (#1728).
+/// `[auth] argon2_*` set the cost of new hashes; code wins.
 #[test]
 fn argon2_keys_reach_the_hasher() {
     use rustango::auth::passwords::{self, Argon2Params};

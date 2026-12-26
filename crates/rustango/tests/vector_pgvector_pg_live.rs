@@ -104,7 +104,7 @@ pub struct Note {
     pub embedding: Option<Vector>,
 }
 
-/// #1970: an all-NULL vector column in a bulk_update reached PG as text.
+/// An all-NULL vector column in a bulk_update reached PG as text.
 #[tokio::test]
 async fn bulk_update_sets_a_vector_column_to_null() {
     let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {

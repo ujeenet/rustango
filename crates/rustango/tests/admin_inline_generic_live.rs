@@ -2,7 +2,7 @@
 //! of polymorphic children on the parent admin detail page.
 //! Issue #242 (slice 3 of epic #246).
 //!
-//! Mirrors the regular-inline test in `admin_inlines_live.rs` (#50 slice 1),
+//! Mirrors the regular-inline test in `admin_inlines_live.rs`,
 //! but the child carries `(content_type_id, object_pk)` columns instead
 //! of a typed FK, so the WHERE walks ContentType.
 
@@ -122,7 +122,7 @@ async fn parent_detail_renders_generic_inline_panel_with_child_rows() {
     post.save(&p).await.unwrap();
     let post_pk = *post.id.get().unwrap();
 
-    // Attach two tags to the post via the typed setter (#240).
+    // Attach two tags to the post via the typed setter.
     let mut tag_a = Tag {
         id: Auto::Unset,
         content_type_id: 0,

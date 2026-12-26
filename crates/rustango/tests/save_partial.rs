@@ -1,4 +1,4 @@
-//! Unit tests for `Model::save_partial` (issue #66) — error paths
+//! Unit tests for `Model::save_partial` — error paths
 //! that don't require a live database. The happy-path "SET clause is
 //! actually narrowed" assertion lives in `save_partial_live.rs`
 //! against a real PG.

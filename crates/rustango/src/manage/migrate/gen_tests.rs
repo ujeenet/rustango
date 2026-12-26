@@ -14,7 +14,7 @@ fn the_browser_opener_passes_the_url_as_the_target() {
 }
 
 /// The registry-scoped `Translation` must not flip a single-database
-/// build into two-scope `makemigrations` (#2360).
+/// build into two-scope `makemigrations`.
 #[cfg(not(feature = "tenancy"))]
 #[test]
 fn unmanaged_registry_model_is_not_tenancy() {
@@ -26,7 +26,7 @@ fn unmanaged_registry_model_is_not_tenancy() {
     assert!(!has_registry_models());
 }
 
-/// #1216 — the verbs that need no database must be dispatchable without
+/// The verbs that need no database must be dispatchable without
 /// one. `Cli` builds a pool before dispatch otherwise, and `connect_lazy`
 /// validates the URL scheme against the enabled backends, so a SQLite-only
 /// build with a stale `postgres://` in the environment could not print its
@@ -78,7 +78,7 @@ fn generators_need_no_database() {
     }
 }
 
-/// The docs show what `make:serializer` writes; the code lines must match (#1952).
+/// The docs show what `make:serializer` writes; the code lines must match.
 #[test]
 fn serializer_docs_snippet_matches_the_template() {
     let docs = include_str!("../../../../../docs/serializers.md");
@@ -245,7 +245,7 @@ fn parse_name_and_model_rejects_lowercase_name() {
     assert!(r.is_err());
 }
 
-/// `pub mod type;` / `pub mod std;` do not build (#1913).
+/// `pub mod type;` / `pub mod std;` do not build.
 #[test]
 fn names_that_make_a_reserved_module_are_refused() {
     for n in ["Type", "Match", "Std", "Core", "Crate", "Self", "Super"] {
@@ -260,7 +260,7 @@ fn names_that_make_a_reserved_module_are_refused() {
     assert!(parse_name_and_model(&["Typed".into()]).is_ok());
 }
 
-/// The model must be in scope or the derive can't name it (#1913).
+/// The model must be in scope or the derive can't name it.
 #[test]
 fn pool_templates_import_their_model() {
     let post = ModelRef::bare("Post");
@@ -971,7 +971,7 @@ fn json_to_sql_value_i32_range_check() {
     assert!(r.is_err());
 }
 
-/// Both arms the I64 docs promise, and the fractional time dumpdata writes (#1911).
+/// Both arms the I64 docs promise, and the fractional time dumpdata writes.
 #[test]
 fn json_to_sql_value_reads_what_dumpdata_writes() {
     let f = field("x", crate::core::FieldType::I64);
@@ -1407,7 +1407,7 @@ fn viewset_template_pool_emits_derive_macro() {
     );
 }
 
-/// A scaffolded ViewSet is not an anonymous CRUD API (#1857).
+/// A scaffolded ViewSet is not an anonymous CRUD API.
 #[test]
 fn viewset_templates_guard_writes() {
     let live = |body: &str, needle: &str| body.lines().any(|l| l.trim_start().starts_with(needle));
@@ -1498,8 +1498,7 @@ fn api_routes_template_pool_threads_renamed_crate_root() {
 
 /// `--tenant` template uses `ViewSet::for_model(...).tenant_router(...)`
 /// and pulls `crate::tenancy::extractors::Tenant`-shape connections instead
-/// of baking a pool at mount time. Required for tenancy projects
-/// (#80).
+/// of baking a pool at mount time. Required for tenancy projects.
 #[test]
 fn viewset_template_tenant_uses_tenant_router() {
     let body = viewset_template_tenant(
@@ -1532,7 +1531,7 @@ fn viewset_template_tenant_uses_tenant_router() {
         body.contains("pub fn router()"),
         "expected `pub fn router()` so api_routes.rs can `.merge(...)`, got: {body}"
     );
-    // v0.30.5 — the scaffolded body must demonstrate the v0.30
+    // The scaffolded body must demonstrate the v0.30
     // unified builder chain (filter / search / ordering / page /
     // perms) so users discover the surface without reading the
     // docs. Stale "v1 scope" caveat must NOT appear.
@@ -1832,7 +1831,7 @@ fn deploy_audit_flags_a_process_local_lockout_only() {
         !out.info.iter().any(|w| w.contains("account lockout")),
         "{out:?}"
     );
-    // NullCache never locks: a warning, not advice (#1809).
+    // NullCache never locks: a warning, not advice.
     let mut out = DeployAuditFindings::default();
     login_store_audit(&Lockout::new(Arc::new(crate::cache::NullCache)), &mut out);
     assert!(
@@ -2403,7 +2402,7 @@ fn the_deploy_env_reads_the_disclosure_switches() {
     assert!(!off.disclose_errors && !off.template_debug);
 }
 
-/// #2425 — the tenant-scheme warning is the tenancy dispatcher's, so a
+/// The tenant-scheme warning is the tenancy dispatcher's, so a
 /// single-database deploy never sees it.
 #[test]
 fn deploy_audit_says_nothing_about_the_tenant_scheme() {
@@ -2417,7 +2416,7 @@ fn deploy_audit_says_nothing_about_the_tenant_scheme() {
     );
 }
 
-/// #1627 — an admin built without session auth is named.
+/// An admin built without session auth is named.
 #[test]
 fn deploy_audit_warns_on_an_ungated_admin() {
     let env = DeployAuditEnv {
@@ -2552,7 +2551,7 @@ fn deploy_audit_non_base64_session_secret_errors() {
     );
 }
 
-/// #1396 — the value that passed this check and broke the runtime.
+/// The value that passed this check and broke the runtime.
 ///
 /// 32 base64 characters is 24 bytes of key. The audit measured the
 /// encoded string (`s.len() >= 32`), reported "length OK", and the
@@ -2599,7 +2598,7 @@ fn deploy_audit_rejects_a_32_char_base64_secret_the_runtime_refuses() {
 /// The scaffolder used to write
 /// `RUSTANGO_SESSION_SECRET=change-me-base64-encoded-32-bytes-or-more`
 /// to `.env.example`; it now ships the line commented out, because the
-/// value is not 32 bytes of base64 and was discarded silently (#1359).
+/// value is not 32 bytes of base64 and was discarded silently.
 ///
 /// This check stays regardless: every `.env` copied from an older
 /// scaffold still carries it, and shipping a known-public "secret" to
@@ -3072,7 +3071,7 @@ fn settings_audit_legacy_preset_and_unset_retention_are_info() {
     );
 }
 
-/// The Origin check is on by default (#1529); the audit must not say "disabled".
+/// The Origin check is on by default; the audit must not say "disabled".
 #[cfg(feature = "config")]
 #[test]
 fn settings_audit_empty_trusted_origins_does_not_claim_check_disabled() {

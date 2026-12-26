@@ -1,10 +1,10 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! The provisioning engine, driven directly (#1318).
+//! The provisioning engine, driven directly.
 //!
 //! The point of extracting it is that a caller who is not a terminal can
 //! stand up a tenant — so these drive `provision_tenant` with **no
 //! `argv` and no `Write`**, which is exactly what the operator console
-//! (#1322) and the provisioning webhook (#1323) will do.
+//!  and the provisioning webhook will do.
 //!
 //! SQLite on a temp file, so every pool connection sees the same DB.
 
@@ -115,7 +115,7 @@ async fn the_engine_provisions_without_argv_or_a_writer() {
             "registered",
             "Migrate:started",
             "Migrate:ok",
-            // Last, and only now does the tenant resolve (#1321).
+            // Last, and only now does the tenant resolve.
             "Activate:started",
             "Activate:ok",
         ],
@@ -300,7 +300,7 @@ async fn schema_mode_on_sqlite_is_refused_with_a_useful_message() {
     .await
     .expect_err("schema mode must be refused on sqlite");
 
-    // Shown in the console too, so it names the control, not a CLI flag (#1335).
+    // Shown in the console too, so it names the control, not a CLI flag.
     let msg = err.to_string();
     assert!(!msg.contains("--"), "names a CLI flag: {msg}");
     assert!(
@@ -349,7 +349,7 @@ async fn provisioning_unobserved_works_the_same() {
     );
 }
 
-/// The half-provisioned-tenant bug, closed (#1319).
+/// The half-provisioned-tenant bug, closed.
 ///
 /// A database URL that cannot be reached must be caught at
 /// `CheckConnection` — before the `Org` row exists. Previously the row

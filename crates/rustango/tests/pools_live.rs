@@ -455,7 +455,7 @@ async fn database_mode_resolves_secret_reference_via_resolver() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-// ---------------------------------------------------------------- #1235
+// ----------------------------------------------------------------
 // Schema-mode scoped pools are cached per tenant. They used to be
 // rebuilt on every call, and the `Tenant` extractor calls
 // `scoped_pool` once per request — so a schema-mode app paid a full
@@ -606,7 +606,7 @@ async fn scoped_pool_cache_is_keyed_per_tenant_and_stays_scoped() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
-/// #2325: a legacy `Acme` schema stays `Acme`, not the `acme` another
+/// A legacy `Acme` schema stays `Acme`, not the `acme` another
 /// tenant owns; a space in the name survives the startup option.
 #[tokio::test]
 async fn scoped_pool_quotes_the_schema_name() {
@@ -637,7 +637,7 @@ async fn scoped_pool_quotes_the_schema_name() {
 }
 
 /// A schema change made by another process reaches this cache: the fresh
-/// Org names another schema, so the cached pool is a miss (#1882).
+/// Org names another schema, so the cached pool is a miss.
 #[tokio::test]
 async fn scoped_pool_follows_a_schema_change_without_invalidate() {
     let _g = live_lock().lock().await;
@@ -795,7 +795,7 @@ async fn backend_count(pool: &rustango::sql::PgPool) -> i64 {
 }
 
 /// An over-cap schema-mode tenant must not open a fresh pool per
-/// request (#1528). Asserts the connection count on the server — the
+/// request. Asserts the connection count on the server — the
 /// warning and the error type both pass against the broken code.
 #[tokio::test]
 async fn scoped_pool_over_cap_holds_the_connection_budget() {

@@ -367,7 +367,7 @@ async fn tenant(registry: &crate::sql::Pool, slug: &str) -> Result<Org, TenancyE
 }
 
 /// `active = false` and unlink its unsucceeded runs, in one transaction:
-/// it was activated, so no provisioning retry may revive it (#2292).
+/// it was activated, so no provisioning retry may revive it.
 async fn deactivate(registry: &crate::sql::Pool, id: i64) -> Result<u64, TenancyError> {
     let update = Org::objects()
         .where_(Org::id.eq(id))
@@ -1094,7 +1094,7 @@ async fn destroy<DB: TenantDb>(
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
     let slug = &org.slug;
-    // Out of service before anything is destroyed (#1930): if a later
+    // Out of service before anything is destroyed: if a later
     // step fails, the tenant is inactive and a retry finishes the job.
     rep.begin(Step::Deactivate).await?;
     if let Err(e) = deactivate(registry, id).await {
@@ -1422,7 +1422,7 @@ pub(crate) async fn remove_org_row(
         .ok_or_else(|| TenancyError::Validation("Org row has no PK".into()))?;
     let claims = super::siblings::forget_claims(&org.slug)?;
     // Extra hosts first: their FK has no ON DELETE, so the Org delete
-    // fails while any remain (#1930).
+    // fails while any remain.
     let hosts = OrgHost::objects()
         .where_(OrgHost::org_id.eq(id))
         .compile_delete()
@@ -1613,7 +1613,7 @@ fn refuse_registry_database<DB: TenantDb>(
 }
 
 /// Another Postgres database-mode tenant points at the same database. An idle
-/// one holds no session, so only the registry rows can tell (#2291).
+/// one holds no session, so only the registry rows can tell.
 #[cfg(feature = "postgres")]
 async fn database_claimed<DB: TenantDb>(
     pools: &TenantPools<DB>,

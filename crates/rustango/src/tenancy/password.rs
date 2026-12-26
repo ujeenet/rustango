@@ -138,8 +138,8 @@ pub(crate) async fn verify_dummy_async_in(
 }
 
 /// The first of `rows` whose hash `secret` verifies against. Lookup
-/// prefixes are random, not unique, so every row sharing one is tried
-/// (#2250). No rows still costs one verify, so an unknown prefix times
+/// prefixes are random, not unique, so every row sharing one is tried.
+/// No rows still costs one verify, so an unknown prefix times
 /// like a wrong secret.
 ///
 /// # Errors
@@ -230,7 +230,7 @@ mod tests {
         .await
     }
 
-    /// #2467 — an unsaved row is an error, not an UPDATE of id 0.
+    /// An unsaved row is an error, not an UPDATE of id 0.
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_password_change_on_an_unsaved_row_errors() {
@@ -245,7 +245,7 @@ mod tests {
         ));
     }
 
-    /// #2467 — a deactivate landing while the hash runs must stand.
+    /// A deactivate landing while the hash runs must stand.
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_password_write_keeps_a_concurrent_deactivate() {
@@ -266,7 +266,7 @@ mod tests {
         assert!(now.password_changed_at.is_some());
     }
 
-    /// #2467 — a password changed meanwhile is not overwritten.
+    /// A password changed meanwhile is not overwritten.
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_password_write_loses_to_a_concurrent_change() {

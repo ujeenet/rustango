@@ -159,7 +159,7 @@ tokio::task_local! {
 }
 
 /// This request's nonce, for a template rendered inside the layer.
-/// The bundled admin, console and tenant login read it (#1703).
+/// The bundled admin, console and tenant login read it.
 #[must_use]
 pub fn current() -> Option<String> {
     CURRENT_NONCE.try_with(|n| n.value().to_owned()).ok()

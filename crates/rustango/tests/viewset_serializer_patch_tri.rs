@@ -1,5 +1,5 @@
-//! A serializer ViewSet's PATCH validates the row the UPDATE will store
-//! (#1995): only written fields overlay the stored row, inside the scope.
+//! A serializer ViewSet's PATCH validates the row the UPDATE will store:
+//! only written fields overlay the stored row, inside the scope.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -202,7 +202,7 @@ async fn put_validates_every_field(pool: &Pool) {
     assert!(v["details"]["note"].is_array(), "{v}");
 }
 
-/// #2010: the check read the row outside the UPDATE's transaction, so a
+/// The check read the row outside the UPDATE's transaction, so a
 /// write committed in between went unseen.
 async fn patch_checks_the_row_it_overwrites(pool: &Pool) {
     use rustango::core::{Assignment, Filter, Op, SqlValue, UpdateQuery, WhereExpr};

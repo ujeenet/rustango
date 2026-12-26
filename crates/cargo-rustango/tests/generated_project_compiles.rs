@@ -1,4 +1,4 @@
-//! The test this crate never had (#1207).
+//! The test this crate never had.
 //!
 //! `templates.rs` claimed "CI snapshot-tests the generated output by running
 //! `cargo check` on each template". Nothing did — the unit tests are
@@ -90,7 +90,7 @@ fn scaffold_target() -> PathBuf {
 ///
 /// The bar matters because a project you have just generated is the one moment
 /// when there is nothing of yours to blame: anything the compiler says about it
-/// is the generator's (#1210).
+/// is the generator's.
 fn check(root: &Path, extra: &[&str]) -> (bool, usize, String) {
     let out = Command::new(env!("CARGO"))
         .current_dir(root)
@@ -100,7 +100,7 @@ fn check(root: &Path, extra: &[&str]) -> (bool, usize, String) {
         // per feature set rather than once per test.
         .env("CARGO_TARGET_DIR", scaffold_target())
         .env("CARGO_INCREMENTAL", "0")
-        // Pick deps the running toolchain supports; the repo pins 1.94 (#2310).
+        // Pick deps the running toolchain supports; the repo pins 1.94.
         .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
         .output()
         .expect("run cargo check");
@@ -173,7 +173,7 @@ fn tenant_template_compiles() {
 // dependency pinned `rustango/postgres` while the project's own `postgres`
 // feature was off, and `#[derive(Model)]` gated its emissions on the project's
 // features — so rustango demanded `MaybePgFromRow` and the derive had skipped
-// it (#1211).
+// it.
 
 #[test]
 #[ignore = "compiles rustango; run with --ignored"]
@@ -215,7 +215,7 @@ fn tenant_template_compiles_on_sqlite() {
     );
 }
 
-// -------------------------------------------------------- `--backend` (#1345)
+// -------------------------------------------------------- `--backend`
 //
 // The switch above is what a project can *reach*; these are what it is
 // *generated as*. `--backend sqlite` has to compile with a bare `cargo check`,
@@ -239,7 +239,7 @@ fn tenant_on_sqlite_backend_compiles_as_generated() {
     assert_compiles_with("tenant", &["--backend", "sqlite"], &[], "tenant-sqlite");
 }
 
-// ------------------------------------------------------- `--features` (#1345)
+// ------------------------------------------------------- `--features`
 
 /// Opt-ins no template reaches — the reason the flag exists.
 #[test]

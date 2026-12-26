@@ -4,18 +4,18 @@
 //!
 //! Covered here:
 //! - `string_agg` is database-agnostic — lowered to `STRING_AGG` (PG) /
-//!   `GROUP_CONCAT` (MySQL) / `group_concat` (SQLite) (#1024)
+//!   `GROUP_CONCAT` (MySQL) / `group_concat` (SQLite)
 //! - the `any_value` aggregate — PG `any_value()`, MySQL
-//!   `ANY_VALUE()`, SQLite `min()` fallback (#1025)
+//!   `ANY_VALUE()`, SQLite `min()` fallback
 //! - generated-column values are refreshed from the database after
 //!   `save()` on RETURNING-capable backends (PG/SQLite), decoded from
-//!   the `INSERT … RETURNING` row (#1028); MySQL has no RETURNING, so
+//!   the `INSERT … RETURNING` row; MySQL has no RETURNING, so
 //!   it defers the refresh
 //! - a 64-bit auto PK is the default — `Auto<i64>` ↔ BIGSERIAL /
 //!   BIGINT AUTO_INCREMENT
 //!
 //! - ordering inside an aggregate — `string_agg_ordered` /
-//!   `_distinct_ordered` emit `ORDER BY` within the aggregate (#1026).
+//!   `_distinct_ordered` emit `ORDER BY` within the aggregate.
 //!
 //! Related surfaces pinned elsewhere:
 //! - the forced 0-row update error — see the writes scenario file's
@@ -66,8 +66,8 @@ mod scenarios {
     }
 
     /// `string_agg("name", ",")` is database-agnostic — PG
-    /// `string_agg`, MySQL `GROUP_CONCAT`, SQLite `group_concat`
-    /// (#1024). Uniform assertion across all backends.
+    /// `string_agg`, MySQL `GROUP_CONCAT`, SQLite `group_concat`.
+    /// Uniform assertion across all backends.
     pub async fn check_string_agg_dialect_matrix(pool: &Pool) {
         let rows = DeltaRow::objects()
             .aggregate()
@@ -88,7 +88,7 @@ mod scenarios {
     }
 
     /// `string_agg(DISTINCT name, ",")` — the dedup variant. With the
-    /// default `,` delimiter this works on every backend (#1024): PG
+    /// default `,` delimiter this works on every backend: PG
     /// `string_agg(DISTINCT …)`, MySQL `GROUP_CONCAT(DISTINCT …)`, SQLite
     /// `group_concat(DISTINCT …)` (DISTINCT + a *custom* delimiter stays
     /// rejected on SQLite — covered by the emission tests).
@@ -113,7 +113,7 @@ mod scenarios {
         );
     }
 
-    /// ORDER BY inside an aggregate (#1026) — ordered `string_agg`.
+    /// ORDER BY inside an aggregate — ordered `string_agg`.
     /// With ORDER BY the joined string is deterministic, so we assert the
     /// EXACT result (no sort-to-compensate). PG/MySQL native; SQLite needs
     /// 3.44+ for ORDER BY inside an aggregate.
@@ -138,7 +138,7 @@ mod scenarios {
         );
     }
 
-    /// `any_value` (#1025) — projects a value from each group
+    /// `any_value` — projects a value from each group
     /// without adding the column to GROUP BY. Group by name, then take
     /// `any_value(id)`: the returned id must be a member of that name's
     /// group (PG/MySQL pick arbitrarily; SQLite's `min()` fallback picks
@@ -282,7 +282,7 @@ mod pg_live {
         // Absent means "not configured for PG" and skips. Set-but-
         // unreachable is a broken database and must fail: `.ok()?` made
         // the two the same outcome, so this suite reported green
-        // against a port nothing was listening on (#1434).
+        // against a port nothing was listening on.
         let url = std::env::var("DATABASE_URL").ok()?;
         let pg = rustango::sql::PgPool::connect(&url)
             .await
@@ -398,7 +398,7 @@ mod mysql_live {
     async fn fresh_pool() -> Option<Pool> {
         // Absent means "not configured for MySQL" and skips.
         // Set-but-unreachable is a broken database and must fail —
-        // same reasoning as the PG arm above (#1434).
+        // same reasoning as the PG arm above.
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
         let my = rustango::sql::MySqlPool::connect(&url)
             .await

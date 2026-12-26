@@ -1,5 +1,5 @@
 //! DB functions batch 2 — Log / LogWithBase / Exp / Pi / Random /
-//! MakeInterval / Age / TruncWithTz. Closes #294 / T2.7.
+//! MakeInterval / Age / TruncWithTz.
 //!
 //! Per-dialect emission snapshots, plus negative tests pinning the
 //! `OpNotSupportedInDialect` error path where a backend genuinely

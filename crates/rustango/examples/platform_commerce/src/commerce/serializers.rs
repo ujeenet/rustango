@@ -5,7 +5,7 @@
 //! A `source` rename publishes a field under one name while the column
 //! keeps another. Before 0.57.5 a validation error on such a field
 //! reported the *column* name, so a client was told to fix a field the
-//! API had never shown it (#1386). Every rename here exists to be
+//! API had never shown it. Every rename here exists to be
 //! provoked from the API tests.
 //!
 //! Each declares `id` as `Auto<i64>` with `read_only` — a serializer
@@ -60,7 +60,7 @@ pub struct CustomerSerializer {
 /// `ForeignKey<T>` implemented none of `Deserialize`, `Default` or
 /// `OpenApiSchema`, and a serializer field must match its model field's
 /// type exactly — so there was no spelling that compiled, and the
-/// nullable-FK write path (#1450) could only be reached through a
+/// nullable-FK write path could only be reached through a
 /// serializer-less ViewSet. They now round-trip as their key, which is
 /// what a REST client sends.
 #[derive(Serializer, serde::Deserialize, Default)]
@@ -72,7 +72,7 @@ pub struct OrderSerializer {
     #[serializer(source = "reference")]
     pub ref_code: String,
     pub customer_id: ForeignKey<Customer, i64>,
-    /// The #1450 column, now reachable through a serializer (#1454).
+    /// The #1450 column, now reachable through a serializer.
     #[serializer(source = "assigned_picker_id")]
     pub picker_id: Option<ForeignKey<StaffMember, i64>>,
     pub note: Option<String>,

@@ -156,7 +156,7 @@ pub struct Membership {
 }
 
 /// Chapter 2 §2.18c — composite UNIQUE with an EXPLICIT index name
-/// via the parenthesized form (v0.19.2). The auto-derived
+/// via the parenthesized form. The auto-derived
 /// `<table>_<col>_<col>_uq` is sometimes too long or doesn't match a
 /// pre-existing index.
 #[derive(Model, Debug, Clone)]

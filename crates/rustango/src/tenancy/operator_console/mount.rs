@@ -1,4 +1,4 @@
-//! Where the console is mounted (#2007).
+//! Where the console is mounted.
 //!
 //! Handlers and templates speak console-relative paths (`/orgs`). The
 //! [`layer`] learns the prefix a `Router::nest` stripped and adds it at

@@ -170,7 +170,7 @@ impl<T: Clone + Send + Serialize + 'static> WsHub<T> {
 
     /// Upgrade with the frame and message reader capped at
     /// `max_message_bytes`, then run [`ws_handler`]. A bare
-    /// `on_upgrade` reads up to 64 MiB before the size check (#1957).
+    /// `on_upgrade` reads up to 64 MiB before the size check.
     /// A cross-origin handshake (`headers` is the request's) is a `403`.
     #[must_use = "the upgrade response must be returned"]
     pub fn upgrade(
@@ -424,7 +424,7 @@ mod tests {
 
     /// `upgrade` caps the frame reader: a frame header announcing more
     /// than `max_message_bytes` closes the socket at once instead of
-    /// waiting to buffer the payload (#1957).
+    /// waiting to buffer the payload.
     #[tokio::test]
     async fn upgrade_refuses_an_oversized_frame_before_buffering_it() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

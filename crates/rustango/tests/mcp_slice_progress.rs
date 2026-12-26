@@ -92,7 +92,7 @@ async fn cancelled_call_observes_the_flag() {
     // directly to exercise the handler-side contract.
     //
     // The handler returns an `Err` (code -32004), which is a *tool execution*
-    // failure, so MCP `isError` semantics (#1099) make it a successful result
+    // failure, so MCP `isError` semantics make it a successful result
     // with `isError: true` rather than a JSON-RPC error.
     let mut ctx = ctx().await;
     ctx.cancel = CancelToken::cancelled();

@@ -114,7 +114,7 @@ impl AdminDeleteContext {
 
 type Receiver<C> = Arc<dyn Fn(C) -> ReceiverFuture + Send + Sync + 'static>;
 
-/// One signal's receivers, kept in registration order (#1928).
+/// One signal's receivers, kept in registration order.
 struct Channel<C>(RwLock<Vec<(ReceiverId, Receiver<C>)>>);
 
 impl<C: Clone + Send + 'static> Channel<C> {

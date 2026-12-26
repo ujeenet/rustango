@@ -67,7 +67,7 @@ fn ask(given: NewFlags, name_was_given: bool, prompt: &mut Prompt<'_>) -> Result
         ask_name(prompt)?
     };
 
-    // A flag already answered the question (#2286).
+    // A flag already answered the question.
     let template = match given.template {
         Some(t) => t,
         None => {
@@ -234,7 +234,7 @@ fn ask_features(
         if raw.is_empty() {
             return Ok(preselected.to_vec());
         }
-        // Given `--features` stay; the menu only adds (#2286).
+        // Given `--features` stay; the menu only adds.
         let mut picked = preselected.to_vec();
         let mut bad = None;
         for tok in raw.split([',', ' ']).filter(|t| !t.is_empty()) {
@@ -325,7 +325,7 @@ mod tests {
     }
 
     /// Enter on every question keeps `--template` / `--backend`: they are
-    /// not asked at all, so a menu default cannot override them (#2286).
+    /// not asked at all, so a menu default cannot override them.
     #[test]
     fn given_template_and_backend_are_not_asked() {
         let argv: Vec<String> = ["shop", "-i", "--template", "tenant", "--backend", "sqlite"]

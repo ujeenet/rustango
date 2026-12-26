@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
-//! Tenant admin permission gaps (#1858, #1859, #1860, #1863). SQLite, no service.
+//! Tenant admin permission gaps. SQLite, no service.
 
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
@@ -370,7 +370,7 @@ impl Env {
     }
 }
 
-/// #1858: a user without the feed codename gets 403 on the feed.
+/// A user without the feed codename gets 403 on the feed.
 #[tokio::test]
 async fn the_audit_feed_needs_audit_view() {
     let env = boot().await;
@@ -384,7 +384,7 @@ async fn the_audit_feed_needs_audit_view() {
     assert!(!body.contains("rustango_users/1"), "recent actions: {body}");
 }
 
-/// #1858: the feed codename shows only rows of tables the user may view.
+/// The feed codename shows only rows of tables the user may view.
 #[tokio::test]
 async fn the_audit_feed_shows_only_viewable_tables() {
     let env = boot().await;
@@ -398,7 +398,7 @@ async fn the_audit_feed_shows_only_viewable_tables() {
     assert!(!body.contains(">rustango_users<"), "facet rail: {body}");
 }
 
-/// #1858: cleanup without the cleanup codename is refused and deletes nothing.
+/// Cleanup without the cleanup codename is refused and deletes nothing.
 #[tokio::test]
 async fn audit_cleanup_needs_audit_delete() {
     let env = boot().await;
@@ -417,7 +417,7 @@ async fn audit_cleanup_needs_audit_delete() {
     assert_eq!(env.audit_rows().await, trail, "the trail must survive");
 }
 
-/// #1979: the feed codenames are seeded under the audit table.
+/// The feed codenames are seeded under the audit table.
 #[tokio::test]
 async fn feed_codenames_are_seeded_under_the_audit_table() {
     let env = boot().await;
@@ -433,7 +433,7 @@ async fn feed_codenames_are_seeded_under_the_audit_table() {
     }
 }
 
-/// #1979: the feed codenames don't open or delete through the `AuditLog` model.
+/// The feed codenames don't open or delete through the `AuditLog` model.
 #[tokio::test]
 async fn feed_codenames_do_not_open_the_audit_model() {
     let env = boot().await;
@@ -459,7 +459,7 @@ async fn feed_codenames_do_not_open_the_audit_model() {
     assert_eq!(env.audit_rows().await, trail, "the trail must survive");
 }
 
-/// #1858: a string PK cannot break out of the feed's `href`.
+/// A string PK cannot break out of the feed's `href`.
 #[tokio::test]
 async fn an_audit_pk_cannot_inject_markup() {
     let env = boot().await;
@@ -470,7 +470,7 @@ async fn an_audit_pk_cannot_inject_markup() {
     assert!(!body.contains(r#"" onmouseover=""#), "{body}");
 }
 
-/// #1863, #2360: translations are registry-wide, so the tenant admin
+/// Translations are registry-wide, so the tenant admin
 /// serves no editor, not even to its superuser.
 #[tokio::test]
 async fn the_tenant_admin_serves_no_translations_editor() {
@@ -497,7 +497,7 @@ async fn owned_env() -> (Env, String, i64, i64, i64) {
     (env, cookie, mine, theirs, uid + 1000)
 }
 
-/// #1859: a row the queryset hook hides is a 404 on every by-pk route.
+/// A row the queryset hook hides is a 404 on every by-pk route.
 #[tokio::test]
 async fn the_queryset_hook_scopes_by_pk_routes() {
     let (env, cookie, mine, theirs, _) = owned_env().await;
@@ -526,7 +526,7 @@ async fn the_queryset_hook_scopes_by_pk_routes() {
     assert_eq!(env.owned_titles().await, ["mine-note", "their-secret"]);
 }
 
-/// #1859: bulk actions skip rows outside the hook's scope.
+/// Bulk actions skip rows outside the hook's scope.
 #[tokio::test]
 async fn the_queryset_hook_scopes_actions() {
     let (env, cookie, mine, theirs, _) = owned_env().await;
@@ -536,7 +536,7 @@ async fn the_queryset_hook_scopes_actions() {
     assert_eq!(env.owned_titles().await, ["their-secret"]);
 }
 
-/// #1859: autocomplete sees only scoped rows.
+/// Autocomplete sees only scoped rows.
 #[tokio::test]
 async fn the_queryset_hook_scopes_autocomplete() {
     let (env, cookie, _, _, _) = owned_env().await;
@@ -547,7 +547,7 @@ async fn the_queryset_hook_scopes_autocomplete() {
     assert!(!body.contains("their-secret"), "autocomplete: {body}");
 }
 
-/// #1859: facet counts see only scoped rows.
+/// Facet counts see only scoped rows.
 #[tokio::test]
 async fn the_queryset_hook_scopes_facets() {
     let (env, cookie, _, _, their_owner) = owned_env().await;
@@ -567,7 +567,7 @@ async fn sec_forms(env: &Env) -> Vec<SecForm> {
         .expect("fetch sec_form")
 }
 
-/// #1860: an edit POST cannot write, or clear, fields the form hides.
+/// An edit POST cannot write, or clear, fields the form hides.
 #[tokio::test]
 async fn an_edit_writes_only_rendered_fields() {
     let env = boot().await;
@@ -736,7 +736,7 @@ async fn admin_row_signals_name_the_tenant() {
     assert_eq!(seen, want);
 }
 
-/// #1860: a create POST cannot set fields the form hides.
+/// A create POST cannot set fields the form hides.
 #[tokio::test]
 async fn a_create_writes_only_rendered_fields() {
     let env = boot().await;

@@ -3,7 +3,7 @@
 use crate::core::{FieldSchema, FieldType};
 
 /// A bool cell: JSON `true`/`false`, or the `1`/`0` SQLite and MySQL
-/// store when a row reaches JSON without the typed decode (#1730).
+/// store when a row reaches JSON without the typed decode.
 pub(crate) fn json_bool(v: &serde_json::Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|n| n != 0))
 }
@@ -74,13 +74,13 @@ pub(crate) fn render_value_for_input_json(row: &serde_json::Value, field: &Field
                     .join(", ")
             },
         ),
-        // #343 — PG range: literal string (or compact JSON fallback).
+        // PG range: literal string (or compact JSON fallback).
         FieldType::Range(_) => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-        // #342 — PG hstore: compact JSON object form.
+        // PG hstore: compact JSON object form.
         FieldType::HStore => v.to_string(),
-        // #824 — pgvector: compact JSON array form.
+        // pgvector: compact JSON array form.
         FieldType::Vector(_) => v.to_string(),
-        // #443 — PostGIS Point: compact JSON object form.
+        // PostGIS Point: compact JSON object form.
         FieldType::Geometry(_) => v.to_string(),
     }
 }

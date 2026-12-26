@@ -9,7 +9,7 @@
 //!
 //! These had never executed: the `RUSTANGO_S3_TEST_*` vars were set
 //! nowhere in CI, so all six were counted green on every build without
-//! touching a database or a bucket (#1437). Pointed at a real Postgres
+//! touching a database or a bucket. Pointed at a real Postgres
 //! and MinIO for the first time, all six failed — on #1450, the bug they
 //! were written to catch and had never had the chance to: `SqlValue::Null`
 //! bound as text, so a NULL `uploaded_by_id` would not go into a `bigint`
@@ -181,7 +181,7 @@ async fn finalize_marks_failed_when_object_never_uploaded() {
     manager.purge(&finalized).await.ok();
 }
 
-/// #2057 / #1851: an active MIME is signed as octet-stream, and a body
+/// An active MIME is signed as octet-stream, and a body
 /// of another size or type never reaches the bucket.
 #[tokio::test]
 async fn direct_upload_stores_a_safe_type_and_the_signed_size() {

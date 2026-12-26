@@ -59,7 +59,7 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
     for entry in std::fs::read_dir(&dir).expect("read tests dir").flatten() {
         let name = entry.file_name().into_string().unwrap_or_default();
         // `_live` is the old per-dialect suffix; `_tri` is a suite that
-        // runs its body on every configured backend (#1461). Both are
+        // runs its body on every configured backend. Both are
         // counted, or a converted file drops out of the accounting
         // entirely — which is what happened to the first one: retiring
         // three `_live` files for one `_tri` file showed up here as a
@@ -313,7 +313,7 @@ fn the_matrix_header_counts_match_the_test_tree() {
 
     // The same total is quoted in the neighbouring tri suite, which had
     // no guard and had drifted to 192 — a number the tree has never
-    // held (#1507). Same recount, same failure mode, so same check.
+    // held. Same recount, same failure mode, so same check.
     // Whitespace-squashed so a `//!` rewrap of a *correct* count does
     // not report it stale, and anchored on the preceding word so a
     // gained leading digit cannot satisfy it — `contains("188 …")` is

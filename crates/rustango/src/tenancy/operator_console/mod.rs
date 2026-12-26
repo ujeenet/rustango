@@ -1688,7 +1688,7 @@ fn decode_operator_session(headers: &axum::http::HeaderMap, secret: &SessionSecr
 // ----------------------------- views
 
 /// `GET /change-password` — render the operator self-serve
-/// change-password form (v0.29). Lives behind
+/// change-password form. Lives behind
 /// `require_session` so unauthenticated requests bounce to login.
 async fn change_password_form(
     State(state): State<ConsoleState>,
@@ -2118,7 +2118,7 @@ async fn org_edit_form(
     ctx.insert("favicon_url", &favicon_url);
     ctx.insert("error", &q.error);
     ctx.insert("notice", &q.notice);
-    // v0.27.8 — show the "Open admin as superuser →"
+    // Show the "Open admin as superuser →"
     // form only when the operator console was wired with a
     // tenant session secret (i.e. via `OperatorConsole::impersonation`).
     // An inactive tenant refuses impersonation, so no button for it.
@@ -3040,7 +3040,7 @@ mod sanitize_next_method_tests {
     use super::sanitize_next_for_method;
     use axum::http::Method;
 
-    // v0.27.10 — guard against the regression that made
+    // Guard against the regression that made
     // a POST → /login?next=… → POST chain land on a 405.
 
     #[test]

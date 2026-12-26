@@ -1,5 +1,5 @@
-//! End-to-end live test for `ViewSet` per-action throttling on SQLite
-//! (issue #1010). Fixed-window, process-local,
+//! End-to-end live test for `ViewSet` per-action throttling on SQLite.
+//! Fixed-window, process-local,
 //! keyed by signed-in user, else client (trusted IP → socket → global). Asserts the
 //! limit trips with a 429 + `Retry-After`, buckets are per-client, and
 //! throttles are per-action.
@@ -131,7 +131,7 @@ async fn throttle_is_per_action() {
     );
 }
 
-/// A forged `X-Forwarded-For` does not pick a fresh bucket (#1745).
+/// A forged `X-Forwarded-For` does not pick a fresh bucket.
 #[tokio::test]
 async fn forged_forwarded_for_does_not_escape_the_throttle() {
     let app = router(ViewSetThrottle::all(2, 60)).await;
@@ -181,7 +181,7 @@ async fn ipv6_clients_share_a_bucket_per_64() {
 }
 
 /// Behind a trusted proxy each forwarded client gets its own bucket,
-/// not the proxy's (#1745).
+/// not the proxy's.
 #[cfg(feature = "admin")]
 #[tokio::test]
 async fn trusted_clients_behind_one_proxy_get_their_own_buckets() {
@@ -215,7 +215,7 @@ fn send(method: Method, ip: &str, body: &str) -> Request<Body> {
     req
 }
 
-/// QUERY returns the list, so it spends the list budget (#1997).
+/// QUERY returns the list, so it spends the list budget.
 #[cfg(feature = "admin")]
 #[tokio::test]
 async fn query_spends_the_list_throttle() {
@@ -226,7 +226,7 @@ async fn query_spends_the_list_throttle() {
     assert_eq!(status(&app, query()).await, StatusCode::TOO_MANY_REQUESTS);
 }
 
-/// A bulk create spends one unit per row (#1999).
+/// A bulk create spends one unit per row.
 #[tokio::test]
 async fn bulk_create_spends_one_unit_per_row() {
     let app = router(ViewSetThrottle::all(3, 60)).await;

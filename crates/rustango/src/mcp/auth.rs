@@ -468,7 +468,7 @@ pub(crate) async fn authenticate_bearer_until(
                         return Err(e.into());
                     }
                 };
-            // Grants come from the rows, not the claims, as on the raw-key path (#1962).
+            // Grants come from the rows, not the claims, as on the raw-key path.
             (agent.skills, agent.tools) = live.grants(pool).await?;
             Ok((agent, Some(exp)))
         }
@@ -713,7 +713,7 @@ fn raw_key_cache_put(key: [u8; 32], agent_id: i64) {
     };
     if cache.len() >= RAW_KEY_CACHE_CAP && !cache.contains_key(&key) {
         // Drop the expired entries first, then the oldest one; a full
-        // clear would send every active key back to Argon2 (#2301).
+        // clear would send every active key back to Argon2.
         cache.retain(|_, (_, at)| at.elapsed() < RAW_KEY_CACHE_TTL);
         if cache.len() >= RAW_KEY_CACHE_CAP {
             let oldest = cache.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| *k);
@@ -746,7 +746,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// honours `X-Forwarded-Proto` from a trusted proxy, and otherwise
 /// assumes `http` on a loopback host and `https` anywhere else.
 pub(crate) fn origin(headers: &HeaderMap, extensions: &axum::http::Extensions) -> String {
-    // Only a plain `host[:port]` goes into the discovery URLs (#1963).
+    // Only a plain `host[:port]` goes into the discovery URLs.
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
@@ -963,7 +963,7 @@ mod tests {
         assert_eq!(out.contents(), "");
     }
 
-    /// #1962 — a minted JWT ends at a secret rotation, and its grants
+    /// A minted JWT ends at a secret rotation, and its grants
     /// follow the rows, not the claims.
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
@@ -1341,7 +1341,7 @@ mod tests {
         assert_eq!(origin(&h, &ext), "https://acme.localhost:8080");
     }
 
-    /// A Host with userinfo never reaches the discovery URLs (#1963).
+    /// A Host with userinfo never reaches the discovery URLs.
     #[test]
     fn origin_ignores_a_host_with_userinfo() {
         for host in ["app.example:1@evil.com:2", "app.example@evil.com"] {
@@ -1354,7 +1354,7 @@ mod tests {
     }
 
     /// A busy raw-key check is 503 + Retry-After, through the same
-    /// conversion `authenticate_bearer` uses (#1748).
+    /// conversion `authenticate_bearer` uses.
     #[test]
     fn a_busy_raw_key_check_is_503_not_401() {
         use crate::tenancy::{AgentError, TenancyError};
@@ -1369,7 +1369,7 @@ mod tests {
     }
 
     /// A raw-key check that errors (here: no agent table) is a 500,
-    /// not a 401 that sends the client off on an OAuth flow (#1748).
+    /// not a 401 that sends the client off on an OAuth flow.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_failed_raw_key_check_is_500_not_401() {
@@ -1481,7 +1481,7 @@ mod tests {
         );
     }
 
-    /// #2301 — a full cache drops its oldest entry, not every entry.
+    /// A full cache drops its oldest entry, not every entry.
     #[test]
     fn a_full_cache_evicts_only_the_oldest() {
         let _g = cache_lock();

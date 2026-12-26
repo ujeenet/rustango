@@ -38,7 +38,7 @@ use crate::Model;
 /// tenancy registry.
 ///
 /// Registry scope: the overrides are one process-wide map, so a tenant
-/// admin must not list them (#2360).
+/// admin must not list them.
 ///
 /// `created_at` / `updated_at` carry the Slice 2 audit trail. Mapped
 /// onto the model as of #1464 so the ORM writes them: left DB-defaulted
@@ -435,7 +435,7 @@ pub async fn delete_key(pool: &Pool, key: &str) -> Result<u64, ExecError> {
 }
 
 /// Delete one locale's override for `key`, so that locale falls back to
-/// the file catalog (#2091). Every spelling of `locale` goes; returns the rows removed.
+/// the file catalog. Every spelling of `locale` goes; returns the rows removed.
 ///
 /// # Errors
 /// As the ORM delete path ([`ExecError`]).

@@ -1,6 +1,6 @@
-//! Live test for the editable generic-inline flow (#243).
+//! Live test for the editable generic-inline flow.
 //!
-//! Mirrors `admin_inlines_edit_live.rs` (PR #238) but uses
+//! Mirrors `admin_inlines_edit_live.rs` but uses
 //! `register_admin_inline_generic!` so the WHERE pins both
 //! `(content_type_id, object_pk)` instead of one FK column.
 //!
@@ -368,7 +368,7 @@ async fn generic_inline_update_cannot_reparent_via_form_payload() {
     );
 }
 
-/// #1667: a tag PK owned by another post matches nothing, for UPDATE and DELETE.
+/// A tag PK owned by another post matches nothing, for UPDATE and DELETE.
 #[tokio::test]
 async fn generic_inline_cannot_touch_another_parents_row() {
     let _g = live_lock().lock().await;
@@ -482,7 +482,7 @@ async fn get_html(app: &axum::Router, uri: &str) -> String {
 }
 
 /// Past the formset cap the generic inline renders a TOTAL_FORMS the POST
-/// accepts and links the rest by field name (#1977).
+/// accepts and links the rest by field name.
 #[tokio::test]
 async fn generic_inline_past_the_cap_saves_and_links_the_rest() {
     let _g = live_lock().lock().await;

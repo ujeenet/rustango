@@ -1,4 +1,4 @@
-//! v0.37 slice 7 — end-to-end admin CRUD against a real SQLite pool.
+//! End-to-end admin CRUD against a real SQLite pool.
 //!
 //! Litmus test for v0.37: every fetch site in `admin::*` runs on the
 //! tri-dialect `Pool` enum + JSON bridge. This file boots the
@@ -69,7 +69,7 @@ async fn create_table(pool: &Pool) {
     )
     .await
     .expect("create table");
-    // Admin edits commit with their audit row (#2060).
+    // Admin edits commit with their audit row.
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");

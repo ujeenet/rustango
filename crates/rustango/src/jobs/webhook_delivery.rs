@@ -122,7 +122,7 @@ pub struct WebhookEvent {
     pub event: String,
     pub target_url: String,
     /// The JSON body, signed at dispatch: the stored job never holds
-    /// the secret (#1852).
+    /// the secret.
     pub body: String,
     /// `X-Webhook-Signature` over `body`.
     pub signature: String,
@@ -255,7 +255,7 @@ impl TryFrom<QueuedEvent> for WebhookEvent {
     }
 }
 
-/// Only the URL's origin and the header names: both can carry secrets (#2161).
+/// Only the URL's origin and the header names: both can carry secrets.
 impl std::fmt::Debug for WebhookEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebhookEvent")
@@ -273,7 +273,7 @@ impl std::fmt::Debug for WebhookEvent {
 }
 
 /// `scheme://host:port` of a target URL: its userinfo, path and query
-/// can be the receiver's secret (#1852).
+/// can be the receiver's secret.
 fn url_origin(url: &str) -> String {
     reqwest::Url::parse(url).map_or_else(
         |_| "<invalid url>".to_owned(),
@@ -425,13 +425,13 @@ async fn deliver(event: &WebhookEvent) -> Result<(), JobError> {
 
     let resp = match req.send().await {
         Ok(r) => r,
-        // A bad header never builds: retrying cannot fix it (#2236).
+        // A bad header never builds: retrying cannot fix it.
         Err(e) if e.is_builder() => {
             return Err(JobError::Fatal(format!("request: {}", e.without_url())));
         }
         Err(e) => {
             // Transport, DNS or TLS: worth retrying. No URL: its path
-            // can be the receiver's secret (#1852).
+            // can be the receiver's secret.
             return Err(JobError::Retryable(format!(
                 "transport: {}",
                 e.without_url()
@@ -479,11 +479,11 @@ pub struct WebhookSubscription {
     allow_private_targets: bool,
     max_attempts: Option<u32>,
     retry_backoff: Option<Duration>,
-    /// The first header [`Self::header`] refused; `dispatch` fails on it (#2236).
+    /// The first header [`Self::header`] refused; `dispatch` fails on it.
     bad_header: Option<String>,
 }
 
-/// The secret, header values and URL path are redacted (#2116, #2161).
+/// The secret, header values and URL path are redacted.
 impl std::fmt::Debug for WebhookSubscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebhookSubscription")
@@ -1198,7 +1198,7 @@ mod tests {
         assert!(!is_default_retryable(301));
     }
 
-    /// #1852 — the queued job carries a signature, never the secret.
+    /// The queued job carries a signature, never the secret.
     #[tokio::test]
     async fn the_queued_job_does_not_hold_the_secret() {
         const SECRET: &str = "the-shared-signing-secret";
@@ -1284,7 +1284,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// #2116 — `{:?}` in a log must not print the signing secret.
+    /// `{:?}` in a log must not print the signing secret.
     #[test]
     fn debug_redacts_the_secret_and_header_values() {
         let sub = WebhookSubscription::new("https://example.com/hook", "the-signing-secret")
@@ -1295,7 +1295,7 @@ mod tests {
         assert!(dbg.contains("https://example.com") && dbg.contains("Authorization"));
     }
 
-    /// #2161 — neither Debug prints the URL path or a header value.
+    /// Neither Debug prints the URL path or a header value.
     #[test]
     fn debug_redacts_the_url_path_and_event_header_values() {
         let url = "https://u:pw@hooks.example.com/services/PATHSECRET?token=QSECRET";
@@ -1311,7 +1311,7 @@ mod tests {
         }
     }
 
-    /// #1852 — a transport error does not quote the URL; its path can be a secret.
+    /// A transport error does not quote the URL; its path can be a secret.
     #[tokio::test]
     async fn a_transport_error_does_not_quote_the_url() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1324,7 +1324,7 @@ mod tests {
         assert!(!msg.contains("PATHSECRET"), "{msg}");
     }
 
-    /// #2236 — a bad header is refused at dispatch, not retried as transport.
+    /// A bad header is refused at dispatch, not retried as transport.
     #[tokio::test]
     async fn an_invalid_header_fails_dispatch_fatally() {
         let q = InMemoryJobQueue::with_workers(1);
@@ -1344,7 +1344,7 @@ mod tests {
         }
     }
 
-    /// #2236 — an already-queued bad header dead-letters instead of retrying.
+    /// An already-queued bad header dead-letters instead of retrying.
     #[tokio::test]
     async fn a_request_build_error_is_fatal() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1450,7 +1450,7 @@ mod tests {
     }
 
     /// Deliveries share one connection; the default User-Agent yields to
-    /// a subscription header (#1792).
+    /// a subscription header.
     #[tokio::test]
     async fn deliveries_reuse_a_client_and_default_the_user_agent() {
         use axum::extract::ConnectInfo;

@@ -1,5 +1,5 @@
 //! The translations editor on all three backends: emptying one locale's
-//! cell removes that override only (#2091).
+//! cell removes that override only.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
@@ -34,7 +34,7 @@ fn cell(locale: &str, key: &str, value: &str, shown: &str) -> [(String, String);
     ]
 }
 
-/// #2091: an emptied cell was skipped, so the override could not be removed.
+/// An emptied cell was skipped, so the override could not be removed.
 async fn emptied_cell_drops_that_locales_override(pool: &Pool) {
     let seed = [edit("en", "greet", "Hello"), edit("fr", "greet", "Salut")];
     apply_edits(pool, &seed, "alice").await.expect("seed");

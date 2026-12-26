@@ -1,6 +1,6 @@
 #![cfg(all(feature = "postgres", feature = "template_views"))]
 //! Live PG tests for `rustango::http::shortcuts::get_object_or_404` /
-//! `get_list_or_404` (issue #10). Verifies the shortcut helpers
+//! `get_list_or_404`. Verifies the shortcut helpers
 //! round-trip through a real database — matching rows return Ok,
 //! empty results return `ShortcutError::NotFound`.
 

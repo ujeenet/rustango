@@ -13,7 +13,7 @@
     feature = "tenancy"
 ))]
 //! `MediaPerms` — the default policy, so the secure path is the
-//! one-liner (#1546).
+//! one-liner.
 //!
 //! The router needs an authorizer, and the fastest way to green is an
 //! `AllowAll` trait impl: the original hole with extra steps. These tests are what make the shipped alternative
@@ -750,7 +750,7 @@ async fn begin_upload(app: axum::Router, extra: &str) -> StatusCode {
     .status()
 }
 
-// #2343: `rustango_media.add` cannot attribute an upload to another user.
+// `rustango_media.add` cannot attribute an upload to another user.
 #[tokio::test]
 async fn an_upload_cannot_be_attributed_to_someone_else() {
     let (mgr, pool) = setup().await;
@@ -772,7 +772,7 @@ async fn an_upload_cannot_be_attributed_to_someone_else() {
     assert_ne!(begin_upload(me(), "").await, StatusCode::FORBIDDEN);
 }
 
-// #2343: filing an upload into a collection needs view on collections.
+// Filing an upload into a collection needs view on collections.
 #[tokio::test]
 async fn an_upload_into_a_collection_needs_collection_view() {
     let (mgr, pool) = setup().await;

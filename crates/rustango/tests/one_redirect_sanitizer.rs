@@ -7,7 +7,6 @@
 //! and `tenancy::operator_console::sanitize_next` — were hand-rolled
 //! copies missing the `/\` case, so the open redirect stayed live
 //! through a release that claimed to close it. Found by the review of
-//! PR #1604.
 //!
 //! Each of those now delegates to `auth_decorators::safe_next`, and
 //! each has its own unit tests against the real function. This file

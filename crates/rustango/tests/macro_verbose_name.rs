@@ -1,4 +1,4 @@
-//! `#[rustango(verbose_name = "...")]` field attribute (#448).
+//! `#[rustango(verbose_name = "...")]` field attribute.
 //!
 //! Covers:
 //! - macro threads the value through to `FieldSchema::verbose_name`

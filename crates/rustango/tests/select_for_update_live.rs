@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG test for `select_for_update` runtime semantic (issue #21).
+//! Live PG test for `select_for_update` runtime semantic.
 //! Verifies `SKIP LOCKED` produces the canonical "claim next available
 //! row" pattern: two concurrent transactions each grab a different
 //! row, neither blocks. Skips silently when `DATABASE_URL` is unset.

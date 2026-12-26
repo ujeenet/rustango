@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG test for `WhereExpr::Xor` runtime semantics (issue #27).
+//! Live PG test for `WhereExpr::Xor` runtime semantics.
 //! Verifies the canonical binary rewrite + the N-ary odd-parity
 //! tally produce the right row counts end-to-end. Skips silently when
 //! `DATABASE_URL` is unset.

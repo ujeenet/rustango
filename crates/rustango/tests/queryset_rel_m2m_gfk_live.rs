@@ -1,5 +1,5 @@
 //! Live, multi-dialect tests for the **M2M** and **generic-FK (GFK)**
-//! arms of the relation-existence / eager-aggregate family — issue #830.
+//! arms of the relation-existence / eager-aggregate family.
 //!
 //! Validates end-to-end against real engines that `where_has` /
 //! `annotate_count` / `annotate_sum` resolve M2M (junction) and GFK

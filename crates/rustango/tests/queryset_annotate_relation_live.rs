@@ -1,6 +1,6 @@
 //! Live, multi-dialect tests for the relation eager-aggregate family
 //! `QuerySet::annotate_count` / `annotate_sum` / `annotate_avg` /
-//! `annotate_max` / `annotate_min` / `annotate_exists` — issue #830
+//! `annotate_max` / `annotate_min` / `annotate_exists`
 //! slice 4/5 (`withCount`/`withSum`/`withExists`/… by relation name).
 //!
 //! Exercises the correlated aggregate projection end-to-end against real
@@ -183,7 +183,7 @@ mod sqlite_live {
         assert_eq!(by_name.get("One"), Some(&SqlValue::I64(100)));
         // 10 + 20 + 30
         assert_eq!(by_name.get("Three"), Some(&SqlValue::I64(60)));
-        // SUM over no rows is NULL, as on PG and MySQL (#1766).
+        // SUM over no rows is NULL, as on PG and MySQL.
         assert_eq!(by_name.get("Zero"), Some(&SqlValue::Null));
     }
 
@@ -300,7 +300,7 @@ mod pg_live {
             .unwrap();
         assert_eq!(get_i64(&three[0], "books_sum_pages"), 60);
 
-        // SUM over no rows is NULL (#1766).
+        // SUM over no rows is NULL.
         let zero = Author::objects()
             .filter("name", "Zero")
             .annotate_sum("books", "pages")
@@ -371,7 +371,7 @@ mod my_live {
             .unwrap();
         assert_eq!(get_i64(&three[0], "books_sum_pages"), 60);
 
-        // SUM over no rows is NULL (#1766).
+        // SUM over no rows is NULL.
         let zero = Author::objects()
             .filter("name", "Zero")
             .annotate_sum("books", "pages")

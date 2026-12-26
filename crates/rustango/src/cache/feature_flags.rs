@@ -497,7 +497,7 @@ mod tests {
 
     #[tokio::test]
     async fn writes_outlive_a_backend_default_ttl() {
-        // #1956: a `None` write took the cache's default TTL, so a kill switch lapsed.
+        // A `None` write took the cache's default TTL, so a kill switch lapsed.
         let cache: BoxedCache =
             StdArc::new(InMemoryCache::with_default_ttl(Duration::from_millis(1)));
         let f = FeatureFlags::new(cache);

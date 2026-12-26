@@ -139,7 +139,7 @@ pub mod oauth2;
 /// Signed-cookie session primitives — an HMAC-SHA256 key wrapper and a
 /// `sign(secret, msg)` helper, shared by every layer that sets a signed
 /// cookie so the crypto lives in one place. See [`signed_cookie::SessionSecret`].
-/// `csrf` too: its cookie reads `session::secure_cookies` (#1608).
+/// `csrf` too: its cookie reads `session::secure_cookies`.
 #[cfg(any(
     feature = "admin",
     feature = "tenancy",

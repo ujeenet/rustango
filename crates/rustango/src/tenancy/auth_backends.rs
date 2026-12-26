@@ -409,7 +409,7 @@ pub struct ApiKey {
     /// Indexed: every Bearer request looks the row up by this column,
     /// so without one it is a sequential scan on the hit path — 5.9 ms
     /// at 100k keys against 0.025 ms indexed, growing with every key
-    /// ever issued (#1647).
+    /// ever issued.
     #[rustango(max_length = 8, index)]
     #[rustango(
         help_text = "First 8 hex characters of the key, used to find it. Public by design: it does not reveal the secret."
@@ -445,14 +445,14 @@ pub struct ApiKey {
 redacted_debug!(ApiKey { id, user_id, key_prefix, label, expires_at, created_at; key_hash });
 
 // A key is minted by `create-api-key`, which shows the secret once; an admin
-// form could only store a row nobody can use (#1763).
+// form could only store a row nobody can use.
 #[cfg(feature = "admin")]
 crate::auth::object_permissions::register_framework_object_permission!(
     "rustango_api_keys",
     "add",
     |_, _| false
 );
-// The owner decides who the credential signs in as (#2520).
+// The owner decides who the credential signs in as.
 #[cfg(feature = "admin")]
 crate::register_admin_superuser_fields!(ApiKey, Add, [user_id]);
 #[cfg(feature = "admin")]
@@ -467,7 +467,7 @@ crate::register_admin_superuser_fields!(ApiKey, Change, [user_id]);
 /// # Errors
 /// Driver / SQL failures from `CREATE TABLE IF NOT EXISTS`.
 pub async fn ensure_api_keys_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
-    // Drift-free (v0.47): emit `rustango_api_keys` from `ApiKey::SCHEMA`
+    // Drift-free: emit `rustango_api_keys` from `ApiKey::SCHEMA`
     // via the migration render path instead of hand-written per-dialect
     // DDL. Idempotent (swallows "already exists").
     use crate::core::Model as _;
@@ -521,7 +521,7 @@ impl AuthBackend for ApiKeyBackend {
             .where_(ApiKey::key_prefix.eq(prefix.to_owned()))
             .fetch(pool)
             .await?;
-        // The prefix is random, not unique: try every row (#2250).
+        // The prefix is random, not unique: try every row.
         let (mut macs, mut raw_macs, mut legacy) = (Vec::new(), Vec::new(), Vec::new());
         for k in keys {
             match StoredKeyHash::of(&k.key_hash) {
@@ -560,7 +560,7 @@ impl AuthBackend for ApiKeyBackend {
         };
 
         // Verify before judging expiry, so an expired prefix costs the
-        // same as an unknown one (#1729).
+        // same as an unknown one.
         if key.expires_at.is_some_and(|exp| chrono::Utc::now() > exp) {
             return Err(AuthError::InvalidToken);
         }
@@ -728,7 +728,7 @@ pub(crate) async fn create_api_key_signed(
     use rand::rngs::OsRng;
     use rand::RngCore;
 
-    // v0.42 — API key prefix + secret source from the OS CSPRNG. The
+    // API key prefix + secret source from the OS CSPRNG. The
     // 16-byte secret is the actual bearer credential; a predictable
     // RNG here would compromise every key issued by the affected
     // process.
@@ -805,7 +805,7 @@ impl JwtBackend {
         self
     }
 
-    /// Swap the revocation store (#1402).
+    /// Swap the revocation store.
     ///
     /// The default is the registry of the tenant context `require_auth`
     /// serves the request under, the store a default
@@ -920,7 +920,7 @@ impl JwtBackend {
     /// **Refresh tokens are refused.** They carry `typ: "refresh"` and are
     /// wire-identical to access tokens, so without this check one
     /// authenticates as a bearer credential with the refresh token's much
-    /// longer life — seven days by default (#1402).
+    /// longer life — seven days by default.
     ///
     /// The tenant binding and `kind` go through [`UserTokenScope`].
     ///
@@ -1016,7 +1016,7 @@ impl AuthBackend for JwtBackend {
             return Err(AuthError::InvalidToken);
         };
 
-        // Revocation (#1402): the default store binds to this request's registry.
+        // Revocation: the default store binds to this request's registry.
         // Cost: one indexed EXISTS on the registry for the `jti` and session family.
         if let Some(mounted) = super::extractors::MountedTenantContext::of(&parts.extensions) {
             self.revocations
@@ -1045,7 +1045,7 @@ impl AuthBackend for JwtBackend {
             return Err(AuthError::Inactive);
         }
 
-        // A login token ends with its session, as on `require_bearer` (#2247).
+        // A login token ends with its session, as on `require_bearer`.
         // Without session claims, `iat` still meets logout-all and password changes.
         let admitted = match session {
             Some(session) => {

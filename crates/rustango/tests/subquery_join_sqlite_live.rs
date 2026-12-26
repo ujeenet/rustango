@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::join_sub` — a derived-table join is
-//! portable across all three backends (issue #828). Confirms the join
+//! portable across all three backends. Confirms the join
 //! filters the base-model rows correctly and a typed fetch still decodes
 //! the base model.
 
@@ -125,7 +125,7 @@ async fn left_join_sub_keeps_unmatched_rows() {
     assert_eq!(names, vec!["Alice", "Bob"]);
 }
 
-/// #1035 — "top-N per group" via a window query joined as a derived
+/// "top-N per group" via a window query joined as a derived
 /// table. The inner query ranks each customer's orders by `total` DESC
 /// with `ROW_NUMBER() OVER (PARTITION BY customer_id ...)`; the outer
 /// query joins that ranked derived table back to the base rows and keeps

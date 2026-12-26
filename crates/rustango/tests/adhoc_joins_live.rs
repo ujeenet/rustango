@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG tests for ad-hoc joins (issue #80). Pin the runtime
+//! Live PG tests for ad-hoc joins. Pin the runtime
 //! semantics — the emission tests pin the SQL strings, this confirms
 //! the database actually returns the rows we expect.
 //!

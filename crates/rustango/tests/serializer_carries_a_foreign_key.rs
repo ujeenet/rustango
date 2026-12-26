@@ -1,4 +1,4 @@
-//! A serializer must be able to carry a foreign-key column (#1454).
+//! A serializer must be able to carry a foreign-key column.
 //!
 //! It could not — under any name, with or without `source`. A
 //! serializer field must match its model field's type exactly, and

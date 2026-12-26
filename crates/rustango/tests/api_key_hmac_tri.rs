@@ -1,4 +1,4 @@
-//! #2617 — API keys are stored as HMAC-SHA256 and checked without argon2;
+//! API keys are stored as HMAC-SHA256 and checked without argon2;
 //! an old argon2 key verifies once and is upgraded in place.
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]

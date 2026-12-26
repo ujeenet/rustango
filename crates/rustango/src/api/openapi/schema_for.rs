@@ -169,7 +169,7 @@ impl<T: OpenApiSchema> OpenApiSchema for crate::sql::Auto<T> {
     }
 }
 
-/// A foreign key is documented as its key's type (#1454) — an
+/// A foreign key is documented as its key's type — an
 /// `integer`, not an object — which is what the endpoint accepts and
 /// returns.
 impl<T, K: OpenApiSchema, On> OpenApiSchema for crate::sql::ForeignKey<T, K, On> {

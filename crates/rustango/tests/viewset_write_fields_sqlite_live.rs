@@ -1,4 +1,4 @@
-//! #1845 — a ViewSet writes only the fields it exposes, and `OwnedBy` pins
+//! A ViewSet writes only the fields it exposes, and `OwnedBy` pins
 //! the owner: a client cannot plant a row in, or move one into, another
 //! account. `?ordering=` falls back to the fields the serializer renders.
 
@@ -431,7 +431,7 @@ async fn new_item(app: &axum::Router) -> i64 {
     v["id"].as_i64().expect("id")
 }
 
-/// #2529: a value the model's rules reject is a 422 per field, as a serializer's is.
+/// A value the model's rules reject is a 422 per field, as a serializer's is.
 #[tokio::test]
 async fn model_validation_failure_is_a_422_field_error() {
     let sq = item_pool().await;
@@ -484,7 +484,7 @@ async fn updated_at(sq: &rustango::sql::SqlitePool, id: i64) -> String {
         .expect("read")
 }
 
-/// #2527: PUT and PATCH restamp an `auto_now` column.
+/// PUT and PATCH restamp an `auto_now` column.
 #[tokio::test]
 async fn update_restamps_auto_now() {
     let sq = item_pool().await;
@@ -545,7 +545,7 @@ async fn form_create_without_a_bool_is_false() {
     assert_eq!(stored, ("draft".into(), false));
 }
 
-/// #2528: a create that leaves out a defaulted field gets the column default.
+/// A create that leaves out a defaulted field gets the column default.
 #[tokio::test]
 async fn create_applies_column_defaults() {
     let sq = item_pool().await;
@@ -570,7 +570,7 @@ async fn create_applies_column_defaults() {
     assert_eq!(stored, ("draft".into(), Some("n/a".into()), true, None));
 }
 
-/// #2528: a defaulted field is not `required` in the create body.
+/// A defaulted field is not `required` in the create body.
 #[cfg(feature = "openapi")]
 #[test]
 fn create_spec_does_not_require_defaulted_fields() {
@@ -588,7 +588,7 @@ fn create_spec_does_not_require_defaulted_fields() {
     );
 }
 
-/// #2530: JSON null on a NOT NULL field and a junk Bool are 400s, not coerced.
+/// JSON null on a NOT NULL field and a junk Bool are 400s, not coerced.
 #[tokio::test]
 async fn json_body_is_decoded_by_field_type() {
     let sq = item_pool().await;

@@ -1,4 +1,4 @@
-//! `RedisCache::delete_prefix` against a live Redis (#1227).
+//! `RedisCache::delete_prefix` against a live Redis.
 //!
 //! This file exists because of a bug that shipped in review: `Cache`
 //! grew a `delete_prefix` whose default clears the WHOLE cache (safe on

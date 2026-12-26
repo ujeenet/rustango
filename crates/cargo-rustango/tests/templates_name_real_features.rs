@@ -1,4 +1,4 @@
-//! Every feature a template names must exist in the `rustango` it pins (#1217).
+//! Every feature a template names must exist in the `rustango` it pins.
 //!
 //! The generated manifest pins `rustango` by **version** — the published crate —
 //! while the template's feature list is written against the tree in this repo.
@@ -210,7 +210,7 @@ fn every_template_names_only_features_the_framework_defines() {
     }
 }
 
-/// The `--features` menu may only offer features that exist (#1345).
+/// The `--features` menu may only offer features that exist.
 ///
 /// Same trap as the templates above, one flag further out: a typo here fails
 /// at dependency resolution in the user's fresh project, naming the framework
@@ -233,7 +233,7 @@ fn the_features_menu_names_only_real_features() {
     }
 }
 
-/// …and must offer every opt-in no template already reaches (#1345).
+/// …and must offer every opt-in no template already reaches.
 ///
 /// A feature outside `batteries` that the menu omits is unreachable from the
 /// scaffolder entirely — which is the gap the flag was added to close, so it
@@ -253,7 +253,7 @@ fn the_features_menu_covers_every_opt_in() {
     let menu = optional_features_menu();
 
     for feat in framework_features(&manifest) {
-        // Internal capability features (#1208) carry a leading underscore;
+        // Internal capability features carry a leading underscore;
         // `runtime` is plumbing `manage` already pulls in; backends have their
         // own flag; the rest are reached through a template.
         if feat.starts_with('_')

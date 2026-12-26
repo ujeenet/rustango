@@ -758,7 +758,7 @@ fn error_code_of(body: &str) -> String {
         })
         .unwrap_or_default()
 }
-/// Cap on a success body: discovery, token and userinfo JSON (#1793).
+/// Cap on a success body: discovery, token and userinfo JSON.
 const SUCCESS_BODY_MAX: usize = 1 << 20;
 /// Timeout for discovery, token and userinfo calls.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -776,7 +776,7 @@ impl crate::http::reqwest::WithClientConfig for OAuth2Provider {
 
 impl OAuth2Provider {
     /// Check `url`: a tenant can set the issuer, so discovered endpoints
-    /// may point anywhere (#1716). Clients are reused across calls (#1792).
+    /// may point anywhere. Clients are reused across calls.
     async fn checked(
         &self,
         url: &str,
@@ -1422,7 +1422,7 @@ mod tests {
         (p, peers)
     }
 
-    /// The GitHub preset reads the verified flag from `/user/emails` (#1842).
+    /// The GitHub preset reads the verified flag from `/user/emails`.
     #[tokio::test]
     async fn github_flow_fetches_user_emails() {
         let app = axum::Router::new()
@@ -1491,7 +1491,7 @@ mod tests {
         }
     }
 
-    /// Token and userinfo calls reuse one pooled connection (#1792).
+    /// Token and userinfo calls reuse one pooled connection.
     #[tokio::test]
     async fn calls_reuse_one_connection() {
         let (p, peers) = peer_recording_provider().await;
@@ -1644,7 +1644,7 @@ mod tests {
         format!(r#"{{{fields},"pad":"{}"}}"#, "x".repeat(SUCCESS_BODY_MAX))
     }
 
-    /// Success bodies are capped too, even when they are valid JSON (#1793).
+    /// Success bodies are capped too, even when they are valid JSON.
     #[tokio::test]
     async fn success_bodies_are_bounded() {
         let token = huge_json(r#""access_token":"a","token_type":"bearer""#);
@@ -1917,7 +1917,7 @@ mod tests {
         assert!(open_flow(&sealed, other, b"k").is_err());
     }
 
-    /// #1992 — a flow begun for one tenant's provider opens for no other.
+    /// A flow begun for one tenant's provider opens for no other.
     #[test]
     fn open_flow_rejects_another_scope() {
         let flow = OAuth2Flow {

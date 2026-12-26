@@ -915,7 +915,7 @@ async fn paging_a_collection_partitions_it() {
     );
 }
 
-/// #1677: a deleted collection kept its `unique` slug, so recreating
+/// A deleted collection kept its `unique` slug, so recreating
 /// the folder failed forever.
 #[tokio::test]
 async fn a_deleted_collections_slug_can_be_reused() {

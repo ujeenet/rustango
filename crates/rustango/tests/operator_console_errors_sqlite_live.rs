@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 //! Operator console errors log the driver text and show an opaque
-//! message (#2034).
+//! message.
 
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]
@@ -201,7 +201,7 @@ fn shown_location(resp: &axum::response::Response) -> String {
     rustango::http::url_codec::url_decode(location)
 }
 
-/// #2171 — every console redirect withholds the driver text.
+/// Every console redirect withholds the driver text.
 #[tokio::test]
 async fn failed_org_actions_withhold_the_driver_text() {
     let mut wrong = Vec::new();
@@ -225,7 +225,7 @@ async fn failed_org_actions_withhold_the_driver_text() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// #2171 — a failed operator write withholds the driver text.
+/// A failed operator write withholds the driver text.
 #[tokio::test]
 async fn a_failed_operator_create_withholds_the_driver_text() {
     let b = boot().await;
@@ -252,7 +252,7 @@ async fn a_failed_operator_create_withholds_the_driver_text() {
     assert!(body.contains("Could not create the operator"), "{body}");
 }
 
-/// #2171 — a failed operator save (reset password, deactivate) withholds
+/// A failed operator save (reset password, deactivate) withholds
 /// the driver text.
 #[tokio::test]
 async fn failed_operator_saves_withhold_the_driver_text() {

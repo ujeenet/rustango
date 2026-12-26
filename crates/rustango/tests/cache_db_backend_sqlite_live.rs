@@ -169,7 +169,7 @@ async fn purge_expired_is_no_op_when_table_has_only_live_rows() {
     assert_eq!(cache.get("ttl").await.unwrap().as_deref(), Some("v"));
 }
 
-/// `delete_prefix` (#1227) drops exactly the matching keys. This is the
+/// `delete_prefix` drops exactly the matching keys. This is the
 /// path `ScopedCache::clear` uses, so getting it wrong means either a
 /// tenant's invalidation silently doing nothing or wiping a neighbour's
 /// entries.
@@ -260,7 +260,7 @@ async fn delete_prefix_escapes_like_wildcards() {
 }
 
 // ===================================================================
-// #1281 — `add` must be atomic set-if-absent.
+// `add` must be atomic set-if-absent.
 //
 // `DatabaseCache` never overrode `add`, so it inherited the trait
 // default (`exists()` then `set()`) — a check-then-act whose `set` is an
@@ -378,7 +378,7 @@ async fn concurrent_adds_produce_exactly_one_winner() {
     );
 }
 
-// ------------------------------------------------------------------ #1245
+// ------------------------------------------------------------------
 
 /// The three backends must agree about what a TTL means.
 ///

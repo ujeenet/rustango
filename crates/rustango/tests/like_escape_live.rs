@@ -1,4 +1,4 @@
-//! #1257 — LIKE metacharacter escaping must be honored by the database,
+//! LIKE metacharacter escaping must be honored by the database,
 //! on every dialect. Emission is pinned by `filter_lookup.rs`; this file
 //! proves the `ESCAPE '!'` clause actually makes `%` / `_` match
 //! literally against a real backend.
@@ -48,7 +48,7 @@ async fn names(pool: &Pool, lookup: &str, value: &str) -> Vec<String> {
     rows
 }
 
-/// The whole point (#1257): `%` and `_` in the search value match
+/// The whole point: `%` and `_` in the search value match
 /// literally, not as wildcards — on every dialect the caller ran.
 async fn run_matrix(pool: Pool, dialect: &str) {
     seed(&pool).await;

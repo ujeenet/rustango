@@ -222,7 +222,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut all_indexes: Vec<IndexAttr> = container.indexes;
     for field in &named.named {
         let ident = field.ident.as_ref().expect("named");
-        // The same default column as `process_field` (#1937).
+        // The same default column as `process_field`.
         let col = ident_name(ident);
         // Re-parse field attrs to check for index flag
         if let Ok(fa) = parse_field_attrs(field) {

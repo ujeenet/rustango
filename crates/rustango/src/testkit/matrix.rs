@@ -114,7 +114,7 @@ impl Backend {
     ///
     /// When the env var is **set but the server cannot be reached**. That
     /// is a broken environment, not an absent one, and reporting it as a
-    /// skip is what let 66 suites pass against nothing (#1440). The
+    /// skip is what let 66 suites pass against nothing. The
     /// message carries the URL and the driver's own error.
     pub async fn pool(self) -> Option<Pool> {
         #[cfg(feature = "tenancy")]
@@ -624,8 +624,8 @@ impl Drop for OwnDatabase {
 /// MySQL — where the emitter produces `VARCHAR(80)`, and a hand-written
 /// `TEXT` walks into the TEXT-in-index rejection.
 ///
-/// Indexes, `unique_together` included, come from the same emitter
-/// (#2120), so a composite-unique model is enforced here too.
+/// Indexes, `unique_together` included, come from the same emitter,
+/// so a composite-unique model is enforced here too.
 ///
 /// # Panics
 ///
@@ -733,7 +733,7 @@ pub async fn sqlite_file_pool() -> Pool {
 ///     postgres => 3,
 ///     mysql    => 3,
 ///     sqlite   => 0, because "SQLite has no STDDEV_POP; the emitter \
-///                             falls back to NULL and COUNT sees no rows (#1024)",
+///                             falls back to NULL and COUNT sees no rows",
 /// };
 /// assert_eq!(got, want.value, "{}", want.why);
 /// ```
@@ -1387,7 +1387,7 @@ mod tests {
     /// The invariant asserted is still worth holding: writers on distinct
     /// connections, all held at once, land in one database. They write in
     /// turn: racing the write lock hit `database is locked` on Windows CI
-    /// even with the 5 s busy timeout (#2205).
+    /// even with the 5 s busy timeout.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_file_backed_pool_is_one_database_across_connections() {

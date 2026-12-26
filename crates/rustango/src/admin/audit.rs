@@ -6,7 +6,7 @@
 //! * `admin_audit_diff_entry`: diff-shaped entry for update.
 //!
 //! An `audit(...)` model's create or edit writes its entry in the
-//! data write's transaction (#2060, #2101).
+//! data write's transaction.
 
 use std::collections::HashMap;
 
@@ -182,7 +182,7 @@ impl AppState {
     /// then rows are limited to tables they hold `{table}.view` on.
     ///
     /// A table with a queryset or `view` hook is superuser-only in the feed:
-    /// a deleted row's snapshot has no row left to re-scope per entry (#2342).
+    /// a deleted row's snapshot has no row left to re-scope per entry.
     pub(crate) fn audit_reader(&self) -> Option<AuditReader<'_>> {
         let tables = match self.grant.codenames() {
             None => None,
@@ -273,7 +273,7 @@ pub(crate) async fn audit_log_view(
         }
     }
 
-    // Every feed link derives from this, prefix included (#1916).
+    // Every feed link derives from this, prefix included.
     let mut feed_query = ListQuery::new(audit_path(&state));
     for (k, v) in &active_field_filters {
         feed_query.push(*k, v.clone());
@@ -588,7 +588,7 @@ pub(super) fn audit_form(
     written: &[(&'static str, crate::core::SqlValue)],
 ) -> HashMap<String, String> {
     // Only written fields: a POSTed readonly or hidden value is skipped,
-    // so the diff must fall back to the row for it (#1939).
+    // so the diff must fall back to the row for it.
     let is_written = |name: &str| {
         model
             .field(name)
@@ -774,7 +774,7 @@ use crate::http::url_codec::url_encode as url_encode_q;
 mod tests {
     use super::*;
 
-    /// #1939: a POSTed field the update skipped is not an audit "after".
+    /// A POSTed field the update skipped is not an audit "after".
     #[test]
     fn the_audit_form_holds_only_written_fields() {
         use crate::core::Model as _;

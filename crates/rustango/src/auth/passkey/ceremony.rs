@@ -1,4 +1,4 @@
-//! WebAuthn registration + authentication ceremonies (#392).
+//! WebAuthn registration + authentication ceremonies.
 //!
 //! These orchestrate the [`super::verify`] primitives into the two
 //! server-side verification steps, plus the challenge + options helpers

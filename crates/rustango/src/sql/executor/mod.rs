@@ -125,7 +125,7 @@ pub(crate) fn select_related_leaves(aliases: &[&'static str]) -> Vec<(&'static s
 }
 
 /// Run `fetch` once per slice of `keys` that fits one `IN` list beside the
-/// binds `base` already carries, and concatenate the rows (#2295).
+/// binds `base` already carries, and concatenate the rows.
 /// `fetch` must add exactly one `IN` list over its keys to `base`.
 pub(crate) async fn fetch_in_chunks<T, C, F, Fut>(
     pool: &Pool,
@@ -181,7 +181,7 @@ impl<C: HasPkValue> Chunked<C> {
 }
 
 /// [`fetch_in_chunks`] over a schema-level `base`, for callers with no
-/// typed model (#2318). Rows are not deduped.
+/// typed model. Rows are not deduped.
 pub(crate) async fn fetch_select_in_chunks<C, F, Fut>(
     pool: &Pool,
     base: &SelectQuery,
@@ -692,7 +692,7 @@ pub trait UpdaterPool<T: Model + Send> {
 impl<T: Model + Send> UpdaterPool<T> for UpdateBuilder<T> {
     async fn execute(self, pool: &Pool) -> Result<u64, ExecError> {
         let query = self.compile()?;
-        // Audited models audit each updated row (#1747).
+        // Audited models audit each updated row.
         if let Some(run) = T::__rustango_audited_update() {
             return run(pool, &query, crate::orm::audit::AuditOp::Update).await;
         }
@@ -726,7 +726,7 @@ where
     values::fetch_aggregate_dict_on(executor, query).await
 }
 
-// Result cells to `SqlValue`, one plan per result set (#2655).
+// Result cells to `SqlValue`, one plan per result set.
 mod decode;
 
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
@@ -1108,7 +1108,7 @@ async fn insert_mysql_auto_id(
     names: Option<crate::sql::SchemaNames>,
 ) -> Result<InsertReturningPool, ExecError> {
     // The OK packet only carries an AUTO_INCREMENT id: refuse before the
-    // write, or the row lands and its PK is lost (#1978, #1986). Only the
+    // write, or the row lands and its PK is lost. Only the
     // PK: other RETURNING columns (e.g. `generated_as`) stay unread here.
     if let Some(pk) = query.model.primary_key().filter(|pk| {
         query.returning.contains(&pk.column)
@@ -1566,7 +1566,7 @@ pub(crate) async fn execute_batches_tx(
     Ok(affected)
 }
 
-/// Check `query` against field limits like [`insert_pool`] does (#2153),
+/// Check `query` against field limits like [`insert_pool`] does,
 /// then compile it in batches that fit the backend's bind-parameter cap.
 ///
 /// One multi-row INSERT binds `rows × columns` parameters: 65535 on
@@ -1622,7 +1622,7 @@ fn row_chunks(
 /// `UPDATE … FROM (VALUES …)` (Postgres) / `UPDATE … INNER JOIN
 /// (VALUES …)` (MySQL); returns rows affected.
 ///
-/// Rows past the bind cap go in batches inside one transaction (#2295).
+/// Rows past the bind cap go in batches inside one transaction.
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
@@ -1655,7 +1655,7 @@ pub(crate) fn compile_bulk_update_batches(
     max: usize,
 ) -> Result<Vec<super::CompiledStatement>, ExecError> {
     query.validate()?;
-    // Each row binds its PK plus one value per column (#2295).
+    // Each row binds its PK plus one value per column.
     let max_rows = rows_per_batch(dialect, query.update_columns.len() + 1, max);
     if query.rows.is_empty() {
         return Ok(Vec::new());

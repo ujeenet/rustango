@@ -1,5 +1,5 @@
 #![cfg(all(feature = "casts", feature = "postgres"))]
-//! Live PostgreSQL round-trip for the `EncryptedString` cast (#819) —
+//! Live PostgreSQL round-trip for the `EncryptedString` cast —
 //! same coverage as the SQLite test against PG, so the encrypt/decrypt +
 //! TEXT-column path is exercised on a second backend.
 //!

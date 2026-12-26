@@ -1,4 +1,4 @@
-//! The harness's own forms, exercised through the macro (#1461).
+//! The harness's own forms, exercised through the macro.
 //!
 //! `explain_pool_tri` and `bulk_upsert_tri` both use the common shape —
 //! `model:` plus in-memory SQLite. This file covers the other two, which

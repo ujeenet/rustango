@@ -1,4 +1,4 @@
-//! Logout ends the session (#1402), and `JwtBackend` still accepts the
+//! Logout ends the session, and `JwtBackend` still accepts the
 //! tokens the docs tell you to pair it with.
 //!
 //! Three defects composed into a logout that did nothing:
@@ -273,7 +273,7 @@ fn claims(pairs: &[(&str, &str)]) -> serde_json::Map<String, serde_json::Value> 
         .collect()
 }
 
-/// #1848 — one key signs every tenant, so the `tenant` claim is the binding.
+/// One key signs every tenant, so the `tenant` claim is the binding.
 #[tokio::test]
 async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     let pool = pool().await;
@@ -303,7 +303,7 @@ async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     );
 }
 
-/// #1848 — a tenantless token names no tenant, so no tenant accepts it.
+/// A tenantless token names no tenant, so no tenant accepts it.
 #[tokio::test]
 async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
     let pool = pool().await;
@@ -328,7 +328,7 @@ async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
     assert_eq!(auth_on(&backend, &pool, &bound, Some("globex")).await, None);
 }
 
-/// #1848 — an MCP agent token's `sub` is an agent id, not a user id.
+/// An MCP agent token's `sub` is an agent id, not a user id.
 #[tokio::test]
 async fn an_agent_token_is_not_a_user_token() {
     let pool = pool().await;

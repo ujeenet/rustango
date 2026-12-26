@@ -1,5 +1,4 @@
-//! Nothing outside the derive macro imports `sql::__macro_internals`
-//! (#1431).
+//! Nothing outside the derive macro imports `sql::__macro_internals`.
 //!
 //! The module carries "**Not part of the public API; do not import**"
 //! and had fourteen call sites across twelve files: nine in-tree

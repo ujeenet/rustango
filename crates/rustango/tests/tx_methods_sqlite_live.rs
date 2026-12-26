@@ -1,4 +1,4 @@
-//! v0.39 — dialect-agnostic transaction helpers exercised on SQLite.
+//! Dialect-agnostic transaction helpers exercised on SQLite.
 //!
 //! Proves the new `_tx` family works end-to-end:
 //!   * `transaction_pool(&pool)` opens a `PoolTx` on a SQLite pool
@@ -13,7 +13,7 @@
 //
 // Not mysql-only: this gate still excludes that build, and always
 // will, because the file hardcodes `SqlitePool`. The first version
-// of this comment claimed both (#1606 review).
+// of this comment claimed both.
 #![cfg(feature = "sqlite")]
 
 use rustango::core::Column as _;

@@ -1,6 +1,6 @@
 //! Tests for `ContentType::get_for_models` batch lookup and the
-//! `get_for_model` / `get_by_natural_key` cache layer
-//! (issue #35). Runs against in-memory SQLite — no infra needed.
+//! `get_for_model` / `get_by_natural_key` cache layer.
+//! Runs against in-memory SQLite — no infra needed.
 //!
 //! ## Why the suite-wide serializing mutex
 //!
@@ -286,7 +286,7 @@ async fn get_for_model_resolves_type() {
     assert_eq!(cached.model_name, "post");
 }
 
-/// Two databases must not share a cached `ContentType` id (#1533).
+/// Two databases must not share a cached `ContentType` id.
 ///
 /// The id comes from each database's own sequence, so the same natural
 /// key is a different number in each. Keyed on the natural key alone —

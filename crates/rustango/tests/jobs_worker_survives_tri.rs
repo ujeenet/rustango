@@ -1,7 +1,7 @@
-//! #1843 — a panicking job does not kill its worker and counts as a run;
+//! A panicking job does not kill its worker and counts as a run;
 //! a long job is not run twice by a reclaim, and a worker that lost its
 //! lease does not finish the row for the worker that holds it now.
-//! #1677: a queue restarts after `shutdown`. #1229: a job runs with
+//! A queue restarts after `shutdown`. #1229: a job runs with
 //! its enqueuer's audit source and timezone.
 
 #![cfg(all(
@@ -155,7 +155,7 @@ impl Job for Orphan {
     }
 }
 
-/// `MAX_ATTEMPTS = 0` must still run once (#2333).
+/// `MAX_ATTEMPTS = 0` must still run once.
 #[derive(Serialize, Deserialize)]
 struct NoAttempts {
     token: String,
@@ -170,7 +170,7 @@ impl Job for NoAttempts {
     }
 }
 
-/// Waits an hour before its retry (#2332).
+/// Waits an hour before its retry.
 #[derive(Serialize, Deserialize)]
 struct SlowRetry {
     token: String,
@@ -400,7 +400,7 @@ async fn a_jobs_backoff_hook_sets_its_retry_time(pool: &Pool) {
 }
 
 /// A database queue sends with the mailer it was registered with, not
-/// the process-wide fallback (#2334).
+/// the process-wide fallback.
 async fn a_db_queue_sends_with_its_registered_mailer(pool: &Pool) {
     #[cfg(feature = "email")]
     {
@@ -972,7 +972,7 @@ async fn shutdown_releases_an_aborted_job(pool: &Pool) {
     );
 }
 
-/// #2331: a row a killed worker left locked runs again while the queue
+/// A row a killed worker left locked runs again while the queue
 /// runs; before, only a sweep at exit freed it.
 async fn a_dead_workers_row_is_reclaimed_while_running(pool: &Pool) {
     let tick = token(pool, "dead_worker");
@@ -1413,7 +1413,7 @@ async fn the_sweep_does_not_reclaim_a_live_job(pool: &Pool) {
     assert_eq!(counts(&slow).0, 1, "ran once");
 }
 
-/// #1677: `start` after `shutdown` runs jobs again; the stop flag was never reset.
+/// `start` after `shutdown` runs jobs again; the stop flag was never reset.
 async fn start_after_shutdown_runs_jobs(pool: &Pool) {
     let tick = token(pool, "restart");
     let q = queue(pool, 1, Duration::from_secs(60)).await;
@@ -1793,7 +1793,7 @@ async fn ran_as(pool: &Pool, tok: &str) -> (String, i32) {
     }
 }
 
-/// #1229 — a `PgJobQueue` job runs with its enqueuer's audit source and
+/// A `PgJobQueue` job runs with its enqueuer's audit source and
 /// timezone; one enqueued outside any scope stays `system` in UTC.
 async fn a_database_job_runs_as_its_enqueuer(pool: &Pool) {
     note_setup(pool).await;
@@ -1810,7 +1810,7 @@ async fn a_database_job_runs_as_its_enqueuer(pool: &Pool) {
     assert_eq!(nobody, ("system".to_owned(), 0));
 }
 
-/// #1229 — a table without `context` still runs jobs, as `system`;
+/// A table without `context` still runs jobs, as `system`;
 /// `ensure_table` adds the column and the context then crosses.
 async fn an_older_table_gets_the_column_from_ensure_table(pool: &Pool) {
     note_setup(pool).await;
@@ -1841,7 +1841,7 @@ async fn an_older_table_gets_the_column_from_ensure_table(pool: &Pool) {
     assert_eq!(ensured.0, "user:7");
 }
 
-/// #1229 — a `context` column of another type is not used: the job
+/// A `context` column of another type is not used: the job
 /// still runs, as `system`, and dispatch does not fail.
 async fn a_wrong_typed_context_column_runs_as_system(pool: &Pool) {
     note_setup(pool).await;
@@ -1867,7 +1867,7 @@ async fn a_wrong_typed_context_column_runs_as_system(pool: &Pool) {
     assert_eq!(ran.0, "system");
 }
 
-/// #1229 — re-running `ensure_table` on a current table takes no
+/// Re-running `ensure_table` on a current table takes no
 /// lock: a no-op `ADD COLUMN` on PG would wait behind any reader.
 async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
     // A SQLite transaction holds the database's write lock.
@@ -1909,7 +1909,7 @@ async fn ensure_table_does_not_wait_behind_a_writer(pool: &Pool) {
         .expect("ensure");
 }
 
-/// #2123 — a job a tenant-A user dispatched records `system` on a write
+/// A job a tenant-A user dispatched records `system` on a write
 /// made outside `with_tenant(A)`: the target tenant is unknown there.
 async fn a_tenant_bound_job_outside_with_tenant_is_system(pool: &Pool) {
     #[cfg(not(feature = "tenancy"))]

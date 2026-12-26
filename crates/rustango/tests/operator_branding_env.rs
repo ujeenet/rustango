@@ -92,7 +92,7 @@ async fn login_form_renders_default_brand_when_env_unset() {
     // `&#x2F;`. That is correct — the HTML parser decodes character
     // references in attribute values before resolving the URL — and
     // asserting the raw path failed on a page that works. Same defect
-    // as `branding_live.rs`, one file over (#1606 review).
+    // as `branding_live.rs`, one file over.
     assert!(
         body.contains("rustango.png"),
         "default logo URL should be the bundled PNG: {body}"

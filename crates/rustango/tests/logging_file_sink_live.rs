@@ -1,5 +1,5 @@
 #![cfg(feature = "runtime")]
-//! Live integration test for `logging::Setup::with_file` (v0.30.11).
+//! Live integration test for `logging::Setup::with_file`.
 //!
 //! Lives in its own integration test file so it owns the global
 //! subscriber (each `cargo test --test FILE` runs in a fresh

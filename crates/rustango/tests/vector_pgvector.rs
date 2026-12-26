@@ -1,5 +1,5 @@
 //! Tri-dialect emission + DDL tests for the pgvector vector column and
-//! similarity-search operators — issue #824.
+//! similarity-search operators.
 //!
 //! pgvector is **PG-only by language semantics**: `vector(N)` DDL +
 //! `<->` / `<=>` / `<#>` distance operators emit on Postgres; MySQL /

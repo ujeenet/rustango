@@ -2943,7 +2943,7 @@ pub(crate) fn lower_select_related(
                 prev_alias_owned = format!("{prev_alias_owned}__{hop}");
                 intern_join_alias(&prev_alias_owned)?
             };
-            // A hop shared with an earlier name is already joined (#2294).
+            // A hop shared with an earlier name is already joined.
             if out.iter().any(|j| j.alias == alias) {
                 current = target;
                 prev_alias = alias;
@@ -3905,7 +3905,7 @@ fn resolve_span_chain(
                     intern_join_alias(&alias_path)?
                 };
                 // A span only filters or orders, so it projects nothing:
-                // extra columns broke DISTINCT, values() and IN subqueries (#2412).
+                // extra columns broke DISTINCT, values() and IN subqueries.
                 joins.push(Join {
                     target,
                     alias,

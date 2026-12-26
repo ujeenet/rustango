@@ -46,7 +46,7 @@ pub mod db;
 // Both gated since #1208: `middleware` is a tower `Service`/`Layer` impl and
 // `tera_tags` is a Tera integration, but `tower` and `tera` are optional
 // dependencies. Left unconditional, they broke every feature set that didn't
-// happen to pull those crates in. `middleware` also needs axum (#2329).
+// happen to pull those crates in. `middleware` also needs axum.
 #[cfg(all(feature = "_axum", feature = "_tower"))]
 pub mod middleware;
 #[cfg(feature = "_tera")]
@@ -379,7 +379,7 @@ pub struct Translator {
     /// Lowercased on insert.
     fallback_chain: Vec<Locale>,
     catalogs: RwLock<HashMap<Locale, HashMap<String, String>>>,
-    /// DB-sourced override layer (#532). Same `locale → key → value`
+    /// DB-sourced override layer. Same `locale → key → value`
     /// shape as `catalogs`, consulted before the file catalog at each
     /// locale of the lookup order, so operator edits persisted to
     /// `rustango_translations` win over the file-loaded defaults. Empty unless [`Self::load_overrides`] /
@@ -387,7 +387,7 @@ pub struct Translator {
     /// [`crate::i18n::db::refresh_overrides`]). Refreshing from the
     /// DB keeps `translate` synchronous — no per-render query.
     overrides: RwLock<HashMap<Locale, HashMap<String, String>>>,
-    /// Plural catalogs (#1102): `locale → key → (CLDR category → template)`.
+    /// Plural catalogs: `locale → key → (CLDR category → template)`.
     /// Parallel to `catalogs`, consulted only by [`Self::translate_plural`], so
     /// the flat scalar path is untouched. Each entry holds the per-form variants
     /// (`one`/`few`/`many`/`other`) for one source key.
@@ -459,7 +459,7 @@ impl Translator {
             .insert(locale, catalog);
     }
 
-    /// Add a **plural** catalog for `locale` (#1102). Each key maps to a small
+    /// Add a **plural** catalog for `locale`. Each key maps to a small
     /// object of CLDR plural-category → template, e.g.
     /// `{"one": "Deleted {count} page.", "other": "Deleted {count} pages."}`.
     /// Replaces any existing plural catalog for the same locale.
@@ -490,7 +490,7 @@ impl Translator {
 
     /// Look up `key` in `locale`'s catalog, walking the fallback
     /// chain in order: exact locale → base language → explicit
-    /// `fallback_chain` (#425) → default locale → `key` itself. At each
+    /// `fallback_chain` → default locale → `key` itself. At each
     /// locale a DB override beats the file catalog.
     ///
     /// `params` substitutes `{name}` placeholders in the result.
@@ -556,7 +556,7 @@ impl Translator {
         found.map(|v| render(v.as_str()))
     }
 
-    /// Count-aware translation (#1102) — the `ngettext` shape. Picks the plural
+    /// Count-aware translation — the `ngettext` shape. Picks the plural
     /// form for `n` via the CLDR rule ([`plural_category`]) of the locale the
     /// entry is found in (a fallback locale uses its own rule), then
     /// substitutes `params` (pass the count itself, e.g.
@@ -591,7 +591,7 @@ impl Translator {
 
     /// `true` when strings are registered for `locale` (or its base
     /// language) in **either** the file/programmatic catalogs or the DB
-    /// override layer (#532) — so a locale supplied only via
+    /// override layer — so a locale supplied only via
     /// [`Self::load_overrides`] is reported as available too.
     #[must_use]
     pub fn has_locale(&self, locale: &str) -> bool {
@@ -620,7 +620,7 @@ impl Translator {
     }
 
     /// Every file-catalog entry as `(locale, key, value)` triples — used
-    /// to seed the editable DB layer from the on-disk defaults (#532).
+    /// to seed the editable DB layer from the on-disk defaults.
     #[must_use]
     pub fn entries(&self) -> Vec<(String, String, String)> {
         let cats = self.catalogs.read().unwrap_or_else(PoisonError::into_inner);
@@ -633,7 +633,7 @@ impl Translator {
         out
     }
 
-    /// Replace the entire DB-override layer (#532) with `rows`
+    /// Replace the entire DB-override layer with `rows`
     /// (`(locale, key, value)` triples — typically every
     /// `rustango_translations` row). Locale strings are normalized the
     /// same way as catalog locales. See
@@ -651,7 +651,7 @@ impl Translator {
             .unwrap_or_else(PoisonError::into_inner) = map;
     }
 
-    /// Set a single override entry (#532) without a full reload — used by
+    /// Set a single override entry without a full reload — used by
     /// the admin edit path so a save takes effect immediately.
     pub fn set_override(&self, locale: &str, key: impl Into<String>, value: impl Into<String>) {
         self.overrides
@@ -662,7 +662,7 @@ impl Translator {
             .insert(key.into(), value.into());
     }
 
-    /// Drop every DB override, falling back to the file catalogs (#532).
+    /// Drop every DB override, falling back to the file catalogs.
     pub fn clear_overrides(&self) {
         self.overrides
             .write()
@@ -670,7 +670,7 @@ impl Translator {
             .clear();
     }
 
-    /// Total number of override entries across all locales (#532) —
+    /// Total number of override entries across all locales —
     /// handy for diagnostics and the admin coverage panel.
     #[must_use]
     pub fn override_count(&self) -> usize {
@@ -758,7 +758,7 @@ impl Translator {
         // Build the active-language allowlist. Empty `languages`
         // means "no narrowing"; non-empty means we only insert
         // catalogs whose stem matches one of the entries. Both sides are
-        // `Locale`s, so `pt-BR` admits `pt_BR.json` (#2288).
+        // `Locale`s, so `pt-BR` admits `pt_BR.json`.
         let allowlist: Option<std::collections::HashSet<Locale>> = if settings.languages.is_empty()
         {
             None
@@ -809,7 +809,7 @@ impl Translator {
 
     /// gettext-shape `pgettext(context, message)` — context-
     /// disambiguated translation. Identical keys with different
-    /// contexts can resolve to different translations. Issue #422.
+    /// contexts can resolve to different translations.
     ///
     /// Catalog key format: `"<context>\u{4}<message>"` (the same
     /// `` (`EOT`) delimiter gettext uses internally). When
@@ -860,7 +860,7 @@ impl Translator {
     /// (en/de: `n == 1`; fr: `0` and `1` are singular). Languages with three+
     /// forms (Polish/Ukrainian `few`/`many`, Arabic's six) can't be fully
     /// expressed with a singular/plural pair — use
-    /// [`Self::translate_plural`] with a per-category catalog for those (#1102).
+    /// [`Self::translate_plural`] with a per-category catalog for those.
     ///
     /// `count` is bound to the `{count}` placeholder automatically
     /// so templates can read `"You have {count} unread messages"`
@@ -943,7 +943,7 @@ fn substitute(template: &str, params: &[(&str, &str)]) -> String {
     out
 }
 
-/// CLDR cardinal plural category for integer `n` in `locale` (#1102) — one of
+/// CLDR cardinal plural category for integer `n` in `locale` — one of
 /// `"zero"`, `"one"`, `"two"`, `"few"`, `"many"`, `"other"`. Drives [`Translator::translate_plural`]
 /// (and the binary [`Translator::ngettext`], which maps `one`→singular).
 ///
@@ -1208,7 +1208,7 @@ pub fn negotiate_language<S: AsRef<str>>(accept_language: &str, available: &[S])
         let lang_lower = Locale::new(lang).0;
         // The tag, then one subtag less at a time (`zh-hant-tw` takes `zh-hant`
         // before `zh`): the bare base language beats a sibling region, `en-US`
-        // takes `en` over `en-GB` (#2289).
+        // takes `en` over `en-GB`.
         if let Some(matched) = std::iter::once(lang_lower.as_str())
             .chain(truncations(&lang_lower))
             .find_map(|cand| avail_lower.iter().find(|a| *a == cand))

@@ -24,29 +24,29 @@ pub(crate) enum DetectedKind {
     Json,
     Decimal,
     Binary,
-    /// `Array<String>` → PG `text[]` (#341).
+    /// `Array<String>` → PG `text[]`.
     ArrayText,
-    /// `Array<i32>` → PG `integer[]` (#341).
+    /// `Array<i32>` → PG `integer[]`.
     ArrayInt,
-    /// `Array<i64>` → PG `bigint[]` (#341).
+    /// `Array<i64>` → PG `bigint[]`.
     ArrayBigInt,
-    /// `Range<i32>` → PG `int4range` (#343).
+    /// `Range<i32>` → PG `int4range`.
     RangeInt,
-    /// `Range<i64>` → PG `int8range` (#343).
+    /// `Range<i64>` → PG `int8range`.
     RangeBigInt,
-    /// `Range<Decimal>` → PG `numrange` (#343).
+    /// `Range<Decimal>` → PG `numrange`.
     RangeNumeric,
-    /// `Range<NaiveDate>` → PG `daterange` (#343).
+    /// `Range<NaiveDate>` → PG `daterange`.
     RangeDate,
-    /// `Range<DateTime<Utc>>` → PG `tstzrange` (#343).
+    /// `Range<DateTime<Utc>>` → PG `tstzrange`.
     RangeDateTime,
-    /// `HStore` → PG `hstore` (#342).
+    /// `HStore` → PG `hstore`.
     HStore,
-    /// `Vector` → pgvector `vector(N)` (#824). The dimension `N` comes
+    /// `Vector` → pgvector `vector(N)`. The dimension `N` comes
     /// from the `#[rustango(vector(dims = N))]` field attribute, threaded
     /// in at the `FieldType` emission site (not carried on this enum).
     Vector,
-    /// `Point` → PostGIS `geometry(Point, srid)` (#443). The SRID comes
+    /// `Point` → PostGIS `geometry(Point, srid)`. The SRID comes
     /// from the `#[rustango(geometry(srid = N))]` field attribute,
     /// threaded in at the `FieldType` emission site.
     Geometry,
@@ -306,7 +306,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
             ));
         }
         // `Array<String>` / `Array<i32>` / `Array<i64>` → PG `text[]` /
-        // `integer[]` / `bigint[]` (#341).
+        // `integer[]` / `bigint[]`.
         "Array" => {
             let (inner, _) = generic_pair(ty, &last.arguments, "Array")?;
             let elem = match inner {
@@ -336,7 +336,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
         }
         // `Range<i32>` / `Range<i64>` / `Range<Decimal>` /
         // `Range<NaiveDate>` / `Range<DateTime<…>>` → PG `int4range` /
-        // `int8range` / `numrange` / `daterange` / `tstzrange` (#343).
+        // `int8range` / `numrange` / `daterange` / `tstzrange`.
         "Range" => {
             let (inner, _) = generic_pair(ty, &last.arguments, "Range")?;
             let elem = match inner {
@@ -368,7 +368,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
                 fk_inner: None,
             });
         }
-        // `Cast<C>` → attribute cast (#819). The column is plain `TEXT`
+        // `Cast<C>` → attribute cast. The column is plain `TEXT`
         // (the `CastValue` impl bridges logical↔stored); the field's own
         // sqlx `Decode` / `Into<SqlValue>` handle the transform, so the
         // schema just needs `FieldType::String`.
@@ -380,7 +380,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
                 fk_inner: None,
             });
         }
-        // `HStore` → PG `hstore` (#342). No generic
+        // `HStore` → PG `hstore`. No generic
         // parameter — always a string→string map.
         "HStore" => {
             return Ok(DetectedType {
@@ -390,7 +390,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
                 fk_inner: None,
             });
         }
-        // `Vector` → pgvector `vector(N)` (#824). The dimension is
+        // `Vector` → pgvector `vector(N)`. The dimension is
         // supplied by `#[rustango(vector(dims = N))]`, not the type.
         "Vector" => {
             return Ok(DetectedType {
@@ -400,7 +400,7 @@ pub(crate) fn detect_type(ty: &syn::Type) -> syn::Result<DetectedType<'_>> {
                 fk_inner: None,
             });
         }
-        // `Point` → PostGIS `geometry(Point, srid)` (#443). The SRID is
+        // `Point` → PostGIS `geometry(Point, srid)`. The SRID is
         // supplied by `#[rustango(geometry(srid = N))]`, not the type.
         "Point" => {
             return Ok(DetectedType {

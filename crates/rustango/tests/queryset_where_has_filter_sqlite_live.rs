@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for `QuerySet::where_has_filter(name, inner)` /
-//! `QuerySet::where_doesnt_have_filter(name, inner)` — issue #830
+//! `QuerySet::where_doesnt_have_filter(name, inner)`
 //! slice 2 (whereHas with inner predicate).
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, ForeignKey, Pool};

@@ -254,7 +254,7 @@ impl RegisteredHostResolver {
 }
 
 /// Resolver caches, polls and breakers for one registry pool. Kept per
-/// registry so two registries in one process never share them (#2077).
+/// registry so two registries in one process never share them.
 struct RegistryState {
     /// Base `Host` → [`Org`] (`None` = known miss).
     ///
@@ -811,7 +811,7 @@ impl ApexPathPrefixResolver {
 /// and [`ChainResolver::push`] and the tenant admin's `build` panic, until
 /// [`Self::allow_only`] or [`Self::allow_any_tenant`] is set.
 ///
-/// Not in [`ChainResolver::standard`]: push it yourself (#1856).
+/// Not in [`ChainResolver::standard`]: push it yourself.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct HeaderResolver {
@@ -925,7 +925,7 @@ impl HeaderResolver {
         if slug.is_empty() {
             return Ok(None);
         }
-        // v0.43 — allowlist short-circuit, before the DB lookup.
+        // Allowlist short-circuit, before the DB lookup.
         if let HeaderAllow::Only(allowed) = &self.allowed {
             if !allowed.contains(slug) {
                 return Ok(None);
@@ -947,7 +947,7 @@ impl HeaderResolver {
 /// shouldn't put it in their resolver chain.
 ///
 /// Reads the [`ListenerPort`] request extension, never the URI: an
-/// absolute-form request line lets the client pick that port (#1856).
+/// absolute-form request line lets the client pick that port.
 pub struct PortResolver;
 
 /// The local port of the listener that accepted the request.
@@ -1017,7 +1017,7 @@ impl ChainResolver {
     /// tenant; only its subdomains do.
     ///
     /// No `X-Org` fallback: a client header must not pick the tenant on
-    /// a host nobody registered (#1856). Push a [`HeaderResolver`],
+    /// a host nobody registered. Push a [`HeaderResolver`],
     /// ideally with [`HeaderResolver::allow_only`], to opt in.
     #[must_use]
     pub fn standard(apex_domain: impl Into<String>) -> Self {
@@ -1089,7 +1089,7 @@ impl OrgResolver for ChainResolver {
 // ---------------- helpers ----------------
 
 /// Whether the request's host is the apex, ignoring case like every
-/// other host comparison here (#1856).
+/// other host comparison here.
 pub(crate) fn host_is_apex(headers: &http::HeaderMap, uri: &http::Uri, apex: &str) -> bool {
     host_of(headers, uri).is_some_and(|h| is_apex(&h, apex))
 }
@@ -1166,7 +1166,7 @@ where
     let result: Result<Vec<Org>, _> = Org::objects()
         .where_(typed)
         .where_(Org::active.eq(true))
-        // Deterministic if two rows ever match: the oldest org wins (#1931).
+        // Deterministic if two rows ever match: the oldest org wins.
         .order_by(&[("id", false)])
         .fetch(registry)
         .await;
@@ -1238,7 +1238,7 @@ async fn active_org_by_id_answers_from_the_cache() {
 }
 
 /// Serializes lib tests that resolve through this module's globals and
-/// starts each from a closed breaker and empty caches (#2067).
+/// starts each from a closed breaker and empty caches.
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) async fn isolated() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1271,7 +1271,7 @@ fn driver_from_exec(e: rustango::sql::ExecError) -> rustango::sql::sqlx::Error {
 mod tests {
     use super::*;
 
-    // v0.43 — lock in the HeaderResolver allowlist behaviour at the
+    // Lock in the HeaderResolver allowlist behaviour at the
     // builder level. The full resolve() path requires a live Pool +
     // Org row; that's exercised in the tenant_extractor_*_live tests.
     // These unit tests guarantee the builder semantics so a refactor
@@ -1313,7 +1313,7 @@ mod tests {
         let _ = HeaderResolver::default().allow_any_tenant("");
     }
 
-    /// #1856 — `APP.test` is the apex, not a tenant host to fall through on.
+    /// `APP.test` is the apex, not a tenant host to fall through on.
     #[test]
     fn apex_match_ignores_case_and_port() {
         let mut h = http::HeaderMap::new();
@@ -1470,7 +1470,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again), "the hit copied the org");
     }
 
-    /// An IPv6 `Host` keeps its address, not just `[` (#2043).
+    /// An IPv6 `Host` keeps its address, not just `[`.
     #[test]
     fn ipv6_host_keeps_the_address() {
         let mut h = http::HeaderMap::new();

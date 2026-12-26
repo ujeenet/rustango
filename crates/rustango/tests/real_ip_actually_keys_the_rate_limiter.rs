@@ -1,5 +1,5 @@
 //! Per-IP rate limiting works behind a proxy, and only for declared
-//! proxies (#1398).
+//! proxies.
 //!
 //! `docs/security.md` used to prescribe pairing `per_ip` with `real_ip`.
 //! That did nothing: `RealIpLayer` inserts a `RealIp` extension and never
@@ -159,7 +159,7 @@ async fn without_the_layer_a_forwarded_header_is_ignored() {
 }
 
 /// nginx's `$proxy_add_x_forwarded_for` appends the peer to whatever the
-/// client sent, so only the hop the proxy wrote is the client (#1673).
+/// client sent, so only the hop the proxy wrote is the client.
 #[tokio::test]
 async fn a_client_prefix_on_an_appended_xff_does_not_pick_the_bucket() {
     for layer in [

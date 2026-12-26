@@ -7,7 +7,7 @@
 //! operators fix typos — and fill coverage gaps (a blank cell for an
 //! existing key) — without a redeploy.
 //!
-//! Slice 2 (#1006): view + edit + coverage + persist. Slice 3 (this
+//! Slice 2: view + edit + coverage + persist. Slice 3 (this
 //! change): add a brand-new key (footer row), delete a key (per-row
 //! checkbox → all locales), export the whole catalog as JSON
 //! (`…/export.json`), and gate **writes** on superuser — when session
@@ -144,7 +144,7 @@ pub fn render_editor(
         h.push_str(&format!("<tr><td>{}</td>", escape(&row.key)));
         for (i, loc) in locales.iter().enumerate() {
             let val = row.values.get(i).and_then(Option::as_deref).unwrap_or("");
-            // `orig:` carries the shown value, so a save clears only what it saw (#2091).
+            // `orig:` carries the shown value, so a save clears only what it saw.
             h.push_str(&format!(
                 "<td><input name=\"tr:{l}:{k}\" value=\"{v}\">\
                  <input type=\"hidden\" name=\"orig:{l}:{k}\" value=\"{v}\"></td>",
@@ -278,7 +278,7 @@ pub fn parse_shown(form: &[(String, String)]) -> Vec<(String, String, String)> {
 }
 
 /// The `(locale, key)` cells an operator emptied: shown non-empty, posted
-/// back blank (#2091). A gap filled by someone else after the page loaded
+/// back blank. A gap filled by someone else after the page loaded
 /// was shown blank, so it is never cleared.
 #[must_use]
 pub fn cleared_cells<'a>(
@@ -345,7 +345,7 @@ async fn write_edits(
 }
 
 /// Delete each `(locale, key)` override, so those locales fall back to
-/// their files (#2091). Returns the rows removed.
+/// their files. Returns the rows removed.
 ///
 /// # Errors
 /// As the ORM delete path ([`crate::sql::ExecError`]).
@@ -627,7 +627,7 @@ mod tests {
         assert_ne!(rows[0].updated_by, operator);
     }
 
-    /// #1863: with a session, only a superuser writes.
+    /// With a session, only a superuser writes.
     #[cfg(all(feature = "admin", feature = "sqlite"))]
     #[tokio::test]
     async fn a_non_superuser_cannot_write_translations() {

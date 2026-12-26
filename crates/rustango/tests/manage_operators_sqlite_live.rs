@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
-//! `list-operators` and `set-operator-active` (#1344).
+//! `list-operators` and `set-operator-active`.
 //!
 //! Disabling a departed operator was a console-only action. The rules that
 //! make it safe — no self-deactivation, never the last active one — lived in
@@ -174,7 +174,7 @@ async fn setting_the_state_it_already_has_is_not_an_error() {
 }
 
 /// Passing both directions used to resolve last-wins, which is the same
-/// guess the required-direction rule exists to prevent (#1355).
+/// guess the required-direction rule exists to prevent.
 #[tokio::test]
 async fn contradictory_directions_are_refused() {
     let b = boot().await;

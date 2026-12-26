@@ -495,7 +495,7 @@ async fn apply_all_is_safe_to_call_after_drop_all() {
 }
 
 /// Replicas migrating a fresh DB at once: the ledger CREATE used to run
-/// before the lock and collide on `pg_type` (23505) (#1844).
+/// before the lock and collide on `pg_type` (23505).
 #[tokio::test]
 async fn concurrent_migrates_bootstrap_one_ledger() {
     let _g = live_lock().lock().await;

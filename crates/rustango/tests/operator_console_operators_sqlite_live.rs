@@ -706,7 +706,7 @@ async fn resetting_a_password_signs_that_operator_out() {
     );
 }
 
-/// #1338: a reset stamped in the same second as the login still signs
+/// A reset stamped in the same second as the login still signs
 /// that operator out, and they can log in again with the new password.
 #[tokio::test]
 async fn a_reset_in_the_login_second_still_signs_that_operator_out() {
@@ -970,7 +970,7 @@ async fn the_page_never_renders_a_password_hash() {
     );
 }
 
-/// #1710 — a signed-in operator's browser posting from another page.
+/// A signed-in operator's browser posting from another page.
 /// `extra` are the headers the forger controls.
 async fn forged_create(b: &Booted, name: &str, extra: &[(&str, &str)]) -> StatusCode {
     let mut req = Request::builder()
@@ -993,7 +993,7 @@ async fn forged_create(b: &Booted, name: &str, extra: &[(&str, &str)]) -> Status
         .status()
 }
 
-/// #1710 — without the token, or from a foreign Origin, a console POST
+/// Without the token, or from a foreign Origin, a console POST
 /// that rides the session cookie is refused and changes nothing.
 #[tokio::test]
 async fn a_forged_console_post_is_refused() {
@@ -1060,7 +1060,7 @@ async fn a_forged_console_post_is_refused() {
     assert_eq!(b.get("/operators").await.status(), StatusCode::OK);
 }
 
-/// #1710 — the browser path: the page seeds the cookie and renders the
+/// The browser path: the page seeds the cookie and renders the
 /// same token in the form, and posting that form field back works.
 #[tokio::test]
 async fn the_rendered_form_token_is_accepted() {
@@ -1104,7 +1104,7 @@ async fn the_rendered_form_token_is_accepted() {
     assert!(b.find(&name).await.is_some());
 }
 
-/// #1694 — logout reads the session cookie, so the signal names the operator.
+/// Logout reads the session cookie, so the signal names the operator.
 #[tokio::test]
 async fn logout_signal_names_the_signed_in_operator() {
     use rustango::orm::signals::auth::{connect_user_logged_out, disconnect_user_logged_out};
@@ -1123,7 +1123,7 @@ async fn logout_signal_names_the_signed_in_operator() {
     assert!(seen.contains(&Some(b.my_id)), "{seen:?}");
 }
 
-/// #1710 — the browser login: `/login` seeds one cookie, its form and the
+/// The browser login: `/login` seeds one cookie, its form and the
 /// page's `<meta>` carry that token, and posting the form signs in.
 #[tokio::test]
 async fn the_login_form_round_trip_signs_in() {
@@ -1206,7 +1206,7 @@ async fn the_login_form_round_trip_signs_in() {
     assert!(asset.headers().get("set-cookie").is_none());
 }
 
-/// #1710 — every POST form in a console template carries the token, or
+/// Every POST form in a console template carries the token, or
 /// sends it as a header from script (the multipart branding form).
 #[test]
 fn every_console_post_form_carries_the_token() {

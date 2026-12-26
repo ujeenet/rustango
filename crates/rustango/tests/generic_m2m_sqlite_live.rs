@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "signals"))]
 //! Live SQLite test for polymorphic many-to-many — Eloquent
-//! `morphToMany` (issue #818). Two unrelated models (`Post`, `Video`)
+//! `morphToMany`. Two unrelated models (`Post`, `Video`)
 //! share one `taggables` pivot + one `Tag` set, isolated by the
 //! ContentType discriminator. Exercises add / remove / set / clear /
 //! contains / all + `m2m_changed`.
@@ -197,7 +197,7 @@ async fn m2m_changed_fires_on_add() {
     assert_eq!(events[0].dst_pks, vec![rustango::core::SqlValue::I64(42)]);
 }
 
-/// A duplicate `add` or a missing `remove` changed nothing, so fires nothing (#2221).
+/// A duplicate `add` or a missing `remove` changed nothing, so fires nothing.
 #[tokio::test]
 async fn m2m_changed_skips_noop_add_and_remove() {
     let _g = suite_lock().lock().await;

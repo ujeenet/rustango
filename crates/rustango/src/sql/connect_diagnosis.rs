@@ -3,7 +3,7 @@
 //!
 //! `sqlx` reports what went wrong at its own layer, which is often three
 //! layers below the thing the reader has to change. The motivating case
-//! (#1306) cost a reporter a debugging session:
+//!  cost a reporter a debugging session:
 //!
 //! ```text
 //! encountered unexpected or invalid data: Postgres protocol error
@@ -156,7 +156,7 @@ impl ConnectDiagnosis {
 
 impl ConnectDiagnosis {
     /// The advice and the endpoint, without the driver's text: for
-    /// anything stored or shown past the person probing (#2212).
+    /// anything stored or shown past the person probing.
     #[must_use]
     pub fn summary(&self) -> String {
         format!("{} (tried {})", self.fault.advice(), self.endpoint)
@@ -228,7 +228,7 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
             1130 => ConnectFault::LoginNotAllowed,
             // 1049 unknown database. 1044 "access denied to database" too:
             // MySQL sends it for a missing database the user has no global
-            // rights to see, so the two cannot be told apart (#1678).
+            // rights to see, so the two cannot be told apart.
             1049 | 1044 => ConnectFault::NoSuchDatabase,
             _ if super::is_permission_denied(db) => ConnectFault::PermissionDenied,
             _ => ConnectFault::Other,
@@ -331,7 +331,7 @@ pub(crate) fn query_pairs(query: &str) -> impl Iterator<Item = (String, &str)> {
 /// `url` as scheme, userinfo and the rest after the `@`, when it has a userinfo.
 pub(crate) fn split_userinfo(url: &str) -> Option<(&str, &str, &str)> {
     // `scheme://user:password@host:port/db?params`. Userinfo runs to the last
-    // `@` before any `?`/`#`: a password may hold a raw `@` or `/` (#2109).
+    // `@` before any `?`/`#`: a password may hold a raw `@` or `/`.
     // `sqlite:path` and friends carry no credentials.
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['?', '#']).next().unwrap_or(rest);
@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn a_protocol_error_reads_as_a_port_conflict_not_a_locale_problem() {
-        // #1306: the exact class of error a shadowing local server
+        // The exact class of error a shadowing local server
         // produces.
         let err = sqlx::Error::Protocol(
             "Postgres returned a non-UTF-8 string for its error message. This is most likely \

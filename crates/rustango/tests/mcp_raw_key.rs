@@ -1,4 +1,4 @@
-//! Raw-credential bearer (epic #1013) — the copy-paste key path.
+//! Raw-credential bearer — the copy-paste key path.
 //!
 //! A user-owned key's show-once `prefix.secret` token works directly as the
 //! Bearer credential: [`rustango::mcp::verify_raw_agent_credential`] verifies
@@ -394,7 +394,7 @@ async fn credential_does_not_cross_tenants() {
     //
     // Without that row this assertion passed for the wrong reason:
     // `agent_auth_state` returned `None` and the refusal proved
-    // nothing about re-binding (#1604 review, tenancy-001).
+    // nothing about re-binding.
     let g_uid = make_user(&globex, "mallory").await;
     let g_issued = create_user_key(&globex, g_uid, "mallory's key", &[])
         .await

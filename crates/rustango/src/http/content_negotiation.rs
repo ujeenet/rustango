@@ -210,7 +210,7 @@ mod tests {
     }
 
     /// `q=0` refuses a type, and the most specific range sets its q,
-    /// not the first one listed (#1957).
+    /// not the first one listed.
     #[test]
     fn q_zero_refuses_and_specificity_beats_header_order() {
         assert_eq!(

@@ -144,7 +144,7 @@ fn canonical_path(path: &str, style: SlashStyle) -> Option<String> {
             }
         }
     }?;
-    // Browsers read `//host` and `/\host` as another host (#1869).
+    // Browsers read `//host` and `/\host` as another host.
     Some(format!("/{}", target.trim_start_matches(['/', '\\'])))
 }
 
@@ -411,7 +411,7 @@ mod tests {
             .to_owned()
     }
 
-    /// `//host` and `/\host` must not leave as another host (#1869).
+    /// `//host` and `/\host` must not leave as another host.
     #[tokio::test]
     async fn append_never_leaves_the_origin() {
         assert_eq!(location(append_app(), "//evil.com").await, "/evil.com/");

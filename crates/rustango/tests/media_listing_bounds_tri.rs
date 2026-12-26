@@ -1,5 +1,5 @@
 //! Media listings return a page and tagging costs a fixed number of
-//! queries, on every backend (#1570).
+//! queries, on every backend.
 
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),

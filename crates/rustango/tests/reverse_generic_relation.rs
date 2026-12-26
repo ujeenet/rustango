@@ -1,4 +1,4 @@
-//! Tests for the reverse-direction GenericRelation manager — issue #37.
+//! Tests for the reverse-direction GenericRelation manager.
 //! Exercises `fetch_reverse_generic`, `reverse_generic_for`, and
 //! `prefetch_reverse_generic_for`. All tests run against in-memory
 //! SQLite — no live DB infra needed.

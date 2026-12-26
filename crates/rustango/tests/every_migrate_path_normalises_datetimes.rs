@@ -48,8 +48,7 @@ fn read(rel: &str) -> String {
 /// So the question has to be asked about one specific function, and
 /// answered by counting call sites rather than mentions. That is what
 /// the sibling count below was already doing correctly; this is the
-/// same logic, applied where it should have been from the start
-/// (#1616 rework review, tenancy-004).
+/// same logic, applied where it should have been from the start.
 fn call_sites(text: &str, name: &str) -> usize {
     text.lines()
         .filter(|l| {

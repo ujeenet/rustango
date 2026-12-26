@@ -1,12 +1,12 @@
 #![cfg(all(feature = "sqlite", feature = "admin"))]
 //! Live SQLite tests for the i18n admin editor — issue #532 Slices 2 + 3.
 //!
-//! Slice 2: the save → store → re-render round-trip end-to-end against
+//! The save → store → re-render round-trip end-to-end against
 //! the Slice 1 override layer — `apply_edits` upserts what the editor
 //! POSTs, `editor_rows` reads it back, `pivot` builds the grid, and
 //! `render_editor` produces inputs that round-trip the values.
 //!
-//! Slice 3: `apply_deletes` removes a key across all locales, and
+//! `apply_deletes` removes a key across all locales, and
 //! `export_json` renders the live catalog locale-keyed.
 //!
 //! `max_connections(1)` pins DDL + writes + reads to one in-memory DB.
@@ -81,7 +81,7 @@ async fn editor_save_store_render_round_trip() {
     assert_eq!(editor_rows(&p).await.unwrap().len(), 4);
 }
 
-/// Saving an untouched grid writes nothing, and never an empty override (#1920).
+/// Saving an untouched grid writes nothing, and never an empty override.
 #[tokio::test]
 async fn untouched_save_does_not_blank_file_fallbacks() {
     let p = pool().await;

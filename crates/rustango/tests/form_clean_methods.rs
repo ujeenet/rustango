@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use rustango::forms::{Form as _, FormErrors};
 use rustango_macros::Form;
 
-// ---------- #372 — per-field clean ----------
+// ---------- — per-field clean ----------
 
 #[derive(Form, Default, Debug)]
 pub struct PerFieldCleanForm {
@@ -61,7 +61,7 @@ fn per_field_clean_rejects_with_field_keyed_error() {
     );
 }
 
-// ---------- #373 — cross-field validate ----------
+// ---------- — cross-field validate ----------
 
 #[derive(Form, Default, Debug)]
 #[form(validate = "check_pair")]

@@ -1,5 +1,4 @@
 //! `#[rustango(manager_fn = "...")]` — custom-named QuerySet accessor.
-//! Closes #289 / T2.6.
 //!
 //! Pins:
 //!   1. The default `Self::objects()` accessor stays alive.

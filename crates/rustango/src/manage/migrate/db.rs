@@ -56,7 +56,7 @@ pub(super) fn parse_db_dump_args(args: &[String]) -> Result<DbDumpArgs, MigrateE
     })
 }
 
-/// `pg_dump` for `url`; the password goes in its env, not argv (#2324).
+/// `pg_dump` for `url`; the password goes in its env, not argv.
 pub(super) fn pg_dump_command(
     parsed: &DbDumpArgs,
     url: &str,
@@ -91,7 +91,7 @@ pub(super) fn build_pg_dump_argv(parsed: &DbDumpArgs) -> Vec<String> {
 /// stdout and *is* the output — so anything we print there lands inside
 /// the user's `.sql` file. `db:dump > backup.sql` is the documented
 /// form, and it used to produce a file whose first line was a status
-/// banner (#1404). The banner goes to stderr, and there is now no
+/// banner. The banner goes to stderr, and there is now no
 /// writer here to put it anywhere else.
 pub(super) fn db_dump_cmd(args: &[String]) -> Result<(), MigrateError> {
     let parsed = parse_db_dump_args(args)?;
@@ -151,7 +151,7 @@ pub(super) fn parse_db_restore_args(args: &[String]) -> Result<DbRestoreArgs, Mi
 }
 
 /// A restore that may run: the dump is a readable file and any
-/// `--clean` was confirmed. Only [`RestorePlan::check`] builds one (#2283).
+/// `--clean` was confirmed. Only [`RestorePlan::check`] builds one.
 #[derive(Debug)]
 pub(super) struct RestorePlan {
     file: String,
@@ -218,7 +218,7 @@ pub(super) fn answered_yes(answer: std::io::Result<Option<String>>) -> bool {
     matches!(answer, Ok(Some(a)) if a == "yes")
 }
 
-/// `psql` for `url`; the password goes in its env, not argv (#2324).
+/// `psql` for `url`; the password goes in its env, not argv.
 pub(super) fn psql_restore_command(
     psql: &str,
     parsed: &RestorePlan,
@@ -238,7 +238,7 @@ pub(super) fn build_psql_argv(parsed: &RestorePlan) -> Vec<String> {
     // error, instead of plowing through and "succeeding" with garbage.
     argv.push("-v".into());
     argv.push("ON_ERROR_STOP=1".into());
-    // One transaction around the DROP and the load: a failed load rolls the DROP back (#2283).
+    // One transaction around the DROP and the load: a failed load rolls the DROP back.
     argv.push("--single-transaction".into());
     if parsed.clean {
         argv.push("-c".into());
@@ -437,7 +437,7 @@ mod db_cmd_tests {
         assert_eq!(argv[..2], ["--dbname", "postgres://u@h/db"]);
     }
 
-    /// #2324: argv is visible in `ps`; the password goes in the env.
+    /// Argv is visible in `ps`; the password goes in the env.
     #[test]
     fn dump_and_restore_keep_the_password_out_of_argv() {
         let url = "postgres://u:s3cret@h/db";
@@ -521,7 +521,7 @@ mod db_cmd_tests {
         assert!(r.is_err());
     }
 
-    // -------- RestorePlan::check (#2283)
+    // -------- RestorePlan::check
 
     fn restore_args(file: &str, clean: bool, yes: bool) -> DbRestoreArgs {
         DbRestoreArgs {
@@ -588,7 +588,7 @@ mod db_cmd_tests {
     }
 
     /// `--clean` with a failing dump rolls the DROP back. Runs on a database
-    /// it creates and drops, never the shared one (#2283).
+    /// it creates and drops, never the shared one.
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn restore_clean_rolls_back_a_bad_dump_on_a_private_database() {

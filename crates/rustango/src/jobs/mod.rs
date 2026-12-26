@@ -1388,7 +1388,7 @@ impl HandlerRegistry {
                 .unwrap_or_else(|_| T::retry_backoff(failed_attempt));
                 let (result, asked) = RETRY_AFTER
                     .scope(std::cell::Cell::new(None), async move {
-                        // A panic is a failed run, not a dead worker (#1843).
+                        // A panic is a failed run, not a dead worker.
                         let result = crate::panic_guard::catch_unwind(run(job, ctx))
                             .await
                             .unwrap_or_else(|panic| {
@@ -1490,7 +1490,7 @@ pub(crate) async fn deliver_dead_letter(cb: DeadLetterFn, dl: JobDeadLetter) {
     }
 }
 
-/// [`Job::max_attempts`] as the queues read it: 0 would never run (#2333).
+/// [`Job::max_attempts`] as the queues read it: 0 would never run.
 pub(crate) fn max_attempts<T: Job>(job: &T) -> u32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.max_attempts()))
         .unwrap_or(T::MAX_ATTEMPTS)
@@ -1956,7 +1956,7 @@ async fn worker_loop(w: InMemoryWorker) {
 }
 
 /// Hold `job` until `until`, then queue it. A shutdown queues it at once
-/// with `until` kept, so the next run parks it again (#1255).
+/// with `until` kept, so the next run parks it again.
 fn park(
     retries: &std::sync::Mutex<JoinSet<()>>,
     tx: &mpsc::UnboundedSender<JobEnvelope>,
@@ -2085,7 +2085,7 @@ mod tests {
         let _ = chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap();
     }
 
-    /// A job's own `retry_backoff` sets the wait before its retry (#2332).
+    /// A job's own `retry_backoff` sets the wait before its retry.
     #[tokio::test]
     async fn a_jobs_backoff_hook_sets_the_retry_delay() {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -2406,7 +2406,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// `MAX_ATTEMPTS = 0` runs once, then dead-letters its error (#2333).
+    /// `MAX_ATTEMPTS = 0` runs once, then dead-letters its error.
     #[tokio::test]
     async fn zero_max_attempts_runs_once() {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -2438,7 +2438,7 @@ mod tests {
         assert_eq!((dl[0].attempts, dl[0].error.as_str()), (1, "again"));
     }
 
-    /// #1229 — the dead-letter callback runs as the job's enqueuer.
+    /// The dead-letter callback runs as the job's enqueuer.
     #[tokio::test]
     async fn dead_letter_callback_sees_the_enqueuer() {
         use crate::orm::audit::{current_source, with_source, AuditSource};
@@ -2511,7 +2511,7 @@ mod tests {
         }
     }
 
-    /// #1843: the one worker survives a panic, and the panic is a failed run.
+    /// The one worker survives a panic, and the panic is a failed run.
     #[tokio::test]
     async fn a_panicking_job_keeps_the_worker() {
         let q = InMemoryJobQueue::with_workers(1);
@@ -2618,7 +2618,7 @@ mod tests {
     // The tests below share the statics above.
     static LIFECYCLE: Mutex<()> = Mutex::const_new(());
 
-    /// #1255: shutdown lets a running job finish instead of aborting it.
+    /// Shutdown lets a running job finish instead of aborting it.
     #[tokio::test]
     async fn shutdown_drains_a_running_job() {
         let _g = LIFECYCLE.lock().await;
@@ -2637,7 +2637,7 @@ mod tests {
         assert_eq!(q.pending_count().await, 0);
     }
 
-    /// #1255: a job past the grace period is aborted and re-queued.
+    /// A job past the grace period is aborted and re-queued.
     #[tokio::test]
     async fn a_job_past_the_grace_is_requeued() {
         let _g = LIFECYCLE.lock().await;
@@ -2662,7 +2662,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// #1255: a retry parked in backoff survives shutdown and runs on restart.
+    /// A retry parked in backoff survives shutdown and runs on restart.
     #[tokio::test]
     async fn a_parked_retry_survives_shutdown() {
         let _g = LIFECYCLE.lock().await;
@@ -2683,7 +2683,7 @@ mod tests {
         q.shutdown().await;
     }
 
-    /// #1677: `start` after `shutdown` runs jobs again.
+    /// `start` after `shutdown` runs jobs again.
     #[tokio::test]
     async fn start_after_shutdown_runs_jobs() {
         let _g = LIFECYCLE.lock().await;

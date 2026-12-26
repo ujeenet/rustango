@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for the multi-database registry + `QuerySet::using`
-//! (issues #332 / #400). Registers two separate SQLite databases under
+//! Live SQLite test for the multi-database registry + `QuerySet::using`.
+//! Registers two separate SQLite databases under
 //! aliases, seeds them with *different* rows, and asserts that
 //! `.using(alias)` routes each read to the right one.
 //!

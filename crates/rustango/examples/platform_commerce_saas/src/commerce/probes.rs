@@ -66,7 +66,7 @@ async fn promotion(
 }
 
 /// Two visible and two hidden promotions; the driver then drives the
-/// ViewSet and template views at the hidden ones (#1746).
+/// ViewSet and template views at the hidden ones.
 pub async fn scopes_seed(pool: &Pool) -> ProbeResult {
     gate()?;
     let tag = nonce();
@@ -107,7 +107,7 @@ pub async fn scopes_row(pool: &Pool, pk: i64) -> ProbeResult {
     })))
 }
 
-/// The `Model::*` shortcuts next to their scoped `QuerySet` twins (#1675).
+/// The `Model::*` shortcuts next to their scoped `QuerySet` twins.
 pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
     gate()?;
     let tag = nonce();
@@ -153,7 +153,7 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
 }
 
 /// An audited insert, soft delete and restore on `&Pool`; each must
-/// write one audit row carrying the real PK (#1675).
+/// write one audit row carrying the real PK.
 pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     gate()?;
     let mut row = Promotion {
@@ -183,7 +183,7 @@ pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     ))
 }
 
-/// Three products, then a bounded delete and a bounded update (#1666).
+/// Three products, then a bounded delete and a bounded update.
 pub async fn dml_bounded(pool: &Pool) -> ProbeResult {
     gate()?;
     let tag = format!("DML-{}", nonce());
@@ -259,7 +259,7 @@ async fn present(pool: &Pool, sku: &str) -> Result<bool, (StatusCode, String)> {
 }
 
 /// Nested `atomic()` is a savepoint on the outer connection, and
-/// `on_commit` waits for the outermost commit (#1666).
+/// `on_commit` waits for the outermost commit.
 pub async fn dml_atomic(pool: &Pool) -> ProbeResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -330,8 +330,8 @@ pub async fn dml_atomic(pool: &Pool) -> ProbeResult {
     Ok(Json(out))
 }
 
-/// Deliver one webhook now, in this process, and say what happened
-/// (#1670). The driver aims it at blocked and allowed targets.
+/// Deliver one webhook now, in this process, and say what happened.
+/// The driver aims it at blocked and allowed targets.
 pub async fn webhook_probe(body: Value) -> ProbeResult {
     use rustango::jobs::Job as _;
     gate()?;
@@ -385,7 +385,7 @@ pub async fn hook_sink_count(nonce: String) -> ProbeResult {
     Ok(Json(json!({ "hits": n })))
 }
 
-/// Round-trip one key through a database cache table (#1674). Keys over
+/// Round-trip one key through a database cache table. Keys over
 /// 255 bytes used to truncate on MySQL and collide.
 pub async fn dbcache(pool: &Pool, body: Value) -> ProbeResult {
     use rustango::cache::Cache as _;
@@ -413,7 +413,7 @@ pub async fn dbcache(pool: &Pool, body: Value) -> ProbeResult {
 }
 
 /// A service token checked with `jwt::decode`, which must refuse one
-/// with no `exp` (#1538).
+/// with no `exp`.
 pub async fn service_token(headers: HeaderMap) -> ProbeResult {
     let secret = std::env::var("SOAK_SERVICE_TOKEN_SECRET").unwrap_or_default();
     if secret.len() < 32 {
@@ -433,7 +433,7 @@ pub async fn service_token(headers: HeaderMap) -> ProbeResult {
     }
 }
 
-/// What `RealIpLayer` resolved: the claimed and the trusted client (#1673).
+/// What `RealIpLayer` resolved: the claimed and the trusted client.
 pub async fn client_ip(
     real: Option<axum::Extension<rustango::middleware::real_ip::RealIp>>,
     trusted: Option<axum::Extension<rustango::middleware::real_ip::TrustedRealIp>>,
@@ -446,7 +446,7 @@ pub async fn client_ip(
 
 /// A stand-in payment: a fresh id on every real execution, so a replay
 /// is visible. `"remember": true` also sets a cookie, which the
-/// idempotency layer must not store (#1668).
+/// idempotency layer must not store.
 pub async fn payment(
     Json(body): Json<Value>,
 ) -> Result<axum::response::Response, (StatusCode, String)> {

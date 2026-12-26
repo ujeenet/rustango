@@ -116,7 +116,7 @@ impl JsonRpcError {
         Self::new(codes::INVALID_PARAMS, detail)
     }
 
-    /// An internal error: the detail is logged, the agent sees none (#1963).
+    /// An internal error: the detail is logged, the agent sees none.
     pub(crate) fn internal_logged(detail: impl std::fmt::Display) -> Self {
         tracing::error!(target: "rustango::mcp::types", error = %detail, "mcp internal error");
         Self::new(codes::INTERNAL_ERROR, INTERNAL_MESSAGE)

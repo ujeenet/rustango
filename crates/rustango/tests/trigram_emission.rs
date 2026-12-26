@@ -1,5 +1,5 @@
-//! Emission tests for `__trigram_similar` / `__trigram_word_similar`
-//! (issue #29). PG emits `%` / `%>` pg_trgm operators; MySQL and
+//! Emission tests for `__trigram_similar` / `__trigram_word_similar`.
+//! PG emits `%` / `%>` pg_trgm operators; MySQL and
 //! SQLite reject with `OpNotSupportedInDialect` at compile time.
 
 use rustango::core::Column as _;

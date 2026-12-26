@@ -184,7 +184,7 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
             continue;
         }
 
-        // These decode as `null`, so a reload would wipe them (#1911).
+        // These decode as `null`, so a reload would wipe them.
         if let Some(f) = schema.scalar_fields().find(|f| !dumpable(f.ty)) {
             return Err(MigrateError::Validation(format!(
                 "dumpdata: `{dotted_name}.{}` is a {:?} column, which dumpdata cannot \
@@ -800,7 +800,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
     }
 
     // Parents first: fixtures come in registration order, and a child
-    // inserted before its parent fails its FK (#1911). A nullable link in a
+    // inserted before its parent fails its FK. A nullable link in a
     // cycle goes in as NULL and is set once every row is in.
     let (named, used) = fixture_tables(&entries, &schemas);
     let LoadPlan {
@@ -1074,7 +1074,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
 
     writeln!(w, "loaddata: {loaded} loaded, {skipped} skipped")?;
     if skipped > 0 {
-        // A partial load is a failure; exit 0 read as a clean restore (#1911).
+        // A partial load is a failure; exit 0 read as a clean restore.
         return Err(MigrateError::Validation(format!(
             "loaddata: {skipped} row(s) skipped — see the warnings above"
         )));
@@ -1326,7 +1326,7 @@ pub(super) fn self_parents_first(
 }
 
 /// Move each loaded model's serial counter past the ids the fixture wrote,
-/// or the next plain insert collides on Postgres (#1911).
+/// or the next plain insert collides on Postgres.
 pub(super) async fn reset_sequences(
     pool: &Pool,
     schemas: &[&'static crate::core::ModelSchema],

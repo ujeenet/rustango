@@ -1,4 +1,4 @@
-//! `--help` must not describe behaviour the code does not have (#1407).
+//! `--help` must not describe behaviour the code does not have.
 //!
 //! Two lines had drifted, in opposite directions, and `docs/manage.md`
 //! and `docs/mcp.md` were correct about both. So a reader who trusted

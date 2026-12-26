@@ -149,7 +149,7 @@ pub(crate) mod test_env {
 }
 
 /// A logged `500` that withholds the cause, for handlers that return
-/// `(StatusCode, String)`: `.map_err(rustango::server_error)?` (#2032).
+/// `(StatusCode, String)`: `.map_err(rustango::server_error)?`.
 #[cfg(feature = "_axum")]
 pub fn server_error(e: impl fmt::Display) -> (axum::http::StatusCode, String) {
     let body = server_error_body("handler", &e);
@@ -677,7 +677,7 @@ mod into_response {
             }
         }
 
-        /// Server faults are 5xx and withhold their text (#1955).
+        /// Server faults are 5xx and withhold their text.
         #[test]
         fn server_faults_are_5xx_and_opaque() {
             const LEAK: &str = "pg-prod-01.internal:5432 STRIPE_SECRET_KEY";
@@ -985,7 +985,7 @@ mod tests {
         });
     }
 
-    /// #2032: the public helper withholds the driver text too.
+    /// The public helper withholds the driver text too.
     #[cfg(feature = "_axum")]
     #[test]
     fn public_server_error_withholds_the_cause() {

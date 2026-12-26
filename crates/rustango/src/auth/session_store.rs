@@ -693,7 +693,7 @@ impl SessionStore {
     /// # Errors
     /// A cache error. Returns `false` when the session is gone.
     pub async fn touch(&self, id: &str) -> Result<bool, SessionError> {
-        // `Cache::touch` only extends a live key, so it cannot undo a racing destroy (#2300).
+        // `Cache::touch` only extends a live key, so it cannot undo a racing destroy.
         Ok(self
             .cache
             .touch(&self.cache_key(id), Some(*self.ttl))
@@ -882,7 +882,7 @@ mod tests {
         }
     }
 
-    /// #2300 — touch must not write back a session destroyed under it.
+    /// Touch must not write back a session destroyed under it.
     #[tokio::test]
     async fn touch_does_not_revive_a_destroyed_session() {
         let inner = StdArc::new(LogoutMidTouch(InMemoryCache::new()));

@@ -160,7 +160,7 @@ fn the_generated_worker_is_not_postgres_only() {
     }
 }
 
-/// #2331: a SIGKILLed worker never reaches its shutdown, so the sweep
+/// A SIGKILLed worker never reaches its shutdown, so the sweep
 /// has to run while the replacement runs, not after it exits.
 #[test]
 fn the_generated_worker_reclaims_while_running_not_on_exit() {

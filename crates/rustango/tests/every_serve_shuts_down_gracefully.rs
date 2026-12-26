@@ -1,4 +1,4 @@
-//! Every `axum::serve` in the crate installs graceful shutdown (#1409).
+//! Every `axum::serve` in the crate installs graceful shutdown.
 //!
 //! The first pass at #1409 added `Cli::on_shutdown` and wired it into
 //! five call sites — and three of them worked. The other two sat behind
@@ -19,7 +19,7 @@
 //!
 //! `shutdown::serve_until_drained` now takes the listener and router and
 //! is the one `axum::serve` in the crate, so any other serve is a bypass
-//! of the drain, even one with its own `with_graceful_shutdown` (#1948).
+//! of the drain, even one with its own `with_graceful_shutdown`.
 
 use std::fs;
 use std::path::Path;

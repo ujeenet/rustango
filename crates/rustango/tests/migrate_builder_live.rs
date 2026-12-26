@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live test for `migrate::Builder` (v0.7 slice 2).
+//! Live test for `migrate::Builder`.
 //!
 //! Two rustango apps in the same database can pick distinct ledger
 //! tables and migrate independently. This file proves it: two

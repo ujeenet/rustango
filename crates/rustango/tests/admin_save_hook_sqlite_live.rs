@@ -2,7 +2,7 @@
 //!
 //! Verifies that admin signals fire on create / update / delete with
 //! the right context, pre hooks included, in registration order and per
-//! bulk-action row (#1928).
+//! bulk-action row.
 
 #![cfg(all(feature = "sqlite", feature = "admin", feature = "tenancy"))]
 
@@ -51,7 +51,7 @@ async fn build_pool() -> Pool {
     )
     .await
     .expect("create");
-    // Admin edits commit with their audit row (#2060).
+    // Admin edits commit with their audit row.
     rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");

@@ -1,5 +1,5 @@
-//! gfk_demo — runnable showcase for the full GenericForeignKey surface
-//! (epic #246). SQLite-backed, single-binary, no tenancy.
+//! gfk_demo — runnable showcase for the full GenericForeignKey surface.
+//! SQLite-backed, single-binary, no tenancy.
 //!
 //! Demonstrates:
 //!
@@ -9,11 +9,11 @@
 //! - Typed accessor + setter codegen (`comment.target_pool(&pool)`,
 //!   `comment.set_target_for::<Post>(&pool, pk)`)
 //! - `register_admin_inline_generic!` panels — both read-only display
-//!   (#242) on the parent detail page AND editable formset edit
-//!   (#243) on the parent edit page
-//! - List-view rendering of GFK pairs as clickable links (#241)
+//!    on the parent detail page AND editable formset edit
+//!    on the parent edit page
+//! - List-view rendering of GFK pairs as clickable links
 //! - ContentType `<select>` picker on the standalone Tag / Comment
-//!   create/edit forms (#244)
+//!   create/edit forms
 //!
 //! ## Run
 //!
@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = app.pool().clone();
     seed::run(&pool).await?;
 
-    // #253 — opt into signed-cookie session auth. The signing key
+    // Opt into signed-cookie session auth. The signing key
     // is loaded in this priority order:
     //
     //   1. `RUSTANGO_SESSION_SECRET` env var (production path).

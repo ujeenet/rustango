@@ -25,8 +25,8 @@
 //! 6. **Routing default = subdomain (`acme.app.com`).** Cookie
 //!    isolation by subdomain is the headline win. Apex
 //!    (`app.com`) routes only to `/operator/*`.
-//! 7. **Two storage modes, one universal + one PG optimization**
-//!    (v0.38). Database-mode (one dedicated DB/file per tenant)
+//! 7. **Two storage modes, one universal + one PG optimization**.
+//! Database-mode (one dedicated DB/file per tenant)
 //!    works on every backend — PostgreSQL, MySQL, and SQLite — and
 //!    is the right default for enterprise B2B, compliance-sensitive
 //!    deployments, and anything with fewer than a few hundred
@@ -38,7 +38,7 @@
 //!    runtime validation error pointing the user at database-mode;
 //!    isolation semantics are equivalent.
 
-// v0.38 — `tenancy::admin` is tri-dialect: handler bodies route
+// `tenancy::admin` is tri-dialect: handler bodies route
 // through the ORM `_pool` family + the unified `crate::sql::Pool`
 // enum. Tenants in database-mode work on PG / MySQL / SQLite. The
 // schema-mode dispatch (where many tenants share one PG database
@@ -109,7 +109,7 @@ pub mod member_session;
 pub mod sso_central;
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod sso_handoff;
-// v0.45 (#253) — `manage_interactive` was promoted to the crate
+// v0.45 — `manage_interactive` was promoted to the crate
 // root so the bare admin's `create-admin` verb (slice B) can reuse
 // the same TTY-gated prompt helpers. Re-export keeps existing
 // tenancy callers (`tenants.rs`, `users.rs`) working.

@@ -1,7 +1,7 @@
 //! `create-role`, `adopt-role`, `assign-role`, `revoke-role`, `list-roles`,
 //! `grant-perm`, `revoke-perm`, `create-api-key`, `clear-builtin-grants` manage verbs.
 //!
-//! v0.38 — fully tri-dialect via `TenantPools<DB>` generics +
+//! Fully tri-dialect via `TenantPools<DB>` generics +
 //! `_pool` ORM helpers + `scoped_pool` for schema-mode-aware
 //! pool resolution.
 
@@ -120,7 +120,7 @@ pub(super) async fn list_roles_cmd<W: Write + Send, DB: TenantDb>(
     )?
     .required(0, USAGE)?;
     let pool = tenant_pool_for_slug(pools, &slug).await?;
-    // v0.38 — list via ORM + per-role count via separate fetches.
+    // List via ORM + per-role count via separate fetches.
     // Trades one JOIN-with-GROUP-BY query for N+1 queries; for the
     // tiny per-tenant role count (usually < 10) the perf delta is
     // unnoticeable, and the code stays tri-dialect without per-
@@ -180,7 +180,7 @@ async fn role_membership_cmd<W: Write + Send, DB: TenantDb>(
     } else {
         "revoke-role <slug> <username> <role-name>"
     };
-    // Trailing arguments were once ignored (#1952).
+    // Trailing arguments were once ignored.
     let parsed = parse(
         args,
         &Spec {
@@ -218,7 +218,7 @@ async fn role_membership_cmd<W: Write + Send, DB: TenantDb>(
 // ------------------------------------------------------------------ grant-perm / revoke-perm
 
 /// `<slug> <target> <codename> [--role]`. A typo'd `--rol` used to be
-/// ignored and grant to a *user* of that name (#1910).
+/// ignored and grant to a *user* of that name.
 fn perm_args(args: &[String], verb: &str) -> Result<(String, String, String, bool), TenancyError> {
     let usage = format!("{verb} <slug> <role-name|username> <codename> [--role]");
     let parsed = parse(
@@ -331,7 +331,7 @@ pub(super) async fn create_api_key_cmd<W: Write + Send, DB: TenantDb>(
     let expires_at = parsed
         .value("--expires-days")?
         .map(|raw| {
-            // Checked: a huge count used to panic in chrono (#2395).
+            // Checked: a huge count used to panic in chrono.
             raw.parse::<i64>()
                 .ok()
                 .filter(|d| *d > 0)
@@ -423,7 +423,7 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
         return Ok(());
     }
 
-    // One broken tenant must not stop the rest (#2156).
+    // One broken tenant must not stop the rest.
     let mut failures = 0;
     for org in &targets {
         match seed_one(pools, org).await {
@@ -441,7 +441,7 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
 async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<(), TenancyError> {
     let pool = pools.operator_pool_dyn(org).await?.0;
     permissions::ensure_tables(&pool).await?;
-    // The one path that recreates `rustango_api_keys` or its FK without minting a key (#1731).
+    // The one path that recreates `rustango_api_keys` or its FK without minting a key.
     auth_backends::ensure_api_keys_table(&pool).await?;
     permissions::auto_create_permissions(&pool).await?;
     crate::orm::contenttypes::ensure_seeded(&pool).await?;

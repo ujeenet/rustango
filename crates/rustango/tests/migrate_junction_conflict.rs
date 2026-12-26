@@ -1,4 +1,4 @@
-//! `makemigrations` refuses one `through` table with two shapes as an error (#2000).
+//! `makemigrations` refuses one `through` table with two shapes as an error.
 
 use rustango::migrate::{make_migrations, MigrateError};
 use rustango::Model;

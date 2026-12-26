@@ -104,7 +104,7 @@ async fn drop_table(pool: &rustango::sql::Pool, table: &str) {
 /// brand-new database nothing has created `__rustango_migrations__` yet.
 /// Unwrapping here made the suite's result depend on test ordering and on
 /// residue in the target database — five tests failed on a fresh DB and
-/// passed on the second run (#1186).
+/// passed on the second run.
 async fn delete_ledger_entry(pool: &rustango::sql::Pool, name: &str) {
     let pg = pool.as_postgres().expect("test pool is postgres");
     let _ = sqlx::query("DELETE FROM __rustango_migrations__ WHERE name = $1")
@@ -846,7 +846,7 @@ async fn help_lists_new_commands() {
     }
 }
 
-/// #1988 — a second dir regenerates a baseline the ledger already names;
+/// A second dir regenerates a baseline the ledger already names;
 /// `migrate` must restore a framework table and column the DB lacks.
 /// Runs in a database of its own, since it drops framework schema.
 #[cfg(feature = "tenancy")]
@@ -873,7 +873,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema() {
         .execute(&pg)
         .await
         .unwrap();
-    // #2016 — an index of a table that is still there is restored too.
+    // An index of a table that is still there is restored too.
     // Not audit's: its `ensure_table` recreates its own indexes.
     let index: String = {
         let sys = first.parent().unwrap().join("system/migrations");

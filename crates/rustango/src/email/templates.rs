@@ -66,7 +66,7 @@ impl From<tera::Error> for EmailRenderError {
 }
 
 /// Your email templates, loaded into two Tera engines: HTML bodies
-/// render escaped, the subject and plain-text body render raw (#1721).
+/// render escaped, the subject and plain-text body render raw.
 /// Share it between handlers as `Arc<EmailRenderer>`.
 pub struct EmailRenderer {
     html: Tera,

@@ -1,5 +1,5 @@
-//! Tri-dialect emission tests for `.filter("field__lookup", value)`
-//! (issue #71). The suffix parser is dialect-independent — these tests
+//! Tri-dialect emission tests for `.filter("field__lookup", value)`.
+//! The suffix parser is dialect-independent — these tests
 //! pin the SQL string + the placeholder dialect shape + the
 //! transformed-value (e.g. `%rust%` wrapping for `__icontains`).
 

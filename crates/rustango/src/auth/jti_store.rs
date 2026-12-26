@@ -211,7 +211,7 @@ pub(crate) const SKEW_MARGIN_SECS: i64 = 300;
 pub const JTI_STORE_CAPACITY: usize = 1_000_000;
 
 /// `jti -> exp` plus a min-heap on `exp`, so a prune pops only the
-/// expired entries instead of scanning the whole map (#2514).
+/// expired entries instead of scanning the whole map.
 #[derive(Default)]
 struct JtiMap {
     map: HashMap<Arc<str>, i64>,

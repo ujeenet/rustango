@@ -47,7 +47,7 @@ pub struct MemberSessionPayload {
     /// Audience tag — always `"member"` for this codec.
     pub aud: String,
     /// Fingerprint of the user's `password_hash` at login. Any password
-    /// change makes it stop matching (#1338).
+    /// change makes it stop matching.
     #[serde(default)]
     pub pwf: PasswordFingerprint,
 }
@@ -205,7 +205,7 @@ pub fn mint_cookie_for(
     mint_cookie_at(secret, user, &tenant, ttl, path)
 }
 
-/// [`mint_cookie`] scoped to `path`, a path-prefix tenant's prefix (#2098).
+/// [`mint_cookie`] scoped to `path`, a path-prefix tenant's prefix.
 pub(super) fn mint_cookie_at(
     secret: &SessionSecret,
     user: &User,

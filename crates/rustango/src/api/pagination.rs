@@ -371,7 +371,7 @@ fn query_params(base: &str, dropped: &[&str]) -> Query {
                 continue;
             }
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            // Decode here: `join_url` encodes once, so `a%20b` must not become `a%2520b` (#1919).
+            // Decode here: `join_url` encodes once, so `a%20b` must not become `a%2520b`.
             let (k, v) = (
                 crate::http::url_codec::url_decode(k),
                 crate::http::url_codec::url_decode(v),
@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(l.next.as_deref(), Some("/posts?cursor=c1&page_size=20"));
     }
 
-    /// Params already encoded in `base` are encoded once, not twice (#1919).
+    /// Params already encoded in `base` are encoded once, not twice.
     #[test]
     fn base_query_params_are_not_double_encoded() {
         let l = page_number_links("/posts?q=a%20b&tag=c%2Bd", 1, 20, 100);
@@ -1485,7 +1485,7 @@ mod paginator_tests {
         assert_eq!(page.offset(), 40); // (3-1) * 20
     }
 
-    /// The last page fetches the rows `orphans` rolled into it (#1917).
+    /// The last page fetches the rows `orphans` rolled into it.
     #[test]
     fn limit_covers_orphans_on_the_last_page() {
         let items: Vec<i32> = (1..=23).collect();

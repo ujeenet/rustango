@@ -1,5 +1,5 @@
 #![cfg(all(feature = "sqlite", feature = "passkey"))]
-//! Live SQLite test for the passkey credential store — issue #392
+//! Live SQLite test for the passkey credential store
 //! (foundation slice). The store uses only standard column types
 //! (i64 / String / BLOB / timestamp), so it round-trips on SQLite with
 //! no PostGIS / crypto involved — that's the ceremony layer's concern.
@@ -75,7 +75,7 @@ async fn register_lookup_and_bump_sign_count() {
     assert_eq!(up("cred-phone", 5).await, SignCountUpdate::Advanced);
     // Two assertions with the same counter: the second lost the race.
     assert_eq!(up("cred-phone", 5).await, SignCountUpdate::Stale);
-    // A lower count (a clone) never moves it back (#1841).
+    // A lower count (a clone) never moves it back.
     assert_eq!(up("cred-phone", 3).await, SignCountUpdate::Stale);
     assert_eq!(up("cred-phone", 0).await, SignCountUpdate::Stale);
     assert!(!SignCountUpdate::Stale.is_accepted());

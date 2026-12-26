@@ -162,7 +162,7 @@ async fn system_migrations_apply_cleanly_on_sqlite() {
 #[test]
 fn admin_sso_feature_toggles_provider_table() {
     use rustango::migrate::{detect_changes, SchemaSnapshot};
-    // v0.47 — SSO config moved off the `Org` row into dedicated models.
+    // SSO config moved off the `Org` row into dedicated models.
     // Enabling `admin-sso` now adds the registry-scoped
     // `rustango_shared_sso_providers` table (its per-tenant twin
     // `rustango_sso_providers` toggles in the tenant scope the same way).
@@ -215,7 +215,7 @@ async fn has_table(pool: &rustango::sql::Pool, table: &str) -> bool {
     has_column(pool, table, "id").await
 }
 
-/// #1988 — an image without `system/` regenerates a baseline whose name
+/// An image without `system/` regenerates a baseline whose name
 /// is already in the ledger. A framework table the upgrade adds is
 /// modelled by dropping one; a second dir must restore it, not skip it.
 #[tokio::test]
@@ -333,7 +333,7 @@ async fn deploy(
     assert!(report.all_ok(), "{report:?}");
 }
 
-/// #1988 — the registry run fills a fresh dir first; every later tenant
+/// The registry run fills a fresh dir first; every later tenant
 /// must still converge, so a table and column dropped in the 2nd come back.
 #[tokio::test]
 async fn tenants_after_the_registry_restore_the_schema() {
@@ -471,7 +471,7 @@ async fn converge_reports_what_it_cannot_add_and_fixes_the_rest() {
         .await
         .expect("first deploy");
     exec(&pool, "ALTER TABLE rustango_audit_log DROP COLUMN source").await;
-    // A row, so the column has no value to take; an empty table gets it (#2066).
+    // A row, so the column has no value to take; an empty table gets it.
     exec(
         &pool,
         "INSERT INTO rustango_audit_log (entity_table, entity_pk, operation, changes) \
@@ -559,7 +559,7 @@ async fn mixed_scope_tenants_use_the_committed_system_chain() {
 }
 
 /// A framework change the engine can't emit fails `migrate`, rather than
-/// applying the stale chain (#2014).
+/// applying the stale chain.
 #[tokio::test]
 async fn migrate_fails_when_the_system_chain_cannot_be_generated() {
     use rustango::sql::Pool;
@@ -699,7 +699,7 @@ async fn legacy_project_table_gets_the_later_system_column_on_a_fresh_db() {
         .expect("second run is a no-op");
 }
 
-/// #1557 — a database built from a system chain written before 0.57.7,
+/// A database built from a system chain written before 0.57.7,
 /// which had no `on_delete`, gets the framework's cascades on the next
 /// `migrate`. SQLite rebuilds each table and keeps its rows.
 #[tokio::test]

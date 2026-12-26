@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 //! The operator console nested under a path prefix keeps its links and
-//! redirects under that prefix (#2007).
+//! redirects under that prefix.
 
 #[allow(dead_code)]
 #[path = "../src/testkit/secrets.rs"]

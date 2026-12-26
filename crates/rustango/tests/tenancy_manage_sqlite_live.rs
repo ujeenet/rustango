@@ -1,6 +1,6 @@
 //! Live integration test for `crate::tenancy::manage::run` on SQLite.
 //!
-//! v0.38 — covers the multi-feature dispatcher fix (commit a5d39d7)
+//! Covers the multi-feature dispatcher fix (commit a5d39d7)
 //! and the generic-over-`DB` lift of the CLI runner. This proves that
 //! a binary built with `features = ["postgres", "sqlite", "tenancy"]`
 //! can dispatch a sqlite registry through the full tenancy CLI flow:

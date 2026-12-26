@@ -1,5 +1,5 @@
 //! The documented password-reset path applies the documented policy, and
-//! can be made single-use (#1399).
+//! can be made single-use.
 //!
 //! Two defects in the same function, both with a correct answer sitting a
 //! few lines away in the same file:

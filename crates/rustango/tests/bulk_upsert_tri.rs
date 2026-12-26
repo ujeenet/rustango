@@ -1,5 +1,4 @@
-//! `Model::bulk_upsert` on every backend — one body, three dialects
-//! (#267, #1461).
+//! `Model::bulk_upsert` on every backend — one body, three dialects.
 //!
 //! Replaces `bulk_upsert_live.rs`, `bulk_upsert_mysql_live.rs` and
 //! `bulk_upsert_sqlite_live.rs`: 539 lines saying the same thing three

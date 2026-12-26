@@ -1,5 +1,5 @@
 //! `#[rustango(default_order = "...")]` — schema-declared default
-//! ORDER BY, per-query opt-in. Closes #291 / T2.5.
+//! ORDER BY, per-query opt-in.
 //!
 //! Pins:
 //!   1. Default queryset emits **no** ORDER BY — the default never

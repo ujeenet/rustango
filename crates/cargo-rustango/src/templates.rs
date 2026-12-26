@@ -11,7 +11,7 @@ use super::{Backend, DepName, Engine, Template};
 // ---------------- Cargo.toml ----------------
 
 /// `[dependencies]` of every generated project after `rustango`. The project
-/// name must not match one (#2287), so this list is the only copy.
+/// name must not match one, so this list is the only copy.
 const DEPENDENCIES: &[(&str, &str)] = &[
     (
         "tokio",
@@ -272,7 +272,7 @@ components = [\"rustfmt\", \"clippy\", \"rust-analyzer\"]
 // ---------------- docker-compose.yml ----------------
 
 /// Bundle a working Postgres + Rust hot-reload dev stack out of the
-/// box (#86). The `rust` service runs `cargo watch -x run` against
+/// box. The `rust` service runs `cargo watch -x run` against
 /// the bind-mounted source tree; the three named volumes
 /// (`cargo-target`, `cargo-registry`, `cargo-git`) preserve
 /// incremental build state across container restarts so a fresh
@@ -1248,9 +1248,9 @@ pub fn api() -> Router<()> {
             .to_owned()
         }
         Template::Fullstack => {
-            // #1272 — the admin helper is generated again, and `main.rs`
+            // The admin helper is generated again, and `main.rs`
             // mounts it. It takes `rustango::sql::Pool`, so it names no
-            // driver (#1210), and it sits behind a login (#1627).
+            // driver, and it sits behind a login.
             "//! Project URL routing (template: fullstack — ORM + admin).
 //!
 //! `Router::new()` in `api()` is the auto-mount anchor —
@@ -1342,7 +1342,7 @@ pub fn api() -> Router<()> {
 // (engine v1) project generates them into `system/migrations/` with
 // `cargo run -- makemigrations` and applies them with `migrate`.
 
-// ---------------- Tiered settings files (#87) ----------------
+// ---------------- Tiered settings files ----------------
 //
 // Every fresh project ships with four config files: `default.toml`
 // for shared knobs + one `<env>_settings.toml` per tier (dev /

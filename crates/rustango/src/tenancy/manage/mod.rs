@@ -316,14 +316,14 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             boxed(|| stored_values::check_tenants(pools, writer)).await
         }
         "repair-tenant" => boxed(|| stored_values::repair_tenant(pools, &args[1..], writer)).await,
-        // #1344 — routing and display config were console-only to change.
+        // Routing and display config were console-only to change.
         "edit-tenant" => boxed(|| edit::edit_tenant(pools, &args[1..], writer)).await,
         "reseal-tenant-secrets" => {
             boxed(|| reseal::reseal_tenant_secrets(pools, &args[1..], writer)).await
         }
         #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
         "reseal-jobs" => boxed(|| reseal::reseal_jobs(pools, &args[1..], writer)).await,
-        // #1344 — the console has bound extra hostnames since #1318; these
+        // The console has bound extra hostnames since #1318; these
         // give a deploy hook and a browser-less box the same reach.
         "list-hosts" => boxed(|| hosts::list_hosts(pools, &args[1..], writer)).await,
         "add-host" => boxed(|| hosts::add_host(pools, &args[1..], writer)).await,
@@ -337,7 +337,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             boxed(|| db_servers::remove_db_server(pools, &args[1..], writer)).await
         }
         "prewarm-pools" => {
-            // v0.27.7 (#60) — eagerly build pools for every active
+            // v0.27.7 — eagerly build pools for every active
             // database-mode tenant. Useful as a post-deploy hook
             // after credential rotation, or to validate that all
             // tenants are reachable before flipping a load balancer.
@@ -393,7 +393,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
                 .into(),
         )),
         "create-operator" => boxed(|| users::create_operator_cmd(pools, &args[1..], writer)).await,
-        // #1344 — seeing who exists, and turning one off, were console-only.
+        // Seeing who exists, and turning one off, were console-only.
         "list-operators" => boxed(|| operators::list_operators(pools, &args[1..], writer)).await,
         "set-operator-active" => {
             boxed(|| operators::set_operator_active(pools, &args[1..], writer)).await
@@ -402,7 +402,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         "reset-operator-totp" => {
             boxed(|| operators::reset_operator_totp(pools, &args[1..], writer)).await
         }
-        // #1344 — the console renders all three; nothing printed them, so an
+        // The console renders all three; nothing printed them, so an
         // incident question needed a browser or a SQL client.
         "list-runs" => boxed(|| inspect::list_runs(pools, &args[1..], writer)).await,
         "show-run" => boxed(|| inspect::show_run(pools, &args[1..], writer)).await,
@@ -421,17 +421,17 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             //
             // `SharedStdin`, not `stdin.lock()`: this calls verbs that
             // prompt for themselves, and holding the lock across that
-            // deadlocks (#1360).
+            // deadlocks.
             let mut reader = crate::manage_interactive::SharedStdin;
             boxed(|| wizard::wizard_cmd(pools, registry_url, dir, init_fn, &mut reader, writer))
                 .await
         }
         // The wizard above is a linear first-run setup; this is the standing
-        // list of everything you can do afterwards (#1345).
+        // list of everything you can do afterwards.
         "menu" | "actions" => {
             args::no_args(&args[1..], cmd)?;
             // Off a terminal there is nobody to answer, and rendering the
-            // menu to a log while exiting 0 looks like success (#1357).
+            // menu to a log while exiting 0 looks like success.
             if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 return Err(TenancyError::Validation(
                     "`menu` needs a terminal — run a verb directly, or `--help` for the list"
@@ -459,7 +459,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         )),
         // The fall-through ran every prunable on the registry pool only.
         "prune" => boxed(|| prune::prune_cmd(pools, &args[1..], writer)).await,
-        // The fall-through flush is scope-blind and ran on the registry pool (#2284).
+        // The fall-through flush is scope-blind and ran on the registry pool.
         "flush" => boxed(|| flush::flush_cmd(pools, &args[1..], writer)).await,
         // The fall-through read and wrote every model on the registry pool.
         "dumpdata" => boxed(|| data::data_cmd(pools, data::Verb::Dump, &args[1..], writer)).await,
@@ -469,7 +469,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             "db:restore --clean is refused in a tenancy project: schema `public` is the registry"
                 .into(),
         )),
-        // The SSO providers live per tenant, which the registry pool can't see (#2359).
+        // The SSO providers live per tenant, which the registry pool can't see.
         // Tenant-scoped files are compared with each tenant's ledger.
         "check" => {
             let registry = pools.registry_pool();
@@ -488,7 +488,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
             .await
             .map_err(TenancyError::Migrate)
         }
-        // Tenant-scoped migrations are recorded in the tenant ledgers (#2393).
+        // Tenant-scoped migrations are recorded in the tenant ledgers.
         "forget-pending" => {
             let registry = pools.registry_pool();
             boxed(|| {
@@ -532,7 +532,7 @@ async fn dispatch_verb<W: Write + Send, DB: TenantDb>(
         // Everything else (makemigrations, sqlmigrate,
         // …) is registry-scoped and delegates to the standard
         // single-tenant runner.
-        // v0.38 — `manage::run_with_writer` now accepts `&crate::sql::Pool`
+        // `manage::run_with_writer` now accepts `&crate::sql::Pool`
         // (instead of `&PgPool`), so we route through the tri-dialect
         // `registry_pool()` accessor that returns the backend-agnostic
         // enum form.
@@ -1095,7 +1095,7 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         writeln!(w, "                       Revoke a skill from an agent.")?;
         writeln!(w, "  list-skills <slug>   List a tenant's MCP skills.")?;
         // Flags, not a positional `[label]` — the parser rejects a third
-        // positional with "unexpected argument" (#1407).
+        // positional with "unexpected argument".
         writeln!(
             w,
             "  create-user-key <slug> <username> [--label <l>] [--skill <codename>]…"
@@ -1552,7 +1552,7 @@ fn secret_key_audit(
     }
 }
 
-/// The impersonation handoff carries a one-time superuser login (#2425).
+/// The impersonation handoff carries a one-time superuser login.
 fn tenant_scheme_audit(
     setting: Option<&str>,
     out: &mut rustango::manage::migrate::DeployAuditFindings,
@@ -1622,7 +1622,7 @@ mod deploy_tests {
         }
     }
 
-    /// #2425 — an unset or non-https tenant scheme is flagged; https is not.
+    /// An unset or non-https tenant scheme is flagged; https is not.
     #[test]
     fn a_tenant_scheme_that_is_not_https_is_flagged() {
         for (setting, flagged) in [(None, true), (Some("http"), true), (Some("https"), false)] {

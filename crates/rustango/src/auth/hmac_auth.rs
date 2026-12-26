@@ -33,7 +33,7 @@
 //! if it keeps the first `Host`; shared keys need [`HmacAuthLayer::host`](crate::auth::hmac_auth::HmacAuthLayer::host).
 //! [`HmacAuthLayer::signed_headers`](crate::auth::hmac_auth::HmacAuthLayer::signed_headers) and [`HmacAuthLayer::sign_port`](crate::auth::hmac_auth::HmacAuthLayer::sign_port) append
 //! one `name:value` line each, sorted; sign those with [`RequestToSign`](crate::auth::hmac_auth::RequestToSign).
-//! The tenant header is not signed unless listed (#2492). On a tenant-resolved
+//! The tenant header is not signed unless listed. On a tenant-resolved
 //! app, [`HmacAuthLayer::bind_tenants`](crate::auth::hmac_auth::HmacAuthLayer::bind_tenants) ties each key to its tenant.
 //! The query is sorted, so `?b=2&a=1` and `?a=1&b=2` sign the same.
 //! The body is hashed first, so the verifier hashes it only once.
@@ -202,7 +202,7 @@ impl HmacAuthLayer {
         self
     }
 
-    /// Sign these headers too, such as the tenant header (#2492). A missing
+    /// Sign these headers too, such as the tenant header. A missing
     /// one signs as empty, so the client signs every listed header.
     ///
     /// # Panics
@@ -880,7 +880,7 @@ mod tests {
         svc.oneshot(req).await.unwrap().status().as_u16()
     }
 
-    /// #1836 — a signature for one host fails on another sharing the key.
+    /// A signature for one host fails on another sharing the key.
     #[tokio::test]
     async fn a_signature_is_bound_to_its_host() {
         let layer = || HmacAuthLayer::new(resolver_for("k1", b"secret"));
@@ -987,7 +987,7 @@ mod tests {
         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     }
 
-    /// #2492 — a request signed for one tenant header fails for another.
+    /// A request signed for one tenant header fails for another.
     #[tokio::test]
     async fn a_signed_header_cannot_be_swapped() {
         let layer = || HmacAuthLayer::new(resolver_for("k1", b"secret")).signed_headers(["X-Org"]);
@@ -1002,7 +1002,7 @@ mod tests {
         assert_eq!(send_signed(open, plain, "globex", HOST).await, 200);
     }
 
-    /// #2492 — with `sign_port`, a replay to another port fails.
+    /// With `sign_port`, a replay to another port fails.
     #[tokio::test]
     async fn a_signed_port_cannot_be_swapped() {
         let layer = || HmacAuthLayer::new(resolver_for("k1", b"secret")).sign_port();
@@ -1083,7 +1083,7 @@ mod tests {
         }
     }
 
-    /// #2492 — a bound key acts only on the tenant the request resolves to,
+    /// A bound key acts only on the tenant the request resolves to,
     /// whatever a signed `X-Org` says; unbound keys act anywhere.
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
@@ -1248,7 +1248,7 @@ mod tests {
         }
     }
 
-    /// #1828 — two copies of one request sent at once: only one gets in.
+    /// Two copies of one request sent at once: only one gets in.
     #[cfg(feature = "cache")]
     #[tokio::test]
     async fn simultaneous_replays_let_only_one_through() {
@@ -1409,7 +1409,7 @@ mod tests {
         assert!(out.contains("rustango::hmac_auth"), "{out}");
     }
 
-    /// #1828 — a nonce store that keeps nothing is not a silent no-op.
+    /// A nonce store that keeps nothing is not a silent no-op.
     #[cfg(all(feature = "cache", feature = "runtime"))]
     #[test]
     fn a_null_nonce_store_warns() {

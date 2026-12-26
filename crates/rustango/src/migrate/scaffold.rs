@@ -634,7 +634,7 @@ fn validate_app_name(name: &str) -> Result<(), MigrateError> {
              must match [A-Za-z_][A-Za-z0-9_]*"
         )));
     }
-    // `startapp type` once wrote `mod type;`, which does not compile (#1952).
+    // `startapp type` once wrote `mod type;`, which does not compile.
     if name == "Self" || is_reserved_module_name(name) {
         return Err(MigrateError::Validation(format!(
             "app name `{name}` is a Rust keyword or shadows a built-in crate — pick another name"
@@ -1227,7 +1227,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// `mod type;` does not compile, so `startapp type` must refuse (#1952).
+    /// `mod type;` does not compile, so `startapp type` must refuse.
     #[test]
     fn keyword_app_names_are_rejected() {
         for name in ["type", "match", "async", "Self", "std", "_"] {

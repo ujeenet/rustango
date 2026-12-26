@@ -1,5 +1,4 @@
-//! A tenant database on disk must actually be normalised by `migrate`
-//! (#1464).
+//! A tenant database on disk must actually be normalised by `migrate`.
 //!
 //! The fix for #1464 shipped wired into `manage::migrate::migrate`, the
 //! single-database path — and `tenancy::manage` intercepts the

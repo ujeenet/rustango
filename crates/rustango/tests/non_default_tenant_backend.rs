@@ -1,6 +1,6 @@
 //! Tenant routers serve a `TenantContext<Sqlite>` through their `*_for::<DB>`
 //! entry and their defaults. With `postgres` also on, the default `Tenant` is Postgres and
-//! these got 500 (#1741, #1787).
+//! these got 500.
 
 #![cfg(all(
     feature = "sqlite",
@@ -135,7 +135,7 @@ async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
 }
 
 /// `Tenant<Sqlite>` resolves; `t.pool()` and the deferred `pool_conn()`
-/// both reach the tenant's database (#1802).
+/// both reach the tenant's database.
 #[tokio::test]
 async fn tenant_extractor_reads_the_sqlite_context() {
     use rustango::auth::User;
@@ -144,7 +144,7 @@ async fn tenant_extractor_reads_the_sqlite_context() {
 
     let _g = SUITE.lock().await;
     let env = boot().await;
-    // A tenant table every feature set has; `rustango_agents` needs `mcp` (#2362).
+    // A tenant table every feature set has; `rustango_agents` needs `mcp`.
     rustango::testkit::user()
         .insert(&env.tenant)
         .await
@@ -305,7 +305,7 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
         assert_unauthorized_json(r, "GET without bearer").await;
     }
 
-    // A rotated secret revokes both the minted JWT and the raw key (#2259).
+    // A rotated secret revokes both the minted JWT and the raw key.
     rustango::tenancy::rotate_agent_secret(&env.tenant, "bot")
         .await
         .expect("rotate");
@@ -325,7 +325,7 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
     }
 }
 
-/// A 401 with the OAuth challenge and a JSON-RPC error body (#2259).
+/// A 401 with the OAuth challenge and a JSON-RPC error body.
 #[cfg(feature = "mcp")]
 async fn assert_unauthorized_json(r: axum::response::Response, what: &str) {
     assert_eq!(r.status(), axum::http::StatusCode::UNAUTHORIZED, "{what}");

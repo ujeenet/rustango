@@ -711,7 +711,7 @@ mod tests {
     }
 
     /// A finished period run keeps its lock, so a caller later in the
-    /// same window skips (#2330).
+    /// same window skips.
     #[tokio::test]
     async fn once_per_period_holds_the_window_after_the_body() {
         let l = lock();

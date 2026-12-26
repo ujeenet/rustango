@@ -1,9 +1,8 @@
-//! Every path that serves HTTP mounts the request span and access log
-//! (#1480).
+//! Every path that serves HTTP mounts the request span and access log.
 //!
 //! `Cli` has **four** serving paths, not one. Three go through
 //! `assemble_app` — a non-Postgres build, a Postgres build on a
-//! `postgres://` URL, and a multi-backend build on a non-PG URL (#560).
+//! `postgres://` URL, and a multi-backend build on a non-PG URL.
 //! The fourth is `runserver_tenancy`, which never calls
 //! `assemble_app` at all: it hands its router to `server::Builder`.
 //!
@@ -118,7 +117,7 @@ fn the_comment_stripper_respects_string_literals() {
 /// here, or hand it to the builder, which layers it outermost.
 const DIRECT_MOUNT: &str = "mount_observability(api)";
 const BUILDER_HANDOFF: &str = "server::Builder::";
-/// The one helper the tenancy path hands its builder to (#1700); it
+/// The one helper the tenancy path hands its builder to; it
 /// sets observability and the `[security]` outer layers together.
 const HANDS_TO_BUILDER: &str = ".tenancy_builder(";
 const HELPER_SETS_IT: &str = ".observability(";

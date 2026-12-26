@@ -129,7 +129,7 @@ async fn from_settings_file_backend_writes_to_configured_dir() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// No directory is a config error, not a console that logs the mail (#1948).
+/// No directory is a config error, not a console that logs the mail.
 #[test]
 fn from_settings_file_backend_without_dir_is_an_error() {
     let s = MailSettings::default()

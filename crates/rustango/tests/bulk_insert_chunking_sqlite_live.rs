@@ -1,5 +1,5 @@
 //! `bulk_insert_pool` must batch against the backend's bind-parameter
-//! ceiling (#1284).
+//! ceiling.
 //!
 //! One multi-row INSERT binds `rows × columns` parameters and every
 //! backend caps that: 65535 on Postgres (an int16 on the wire), 32766 on

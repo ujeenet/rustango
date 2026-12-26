@@ -1,5 +1,5 @@
 //! `#[rustango::main]` logs JSON when `RUSTANGO__LOGGING__FORMAT=json`
-//! is in the env or in `./.env` (#2258).
+//! is in the env or in `./.env`.
 //!
 //! The subscriber is process-global, so each case re-runs this binary's
 //! ignored `child_logs_one_event` test in a fresh process.

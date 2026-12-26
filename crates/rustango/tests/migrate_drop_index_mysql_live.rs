@@ -1,5 +1,5 @@
 #![cfg(feature = "mysql")]
-//! `DropIndex` against a real MySQL server (#1588).
+//! `DropIndex` against a real MySQL server.
 //!
 //! Reads `MYSQL_TEST_URL`; skips silently when unset.
 //!
@@ -167,8 +167,7 @@ async fn mysql_really_does_reject_the_postgres_form() {
         .unwrap();
 }
 
-/// Dropping a model with an index and a CHECK applies cleanly on MySQL
-/// (#1598).
+/// Dropping a model with an index and a CHECK applies cleanly on MySQL.
 ///
 /// The ordering fix's whole claim is that MySQL accepts dropping a
 /// dependent object while its table is still there. Asserted against
@@ -246,7 +245,7 @@ async fn dropping_a_model_with_dependents_applies_in_one_go() {
     assert_eq!(left, 0, "the table should be gone after the full sequence");
 }
 
-/// #2026 — `render_changes_between` drops the FK before its column, so MySQL takes it (1828).
+/// `render_changes_between` drops the FK before its column, so MySQL takes it (1828).
 #[tokio::test]
 async fn rendered_fk_column_drop_executes_on_mysql() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {

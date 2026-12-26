@@ -1,4 +1,4 @@
-//! Login limits and the hash queue on the tenancy logins (#1609, #1732):
+//! Login limits and the hash queue on the tenancy logins:
 //! operator console, tenant admin, JWT login, HTTP Basic and API keys.
 //!
 //! The gate, the lockout and the hash queue are process-global, so every
@@ -663,7 +663,7 @@ fn change_password_req(uri: &str, cookie: &str, current: &str) -> Request<Body> 
 }
 
 /// Wrong current passwords on change-password lock the account like
-/// failed logins, so a stolen session cannot guess it (#1873).
+/// failed logins, so a stolen session cannot guess it.
 #[tokio::test]
 async fn change_password_misses_lock_the_account() {
     let _g = SUITE.lock().await;
@@ -787,7 +787,7 @@ async fn jwt_login_locks_with_429() {
     ));
 }
 
-/// #1778 — refresh, me, logout and `require_bearer_for` serve a SQLite
+/// Refresh, me, logout and `require_bearer_for` serve a SQLite
 /// tenant, also in a build where `postgres` is the default backend.
 #[tokio::test]
 async fn jwt_routes_serve_a_non_default_backend() {
@@ -920,7 +920,7 @@ async fn jwt_routes_serve_a_non_default_backend() {
 }
 
 /// A logout elsewhere stamps `sessions_revoked_at`: the access token
-/// stops working at once, not at its expiry (#2086).
+/// stops working at once, not at its expiry.
 #[tokio::test]
 async fn a_logout_elsewhere_ends_the_access_token() {
     let _g = SUITE.lock().await;
@@ -987,7 +987,7 @@ impl Env {
     }
 }
 
-/// A password change ends the access token at once (#2086).
+/// A password change ends the access token at once.
 #[tokio::test]
 async fn a_password_change_ends_the_access_token() {
     let _g = SUITE.lock().await;
@@ -1014,7 +1014,7 @@ async fn a_password_change_ends_the_access_token() {
 }
 
 /// A tenant-pinned token not minted by `/login` has no session to check,
-/// so it is refused (#2086).
+/// so it is refused.
 #[tokio::test]
 async fn a_token_without_a_session_is_refused() {
     let _g = SUITE.lock().await;
@@ -1044,7 +1044,7 @@ async fn a_token_without_a_session_is_refused() {
 }
 
 /// Same user id, same password hash, other tenant: only the `tenant`
-/// claim refuses the token (#2086 review).
+/// claim refuses the token.
 #[tokio::test]
 async fn a_token_from_another_tenant_is_refused_with_the_same_hash() {
     let _g = SUITE.lock().await;
@@ -1121,7 +1121,7 @@ impl Env {
 }
 
 /// A replayed refresh token revokes its family, and with it every access
-/// token of that chain, at once (#2119).
+/// token of that chain, at once.
 #[tokio::test]
 async fn a_revoked_refresh_family_ends_its_access_tokens() {
     let _g = SUITE.lock().await;
@@ -1151,7 +1151,7 @@ async fn a_revoked_refresh_family_ends_its_access_tokens() {
         .await;
 }
 
-/// Past the absolute session cap the access token is refused too (#2119).
+/// Past the absolute session cap the access token is refused too.
 #[tokio::test]
 async fn the_session_cap_ends_the_access_token() {
     let _g = SUITE.lock().await;
@@ -1195,7 +1195,7 @@ async fn logout_ends_every_access_token_of_the_login() {
         .await;
 }
 
-/// #2419 — logout with a dead access token and a rotated refresh still
+/// Logout with a dead access token and a rotated refresh still
 /// ends the refresh family, so a thief's rotated token stops refreshing.
 #[tokio::test]
 async fn logout_with_a_rotated_refresh_ends_the_family() {
@@ -1233,7 +1233,7 @@ async fn logout_with_a_rotated_refresh_ends_the_family() {
     );
 }
 
-/// #2419 — logout with only an expired, signed access token ends its
+/// Logout with only an expired, signed access token ends its
 /// family: the thief's rotated refresh stops refreshing.
 #[tokio::test]
 async fn logout_with_an_expired_access_token_ends_the_family() {
@@ -1266,7 +1266,7 @@ async fn logout_with_an_expired_access_token_ends_the_family() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "family still alive");
 }
 
-/// #2419 — another tenant's refresh token posted to this tenant's logout
+/// Another tenant's refresh token posted to this tenant's logout
 /// does not end its family, even when both share one JTI store.
 #[tokio::test]
 async fn logout_does_not_end_another_tenants_family() {
@@ -1405,7 +1405,7 @@ async fn basic_counts_only_failures_per_ip() {
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
     // A credential not verified moments ago is refused; a cached one is
-    // no guess and skips the limits (#2617).
+    // no guess and skips the limits.
     let fresh = unique("svc");
     env.user(&fresh).await;
     assert!(is_429(
@@ -1461,7 +1461,7 @@ async fn api_key_failures_are_limited_per_ip() {
     assert!(is_429(&env.api_key(&ip, &good).await));
 }
 
-/// #2250 — keys whose random prefixes collide each still authenticate.
+/// Keys whose random prefixes collide each still authenticate.
 #[tokio::test]
 async fn api_keys_sharing_a_prefix_each_authenticate() {
     use rustango::auth::permissions::UserId;
@@ -1497,7 +1497,7 @@ async fn api_keys_sharing_a_prefix_each_authenticate() {
     );
 }
 
-/// #1729 — an expired key costs the same as an unknown prefix; since
+/// An expired key costs the same as an unknown prefix; since
 /// #2617 neither needs a hashing slot, so a full queue answers both 401.
 #[cfg(feature = "testkit")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1595,7 +1595,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
             .unwrap()
     };
 
-    // Every slot held, so no request gets one within the wait (#1786).
+    // Every slot held, so no request gets one within the wait.
     let held = rustango::auth::passwords::hold_all_hash_slots().await;
 
     let change = format!("current_password={pw_right_pass_123}&new_password={pw_another_pass_9}&confirm_password={pw_another_pass_9}", pw_right_pass_123 = secrets::password("right-pass-123"), pw_another_pass_9 = secrets::password("another-pass-9"));

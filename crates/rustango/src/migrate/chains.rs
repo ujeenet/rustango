@@ -318,7 +318,7 @@ fn created(m: &Migration) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Names of the indexes a step creates together with their table and no
-/// later step drops: a re-created one is the system chain's again (#2139).
+/// later step drops: a re-created one is the system chain's again.
 fn indexes_made_with_table(steps: &[Migration]) -> BTreeSet<&str> {
     let mut names = BTreeSet::new();
     for m in steps {
@@ -468,7 +468,7 @@ impl Run<'_> {
         }
         let ledger =
             runner::ledger_names(self.held, self.pool, runner::SYSTEM_LEDGER_TABLE).await?;
-        // Tables a waiting step's creations already made (#2083); a
+        // Tables a waiting step's creations already made; a
         // regenerated chain's names miss the ledger, and its runner converges.
         let mut early = BTreeSet::new();
         if self.chain.origin() == runner::ChainOrigin::OnDisk {
@@ -734,7 +734,7 @@ pub(crate) async fn converge_preview(
 }
 
 /// The tables, with their indexes, a waiting `step` creates and that need
-/// nothing waiting: a pending project FK to one must not fail (#2083).
+/// nothing waiting: a pending project FK to one must not fail.
 /// Everything else in the step waits, and so does a table any of it writes.
 fn early_creations(
     step: &Migration,
@@ -788,7 +788,7 @@ fn early_creations(
 
 /// `step` without what the database already shows: a drop of an index the
 /// owned tables `live` lack, as `without_tables` never made it and MySQL has
-/// no `DROP INDEX IF EXISTS` (#2094); and the `early` tables a waiting step
+/// no `DROP INDEX IF EXISTS`; and the `early` tables a waiting step
 /// made, with their indexes that exist. A later index on them still runs.
 async fn without_made(
     pool: &Pool,
@@ -827,7 +827,7 @@ async fn without_made(
 }
 
 /// The FKs into `remade` that live tables lost: PG's `DROP TABLE … CASCADE`
-/// takes them with the table it recreates (#2084).
+/// takes them with the table it recreates.
 async fn lost_fks(
     pool: &Pool,
     snapshot: &SchemaSnapshot,
@@ -1151,7 +1151,7 @@ mod tests {
         file::write(&dir.join(format!("{}.json", m.name)), m).unwrap();
     }
 
-    /// #2084 — a framework junction the project created and dropped comes back.
+    /// A framework junction the project created and dropped comes back.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn dropped_junction_is_recreated() {

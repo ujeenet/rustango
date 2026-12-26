@@ -250,7 +250,7 @@ macro_rules! register_admin_inline {
     };
 }
 
-// ============================================================ InlineAdminGeneric (issue #242)
+// ============================================================ InlineAdminGeneric
 
 /// One **generic** inline-admin registration. Mirrors [`InlineAdmin`]
 /// but keys the relation on a `(ct_column, pk_column)` pair instead
@@ -535,7 +535,7 @@ pub(crate) async fn render_for_parent_in(
                 let pk_text = row_pk_text(row, pk_field);
                 serde_json::json!({
                     "pk": pk_text,
-                    // The View link's path segment; a raw `/` or `?` would break it (#2079).
+                    // The View link's path segment; a raw `/` or `?` would break it.
                     "pk_path": crate::admin::helpers::pk_segment(&pk_text),
                     "cells": cells,
                 })
@@ -639,7 +639,7 @@ pub(crate) async fn render_generic_for_parent_in(
             .into_iter()
             .collect();
 
-        // #562 — composite AND (ct + pk); struct-update over ::new.
+        // Composite AND (ct + pk); struct-update over ::new.
         let (mut rows, fetched) = visible_child_rows(
             pool,
             SelectQuery {
@@ -700,7 +700,7 @@ pub(crate) async fn render_generic_for_parent_in(
                 let pk_text = row_pk_text(row, pk_field);
                 serde_json::json!({
                     "pk": pk_text,
-                    // The View link's path segment; a raw `/` or `?` would break it (#2079).
+                    // The View link's path segment; a raw `/` or `?` would break it.
                     "pk_path": crate::admin::helpers::pk_segment(&pk_text),
                     "cells": cells,
                 })
@@ -798,7 +798,7 @@ fn resolve_render_fields(
 /// list-view cell renderer does for unknown-type cells — strings
 /// pass through, primitives stringify, complex values get debug-printed
 /// so the operator at least sees something instead of a blank cell.
-/// One read-only cell: a secret shows only whether it is set (#1861).
+/// One read-only cell: a secret shows only whether it is set.
 fn render_cell(cfg: &crate::core::AdminConfig, f: &FieldSchema, raw: &serde_json::Value) -> String {
     if is_secret_field(cfg, f) || (!raw.is_null() && super::helpers::stores_secret_key(f)) {
         super::helpers::render_secret_value(Some(raw))
@@ -865,12 +865,12 @@ pub struct InlineFormPanel {
     /// the shown list has empty `cells` and an `error` message instead.
     pub rows: Vec<serde_json::Value>,
     /// Child-list query string for the rows past the formset cap;
-    /// `None` when every row is shown (#1977).
+    /// `None` when every row is shown.
     pub more_rows_filter: Option<String>,
 }
 
 /// Existing rows one panel renders: the formset cap less its blank
-/// rows, so the TOTAL_FORMS it renders passes the POST check (#1977).
+/// rows, so the TOTAL_FORMS it renders passes the POST check.
 fn row_window(extra: usize) -> (usize, usize) {
     let extra = extra.min(crate::forms::formset::MAX_FORMS);
     (crate::forms::formset::MAX_FORMS - extra, extra)
@@ -1299,7 +1299,7 @@ fn render_prefixed_input(
         blank: field.blank || kind == WriteKind::Insert,
         ..*field
     };
-    // The child's widget overrides apply; a secret is never echoed (#1861).
+    // The child's widget overrides apply; a secret is never echoed.
     let base = if is_secret_field(cfg, field) {
         crate::admin::render::render_secret_input(field, false, false)
     } else {
@@ -1349,7 +1349,7 @@ fn panel_rights(
 // ============================================================ POST processing
 
 /// Child rows an inline may show: inside the queryset hooks and passing
-/// the child's `view` object-permission hook (#1717). `None` parts (the
+/// the child's `view` object-permission hook. `None` parts (the
 /// public no-request helpers) leaves them unscoped. Rows carry every
 /// scalar field, as the detail view's hooks see them. Also returns how
 /// many rows the query fetched before the hook dropped any.
@@ -1722,10 +1722,10 @@ pub(crate) enum InlinePlanError {
     /// A gate or lookup error: the response is the error's own.
     Admin(AdminError),
     /// An edited child row was deleted after the page loaded, a row
-    /// failed to parse (#2339), or the rows would pass `max_num`. The
+    /// failed to parse, or the rows would pass `max_num`. The
     /// form re-renders with this message.
     Rejected(FormRefusal),
-    /// A malformed or oversized management form (#1892). The form re-renders.
+    /// A malformed or oversized management form. The form re-renders.
     BadFormset(crate::forms::formset::FormSetError),
 }
 
@@ -1885,7 +1885,7 @@ impl InlinePlan {
     }
 }
 
-/// A `soft_delete` child is stamped, as the main delete does (#2453).
+/// A `soft_delete` child is stamped, as the main delete does.
 enum InlineRemove {
     Hard {
         query: crate::core::DeleteQuery,
@@ -2077,7 +2077,7 @@ async fn plan_target(
     let read_only = || AdminError::ReadOnly {
         table: table.to_owned(),
     };
-    // Never skipped quietly: the user must see the row is not saved (#2339).
+    // Never skipped quietly: the user must see the row is not saved.
     let at = |slot: usize, row: &str| RowAt {
         row: row.to_owned(),
         prefix: prefix.to_owned(),
@@ -2096,7 +2096,7 @@ async fn plan_target(
     };
 
     // Slots past INITIAL_FORMS are new rows, so a typed natural PK
-    // inserts rather than updates (#1717).
+    // inserts rather than updates.
     let initial = crate::forms::formset::initial_forms(form, prefix);
     let natural_pk = (!target.pk.auto).then_some(target.pk);
     let cfg = admin_config_or_default(target.child);
@@ -2132,7 +2132,7 @@ async fn plan_target(
     let own = target
         .fetch_own_many(&state.pool, parts, stored.values().cloned().collect())
         .await?;
-    // Distinct PKs: a repeated DELETE slot removes one row (#1717).
+    // Distinct PKs: a repeated DELETE slot removes one row.
     let mut deleted: HashSet<String> = HashSet::new();
     // FK links to check, in row order: one read per target after the loop.
     let mut links: Vec<PendingLink> = Vec::new();
@@ -2196,7 +2196,7 @@ async fn plan_target(
                     columns.push(column);
                     sql_values.push(value.clone());
                 }
-                // Schema-driven INSERT: nothing else supplies these (#1464).
+                // Schema-driven INSERT: nothing else supplies these.
                 crate::forms::stamp_auto_timestamps(target.child, &mut columns, &mut sql_values);
                 // MySQL cannot read back a DB-default UUID key; the scope re-read needs it.
                 if target.pk.auto && !columns.contains(&target.pk.column) {
@@ -2357,7 +2357,7 @@ async fn plan_target(
         return Err(refused_row(links[i].slot, &links[i].row, why));
     }
     planned?;
-    // `max_num` caps the rows a POST that adds any may leave (#1717):
+    // `max_num` caps the rows a POST that adds any may leave:
     // every live row of the parent, not only those the hooks show.
     if let Some(max) = target.max_num.filter(|_| !out.inserts.is_empty()) {
         let live =
@@ -2389,7 +2389,7 @@ async fn plan_target(
     Ok(())
 }
 
-/// Why [`apply_plan_tx`] failed; the whole edit rolls back (#2339).
+/// Why [`apply_plan_tx`] failed; the whole edit rolls back.
 pub(crate) enum InlineApplyError {
     /// The database refused a write to `child`.
     Write {
@@ -2694,9 +2694,9 @@ async fn admit_written(
     }
 }
 
-// ============================================================ Editable generic rendering (issue #243)
+// ============================================================ Editable generic rendering
 
-/// As [`render_form_for_parent`] but for generic inlines (#243).
+/// As [`render_form_for_parent`] but for generic inlines.
 /// Mirrors the editable inline shape — hidden child PK + DELETE box
 /// on existing rows, `extra` blank rows below — except the WHERE
 /// uses the parent's ContentType id + PK pair.
@@ -2756,7 +2756,7 @@ pub(crate) async fn render_form_generic_for_parent_in(
             .into_iter()
             .collect();
 
-        // #562 — composite AND (ct + pk); struct-update over ::new.
+        // Composite AND (ct + pk); struct-update over ::new.
         let (can_add, can_delete) = panel_rights(req, child_model);
         let (cap, extra) = row_window(if can_add { inline.extra } else { 0 });
         let (mut rows, fetched) = visible_child_rows(

@@ -161,7 +161,7 @@ async fn bulk_entry_that_is_not_an_object_returns_400() {
     );
 }
 
-/// A bulk over `max_bulk_create` is a `413` and writes nothing (#1999).
+/// A bulk over `max_bulk_create` is a `413` and writes nothing.
 #[tokio::test]
 async fn bulk_over_the_row_cap_is_413() {
     let pool = fresh_pool().await;

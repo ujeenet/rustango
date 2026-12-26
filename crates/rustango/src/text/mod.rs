@@ -105,7 +105,7 @@ pub fn slugify(s: &str) -> String {
     let trimmed = out.trim_end_matches('-');
     if trimmed.is_empty() {
         // All-non-ASCII input ("Привет мир") keeps its letters rather than
-        // slugging to "" (#1919).
+        // slugging to "".
         return slugify_unicode(s);
     }
     trimmed.to_owned()
@@ -1357,7 +1357,7 @@ fn count_visible(html: &str, by_words: bool) -> usize {
 }
 
 /// Byte length of the character reference opening `s` (`&amp;`, `&#38;`,
-/// `&#x26;`), or `None` for a bare `&`, which is plain text (#1919).
+/// `&#x26;`), or `None` for a bare `&`, which is plain text.
 fn entity_len(s: &str) -> Option<usize> {
     let body = s.strip_prefix('&')?;
     let end = body.bytes().take(32).position(|b| b == b';')?;
@@ -1784,7 +1784,7 @@ pub fn dedent(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    // Phase 1: find the longest common leading whitespace prefix
+    // Find the longest common leading whitespace prefix
     // across non-blank lines.
     let mut common: Option<&str> = None;
     for line in text.split('\n') {
@@ -1827,7 +1827,7 @@ pub fn dedent(text: &str) -> String {
     if prefix.is_empty() {
         return text.to_owned();
     }
-    // Phase 2: emit each line with the prefix stripped (blank
+    // Emit each line with the prefix stripped (blank
     // lines are emitted as-is, but their leading whitespace beyond
     // the prefix is also kept since the prefix doesn't apply to
     // lines that didn't constrain it).
@@ -2804,7 +2804,7 @@ mod tests {
         assert_eq!(slugify("Привет мир"), "привет-мир");
     }
 
-    /// İ and Vietnamese letters fold too (#2092).
+    /// İ and Vietnamese letters fold too.
     #[test]
     fn slugify_folds_dotted_i_and_vietnamese() {
         assert_eq!(slugify("İstanbul"), "istanbul");
@@ -2817,7 +2817,7 @@ mod tests {
         assert_eq!(slugify("Café 日本"), "cafe");
     }
 
-    /// All-non-ASCII input falls back to the Unicode slug, not "" (#1919).
+    /// All-non-ASCII input falls back to the Unicode slug, not "".
     #[test]
     fn slugify_non_ascii_only_falls_back_to_unicode() {
         assert_eq!(slugify("Привет мир"), "привет-мир");
@@ -4953,7 +4953,7 @@ mod tests {
         assert!(out.ends_with("…"));
     }
 
-    /// A bare `&` is one plain character, not the start of an entity (#1919).
+    /// A bare `&` is one plain character, not the start of an entity.
     #[test]
     fn truncate_html_bare_ampersand_is_plain_text() {
         assert_eq!(truncate_html_chars("AT&T rocks", 4, "…"), "AT&T…");

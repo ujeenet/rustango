@@ -1,4 +1,4 @@
-//! `edit-tenant` — change a tenant's routing and display config (#1344).
+//! `edit-tenant` — change a tenant's routing and display config.
 //!
 //! The console has edited these since v0.25; the CLI could not, so moving
 //! a tenant to a new hostname or rotating its credential meant a browser.
@@ -38,7 +38,7 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, OrgPatch), TenancyErro
             "--port" => patch.port = Some(next_value(&mut iter, arg)?),
             "--database-url" => patch.database_url = Some(next_value(&mut iter, arg)?),
             // Refused rather than last-wins — `--activate --deactivate`
-            // used to take the tenant offline and report success (#1355).
+            // used to take the tenant offline and report success.
             "--activate" => super::hosts::set_direction(
                 &mut patch.active,
                 true,
@@ -110,7 +110,7 @@ pub(super) async fn edit_tenant<W: Write + Send, DB: TenantDb>(
 
     writeln!(w, "updated `{slug}`: {}", applied.touched.join(", "))?;
     if applied.database_url_rotated {
-        // This process holds no server's pools (#1882).
+        // This process holds no server's pools.
         writeln!(
             w,
             "  running servers switch to the new URL within {} s (their tenant cache TTL); \

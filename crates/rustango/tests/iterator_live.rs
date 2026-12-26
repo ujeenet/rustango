@@ -1,5 +1,5 @@
 #![cfg(feature = "postgres")]
-//! Live PG test for `QuerySet::iterator` chunked streaming (issue #23).
+//! Live PG test for `QuerySet::iterator` chunked streaming.
 //! Verifies LIMIT/OFFSET chunking against a 1000-row fixture: 5
 //! chunks of 200, both whole-chunk and row-by-row iteration paths
 //! see every row exactly once in stable order, the iterator

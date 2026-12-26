@@ -1,4 +1,4 @@
-//! End-to-end SQLite ORM smoke test (v0.27 Phase 3).
+//! End-to-end SQLite ORM smoke test.
 //!
 //! Runs against an anonymous in-memory SQLite database — no env var,
 //! no external service, no docker. Confirms the bi-dialect surface
