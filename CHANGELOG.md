@@ -23,6 +23,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Tenants: sibling claims follow a server that gets a new host name, when both names are proven to be one server.
 - Tenants: one unreadable tenant row no longer stops migrate, create, `ensure-tenant-roles` or `reseal-tenant-secrets` for the others.
+- Tenants: a `migrate-tenant-storage --to schema` that fails late drops the schema it made, so a rerun works.
 
 ## [0.99.1] — 2026-12-25
 

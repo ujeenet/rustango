@@ -1447,7 +1447,7 @@ cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_U
 
 A tenant with sibling schemas (from [`[tenancy.schema_aliases]`](schema-aliases.md)) cannot move: the command knows only the tenant's own schema or database, so it refuses before it changes anything. The same goes for `--to schema` when the tenant's database has tables in a schema besides `public`: only `public` moves, and the message names the others.
 
-The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
+The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. A failed move to a schema drops the new schema it made, so you can run it again. A failed move to a database leaves your target database alone: if the error says that it holds a copy of the data, recreate it before you run the move again. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
 
 The old schema's login role is dropped after the move, because nobody logs in with it any more. The command first takes back the rights the role holds, then drops it; it never deletes data to do so. Sometimes the role stays, and the command prints why:
 

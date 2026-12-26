@@ -2901,19 +2901,25 @@ pub(crate) async fn release_schema<DB: TenantDb>(pools: &TenantPools<DB>, schema
     if let Some(pg_pools) =
         (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
     {
-        let sql = schema.drop_sql(super::SchemaDrop::Restrict);
-        let schema = schema.as_str();
-        let Ok(registry) = pg_pools.pg_registry(schema) else {
-            return;
-        };
-        if let Err(e) = crate::sql::audited::query(sql).execute(registry).await {
-            tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema");
-        } else if let Err(e) = pg_pools.drop_tenant_role(schema).await {
-            tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema's role");
+        if let Err(e) = drop_empty_schema(pg_pools, schema).await {
+            tracing::warn!(target: "rustango::tenancy::provision", schema = %schema, error = %e, "could not drop the new schema or its role");
         }
     }
     #[cfg(not(feature = "postgres"))]
     let _ = (pools, schema);
+}
+
+/// [`release_schema`], telling the caller when it could not.
+#[cfg(feature = "postgres")]
+pub(crate) async fn drop_empty_schema(
+    pools: &TenantPools<sqlx::Postgres>,
+    schema: &SchemaName,
+) -> Result<(), TenancyError> {
+    let sql = schema.drop_sql(super::SchemaDrop::Restrict);
+    crate::sql::audited::query(sql)
+        .execute(pools.pg_registry(schema.as_str())?)
+        .await?;
+    pools.drop_tenant_role(schema.as_str()).await
 }
 
 /// Flip the tenant live.
