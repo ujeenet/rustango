@@ -39,6 +39,7 @@ fn the_taken_set_holds_shared_and_logical_names() {
     assert!(strict.check("acme_dw").is_err());
 }
 
+#[cfg(any(feature = "mysql", feature = "postgres"))]
 fn secrets() -> crate::tenancy::TenantSecrets {
     crate::tenancy::TenantSecrets::standard()
 }
