@@ -11,8 +11,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/ujeenet/rustango"
 homepage = "https://rustango.com"
 documentation = "https://docs.rs/rustango"
-keywords = ["web-framework", "orm", "migrations", "sqlite", "async"]
-categories = ["web-programming::http-server", "database", "asynchronous"]
+keywords = ["web-framework", "orm", "admin", "saas", "multi-tenant"]
+categories = ["web-programming", "web-programming::http-server", "database", "authentication"]
 
 [workspace.dependencies]
 # The library `rustango`, plus the proc-macro crate that Rust requires to be

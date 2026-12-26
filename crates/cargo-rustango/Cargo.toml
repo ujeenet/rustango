@@ -1,6 +1,6 @@
 [package]
 name = "cargo-rustango"
-description = "`cargo rustango new <name>` — project scaffolder for the rustango web framework."
+description = "Start a Rust web app with an admin, a REST API and a database: `cargo rustango new` for the Rustango web framework."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
-keywords            = ["orm", "web-framework", "scaffolder", "cli", "postgres"]
+keywords            = ["web-framework", "scaffold", "cli", "saas", "admin"]
 categories          = ["database", "command-line-utilities", "development-tools"]
 
 [lints]
