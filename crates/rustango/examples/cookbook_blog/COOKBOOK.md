@@ -64,6 +64,8 @@ chapter's heading.
 
 ## Chapter 1: Project shape & manage commands
 
+Start a Rust web project with Rustango: the folder layout, and the commands that make apps, migrations and users.
+
 Everything a project needs (scaffolding, migrations, users, config) runs
 through one CLI: `cargo run -- <verb>`. Here's the verb list (`cargo run -- --help`):
 
@@ -526,6 +528,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> { ... }
 ---
 
 ## Chapter 2: Models & schema
+
+Define database models as Rust structs: fields, defaults, foreign keys, many-to-many links and indexes, each with a working example.
 
 Models live in [src/apps/blog/models.rs](src/apps/blog/models.rs).
 Live tests against docker PG in
@@ -1335,6 +1339,8 @@ Stored on `ModelSchema::order_with_respect_to: Option<&'static str>`. Macro vali
 
 ## Chapter 3: ORM
 
+Query the database from Rust: filter, sort, join, count, and load related rows without extra queries. Every recipe runs in the tests.
+
 13 live recipes against the Author / Post fixture from Chapter 2.
 Run with `DATABASE_URL=... cargo test --test cookbook_chapter03_orm -- --test-threads=1`.
 
@@ -1502,6 +1508,8 @@ let email: Option<String> = User::objects()
 
 ## Chapter 4: Migrations
 
+Change your database tables from Rust: make migration files from your models, apply them, look at their state and roll them back.
+
 5 live recipes against a live database verifying the migration lifecycle.
 Run with `DATABASE_URL=... cargo test --test cookbook_chapter04_migrations -- --test-threads=1`.
 
@@ -1541,6 +1549,8 @@ test result: ok. 5 passed; 0 failed; 0 ignored
   → `composite_fk_ops_serialize_round_trip`
 
 ## Chapter 5: Multi-tenancy
+
+Serve many customers from one Rust app: give each tenant its own database or schema, and find the tenant from the request.
 
 One comprehensive live test that provisions two tenants in schema
 mode, then exercises every resolver against the seeded registry.
@@ -1796,6 +1806,8 @@ cargo run -- reset-password acme alice --generate
 
 ## Chapter 6: Auth + permissions
 
+Hash passwords, make API keys, sign JWTs and check permissions in a Rust web app. These recipes need no database.
+
 7 live tests on the password / API-key / JWT / permission primitives.
 No DB needed: pure crypto. Run with `cargo test --test cookbook_chapter06_auth`.
 
@@ -1823,6 +1835,8 @@ test result: ok. 7 passed; 0 failed; 0 ignored
   → `permission_codename_for_model_resolves_app_action_model`
 
 ## Chapter 7: Forms + serializer
+
+Check form input and turn models into JSON in Rust: model forms, error messages for each field, and serializers.
 
 6 tests covering `ModelFormFor<T>` parse/from_json/error aggregation/
 bound-validation/null handling/insert-query emission. No DB needed.
@@ -1949,6 +1963,8 @@ serializer derive against the cookbook's `Author` model. Run with
    → `tests/cookbook_chapter07f_serializer_method_and_validators.rs`
 
 ## Chapter 8: Admin
+
+Get an admin panel for your Rust models: lists with filters and search, edit forms and bulk actions, without writing HTML.
 
 Two parts: in-process router smoke + a real-browser playwright session.
 
@@ -2174,7 +2190,9 @@ Visit `http://localhost:8080/` and click through:
 
 One sqlite file, no tenancy, ~150 LOC across `main.rs` + `models.rs` + `seed.rs`.
 
-## Chapter 9b: Template views
+## Chapter 9b: Template views (class-based views)
+
+Show database rows as HTML pages in Rust: list, detail, create, update and delete views with your own templates.
 
 **Verified by**: [`tests/cookbook_chapter09c_template_views.rs`](tests/cookbook_chapter09c_template_views.rs):
 `list_paginates_and_renders_search_context`, `detail_renders_object_context`,
@@ -2460,6 +2478,8 @@ across without edits. Available behind the combined `template_views`
 
 ## Chapter 9: ViewSets / REST APIs / OpenAPI
 
+Build a REST API from a Rust struct: list, create, update and delete with filters, pages and an OpenAPI description.
+
 4 live tests against `ViewSet::for_model(...).router(...)` mounted
 in-process. Run with
 `DATABASE_URL=... cargo test --test cookbook_chapter09_viewsets -- --test-threads=1`.
@@ -2485,6 +2505,8 @@ the same derivation used one call at a time). All exercised
 live in rustango's own viewset / order_by_annotate_live tests.
 
 ## Chapter 9d: `tenant_router` for tenancy projects
+
+Build a REST API for a multi-tenant Rust app: one router serves every tenant, and each request sees only its own data.
 5 live tests against `ViewSet::for_model(...).tenant_router(...)`
 mounted under a real `TenantContext` extension with header-based
 tenant resolution. Run with
@@ -2536,6 +2558,8 @@ acquire).
 
 ## Chapter 9e: Searching with the HTTP `QUERY` method (RFC 10008)
 
+Send a long search in a request body and still keep it safe to repeat: one Rust handler for both `GET` and `QUERY`.
+
 3 tests, **no DB**: one product-search handler serving both `GET` and
 `QUERY` from the same code. Run with
 `cargo test --test cookbook_chapter09e_query_search`.
@@ -2571,6 +2595,8 @@ full framework surface (routing, CSRF/CORS, caching, ViewSet `query`
 action, OpenAPI 3.2).
 
 ## Chapter 10: Templates + static
+
+Render HTML templates and serve static files from a Rust web app: safe escaping, shared layouts, and CSS, JS and images.
 
 3 tests on the Tera template surface that the admin (Chapter 8) +
 operator console use. No DB needed.
@@ -2637,6 +2663,8 @@ don't need this; `with_csrf()` is opt-in for that reason.
 
 ## Chapter 11: Async / IO / extensions
 
+Use the parts around your Rust web app: a cache, signed webhooks, links that expire, and jobs that run on a timer.
+
 7 tests on the most-used extension surfaces. No DB / network needed.
 Run with `cargo test --test cookbook_chapter11_extensions`.
 
@@ -2671,6 +2699,8 @@ signals (wiring receivers to model save/delete events), compression
 middleware, and CSP-nonce injection.
 
 ## Chapter 12: Tri-dialect + cross-cutting
+
+Run the same Rust models on MySQL: one connection pool type and one ORM for PostgreSQL, MySQL and SQLite.
 
 3 live tests against a docker MySQL 8.0 container, exercising the
 same cookbook model that PG tests use through the dialect-agnostic
@@ -2719,6 +2749,8 @@ server-set value right after the save.
 ---
 
 ## Chapter 13: SQLite backend
+
+Run a Rust web app on SQLite, with no database server to install: the same models, queries and migrations in one file.
 
 SQLite is a third dialect alongside Postgres and MySQL. Same `Pool`
 enum, same ORM surface; the macro emits `FromRow<SqliteRow>` +
@@ -3222,6 +3254,8 @@ wrote src/new_product_view_set.rs
 
 ## Chapter 15: Tenant admin URL scoping
 
+Put the admin and your own pages on the same tenant address: which paths the admin takes, and what is left for you.
+
 The tenant admin claims only an explicit set of routes; every other
 URL falls through to your API router's `.fallback()`. That is what
 lets a CMS-style public site live at `/` on the same tenant subdomain
@@ -3320,6 +3354,8 @@ template-driven site) alongside the tenant admin:
 ---
 
 ## Chapter 16: Every feature on every backend
+
+See which features work on PostgreSQL, MySQL and SQLite, and the few that need one of them.
 
 "Tri-dialect everywhere": every framework surface runs on
 PostgreSQL, MySQL 8+, and SQLite out of the box, with one exception:
@@ -3578,6 +3614,8 @@ limit under `[mcp]` in your settings file.
 
 ## Chapter 18: Internationalization (i18n)
 
+Translate a Rust web app: translated messages, plurals and values inside the text, with a fallback language.
+
 6 tests, **no DB**: `rustango::i18n::Translator`, a `gettext`-style
 translation API. Run with `cargo test --test cookbook_chapter18_i18n`.
 
@@ -3623,6 +3661,8 @@ in-process `Translator` core.
 
 ## Chapter 19: Rate limiting
 
+Limit how often someone may call your Rust web app: by address, by header, or one limit for everybody.
+
 2 tests, **no DB**: `rustango::middleware::rate_limit::RateLimitLayer`, a token-bucket
 middleware. Run with `cargo test --test cookbook_chapter19_rate_limit`.
 
@@ -3649,6 +3689,8 @@ let app = Router::new()
   its quota doesn't block another (`x-api-key` = `alice` vs `bob`).
   → `per_header_buckets_are_independent`
 ## Chapter 20: Health checks
+
+Tell your load balancer or Kubernetes that a Rust web app is alive and ready: `/health` and `/ready` with your own checks.
 
 3 tests, **no DB**: `rustango::http::health::HealthRouter`. Run with
 `cargo test --test cookbook_chapter20_health`.
@@ -3678,6 +3720,8 @@ app.merge(health);
 (`.tcp_probe` / `.cache_probe` / `.http_probe` add ready-probes for
 downstreams; `.skip_db_probe()` drops the built-in `SELECT 1`.)
 ## Chapter 21: Secrets manager
+
+Keep passwords and keys out of your Rust code: read secrets from the environment or from a secrets manager you connect.
 
 2 tests, **no DB**: `rustango::crypto::secrets::Secrets`, a pluggable secrets
 backend. Run with `cargo test --test cookbook_chapter21_secrets`.
