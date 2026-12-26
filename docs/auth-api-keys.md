@@ -1,7 +1,7 @@
 # API keys
 
-An API key is a **long-lived credential for machines** — CI jobs, scripts,
-server-to-server calls — that can't present a login form or carry a session
+An API key is a **long-lived credential for machines** (CI jobs, scripts,
+server-to-server calls) that can't present a login form or carry a session
 cookie. The client sends the key on every request; the server looks it up and
 identifies the caller. **Rustango** gives you two layers: a standalone
 generate/verify helper you can wire to your own table, and a batteries-included
@@ -9,14 +9,14 @@ backend that stores keys and authenticates `Authorization: Bearer` requests.
 
 [![API keys in Rustango: generate_key returns a one-time token prefix.secret, you store the 8-char prefix plus an argon2id hash, and verify_key checks an incoming secret](img/auth-api-keys.png)](img/auth-api-keys.png)
 
-> **New to a term here?** *Token*, *hash*, *Bearer*, *argon2id* — the
+> **New to a term here?** *Token*, *hash*, *Bearer*, *argon2id*? The
 > [glossary](glossary.md) defines the building blocks.
 
 > **Source:** `rustango::auth::api_keys` (`generate_key`, `hash_secret`, `verify_key`,
-> `split_token`, `ApiKeyError`) — the standalone helper, behind the `api_keys`
+> `split_token`, `ApiKeyError`): the standalone helper, behind the `api_keys`
 > feature (in `batteries`, not in the default set). The stored backend is
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
-> `ensure_api_keys_table`, `set_api_key_secret`) — behind the `tenancy`
+> `ensure_api_keys_table`, `set_api_key_secret`), behind the `tenancy`
 > feature.
 >
 > **Runnable version:** the helper snippets are copied from
@@ -42,13 +42,13 @@ backend that stores keys and authenticates `Authorization: Bearer` requests.
 
 A key has two parts joined by a dot: **`{prefix}.{secret}`**.
 
-- The **prefix** is 8 hex characters — stored in clear text and used as a
+- The **prefix** is 8 hex characters. It is stored in clear text and used as a
   fast lookup index ("which key is this?").
 - The **secret** is 32 hex characters and is the actual credential. You store
   only a **hash** of it, never the secret itself.
 
 The full token is shown to the user **exactly once**, at creation. Lose it and
-you reissue — there's no way to recover it, because only the hash is kept. This
+you reissue. There's no way to recover it, because only the hash is kept. This
 is the same "hash, don't store" discipline as [passwords](auth-passwords.md),
 applied to machine credentials.
 
@@ -56,7 +56,7 @@ applied to machine credentials.
 
 ## The standalone helper
 
-`rustango::auth::api_keys` is a dependency-free toolkit (no database, no tables) — use
+`rustango::auth::api_keys` is a dependency-free toolkit (no database, no tables). Use
 it when you want to store keys in your own schema.
 
 ```rust
@@ -76,7 +76,7 @@ if verify_key(secret, &stored_hash)? {
 }
 ```
 
-`split_token` is strict — it returns `None` unless the prefix is exactly 8
+`split_token` is strict: it returns `None` unless the prefix is exactly 8
 characters and the secret is non-empty, so malformed input is rejected before
 you touch the database:
 
@@ -87,7 +87,7 @@ assert!(split_token("a1b2c3d4.").is_none());     // empty secret
 ```
 
 `hash_secret` and `verify_key` use argon2id with a random per-hash salt, so
-hashing the same secret twice yields different strings — and both verify.
+hashing the same secret twice yields different strings, and both verify.
 `verify_key` returns `Ok(false)` on a mismatch and `Err(ApiKeyError)` only when
 the stored string isn't a valid hash.
 
@@ -209,8 +209,8 @@ tenant. Only those layers insert it, so a handler can trust it.
 ## Security notes
 
 - **The secret is shown once.** Only the prefix + the keyed hash are
-  persisted — there is no recovery, only reissue.
-- **The prefix is stored in clear text on purpose** — it's the O(1) lookup
+  persisted. There is no recovery, only reissue.
+- **The prefix is stored in clear text on purpose**: it's the O(1) lookup
   index. A database leak reveals which prefixes exist, never the secrets.
 - **Timing is equalized.** The hash is compared in constant time, and the
   secret is checked before expiry, so an expired key costs the same as an
@@ -219,17 +219,17 @@ tenant. Only those layers insert it, so a handler can trust it.
   you can revoke one without disturbing the others; prefer short `expires_at`
   windows for temporary access.
 - **Disambiguation from JWTs:** the backend treats a Bearer value as an API key
-  only when its first dot-segment is exactly 8 chars — so API keys and
+  only when its first dot-segment is exactly 8 chars. So API keys and
   [JWTs](auth-jwt.md) can share the `Authorization: Bearer` header.
 
 ---
 
 ## See also
 
-- [Auth backends](auth-backends.md) — the chain `ApiKeyBackend` plugs into, and
+- [Auth backends](auth-backends.md): the chain `ApiKeyBackend` plugs into, and
   the `CurrentUser` extractor + `require_auth`/`require_perm` middleware.
-- [HMAC request signing](auth-hmac.md) — for machine callers that need
+- [HMAC request signing](auth-hmac.md): for machine callers that need
   per-request integrity, not just a bearer credential.
-- [Passwords](auth-passwords.md) — the same hash-don't-store discipline for human
+- [Passwords](auth-passwords.md): the same hash-don't-store discipline for human
   logins.
-- [JWT](auth-jwt.md) — short-lived stateless tokens, the other machine option.
+- [JWT](auth-jwt.md): short-lived stateless tokens, the other machine option.

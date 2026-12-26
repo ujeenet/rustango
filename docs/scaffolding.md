@@ -2,10 +2,10 @@
 
 **Rustango** has two layers of code generation, so you rarely wire boilerplate by hand:
 
-1. **The project generator** — `cargo rustango new` creates a whole new project from a template.
-2. **In-project generators** — `manage startapp` and the `manage make:*` family add apps, views, serializers, jobs, and more inside an existing project.
+1. **The project generator**: `cargo rustango new` creates a whole new project from a template.
+2. **In-project generators**: `manage startapp` and the `manage make:*` family add apps, views, serializers, jobs, and more inside an existing project.
 
-[![`cargo rustango new` scaffolds a complete, ready-to-run project — Cargo manifest, config tiers, Docker, migrations, and src — in one command](img/scaffolding.png)](img/scaffolding.png)
+[![`cargo rustango new` scaffolds a complete, ready-to-run project (Cargo manifest, config tiers, Docker, migrations, and src) in one command](img/scaffolding.png)](img/scaffolding.png)
 
 ## Table of contents
 
@@ -34,13 +34,13 @@ That puts a `cargo-rustango` binary on your `PATH`; Cargo then exposes it as `ca
 
 That is almost always what you want, and it is why the install command above is unpinned: the newest generator writes the newest pin, and the two cannot drift apart.
 
-It is worth knowing when you deliberately want an older release — to match a project already on it, or to reproduce a report. Pin the generator, not the project:
+It is worth knowing when you deliberately want an older release, to match a project already on it, or to reproduce a report. Pin the generator, not the project:
 
 ```sh
 cargo install cargo-rustango --version 0.99.1
 ```
 
-Check which one you have with `cargo rustango --version`. Upgrading later is the same command with `--force`, and it only affects projects you generate afterwards — an existing project's pin is a line in its own `Cargo.toml`, which you edit yourself.
+Check which one you have with `cargo rustango --version`. Upgrading later is the same command with `--force`, and it only affects projects you generate afterwards. An existing project's pin is a line in its own `Cargo.toml`, which you edit yourself.
 
 ---
 
@@ -52,13 +52,13 @@ cargo rustango new <name> [--template api|fullstack|tenant]
                           [--features <list>]
 ```
 
-- **`<name>`** — the project (and crate) name. It must be a valid Cargo crate name (`[A-Za-z_][A-Za-z0-9_-]*`), and the target directory must not already exist.
-- **`--template` / `-t`** — which starter to scaffold (default: **fullstack**).
-- **`--backend` / `-b`** — which database the project runs on (default: **postgres**). `mariadb` builds with the `mysql` driver and runs a MariaDB dev server; a MariaDB project stays on migrations engine v1 (`makemigrations`, `migrate`), as engine v2 needs MySQL 8.0.16+.
-- **`--features` / `-F`** — extra **Rustango** features, comma- or space-separated.
-- **`--alias rgo`** — name the dependency `rgo` instead of `rustango` (see [A shorter name](#a-shorter-name-rgo)).
-- **`--interactive` / `-i`** — pick from menus instead. A bare `cargo rustango new` on a terminal does the same.
-- **`--help` / `-h`**, **`--version`** — usage and version.
+- **`<name>`**: the project (and crate) name. It must be a valid Cargo crate name (`[A-Za-z_][A-Za-z0-9_-]*`), and the target directory must not already exist.
+- **`--template` / `-t`**: which starter to scaffold (default: **fullstack**).
+- **`--backend` / `-b`**: which database the project runs on (default: **postgres**). `mariadb` builds with the `mysql` driver and runs a MariaDB dev server; a MariaDB project stays on migrations engine v1 (`makemigrations`, `migrate`), as engine v2 needs MySQL 8.0.16+.
+- **`--features` / `-F`**: extra **Rustango** features, comma- or space-separated.
+- **`--alias rgo`**: name the dependency `rgo` instead of `rustango` (see [A shorter name](#a-shorter-name-rgo)).
+- **`--interactive` / `-i`**: pick from menus instead. A bare `cargo rustango new` on a terminal does the same.
+- **`--help` / `-h`**, **`--version`**: usage and version.
 
 Run it with no arguments and it asks:
 
@@ -92,7 +92,7 @@ Run it with no arguments and it asks:
   Create it? [Y/n]
 ```
 
-The wizard sets exactly the fields the flags set and prints the equivalent command line before it writes anything — so using it once teaches the flags, and there is only one code path deciding what a project contains. Off a terminal (a script, a CI job) it fails with a message instead of waiting for an answer nobody is there to give.
+The wizard sets exactly the fields the flags set and prints the equivalent command line before it writes anything. So using it once teaches the flags, and there is only one code path deciding what a project contains. Off a terminal (a script, a CI job) it fails with a message instead of waiting for an answer nobody is there to give.
 
 ### The three templates
 
@@ -119,7 +119,7 @@ cargo rustango new edge --backend sqlite
 cargo rustango new shop --backend mysql
 ```
 
-`--backend` decides what `cargo run` uses, and shapes the whole project to match — the `DB_*` lines in `.env.example`, the services in `docker-compose.yml`, the `[database]` section in the dev tier, and the README's run instructions. Pick `sqlite` and there is no database service at all: it is a file beside the project, created by the first `cargo run -- dbmigrate apply`.
+`--backend` decides what `cargo run` uses, and shapes the whole project to match: the `DB_*` lines in `.env.example`, the services in `docker-compose.yml`, the `[database]` section in the dev tier, and the README's run instructions. Pick `sqlite` and there is no database service at all: it is a file beside the project, created by the first `cargo run -- dbmigrate apply`.
 
 All three backends stay wired up in the generated `[features]`, so the other two remain one flag away:
 
@@ -155,7 +155,7 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 
 With `csrf`, the generated `main.rs` calls `.with_csrf()`, which covers every route: a Bearer or JSON client without a CSRF cookie gets `403`. Replace it with `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (your API prefix) so those calls need no token. See [Security](security.md#protecting-against-csrf).
 
-`--features tenancy` alone picks `--template tenant`; with another template it is refused, because only the tenant `main.rs` serves tenancy. `cargo rustango new --help` prints this list. Backends are **not** valid here — pass `--backend` instead; naming one as a feature is refused, because it would pin that backend on for good, out of reach of the project's `[features]` switch.
+`--features tenancy` alone picks `--template tenant`; with another template it is refused, because only the tenant `main.rs` serves tenancy. `cargo rustango new --help` prints this list. Backends are **not** valid here. Pass `--backend` instead. Naming one as a feature is refused, because it would pin that backend on for good, out of reach of the project's `[features]` switch.
 
 ### A shorter name: `rgo`
 
@@ -222,7 +222,7 @@ Every template writes a self-contained Cargo project:
 
 ### One binary for everything
 
-`src/main.rs` is the only entrypoint. It boots the HTTP server **and** dispatches every `manage` verb — there is no separate manage script or `src/bin/manage.rs`. The modules live in the library target (`src/lib.rs`), so `main.rs` reaches them by crate name, and so can a worker binary under `src/bin/`. The api template's `main.rs`, trimmed:
+`src/main.rs` is the only entrypoint. It boots the HTTP server **and** dispatches every `manage` verb. There is no separate manage script or `src/bin/manage.rs`. The modules live in the library target (`src/lib.rs`), so `main.rs` reaches them by crate name, and so can a worker binary under `src/bin/`. The api template's `main.rs`, trimmed:
 
 ```rust
 use myapp::urls;
@@ -250,9 +250,9 @@ engine v1 (`makemigrations`, `migrate`), as engine v2 needs MySQL 8.0.16+.
 
 How the templates differ inside `main.rs` / `urls.rs`:
 
-- **api** — no admin; `urls::api()` simply aggregates your own routes.
-- **fullstack** — same `urls.rs`, plus `admin_prefix(&settings)` and an `admin_router(pool, &settings)` helper that `main.rs` mounts with `Cli::try_nest_with(urls::admin_prefix(&settings), …)`, built from the server's pool. The prefix is `[admin] url_prefix` (or `[routes] admin_url`), else `/admin`. `main.rs` loads the settings once and passes them to the `Cli` with `with_loaded_settings`. It takes `rustango::sql::Pool`, so it names no driver, and sits behind a login: create the account with `cargo run -- create-admin <username> --superuser` (see [getting started, Step 11](getting-started.md#step-11-turn-on-the-auto-admin)).
-- **tenant** — `main.rs` adds `.tenancy()`, serving the operator console at the apex domain and each tenant under its own subdomain, and `.with_tenant_provisioning("migrations")` for the console's **New tenant** and **Database servers** pages (delete it to turn them off; saving a server needs `RUSTANGO_SECRET_KEY`). The first `cargo run -- dbmigrate apply` migrates the registry and the framework's tables, then every tenant; no extra setup.
+- **api**: no admin; `urls::api()` simply aggregates your own routes.
+- **fullstack**: same `urls.rs`, plus `admin_prefix(&settings)` and an `admin_router(pool, &settings)` helper that `main.rs` mounts with `Cli::try_nest_with(urls::admin_prefix(&settings), …)`, built from the server's pool. The prefix is `[admin] url_prefix` (or `[routes] admin_url`), else `/admin`. `main.rs` loads the settings once and passes them to the `Cli` with `with_loaded_settings`. It takes `rustango::sql::Pool`, so it names no driver, and sits behind a login: create the account with `cargo run -- create-admin <username> --superuser` (see [getting started, Step 11](getting-started.md#step-11-turn-on-the-auto-admin)).
+- **tenant**: `main.rs` adds `.tenancy()`, serving the operator console at the apex domain and each tenant under its own subdomain, and `.with_tenant_provisioning("migrations")` for the console's **New tenant** and **Database servers** pages (delete it to turn them off; saving a server needs `RUSTANGO_SECRET_KEY`). The first `cargo run -- dbmigrate apply` migrates the registry and the framework's tables, then every tenant; no extra setup.
 
 ### Layered configuration
 
@@ -297,12 +297,12 @@ Scaffold a self-contained module of related models, views, and routes:
 cargo run -- startapp blog
 ```
 
-It writes `src/blog/` containing `mod.rs`, `models.rs` (a starter model named after the singularized app — `blog` → `Blog`), `views.rs`, `urls.rs`, and `tests.rs`, then declares the module in `src/lib.rs` (`pub mod blog;`; `mod blog;` in `src/main.rs` on a project without a `lib.rs`) and merges its routes into `urls::api()`. It then prints the next steps in your engine's verbs: `dbmigrate make` and `dbmigrate apply` on engine v2, `makemigrations` and `migrate` on engine v1.
+It writes `src/blog/` containing `mod.rs`, `models.rs` (a starter model named after the singularized app, so `blog` → `Blog`), `views.rs`, `urls.rs`, and `tests.rs`, then declares the module in `src/lib.rs` (`pub mod blog;`; `mod blog;` in `src/main.rs` on a project without a `lib.rs`) and merges its routes into `urls::api()`. It then prints the next steps in your engine's verbs: `dbmigrate make` and `dbmigrate apply` on engine v2, `makemigrations` and `migrate` on engine v1.
 
 Options:
 
-- **`--into <dir>`** — scaffold under `src/<dir>/` instead (`--into apps` writes `src/apps/blog/`); it prints the parent `mod` and `urls.rs` lines to add.
-- **`--with-manage-bin`** — also emit a `src/bin/manage.rs` (for layouts that prefer a separate manage binary).
+- **`--into <dir>`**: scaffold under `src/<dir>/` instead (`--into apps` writes `src/apps/blog/`); it prints the parent `mod` and `urls.rs` lines to add.
+- **`--with-manage-bin`**: also emit a `src/bin/manage.rs` (for layouts that prefer a separate manage binary).
 
 ---
 
@@ -312,7 +312,7 @@ Inside a project, the `make:*` verbs scaffold one file at a time. The full per-f
 
 | Command | Generates |
 |---|---|
-| `make:viewset <Name> [--model <M>]` | A CRUD ViewSet — the six REST routes over one model |
+| `make:viewset <Name> [--model <M>]` | A CRUD ViewSet: the six REST routes over one model |
 | `make:serializer <Name> [--model <M>]` | A serializer for request/response shaping |
 | `make:api_routes <app>` | An API route aggregator for an app |
 | `make:form <Name>` | An HTML form with validation |

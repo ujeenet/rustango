@@ -4,10 +4,10 @@ Patterns for the **Rustango** ORM beyond the basics. Most examples assume you al
 
 > **Watch the demo:** [ORM basics in 10 minutes](https://www.youtube.com/watch?v=a9NGnQnMP3U): models with validations, an index and a UUID key, migrations, queries, related rows and prefetch, aggregates, updates and a transaction.
 
-[![Type-checked ORM queries: chained filters, ordering, limits, and aggregation — all without raw SQL](img/orm.png)](img/orm.png)
+[![Type-checked ORM queries: chained filters, ordering, limits, and aggregation, all without raw SQL](img/orm.png)](img/orm.png)
 
 > **Source:** `rustango::sql` (`QuerySet`, the `Q!` macro / `query::Q` builder) and the
-> `#[derive(Model)]` query API — always compiled; pick a backend feature
+> `#[derive(Model)]` query API: always compiled; pick a backend feature
 > (`postgres` / `mysql` / `sqlite`).
 >
 > **Runnable version:** the patterns here run in the tested
@@ -16,22 +16,22 @@ Patterns for the **Rustango** ORM beyond the basics. Most examples assume you al
 > **New to a term here?** The [glossary](glossary.md) defines *model*, *queryset*,
 > *pool*, and *migration* in plain language.
 
-A few Rust terms recur throughout. `&pool` is a shared reference to a database connection pool — here a `rustango::sql::Pool`, the multi-backend enum that `fetch`, `count` and the writers (`save`, `insert`, `delete`) take. The `_on` methods take any `SqlExecutor`: that `&pool`, a held connection or an open transaction. `sql::Pool` has no `begin()`; its transaction entry points are `transaction_pool` and `atomic`. `.await` runs an async call and waits for the result. `Option<T>` is a value that may be present (`Some`) or absent (`None`) — Rust's null. `Result` is success-or-error; the trailing `?` on a call returns early on error. `Auto<i64>` is an auto-incrementing primary key that's either `Set` (loaded from the DB) or `Unset` (not yet inserted).
+A few Rust terms recur throughout. `&pool` is a shared reference to a database connection pool. Here it is a `rustango::sql::Pool`, the multi-backend enum that `fetch`, `count` and the writers (`save`, `insert`, `delete`) take. The `_on` methods take any `SqlExecutor`: that `&pool`, a held connection or an open transaction. `sql::Pool` has no `begin()`; its transaction entry points are `transaction_pool` and `atomic`. `.await` runs an async call and waits for the result. `Option<T>` is a value that may be present (`Some`) or absent (`None`). It is Rust's version of null. `Result` is success-or-error; the trailing `?` on a call returns early on error. `Auto<i64>` is an auto-incrementing primary key that's either `Set` (loaded from the DB) or `Unset` (not yet inserted).
 
 ## Recent additions
 
 Recent releases added a batch of features that aren't yet woven into every section below. Quick pointers:
 
-- **`Q!` macro + `query::Q` runtime builder** — compile-time-safe filters. `User::objects().where_(Q!(User.email__icontains = "alice"))` fails to build on a typo'd field name. Runtime-composable variant for admin filter chips: `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
-- **Totals over a formula and per month** — `sum(Sale::price.f() * Sale::qty)`, `bucket(Sale::placed_at.f(), DateKind::Month)`. See [Totals over a formula](#totals-over-a-formula) and [Sales per month](#sales-per-month-date-buckets).
-- **`.distinct_on(&["author"])`** — PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
-- **`bulk_upsert(rows, unique_fields, update_fields, &pool)`** — insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
-- **`explain_pool()`** — tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
-- **DB function library** — `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Per-dialect emission with clear errors where SQLite lacks the function.
-- **Field types** — `rust_decimal::Decimal` (PG/MySQL native, SQLite via Decode shim), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) now accepted by `#[derive(Model)]` (v0.42).
-- **`ModelForm::prepare_save()` / `PreparedSave`** (v0.42) — validate now, mutate the prepared write set, commit when ready.
-- **`#[rustango(unique_when(columns = "...", condition = "..."))]`** — partial unique constraints. "Unique email per non-deleted row" / "Unique slug per tenant".
-- **`manage dbmigrate make --merge`** — a merge file over two leaves of the migration graph. See [Migrations engine v2](migrations-v2.md#flags).
+- **`Q!` macro + `query::Q` runtime builder**: compile-time-safe filters. `User::objects().where_(Q!(User.email__icontains = "alice"))` fails to build on a typo'd field name. Runtime-composable variant for admin filter chips: `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
+- **Totals over a formula and per month**: `sum(Sale::price.f() * Sale::qty)`, `bucket(Sale::placed_at.f(), DateKind::Month)`. See [Totals over a formula](#totals-over-a-formula) and [Sales per month](#sales-per-month-date-buckets).
+- **`.distinct_on(&["author"])`**: PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
+- **`bulk_upsert(rows, unique_fields, update_fields, &pool)`**: insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
+- **`explain_pool()`**: tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
+- **DB function library**: `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Per-dialect emission with clear errors where SQLite lacks the function.
+- **Field types**: `rust_decimal::Decimal` (PG/MySQL native, SQLite via Decode shim), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) now accepted by `#[derive(Model)]` (v0.42).
+- **`ModelForm::prepare_save()` / `PreparedSave`** (v0.42): validate now, mutate the prepared write set, commit when ready.
+- **`#[rustango(unique_when(columns = "...", condition = "..."))]`**: partial unique constraints. "Unique email per non-deleted row" / "Unique slug per tenant".
+- **`manage dbmigrate make --merge`**: a merge file over two leaves of the migration graph. See [Migrations engine v2](migrations-v2.md#flags).
 
 The CHANGELOG carries the full ticket index for each release.
 
@@ -67,8 +67,8 @@ The CHANGELOG carries the full ticket index for each release.
 
 The ORM has two flavours, and both stay supported.
 
-- **Strict** — typed column constants such as `Post::status`. The compiler checks the field, the value type and the model. Use it in app code; this guide shows it first.
-- **Relaxed** — field names as strings such as `"status"`. They are checked when the queryset compiles (`.compile()` or the first fetch) and fail with `QueryError::UnknownField`. Use it where the field is only known at run time: admin, generic CRUD, filters and sorts from a request.
+- **Strict**: typed column constants such as `Post::status`. The compiler checks the field, the value type and the model. Use it in app code; this guide shows it first.
+- **Relaxed**: field names as strings such as `"status"`. They are checked when the queryset compiles (`.compile()` or the first fetch) and fail with `QueryError::UnknownField`. Use it where the field is only known at run time: admin, generic CRUD, filters and sorts from a request.
 
 | Task | Strict (checked at build time) | Relaxed (checked at `.compile()`) |
 |---|---|---|
@@ -256,7 +256,7 @@ Post::objects()
     .fetch(&pool).await?;
 ```
 
-The trade-off: adjacency in the result rows mirrors PK adjacency, so it's not "uniformly random" in the strict sense — but it's free of the full-table-scan cost.
+The trade-off: adjacency in the result rows mirrors PK adjacency, so it's not "uniformly random" in the strict sense. But it is free of the full-table-scan cost.
 
 ### Pagination
 
@@ -301,15 +301,15 @@ let by_isbn: HashMap<String, Book> = Book::objects()
     .await?;
 ```
 
-Composes with prior `.where_()` filters — the `IN`-list AND-joins with the existing WHERE. Empty `ids` short-circuits with an empty map (no SQL is issued). The closure handles `Auto<T>` / `ForeignKey<T, K>` unwrap explicitly, giving callers control over how the key materializes.
+Composes with prior `.where_()` filters: the `IN`-list AND-joins with the existing WHERE. Empty `ids` short-circuits with an empty map (no SQL is issued). The closure handles `Auto<T>` / `ForeignKey<T, K>` unwrap explicitly, giving callers control over how the key materializes.
 
-Tenant-scoped sibling: `in_bulk_on(column, ids, extract, &executor)` takes any `SqlExecutor` — pair with `tenant.conn().await?` for schema-mode tenants.
+Tenant-scoped sibling: `in_bulk_on(column, ids, extract, &executor)` takes any `SqlExecutor`. Pair it with `tenant.conn().await?` for schema-mode tenants.
 
 A statement holds at most 65535 binds (32766 on SQLite). `in_bulk`, `find_many`, `destroy` and prefetches given a pool split a long key list over several statements. Where a list cannot be split, the call returns `ExecError::InListUnsplittable { table, keys, max }`, with `max` the binds left. That happens for an `IN` list in a `QuerySet` filter that goes past the cap, for a prefetch or `in_bulk` whose limit or offset would apply per batch, and for `in_bulk_on` with more keys than one list holds, since one executor runs one statement. The statement is not sent. Run it on a pool, or send fewer keys.
 
 ### Locking rows for update
 
-Lock the rows you select so no other transaction can change them until you commit — the standard way to claim work or prevent lost updates. Call `.select_for_update()`; it appends `SELECT … FOR UPDATE` (or a variant) and the lock lasts for the surrounding transaction.
+Lock the rows you select so no other transaction can change them until you commit. This is the standard way to claim work or prevent lost updates. Call `.select_for_update()`; it appends `SELECT … FOR UPDATE` (or a variant) and the lock lasts for the surrounding transaction.
 
 ```rust
 // Canonical "claim next available row" pattern. Worker A grabs the
@@ -327,13 +327,13 @@ let claim: Vec<Job> = Job::objects()
 tx.commit().await?;
 ```
 
-**Builder methods** — chain to opt in:
+**Builder methods**: chain them to opt in:
 
-- `.select_for_update()` — plain `FOR UPDATE`.
-- `.skip_locked()` — append `SKIP LOCKED`; rows held by another tx are silently filtered out instead of blocking.
-- `.nowait()` — append `NOWAIT`; surface a driver error immediately if any matching row is locked. Mutually exclusive with `skip_locked` (writer picks the more permissive `SKIP LOCKED` if both are set).
-- `.no_key()` — emit `FOR NO KEY UPDATE` instead (PG 9.3+). Weaker lock that doesn't block writers touching only non-key columns.
-- `.of(&["table_or_alias", …])` — restrict the lock to specific tables when the query JOINs.
+- `.select_for_update()`: plain `FOR UPDATE`.
+- `.skip_locked()`: append `SKIP LOCKED`; rows held by another tx are silently filtered out instead of blocking.
+- `.nowait()`: append `NOWAIT`; surface a driver error immediately if any matching row is locked. Mutually exclusive with `skip_locked` (writer picks the more permissive `SKIP LOCKED` if both are set).
+- `.no_key()`: emit `FOR NO KEY UPDATE` instead (PG 9.3+). Weaker lock that doesn't block writers touching only non-key columns.
+- `.of(&["table_or_alias", …])`: restrict the lock to specific tables when the query JOINs.
 
 Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prior `.select_for_update()` implicitly enables the lock.
 
@@ -341,8 +341,8 @@ Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prio
 
 | Dialect | Behaviour |
 |---|---|
-| PostgreSQL | Full support — every flag emits its native syntax. |
-| MySQL 8.0.1+ | Supports everything except `NO KEY` — that flag falls back to plain `FOR UPDATE` (the stricter lock). |
+| PostgreSQL | Full support: every flag emits its native syntax. |
+| MySQL 8.0.1+ | Supports everything except `NO KEY`. That flag falls back to plain `FOR UPDATE` (the stricter lock). |
 | SQLite | No row-level lock syntax; the writer emits no clause. Open the transaction with `rustango::sql::write_transaction(&pool)`: it takes the database write lock at `BEGIN`, so a second worker waits and then sees the claimed row. A `transaction_pool` one locks nothing until it writes, and the second writer fails with `SQLITE_BUSY`. An `atomic` block does the same: its outermost SQLite block starts with `BEGIN IMMEDIATE`. |
 
 **Must run inside a transaction.** `FOR UPDATE` outside a tx is a no-op on PostgreSQL (the implicit single-statement tx releases the lock immediately) and an error on MySQL. Open it with `rustango::sql::write_transaction(&pool)` and read with `.fetch_on(&mut tx)`; that works on every backend.
@@ -400,7 +400,7 @@ let inbox: Vec<Post> = Post::objects()
 | `.intersection(other)` | `INTERSECT` | Rows in BOTH querysets |
 | `.difference(other)` | `EXCEPT` | Rows in first queryset but NOT others |
 
-Every method takes `QuerySet<T>` — both branches must target the same model `T`, so the column shape matches by construction (verified at compile time by Rust's generics). Calls accumulate; mixing operators in one chain is allowed (`a.union(b).intersection(c)` evaluates left-to-right on every backend, as `(a ∪ b) ∩ c`).
+Every method takes `QuerySet<T>`. Both branches must target the same model `T`, so the column shape matches by construction (verified at compile time by Rust's generics). Calls accumulate; mixing operators in one chain is allowed (`a.union(b).intersection(c)` evaluates left-to-right on every backend, as `(a ∪ b) ∩ c`).
 
 **Outer modifiers apply to the merged result**:
 
@@ -421,7 +421,7 @@ let mixed = qs_a
     .fetch(&pool).await?;
 ```
 
-**Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time — there's no client-side gate.
+**Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time. There is no client-side gate.
 
 **Filter each queryset before you combine them.** After a set operation you can still sort, limit, skip, lock, or call `.none()`: these work on the merged rows. A filter, a join, `.distinct()`, `.select_related(..)`, `.with_trashed()` or a scope change is an error, `QueryError::AfterSetOperation`, because it would reach only the first queryset. `.find(..)`, `.contains_pk(..)` and `.in_bulk(..)` add a filter themselves, so they fail too. So does a prefetch whose child queryset is a set operation. `.earliest(..)` and `.latest(..)` work on a column that cannot be NULL.
 
@@ -474,15 +474,15 @@ while let Some(post) = iter.next_row(&pool).await? {
 }
 ```
 
-**Set an `order_by`.** `OFFSET` against a query with no stable sort returns unpredictable rows across chunks — typically `.order_by(&[("pk", false)])` so each chunk picks up cleanly. The method doesn't enforce ordering (some queries legitimately want no sort, e.g. a one-shot drain), but unsorted iteration is a footgun.
+**Set an `order_by`.** `OFFSET` against a query with no stable sort returns unpredictable rows across chunks. Typically you use `.order_by(&[("pk", false)])` so each chunk picks up cleanly. The method doesn't enforce ordering (some queries legitimately want no sort, e.g. a one-shot drain), but unsorted iteration is a footgun.
 
-**Trade-off vs server-side cursors.** This is a simple LIMIT/OFFSET chunker. On a btree-indexed sort column, PostgreSQL scans the first N rows before returning the (N+1)th — so deep pagination is `O(n²)` total work. For a 10M-row drain this matters; for 100k rows it usually doesn't. The chunker wins on portability (works on all backends with no transaction overhead) and simplicity (no cursor lifecycle management). For truly streaming reads on PG, drop into raw sqlx on a held connection (`pool.acquire()`, then `sqlx::query(...).fetch(...)` on the Postgres arm of `conn.conn()`) — the extended protocol streams from the server without offset reseek.
+**Trade-off vs server-side cursors.** This is a simple LIMIT/OFFSET chunker. On a btree-indexed sort column, PostgreSQL scans the first N rows before returning the (N+1)th, so deep pagination is `O(n²)` total work. For a 10M-row drain this matters; for 100k rows it usually doesn't. The chunker wins on portability (works on all backends with no transaction overhead) and simplicity (no cursor lifecycle management). For truly streaming reads on PG, drop into raw sqlx on a held connection (`pool.acquire()`, then `sqlx::query(...).fetch(...)` on the Postgres arm of `conn.conn()`). There the extended protocol streams from the server without offset reseek.
 
 **Mixing `next_chunk` and `next_row` on the same iterator is safe.** The internal `VecDeque` buffer drains in row order before any new DB fetch, so `next_chunk` after a partial `next_row` drain yields the remaining buffered rows first, then continues with fresh chunks.
 
 Both `.rows_seen()` (cumulative count) and `.is_exhausted()` (post-drain flag) are available for progress reporting and termination checks.
 
-**Concurrent-write hazard.** Each chunk is a separate query, so rows inserted/deleted between chunks can be skipped or duplicated (the classic OFFSET-pagination "windowing" problem). For read-only / append-only tables — the typical export use case — this isn't a concern. For tables being written concurrently, run the loop inside an `atomic` block on the same pool: each chunk then runs on the block's transaction and pages by primary key (see below). With a `transaction_pool` handle, which `ChunkedIter` cannot take, hand-roll the chunked SELECT against the tx instead:
+**Concurrent-write hazard.** Each chunk is a separate query, so rows inserted/deleted between chunks can be skipped or duplicated (the classic OFFSET-pagination "windowing" problem). For read-only / append-only tables (the typical export use case) this isn't a concern. For tables being written concurrently, run the loop inside an `atomic` block on the same pool: each chunk then runs on the block's transaction and pages by primary key (see below). With a `transaction_pool` handle, which `ChunkedIter` cannot take, hand-roll the chunked SELECT against the tx instead:
 
 ```rust
 let mut tx = rustango::sql::transaction_pool(&pool).await?;
@@ -512,8 +512,8 @@ tx.commit().await?;
 
 **Outside a block `select_for_update()` doesn't propagate across chunks.** Row locks are released at the end of each chunk's implicit transaction. For a locked drain on a `transaction_pool` handle you have two paths, each with a trade-off:
 
-- **Whole-result `.fetch_on(&mut tx)`** — single round trip, full `Vec<T>` in memory. Fine when the result fits.
-- **Hand-rolled LIMIT/OFFSET inside the tx** — same shape as the snapshot-isolation snippet above; chunks stay streamed but you're outside the `ChunkedIter` API.
+- **Whole-result `.fetch_on(&mut tx)`**: single round trip, full `Vec<T>` in memory. Fine when the result fits.
+- **Hand-rolled LIMIT/OFFSET inside the tx**: same shape as the snapshot-isolation snippet above; chunks stay streamed but you're outside the `ChunkedIter` API.
 
 **`chunk_size` must be > 0.** Zero or negative values panic. Pick a value that fits your row-size budget (`2000` is a good start; reasonable for narrow rows, lower for wide TEXT/JSONB columns).
 
@@ -546,7 +546,7 @@ let ids: Vec<i64> = Post::objects()
     .fetch::<i64>(&pool).await?;
 ```
 
-**Three builders, one IR.** All three set `SelectQuery::projection` to the validated column list — the SQL is identical across the three terminal shapes; only the row-decode differs:
+**Three builders, one IR.** All three set `SelectQuery::projection` to the validated column list. The SQL is identical across the three terminal shapes; only the row-decode differs:
 
 | Builder | SQL shape | Returns |
 |---|---|---|
@@ -554,15 +554,15 @@ let ids: Vec<i64> = Post::objects()
 | `.values_list(&[cols])` | `SELECT col1, col2 FROM …` | `Vec<Vec<SqlValue>>` (ordered by `cols`) |
 | `.values_list_flat(col)` | `SELECT col FROM …` | `Vec<U>` (typed, via `fetch::<U>(...)`) |
 
-**Works with the rest of the query chain.** `.where_()`, `.filter()`, `.order_by()`, `.limit()`, `.offset()`, and the set operators (`.union()` / `.intersection()` / `.difference()`) — every method called BEFORE `.values_*` carries through. The values builders are terminal (nothing chains after them), so set the query shape first, then fetch. A set operation ordered by a column the projection leaves out also compares that column, then drops it from the rows.
+**Works with the rest of the query chain.** `.where_()`, `.filter()`, `.order_by()`, `.limit()`, `.offset()`, and the set operators (`.union()` / `.intersection()` / `.difference()`): every method called BEFORE `.values_*` carries through. The values builders are terminal (nothing chains after them), so set the query shape first, then fetch. A set operation ordered by a column the projection leaves out also compares that column, then drops it from the rows.
 
 **Validation at `.compile()` / `.fetch()` time:**
 - Empty column list (`.values_dict(&[])`) → [`QueryError::EmptyValuesProjection`].
 - Typo'd column name (`.values_dict(&["nope"])`) → [`QueryError::UnknownField`].
 
-**Tri-dialect: identical projection emission across PG / MySQL / SQLite** (only the identifier quoting differs). For `.values_list_flat::<U>(...)`, `U` must implement sqlx's `Decode + Type` on every backend the binary targets — common picks (`i64`, `i32`, `String`, `bool`, `f64`) work universally.
+**Tri-dialect: identical projection emission across PG / MySQL / SQLite** (only the identifier quoting differs). For `.values_list_flat::<U>(...)`, `U` must implement sqlx's `Decode + Type` on every backend the binary targets. Common picks (`i64`, `i32`, `String`, `bool`, `f64`) work universally.
 
-**Why not change the existing `.values()` to do pure projection?** `QuerySet::values(cols)` already promotes to [`AggregateBuilder`] for the GROUP BY auto-inference path. Renaming would break ~20 existing call sites. The new `.values_dict()` / `.values_list()` / `.values_list_flat()` chain methods sit alongside, leaving the aggregate path untouched. The pre-existing `QueryError::ValuesRequiresAggregate` error still fires for `.values(cols).compile()` without a subsequent `.annotate(...)` — its message now points callers at the new pure-projection methods.
+**Why not change the existing `.values()` to do pure projection?** `QuerySet::values(cols)` already promotes to [`AggregateBuilder`] for the GROUP BY auto-inference path. Renaming would break ~20 existing call sites. The new `.values_dict()` / `.values_list()` / `.values_list_flat()` chain methods sit alongside, leaving the aggregate path untouched. The pre-existing `QueryError::ValuesRequiresAggregate` error still fires for `.values(cols).compile()` without a subsequent `.annotate(...)`. Its message now points callers at the new pure-projection methods.
 
 ### Including or excluding columns
 
@@ -582,11 +582,11 @@ let rows: Vec<HashMap<String, SqlValue>> = Post::objects()
     .fetch(&pool).await?;
 ```
 
-**Semantics**: `.only(&[cols])` is a synonym for `.values_dict(cols)` — same IR, same return shape, separate entry point that reads better at the call site. `.defer(&[cols])` computes the complement against the model schema (every scalar column on the model EXCEPT the listed ones) and routes to the same path.
+**Semantics**: `.only(&[cols])` is a synonym for `.values_dict(cols)`: same IR, same return shape, separate entry point that reads better at the call site. `.defer(&[cols])` computes the complement against the model schema (every scalar column on the model EXCEPT the listed ones) and routes to the same path.
 
-**Caveat — you do not get model structs back.** `.only()` / `.defer()` return `Vec<HashMap<String, SqlValue>>` (or `Vec<Vec<SqlValue>>` if you swap in `.values_list(...)` instead), not partially-filled `Post` values, and nothing lazy-loads the columns you left out. Typed partial-row decode is queued for a future slice.
+**Caveat: you do not get model structs back.** `.only()` / `.defer()` return `Vec<HashMap<String, SqlValue>>` (or `Vec<Vec<SqlValue>>` if you swap in `.values_list(...)` instead), not partially-filled `Post` values, and nothing lazy-loads the columns you left out. Typed partial-row decode is queued for a future slice.
 
-**Typo-safety**: `.defer(&["nope_col"])` surfaces `QueryError::UnknownField` at `.compile()` time — the typo doesn't silently turn into "project all columns." `.only(&[])` surfaces `QueryError::EmptyValuesProjection`; `.defer(&[])` is a semantic no-op (projects every column).
+**Typo-safety**: `.defer(&["nope_col"])` surfaces `QueryError::UnknownField` at `.compile()` time. The typo doesn't silently turn into "project all columns." `.only(&[])` surfaces `QueryError::EmptyValuesProjection`; `.defer(&[])` is a semantic no-op (projects every column).
 
 ### Matching with regular expressions
 
@@ -624,22 +624,22 @@ User::objects()
 | MySQL | `` `col` REGEXP CONCAT('(?-i)', ?) `` / `NOT REGEXP` | `` `col` REGEXP CONCAT('(?i)', ?) `` / `NOT REGEXP` | Inline ICU/PCRE flag, whatever the collation |
 | SQLite | `"col" REGEXP ?` / `"col" NOT REGEXP ?` | `"col" REGEXP ('(?i)' \|\| ?)` / `NOT REGEXP` | Needs the `regexp` user-function loaded on the connection |
 
-**SQLite requires a registered `regexp` user-function** — it's not built in. sqlx-sqlite 0.8 does **not** register one by default. Two paths to enable it:
+**SQLite requires a registered `regexp` user-function**: it's not built in. sqlx-sqlite 0.8 does **not** register one by default. Two paths to enable it:
 
-1. **Easy** — enable sqlx-sqlite's `regexp` cargo feature, then opt the connection in:
+1. **Easy**: enable sqlx-sqlite's `regexp` cargo feature, then opt the connection in:
    ```rust
    use sqlx::sqlite::SqliteConnectOptions;
    let opts = SqliteConnectOptions::new()
        .filename("app.db")
        .with_regexp();  // gated on sqlx-sqlite/regexp
    ```
-2. **Manual** — register a Rust closure via `SqliteConnection::lock_handle()` + raw FFI (`sqlite3_create_function_v2`).
+2. **Manual**: register a Rust closure via `SqliteConnection::lock_handle()` + raw FFI (`sqlite3_create_function_v2`).
 
-Without one, the query emits valid `REGEXP` SQL that SQLite rejects at execution with `no such function: regexp` (parser-clean — `tests/regex_sqlite_live.rs` pins this).
+Without one, the query emits valid `REGEXP` SQL that SQLite rejects at execution with `no such function: regexp` (it parses fine; `tests/regex_sqlite_live.rs` pins this).
 
-**Pattern dialect differs across backends.** PostgreSQL uses POSIX extended regex; MySQL uses ICU-based regex with its own flavor; SQLite delegates to whatever the user-function implements (typically Rust's `regex` crate). Patterns that lean on dialect-specific syntax (e.g. PG's `\m` / `\M` word boundaries) don't round-trip — stick to the portable subset (`^`, `$`, `.`, `*`, `+`, `?`, `[...]`, `()`, `|`) if the same model is queried from multiple backends.
+**Pattern dialect differs across backends.** PostgreSQL uses POSIX extended regex; MySQL uses ICU-based regex with its own flavor; SQLite delegates to whatever the user-function implements (typically Rust's `regex` crate). Patterns that lean on dialect-specific syntax (e.g. PG's `\m` / `\M` word boundaries) don't round-trip. Stick to the portable subset (`^`, `$`, `.`, `*`, `+`, `?`, `[...]`, `()`, `|`) if the same model is queried from multiple backends.
 
-**Non-string values are rejected at `.compile()`** — passing `SqlValue::I64(42)` to `__regex` surfaces `QueryError::InvalidLookupValue { suffix: "regex", expected: "SqlValue::String(<regex pattern>)", … }` rather than silently casting.
+**Non-string values are rejected at `.compile()`**: passing `SqlValue::I64(42)` to `__regex` surfaces `QueryError::InvalidLookupValue { suffix: "regex", expected: "SqlValue::String(<regex pattern>)", … }` rather than silently casting.
 
 ---
 
@@ -649,7 +649,7 @@ Let the database compute things instead of pulling rows into the app, mutating t
 
 ### Atomic increments (no read-modify-write race)
 
-The classic counter bug — fetch a row, bump a field, save — loses updates when two requests run at once. `Post::view_count.f() + 1` collapses the round-trip into a single `UPDATE`, so the database holds the row lock for you. `Column::set_expr` builds the typed assignment and `set_typed` adds it; `Column::set(value)` is the plain-value form:
+The classic counter bug (fetch a row, bump a field, save) loses updates when two requests run at once. `Post::view_count.f() + 1` collapses the round-trip into a single `UPDATE`, so the database holds the row lock for you. `Column::set_expr` builds the typed assignment and `set_typed` adds it; `Column::set(value)` is the plain-value form:
 
 ```rust
 use rustango::core::F;
@@ -677,7 +677,7 @@ Supported operators: `+ - * / %` plus `& | ^ << >>` (bitwise; XOR on SQLite emit
 
 ### Comparing two columns in a filter
 
-Filter on one column against another, not against a literal — e.g. `Reservation start_date < end_date` to sanity-check a row, or `Inventory available > reserved` to find rows with capacity. The right side can be a column of the same model, bare or in arithmetic:
+Filter on one column against another, not against a literal. For example, `Reservation start_date < end_date` to sanity-check a row, or `Inventory available > reserved` to find rows with capacity. The right side can be a column of the same model, bare or in arithmetic:
 
 ```rust
 use rustango::core::{Column as _, F};
@@ -695,7 +695,7 @@ let oversold = Post::objects()
     .fetch(&pool).await?;
 ```
 
-The `*_expr` family — `eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr` — mirrors the literal `eq`, `ne`, … methods but takes an expression on the right side: a column of the same model (`Post::views`, `Post::views.f() * 2`), a column ref by name (`F("col")`, `F("price") * 2`), or a function result (next section).
+The `*_expr` family (`eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr`) mirrors the literal `eq`, `ne`, … methods but takes an expression on the right side: a column of the same model (`Post::views`, `Post::views.f() * 2`), a column ref by name (`F("col")`, `F("price") * 2`), or a function result (next section).
 
 ### Scalar functions — text, math, NULL handling
 
@@ -763,25 +763,25 @@ Most functions emit identical SQL across PG / MySQL / SQLite. The divergent shap
 
 ### Passing mixed arguments to a function
 
-Functions that take a list of arguments (like `concat`) accept any iterable of `Expr`. Rust arrays must hold one type, so a mix of `F` (column) and `&str` (literal) won't type-check on its own — call `.into()` once per element to lift each into an `Expr`:
+Functions that take a list of arguments (like `concat`) accept any iterable of `Expr`. Rust arrays must hold one type, so a mix of `F` (column) and `&str` (literal) won't type-check on its own. Call `.into()` once per element to lift each into an `Expr`:
 
 ```rust
 concat([F("first").into(), " ".into(), F("last").into()])
 //          ^^^^^^ each element lifted to Expr
 ```
 
-Or build a `Vec<Expr>` and pass it directly — same shape, same result.
+Or build a `Vec<Expr>` and pass it directly. The shape and result are the same.
 
 ### Caveats
 
 - **`length` counts characters** on every backend: `LENGTH` on PG and SQLite, `CHAR_LENGTH` on MySQL.
 - **`round(x, n)` on PG**: PG's 2-arg form requires `numeric`, not `double`. Either pass an integer column or cast the float first; MySQL and SQLite accept either type.
-- **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported — SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
+- **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported. SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
 
 ### Date & time functions
 
-The `now()`, `extract_*`, and `bucket()` builders work on dates and timestamps. Use them for cohort queries, time-bucket aggregates, and stamping the current time on write — all in the database, without round-tripping rows through the app.
+The `now()`, `extract_*`, and `bucket()` builders work on dates and timestamps. Use them for cohort queries, time-bucket aggregates, and stamping the current time on write. It all happens in the database, without round-tripping rows through the app.
 
 ```rust
 use rustango::core::funcs::{
@@ -840,7 +840,7 @@ Order::objects()
 | `now()` | `statement_timestamp()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
 | `now_plus_secs(n)` | `(statement_timestamp() + make_interval(secs => CAST(n AS double precision)))` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
 | `extract_year(x)` | `CAST(EXTRACT(YEAR FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
-| `extract_week(x)` | `CAST(EXTRACT(WEEK FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` — ISO 8601, range 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, from the week's Thursday |
+| `extract_week(x)` | `CAST(EXTRACT(WEEK FROM (x AT TIME ZONE 'UTC')) AS INTEGER)`: ISO 8601, range 1–53 | `WEEK(x, 3)`: ISO 8601 | ISO 8601, from the week's Thursday |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
 | `extract_quarter(x)` | `CAST(EXTRACT(QUARTER FROM (x AT TIME ZONE 'UTC')) AS INTEGER)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
 | `bucket(x, DateKind::Day)` | `DATE((x AT TIME ZONE 'UTC'))` | `DATE(x)` | `date(x)` |
@@ -909,15 +909,15 @@ Post::objects()
 
 **Builder shape:**
 
-- `case()` — start a builder.
-- `.when(condition, then)` — append a branch. `condition` is anything `Into<WhereExpr>` (typically `Column::eq()`, `.and()`, `.or()`); `then` is anything `Into<Expr>` (literal, `F()`, function call, nested `case()`).
-- `.default(expr)` — set the optional `ELSE` branch. Omitting it produces a `CASE` that returns `NULL` for unmatched rows (SQL standard).
-- `.build()` or `.into()` — finalize into an `Expr` for `set_expr` / `eq_expr` / `annotate`.
-- `value(literal)` — sugar for `Expr::Literal(...)`. Optional — bare literals coerce via `Into<Expr>`, but `value("…")` reads explicitly as "this is a string literal, not a column ref".
+- `case()`: start a builder.
+- `.when(condition, then)`: append a branch. `condition` is anything `Into<WhereExpr>` (typically `Column::eq()`, `.and()`, `.or()`); `then` is anything `Into<Expr>` (literal, `F()`, function call, nested `case()`).
+- `.default(expr)`: set the optional `ELSE` branch. Omitting it produces a `CASE` that returns `NULL` for unmatched rows (SQL standard).
+- `.build()` or `.into()`: finalize into an `Expr` for `set_expr` / `eq_expr` / `annotate`.
+- `value(literal)`: sugar for `Expr::Literal(...)`. It is optional, as bare literals coerce via `Into<Expr>`, but `value("…")` reads explicitly as "this is a string literal, not a column ref".
 
 **Tri-dialect emission:**
 
-`CASE WHEN … THEN … [ELSE …] END` is SQL-92 standard — emitted identically across PG, MySQL, and SQLite. No dialect dispatch in the writer.
+`CASE WHEN … THEN … [ELSE …] END` is SQL-92 standard. It is emitted identically across PG, MySQL, and SQLite. No dialect dispatch in the writer.
 
 **Caveats:**
 
@@ -975,21 +975,21 @@ let featured = Author::objects()
     .fetch(&pool).await?;
 ```
 
-**Nested correlation works.** OuterRef inside a doubly-nested subquery resolves to the *immediate* enclosing scope — the writer maintains a scope stack as it descends, so `EXISTS (Book WHERE id = outer.id AND EXISTS (Comment WHERE book_id = outer.id))` resolves the inner `outer.id` to `Book.id`, not to the outermost `Author.id`. Use `outer_ref(...)` twice if you really do need to reach two scopes up.
+**Nested correlation works.** OuterRef inside a doubly-nested subquery resolves to the *immediate* enclosing scope. The writer maintains a scope stack as it descends, so `EXISTS (Book WHERE id = outer.id AND EXISTS (Comment WHERE book_id = outer.id))` resolves the inner `outer.id` to `Book.id`, not to the outermost `Author.id`. Use `outer_ref(...)` twice if you really do need to reach two scopes up.
 
 **Errors:**
 
-- **`OuterRefOutsideSubquery`** — emitting `outer_ref("col")` at the top level (not inside any subquery wrapper) is a programming error. The writer raises this loudly with the column name so the call site is easy to find.
+- **`OuterRefOutsideSubquery`**: emitting `outer_ref("col")` at the top level (not inside any subquery wrapper) is a programming error. The writer raises this loudly with the column name so the call site is easy to find.
 
 **Caveats:**
 
 - **`IN (SELECT …)` projection narrowing**: PG strictly requires the inner SELECT to project exactly one column for the `<col> IN (…)` form. Narrow the inner queryset with `values_list_flat`: `in_subquery("id", Book::objects().values_list_flat("author_id").compile()?)` projects only `author_id` on every backend. A plain `QuerySet::compile()` projects every model column, so pass it only for a single-column model.
-- **Scalar `subquery(...)` requires a one-column-one-row inner**: the SQL emitted is `SET col = (SELECT …)` — if the inner produces more than one row, the database errors at runtime. Constrain via `.limit(1)` and either narrow the projection with `values_list_flat` or design the inner around a uniqueness invariant.
+- **Scalar `subquery(...)` requires a one-column-one-row inner**: the SQL emitted is `SET col = (SELECT …)`. If the inner produces more than one row, the database errors at runtime. Constrain via `.limit(1)` and either narrow the projection with `values_list_flat` or design the inner around a uniqueness invariant.
 - **Subquery compile-time validation lives on the inner queryset**: column typos surface at the inner `queryset.compile()?` call, not at the outer query's `compile()`. Build the inner first and propagate `?`.
 
 ### When to drop to raw SQL instead
 
-The table above is a selection, not the whole set. `funcs` also has `cast`, the full-text family (`to_tsvector`, `plainto_tsquery`, `websearch_to_tsquery`, `ts_rank`, `ts_headline`), JSON path (`json_path`, `json_path_indexed`, `json_array_length`) and hashes (`md5`, `sha1`, `sha256`). Window functions are a separate module, `rustango::core::window`, documented below. Trigonometric functions are the notable gap — for those, and anything else the expression tree doesn't reach, see the [Raw SQL escape hatch](#raw-sql-escape-hatch).
+The table above is a selection, not the whole set. `funcs` also has `cast`, the full-text family (`to_tsvector`, `plainto_tsquery`, `websearch_to_tsquery`, `ts_rank`, `ts_headline`), JSON path (`json_path`, `json_path_indexed`, `json_array_length`) and hashes (`md5`, `sha1`, `sha256`). Window functions are a separate module, `rustango::core::window`, documented below. Trigonometric functions are the notable gap. For those, and anything else the expression tree doesn't reach, see the [Raw SQL escape hatch](#raw-sql-escape-hatch).
 
 ---
 
@@ -1033,18 +1033,18 @@ let per_author = Sale::objects()
 
 ### How GROUP BY is inferred
 
-You rarely write `GROUP BY` yourself — **Rustango** infers it from the query's shape. You only call `.group_by(...)` to override that inference. The table shows what each shape produces:
+You rarely write `GROUP BY` yourself. **Rustango** infers it from the query's shape. You only call `.group_by(...)` to override that inference. The table shows what each shape produces:
 
 | Shape | Builder | Resulting `GROUP BY` |
 |---|---|---|
-| **2 — values + aggregate** | `.values(&["author_id"]).annotate("n", count_all().into())` | `GROUP BY "author_id"` |
-| **3 — bare aggregate** | `.annotate("n", count_all().into())` | `GROUP BY` every non-aggregate scalar column on the model |
-| **Summary row** | `.aggregate().annotate("n", count_all().into())` | (no `GROUP BY` — one row for the whole queryset) |
-| **Window-only** | `.aggregate().annotate("rn", row_number()…)` | (no `GROUP BY` — window funcs are per-row) |
-| **Explicit override** | `.aggregate().group_by("month").annotate(...)` | `GROUP BY "month"` — explicit wins |
-| **A formula** | `.aggregate().group_by_expr("month", bucket(...)).annotate(...)` | `GROUP BY 1` — the formula's place in the SELECT |
+| **2: values + aggregate** | `.values(&["author_id"]).annotate("n", count_all().into())` | `GROUP BY "author_id"` |
+| **3: bare aggregate** | `.annotate("n", count_all().into())` | `GROUP BY` every non-aggregate scalar column on the model |
+| **Summary row** | `.aggregate().annotate("n", count_all().into())` | (no `GROUP BY`: one row for the whole queryset) |
+| **Window-only** | `.aggregate().annotate("rn", row_number()…)` | (no `GROUP BY`: window funcs are per-row) |
+| **Explicit override** | `.aggregate().group_by("month").annotate(...)` | `GROUP BY "month"`: explicit wins |
+| **A formula** | `.aggregate().group_by_expr("month", bucket(...)).annotate(...)` | `GROUP BY 1`: the formula's place in the SELECT |
 
-The classifier `AggregateExpr::is_aggregating()` distinguishes the row-collapsing variants (`CountAll` / `Agg` / `ArrayAgg` / `StringAgg` / `JsonbAgg` / `RelatedAggregate` — plus recursive `Filtered` / `Coalesced` wrappers) from `Window`, which is per-row. Only the aggregating variants trigger Shape 3 inference.
+The classifier `AggregateExpr::is_aggregating()` distinguishes the row-collapsing variants (`CountAll` / `Agg` / `ArrayAgg` / `StringAgg` / `JsonbAgg` / `RelatedAggregate`, plus recursive `Filtered` / `Coalesced` wrappers) from `Window`, which is per-row. Only the aggregating variants trigger Shape 3 inference.
 
 ```rust
 use rustango::core::aggregates::{count_all, sum};
@@ -1068,7 +1068,7 @@ Post::objects()
 //   FROM "post" GROUP BY <every Post column>
 ```
 
-**Pure projection.** `.values(cols)` *alone* (no aggregate annotation) returns `QueryError::ValuesRequiresAggregate` — that path is reserved for GROUP BY, and a window annotation does not satisfy it either, since a window does not aggregate. Pure projection-as-dicts **has shipped**: use `.values_dict(...)`, `.values_list(...)` or `.values_list_flat(...)`, described above under *Selecting specific columns*. The error's own message names them.
+**Pure projection.** `.values(cols)` *alone* (no aggregate annotation) returns `QueryError::ValuesRequiresAggregate`. That path is reserved for GROUP BY, and a window annotation does not satisfy it either, since a window does not aggregate. Pure projection-as-dicts **has shipped**: use `.values_dict(...)`, `.values_list(...)` or `.values_list_flat(...)`, described above under *Selecting specific columns*. The error's own message names them.
 
 ### Totals over a formula
 
@@ -1210,10 +1210,10 @@ let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 
 `col` is a typed column (`sum(Post::view_count)`), the column or field name (`sum("view_count")`), or a [formula](#totals-over-a-formula). A misspelled name fails with `QueryError::UnknownField` before the query reaches the database, in every aggregate, in `.filter(alias, ..)` and in `.having(..)`, where a plain column is checked too. A column of a joined model works too. Each returns an `AggregateBuilder` with two chainable modifiers:
 
-- `.filter(predicate)` — wrap in `FILTER (WHERE predicate)`. The predicate is any `WhereExpr` (typed `.eq()` / `.and()` / raw `WhereExpr::Or(...)`), so it composes the same way as a normal WHERE.
-- `.default(value)` — wrap in `COALESCE(..., value)` so an empty queryset returns the default instead of `NULL`.
+- `.filter(predicate)`: wrap in `FILTER (WHERE predicate)`. The predicate is any `WhereExpr` (typed `.eq()` / `.and()` / raw `WhereExpr::Or(...)`), so it composes the same way as a normal WHERE.
+- `.default(value)`: wrap in `COALESCE(..., value)` so an empty queryset returns the default instead of `NULL`.
 
-Calling both chains as `Coalesced` outside `Filtered`: `COALESCE(SUM(col) FILTER (WHERE p), 0)`. Chain order doesn't matter — `.filter(p).default(0)` and `.default(0).filter(p)` produce the same IR.
+Calling both chains as `Coalesced` outside `Filtered`: `COALESCE(SUM(col) FILTER (WHERE p), 0)`. Chain order doesn't matter: `.filter(p).default(0)` and `.default(0).filter(p)` produce the same IR.
 
 **Tri-dialect emission:**
 
@@ -1221,11 +1221,11 @@ Calling both chains as `Coalesced` outside `Filtered`: `COALESCE(SUM(col) FILTER
 |---|---|---|---|
 | `Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` | ✓ | ✓ | ✓ |
 | `StdDev` / `StdDevPop` / `Variance` / `VariancePop` | ✓ | ✓ (8.0+) | ✗ `SqlError::AggregateNotSupportedInDialect` |
-| `.filter(...)` — native `FILTER (WHERE …)` | ✓ | ✗ rewritten | ✓ (3.30+) |
-| `.filter(...)` — `CASE WHEN` fallback | — | ✓ `<agg>(CASE WHEN … THEN <arg> END)` | — |
-| `.default(...)` — `COALESCE` | ✓ | ✓ | ✓ |
+| `.filter(...)`: native `FILTER (WHERE …)` | ✓ | ✗ rewritten | ✓ (3.30+) |
+| `.filter(...)`: `CASE WHEN` fallback | — | ✓ `<agg>(CASE WHEN … THEN <arg> END)` | — |
+| `.default(...)`: `COALESCE` | ✓ | ✓ | ✓ |
 
-The writer applies the dialect's int/float cast (`::bigint`, `(ROUND(...) DIV 1)`, etc.) around the whole `FILTER` expression — `SUM(col)::bigint FILTER (...)` is a PG parse error, so the emitted form is `(SUM(col) FILTER (...))::bigint`. Same shape for `STDDEV_SAMP` / `VAR_SAMP` (they return NUMERIC on PG for bigint input). A `sum` over an integer column that does not fit an `i64` is an error on every database.
+The writer applies the dialect's int/float cast (`::bigint`, `(ROUND(...) DIV 1)`, etc.) around the whole `FILTER` expression. `SUM(col)::bigint FILTER (...)` is a PG parse error, so the emitted form is `(SUM(col) FILTER (...))::bigint`. Same shape for `STDDEV_SAMP` / `VAR_SAMP` (they return NUMERIC on PG for bigint input). A `sum` over an integer column that does not fit an `i64` is an error on every database.
 
 **SQLite + StdDev/Variance:** SQLite has no built-in statistical aggregates, so the writer rejects with `SqlError::AggregateNotSupportedInDialect { aggregate, dialect: "sqlite" }`. Compute the variance formula in app code if portable stats are needed.
 
@@ -1309,15 +1309,15 @@ let q = Post::objects()
 
 Each returns a `WindowBuilder` with three chainable modifiers:
 
-- `.partition_by(Post::col)` or `.partition_by("col")` — append a `PARTITION BY` column. Call multiple times for multi-column partitioning.
-- `.order_by(Post::col.desc())` or `.order_by(&[("col", desc)])` — append `ORDER BY` columns (`desc = true` → DESC). A window has no NULL placement, so `.nulls_last()` keys are refused here at build time.
-- `.frame(WindowFrame::rows(start, end))` — set the optional `ROWS`/`RANGE` frame clause. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
+- `.partition_by(Post::col)` or `.partition_by("col")`: append a `PARTITION BY` column. Call multiple times for multi-column partitioning.
+- `.order_by(Post::col.desc())` or `.order_by(&[("col", desc)])`: append `ORDER BY` columns (`desc = true` → DESC). A window has no NULL placement, so `.nulls_last()` keys are refused here at build time.
+- `.frame(WindowFrame::rows(start, end))`: set the optional `ROWS`/`RANGE` frame clause. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
 
-The builder lowers via `Into<AggregateExpr>` so window functions compose with `annotate()`. `Into<Expr>` is also implemented (the IR-level slot for window expressions), but **every backend **Rustango** supports restricts window functions to the `SELECT` list and `ORDER BY` clause of a query** — they cannot appear in `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING`. The writer doesn't gate emission on this, so `set_expr("col", row_number())` compiles to SQL the database rejects at execute. Build window expressions through `annotate()`; reach for a subquery if you need to feed a window result into a WHERE filter or an UPDATE.
+The builder lowers via `Into<AggregateExpr>` so window functions compose with `annotate()`. `Into<Expr>` is also implemented (the IR-level slot for window expressions), but **every backend **Rustango** supports restricts window functions to the `SELECT` list and `ORDER BY` clause of a query**. They cannot appear in `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING`. The writer doesn't gate emission on this, so `set_expr("col", row_number())` compiles to SQL the database rejects at execute. Build window expressions through `annotate()`; reach for a subquery if you need to feed a window result into a WHERE filter or an UPDATE.
 
 **`LAST_VALUE` default-frame trap:**
 
-A bare `last_value(col).order_by(&[("x", false)])` emits `LAST_VALUE("col") OVER (ORDER BY "x")` and looks like it should return the partition's last `col`. It doesn't — SQL's *default* window frame is `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, so `LAST_VALUE` returns the **current row's** value, not the partition's last row. To get the intuitive "last row of the partition" behavior, pass an explicit unbounded frame:
+A bare `last_value(col).order_by(&[("x", false)])` emits `LAST_VALUE("col") OVER (ORDER BY "x")` and looks like it should return the partition's last `col`. It doesn't. SQL's *default* window frame is `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, so `LAST_VALUE` returns the **current row's** value, not the partition's last row. To get the intuitive "last row of the partition" behavior, pass an explicit unbounded frame:
 
 ```rust
 use rustango::core::window::last_value;
@@ -1329,11 +1329,11 @@ last_value("score")
     .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
 ```
 
-`first_value` doesn't have this trap — the default frame's start matches the partition start, so the intuitive answer falls out.
+`first_value` doesn't have this trap. The default frame's start matches the partition start, so the intuitive answer falls out.
 
 **Annotate and GROUP BY:**
 
-A **window-only** `annotate()` on `.aggregate()` now emits no `GROUP BY` at all — windows are per-row, so nothing needs grouping. Projecting row columns *alongside* a window still goes through the aggregate builder, which is why the examples below list each row column in `.group_by(...)` and add `annotate("_a", max("id").into())` as a no-op to keep the row identity stable. That shape still works. Note that `.values(cols).annotate(window)` does **not** — a window does not aggregate, so it returns `ValuesRequiresAggregate`.
+A **window-only** `annotate()` on `.aggregate()` now emits no `GROUP BY` at all. Windows are per-row, so nothing needs grouping. Projecting row columns *alongside* a window still goes through the aggregate builder, which is why the examples below list each row column in `.group_by(...)` and add `annotate("_a", max("id").into())` as a no-op to keep the row identity stable. That shape still works. Note that `.values(cols).annotate(window)` does **not**: a window does not aggregate, so it returns `ValuesRequiresAggregate`.
 
 **Frame clauses:**
 
@@ -1349,11 +1349,11 @@ let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Follow
 
 **Tri-dialect emission:**
 
-`<fn>(args) OVER (PARTITION BY … ORDER BY … [frame])` is SQL-standard — identical across PG, MySQL 8+, and SQLite 3.25+. The one quirk: `LAG` / `LEAD` / `NTILE` require integer offsets/buckets on PG (binding as a bigint `$N` parameter causes `function lag(bigint, bigint, bigint) does not exist`). The writer inlines integer literals directly in the SQL for those slots; default-value args bind through normally.
+`<fn>(args) OVER (PARTITION BY … ORDER BY … [frame])` is SQL-standard: identical across PG, MySQL 8+, and SQLite 3.25+. The one quirk: `LAG` / `LEAD` / `NTILE` require integer offsets/buckets on PG (binding as a bigint `$N` parameter causes `function lag(bigint, bigint, bigint) does not exist`). The writer inlines integer literals directly in the SQL for those slots; default-value args bind through normally.
 
 **Caveats:**
 
-- **`FILTER` + `Window` not yet supported**: combining `.filter(...)` with a window function raises `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }` — the underlying syntax varies by function kind (PG allows `agg_fn() FILTER (WHERE …) OVER (…)` for aggregate-window funcs but not for ranking ones), and the writer hasn't been taught the dispatch. Filed for a follow-up if demand surfaces.
+- **`FILTER` + `Window` not yet supported**: combining `.filter(...)` with a window function raises `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }`. The underlying syntax varies by function kind (PG allows `agg_fn() FILTER (WHERE …) OVER (…)` for aggregate-window funcs but not for ranking ones), and the writer hasn't been taught the dispatch. Filed for a follow-up if demand surfaces.
 - **`PercentRank` / `CumeDist` / `NthValue`** aren't built in. The fourteen above are; the missing three are not available yet.
 
 ### Filtering on aggregates (HAVING)
@@ -1389,11 +1389,11 @@ HAVING COUNT(*) > $2
 
 **The aggregate expression is lifted into HAVING, not the SELECT alias.** PG strictly disallows aliases in HAVING (only the expression resolves); MySQL + SQLite are more lenient. The writer emits the lifted form uniformly across all three so the same query works everywhere.
 
-**Chain ordering matters.** Call `.annotate(alias, ...)` BEFORE the corresponding `.filter(alias, ...)`. If the order is reversed, `filter()` looks up an empty annotation registry and routes to `WHERE` — and the `resolve_pending` validator surfaces `UnknownField` at `compile()` because the alias isn't a real model column.
+**Chain ordering matters.** Call `.annotate(alias, ...)` BEFORE the corresponding `.filter(alias, ...)`. If the order is reversed, `filter()` looks up an empty annotation registry and routes to `WHERE`. Then the `resolve_pending` validator surfaces `UnknownField` at `compile()` because the alias isn't a real model column.
 
 **A wrong name is caught early.** A name that is neither an alias nor a column fails at `compile()` with `QueryError::UnknownField`, and so does a wrong column inside the aggregate, as in `sum("typo_col")`.
 
-**Supported ops on alias-routed `.filter()`:** the binary-comparison set (`Op::Eq` / `Ne` / `Lt` / `Lte` / `Gt` / `Gte`) **plus** the SQL-92 standard predicates that compose against an aggregate LHS uniformly across every backend — `Op::In` / `NotIn`, `Between`, `IsNull`, `Like` / `NotLike`, `ILike` / `NotILike`. Each emits the predictable shape:
+**Supported ops on alias-routed `.filter()`:** the binary-comparison set (`Op::Eq` / `Ne` / `Lt` / `Lte` / `Gt` / `Gte`) **plus** the SQL-92 standard predicates that compose against an aggregate LHS uniformly across every backend: `Op::In` / `NotIn`, `Between`, `IsNull`, `Like` / `NotLike`, `ILike` / `NotILike`. Each emits the predictable shape:
 
 ```rust
 use rustango::core::{Op, SqlValue};
@@ -1416,9 +1416,9 @@ Post::objects()
 .filter("max_name", Op::ILike, "SMITH%")
 ```
 
-The remaining ops — the JSON-op family (`JsonContains` / `JsonContainedBy` / `JsonHasKey` / `JsonHasAnyKey` / `JsonHasAllKeys`) and null-safe equality (`IsDistinctFrom` / `IsNotDistinctFrom`) — still need dialect-specific writers that take a `&str` for the LHS, so they reject at `compile()` with `QueryError::HavingOpNotSupported { alias, op }`. For those, drop into the typed `.having(<TypedExpr>)` form with a pre-built predicate.
+The remaining ops (the JSON-op family (`JsonContains` / `JsonContainedBy` / `JsonHasKey` / `JsonHasAnyKey` / `JsonHasAllKeys`) and null-safe equality (`IsDistinctFrom` / `IsNotDistinctFrom`)) still need dialect-specific writers that take a `&str` for the LHS, so they reject at `compile()` with `QueryError::HavingOpNotSupported { alias, op }`. For those, drop into the typed `.having(<TypedExpr>)` form with a pre-built predicate.
 
-**Param-vector bloat with non-trivial aggregates**: when the alias targets a `Filtered { Count, filter: pred }` or `Coalesced { Sum, default: 0 }` annotation, the writer lifts the **whole aggregate expression** into HAVING — including its inner predicates and defaults. Their bound literals get fresh parameter slots in HAVING separate from the SELECT-list emission. Concretely:
+**Param-vector bloat with non-trivial aggregates**: when the alias targets a `Filtered { Count, filter: pred }` or `Coalesced { Sum, default: 0 }` annotation, the writer lifts the **whole aggregate expression** into HAVING, including its inner predicates and defaults. Their bound literals get fresh parameter slots in HAVING separate from the SELECT-list emission. Concretely:
 
 ```text
 SELECT … COUNT(*) FILTER (WHERE "status" = $1) AS "published_count" …
@@ -1483,7 +1483,7 @@ Register each pool under a name once at startup: `rustango::orm::databases::regi
 
 ### Custom joins
 
-When the join isn't driven by a foreign key — a custom predicate, a non-equi join, INNER instead of LEFT, a self-join, or joining on a non-PK column — use `.join(Join::inner(…))`. Its `on` field takes any `WhereExpr`, so `and()` / `or()` / `Not` / function calls / column-vs-column / literal filters all compose freely.
+When the join isn't driven by a foreign key (a custom predicate, a non-equi join, INNER instead of LEFT, a self-join, or joining on a non-PK column), use `.join(Join::inner(…))`. Its `on` field takes any `WhereExpr`, so `and()` / `or()` / `Not` / function calls / column-vs-column / literal filters all compose freely.
 
 ```rust
 use rustango::core::joins::aliased;
@@ -1515,11 +1515,11 @@ Post::objects()
 **Column qualification rules inside `on`:**
 
 - **Bare `Filter` / `ColumnFilter` columns + `F()` column refs** resolve to the joined alias (`<alias>` you passed). That's the natural reading because most of an ON predicate is about the joined table.
-- **`aliased(alias, col)`** emits `"<alias>"."<col>"` explicitly — use this for cross-references back to the outer table (`aliased("<outer_table>", "<col>")`) or to a previously joined alias.
+- **`aliased(alias, col)`** emits `"<alias>"."<col>"` explicitly. Use this for cross-references back to the outer table (`aliased("<outer_table>", "<col>")`) or to a previously joined alias.
 - **`WhereExpr::ExprCompare { lhs, op, rhs }`** is the right shape for column-vs-column comparisons across tables, since both sides take any `Expr`.
 
-> ⚠️ **DANGEROUS PATTERN — typed filters from the OUTER model inside `on`.**
-> `Post::status.eq("draft").into()` produces a `WhereExpr::Predicate(Filter { column: "status", ... })` and **drops the `Post` model tag** at the `Into<WhereExpr>` boundary. The auto-qualification rule above then misroutes that filter to the **joined alias**, not to `Post`. You get `"<joined_alias>"."status" = $N` — wrong table — and the compiler can't catch it. **Use [`joins::col_filter`] for predicates against any column whose table isn't the join's default alias:**
+> ⚠️ **DANGEROUS PATTERN: typed filters from the OUTER model inside `on`.**
+> `Post::status.eq("draft").into()` produces a `WhereExpr::Predicate(Filter { column: "status", ... })` and **drops the `Post` model tag** at the `Into<WhereExpr>` boundary. The auto-qualification rule above then misroutes that filter to the **joined alias**, not to `Post`. You get `"<joined_alias>"."status" = $N`, the wrong table, and the compiler can't catch it. **Use [`joins::col_filter`] for predicates against any column whose table isn't the join's default alias:**
 >
 > ```rust
 > use rustango::core::joins::{aliased, col_filter};
@@ -1529,7 +1529,7 @@ Post::objects()
 > col_filter("post", "status", Op::Eq, "draft")
 > ```
 >
-> Reserve bare typed filters (`Comment::is_approved.eq(true).into()`) for columns on the JOINED model only — never for outer-model columns.
+> Reserve bare typed filters (`Comment::is_approved.eq(true).into()`) for columns on the JOINED model only, never for outer-model columns.
 
 **JoinKind tri-dialect support:**
 
@@ -1540,7 +1540,7 @@ Post::objects()
 | `Right` | ✓ | ✓ | ✗ `SqlError::JoinKindNotSupported` |
 | `Full` | ✓ | ✗ | ✗ |
 
-`Right` is easy to work around — swap operands and use `Left`. `Full` on MySQL is usually emulated with `(LEFT JOIN) UNION (RIGHT JOIN)` if you really need it.
+`Right` is easy to work around: swap operands and use `Left`. `Full` on MySQL is usually emulated with `(LEFT JOIN) UNION (RIGHT JOIN)` if you really need it.
 
 **Other emit-time errors:**
 
@@ -1597,7 +1597,7 @@ b.status = "from-B".into();
 b.save_partial(&["status"], &pool).await?;
 ```
 
-**Field names are Rust-side struct fields**, not SQL columns — `["author_id"]` (not `["author"]` for an FK-typed field). Unknown field names return `ExecError::Query(QueryError::UnknownField)`. An empty list is a no-op: it returns `Ok(0)` (rows affected) and logs a `tracing::warn!`. Audited models (`#[rustango(audit(...))]`) narrow the audit-log snapshot to the same column set — the log reflects exactly what was written.
+**Field names are Rust-side struct fields**, not SQL columns: `["author_id"]` (not `["author"]` for an FK-typed field). Unknown field names return `ExecError::Query(QueryError::UnknownField)`. An empty list is a no-op: it returns `Ok(0)` (rows affected) and logs a `tracing::warn!`. Audited models (`#[rustango(audit(...))]`) narrow the audit-log snapshot to the same column set, so the log reflects exactly what was written.
 
 **Auto-PK note.** `save_partial` is UPDATE-only; calling it on an `Auto::Unset` PK, or on a row that is gone, returns `RowNotFound` like `save` (use `insert` / `save` for a new row). Unlike `save` which auto-dispatches `Unset → insert`, this method assumes you've already inserted.
 
@@ -1611,17 +1611,17 @@ post.save_partial_typed((Post::title, Post::slug), &pool).await?;
 //                       title_col   slug_col   ← distinct ZSTs
 ```
 
-Each `Post::<field>` is its own zero-sized type — a homogeneous slice (`&[Post::title, Post::slug]`) doesn't type-check in Rust, so the API takes a **tuple** instead. Single-field calls use the trailing-comma idiom: `(Post::title,)`. Tuples are supported from arity 1 up to 12 — past that, drop to `save_partial(&[&str], _)`.
+Each `Post::<field>` is its own zero-sized type. So a homogeneous slice (`&[Post::title, Post::slug]`) doesn't type-check in Rust, so the API takes a **tuple** instead. Single-field calls use the trailing-comma idiom: `(Post::title,)`. Tuples are supported from arity 1 up to 12. Past that, drop to `save_partial(&[&str], _)`.
 
-Cross-model tuples are a **compile error** — `(Post::title, Author::name)` fails the `TypedFieldList<Post>` trait bound because `Author::name`'s `Column::Model = Author`. This is the headline value over the string-keyed shape: rename refactors on a column name surface at the typed call site, not at runtime.
+Cross-model tuples are a **compile error**: `(Post::title, Author::name)` fails the `TypedFieldList<Post>` trait bound because `Author::name`'s `Column::Model = Author`. This is the headline value over the string-keyed shape: rename refactors on a column name surface at the typed call site, not at runtime.
 
-Internally lowers to `save_partial` — same audit narrowing, same `Auto::Unset` constraint, same empty-list no-op semantic.
+Internally lowers to `save_partial`: same audit narrowing, same `Auto::Unset` constraint, same empty-list no-op semantic.
 
 ### Saving only if nobody else did
 
-`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column — an `updated_at` you set on every write, or an `auto_now` one — and save with `save_if(column, expected, &pool)`, where `column` is one of the model's typed columns and `expected` a value of its type. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(Post::updated_at, read, &pool).await?`.
+`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column (an `updated_at` you set on every write, or an `auto_now` one) and save with `save_if(column, expected, &pool)`, where `column` is one of the model's typed columns and `expected` a value of its type. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(Post::updated_at, read, &pool).await?`.
 
-It returns `SaveIf::Saved`, or `SaveIf::Stale` when the row moved on (or is gone) and nothing was written — on an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(column, expected, executor)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
+It returns `SaveIf::Saved`, or `SaveIf::Stale` when the row moved on (or is gone) and nothing was written. On an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(column, expected, executor)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
 
 ---
 
@@ -1635,7 +1635,7 @@ It returns `SaveIf::Saved`, or `SaveIf::Stale` when the row moved on (or is gone
 > `ExecError::AuditUnsupported` (nothing is written).
 
 
-> **Pitfall — bulk ops skip per-row hooks.** `bulk_insert`, `bulk_update`, queryset
+> **Pitfall: bulk ops skip per-row hooks.** `bulk_insert`, `bulk_update`, queryset
 > `.update().execute()`, and set deletes (`delete_where`, `destroy`) run as
 > set-based SQL: they do **not** fire signals or route through soft-delete.
 > `bulk_insert` and `bulk_update` still check each row's `choices`, `max_length`,
@@ -1698,7 +1698,7 @@ On a conflict an `auto_now_add` column keeps its stored value, and `upsert` read
 
 On MySQL, `upsert` on a model whose key Rust fills (`default_uuid_v7`) and which has a `unique_together` is refused with `ExecError::UpsertPkUnreadable` before it writes: on a conflict the row keeps its stored key, and MySQL cannot return it. Find the row by its unique fields and `save()` it, or `insert` a new one.
 
-To upsert on an arbitrary unique key, use the bulk helper — it takes the rows, the conflict-target columns, the columns to update on conflict, and the pool LAST:
+To upsert on an arbitrary unique key, use the bulk helper. It takes the rows, the conflict-target columns, the columns to update on conflict, and the pool LAST:
 
 ```rust
 let post = Post::objects().find_or_fail(1, &pool).await?;
@@ -1743,7 +1743,7 @@ b.save_tx(&mut tx).await?;
 tx.commit().await?;
 ```
 
-Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` (any error type of yours that is `From<ExecError>`) — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&q, &mut *tx.lock().await?)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
+Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` (any error type of yours that is `From<ExecError>`). The hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&q, &mut *tx.lock().await?)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
 
 The [Transactions](transactions.md) guide covers `atomic` in full: what joins a block, failures per backend, isolation levels and settings (`atomic_with`), `get_or_create_tx` races, the `_on` forms, DDL and cancellation.
 
@@ -1916,7 +1916,7 @@ let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted
 
 These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column.
 
-A soft-delete model hides its soft-deleted rows from every query by default. The column adds an implicit global scope named `"soft_delete"` (`GlobalScope::SOFT_DELETE`), so the rule is the global-scope rule: it applies to every `QuerySet` — fetch, `count`, `exists`, aggregates, bulk `update` and `delete` — to the `Model` shortcuts built on one (`all`, `find`, `count`, `destroy`, `delete_where`, …), and to relation filters and counts into the model (`where_has`, `annotate_count`, a reverse-relation accessor, prefetched children). `.with_trashed()` lifts it, `.only_trashed()` keeps only soft-deleted rows, and `.active()` brings the filter back even after `.without_global_scopes()`; the last of the three wins. `.without_global_scope("soft_delete")` and `.without_global_scopes()` lift it too.
+A soft-delete model hides its soft-deleted rows from every query by default. The column adds an implicit global scope named `"soft_delete"` (`GlobalScope::SOFT_DELETE`), so the rule is the global-scope rule: it applies to every `QuerySet` (fetch, `count`, `exists`, aggregates, bulk `update` and `delete`), to the `Model` shortcuts built on one (`all`, `find`, `count`, `destroy`, `delete_where`, …), and to relation filters and counts into the model (`where_has`, `annotate_count`, a reverse-relation accessor, prefetched children). `.with_trashed()` lifts it, `.only_trashed()` keeps only soft-deleted rows, and `.active()` brings the filter back even after `.without_global_scopes()`; the last of the three wins. `.without_global_scope("soft_delete")` and `.without_global_scopes()` lift it too.
 
 Lookups that start from a row you already hold still see a soft-deleted row: the instance methods keyed by the primary key (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), a forward `ForeignKey`'s `get` and `select_related`. The admin, the `ViewSet` and the template views hide soft-deleted rows the same way.
 
@@ -2141,15 +2141,15 @@ Post::objects().where_(Post::author_id.eq(42));
 | `__istartswith` | `ILIKE` | string | wraps as `v%` |
 | `__endswith` | `LIKE` | string | wraps as `%v` |
 | `__iendswith` | `ILIKE` | string | wraps as `%v` |
-| `__iexact` | `ILIKE` | string | no wildcard wrapping — exact case-insensitive match |
+| `__iexact` | `ILIKE` | string | no wildcard wrapping: exact case-insensitive match |
 | `__in` | `IN (…)` | `SqlValue::List` | rejects non-list values |
 | `__isnull` | `IS NULL` / `IS NOT NULL` | `bool` | `true` → IS NULL, `false` → IS NOT NULL |
 | `__between` / `__range` | `BETWEEN … AND …` | 2-elt `SqlValue::List` | inclusive on both ends |
 | `__regex` / `__iregex` | PG `~` / `~*`, MySQL/SQLite `REGEXP` | string | case flag inline as `(?i)` / `(?-i)` on MySQL/SQLite; SQLite needs a `regexp` user-function |
 
-> **LIKE metacharacters are escaped.** `__contains` / `__startswith` / `__endswith` (and their `i` variants) treat the value as a **literal** substring — a `%` or `_` in it matches itself, not as a wildcard. The framework escapes them and emits `ESCAPE '!'`, honored on all three dialects. For a raw pattern where you place your own `%` / `_`, use `__like` / `__ilike`, which bind the value verbatim.
+> **LIKE metacharacters are escaped.** `__contains` / `__startswith` / `__endswith` (and their `i` variants) treat the value as a **literal** substring: a `%` or `_` in it matches itself, not as a wildcard. The framework escapes them and emits `ESCAPE '!'`, honored on all three dialects. For a raw pattern where you place your own `%` / `_`, use `__like` / `__ilike`, which bind the value verbatim.
 
-**Errors surface at `.compile()`, not at `.filter()` call time** — value-shape mismatches (e.g. `__in` with a scalar, `__isnull` with a non-bool, `__between` with the wrong arity) and unknown suffixes (`status__nope`) return `QueryError::UnknownLookup` / `QueryError::InvalidLookupValue` from `.compile()` so the fluent chain stays type-clean. Relation-spanning keys (`author__name__icontains`) work on the SELECT path: `compile()` adds the FK-chain JOINs for you. Update, delete and aggregate paths do not support them and return an error.
+**Errors surface at `.compile()`, not at `.filter()` call time**: value-shape mismatches (e.g. `__in` with a scalar, `__isnull` with a non-bool, `__between` with the wrong arity) and unknown suffixes (`status__nope`) return `QueryError::UnknownLookup` / `QueryError::InvalidLookupValue` from `.compile()` so the fluent chain stays type-clean. Relation-spanning keys (`author__name__icontains`) work on the SELECT path: `compile()` adds the FK-chain JOINs for you. Update, delete and aggregate paths do not support them and return an error.
 
 Each filter call AND-joins to any preceding ones; mix string lookups, `filter_op`, and `where_` freely on the same queryset.
 
@@ -2274,7 +2274,7 @@ let app: Router = Router::new()
 | `request_finished` | `method`, `path`, `status`, `elapsed_ms` |
 | `got_request_exception` | `method`, `path`, `error` |
 
-Receivers run sequentially in registration order; wrap a body in `tokio::spawn` for parallel fanout or panic isolation. The request and model registries are independent — connecting / disconnecting / clearing one doesn't touch the other.
+Receivers run sequentially in registration order; wrap a body in `tokio::spawn` for parallel fanout or panic isolation. The request and model registries are independent: connecting / disconnecting / clearing one doesn't touch the other.
 
 ---
 
@@ -2283,21 +2283,21 @@ Receivers run sequentially in registration order; wrap a body in `tokio::spawn` 
 A quick checklist for keeping queries fast as the data grows:
 
 - **Always use indexes for `WHERE` and `ORDER BY` columns.** Declare via `#[rustango(index)]` so they're in migrations.
-- **`select_related` for FK display in lists** — eliminates N+1 in admin/list views.
-- **`.limit()` / `fetch_paginated_on` instead of loading everything** — never load entire tables.
-- **Cursor pagination for huge tables** — skips `COUNT(*)` per page.
-- **`bulk_insert_on` or `bulk_upsert` for batches** — single round trip vs N.
-- **`upsert_on` for idempotent imports** — `ON CONFLICT` is faster than SELECT-then-INSERT.
-- **`transaction_pool` / `atomic` for related writes** — reduces commit overhead and keeps consistency.
-- **Cache hot reads** with `cache::get_or_set` — invalidate it yourself after the write (no ORM write fires `connect_post_save` handlers; see [Signals](#signals)).
+- **`select_related` for FK display in lists**: eliminates N+1 in admin/list views.
+- **`.limit()` / `fetch_paginated_on` instead of loading everything**: never load entire tables.
+- **Cursor pagination for huge tables**: skips `COUNT(*)` per page.
+- **`bulk_insert_on` or `bulk_upsert` for batches**: single round trip vs N.
+- **`upsert_on` for idempotent imports**: `ON CONFLICT` is faster than SELECT-then-INSERT.
+- **`transaction_pool` / `atomic` for related writes**: reduces commit overhead and keeps consistency.
+- **Cache hot reads** with `cache::get_or_set`. Invalidate it yourself after the write (no ORM write fires `connect_post_save` handlers; see [Signals](#signals)).
 
 ---
 
 ## See also
 
-- [Models](models.md) — declaring a model: field types, primary keys, every attribute (the companion to this query guide).
-- [Runtime models](runtime-models.md) — dynamic models: query tables that have no struct.
-- [Serializers](serializers.md) — shape model rows into JSON.
-- [ViewSets](viewsets.md) — turn a model into a JSON CRUD API.
-- [The admin](admin.md) — an auto-generated UI over the same models.
-- [`manage` CLI](manage.md) — `makemigrations` / `migrate` for schema changes.
+- [Models](models.md): declaring a model: field types, primary keys, every attribute (the companion to this query guide).
+- [Runtime models](runtime-models.md): dynamic models. Query tables that have no struct.
+- [Serializers](serializers.md): shape model rows into JSON.
+- [ViewSets](viewsets.md): turn a model into a JSON CRUD API.
+- [The admin](admin.md): an auto-generated UI over the same models.
+- [`manage` CLI](manage.md): `makemigrations` / `migrate` for schema changes.

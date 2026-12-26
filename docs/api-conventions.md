@@ -1,10 +1,10 @@
 # API conventions
 
-> **Who this page is for.** This is an **advanced reference for Rust developers** working *with* or *on* the framework's code — it explains the naming, return-type and module conventions behind Rustango's Rust API. It is **not** a guide to *calling* a Rustango app's REST API over HTTP. If that's what you want, start with [ViewSets](viewsets.md) (build a REST API) and the [glossary](glossary.md) (plain-language terms); come back here once you're writing Rust against the framework.
+> **Who this page is for.** This is an **advanced reference for Rust developers** working *with* or *on* the framework's code. It explains the naming, return-type and module conventions behind Rustango's Rust API. It is **not** a guide to *calling* a Rustango app's REST API over HTTP. If that's what you want, start with [ViewSets](viewsets.md) (build a REST API) and the [glossary](glossary.md) (plain-language terms); come back here once you're writing Rust against the framework.
 
 This page explains the patterns **Rustango**'s API follows, so you can predict how any method behaves before you read its docs. If you're contributing or auditing a feature, these are the rules.
 
-[![Rustango's naming convention: the method suffix tells you what it takes — `*_on` for a typed pool, bare for the multi-backend pool, and pool-free signals](img/api-conventions.png)](img/api-conventions.png)
+[![Rustango's naming convention: the method suffix tells you what it takes: `*_on` for a typed pool, bare for the multi-backend pool, and pool-free signals](img/api-conventions.png)](img/api-conventions.png)
 
 ## Table of contents
 
@@ -29,21 +29,21 @@ The name of a method tells you what it does. Once you learn these suffixes, you 
 
 ### Functions
 
-- **`fetch(&pool)`, `count(&pool)`, `first(&pool)`, `find(pk, &pool)`** — the bare name takes a `rustango::sql::Pool` and is the everyday path. It works on Postgres, MySQL and SQLite, picking the dialect internally. This is what nearly all app code wants. The rule covers `Model` and `QuerySet` methods. Free functions in `tenancy`, `auth` and similar modules (`has_perm`, `authenticate_user`) take the bare name too.
-- **`fetch_on(executor)`, `count_on(executor)`** — the `_on` suffix means "run this against the *executor* I'm handing you" — a connection or an open transaction rather than the pool. Reach for it when you need several statements inside one transaction. `fetch_on` / `first_on` / `count_on` / `exists_on` and the `values` / `aggregate` `fetch_on` take any `SqlExecutor` (`&mut PoolConn`, `&mut PoolTx`, `&Pool`) on all three backends; so does the rest of the `_on` family.
+- **`fetch(&pool)`, `count(&pool)`, `first(&pool)`, `find(pk, &pool)`**: the bare name takes a `rustango::sql::Pool` and is the everyday path. It works on Postgres, MySQL and SQLite, picking the dialect internally. This is what nearly all app code wants. The rule covers `Model` and `QuerySet` methods. Free functions in `tenancy`, `auth` and similar modules (`has_perm`, `authenticate_user`) take the bare name too.
+- **`fetch_on(executor)`, `count_on(executor)`**: the `_on` suffix means "run this against the *executor* I'm handing you", meaning a connection or an open transaction rather than the pool. Reach for it when you need several statements inside one transaction. `fetch_on` / `first_on` / `count_on` / `exists_on` and the `values` / `aggregate` `fetch_on` take any `SqlExecutor` (`&mut PoolConn`, `&mut PoolTx`, `&Pool`) on all three backends; so does the rest of the `_on` family.
 - **Writes follow the same rule.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` and `bulk_insert(rows, &pool)` take a `rustango::sql::Pool` on every backend; their `_on` forms take any `SqlExecutor`. An audited model refuses the `_on` forms, so use the `&pool` ones there. The old `_pool` names of these methods (`save_pool`, `insert_pool`, `delete_pool`) were removed in 0.80.0.
-- **`from_X(value)`** — converts FROM another value (e.g. `from_model(post)`, `from_base32(s)`).
-- **`with_X(value)`** — a builder method that sets one option and returns the object, so you can chain calls (e.g. `with_default_ttl(d)`, `with_access_ttl(secs)`).
-- **`new()`** — the minimal constructor. Any arguments it takes are required dependencies (e.g. `RedisCache::new(url)` — you can't build the cache without a URL).
+- **`from_X(value)`**: converts FROM another value (e.g. `from_model(post)`, `from_base32(s)`).
+- **`with_X(value)`**: a builder method that sets one option and returns the object, so you can chain calls (e.g. `with_default_ttl(d)`, `with_access_ttl(secs)`).
+- **`new()`**: the minimal constructor. Any arguments it takes are required dependencies (e.g. `RedisCache::new(url)`, because you can't build the cache without a URL).
 
 ### Types
 
 These follow standard Rust casing, the same as Python's PEP 8 split between classes and functions:
 
-- **`PascalCase`** — types, traits, and enum variants (like Python classes).
-- **`snake_case`** — modules, functions, fields, and local variables.
-- **`SCREAMING_SNAKE_CASE`** — constants, plus the `Model::SCHEMA` constant that the derive macro generates for each model.
-- **`Boxed*`** — an alias for `Arc<dyn Trait>`, a thread-safe shared pointer to a trait object (the Rust way to hold "any implementation of this interface"). For example `BoxedCache = Arc<dyn Cache>`. This is the standard type for a pluggable backend you can swap out.
+- **`PascalCase`**: types, traits, and enum variants (like Python classes).
+- **`snake_case`**: modules, functions, fields, and local variables.
+- **`SCREAMING_SNAKE_CASE`**: constants, plus the `Model::SCHEMA` constant that the derive macro generates for each model.
+- **`Boxed*`**: an alias for `Arc<dyn Trait>`, a thread-safe shared pointer to a trait object (the Rust way to hold "any implementation of this interface"). For example `BoxedCache = Arc<dyn Cache>`. This is the standard type for a pluggable backend you can swap out.
 
 ### Modules
 
@@ -58,14 +58,14 @@ How you build an object depends on what it needs. There are a few standard shape
 
 | Pattern | When | Example |
 |---|---|---|
-| `T::new()` | Minimal — no required dependencies | `InMemoryCache::new()`, `Validator::new()` |
+| `T::new()` | Minimal: no required dependencies | `InMemoryCache::new()`, `Validator::new()` |
 | `T::new(arg)` | One required dependency | `EnvSecrets::with_prefix(s)`, `RedisCache::new(url)` |
 | `T::with_X(arg)` | Builder-style override after `new()` | `InMemoryCache::with_default_ttl(d)`, `JwtLifecycle::new(s)
     .with_access_ttl(60)` |
 | `T::from_X(arg)` | Convert FROM Y | `TotpSecret::from_base32(s)`, `Locale::new(s)` (sometimes `from_str`) |
 | `T::for_Y(arg)` | Build T scoped to a specific Y | `ViewSet::for_model(schema, &fields)` |
 
-**Avoid this:** `T::with_X_and_Y_and_Z(a, b, c)` — one constructor that takes everything. Split it into `new(...)` plus chained `.with_*()` calls instead.
+**Avoid this:** `T::with_X_and_Y_and_Z(a, b, c)`, one constructor that takes everything. Split it into `new(...)` plus chained `.with_*()` calls instead.
 
 ---
 
@@ -73,24 +73,24 @@ How you build an object depends on what it needs. There are a few standard shape
 
 A method's return type tells you how it can fail. Rust has no exceptions, so failure is part of the return value. There are three shapes.
 
-**`Result<T, E>`** — like a function that either returns a value or throws. You get either the value `T` or an error `E` with details. Use it for operations that can fail and where the *why* matters:
+**`Result<T, E>`**: like a function that either returns a value or throws. You get either the value `T` or an error `E` with details. Use it for operations that can fail and where the *why* matters:
 - I/O: `Post::objects().fetch(&pool).await -> Result<Vec<Post>, ExecError>`
 - Validation: `Form::parse(data) -> Result<Self, FormErrors>`
 - Issuance: `JwtLifecycle::issue_pair_with(uid, claims) -> Result<_, JwtIssueError>`
 
-**`Option<T>`** — either a value (`Some`) or nothing (`None`), like a nullable field. Use it when "nothing found" is a normal outcome and you don't need an error message explaining why:
+**`Option<T>`**: either a value (`Some`) or nothing (`None`), like a nullable field. Use it when "nothing found" is a normal outcome and you don't need an error message explaining why:
 - Lookups: `cache.get(k) -> Result<Option<String>, _>` (the `Result` covers I/O failure; the `Option` covers "key not present")
 - Verification: `async JwtLifecycle::verify_access(token) -> Option<Claims>` ("expired or invalid" is an expected outcome, so `None` is enough)
 - Optional config reads: `env::optional("FOO") -> Result<Option<T>, _>`
 
-**`bool`** — a plain yes/no when no further detail is needed:
+**`bool`**: a plain yes/no when no further detail is needed:
 - `cache.exists(k) -> Result<bool, _>` (the `Result` covers I/O; the `bool` is the answer)
 - `async JwtLifecycle::revoke(token) -> bool` (true = added to the blacklist)
 - `disconnect_pre_save(id) -> bool` (true = an entry was removed)
 
 **`Result<Option<T>>` or `Result<T>` with a `NotFound` error?** Both can express "lookup failed," so pick by how exceptional "not found" is:
-- Use `Result<Option<T>>` when "not found" is routine — your code almost always branches on `Some`/`None` anyway.
-- Use `Result<T>` with a `NotFound` error variant when "not found" is exceptional — something you'd log as a warning or turn into a 404.
+- Use `Result<Option<T>>` when "not found" is routine. Your code almost always branches on `Some`/`None` anyway.
+- Use `Result<T>` with a `NotFound` error variant when "not found" is exceptional: something you'd log as a warning or turn into a 404.
 
 ---
 
@@ -147,9 +147,9 @@ Post::objects().where_(Post::author_id.eq(42));
 
 | Syntax | Use when |
 |---|---|
-| HTTP query | Public API endpoints — the ViewSet parses these out of the query string for you |
+| HTTP query | Public API endpoints. The ViewSet parses these out of the query string for you |
 | String-keyed `.filter` / `.filter_op` | Generic CRUD or admin code, where field names come from config and aren't known at compile time |
-| Typed `.where_` | Your app code — the preferred default. The compiler checks the field exists and the types match |
+| Typed `.where_` | Your app code, and the preferred default. The compiler checks the field exists and the types match |
 
 You can **mix all three** in a single queryset.
 
@@ -157,7 +157,7 @@ You can **mix all three** in a single queryset.
 
 ## Errors
 
-**Rustango** has **20+ error types** — one per module — instead of a single catch-all exception class. They form a loose hierarchy, and a top-level type ties them together so you rarely deal with them individually.
+**Rustango** has **20+ error types** (one per module) instead of a single catch-all exception class. They form a loose hierarchy, and a top-level type ties them together so you rarely deal with them individually.
 
 | Layer | Module | Error type |
 |---|---|---|
@@ -204,7 +204,7 @@ The text you give to a 5xx, such as `ApiError::internal("...")`, goes to the log
 
 `ApiError` implements `IntoResponse`, so returning it produces its JSON shape automatically: `{"error": <machine code>, "message": …, "status": …, "details": …}`. Read its parts with `status()`, `code()`, `message()` and `details()`.
 
-The framework's own JSON errors use the same shape: ViewSets, tenant and `Principal` rejections, media, the admin's JSON endpoints, body limits, rate limits and maintenance mode. A `5xx` logs its cause and sends a generic `message`. See [ViewSets — error response shapes](viewsets.md#error-response-shapes).
+The framework's own JSON errors use the same shape: ViewSets, tenant and `Principal` rejections, media, the admin's JSON endpoints, body limits, rate limits and maintenance mode. A `5xx` logs its cause and sends a generic `message`. See [ViewSets: error response shapes](viewsets.md#error-response-shapes).
 
 ### Error codes
 
@@ -392,7 +392,7 @@ Use when:
 
 ## Feature flags
 
-A *feature* is a Cargo build flag (`Cargo.toml`'s `[features]`) that switches a chunk of the crate on or off — the list of parts your build includes, resolved at compile time. Every module that pulls in an extra dependency sits behind one. The default set is the slim one — ORM, admin, config, serializers, dev server, template views and email; `batteries` adds everything else:
+A *feature* is a Cargo build flag (`Cargo.toml`'s `[features]`) that switches a chunk of the crate on or off. It is the list of parts your build includes, resolved at compile time. Every module that pulls in an extra dependency sits behind one. The default set is the slim one: ORM, admin, config, serializers, dev server, template views and email. `batteries` adds everything else:
 
 ```toml
 default = ["postgres", "manage", "admin", "config", "serializer", "runserver",
@@ -411,15 +411,15 @@ batteries = [
 ```
 
 The indirection is deliberate: `batteries` is a single name a downstream
-crate can switch off — `default-features = false, features = ["postgres"]` —
+crate can switch off (`default-features = false, features = ["postgres"]`)
 without having to restate the list. It also lets a project keep everything and
 pick another backend: `default-features = false, features = ["batteries", "sqlite"]`. The alternative, spelling all thirty-eight
 into one list, means anyone opting in has to know all thirty-eight.
 
 **Off by default:** features that pull in heavy dependencies or external services:
-- `tenancy` — adds `argon2`, `hmac`, `sha2`, `cookie`, `tower` (most apps don't need it)
-- `cache-redis` — adds the `redis` crate (most apps are fine with the in-memory cache)
-- `csrf` — turned on automatically by `admin`, but available on its own too
+- `tenancy`: adds `argon2`, `hmac`, `sha2`, `cookie`, `tower` (most apps don't need it)
+- `cache-redis`: adds the `redis` crate (most apps are fine with the in-memory cache)
+- `csrf`: turned on automatically by `admin`, but available on its own too
 
 To trim a binary that doesn't need everything, opt out of the defaults and list only what you use:
 
@@ -438,7 +438,7 @@ A *macro* is code that generates code at compile time (`#[derive(Model)]` and fr
 | Schema metadata for `inventory` | macro (`#[derive(Model)]`) |
 | Schema-driven query building | runtime (uses the `&'static ModelSchema` from the macro) |
 | Form parsing | macro for the struct (`#[derive(Form)]`); runtime for the parsing logic |
-| Serializer field selection | macro (`#[derive(Serializer)]`) — emits a `from_model` + custom `Serialize` |
+| Serializer field selection | macro (`#[derive(Serializer)]`): emits a `from_model` + custom `Serialize` |
 | Migration ops | runtime (`SchemaSnapshot` diff) |
 | Signal dispatch | runtime (`TypeId`-keyed registry, no per-model macro) |
 | Auth backend pattern matching | runtime (`#[async_trait]` on `AuthBackend`) |
@@ -453,11 +453,11 @@ When you add a new feature, follow these steps:
 
 1. **One module per concept**, in `crates/rustango/src/<name>.rs` or `<name>/mod.rs`.
 2. **Add module-level rustdoc** with a "Quick start" example in a `// ignore` block.
-3. **Add a feature flag if you pull in a new dependency** — name it after the module (`feature = "<name>"`).
+3. **Add a feature flag if you pull in a new dependency**: name it after the module (`feature = "<name>"`).
 4. **Re-export the module from `lib.rs`** with a one-line rustdoc.
-5. **Put unit tests in the same file**, behind `#[cfg(test)] mod tests` — no database unless you truly need one.
+5. **Put unit tests in the same file**, behind `#[cfg(test)] mod tests`, with no database unless you truly need one.
 6. **Put integration tests in `crates/rustango/tests/<name>.rs`** for the end-to-end story.
-7. **Don't add a new error type unless the existing ones don't fit** — extend an existing enum first.
+7. **Don't add a new error type unless the existing ones don't fit**: extend an existing enum first.
 8. **Follow the [return-type guide](#return-types)** when choosing `Result`, `Option`, or `bool`.
 9. **Adding a `manage` subcommand?** Wire it into the `match cmd` dispatcher and `print_help`, add a test in `crates/rustango/tests/migrate_manage.rs`, and document a row in `docs/manage.md`.
 10. **Update `CHANGELOG.md`** with an `Added` entry under the next version.

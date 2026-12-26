@@ -4,28 +4,28 @@ A session keeps a user logged in across requests by handing the browser an
 **opaque ID** in a cookie and keeping everything else server-side. **Rustango**'s
 `SessionStore` puts that state in a cache (Redis in production, in-memory for
 tests), so the cookie carries no secrets and a session can be **revoked
-instantly** — delete the entry and every replica sees the logout on the next
+instantly**. Delete the entry and every replica sees the logout on the next
 request.
 
 [![Sessions in Rustango: the cookie holds only an opaque id, the SessionStore keeps the data in Redis, and destroy() revokes it everywhere](img/auth-sessions.png)](img/auth-sessions.png)
 
 > **Source:** `rustango::auth::session_store` (`Session`, `SessionStore`, `SessionLayer`, `CurrentSession`) +
-> `rustango::cache` (`BoxedCache`, `InMemoryCache`) — behind the `sessions`
+> `rustango::cache` (`BoxedCache`, `InMemoryCache`), behind the `sessions`
 > feature (in `batteries`, not in the default set; pulls `cache`). For a Redis-backed store in
 > production, add the `cache-redis` feature (off by default) to get `RedisCache`.
 >
 > **Runnable version:** snippets below are copied from the tested
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_sessions.rs)
-> example — `cargo test -p auth_demo --test auth_sessions`.
+> example: `cargo test -p auth_demo --test auth_sessions`.
 
-> **New to a term here?** *session*, *opaque id*, *cookie*, *cache* — see the
+> **New to a term here?** *session*, *opaque id*, *cookie*, *cache*? See the
 > [glossary](glossary.md).
 
 > Deep dive companion to the [Security guide](security.md). The
 > [Auth decorators](auth-decorators.md) do **not** read these sessions: they
 > read the tenancy login cookie. To gate routes on a `SessionStore` session,
 > write a small middleware that loads the session and calls
-> `redirect_to_login` — see
+> `redirect_to_login`. See
 > [Single-database apps](auth-decorators.md#single-database-apps). For
 > stateless API tokens instead, see [JWT](auth-jwt.md).
 
@@ -64,7 +64,7 @@ let user_id: Option<i64> = session.get("user_id");
 store.destroy(&sid).await?;
 ```
 
-The id is 192 bits of OS-CSPRNG randomness, base64url-encoded to 32 chars — well
+The id is 192 bits of OS-CSPRNG randomness, base64url-encoded to 32 chars. That is well
 above the 128-bit floor for session tokens, and unguessable.
 
 Under tenancy, scope the store per request with
@@ -111,7 +111,7 @@ async fn me(session: CurrentSession) -> String {
   platform-wide space instead.
 - A request never writes back a session that ended while it ran (revoked,
   or logged out elsewhere): the cookie is removed instead.
-- For a CSRF token kept in the session, use `SessionLayer::with_csrf` — see
+- For a CSRF token kept in the session, use `SessionLayer::with_csrf`. See
   [CSRF](security.md#protecting-against-csrf).
 
 ---
@@ -152,7 +152,7 @@ Both answer "who is this request?", with opposite trade-offs:
 | | Session | [JWT](auth-jwt.md) |
 |---|---|---|
 | State | server-side (cache lookup per request) | stateless (self-contained token) |
-| Revocation | **instant** — `destroy()` the entry | hard — valid until expiry (needs a blocklist) |
+| Revocation | **instant**: `destroy()` the entry | hard: valid until expiry (needs a blocklist) |
 | Best for | browser apps, "log this user out NOW" | APIs, service-to-service, no shared store |
 
 Reach for sessions when you need to forcibly log someone out (password change,
@@ -176,7 +176,7 @@ s.clear();                            // wipe everything (e.g. on logout)
 ```
 
 `get` is **fail-soft**: a missing key *or* a value that doesn't deserialize as
-the requested type returns `None` rather than panicking — so a schema change
+the requested type returns `None` rather than panicking. So a schema change
 never 500s a request.
 
 ---
@@ -186,14 +186,14 @@ never 500s a request.
 The cookie holds only `sid`. Set it with the security attributes a session
 cookie needs:
 
-- **`HttpOnly`** — JavaScript can't read it (blunts XSS token theft).
-- **`SameSite=Lax`** — not sent on cross-site sub-requests (CSRF defense; pair
+- **`HttpOnly`**: JavaScript can't read it (blunts XSS token theft).
+- **`SameSite=Lax`**: not sent on cross-site sub-requests (CSRF defense; pair
   with [CSRF tokens](security.md#protecting-against-csrf) for form posts).
-- **`Secure`** — HTTPS only (drop only for local HTTP dev).
-- **`Path=/`** — visible to the whole app.
+- **`Secure`**: HTTPS only (drop only for local HTTP dev).
+- **`Path=/`**: visible to the whole app.
 
 Nothing sensitive is in the cookie, so a leaked cookie is exactly as powerful as
-the session it points at — and you can revoke that server-side at any time.
+the session it points at, and you can revoke that server-side at any time.
 
 ---
 
@@ -201,9 +201,9 @@ the session it points at — and you can revoke that server-side at any time.
 
 `SessionStore::new` takes any `BoxedCache`:
 
-- **`RedisCache`** — production. Shared across replicas, so a login on one
+- **`RedisCache`**: production. Shared across replicas, so a login on one
   instance and a logout on another are both visible everywhere.
-- **`InMemoryCache`** — single process / tests. Fast, zero deps, but sessions
+- **`InMemoryCache`**: single process / tests. Fast, zero deps, but sessions
   don't survive a restart and aren't shared between replicas.
 
 ```rust
@@ -248,15 +248,15 @@ store.save_with_id(&sid, &s).await?;
 
 ## Notes and limits
 
-- **Revocation is the headline feature** — `destroy()` (logout) and TTL expiry
+- **Revocation is the headline feature**: `destroy()` (logout) and TTL expiry
   both take effect on the next request, on every replica sharing the cache.
 - **Corrupt or unknown ids load as `None`** (fail-open): a cache schema change
-  or a tampered cookie yields an empty session, not an error — the request is
+  or a tampered cookie yields an empty session, not an error. The request is
   simply unauthenticated.
-- **The store alone doesn't set the cookie** — `SessionLayer` does; without it
+- **The store alone doesn't set the cookie**. `SessionLayer` does; without it
   you attach and read the `sid` cookie in your handler.
 - **Mint a fresh session id on privilege change** (e.g. right after login) to
-  avoid session fixation — `save` already does this since it always generates a
+  avoid session fixation. `save` already does this, since it always generates a
   new id.
 
 

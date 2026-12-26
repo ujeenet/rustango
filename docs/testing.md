@@ -1,6 +1,6 @@
 # Testing
 
-Fast, reliable tests need to drive your app the way a client does — without
+Fast, reliable tests need to drive your app the way a client does, without
 booting a server or touching the network. **Rustango**'s `TestClient` runs your
 router **in-process**: you call `client.get("/path")`, it routes the request
 through the real stack (extractors, middleware, handlers) and hands back the
@@ -8,18 +8,18 @@ response to assert on. Add transaction-rollback isolation for database tests and
 a set of response assertions, and a whole request flow is testable without a
 socket.
 
-[![Testing in Rustango: TestClient wraps your Router and sends in-process requests through the real handler stack; the TestResponse exposes status, text, and JSON to assert on — no socket, no server](img/testing.png)](img/testing.png)
+[![Testing in Rustango: TestClient wraps your Router and sends in-process requests through the real handler stack; the TestResponse exposes status, text, and JSON to assert on; no socket, no server](img/testing.png)](img/testing.png)
 
-> **New to a term here?** *router*, *handler*, *fixture*, *rollback* — see the
+> **New to a term here?** *router*, *handler*, *fixture*, *rollback*? See the
 > [glossary](glossary.md).
 
-> **Source:** `rustango::testkit::client` (`TestClient`, `TestResponse`) — needs
+> **Source:** `rustango::testkit::client` (`TestClient`, `TestResponse`). It needs
 > the `admin` or the small `test-client` feature, because it wraps an `axum::Router`. `rustango::testkit::db`
 > (`with_rollback`) is ungated. `rustango::testkit::assertions` is always compiled,
 > but its response helpers (`assert_status_2xx`, `assert_redirects`,
 > `assert_cookie_set`, …) need an HTTP feature such as `admin` or `manage`.
 >
-> **Runnable version:** the snippets below *are* a passing test —
+> **Runnable version:** the snippets below *are* a passing test:
 > [`testing_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/testing_doc.rs)
 > (`cargo test -p rustango --test testing_doc`). Nearly every other `*_doc.rs`
 > in this repo uses `TestClient` the same way.
@@ -40,7 +40,7 @@ socket.
 
 ## Step 1 — Drive your app with TestClient
 
-Wrap any `axum::Router` in a `TestClient` and send requests — no socket is bound,
+Wrap any `axum::Router` in a `TestClient` and send requests. No socket is bound and
 no server task spawned. The request flows through your real middleware and
 handlers:
 
@@ -111,7 +111,7 @@ assert_eq!(res.status, 201);
 ```
 
 Use `.form(&[("k", "v")])` for a form body, `.body(...)` for raw bytes, and a
-missing route returns a real `404` — verified in the backing test.
+missing route returns a real `404`, as verified in the backing test.
 
 `.send_following_redirects(max_hops)` follows up to that many redirects like a
 browser and returns the final response with the `(status, location)` chain.
@@ -151,7 +151,7 @@ signs Ada in agree. The next run gets new ones.
 ## Testing a real API
 
 `app()` in your tests is just your router. For a DB-backed API, build it exactly
-as `main.rs` does but with a test pool — the pattern most `*_doc.rs` tests use:
+as `main.rs` does but with a test pool. That is the pattern most `*_doc.rs` tests use:
 
 ```rust
 /// A private, empty in-memory SQLite database with a table for every model.
@@ -180,7 +180,7 @@ async fn create_then_list() {
 
 `test_pool()` gives every test its own database: a private, empty, in-memory SQLite database. `apply_all` creates a table for every model your crate registers, so a test never touches your development database and never sees another test's rows. It needs the `sqlite` feature, so a project built for PostgreSQL runs `cargo test --no-default-features --features sqlite`. `apply_all` does not run your `migrations/` folder; to test on PostgreSQL or MySQL, connect to a separate test database and apply the migrations there.
 
-This is the [ViewSets](viewsets.md) test from that guide — the same `TestClient`.
+This is the [ViewSets](viewsets.md) test from that guide, with the same `TestClient`.
 
 ### A signed-in test (single database)
 
@@ -293,12 +293,12 @@ The `Box::pin` is required, not stylistic: the bound is
 which is how the closure gets to borrow `tx` across its own await points. An
 `atomic()` on the same pool inside the closure is a savepoint and rolls back too;
 drop the guard before it or a `bulk_insert_pool`, or they fail with `NestedAtomic`. The
-closure returns `Result<T, ExecError>`, and so does `with_rollback` — the
+closure returns `Result<T, ExecError>`, and so does `with_rollback`. The
 rollback happens either way, so the `unwrap` is about your assertions, not
 about cleanup.
 
 For SQLite, the `*_sqlite_live.rs` tests throughout this repo use an in-memory
-database per test instead — also fully isolated, with zero external setup.
+database per test instead. That is also fully isolated, with zero external setup.
 
 Code that must really commit (signals, `on_commit` hooks) cannot run under a
 rollback. Use `with_truncate_after(&pool, &["posts"], || async move { … })`:
@@ -345,7 +345,7 @@ Tests named `*_live.rs` talk to a real database. Most need nothing from you; the
 rest need an environment variable, and **when it is missing they do not fail.
 They return, and the run reports success.**
 
-That is deliberate — it keeps `cargo test` working on a laptop with no server —
+That is deliberate: it keeps `cargo test` working on a laptop with no server,
 but it means a passing run is not evidence the suite ran. Worth knowing before
 you read a green result as coverage.
 
@@ -353,7 +353,7 @@ you read a green result as coverage.
 
 | Variable | Suites | What they need |
 |---|---:|---|
-| *(none)* | 238 | Nothing — an in-memory or temp-file SQLite. Always run. |
+| *(none)* | 238 | Nothing: an in-memory or temp-file SQLite. Always run. |
 | `DATABASE_URL` | 278 | A reachable PostgreSQL server. |
 | `MYSQL_TEST_URL` | 211 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 3 | A reachable Redis. |
@@ -362,7 +362,7 @@ A suite reading two variables is counted under both, so the column does not sum
 to the number of files.
 
 The `*_tri.rs` suites are counted under both server variables. They read no
-variable themselves — `Backend::pool()` does the lookup — and they run their
+variable themselves; `Backend::pool()` does the lookup, and they run their
 SQLite arm with nothing set, so counting them as needing nothing would be
 technically survivable and practically wrong: the two arms that need a server
 are the reason those suites exist. Start both servers, or a tri suite reports
@@ -387,7 +387,7 @@ PostgreSQL, 95 against MySQL, 0 either way with the profile. The
 `tokio::sync::Mutex` guards inside those suites do not help, because nextest
 runs each test in its own process and a mutex in one does not reach another.
 
-This is a workaround, not a fix — per-process databases would restore the
+This is a workaround, not a fix. Per-process databases would restore the
 parallelism.
 
 ### Telling a skip from a pass
@@ -399,8 +399,8 @@ line to stderr first, which `cargo test` hides unless you ask:
 cargo test --test <name> -- --nocapture
 ```
 
-The reliable signal is the count. A live suite that reports `0 passed` — or far
-fewer than the file contains — skipped. `running 2 tests … 2 passed` with no
+The reliable signal is the count. A live suite that reports `0 passed` (or far
+fewer than the file contains) skipped. `running 2 tests … 2 passed` with no
 server running means those two tests returned early.
 
 If you want a suite to fail rather than skip when its server is missing, set the
@@ -441,9 +441,9 @@ QueryCounter::scope(async {
 
 ## See also
 
-- [ViewSets](viewsets.md) · [HTML views](html-views.md) — what you point the
+- [ViewSets](viewsets.md) · [HTML views](html-views.md): what you point the
   `TestClient` at.
-- [Middleware](middleware.md) — `TestClient` exercises the layers too (DB-free,
+- [Middleware](middleware.md): `TestClient` exercises the layers too (DB-free,
   via `tower::oneshot` in `middleware.rs`).
-- [Getting started](getting-started.md) — Step 16 writes the first test.
-- [`manage` CLI](manage.md) — `make:test` scaffolds a test module.
+- [Getting started](getting-started.md): Step 16 writes the first test.
+- [`manage` CLI](manage.md): `make:test` scaffolds a test module.

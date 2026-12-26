@@ -1,18 +1,18 @@
 # Caching
 
-Caching stores the result of expensive work — a heavy query, a rendered
-fragment, a third-party API call — so the next request gets it instantly instead
+Caching stores the result of expensive work (a heavy query, a rendered
+fragment, a third-party API call), so the next request gets it instantly instead
 of recomputing. **Rustango** gives you one `Cache` trait with swappable backends
 (in-memory, Redis, database), a compute-on-miss helper (`get_or_set`), and typed
 JSON helpers. Swap the backend without touching a single call site.
 
 [![Caching in Rustango: get_or_set checks the cache, runs the factory only on a miss, stores the result with a TTL, and serves hits instantly; the same Cache trait backs InMemory, Redis, and DB](img/caching.png)](img/caching.png)
 
-> **New to a term here?** *cache*, *TTL*, *key*, *backend* — see the
+> **New to a term here?** *cache*, *TTL*, *key*, *backend*? See the
 > [glossary](glossary.md).
 
 > **Source:** `rustango::cache` (`Cache`, `InMemoryCache`, `NullCache`,
-> `get_or_set`, `get_json`, `set_json`, `BoxedCache`, `from_settings`) — behind
+> `get_or_set`, `get_json`, `set_json`, `BoxedCache`, `from_settings`), behind
 > the `cache` feature (on by default). `RedisCache` needs the `cache-redis`
 > feature (off by default).
 >
@@ -58,9 +58,9 @@ let cache: BoxedCache = Arc::new(InMemoryCache::new());
 | `RedisCache` | `cache-redis` | `redis` | production; shared across replicas |
 | `DatabaseCache` | `cache` | `db` / `database` | production without Redis; a `rustango_cache` table |
 | `FileCache` | `cache` | `file` | one file per key under `file_cache_dir`; shared only if the directory is |
-| `NullCache` | `cache` | `null` / `none` | disable caching (every read misses) — handy in tests |
+| `NullCache` | `cache` | `null` / `none` | disable caching (every read misses); handy in tests |
 
-There is no `postgres` value — the DB backend is `db` or `database`. Values
+There is no `postgres` value. The DB backend is `db` or `database`. Values
 are lowercase. An unknown or mis-cased value (`Redis`, a typo), or `file`
 without `file_cache_dir`, is refused: `from_settings` panics at boot and
 `from_settings_async` returns the error. A per-process stand-in would break
@@ -90,14 +90,14 @@ assert!(cache.exists("greeting").await?);
 cache.delete("greeting").await?;                    // gone
 ```
 
-There are batch variants too — `get_many` / `set_many` / `delete_many`.
+There are batch variants too: `get_many` / `set_many` / `delete_many`.
 
 ---
 
 ## Step 3 — get_or_set (cache-aside)
 
-This is the one you'll reach for most. `get_or_set` returns the cached value, or
-— on a miss — runs your factory, stores the result with a TTL, and returns it.
+This is the one you'll reach for most. `get_or_set` returns the cached value. Or,
+on a miss it runs your factory, stores the result with a TTL, and returns it.
 The factory **only runs on a miss**:
 
 ```rust
@@ -113,12 +113,12 @@ let stats: HomeStats = get_or_set(
 ```
 
 The backing test calls `get_or_set` twice for the same key and asserts the
-factory ran **exactly once** — the second call is served from the cache.
+factory ran **exactly once**: the second call is served from the cache.
 
 > **Invalidate on write.** Cache-aside means stale data until the TTL expires.
-> For data that changes, also `delete(key)` when you write it — e.g. from a
+> For data that changes, also `delete(key)` when you write it, for example from a
 > [`post_save` signal](orm.md) you send after the save (saving does not send
-> it) — so the next read recomputes.
+> it). Then the next read recomputes.
 
 ---
 
@@ -158,14 +158,14 @@ assert_eq!(cache.get("flash").await?, None);   // expired
 
 ### A TTL is an upper bound, not a guarantee
 
-`InMemoryCache` is **size-bounded by default** — 256 MiB or 100 000 entries,
-whichever it hits first — with approximate-LRU eviction. A flood of unique keys
+`InMemoryCache` is **size-bounded by default**: 256 MiB or 100 000 entries,
+whichever it hits first, with approximate-LRU eviction. A flood of unique keys
 cannot grow the process without limit, but it does mean **an entry can vanish
 before its TTL expires** if it is the least recently used when the budget is
 reached. Eviction drops already-expired entries first, then the least-recently
 used, until both are 10% under budget. Entries written with `set_forever`
 (feature flags) are outside the budgets and never evicted while they stay within
-their own caps — 16 MiB or 10 000 entries (`.with_max_pinned_bytes(..)` /
+their own caps: 16 MiB or 10 000 entries (`.with_max_pinned_bytes(..)` /
 `.with_max_pinned_entries(..)`). Past those, new `set_forever` entries are stored
 as ordinary, evictable entries and a warning is logged once.
 
@@ -178,7 +178,7 @@ InMemoryCache::new()
     .with_max_entries(0)                 // 0 = unbounded (pre-bounding behaviour)
 ```
 
-TTL itself is enforced lazily, on read — there is no background eviction
+TTL itself is enforced lazily, on read. There is no background eviction
 thread, so an expired entry still occupies its slot until something asks for it
 or eviction reaches it.
 
@@ -187,7 +187,7 @@ or eviction reaches it.
 ## Swapping backends
 
 Because everything is the `Cache` trait, switching from in-memory to Redis is a
-one-line change at startup — usually driven by config so it differs per
+one-line change at startup. Config usually drives it, so it differs per
 environment:
 
 ```rust
@@ -199,12 +199,12 @@ let cache: BoxedCache = rustango::cache::from_settings_async(&settings.cache).aw
 | `backend` | `from_settings` (sync) | `from_settings_async` |
 |---|---|---|
 | `memory`, `null`, `file` | ✓ | ✓ |
-| `redis` | **panics** — cannot be built synchronously | ✓ |
-| `db` | **panics** — needs a runtime `&Pool` | error; build it where the pool is |
+| `redis` | **panics**: cannot be built synchronously | ✓ |
+| `db` | **panics**: needs a runtime `&Pool` | error; build it where the pool is |
 
 The sync resolver panics rather than substituting a backend.
 It used to warn and
-return an in-memory cache, which is not a degraded shared cache — it is a
+return an in-memory cache, which is not a degraded shared cache. It is a
 different one. A per-process cache multiplies `CacheRateLimitLayer`'s limit by
 the replica count, and stops `verify_single_use` failing closed, so the same
 reset link works once per replica. Both of those are documented as working
@@ -233,7 +233,7 @@ use rustango::cache::RedisCache;   // needs the `cache-redis` feature
 let cache: BoxedCache = std::sync::Arc::new(RedisCache::new("redis://localhost").await?);
 ```
 
-Same `get` / `set` / `get_or_set` calls — only the constructor changed.
+Same `get` / `set` / `get_or_set` calls. Only the constructor changed.
 
 ---
 
@@ -286,8 +286,8 @@ For one user the first rule that applies wins: their own override, then the glob
 ## Caching under multi-tenancy
 
 `Cache` is a flat `&str`-keyed store, which under tenancy makes the natural
-key the leaky key: a handler — or worse a background task, which has no
-ambient tenant to borrow from — writes `"stats:monthly"` for one tenant and
+key the leaky key: a handler (or worse a background task, which has no
+ambient tenant to borrow from) writes `"stats:monthly"` for one tenant and
 every other tenant reads it back.
 
 Take the tenant's view with **`CacheScope::for_tenant(..).app()`** (a
@@ -307,7 +307,7 @@ cache.clear().await?;                            // drops ONLY acme's entries
 ```
 
 The view is itself a `Cache`, so it drops into anything taking a
-`BoxedCache` — `cache_page`, `cache_fragment`, the rate limiters,
+`BoxedCache`: `cache_page`, `cache_fragment`, the rate limiters,
 `DistributedLock`. It forwards to the inner backend with mapped keys rather
 than reimplementing anything, so native primitives (Redis `INCRBY`, `SET NX`)
 keep their atomicity. `get_many` / `set_many` / `delete_many` forward too, but no
@@ -315,7 +315,7 @@ shipped backend batches them yet: each is one round trip per key.
 
 **Atomic counters and locks.** `Cache::incr` backs [rate limiting](middleware.md)
 and per-account lockout; `Cache::add` (set-if-absent) backs `DistributedLock`.
-`Cache::add` is atomic on all three — `RedisCache` (`SET NX`), `InMemoryCache`
+`Cache::add` is atomic on all three: `RedisCache` (`SET NX`), `InMemoryCache`
 (which holds its lock across the read-modify-write) and `DatabaseCache`, which
 does the test-and-set under row locks so a race resolves to exactly one winner.
 `Cache::incr` is atomic on all three too: `DatabaseCache` does it in one upsert.
@@ -584,16 +584,16 @@ and 1 GiB (`.max_entries(n)`, `.max_bytes(n)`, or `file_cache_max_entries` /
 
 **What's built on the cache:** server-side [sessions](auth-sessions.md),
 distributed [rate limiting](middleware.md) (`CacheRateLimitLayer`), idempotency
-keys, and feature flags all take a `BoxedCache` — so one Redis instance backs
+keys, and feature flags all take a `BoxedCache`, so one Redis instance backs
 all of them.
 
 ---
 
 ## See also
 
-- [Background jobs](jobs.md) — the other half of keeping requests fast (defer
+- [Background jobs](jobs.md): the other half of keeping requests fast (defer
   work instead of caching its result).
-- [Sessions](auth-sessions.md) — a server-side store built on `Cache`.
-- [Middleware](middleware.md) — `CacheRateLimitLayer` shares a counter across
+- [Sessions](auth-sessions.md): a server-side store built on `Cache`.
+- [Middleware](middleware.md): `CacheRateLimitLayer` shares a counter across
   replicas via the cache.
-- [ORM cookbook](orm.md) — invalidate cached reads from a `post_save` signal.
+- [ORM cookbook](orm.md): invalidate cached reads from a `post_save` signal.

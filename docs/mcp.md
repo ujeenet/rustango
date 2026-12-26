@@ -1,10 +1,10 @@
 # MCP server
 
 The **Model Context Protocol (MCP)** is the open standard for letting an AI agent
-— Claude, an IDE assistant, your own LLM app — securely call *your* application's
+(Claude, an IDE assistant, your own LLM app) securely call *your* application's
 **tools**, read its **resources**, and use its **prompts**. **Rustango** ships a
 production MCP server: register a tool with one macro, mount a router, and any
-MCP client can discover and call it over the standard JSON-RPC transport — with
+MCP client can discover and call it over the standard JSON-RPC transport, with
 per-agent, **fail-closed** authorization and OAuth 2.1 built in.
 
 This page lets agents **use** your running app. To help an agent **write** the
@@ -13,13 +13,13 @@ app, see [Using AI agents with Rustango](ai-agents.md).
 [![MCP server in Rustango: an LLM agent connects over JSON-RPC + SSE; the server authenticates the agent's JWT, lists only the tools its granted skills allow, and runs the tool handler against your app's pool](img/mcp.png)](img/mcp.png)
 
 > **New to a term here?** *MCP*, *JSON-RPC*, *tool/resource/prompt*, *agent*,
-> *JWT*, *OAuth* — see the [glossary](glossary.md).
+> *JWT*, *OAuth*? See the [glossary](glossary.md).
 
 > **Source:** `rustango::mcp` (`router`, `tenant_router`, `secure_tenant_router`,
 > `secure_tenant_router_from_settings`, `register_mcp_tool!`,
 > `register_mcp_resource!`, `McpContext`, `McpAgent`, `McpAuth`, `UnauthedMcpRouter`,
 > `issue_agent_token`) and the
-> `rustango::tenancy` agent/skill helpers — behind the **`mcp` feature** (OFF by
+> `rustango::tenancy` agent/skill helpers, behind the **`mcp` feature** (OFF by
 > default; pulls `tenancy, sse, serializer, openapi, jwt`).
 >
 > **Runnable version:** every snippet is copied from
@@ -57,7 +57,7 @@ for explicit control** (nothing is auto-exposed):
 
 Every call is **authorized per agent**: an agent's JWT carries the **skills**
 (and the tools they unlock) it was granted, and `tools/list` / `tools/call`
-**fail closed** — an agent never sees or runs a tool it wasn't granted.
+**fail closed**: an agent never sees or runs a tool it wasn't granted.
 
 ---
 
@@ -72,7 +72,7 @@ rustango = { version = "0.99", features = ["mcp"] }
 
 It pulls in `tenancy` (agents/skills), `sse` (the notification stream),
 `serializer` + `openapi` (tool input schemas), and `jwt` (agent tokens). A build
-**without** the feature compiles none of the MCP module — see
+**without** the feature compiles none of the MCP module. See
 [Optional vs default build](#optional-vs-default-build).
 
 ---
@@ -109,9 +109,9 @@ impl rustango::api::openapi::OpenApiSchema for AddInput {
 }
 ```
 
-The handler gets an `McpContext { pool, agent, progress, cancel }` — the tenant
-DB pool, the authenticated agent, a progress reporter, and a cancellation token —
-so a tool can query your models, report progress on long work, and bail on
+The handler gets an `McpContext { pool, agent, progress, cancel }`: the tenant
+DB pool, the authenticated agent, a progress reporter, and a cancellation token.
+With these a tool can query your models, report progress on long work, and bail on
 cancel. Return any `serde_json::Value` (it's surfaced as the tool's
 `structuredContent`) or an `McpError`.
 
@@ -124,7 +124,7 @@ rustango::register_mcp_resource!(
 );
 ```
 
-**Prompts** come from **skills** (next step) — a skill's instructions become a
+**Prompts** come from **skills** (next step): a skill's instructions become a
 prompt the agent can fetch.
 
 ---
@@ -295,7 +295,7 @@ The server resolves the grant into the token's `skills` + `tools` claims; every
 request re-verifies it.
 
 **Or skip the exchange entirely:** the raw `prefix.secret` credential
-itself is accepted as the Bearer token — paste the show-once key straight into
+itself is accepted as the Bearer token. Paste the show-once key straight into
 any MCP client:
 
 ```bash
@@ -305,7 +305,7 @@ claude mcp add --transport http my-app https://acme.example/mcp \
 
 On the raw-key path the server verifies the secret (argon2, with a short
 process-local cache so the hash isn't recomputed per request), re-checks
-liveness, and resolves grants **on every request** — a user-owned key always
+liveness, and resolves grants **on every request**: a user-owned key always
 reflects its owner's live RBAC. The JWT path does the same: each request
 re-checks that the agent (and its owner) is active and its secret not rotated,
 and reads grants from the rows, not the claims. So revocation applies at once on
@@ -353,7 +353,7 @@ backend, so `POST.VIEW` does not grant what `post.view` does.
 ### User-owned keys (permission-driven capabilities)
 
 The agents above are standalone machine identities. A member can instead
-generate a **personal key** — a user-owned agent — so an LLM acts *on their
+generate a **personal key** (a user-owned agent), so an LLM acts *on their
 behalf*, with capabilities that follow the tenant's existing **RBAC** instead
 of a list pinned onto the key.
 
@@ -378,7 +378,7 @@ println!("copy once: {}", issued.token);
 ```
 
 At token-issue the server calls
-[`resolve_user_agent_grants`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs) —
+[`resolve_user_agent_grants`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs),
 the owner's effective permissions (`user_permissions`, i.e. roles + direct
 grants − denials) select the mapped skills, whose tools/prompts/resources are
 flattened into the JWT's `skills`/`tools` claims. So `tools/list`,
@@ -396,11 +396,11 @@ mapped to a permission they hold) and the key's **scope** (skills pinned at
 creation). An unscoped key (`skills = &[]`) gets the owner's full entitlement;
 a scoped key (`skills = &["coach", …]`) is limited to those, and gets nothing
 once its last pinned skill is revoked. Resolution always
-re-intersects scope with the *current* entitlement — so a key can never exceed
+re-intersects scope with the *current* entitlement. So a key can never exceed
 the owner's permissions, and losing a permission narrows every key on the next
 request. Scoping to a skill the owner isn't entitled to is refused at creation.
 
-Standalone agents are unaffected — a machine agent (`user_id = None`) still
+Standalone agents are unaffected: a machine agent (`user_id = None`) still
 uses only its explicit `grant_skill` grants.
 
 ### From the CLI (`manage` verbs)
@@ -421,7 +421,7 @@ tenant-scoped and takes a `<slug>`:
 | `create-user-key <slug> <username> [--label <l>] [--skill <codename>]…` | Issue a **user-owned key**; prints its token **once**. Repeat `--skill` to scope the key to a single skill or a skillset; omit for a full key (default label = username). |
 | `list-user-keys <slug> <username>` | List a user's personal keys (id, label, created-at). |
 | `revoke-user-key <slug> <username> <key_id>` | Revoke one of a user's personal keys by id (ownership-verified). |
-| `map-skill-permission <slug> <skill> <permission>` | Map a skill to a permission codename. Idempotent — any user key whose owner holds `<permission>` gains the skill. |
+| `map-skill-permission <slug> <skill> <permission>` | Map a skill to a permission codename. Idempotent. Any user key whose owner holds `<permission>` gains the skill. |
 | `unmap-skill-permission <slug> <skill> <permission>` | Remove a skill↔permission mapping. |
 
 The **permission → skill → tools** flow end to end:
@@ -521,7 +521,7 @@ cargo test -p rustango --features sqlite,mcp,config --test 'mcp_*'
 
 Boot the demo (next section) and talk to it directly. The demo guards **every**
 method behind an agent token (an unauthed call returns `401` with a JSON-RPC error body, code `-32001`), so mint one first
-— the demo prints the agent secret on boot:
+(the demo prints the agent secret on boot):
 
 ```bash
 TOKEN=$(curl -sX POST http://localhost:8090/mcp/token \
@@ -543,7 +543,7 @@ curl -sX POST http://localhost:8090/mcp -H "authorization: Bearer $TOKEN" \
 ### (c) Test it visually with the MCP Inspector
 
 The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is the
-official visual client — connect it to your server and click through tools,
+official visual client. Connect it to your server and click through tools,
 resources, and prompts. Run the demo, then the Inspector:
 
 ```bash
@@ -559,13 +559,13 @@ In the Inspector: set the transport to **Streamable HTTP** and the URL to
 header `Authorization` with value `Bearer <token>` (mint the token with the
 `/mcp/token` call above), flip the row on, then **Connect**.
 
-Switch to the **Tools** tab and click **List Tools** — you'll see *only* the
+Switch to the **Tools** tab and click **List Tools**. You'll see *only* the
 `add` tool the agent's skill grants, with its JSON Schema. Select it, enter
 `a = 2`, `b = 3`, and **Run Tool**:
 
 [![The MCP Inspector connected to the Rustango demo over Streamable HTTP, showing the granted `add` tool and its a/b input schema](img/mcp-inspector-tools.png)](img/mcp-inspector-tools.png)
 
-The call returns a structured result — `{ "sum": 5 }` — and the request shows up
+The call returns a structured result, `{ "sum": 5 }`, and the request shows up
 in the History pane (`initialize` → `tools/list` → `tools/call`):
 
 [![The same Inspector after running the tool: Tool Result Success with structured content { sum: 5 }, and the JSON-RPC call history](img/mcp-inspector-call.png)](img/mcp-inspector-call.png)
@@ -580,14 +580,14 @@ claude mcp add --transport http rustango-demo http://localhost:8090/mcp \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-Then ask the agent to add two numbers — it discovers and calls the `add` tool
+Then ask the agent to add two numbers. It discovers and calls the `add` tool
 over the same protocol the Inspector used.
 
 ---
 
 ## Optional vs default build
 
-The feature is fully gated — the entire `rustango::mcp` module is behind
+The feature is fully gated: the entire `rustango::mcp` module is behind
 `#[cfg(feature = "mcp")]`, so it never affects apps that don't opt in:
 
 ```bash
@@ -602,8 +602,8 @@ feature is the only thing that turns it on.
 
 ## See also
 
-- [OpenAPI](openapi.md) — the JSON Schema machinery a tool's input reuses.
-- [JWT auth API](auth-jwt-api.md) · [Auth backends](auth-backends.md) — the token
+- [OpenAPI](openapi.md): the JSON Schema machinery a tool's input reuses.
+- [JWT auth API](auth-jwt-api.md) · [Auth backends](auth-backends.md): the token
   lifecycle agent auth is built on.
-- [Security guide](security.md) — fail-closed authorization, secrets, rate limits.
-- [Background jobs](jobs.md) — run a long tool's work off the request.
+- [Security guide](security.md): fail-closed authorization, secrets, rate limits.
+- [Background jobs](jobs.md): run a long tool's work off the request.
